@@ -5679,6 +5679,7 @@ export default withEnglishFallback({
     compactDdlSql: "SQL แบบกระชับ",
     includeDdlStorage: "แอตทริบิวต์พื้นที่จัดเก็บ",
     separateDdlIndexes: "ดัชนีแยก",
+    includeDdlSchema: "รวมสคีมา",
     refreshDdlOnOpen: "รีเฟรชทุกครั้งที่เปิด",
     refreshDdlOnOpenHint: "เมื่อเปิดใช้ DDL จะโหลดใหม่จากฐานข้อมูลทุกครั้งที่เปิด เมื่อปิดใช้จะเลือกข้อมูลที่ Cache ไว้ก่อน",
     ddlRefreshFailed: "รีเฟรช DDL ไม่สำเร็จ: {message}",

@@ -5816,6 +5816,7 @@ export default withEnglishFallback({
     compactDdlSql: "紧凑 SQL",
     includeDdlStorage: "存储属性",
     separateDdlIndexes: "独立索引",
+    includeDdlSchema: "包含 Schema",
     refreshDdlOnOpen: "每次打开时刷新",
     refreshDdlOnOpenHint: "开启后每次打开都会从数据库重新读取；关闭时优先使用缓存",
     ddlRefreshFailed: "刷新 DDL 失败：{message}",

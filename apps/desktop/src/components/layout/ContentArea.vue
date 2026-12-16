@@ -237,6 +237,8 @@ import { formatQueryDuration } from "@/lib/format/duration";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
+import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
 import { loadQueryResultTransferSourceDdl } from "@/components/transfer/queryResultTransferSource";
@@ -1818,7 +1820,7 @@ async function loadActiveDdlViewer(force: boolean) {
 // #16698: a DDL tab keeps its own switches, so two DDL tabs -- or a tab and the
 // dialog that opened it -- no longer drag each other along. The editor settings
 // only supply the initial value.
-const ddlViewerPreferences = computed<DdlTextPreferences>(() => props.activeTab.ddlViewer?.preferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlViewerPreferences = computed<DdlTextPreferences>(() => ddlTextPreferencesFrom(props.activeTab.ddlViewer?.preferences ?? settingsStore.editorSettings));
 // #16751: each DDL tab owns its raw/formatted display mode locally, seeded from the
 // editor default when opened; toggling never writes back to settingsStore.
 const ddlViewerDisplayMode = computed<DdlDisplayMode>(() => props.activeTab.ddlViewer?.displayMode ?? resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, activeEffectiveDatabaseType.value));
@@ -1849,7 +1851,7 @@ async function setDdlViewerDisplayMode(mode: DdlDisplayMode) {
 }
 
 watch(
-  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes],
+  [() => props.activeTab.id, () => props.activeTab.ddlViewer?.preferences, () => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, () => settingsStore.editorSettings.includeDdlSchema],
   (current, previous) => {
     if (previous && current[0] !== previous[0]) {
       ddlRefreshGeneration++;
@@ -1858,7 +1860,8 @@ watch(
     const tab = props.activeTab;
     const viewer = tab.ddlViewer;
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId) ?? props.activeConnection);
-    if (!viewer || (databaseType !== "oracle" && databaseType !== "oceanbase-oracle")) return;
+    const supportsStorage = supportsDdlStoragePreference(databaseType);
+    if (!viewer || (!supportsStorage && !supportsDdlSchemaPreference(databaseType))) return;
     // #16698: once a tab owns its switches, changing the editor defaults no longer
     // re-renders it; a tab restored from an older session (no copy yet) still
     // follows the settings, exactly as before.
@@ -1866,15 +1869,20 @@ watch(
     // A tab that still has to fetch its DDL keeps going even when it already owns a copy.
     if (viewer.preferences && !preferencesMoved && viewer.displaySource !== undefined) return;
     const preferences = ddlViewerPreferences.value;
-    const indexChanged = !!previous && current[0] === previous[0] && effectiveSeparateDdlIndexes(current[1]) !== effectiveSeparateDdlIndexes(previous[1]);
+    const indexChanged = supportsStorage && !!previous && current[0] === previous[0] && effectiveSeparateDdlIndexes(current[1]) !== effectiveSeparateDdlIndexes(previous[1]);
     if (tab.ddlLoad && !tab.ddlLoad.error && !indexChanged) return;
-    if (viewer.displaySource !== undefined && viewer.separateIndexes === preferences.separateDdlIndexes && !tab.ddlLoad?.error) {
+    if (viewer.displaySource !== undefined && (!supportsStorage || viewer.separateIndexes === preferences.separateDdlIndexes) && !tab.ddlLoad?.error) {
       if (indexChanged) {
         tab.ddlLoad = undefined;
         ddlRefreshGeneration++;
         ddlRefreshInProgress.value = false;
       }
-      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, preferences);
+      const displayed = applyDdlTextPreferences(viewer.displaySource, databaseType, preferences, {
+        dialect: viewer.formatDialect ?? sqlFormatDialectForDbType(databaseType),
+        schema: viewer.explicitOwner,
+        quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId),
+      });
       queryStore.updateSql(tab.id, displayed);
       tab.originalSql = displayed;
       return;

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
-import { areDdlTextPreferencesEqual, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { areDdlTextPreferencesEqual, ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { useToast } from "@/composables/useToast";
@@ -321,11 +321,7 @@ const generatedRollbackSql = ref("");
 const selectedPlanCurrent = ref(false);
 const selectedGenerationIssues = computed(() => selectedRawPlan.value?.generationIssues.filter((issue) => issue.direction === deploySqlMode.value) ?? []);
 const focusedGenerationIssues = computed(() => focusedRawPlan.value?.generationIssues.filter((issue) => issue.direction === deploySqlMode.value) ?? []);
-const tableDdlPreferences = ref({
-  includeDdlStorage: settingsStore.editorSettings.includeDdlStorage,
-  compactDdlSql: settingsStore.editorSettings.compactDdlSql,
-  separateDdlIndexes: settingsStore.editorSettings.separateDdlIndexes,
-});
+const tableDdlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings));
 const ddlPreferences = computed({
   get: () => (isOracleRoutineDeploy.value ? routineDeployment.value?.ddlPreferences : undefined) ?? tableDdlPreferences.value,
   set: (preferences) => {
@@ -2031,7 +2027,14 @@ const targetConnectionInfo = computed(() => {
 
         <!-- Deploy Review Step -->
         <template v-else-if="step === 'deploy-review'">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
+          <DdlStorageToggle
+            :database-type="targetEngineDbType"
+            :show-schema-toggle="false"
+            :preferences="ddlPreferences"
+            @update:preferences="applyDdlPreferences"
+            :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked"
+            class="px-3 py-2"
+          />
           <ul v-if="!isOracleRoutineDeploy && selectedGenerationIssues.length" role="alert" class="max-h-32 shrink-0 overflow-auto px-3 py-2 text-sm text-destructive">
             <li v-for="(issue, index) in selectedGenerationIssues" :key="index">{{ issue.table ? `${issue.table} / ` : "" }}{{ issue.name }}: {{ issue.reason }}</li>
           </ul>
@@ -2077,7 +2080,7 @@ const targetConnectionInfo = computed(() => {
       <!-- Footer -->
       <DialogFooter class="flex items-center justify-between">
         <div v-if="step === 'result'" class="flex items-center gap-2">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :show-schema-toggle="false" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
           <Button variant="outline" size="sm" @click="step = 'config'">
             <ArrowLeft class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.prevStep") }}

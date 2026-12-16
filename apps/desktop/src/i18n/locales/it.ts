@@ -5359,6 +5359,7 @@ export default withEnglishFallback({
     compactDdlSql: "SQL compatto",
     includeDdlStorage: "Attributi di archiviazione",
     separateDdlIndexes: "Indici separati",
+    includeDdlSchema: "Includi schema",
     refreshDdlOnOpen: "Aggiorna a ogni apertura",
     refreshDdlOnOpenHint: "Se attivo, il DDL viene ricaricato dal database a ogni apertura; se disattivo, vengono usati prima i dati memorizzati nella cache",
     ddlRefreshFailed: "Aggiornamento del DDL non riuscito: {message}",

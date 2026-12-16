@@ -5774,6 +5774,7 @@ export default withEnglishFallback({
     renameSchemaInvalidName: "Utilisez au plus 63 octets. Un nom de schéma ne peut pas commencer par pg_ ni contenir de caractère nul.",
     renameSchemaRefreshFailed: "Le schéma a été renommé, mais la barre latérale n'a pas pu être actualisée. Actualisez-la manuellement. {message}",
     separateDdlIndexes: "Séparer les index",
+    includeDdlSchema: "Inclure le schéma",
     showProcedureTabSignatures: "Afficher les paramètres des procédures dans les titres des onglets",
     splitTab: "Scinder",
     viewPostgresRowLevelSecurity: "Voir la sécurité au niveau des lignes",

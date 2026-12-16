@@ -5522,6 +5522,7 @@ export default withEnglishFallback({
     compactDdlSql: "SQL compacto",
     includeDdlStorage: "Atributos de armazenamento",
     separateDdlIndexes: "Índices separados",
+    includeDdlSchema: "Incluir esquema",
     refreshDdlOnOpen: "Atualizar sempre que abrir",
     refreshDdlOnOpenHint: "Quando ativado, o DDL é recarregado do banco de dados sempre que é aberto; quando desativado, os dados em cache têm prioridade",
     ddlRefreshFailed: "Falha ao atualizar o DDL: {message}",

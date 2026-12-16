@@ -13,7 +13,7 @@ const calls = vi.hoisted(() => ({
   loadTheme: vi.fn(async () => []),
   queryStore: { tabs: [] as any[], createTab: vi.fn(), loadDdlViewerTab: vi.fn() },
   realQueryStore: undefined as ReturnType<(typeof import("@/stores/queryStore"))["useQueryStore"]> | undefined,
-  settings: { ddlOpenMode: "dialog", ddlDisplayMode: "formatted" as "formatted" | "original", refreshDdlOnOpen: false, includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+  settings: { ddlOpenMode: "dialog", ddlDisplayMode: "formatted" as "formatted" | "original", refreshDdlOnOpen: false, includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false, includeDdlSchema: true, generateSqlIncludeDatabaseName: false, generateSqlQuoteIdentifiers: true },
   updateSettings: vi.fn(),
 }));
 vi.mock("vue-i18n", async (importOriginal) => ({ ...(await importOriginal<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
@@ -162,7 +162,7 @@ it("loads independent indexes only when selected, and copies the selected result
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("CREATE INDEX"));
   expect(calls.load.mock.calls[1][0]).toMatchObject({ separateIndexes: true });
   await copyDdl();
-  expect(calls.copy).toHaveBeenLastCalledWith("CREATE TABLE First (id NUMBER);\nCREATE INDEX ix ON First(id);");
+  expect(calls.copy).toHaveBeenLastCalledWith('CREATE TABLE "Owner".First (id NUMBER);\nCREATE INDEX "Owner".ix ON "Owner".First(id);');
 });
 
 it("keeps the switches disabled while a request runs, then reloads with the toggled value", async () => {
@@ -180,7 +180,7 @@ it("keeps the switches disabled while a request runs, then reloads with the togg
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("current_index"));
   expect(calls.load.mock.calls.at(-1)![0]).toMatchObject({ separateIndexes: true });
   await copyDdl();
-  expect(calls.copy).toHaveBeenLastCalledWith("CREATE INDEX current_index ON First(id);");
+  expect(calls.copy).toHaveBeenLastCalledWith('CREATE INDEX "Owner".current_index ON "Owner".First(id);');
 });
 
 it("ignores a late formatter result after switching table identity", async () => {
@@ -195,7 +195,7 @@ it("ignores a late formatter result after switching table identity", async () =>
   await nextTick();
   await nextTick();
   await copyDdl();
-  expect(calls.copy).toHaveBeenLastCalledWith("CREATE TABLE Second (id NUMBER);");
+  expect(calls.copy).toHaveBeenLastCalledWith('CREATE TABLE "Owner".Second (id NUMBER);');
 });
 
 it("does not publish a response from the previous open cycle", async () => {
@@ -240,15 +240,56 @@ it("keeps the DDL switches local to the dialog instead of rewriting the editor s
   calls.load.mockResolvedValue({ ddl: "CREATE TABLE First (id NUMBER);" });
   mountDialog();
   await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain("CREATE TABLE"));
-  const before = { includeDdlStorage: calls.settings.includeDdlStorage, compactDdlSql: calls.settings.compactDdlSql, separateDdlIndexes: calls.settings.separateDdlIndexes };
-  for (const option of ["compactDdlSql", "includeDdlStorage", "separateDdlIndexes"]) {
+  const before = { includeDdlStorage: calls.settings.includeDdlStorage, compactDdlSql: calls.settings.compactDdlSql, separateDdlIndexes: calls.settings.separateDdlIndexes, includeDdlSchema: calls.settings.includeDdlSchema };
+  for (const option of ["compactDdlSql", "includeDdlStorage", "separateDdlIndexes", "includeDdlSchema"]) {
     const button = document.querySelector<HTMLButtonElement>(`button[id$="-${option}"]`);
     expect(button, `${option} switch`).not.toBeNull();
     button!.click();
     await nextTick();
   }
   expect(calls.updateSettings).not.toHaveBeenCalled();
-  expect({ includeDdlStorage: calls.settings.includeDdlStorage, compactDdlSql: calls.settings.compactDdlSql, separateDdlIndexes: calls.settings.separateDdlIndexes }).toEqual(before);
+  expect({ includeDdlStorage: calls.settings.includeDdlStorage, compactDdlSql: calls.settings.compactDdlSql, separateDdlIndexes: calls.settings.separateDdlIndexes, includeDdlSchema: calls.settings.includeDdlSchema }).toEqual(before);
+});
+
+it("keeps Oracle schema qualifiers on tables, indexes, constraints, and comments by default and toggles them locally (#15020)", async () => {
+  const oracleDdl = [
+    'CREATE TABLE "SCOTT"."EMP" ("ID" NUMBER, "DEPT_ID" NUMBER, CONSTRAINT "FK_DEPT" FOREIGN KEY ("DEPT_ID") REFERENCES "HR"."DEPT" ("ID"));',
+    'CREATE UNIQUE INDEX "SCOTT"."PK_EMP" ON "SCOTT"."EMP" ("ID");',
+    'ALTER TABLE "SCOTT"."EMP" ADD CONSTRAINT "PK_EMP" PRIMARY KEY ("ID") USING INDEX "SCOTT"."PK_EMP" ENABLE;',
+    'COMMENT ON TABLE "SCOTT"."EMP" IS \'Employees\';',
+    'COMMENT ON COLUMN "SCOTT"."EMP"."ID" IS \'Identifier\';',
+  ].join("\n");
+  calls.load.mockResolvedValueOnce({ ddl: oracleDdl });
+  mountDialog("SCOTT");
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toContain('CREATE TABLE "SCOTT"."EMP"'));
+
+  const displayedWithSchema = document.querySelector("textarea")!.value;
+  expect(displayedWithSchema).toContain('CREATE UNIQUE INDEX "SCOTT"."PK_EMP" ON "SCOTT"."EMP"');
+  expect(displayedWithSchema).toContain('ALTER TABLE "SCOTT"."EMP" ADD CONSTRAINT "PK_EMP" PRIMARY KEY ("ID") USING INDEX "SCOTT"."PK_EMP"');
+  expect(displayedWithSchema).toContain('REFERENCES "HR"."DEPT"');
+  expect(displayedWithSchema).toContain('COMMENT ON TABLE "SCOTT"."EMP"');
+  expect(displayedWithSchema).toContain('COMMENT ON COLUMN "SCOTT"."EMP"."ID"');
+
+  const schemaSwitch = document.querySelector<HTMLButtonElement>('button[id$="-includeDdlSchema"]')!;
+  expect(schemaSwitch.getAttribute("aria-checked")).toBe("true");
+  schemaSwitch.click();
+  await nextTick();
+
+  const displayedWithoutSchema = document.querySelector("textarea")!.value;
+  expect(displayedWithoutSchema).toContain('CREATE TABLE "EMP"');
+  expect(displayedWithoutSchema).toContain('CREATE UNIQUE INDEX "PK_EMP" ON "EMP"');
+  expect(displayedWithoutSchema).toContain('ALTER TABLE "EMP" ADD CONSTRAINT "PK_EMP" PRIMARY KEY ("ID") USING INDEX "PK_EMP"');
+  // Cross-schema foreign key reference must stay intact even when omitting the table's own schema.
+  expect(displayedWithoutSchema).toContain('REFERENCES "HR"."DEPT"');
+  expect(displayedWithoutSchema).toContain('COMMENT ON TABLE "EMP"');
+  expect(displayedWithoutSchema).toContain('COMMENT ON COLUMN "EMP"."ID"');
+  expect(calls.load).toHaveBeenCalledTimes(1);
+  expect(calls.updateSettings).not.toHaveBeenCalled();
+  expect(calls.settings.includeDdlSchema).toBe(true);
+
+  schemaSwitch.click();
+  await nextTick();
+  expect(document.querySelector("textarea")!.value).toBe(displayedWithSchema);
 });
 
 it.each(["service", ""])("keeps explicit owner provenance when opening schema '%s' in a new tab", async (schema) => {
@@ -295,7 +336,7 @@ it("honors default original DDL display mode, lazily formats once, and keeps tog
   calls.format.mockResolvedValue("CREATE TABLE RawFirst (\n  id INT\n);");
   mountDialog();
 
-  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (id INT);"));
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe('CREATE TABLE "Owner".RawFirst (id INT);'));
   expect(calls.format).not.toHaveBeenCalled();
 
   const formattedButton = document.querySelector<HTMLButtonElement>('button[data-ddl-display-mode="formatted"]');
@@ -304,7 +345,7 @@ it("honors default original DDL display mode, lazily formats once, and keeps tog
   expect(originalButton?.getAttribute("aria-pressed")).toBe("true");
 
   formattedButton!.click();
-  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (\n  id INT\n);"));
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe('CREATE TABLE "Owner".RawFirst (\n  id INT\n);'));
   expect(calls.format).toHaveBeenCalledTimes(1);
   expect(calls.load).toHaveBeenCalledTimes(1);
   expect(calls.updateSettings).not.toHaveBeenCalled();
@@ -312,10 +353,10 @@ it("honors default original DDL display mode, lazily formats once, and keeps tog
 
   originalButton!.click();
   await nextTick();
-  expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (id INT);");
+  expect(document.querySelector("textarea")?.value).toBe('CREATE TABLE "Owner".RawFirst (id INT);');
   formattedButton!.click();
   await nextTick();
-  expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (\n  id INT\n);");
+  expect(document.querySelector("textarea")?.value).toBe('CREATE TABLE "Owner".RawFirst (\n  id INT\n);');
   expect(calls.format).toHaveBeenCalledTimes(1);
   expect(calls.load).toHaveBeenCalledTimes(1);
   expect(calls.updateSettings).not.toHaveBeenCalled();
@@ -329,7 +370,7 @@ it("carries the dialog display mode and cached sources into a newly opened DDL t
     return "ddl-from-dialog";
   });
   mountDialog();
-  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe("CREATE TABLE RawFirst (id INT);"));
+  await vi.waitFor(() => expect(document.querySelector("textarea")?.value).toBe('CREATE TABLE "Owner".RawFirst (id INT);'));
 
   const openInTabButton = [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("contextMenu.openDdlInNewTab"));
   expect(openInTabButton).toBeDefined();

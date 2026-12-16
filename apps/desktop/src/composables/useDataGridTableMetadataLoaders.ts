@@ -2,6 +2,7 @@ import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef
 import * as api from "@/lib/backend/api";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { loadObjectDdl, type ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
 import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
@@ -182,7 +183,9 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
       const { ddl } = await loadObjectDdl(request, { force });
       if (requestGeneration !== ddlRequestGeneration) return;
       const formatDialect = sqlFormatDialectForDbType(databaseType);
-      const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, databaseType, includeDatabaseName, sourceDatabase, request.catalog);
+      const keepSchema = supportsDdlSchemaPreference(databaseType) ? true : includeDatabaseName;
+      const explicitSchema = props.tableMeta?.schema || props.schema || undefined;
+      const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, databaseType, keepSchema, sourceDatabase, request.catalog, explicitSchema, quoteIdentifiers, options.connectionStore.connectionIdentifierQuote?.(request.connectionId));
       state.ddlContent.value = quoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, formatDialect);
     } catch (error: any) {
       if (requestGeneration !== ddlRequestGeneration) return;

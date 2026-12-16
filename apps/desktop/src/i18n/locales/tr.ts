@@ -4241,6 +4241,7 @@ export default withEnglishFallback({
     compactDdlSql: "Kompakt SQL",
     includeDdlStorage: "Depolama özellikleri",
     separateDdlIndexes: "Ayrı indeksler",
+    includeDdlSchema: "Şemayı dahil et",
     refreshDdlOnOpen: "Her açılışta yenile",
     refreshDdlOnOpenHint: "Etkinleştirildiğinde DDL her açılışta veritabanından yeniden yüklenir; kapatıldığında önbellekteki veri tercih edilir",
     ddlRefreshFailed: "DDL yenilenemedi: {message}",

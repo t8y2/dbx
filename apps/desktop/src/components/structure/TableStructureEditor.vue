@@ -6,11 +6,11 @@ import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { getStarRocksCapabilities } from "@/lib/table/starrocksCapabilities";
 import { starRocksAlterOptionsFromDdl, starRocksColumnDefinitionLocked, type StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import { getColumnDefaultValuePresets } from "@/lib/table/columnDefaultPresets";
-import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
-import { compactDdlSql } from "@/lib/sql/ddlCompact";
+import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyDdlSchemaQualifier, supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
-import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { DEFAULT_DDL_TEXT_PREFERENCES, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
@@ -378,10 +378,25 @@ const rawDdlContent = ref("");
 const ddlStorageIncluded = ref(settingsStore.editorSettings.includeDdlStorage);
 const ddlCompacted = ref(settingsStore.editorSettings.compactDdlSql);
 const ddlIndexesSeparated = ref(settingsStore.editorSettings.separateDdlIndexes);
-const ddlContent = computed(() => {
-  const sql = applyDdlStoragePreference(rawDdlContent.value, databaseType.value, !ddlStorageIncluded.value);
-  return ddlCompacted.value ? compactDdlSql(sql, databaseType.value) : sql;
-});
+const ddlSchemaIncluded = ref(settingsStore.editorSettings.includeDdlSchema ?? DEFAULT_DDL_TEXT_PREFERENCES.includeDdlSchema);
+const ddlContent = computed(() =>
+  applyDdlTextPreferences(
+    rawDdlContent.value,
+    databaseType.value,
+    {
+      includeDdlStorage: ddlStorageIncluded.value,
+      compactDdlSql: ddlCompacted.value,
+      // Kingbase's editable DDL tab must always retain its schema qualifier (#15579).
+      includeDdlSchema: databaseType.value === "kingbase" ? true : ddlSchemaIncluded.value,
+    },
+    {
+      dialect: sqlFormatDialectForDbType(databaseType.value),
+      schema: props.schema || undefined,
+      quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      identifierQuote: store.connectionIdentifierQuote?.(props.connectionId),
+    },
+  ),
+);
 const ddlLoading = ref(false);
 const ddlLoadError = ref("");
 let ddlLoadRequestId = 0;
@@ -412,13 +427,14 @@ const ddlDirty = computed(() => ddlDraft.value !== null && ddlDraft.value.trim()
 // editor settings, so flipping a switch in another DDL surface (dialog, sidebar
 // panel, data grid) silently changed this tab, and the other way round.
 const ddlPreferences = computed<DdlTextPreferences>({
-  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value }),
+  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value, includeDdlSchema: ddlSchemaIncluded.value }),
   set: (next) => {
     const indexesChanged = ddlIndexesSeparated.value !== next.separateDdlIndexes;
     if (!ddlDirty.value) ddlDraft.value = null;
     ddlStorageIncluded.value = next.includeDdlStorage;
     ddlCompacted.value = next.compactDdlSql;
     ddlIndexesSeparated.value = next.separateDdlIndexes;
+    ddlSchemaIncluded.value = next.includeDdlSchema;
     if (indexesChanged && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) {
       destroyDdlEditor();
       ddlLoadRequestId++;
@@ -448,12 +464,13 @@ function formatStructureDdl(ddl: string): Promise<string> {
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
+      schema: props.schema || undefined,
+      identifierQuote: store.connectionIdentifierQuote?.(props.connectionId),
       // Kingbase can resolve an unqualified DDL target to a system table with
-      // the same name (#15579), so the editable DDL tab must keep the backend's
-      // schema qualifier. `ddlQualifiedPartCount` has no kingbase entry, so
-      // forcing the flag on only skips the stripping pass — no database segment
-      // is ever inserted.
-      includeDatabaseName: databaseType.value === "kingbase" ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      // the same name (#15579), and schema-aware engines keep their schema
+      // qualifier in the formatted baseline so the DDL tab's local "Include
+      // schema" switch can toggle it without reloading (#15020).
+      includeDatabaseName: databaseType.value === "kingbase" || supportsDdlSchemaPreference(databaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
     },
     settingsStore.editorSettings.sqlFormatter,
@@ -3302,6 +3319,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     includeDdlStorage: ddlStorageIncluded.value,
     compactDdlSql: ddlCompacted.value,
     separateDdlIndexes: ddlIndexesSeparated.value,
+    includeDdlSchema: ddlSchemaIncluded.value,
     newTableName: newTableName.value,
     tableComment: tableComment.value,
     originalTableComment: originalTableComment.value,
@@ -3403,6 +3421,14 @@ function restoreDraft(draft: TableStructureEditorDraft) {
     ddlStorageIncluded.value = draft.includeDdlStorage ?? !(draft.excludeDdlStorage ?? false);
     ddlCompacted.value = draft.compactDdlSql ?? false;
     ddlIndexesSeparated.value = draft.separateDdlIndexes ?? false;
+    ddlSchemaIncluded.value =
+      draft.includeDdlSchema ??
+      (databaseType.value === "kingbase" ||
+        applyDdlSchemaQualifier(rawDdlContent.value, {
+          dialect: sqlFormatDialectForDbType(databaseType.value),
+          databaseType: databaseType.value,
+          includeSchema: false,
+        }) !== rawDdlContent.value);
     ddlFetched.value = !ddlNeedsRefresh.value;
   }
   ddlDraft.value = draft.ddlDraft ?? null;
@@ -10988,7 +11014,7 @@ watch(
             </div>
             <template v-else>
               <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-end gap-1.5 rounded-md border bg-background-solid p-1 shadow-sm">
-                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
+                <DdlStorageToggle :database-type="databaseType" :show-schema-toggle="databaseType !== 'kingbase'" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
                   {{ t("structureEditor.resetDdl") }}

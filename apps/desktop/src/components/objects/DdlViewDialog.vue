@@ -2,6 +2,7 @@
 import { Compartment } from "@codemirror/state";
 import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
@@ -71,7 +72,13 @@ const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsSt
 // #16751: seeded from the editor default on open; toggling stays local to this dialog.
 const ddlDisplayMode = ref<DdlDisplayMode>(resolveInitialDdlDisplayMode(settingsStore.editorSettings.ddlDisplayMode, props.databaseType));
 const ddlFormatting = ref(false);
-const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? "") : originalDdlContent.value, props.databaseType, ddlPreferences.value));
+const ddlSchemaContext = computed(() => ({
+  dialect: ddlFormatDialectFor({ formatDialect: props.formatDialect, databaseType: props.databaseType, highlightDialect: props.dialect }),
+  schema: props.schema || undefined,
+  quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+  identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+}));
+const ddlContent = computed(() => applyDdlTextPreferences(ddlDisplayMode.value === "formatted" ? (formattedDdlContent.value ?? "") : originalDdlContent.value, props.databaseType, ddlPreferences.value, ddlSchemaContext.value));
 const ddlWithoutAutoIncrement = computed(() => {
   const databaseType = props.databaseType ?? connectionStore.getConfig(props.connectionId)?.db_type;
   if (databaseType === "mysql" && !props.objectType) return mysqlDdlWithoutAutoIncrementValue(ddlContent.value);
@@ -346,7 +353,11 @@ function formatDialogDdl(ddl: string) {
       databaseType: props.databaseType,
       database: props.database,
       catalog: props.catalog,
-      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      schema: props.schema || undefined,
+      identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      // Schema-aware engines keep qualifiers in the formatted baseline so the
+      // dialog's local "Include schema" switch can toggle them without reloading.
+      includeDatabaseName: supportsDdlSchemaPreference(props.databaseType) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
     },
     settingsStore.editorSettings.sqlFormatter,

@@ -4267,6 +4267,7 @@ export default withEnglishFallback({
     compactDdlSql: "Yığcam SQL",
     includeDdlStorage: "Saxlama atributları",
     separateDdlIndexes: "Ayrı indekslər",
+    includeDdlSchema: "Sxemi daxil et",
     refreshDdlOnOpen: "Hər açılışda yenilə",
     refreshDdlOnOpenHint: "Aktiv olduqda DDL hər açılışda verilənlər bazasından yenidən yüklənir; deaktiv olduqda keşdəki məlumatlara üstünlük verilir",
     ddlRefreshFailed: "DDL yenilənməsi alınmadı: {message}",

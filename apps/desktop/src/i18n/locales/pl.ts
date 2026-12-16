@@ -4648,6 +4648,7 @@ export default withEnglishFallback({
     compactDdlSql: "Zwięzły SQL",
     includeDdlStorage: "Atrybuty przechowywania",
     separateDdlIndexes: "Oddzielne indeksy",
+    includeDdlSchema: "Dołącz schemat",
     refreshDdlOnOpen: "Odśwież przy każdym otwarciu",
     refreshDdlOnOpenHint: "Po włączeniu definicja DDL jest każdorazowo pobierana z bazy przy otwieraniu; po wyłączeniu preferowane są dane z pamięci podręcznej",
     ddlRefreshFailed: "Nie udało się odświeżyć DDL: {message}",

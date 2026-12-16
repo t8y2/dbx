@@ -272,6 +272,7 @@ import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
 const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
+const TriggerParameterFields = defineAsyncComponent(() => import("./TriggerParameterFields.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const store = useConnectionStore();
@@ -2576,8 +2577,6 @@ const filteredIndexRowIds = computed(() => {
 });
 const indexSearchMatchCount = computed(() => (indexSearchText.value.trim() ? filteredIndexRowIds.value.size : 0));
 const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqlserver" ? ["", "CASCADE", "SET NULL", "NO ACTION"] : ["", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"]));
-const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" ? ["AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]));
-const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
 const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
@@ -10653,7 +10652,7 @@ watch(
               {{ t("structureEditor.emptyReadonly") }}
             </div>
             <div v-else class="flex h-full min-h-0 flex-col gap-1.5">
-              <!-- Trigger list (master): compact rows with inline timing/event editors -->
+              <!-- Trigger list (master) -->
               <div v-show="!triggerEditorExpanded || !selectedTrigger" class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[35%]' : 'max-h-full'">
                 <div
                   v-for="trigger in triggers"
@@ -10682,24 +10681,7 @@ watch(
                   <Button v-else variant="ghost" size="sm" :class="structureToolbarButtonClass" :disabled="!canEditTriggerDraft(trigger)" :title="t('structureEditor.triggerName')" @click.stop="startRenameTrigger(trigger)">
                     <Pencil :class="structureIconClass" />
                   </Button>
-                  <Input v-if="isOracleTriggerEditor" v-model="trigger.timing" class="h-[var(--structure-control-height)] w-28 shrink-0 rounded-[6px] px-[var(--structure-control-px)]" :disabled="!canEditTriggerDraft(trigger)" @click.stop />
-                  <Select v-else v-model="trigger.timing" :disabled="!canEditTriggerDraft(trigger)">
-                    <SelectTrigger class="w-28 shrink-0" @click.stop>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="timing in triggerTimingOptions" :key="timing" :value="timing">{{ timing }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Input v-if="isOracleTriggerEditor || isSqlServerTriggerEditor" v-model="trigger.event" class="h-[var(--structure-control-height)] w-28 shrink-0 rounded-[6px] px-[var(--structure-control-px)]" :disabled="!canEditTriggerDraft(trigger)" @click.stop />
-                  <Select v-else v-model="trigger.event" :disabled="!canEditTriggerDraft(trigger)">
-                    <SelectTrigger class="w-24 shrink-0" @click.stop>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="event in triggerEventOptions" :key="event" :value="event">{{ event }}</SelectItem>
-                    </SelectContent>
-                  </Select>
+                  <span class="max-w-[45%] truncate font-mono text-muted-foreground" :title="[trigger.timing, trigger.event].join(' / ')">{{ [trigger.timing, trigger.event].join(" / ") }}</span>
                   <Button
                     v-if="supportsTriggerEnableToggle && trigger.enabled !== undefined"
                     variant="outline"
@@ -10734,6 +10716,16 @@ watch(
                   <Button v-if="exactOracleTriggerMetadata(selectedTrigger.original)" variant="outline" size="sm" class="ml-auto shrink-0 font-sans" :disabled="saving || triggersLoading" @click="openTriggerFullSource(selectedTrigger)">{{ t("oracleTrigger.editFullSource") }}</Button>
                   <Button v-if="triggerSourceRefreshRequired.has(selectedTrigger.id)" variant="outline" size="sm" class="shrink-0 font-sans" :disabled="saving || triggersLoading" @click="reloadTriggerDraftAfterSource(selectedTrigger)">{{ t("oracleTrigger.refreshDraft") }}</Button>
                 </div>
+                <TriggerParameterFields
+                  v-show="!triggerEditorExpanded"
+                  :key="selectedTrigger.id"
+                  v-model:timing="selectedTrigger.timing"
+                  v-model:event="selectedTrigger.event"
+                  :dialect="databaseType === 'dameng' ? 'dameng' : structureDialect"
+                  :view="tableType === 'view'"
+                  :disabled="!canEditTriggerDraft(selectedTrigger)"
+                  class="mt-2"
+                />
                 <TriggerStatementEditor :key="selectedTrigger.id" v-model="selectedTrigger.statement" v-model:expanded="triggerEditorExpanded" :database-type="databaseType" :syntax-dialect="codeMirrorSqlDialectForConnection(connection)" :read-only="!canEditTriggerDraft(selectedTrigger)" />
               </div>
             </div>

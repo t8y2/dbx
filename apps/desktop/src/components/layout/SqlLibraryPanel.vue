@@ -1185,7 +1185,7 @@ async function moveFilesToFolder(fileIds: string[], folderId?: string) {
   }
 }
 
-async function openFile(file: SavedSqlFile, targetMode?: SavedSqlOpenTargetMode, reveal?: { line: number; column?: number }) {
+async function openFile(file: SavedSqlFile, targetMode?: SavedSqlOpenTargetMode, reveal?: { line: number; column?: number }, executeAfterOpen = false) {
   if (suppressNextRowClick.value) return;
   const loadedFile = await savedSqlStore.ensureFileContent(file.id);
   if (!loadedFile) return;
@@ -1194,6 +1194,30 @@ async function openFile(file: SavedSqlFile, targetMode?: SavedSqlOpenTargetMode,
   const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? loadedFile.connectionId;
   if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
   void savedSqlStore.recordFileUsage(loadedFile.id);
+  if (executeAfterOpen) await executeSavedSqlFile(loadedFile, tabId);
+}
+
+async function executeSavedSqlFile(file: SavedSqlFile, tabId: string) {
+  await nextTick();
+  const tab = queryStore.tabs.find((item) => item.id === tabId);
+  const sql = tab?.sql?.trim() ? tab.sql : file.sql;
+  if (!sql.trim()) {
+    toast(t("sqlLibrary.executeEmpty"), 3000);
+    return;
+  }
+  if (!tab?.connectionId) {
+    toast(t("sqlLibrary.executeNoConnection"), 5000);
+    return;
+  }
+  try {
+    await queryStore.executeCurrentSql(sql, { tabId });
+  } catch (error) {
+    toast(t("sqlLibrary.executeFailed", { message: savedSqlErrorMessage(error, t) }), 5000);
+  }
+}
+
+function executeFile(file: SavedSqlFile) {
+  void openFile(file, "saved", undefined, true);
 }
 
 function handleMatchClick(file: SavedSqlFile, match: SavedSqlLineMatch) {
@@ -1526,6 +1550,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
   if ("sql" in target) {
     return [
       { label: t("savedSql.open"), action: () => openFile(target), icon: FileText },
+      { label: t("sqlLibrary.executeSql"), action: () => executeFile(target), icon: Play },
       {
         label: t("sqlLibrary.openInCurrentDatabase"),
         action: () => openFile(target, "current"),
@@ -2109,6 +2134,18 @@ defineExpose({
                     />
                   </template>
                   <span v-else class="dbx-sql-library-drag-label min-w-0 flex-1 truncate" :title="fileTitleLabel(row.file)" :style="fileTitleStyle(row.file)">{{ row.file.name }}</span>
+                  <LightTooltip v-if="!isRenamingFile(row.file.id)" :text="t('sqlLibrary.executeSql')" side="left" :delay="0" :close-delay="0" nowrap>
+                    <button
+                      type="button"
+                      data-no-drag="true"
+                      class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      :aria-label="t('sqlLibrary.executeSql')"
+                      @mousedown.stop
+                      @click.stop="executeFile(row.file)"
+                    >
+                      <Play class="h-3 w-3" />
+                    </button>
+                  </LightTooltip>
                   <span v-if="connectionColor(row.file.connectionId)" data-sql-library-connection-color class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.file.connectionId) }" aria-hidden="true" />
                   <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
                 </div>

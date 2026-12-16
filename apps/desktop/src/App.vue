@@ -282,6 +282,7 @@ const PluginWorkbenchTab = defineAsyncComponent(() => import("@/components/plugi
 const QueryHistory = defineAsyncComponent(() => import("@/components/editor/QueryHistory.vue"));
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
 const SqlLibraryPanel = defineAsyncComponent(() => import("@/components/layout/SqlLibraryPanel.vue"));
+const SavedSqlFavoritesPanel = defineAsyncComponent(() => import("@/components/layout/SavedSqlFavoritesPanel.vue"));
 const SqlFilesBookmarksDock = defineAsyncComponent(() => import("@/components/layout/SqlFilesBookmarksDock.vue"));
 const DriverStorePage = defineAsyncComponent(() => import("@/components/config/DriverStoreDialog.vue"));
 const PluginCenterPage = defineAsyncComponent(() => import("@/components/plugins/PluginContributionsPanel.vue"));
@@ -594,6 +595,11 @@ const isAiPanelMaximized = ref(false);
 const isHistoryPanelMaximized = ref(false);
 const isZenMode = ref(false);
 const showSqlLibraryPanel = ref(safeLocalStorageGet("dbx-sql-library-open") === "true");
+type SqlLibraryPanelView = "library" | "favorites";
+const sqlLibraryPanelView = ref<SqlLibraryPanelView>(safeLocalStorageGet("dbx-sql-library-view") === "library" ? "library" : "favorites");
+watch(sqlLibraryPanelView, (view) => {
+  if (!isDetachedWindowContext) safeLocalStorageSet("dbx-sql-library-view", view);
+});
 const sqlLibraryLocateRequest = ref<{ id: number; fileId: string } | null>(null);
 let sqlLibraryLocateRequestId = 0;
 watch(
@@ -4326,9 +4332,20 @@ function finishSqlFileLocate(requestId: number) {
   if (sqlFileLocateRequest.value?.id === requestId) sqlFileLocateRequest.value = null;
 }
 
+function openSavedSqlExplorer() {
+  sqlLibraryPanelView.value = "favorites";
+  openRightSidebarPanel("sqlLibrary");
+}
+
+function toggleSqlLibraryPanel() {
+  if (!showSqlLibraryPanel.value) sqlLibraryPanelView.value = "library";
+  toggleRightSidebarPanel("sqlLibrary");
+}
+
 function locateSqlLibraryFile(tab: QueryTab) {
   if (!tab.savedSqlId || isDetachedWindowContext) return;
   isZenMode.value = false;
+  sqlLibraryPanelView.value = "library";
   openRightSidebarPanel("sqlLibrary");
   sqlLibraryLocateRequest.value = { id: ++sqlLibraryLocateRequestId, fileId: tab.savedSqlId };
 }
@@ -6179,7 +6196,8 @@ onUnmounted(() => {
           @set-theme-mode="setThemeMode"
           @toggle-ai="toggleRightSidebarPanel('ai')"
           @toggle-history="toggleRightSidebarPanel('history')"
-          @toggle-sql-library="toggleRightSidebarPanel('sqlLibrary')"
+          @toggle-sql-library="toggleSqlLibraryPanel"
+          @open-saved-sql-explorer="openSavedSqlExplorer"
           @toggle-sql-file-panel="toggleSqlFilesPanel"
           @open-bookmarks="openBookmarksPanel"
           @open-github="openGitHub"
@@ -6610,7 +6628,8 @@ onUnmounted(() => {
           >
             <div class="h-full min-h-0 overflow-hidden rounded-[inherit]" @mousedown="rememberAuxiliarySearchSurface('sqlLibrary')">
               <div data-sql-library-panel class="h-full min-h-0">
-                <SqlLibraryPanel :locate-request="sqlLibraryLocateRequest" @locate-handled="finishSqlLibraryLocate" @close="closeRightSidebarPanel('sqlLibrary')" />
+                <SavedSqlFavoritesPanel v-if="sqlLibraryPanelView === 'favorites'" @close="closeRightSidebarPanel('sqlLibrary')" />
+                <SqlLibraryPanel v-else :locate-request="sqlLibraryLocateRequest" @locate-handled="finishSqlLibraryLocate" @close="closeRightSidebarPanel('sqlLibrary')" />
               </div>
             </div>
             <div class="panel-resize-handle panel-resize-handle--left" @pointerdown="startSqlLibraryResize" />

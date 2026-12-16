@@ -1,5 +1,5 @@
 export const TOOLBAR_ITEM_GROUPS = {
-  primary: ["newConnection", "newQuery", "dataTransfer", "driverManager", "pluginCenter"],
+  primary: ["newConnection", "newQuery", "savedSqlExplorer", "dataTransfer", "driverManager", "pluginCenter"],
   menu: ["recentClosedTabs", "openSql", "sqlFile", "schemaDiff", "dataCompare", "databaseBackups", "mcpSettings"],
   right: ["checkUpdates", "immediateSync", "alwaysOnTop", "exportProgress", "sqlLibrary", "sqlFileTree", "history", "ai", "theme", "github"],
   controls: ["settings", "logout"],

@@ -1432,6 +1432,7 @@ export interface EditorSettings {
 export interface ToolbarItems {
   newConnection: boolean;
   newQuery: boolean;
+  savedSqlExplorer: boolean;
   openSql: boolean;
   recentClosedTabs: boolean;
   pinnedMenuItems: ToolbarMenuItemKey[];
@@ -1465,6 +1466,7 @@ export interface ToolbarItems {
 export const DEFAULT_TOOLBAR_ITEMS: ToolbarItems = {
   newConnection: true,
   newQuery: true,
+  savedSqlExplorer: true,
   openSql: true,
   recentClosedTabs: true,
   pinnedMenuItems: [],
@@ -2294,6 +2296,7 @@ function normalizeToolbarItems(items: Partial<ToolbarItems> | undefined): Toolba
   return {
     newConnection: items.newConnection ?? defaults.newConnection,
     newQuery: items.newQuery ?? defaults.newQuery,
+    savedSqlExplorer: items.savedSqlExplorer ?? defaults.savedSqlExplorer,
     openSql: items.openSql ?? defaults.openSql,
     recentClosedTabs: items.recentClosedTabs ?? defaults.recentClosedTabs,
     pinnedMenuItems: normalizePinnedToolbarMenuItems(items.pinnedMenuItems),

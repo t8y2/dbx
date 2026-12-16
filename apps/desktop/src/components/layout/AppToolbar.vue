@@ -107,6 +107,7 @@ const emit = defineEmits<{
   "new-connection": [];
   "new-query": [];
   "open-sql-editor-file": [];
+  "open-saved-sql-explorer": [];
   "set-theme-mode": [mode: AppThemeMode];
   "toggle-ai": [];
   "toggle-history": [];
@@ -784,6 +785,7 @@ type ToolbarMenuItem = LightDropdownItem & { action: () => void };
 const toolbarMenuItemKeys: Record<string, string> = {
   "recent-closed-tabs": "recentClosedTabs",
   "open-sql-editor-file": "openSql",
+  "saved-sql-explorer": "savedSqlExplorer",
   transfer: "dataTransfer",
   "driver-store": "driverManager",
   "plugin-center": "pluginCenter",
@@ -822,6 +824,15 @@ function buildToolbarMenuItems(includeVisiblePrimaryItems: boolean): ToolbarMenu
       label: t("toolbar.openSql"),
       icon: FolderOpen,
       action: () => emit("open-sql-editor-file"),
+      disabled: false,
+    });
+  }
+  if (includeVisiblePrimaryItems || !toolbarItems.value.savedSqlExplorer) {
+    items.push({
+      value: "saved-sql-explorer",
+      label: t("savedSql.explorerMenu"),
+      icon: BookMarked,
+      action: () => emit("open-saved-sql-explorer"),
       disabled: false,
     });
   }
@@ -1020,6 +1031,10 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
         </TooltipTrigger>
         <TooltipContent>{{ newQueryTooltip }}</TooltipContent>
       </Tooltip>
+      <Button data-toolbar-item="savedSqlExplorer" v-if="toolbarKey === 'savedSqlExplorer' && !toolbarCollapsed && toolbarItems.savedSqlExplorer !== false" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'bg-accent': showSqlLibrary }]" @click="emit('open-saved-sql-explorer')">
+        <BookMarked class="h-3.5 w-3.5" />
+        <span :class="toolbarTextLabelClass">{{ t("savedSql.explorerMenu") }}</span>
+      </Button>
       <Button data-toolbar-item="dataTransfer" v-if="toolbarKey === 'dataTransfer' && !toolbarCollapsed && toolbarItems.dataTransfer" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('open-transfer')" :disabled="!hasConnections">
         <ArrowLeftRight class="h-3.5 w-3.5" />
         <span :class="toolbarTextLabelClass">{{ t("transfer.dataTransfer") }}</span>

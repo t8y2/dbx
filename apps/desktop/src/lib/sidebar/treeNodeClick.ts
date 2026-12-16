@@ -147,11 +147,11 @@ export function objectBrowserFilterForGroupNode(type: TreeNodeType, tableName?: 
   return groupNodeObjectBrowserFilters[type];
 }
 
-/** 该行是否提供行内「浏览」入口：连接行按该连接打开数据库浏览器，模式行按行定位库，
- *  对象分组行额外定位分类。数据库行不提供入口（库级只负责展开/连接）。
+/** 该行是否提供行内「浏览」入口：连接行按该连接打开数据库浏览器，数据库行与模式行按行定位库，
+ *  对象分组行额外定位分类。
  *  行内按钮与行上的 Enter 共用这一个判断，保证鼠标与键盘的行为一致。 */
 export function rowOpensObjectBrowser(type: TreeNodeType, tableName?: string | null): boolean {
-  return type === "connection" || type === "schema" || objectBrowserFilterForGroupNode(type, tableName) !== undefined;
+  return type === "connection" || type === "database" || type === "schema" || objectBrowserFilterForGroupNode(type, tableName) !== undefined;
 }
 
 export function objectSourceKindForTreeNode(type: TreeNodeType): ObjectSourceKind | null {

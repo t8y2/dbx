@@ -141,11 +141,11 @@ describe("treeNodeClick", () => {
     expect(treeNodeRowDoubleClickAction("connection", false, "double", false, "postgres", true)).toBe("none");
   });
 
-  it("offers the inline browser entry on connection, schema and object group rows only", () => {
+  it("offers the inline browser entry on connection, database, schema and object group rows only", () => {
     expect(rowOpensObjectBrowser("connection")).toBe(true);
+    expect(rowOpensObjectBrowser("database")).toBe(true);
     expect(rowOpensObjectBrowser("schema")).toBe(true);
     expect(rowOpensObjectBrowser("group-tables")).toBe(true);
-    expect(rowOpensObjectBrowser("database")).toBe(false);
     expect(rowOpensObjectBrowser("table")).toBe(false);
     expect(rowOpensObjectBrowser("group-triggers", "orders")).toBe(false);
   });

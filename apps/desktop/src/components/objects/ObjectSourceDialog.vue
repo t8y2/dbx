@@ -164,6 +164,10 @@ const createScopes = computed(() =>
 let loadedSourceKey = "";
 /** May differ from props.objectType after PROCEDURE/FUNCTION/PACKAGE fallback resolution. */
 const resolvedObjectType = ref<ObjectSourceKind>(props.objectType);
+// Owner the backend actually read for the non-trigger path. Oracle family reads can settle on a
+// different dictionary spelling than the one requested (quoted "app" vs APP), and the DDL shown in
+// the editor plus the save/export target must be the object that was read.
+const resolvedObjectOwner = ref("");
 let loadSerial = 0;
 let sourceIdentity: SourceIdentitySnapshot | undefined;
 onBeforeUnmount(() => {
@@ -244,6 +248,7 @@ async function loadSource(nextEditing = props.initialEditing && canEdit.value, r
   error.value = "";
   saveError.value = "";
   routineMetadata.value = null;
+  resolvedObjectOwner.value = "";
   triggerSnapshot.value = undefined;
   triggerSourceIssue.value = "";
   if (!keepDraft) triggerResult.value = undefined;
@@ -284,15 +289,17 @@ async function loadSource(nextEditing = props.initialEditing && canEdit.value, r
     const { source: result, objectType: resolvedType } = await loadObjectSourceWithRoutineFallback(api.getObjectSource, target.connectionId, target.database, schema, target.name, target.objectType, target.signature, target.relationName);
     if (serial !== loadSerial) return;
     const editableAllowed = result.editable !== false;
+    const resolvedOwner = result.schema?.trim() || schema;
     const editable = await buildEditableObjectSource({
       databaseType: target.databaseType,
       objectType: resolvedType,
-      schema,
+      schema: resolvedOwner,
       name: target.name,
       source: result.source,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(target.connectionId),
     });
     if (serial !== loadSerial) return;
+    resolvedObjectOwner.value = resolvedOwner;
     resolvedObjectType.value = resolvedType;
     const isRoutine = resolvedType === "PROCEDURE" || resolvedType === "FUNCTION";
     routineMetadata.value = !isRoutine ? null : result.routine_parameters !== undefined ? jdbcRoutineMetadata(result.routine_parameters) : target.databaseType === "xugu" ? xuguRoutineMetadataFromDefinition(result.source) : null;
@@ -340,7 +347,7 @@ function buildDialogExportPayload(): ObjectSourceSavePayload | undefined {
     connectionId: props.connectionId,
     database: props.database,
     catalog: props.catalog,
-    schema: triggerOwner.value || props.schema || props.database,
+    schema: resolvedObjectOwner.value || triggerOwner.value,
     name: triggerName.value || props.name,
     objectType: resolvedObjectType.value,
     signature: props.signature,
@@ -419,7 +426,9 @@ async function saveSource() {
     name = props.name;
   const objectType = resolvedObjectType.value,
     serial = loadSerial;
-  const schema = props.schema || props.database;
+  // Save against the owner the backend actually read (Oracle family fallbacks can settle on a
+  // different dictionary spelling), otherwise the rewritten DDL header would target another object.
+  const schema = resolvedObjectOwner.value || props.schema || props.database;
   saving.value = true;
   saveError.value = "";
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;

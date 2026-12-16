@@ -117,6 +117,7 @@ export default withEnglishFallback({
     zoomOut: "Pomniejsz",
     fit: "Dopasuj graf",
     layout: "Rozmieść elementy",
+    connectResultNodes: "Połącz węzły wyniku",
     exportPng: "Eksportuj PNG",
     clearSelection: "Wyczyść zaznaczenie",
     save: "Zapisz",

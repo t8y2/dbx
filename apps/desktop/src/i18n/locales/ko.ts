@@ -469,6 +469,7 @@ export default withEnglishFallback({
     zoomOut: "축소",
     fit: "그래프 맞춤",
     layout: "다시 배치",
+    connectResultNodes: "결과 노드 연결",
     exportPng: "PNG 내보내기",
     clearSelection: "선택 해제",
     save: "저장",

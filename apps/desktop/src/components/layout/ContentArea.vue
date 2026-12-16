@@ -1150,6 +1150,42 @@ async function expandGraphNode(node: GraphNode): Promise<GraphResult | undefined
   if (response.execution_error) throw new Error(response.error?.detail ?? t("graph.unavailable"));
   return extractGraphCells(response).graph_data;
 }
+
+async function connectGraphNodes(nodes: readonly GraphNode[]): Promise<GraphEdge[] | undefined> {
+  const adapter = activeGraphAdapter.value;
+  const tab = props.activeTab;
+  const result = tab.result;
+  const connectionId = activeResultConnectionId.value;
+  const database = activeEffectiveDatabaseType.value === "neo4j" ? (activeResultDatabase.value ?? "") : activeResultDatabase.value;
+  const generation = tab.resultViewGeneration;
+  const sourceKey = graphViewKey.value;
+  if (!adapter?.buildConnectNodes || !connectionId || database === undefined || (activeEffectiveDatabaseType.value !== "neo4j" && !database)) return undefined;
+  const statement = adapter.buildConnectNodes(nodes);
+  if (!statement) return [];
+  const maxRows = adapter.connectMaxEdges ?? 2000;
+  const isCurrent = () => props.activeTab === tab && graphViewKey.value === sourceKey && (generation !== undefined ? !!tab.result?.graph_data : tab.result === result);
+  let usedFallback = false;
+  let response: QueryResult;
+  try {
+    response = await api.executeQuery(connectionId, database, statement, undefined, undefined, { maxRows });
+  } catch (cause) {
+    if (!isCurrent()) return undefined;
+    const fallback = adapter.buildConnectNodesFallback?.(nodes, cause);
+    if (!fallback) throw cause;
+    usedFallback = true;
+    response = await api.executeQuery(connectionId, database, fallback, undefined, undefined, { maxRows });
+  }
+  if (!isCurrent()) return undefined;
+  if (response.execution_error) {
+    const detail = response.error?.detail ?? t("graph.unavailable");
+    const fallback = !usedFallback ? adapter.buildConnectNodesFallback?.(nodes, detail) : undefined;
+    if (!fallback) throw new Error(detail);
+    response = await api.executeQuery(connectionId, database, fallback, undefined, undefined, { maxRows });
+    if (!isCurrent()) return undefined;
+    if (response.execution_error) throw new Error(response.error?.detail ?? t("graph.unavailable"));
+  }
+  return extractGraphCells(response).graph_data?.edges ?? [];
+}
 let standaloneResultToolbarResizeObserver: ResizeObserver | undefined;
 
 function updateStandaloneResultToolbarDimensions() {
@@ -3314,6 +3350,7 @@ defineExpose({
               :read-only="connectionIsEffectivelyReadOnly(activeResultConnection)"
               :save-property="saveGraphProperty"
               :expand-node="expandGraphNode"
+              :connect-nodes="activeGraphAdapter?.buildConnectNodes ? connectGraphNodes : undefined"
             />
 
             <div v-else-if="activeOutputView === 'summary'" class="flex flex-1 min-h-0 min-w-0 overflow-auto bg-background">

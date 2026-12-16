@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import cytoscape, { type Core, type ElementDefinition } from "cytoscape";
 import fcose from "cytoscape-fcose";
-import { Download, EyeOff, Focus, Maximize2, Network, Pin, RotateCcw, Search, Save, X, ZoomIn, ZoomOut } from "@lucide/vue";
+import { Download, EyeOff, Focus, Link2, Loader2, Maximize2, Network, Pin, RotateCcw, Search, Save, X, ZoomIn, ZoomOut } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "vue-i18n";
@@ -18,6 +18,7 @@ const props = defineProps<{
   readOnly?: boolean;
   saveProperty?: (entity: GraphNode | GraphEdge, property: GraphProperty, value: string | boolean) => Promise<GraphProperty | undefined>;
   expandNode?: (node: GraphNode) => Promise<GraphResult | undefined>;
+  connectNodes?: (nodes: readonly GraphNode[]) => Promise<GraphEdge[] | undefined>;
 }>();
 
 const { t } = useI18n();
@@ -26,23 +27,51 @@ const MAX_VISIBLE_EDGES = 2000;
 const canvas = ref<HTMLDivElement>();
 const query = ref("");
 const showRecords = ref(false);
+const connectResultNodes = ref(true);
 const hidden = ref<Set<string>>(new Set());
 const pinned = ref<Set<string>>(new Set());
 const expanded = ref<GraphResult>();
+const connectedEdges = ref<GraphEdge[]>([]);
 const selectedId = ref("");
 const selectedKind = ref<"node" | "edge">("node");
 const editing = ref("");
 const draft = ref<string | boolean>("");
 const busy = ref(false);
+const connecting = ref(false);
 const error = ref("");
+const connectError = ref("");
 let cy: Core | undefined;
 let observer: ResizeObserver | undefined;
 let themeObserver: MutationObserver | undefined;
 let lastNodeTap = { id: "", at: 0 };
 let disposed = false;
 let graphRevision = 0;
+let connectRequestId = 0;
+let connectedSignature = "";
+let hasEdgeLayout = props.graph.edges.length > 0;
 
-const graph = computed(() => mergeGraphResults(props.graph, expanded.value) ?? props.graph);
+const baseGraph = computed(() => mergeGraphResults(props.graph, expanded.value) ?? props.graph);
+const graph = computed(() => {
+  if (!connectResultNodes.value || !connectedEdges.value.length) return baseGraph.value;
+  const nodeIds = new Set(baseGraph.value.nodes.map((node) => node.id));
+  const existingEdgeIds = new Set(baseGraph.value.edges.map((edge) => edge.id));
+  const extraEdges = connectedEdges.value.filter((edge) => !existingEdgeIds.has(edge.id) && nodeIds.has(edge.source) && nodeIds.has(edge.target));
+  if (!extraEdges.length) return baseGraph.value;
+  return { nodes: baseGraph.value.nodes, edges: [...baseGraph.value.edges, ...extraEdges], cells: baseGraph.value.cells };
+});
+const connectSignature = computed(() => {
+  if (!props.connectNodes) return "";
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const node of baseGraph.value.nodes) {
+    const key = node.vid?.value ? `${node.vid.type}\u0000${node.vid.value}` : node.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+    if (keys.length >= MAX_VISIBLE_NODES) break;
+  }
+  return keys.join("\u0001");
+});
 const visibleNodes = computed(() => graph.value.nodes.filter((node) => !hidden.value.has(node.id)).slice(0, MAX_VISIBLE_NODES));
 const visibleNodeIds = computed(() => new Set(visibleNodes.value.map((node) => node.id)));
 const visibleEdges = computed(() => graph.value.edges.filter((edge) => visibleNodeIds.value.has(edge.source) && visibleNodeIds.value.has(edge.target) && !hidden.value.has(edge.id)).slice(0, MAX_VISIBLE_EDGES));
@@ -241,13 +270,66 @@ async function expand() {
     if (!isCurrent()) return;
     // Neighbor-query rows do not belong to the original result table.
     expanded.value = mergeGraphResults(expanded.value, result ? { ...result, cells: [] } : undefined);
+    hasEdgeLayout = true;
     await nextTick();
-    if (isCurrent()) renderGraph(true);
+    if (isCurrent()) {
+      renderGraph(true);
+      void syncConnectedEdges();
+    }
   } catch (cause) {
     if (isCurrent()) error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     if (isCurrent()) busy.value = false;
   }
+}
+
+async function syncConnectedEdges() {
+  if (!props.connectNodes || !connectResultNodes.value) return;
+  const signature = connectSignature.value;
+  if (!signature || signature === connectedSignature) return;
+  const nodes = baseGraph.value.nodes.slice(0, MAX_VISIBLE_NODES);
+  const revision = graphRevision;
+  const requestId = ++connectRequestId;
+  const isCurrent = () => !disposed && graphRevision === revision && connectRequestId === requestId;
+  connecting.value = true;
+  connectError.value = "";
+  try {
+    const edges = await props.connectNodes(nodes);
+    if (!isCurrent() || edges === undefined) return;
+    connectedSignature = signature;
+    const prevVisibleEdgeIds = visibleEdges.value.map((edge) => edge.id).join("\u0000");
+    connectedEdges.value = edges;
+    const nextVisibleEdgeIds = visibleEdges.value.map((edge) => edge.id).join("\u0000");
+    if (nextVisibleEdgeIds !== prevVisibleEdgeIds) {
+      const keepPositions = hasEdgeLayout || pinned.value.size > 0;
+      if (visibleEdges.value.length > 0) hasEdgeLayout = true;
+      await nextTick();
+      if (isCurrent()) renderGraph(keepPositions);
+    }
+  } catch (cause) {
+    if (isCurrent()) connectError.value = cause instanceof Error ? cause.message : String(cause);
+  } finally {
+    if (isCurrent()) connecting.value = false;
+  }
+}
+
+function toggleConnectResultNodes() {
+  connectResultNodes.value = !connectResultNodes.value;
+  connectError.value = "";
+  if (!connectResultNodes.value) {
+    connectRequestId++;
+    connecting.value = false;
+    if (selectedKind.value === "edge" && selectedId.value && !graph.value.edges.some((edge) => edge.id === selectedId.value)) {
+      selectedId.value = "";
+    }
+    renderGraph(true);
+    return;
+  }
+  if (connectSignature.value && connectSignature.value === connectedSignature) {
+    renderGraph(true);
+    return;
+  }
+  void syncConnectedEdges();
 }
 
 function canEdit(property: GraphProperty): boolean {
@@ -317,18 +399,29 @@ watch(
       })();
     if (!appended) {
       graphRevision++;
+      connectRequestId++;
       busy.value = false;
+      connecting.value = false;
       expanded.value = undefined;
+      connectedEdges.value = [];
+      connectedSignature = "";
+      hasEdgeLayout = next.edges.length > 0;
       selectedId.value = "";
       editing.value = "";
       error.value = "";
+      connectError.value = "";
       lastNodeTap = { id: "", at: 0 };
       hidden.value = new Set();
       pinned.value = new Set();
+    } else {
+      hasEdgeLayout = true;
     }
     const revision = graphRevision;
     void nextTick(() => {
-      if (!disposed && graphRevision === revision) renderGraph(appended);
+      if (!disposed && graphRevision === revision) {
+        renderGraph(appended);
+        void syncConnectedEdges();
+      }
     });
   },
   { flush: "sync" },
@@ -339,6 +432,7 @@ watch(selectedId, () => {
 });
 onMounted(() => {
   renderGraph();
+  void syncConnectedEdges();
   if (canvas.value && typeof ResizeObserver !== "undefined") {
     observer = new ResizeObserver(() => {
       requestAnimationFrame(() => {
@@ -374,6 +468,10 @@ onBeforeUnmount(() => {
       <Button size="icon" variant="ghost" class="h-7 w-7" :title="t('graph.zoomOut')" :aria-label="t('graph.zoomOut')" @click="cy?.zoom(cy.zoom() / 1.2)"><ZoomOut class="h-4 w-4" /></Button>
       <Button size="icon" variant="ghost" class="h-7 w-7" :title="t('graph.fit')" :aria-label="t('graph.fit')" @click="cy?.fit(undefined, 40)"><Maximize2 class="h-4 w-4" /></Button>
       <Button size="icon" variant="ghost" class="h-7 w-7" :title="t('graph.layout')" :aria-label="t('graph.layout')" @click="relayout"><RotateCcw class="h-4 w-4" /></Button>
+      <Button v-if="connectNodes" size="icon" :variant="connectResultNodes ? 'secondary' : 'ghost'" class="h-7 w-7" data-graph-connect-nodes :title="t('graph.connectResultNodes')" :aria-label="t('graph.connectResultNodes')" :aria-pressed="connectResultNodes" @click="toggleConnectResultNodes">
+        <Loader2 v-if="connecting" class="h-4 w-4 animate-spin" />
+        <Link2 v-else class="h-4 w-4" />
+      </Button>
       <Button size="icon" variant="ghost" class="h-7 w-7" :title="t('graph.records')" :aria-label="t('graph.records')" :aria-pressed="showRecords" @click="showRecords = !showRecords"><Focus class="h-4 w-4" /></Button>
       <Button size="icon" variant="ghost" class="h-7 w-7" :title="t('graph.exportPng')" :aria-label="t('graph.exportPng')" @click="exportImage"><Download class="h-4 w-4" /></Button>
     </div>
@@ -437,7 +535,7 @@ onBeforeUnmount(() => {
         <div v-else class="flex h-24 items-center justify-center text-xs text-muted-foreground">
           {{ visibleNodes.length }}<template v-if="graph.nodes.length > visibleNodes.length">/{{ graph.nodes.length }}</template> {{ t("graph.nodes") }} · {{ visibleEdges.length }}<template v-if="graph.edges.length > visibleEdges.length">/{{ graph.edges.length }}</template> {{ t("graph.edges") }}
         </div>
-        <div v-if="error" role="alert" class="break-words px-3 py-2 text-xs text-destructive">{{ error }}</div>
+        <div v-if="error || connectError" role="alert" class="break-words px-3 py-2 text-xs text-destructive">{{ error || connectError }}</div>
         <div v-if="hidden.size" class="border-t px-2 py-1">
           <Button size="sm" variant="ghost" class="h-7 text-xs" @click="restoreHidden">{{ t("graph.restoreHidden") }}</Button>
         </div>

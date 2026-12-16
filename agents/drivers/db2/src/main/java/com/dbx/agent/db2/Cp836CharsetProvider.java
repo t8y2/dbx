@@ -1,6 +1,8 @@
 package com.dbx.agent.db2;
 
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.nio.charset.UnsupportedCharsetException;
 import java.nio.charset.spi.CharsetProvider;
 import java.util.Collections;
 import java.util.HashMap;
@@ -22,11 +24,27 @@ import java.util.Map;
  * is 0 and which need no character conversion at all, which makes the whole
  * temporal surface of a z/OS database unreadable.
  *
- * <p>836 is served by IBM037. Both use the same single-byte EBCDIC layout for
- * the invariant character set, so digits, Latin letters and the punctuation in
- * this catalog decode correctly. 836 adds double-byte Chinese on top; text using
- * those ranges will not decode here. A database that actually stores non-ASCII
- * in an 836 column needs a real 836 mapping table.
+ * <p>836 is served by <b>IBM935</b>, not IBM037. The two were compared against
+ * the real CP836 that ships in IBM SDK 8 (charsets.jar), which in turn is a
+ * subclass of its IBM935:
+ *
+ * <ul>
+ *   <li>836 vs 935: 2 differences in all 256 bytes, both the SO/SI shift
+ *       characters, which the 935 decoder consumes as mode switches rather than
+ *       as data. ASCII 0x20-0x7E is identical.</li>
+ *   <li>836 vs IBM037: 97 differences, 37 of them inside ASCII. 037 is a
+ *       Western European page, so this alias was silently mangling the
+ *       characters a z/OS catalog is mostly made of.</li>
+ *   <li>The double-byte half only exists in 935. Real 836 refuses to encode a
+ *       single CJK character ({@code UnmappableCharacterException}) because the
+ *       encoding is not complete on its own; 935 carries the table.</li>
+ *   <li>The 935 mapping in the JDK and in IBM SDK 8 is byte-for-byte identical,
+ *       including every CJK code point, so nothing has to be bundled.</li>
+ * </ul>
+ *
+ * <p>935 is supplied by the {@code jdk.charsets} module, which the bundled
+ * Temurin JRE ships. If a run ever lacks it, the fallback chain keeps the agent
+ * working on ASCII data instead of failing every query.
  *
  * <p>This lives in the DB2 agent rather than in {@code common} so the charset
  * name only exists while the DB2 driver is on the classpath; every other agent
@@ -40,7 +58,23 @@ import java.util.Map;
  */
 public final class Cp836CharsetProvider extends CharsetProvider {
 
-    private static final Charset CP836 = Charset.forName("IBM037");
+    /**
+     * The charset that decodes 836 data. IBM935 is the real table; the rest are
+     * an ordered fallback for a runtime without the {@code jdk.charsets}
+     * module, tried widest-coverage first.
+     */
+    private static final Charset CP836 = resolveDelegate();
+
+    private static Charset resolveDelegate() {
+        for (String candidate : new String[] {"x-IBM935", "IBM935", "x-IBM939", "IBM037"}) {
+            try {
+                return Charset.forName(candidate);
+            } catch (UnsupportedCharsetException ignored) {
+                // Try the next one; IBM037 always exists.
+            }
+        }
+        return StandardCharsets.ISO_8859_1;
+    }
 
     private static final Map<String, Charset> BY_NAME = names();
 

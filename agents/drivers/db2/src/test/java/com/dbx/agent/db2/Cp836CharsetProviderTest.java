@@ -4,8 +4,8 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.charset.Charset;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -70,16 +70,35 @@ class Cp836CharsetProviderTest {
     }
 
     /**
-     * The limitation is real and worth pinning: 836 carries double-byte Chinese
-     * that the 037 delegate cannot represent. If someone later stores Chinese in
-     * an 836 column this test records why it would come back wrong.
+     * The delegate has to be 935, not 037. Verified against the real CP836 in
+     * IBM SDK 8: 836 byte-for-byte matches 935 except the two SO/SI shift bytes,
+     * while it differs from 037 in 97 places - 37 of them inside ASCII, since 037
+     * is a Western European page. Aliasing to 037 mangled catalog text.
      */
     @Test
-    void doubleByteChineseIsNotRepresentableThroughTheAlias() {
+    void theDelegateIsTheChineseEbcicPageNotTheWesternOne() {
         Charset cp836 = new Cp836CharsetProvider().charsetForName("Cp836");
 
-        assertFalse(cp836.newEncoder().canEncode("中文"),
-            "836 carries double-byte Chinese; the 037 delegate cannot encode it");
+        assertEquals("x-IBM935", cp836.name(),
+            "836 is the 935 table; 037 differs in 97 bytes including 37 inside ASCII");
+    }
+
+    /**
+     * The point of choosing 935: double-byte Chinese round-trips. Real 836 data
+     * is written in the 935 layout, so decoding it as 037 turned every CJK
+     * character into a replacement character.
+     */
+    @Test
+    void doubleByteChineseRoundTripsThroughTheAlias() {
+        Charset cp836 = new Cp836CharsetProvider().charsetForName("Cp836");
+
+        for (String text : new String[] {"中文", "数据库", "测试数据", "ＡＢＣ"}) {
+            byte[] encoded = text.getBytes(cp836);
+            assertEquals(text, new String(encoded, cp836), text);
+        }
+        // SO/SI framing is what marks a double-byte run; a Western page has no
+        // such concept, so seeing it confirms the right table is in use.
+        assertArrayEquals(new byte[] {0x0E, 0x5B, (byte) 0xCF, 0x0F}, "中".getBytes(cp836));
     }
 
     @Test

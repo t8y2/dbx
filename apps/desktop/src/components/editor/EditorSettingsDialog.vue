@@ -7222,6 +7222,22 @@ onMounted(() => {
   checkLayoutDescTruncation();
   initTruncationObservers();
   void checkBackgroundImageFileExists();
+  // 设置页首次以指定页签挂载时，settingsVisible 的 immediate watch 在 setup 阶段
+  // 就把 activeSettingsTab 设成了初始页签（早于上面的 tab watcher 注册），因此不会再
+  // 触发这类按页签加载的数据；挂载后补跑一次，避免直接打开 AI 页签时联网检索等区块
+  // 永远停在未加载状态。
+  if (activeSettingsTab.value === "ai") {
+    void loadMaxAgentTurnsSetting();
+    void loadMaxRetriesSetting();
+    void loadWebSearchSetting();
+    void promptTemplateStore.ensureLoaded().then(() => {
+      if (activeSettingsTab.value === "ai" && !editGlobalInstructions.value) {
+        editGlobalInstructions.value = promptTemplateStore.globalInstructions;
+      }
+    });
+  } else if (activeSettingsTab.value === "data" && isWeb) {
+    void loadWebSqlFileUploadMaxMbSetting();
+  }
 });
 
 onUnmounted(() => {
@@ -13637,7 +13653,7 @@ LIMIT 100;</pre>
               </div>
 
               <!-- Web Search (list mode, global) -->
-              <div v-if="aiConfigListMode === 'list'" class="space-y-3" data-settings-search-id="ai-web-search">
+              <div v-if="aiConfigListMode === 'list'" :class="['space-y-3', settingsSearchTargetClass('ai-web-search')]" data-settings-search-id="ai-web-search">
                 <Separator />
                 <div>
                   <h3 class="text-sm font-medium">

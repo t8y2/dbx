@@ -136,7 +136,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
 
     const hoverTarget = completionMetadataTarget({
       name: lookup.tableName,
-      catalog: props.catalog,
+      catalog: lookup.catalogFromQualifier ? (lookup.catalog ?? null) : lookup.catalog,
       // Keep the hovered table's own database so metadata/DDL requests never fall back
       // to the tab's database (cross-database `b.orders` while tab database `a` is selected).
       database: lookup.database,

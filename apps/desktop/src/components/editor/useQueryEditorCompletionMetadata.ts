@@ -11,7 +11,7 @@ import { shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/query
 import { usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
-import { isSchemaAware, isSingleDatabase, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
+import { isDorisFamilyCatalogCapable, isSchemaAware, isSingleDatabase, normalizeDorisExternalCatalogName, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
 import { metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { usesLocalOnlyEditorCompletionMetadata, usesOnDemandOnlyEditorColumnMetadata } from "@/lib/metadata/completionMetadataPolicy";
 import * as api from "@/lib/backend/api";
@@ -267,27 +267,28 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     };
   }
 
-  async function listCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog = props.catalog, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">, prefix?: string) {
+  async function listCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog: string | null = props.catalog ?? null, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">, prefix?: string) {
     const requestedVersion = props.completionContextVersion;
     const sessionScoped = usesOracleSessionCompletionColumns(schema);
+    const effectiveCatalog = catalog || undefined;
     let columns: SqlCompletionColumn[];
     if (prefix && prefix.length >= 2 && (props.databaseType === "postgres" || props.databaseType === "mysql")) {
       try {
-        columns = await connectionStore.listCompletionColumnsByPrefix(connectionId, database, table, schema, prefix, catalog, completionColumnRequestContext(reference));
+        columns = await connectionStore.listCompletionColumnsByPrefix(connectionId, database, table, schema, prefix, effectiveCatalog, completionColumnRequestContext(reference));
       } catch {
-        columns = await connectionStore.listCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), catalog);
+        columns = await connectionStore.listCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), effectiveCatalog);
       }
     } else {
-      columns = await connectionStore.listCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), catalog);
+      columns = await connectionStore.listCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), effectiveCatalog);
     }
     if (sessionScoped && requestedVersion !== props.completionContextVersion) throw new Error("Stale Oracle completion context");
     return columns;
   }
 
-  async function refreshCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog = props.catalog, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">) {
+  async function refreshCompletionColumnsForEditor(connectionId: string, database: string, table: string, schema?: string, catalog: string | null = props.catalog ?? null, reference?: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted">) {
     const requestedVersion = props.completionContextVersion;
     const sessionScoped = usesOracleSessionCompletionColumns(schema);
-    const columns = await connectionStore.refreshCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), catalog);
+    const columns = await connectionStore.refreshCompletionColumns(connectionId, database, table, schema, completionColumnRequestContext(reference), catalog || undefined);
     if (sessionScoped && requestedVersion !== props.completionContextVersion) throw new Error("Stale Oracle completion context");
     return columns;
   }
@@ -297,7 +298,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (props.databaseType === "oceanbase-oracle") return oceanBaseCompletionCacheKey(table, scope?.schema ?? props.schema);
     const schema = table.schema ?? scope?.schema ?? props.schema;
     const scopedDatabase = scope && scope.database !== props.database ? scope.database : undefined;
-    const database = supportsDatabaseSchemaQualifierCompletion() ? (table.database ?? scopedDatabase) : undefined;
+    const database = supportsDatabaseSchemaQualifierCompletion() || supportsCatalogDatabaseQualifierCompletion() ? (table.database ?? scopedDatabase) : undefined;
     const baseKey = schema ? `${database ? `${database}.` : ""}${schema}.${table.name}` : table.name;
     if ((props.databaseType !== "postgres" && props.databaseType !== "dameng") || (!table.nameQuoted && !table.schemaQuoted)) return baseKey;
     return `${baseKey}:quoted:s=${table.schemaQuoted ? "1" : "0"}:t=${table.nameQuoted ? "1" : "0"}`;
@@ -407,6 +408,17 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     return supportsDatabaseSchemaQualifier(props.databaseType);
   }
 
+  function supportsCatalogDatabaseQualifierCompletion(): boolean {
+    const config = props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined;
+    return isDorisFamilyCatalogCapable(props.databaseType, config?.driver_profile);
+  }
+
+  function normalizeCatalogForCompletion(catalog?: string | null): string | undefined {
+    if (!catalog) return undefined;
+    const knownCatalogs = props.connectionId ? connectionStore.lookupLocalCompletionCatalogs?.(props.connectionId) : undefined;
+    return normalizeDorisExternalCatalogName(catalog, knownCatalogs);
+  }
+
   function usesLocalOnlyCompletionMetadata(): boolean {
     return usesLocalOnlyEditorCompletionMetadata(props.databaseType);
   }
@@ -430,6 +442,31 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     // default as the table/DDL metadata paths instead of returning no columns.
     const selectedSchema = props.databaseType === "oceanbase-oracle" ? table.schema : (table.schema ?? scope?.schema ?? props.schema);
     const effectiveSchema = selectedSchema ?? (props.databaseType === "sqlserver" ? metadataSchemaForConnection(connectionStore.getConfig(props.connectionId ?? ""), currentDatabase, undefined) : undefined);
+    if (supportsCatalogDatabaseQualifierCompletion()) {
+      const inheritedCatalog = normalizeCatalogForCompletion(props.catalog);
+      if (table.catalog !== undefined) {
+        return {
+          database: table.database || effectiveSchema || currentDatabase,
+          catalog: normalizeCatalogForCompletion(table.catalog),
+        };
+      }
+      if (table.database && effectiveSchema) {
+        return {
+          database: effectiveSchema,
+          catalog: normalizeCatalogForCompletion(table.database),
+        };
+      }
+      if (effectiveSchema) {
+        return {
+          database: effectiveSchema,
+          catalog: inheritedCatalog,
+        };
+      }
+      return {
+        database: table.database ?? currentDatabase,
+        catalog: inheritedCatalog,
+      };
+    }
     if (supportsDatabaseSchemaQualifierCompletion() && table.database) {
       return { database: table.database, schema: effectiveSchema, catalog: table.catalog ?? props.catalog };
     }
@@ -450,7 +487,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const name = parts[parts.length - 1];
     const schema = parts[parts.length - 2];
     if (!name || !schema) return null;
-    const database = supportsDatabaseSchemaQualifierCompletion() && parts.length >= 3 ? parts[parts.length - 3] : undefined;
+    const database = (supportsDatabaseSchemaQualifierCompletion() || supportsCatalogDatabaseQualifierCompletion()) && parts.length >= 3 ? parts[parts.length - 3] : undefined;
     const quoted = completionContext.qualifierQuoted;
     const nameQuoted = quoted ? !!quoted[parts.length - 1] : undefined;
     const schemaQuoted = quoted ? !!quoted[parts.length - 2] : undefined;
@@ -479,8 +516,9 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const target = completionMetadataTarget(table, scope);
     if (!target) return null;
     const localMatches = connectionStore.lookupLocalCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, target.catalog);
+    const matchTarget = supportsCatalogDatabaseQualifierCompletion() ? { name: table.name, catalog: target.catalog, database: target.database } : table;
     // Native Oracle diagnostic references have already been folded using their SQL quote flags.
-    const matchesReference = (item: SqlCompletionTable) => (props.databaseType === "oracle" ? item.name === table.name && (!target.schema || item.schema === target.schema) : completionTablesMatch(item, table));
+    const matchesReference = (item: SqlCompletionTable) => (props.databaseType === "oracle" ? item.name === table.name && (!target.schema || item.schema === target.schema) : completionTablesMatch(item, matchTarget));
     const localExact = localMatches.find(matchesReference);
     if (localExact) {
       cachedTables = mergeCompletionTables(cachedTables, [localExact]);
@@ -517,7 +555,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       loadedColumnsByTable.add(cacheKey.toLowerCase());
       return true;
     }
-    let columns = await listCompletionColumnsForEditor(props.connectionId, target.database, table.name, target.schema, target.catalog, reference);
+    let columns = await listCompletionColumnsForEditor(props.connectionId, target.database, table.name, target.schema, target.catalog ?? null, reference);
 
     // A schema-aware connection can legitimately return an empty result when
     // the editor has no selected schema. Resolve the physical table from the
@@ -554,7 +592,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       for (const schema of schemaCandidates) {
         const schemaTarget = completionMetadataTarget({ ...table, schema }, scope);
         if (!schemaTarget) continue;
-        const retryColumns = await listCompletionColumnsForEditor(props.connectionId, schemaTarget.database, table.name, schemaTarget.schema, schemaTarget.catalog, reference);
+        const retryColumns = await listCompletionColumnsForEditor(props.connectionId, schemaTarget.database, table.name, schemaTarget.schema, schemaTarget.catalog ?? null, reference);
         if (retryColumns.length > 0) {
           columns = retryColumns;
           break;
@@ -670,20 +708,21 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     }
   }
 
-  function listCompletionTablesWithLatencyBudget(connectionId: string, database: string, filter: string, limit: number, schema?: string, globalSearch = false, catalog = props.catalog, currentSchema = props.schema, allowLocalFallback = true): Promise<SqlCompletionTable[]> {
+  function listCompletionTablesWithLatencyBudget(connectionId: string, database: string, filter: string, limit: number, schema?: string, globalSearch = false, catalog: string | null = props.catalog ?? null, currentSchema = props.schema, allowLocalFallback = true): Promise<SqlCompletionTable[]> {
     const generation = completionCacheGeneration;
-    const remote = connectionStore.listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog).then((tables) => {
+    const effectiveCatalog = catalog || undefined;
+    const remote = connectionStore.listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, effectiveCatalog).then((tables) => {
       // A database/schema switch clears the cache while this request is still in
       // flight; never merge the old result into the new scope.
       if (generation !== completionCacheGeneration) return [];
-      const scopedTables = tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+      const scopedTables = tables.map((table) => ({ ...table, catalog: table.catalog ?? effectiveCatalog, database: table.database ?? database }));
       cachedTables = mergeCompletionTables(cachedTables, scopedTables);
       return scopedTables;
     });
     // The local index can return fuzzy rows which the editor cannot display in
     // the current context. Wait for remote data if there was no local result.
     if (!allowLocalFallback) return remote;
-    const local = connectionStore.lookupLocalCompletionTables(connectionId, database, filter, limit, globalSearch ? undefined : schema, catalog).map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+    const local = connectionStore.lookupLocalCompletionTables(connectionId, database, filter, limit, globalSearch ? undefined : schema, effectiveCatalog).map((table) => ({ ...table, catalog: table.catalog ?? effectiveCatalog, database: table.database ?? database }));
     return local.length === 0 ? remote : withCompletionLatencyBudget(remote, local);
   }
 
@@ -764,6 +803,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     mergeCompletionTables,
     usesLocalOnlyCompletionMetadata,
     supportsDatabaseSchemaQualifierCompletion,
+    supportsCatalogDatabaseQualifierCompletion,
     supportsDatabaseQualifierCompletion,
     completionObjectsForScope,
     usesOracleSessionCompletionColumns,

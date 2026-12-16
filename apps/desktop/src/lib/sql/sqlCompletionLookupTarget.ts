@@ -1,12 +1,22 @@
+import { isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import type { SqlCompletionContext, SqlCompletionItem } from "@/lib/sql/sqlCompletion";
 import { currentExecutableStatementRange, executableStatementRanges } from "@/lib/sql/sqlStatementRanges";
-import type { DatabaseType } from "@/types/database";
+import type { CatalogInfo, DatabaseType } from "@/types/database";
 
 export interface SqlCompletionTableLookupTarget {
   database: string;
   schema?: string;
   filter: string;
   qualifierDatabase?: string;
+  catalog?: string;
+  /** True when `catalog` came from an explicit SQL catalog qualifier (even if normalized to undefined for an internal catalog). */
+  hasExplicitCatalog?: boolean;
+}
+
+export interface SqlCompletionCatalogDatabaseLookupTarget {
+  catalog: string;
+  externalCatalog?: string;
+  alsoMatchesCurrentCatalogDatabase: boolean;
 }
 
 export interface SqlCompletionRoutineLookupTarget {
@@ -276,18 +286,68 @@ export function resolveSqlCompletionSchemaLookupDatabase(options: {
   return findCaseSensitiveName(options.knownDatabases, qualifierParts[0]!);
 }
 
+export function resolveSqlCompletionCatalogDatabaseLookupTarget(options: {
+  supportsCatalogDatabaseQualifier?: boolean;
+  completionContext: Pick<SqlCompletionContext, "qualifier" | "qualifierParts" | "suggestTables" | "insertTable">;
+  knownCatalogs?: readonly Pick<CatalogInfo, "name" | "catalog_type">[];
+  knownCurrentCatalogDatabases?: readonly string[];
+}): SqlCompletionCatalogDatabaseLookupTarget | undefined {
+  const { completionContext } = options;
+  if (!options.supportsCatalogDatabaseQualifier || !completionContext.suggestTables || completionContext.insertTable) return undefined;
+  const qualifier = completionContext.qualifier?.trim();
+  const qualifierParts = completionContext.qualifierParts?.filter(Boolean) ?? qualifier?.split(".").filter(Boolean) ?? [];
+  if (qualifierParts.length !== 1) return undefined;
+  const rawQualifier = qualifierParts[0]!;
+  const matchedCatalog = options.knownCatalogs?.find((catalog) => catalog.name.toLowerCase() === rawQualifier.toLowerCase());
+  if (matchedCatalog) {
+    return {
+      catalog: matchedCatalog.name,
+      externalCatalog: isInternalDorisCatalog(matchedCatalog.catalog_type, matchedCatalog.name) ? undefined : matchedCatalog.name,
+      alsoMatchesCurrentCatalogDatabase: !!findExactName(options.knownCurrentCatalogDatabases, rawQualifier),
+    };
+  }
+  if (!options.knownCatalogs?.length) {
+    const lower = rawQualifier.toLowerCase();
+    if (lower === "default_catalog" || lower === "internal") {
+      return {
+        catalog: rawQualifier,
+        externalCatalog: undefined,
+        alsoMatchesCurrentCatalogDatabase: !!findExactName(options.knownCurrentCatalogDatabases, rawQualifier),
+      };
+    }
+  }
+  return undefined;
+}
+
 export function resolveSqlCompletionTableLookupTarget(options: {
   databaseType?: DatabaseType;
   currentDatabase: string;
   currentSchema?: string;
+  currentCatalog?: string;
   supportsDatabaseQualifier: boolean;
   supportsDatabaseSchemaQualifier?: boolean;
+  supportsCatalogDatabaseQualifier?: boolean;
   completionContext: Pick<SqlCompletionContext, "qualifier" | "qualifierParts" | "qualifierQuoted" | "prefix" | "prefixQuoted" | "suggestTables" | "insertTable">;
   knownDatabases?: readonly string[];
+  knownCatalogs?: readonly Pick<CatalogInfo, "name" | "catalog_type">[];
+  knownCatalogDatabases?: readonly string[];
 }): SqlCompletionTableLookupTarget {
   const { completionContext } = options;
   const qualifier = completionContext.qualifier?.trim();
   const qualifierParts = completionContext.qualifierParts?.filter(Boolean) ?? qualifier?.split(".").filter(Boolean) ?? [];
+  if (options.supportsCatalogDatabaseQualifier && completionContext.suggestTables && !completionContext.insertTable && qualifierParts.length >= 2) {
+    const catalogQualifier = qualifierParts[qualifierParts.length - 2]!;
+    const databaseQualifier = qualifierParts[qualifierParts.length - 1]!;
+    const catalog = normalizeDorisExternalCatalogName(catalogQualifier, options.knownCatalogs);
+    const database = findExactName(options.knownCatalogDatabases, databaseQualifier) ?? databaseQualifier;
+    return {
+      database,
+      catalog,
+      hasExplicitCatalog: true,
+      filter: completionContext.prefix,
+      qualifierDatabase: database,
+    };
+  }
   if (options.supportsDatabaseSchemaQualifier && completionContext.suggestTables && !completionContext.insertTable && qualifierParts.length >= 2) {
     const databaseQualifier = qualifierParts[qualifierParts.length - 2]!;
     const schema = qualifierParts[qualifierParts.length - 1]!;
@@ -316,17 +376,21 @@ export function resolveSqlCompletionTableLookupTarget(options: {
     // database.table. Do not block table completion on a separate database-list
     // request when the user already typed the database qualifier.
     const database = findExactName(options.knownDatabases, qualifier) ?? qualifier;
+    const inheritedCatalog = options.supportsCatalogDatabaseQualifier ? normalizeDorisExternalCatalogName(options.currentCatalog, options.knownCatalogs) : undefined;
     return {
       database,
       filter: completionContext.prefix,
       qualifierDatabase: database,
+      ...(options.supportsCatalogDatabaseQualifier ? { catalog: inheritedCatalog } : {}),
     };
   }
 
+  const inheritedCatalog = options.supportsCatalogDatabaseQualifier ? normalizeDorisExternalCatalogName(options.currentCatalog, options.knownCatalogs) : undefined;
   return {
     database: options.currentDatabase,
     schema: qualifier && completionContext.suggestTables ? qualifier : options.currentSchema,
     filter: qualifier && completionContext.suggestTables ? completionContext.prefix : qualifier || completionContext.prefix,
+    ...(options.supportsCatalogDatabaseQualifier ? { catalog: inheritedCatalog } : {}),
   };
 }
 

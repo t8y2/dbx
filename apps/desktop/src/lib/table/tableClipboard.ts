@@ -105,7 +105,7 @@ function isWritableTableDataCopyColumn(databaseType: DatabaseType | undefined, c
   }
   if (databaseType === "sqlserver") {
     const baseDataType = column.data_type.trim().toLowerCase().split(/[\s(]/, 1)[0] ?? "";
-    return !extra.includes("computed") && baseDataType !== "timestamp" && baseDataType !== "rowversion";
+    return !extra.includes("computed") && !/^as\s*\(/.test(extra.trim()) && baseDataType !== "timestamp" && baseDataType !== "rowversion";
   }
   return !extra.includes("computed") && !(extra.includes("generated") && !extra.includes("identity"));
 }

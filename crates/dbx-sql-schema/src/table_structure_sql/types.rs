@@ -39,11 +39,12 @@ pub struct ColumnExtra {
     pub on_update_current_timestamp: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<ColumnIdentity>,
-    /// MySQL generated column. Tri-state: `None` inherits the original
-    /// definition (legacy payloads), `Some` with an empty `expression`
-    /// removes the generated-column attribute, otherwise the clause is
-    /// rendered from these values. MariaDB `PERSISTENT` is reported by
-    /// introspection as `STORED`.
+    /// MySQL generated column or SQL Server computed column. Tri-state:
+    /// `None` inherits the original definition (legacy payloads), `Some` with
+    /// an empty `expression` (and `storage: None` on SQL Server) removes the
+    /// attribute, otherwise the clause is rendered from these values. MariaDB
+    /// `PERSISTENT` is reported by introspection as `STORED`; SQL Server uses
+    /// `PERSISTED` (stored on disk) vs `VIRTUAL`/omitted (computed on read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<ColumnGenerated>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,7 +64,8 @@ pub struct ColumnGenerated {
     /// (or whitespace-only) value means the column is not generated.
     #[serde(default)]
     pub expression: String,
-    /// `VIRTUAL` or `STORED`; `None` renders as the MySQL default `VIRTUAL`.
+    /// Storage mode: MySQL `VIRTUAL` or `STORED` (`None` renders as `VIRTUAL`);
+    /// SQL Server `PERSISTED` (or `STORED`) vs non-persisted (`VIRTUAL` / `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<String>,
 }

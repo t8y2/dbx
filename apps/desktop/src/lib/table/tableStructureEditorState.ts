@@ -915,6 +915,150 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
+/** Whether a SQL Server `ColumnInfo.extra` marks a computed column (with or without its definition). */
+export function isSqlServerComputedColumnExtra(extra: string | null | undefined): boolean {
+  const lower = (extra ?? "").trim().toLowerCase();
+  return lower === "computed" || lower.startsWith("computed ") || /^as\s*\(/.test(lower);
+}
+
+function findMatchingClosingParenIndex(value: string): number {
+  if (!value.startsWith("(")) return -1;
+  let depth = 0;
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inBracket = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const ch = value[index];
+    if (inSingleQuote) {
+      if (ch === "'") {
+        if (value[index + 1] === "'") index += 1;
+        else inSingleQuote = false;
+      }
+      continue;
+    }
+    if (inDoubleQuote) {
+      if (ch === '"') {
+        if (value[index + 1] === '"') index += 1;
+        else inDoubleQuote = false;
+      }
+      continue;
+    }
+    if (inBracket) {
+      if (ch === "]") {
+        if (value[index + 1] === "]") index += 1;
+        else inBracket = false;
+      }
+      continue;
+    }
+    if (ch === "'") inSingleQuote = true;
+    else if (ch === '"') inDoubleQuote = true;
+    else if (ch === "[") inBracket = true;
+    else if (ch === "(") depth += 1;
+    else if (ch === ")") {
+      depth -= 1;
+      if (depth === 0) return index;
+    }
+  }
+  return -1;
+}
+
+function stripSingleOuterParens(expression: string): string {
+  const trimmed = expression.trim();
+  if (!trimmed.startsWith("(") || !trimmed.endsWith(")")) return trimmed;
+  return findMatchingClosingParenIndex(trimmed) === trimmed.length - 1 ? trimmed.slice(1, -1).trim() : trimmed;
+}
+
+function normalizeGenerationExpressionForCompare(expression: string): string {
+  const unwrapped = stripSingleOuterParens(expression);
+  let normalized = "";
+  let pendingSpace = false;
+  for (let index = 0; index < unwrapped.length; index += 1) {
+    const ch = unwrapped[index]!;
+    if (ch === "'" || ch === '"') {
+      if (pendingSpace && normalized.length > 0) normalized += " ";
+      pendingSpace = false;
+      normalized += ch;
+      index += 1;
+      while (index < unwrapped.length) {
+        const quoted = unwrapped[index]!;
+        normalized += quoted;
+        if (quoted === ch) {
+          if (unwrapped[index + 1] === ch) {
+            normalized += unwrapped[index + 1]!;
+            index += 1;
+          } else {
+            break;
+          }
+        }
+        index += 1;
+      }
+    } else if (/\s/.test(ch)) {
+      pendingSpace = normalized.length > 0;
+    } else {
+      if (pendingSpace && normalized.length > 0) normalized += " ";
+      pendingSpace = false;
+      normalized += ch.toLowerCase();
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Extracts a SQL Server computed-column definition from a raw `extra` string
+ * such as `computed AS ([QTY]*[PRICE]) PERSISTED` or `AS (QTY * PRICE)`.
+ * Returns undefined for bare `"computed"` (definition unavailable) and plain/identity columns.
+ */
+export function parseSqlServerComputedColumnExtra(extra: string): { expression: string; storage: "VIRTUAL" | "PERSISTED" } | undefined {
+  let rest = extra.trim();
+  if (/^computed\s+/i.test(rest)) {
+    rest = rest.replace(/^computed\s+/i, "");
+  }
+  if (!/^as(?:\s+|\()/i.test(rest)) return undefined;
+  const body = rest.replace(/^as\s*/i, "");
+  const close = findMatchingClosingParenIndex(body);
+  if (close <= 0) return undefined;
+  const expression = stripSingleOuterParens(body.slice(1, close).trim());
+  if (!expression) return undefined;
+  const tail = body
+    .slice(close + 1)
+    .trim()
+    .toUpperCase();
+  const storage = tail.startsWith("PERSISTED") || tail.startsWith("STORED") ? "PERSISTED" : "VIRTUAL";
+  return { expression, storage };
+}
+
+/** Whether editing an existing SQL Server column requires `DROP COLUMN` + `ADD` rebuild. */
+export function sqlServerComputedColumnNeedsRebuild(column: Pick<EditableStructureColumn, "extra" | "original" | "isNullable" | "markedForDrop">): boolean {
+  if (column.markedForDrop || !column.original) return false;
+  const origExtra = column.original.extra ?? "";
+  const origIsComputed = isSqlServerComputedColumnExtra(origExtra);
+  const generated = column.extra.generated;
+  if (generated && generated.expression.trim() === "" && generated.storage === undefined) {
+    return origIsComputed;
+  }
+  const currExpr = generated?.expression.trim() ?? "";
+  const currHasActive = currExpr !== "";
+  if (!origIsComputed) {
+    return currHasActive;
+  }
+  if (!generated) {
+    // Inherited legacy/unloaded computed column: only rebuild if user explicitly changes it.
+    return false;
+  }
+  if (!currHasActive) {
+    // Active toggle with blank expression fails validation instead of emitting rebuild DDL.
+    return false;
+  }
+  const origParsed = parseSqlServerComputedColumnExtra(origExtra);
+  if (!origParsed) return true;
+  const currPersisted = generated.storage === "PERSISTED" || generated.storage === "STORED";
+  const origPersisted = origParsed.storage === "PERSISTED";
+  if (normalizeGenerationExpressionForCompare(currExpr) !== normalizeGenerationExpressionForCompare(origParsed.expression) || currPersisted !== origPersisted) {
+    return true;
+  }
+  return column.isNullable !== column.original.is_nullable;
+}
+
 export function parseExtraToColumnExtra(extra: string | null | undefined, databaseType?: DatabaseType): ColumnExtra {
   const result: ColumnExtra = {};
   if (!extra) return result;
@@ -955,7 +1099,10 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
       }
     }
   } else if (databaseType === "sqlserver") {
-    if (lower.includes("identity")) {
+    const computed = parseSqlServerComputedColumnExtra(extra);
+    if (computed) {
+      result.generated = computed;
+    } else if (lower.includes("identity")) {
       result.autoIncrement = true;
       const identityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
       if (identityMatch) {
@@ -1195,8 +1342,8 @@ export function createCopiedColumnDrafts(columns: ColumnInfo[], databaseType: Da
 
 /** Copy only field-local extras; keys and generated-value state are table-level concerns. */
 function copyableColumnExtra(extra: ColumnExtra): ColumnExtra {
-  const { autoIncrement: _autoIncrement, identity: _identity, ...copyableExtra } = extra;
-  return copyableExtra;
+  const { autoIncrement: _autoIncrement, identity: _identity, generated, ...copyableExtra } = extra;
+  return generated ? { ...copyableExtra, generated: { ...generated } } : copyableExtra;
 }
 
 /** Clone an editable field as a new column, without linking it to persisted metadata or key state. */

@@ -18,14 +18,17 @@ import {
   isProtectedManticoreIdColumn,
   isDamengIdentityCompatibleDataType,
   isMysqlEnumDataType,
+  isSqlServerComputedColumnExtra,
   isSqlServerIdentityCompatibleDataType,
   mysqlEnumDataType,
   normalizeDataTypeParams,
   normalizeStructureIndexType,
   parseExtraToColumnExtra,
+  parseSqlServerComputedColumnExtra,
   rehydrateColumnDraftsFromMetadata,
   resolveInsertColumnIndex,
   sameStructureIndexType,
+  sqlServerComputedColumnNeedsRebuild,
   supportsTableStructureExtendedProperties,
   toColumnNames,
 } from "../../apps/desktop/src/lib/table/tableStructureEditorState.ts";
@@ -140,6 +143,78 @@ test("preserves MySQL generated expressions in editable and original column meta
     generated: { expression: "`price` * `quantity`", storage: "STORED" },
   });
   assert.equal(draft.original?.extra, expression);
+});
+
+test("parses SQL Server computed column metadata and detects rebuild conditions", () => {
+  assert.equal(isSqlServerComputedColumnExtra("computed"), true);
+  assert.equal(isSqlServerComputedColumnExtra("computed AS ([QTY]*[PRICE]) PERSISTED"), true);
+  assert.equal(isSqlServerComputedColumnExtra("AS (QTY * PRICE)"), true);
+  assert.equal(isSqlServerComputedColumnExtra("identity(1,1)"), false);
+
+  assert.deepEqual(parseSqlServerComputedColumnExtra("computed AS ([QTY]*[PRICE]) PERSISTED"), {
+    expression: "[QTY]*[PRICE]",
+    storage: "PERSISTED",
+  });
+  assert.deepEqual(parseSqlServerComputedColumnExtra("computed AS (([A]+[B])*([C]+[D]))"), {
+    expression: "([A]+[B])*([C]+[D])",
+    storage: "VIRTUAL",
+  });
+  assert.equal(parseSqlServerComputedColumnExtra("computed"), undefined);
+
+  const [draft] = createColumnDrafts(
+    [
+      {
+        name: "TOTAL_AMOUNT",
+        data_type: "decimal(28,2)",
+        is_nullable: true,
+        column_default: null,
+        is_primary_key: false,
+        extra: "computed AS ([QTY]*[PRICE]) PERSISTED",
+        comment: null,
+      },
+    ],
+    "sqlserver",
+  );
+  assert.deepEqual(draft.extra, {
+    generated: { expression: "[QTY]*[PRICE]", storage: "PERSISTED" },
+  });
+  assert.equal(sqlServerComputedColumnNeedsRebuild(draft), false);
+
+  assert.equal(
+    sqlServerComputedColumnNeedsRebuild({
+      ...draft,
+      extra: { generated: { expression: "([QTY]*[PRICE])", storage: "PERSISTED" } },
+    }),
+    false,
+  );
+  assert.equal(
+    sqlServerComputedColumnNeedsRebuild({
+      ...draft,
+      extra: { generated: { expression: "[QTY]*[PRICE]*2", storage: "PERSISTED" } },
+    }),
+    true,
+  );
+  assert.equal(
+    sqlServerComputedColumnNeedsRebuild({
+      ...draft,
+      extra: { generated: { expression: "[QTY]*[PRICE]", storage: "VIRTUAL" } },
+    }),
+    true,
+  );
+  assert.equal(
+    sqlServerComputedColumnNeedsRebuild({
+      ...draft,
+      isNullable: false,
+    }),
+    true,
+  );
+  assert.equal(
+    sqlServerComputedColumnNeedsRebuild({
+      ...draft,
+      extra: { generated: { expression: "" } },
+    }),
+    true,
+  );
 });
 
 test("rehydrates restored existing column drafts from live metadata", () => {

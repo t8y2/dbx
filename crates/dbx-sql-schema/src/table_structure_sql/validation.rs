@@ -1,4 +1,6 @@
-use super::column_format::has_dameng_identity;
+use super::column_format::{
+    has_dameng_identity, is_sqlserver_computed_column_draft, validate_sqlserver_computed_column,
+};
 use super::dialect::{capabilities_for, StructureDialect};
 use super::indexes::{has_existing_index_change, has_existing_index_change_for_database};
 use super::types::{EditableStructureColumn, TableStructureSqlOptions};
@@ -96,8 +98,9 @@ fn spark_partition_references(rule: &str, source: &str, renamed_to: Option<&str>
 
 pub fn validate_draft(options: &TableStructureSqlOptions) -> Vec<String> {
     let mut warnings = Vec::new();
+    let dialect = capabilities_for(options.database_type, options.driver_profile.as_deref()).dialect;
     let active_columns: Vec<_> = options.columns.iter().filter(|column| !column.marked_for_drop).collect();
-    validate_columns(&active_columns, &mut warnings);
+    validate_columns(dialect, &active_columns, &mut warnings);
     validate_dameng_identity(options, &active_columns, &mut warnings);
     validate_mysql_literal_defaults(options, &active_columns, &mut warnings);
     validate_gin_opclass_warnings(options, &mut warnings);
@@ -224,17 +227,27 @@ pub(super) fn validate_dameng_identity(
     }
 }
 
-pub(super) fn validate_columns(columns: &[&EditableStructureColumn], warnings: &mut Vec<String>) {
+pub(super) fn validate_columns(
+    dialect: StructureDialect,
+    columns: &[&EditableStructureColumn],
+    warnings: &mut Vec<String>,
+) {
     let mut names = std::collections::HashSet::new();
     for column in columns {
         if clean(&column.name).is_empty() {
             warnings.push("Column name cannot be empty.".to_string());
         }
-        if clean(&column.data_type).is_empty() {
+        let sqlserver_computed = dialect == StructureDialect::SqlServer && is_sqlserver_computed_column_draft(column);
+        if clean(&column.data_type).is_empty() && !sqlserver_computed {
             warnings.push(format!(
                 "Column \"{}\" type cannot be empty.",
                 if column.name.is_empty() { "(new)" } else { &column.name }
             ));
+        }
+        if dialect == StructureDialect::SqlServer {
+            if let Some(warning) = validate_sqlserver_computed_column(column) {
+                warnings.push(warning);
+            }
         }
         let key = clean(&column.name).to_lowercase();
         if !key.is_empty() && !names.insert(key) {

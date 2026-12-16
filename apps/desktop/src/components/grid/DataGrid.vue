@@ -153,6 +153,7 @@ import {
   hasCompleteTdengineRowIdentity,
   hiveTablePropertiesIndicateTransactional,
   isClickHouseExistingRowReadonlyColumn,
+  isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
@@ -12370,8 +12371,7 @@ const conditionalBulkEditTarget = computed<ConditionalBulkEditTarget | null>(() 
   const columnInfo = props.tableMeta.columns.find((column) => column.name.toLowerCase() === sourceColumn.toLowerCase());
   if (!columnInfo) return null;
   if (columnInfo.is_primary_key || props.tableMeta.primaryKeys.some((primaryKey) => primaryKey.toLowerCase() === columnInfo.name.toLowerCase())) return null;
-  const extra = columnInfo.extra?.toLowerCase() ?? "";
-  if (extra.includes("generated always as") && !extra.includes("identity")) return null;
+  if (isComputedOrGeneratedColumnInfo(columnInfo)) return null;
   if (!selectionHasEditableCells()) return null;
   const hasExistingTarget = editableSelectionCells().some(({ item }) => !item.isNew && !item.isDraft);
   if (!hasExistingTarget) return null;

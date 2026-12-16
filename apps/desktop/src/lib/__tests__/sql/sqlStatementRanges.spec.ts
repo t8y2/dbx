@@ -1297,6 +1297,102 @@ END;`;
     expect(statements.slice(1, 7).map((statement) => statement.sql.trim())).toEqual(trailing.map((statement) => statement.slice(0, -1)));
     expect(statements.slice(1, 7).every((statement) => !statement.sql.includes("SET counter_") && !statement.sql.includes("SET marker_"))).toBe(true);
   });
+
+  it("keeps the reported INSERT ... ON CONFLICT ... SET as one statement (#17195)", () => {
+    const sql = `INSERT INTO public.data_test
+ VALUES ('1')
+ ON CONFLICT (test)
+   SET test = '2';`;
+    const expected = sql.slice(0, -1).trim();
+
+    for (const databaseType of ["postgres", undefined] as const) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+      expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+      expect(statementRangeAtCursor(sql, indexOf(sql, "SET"), databaseType)?.sql.trim()).toBe(expected);
+    }
+  });
+
+  it("keeps PostgreSQL ON CONFLICT DO UPDATE and DO NOTHING actions with the INSERT", () => {
+    const doUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id)
+DO UPDATE SET name = excluded.name;`;
+    const doUpdateNextLineSet = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id) DO UPDATE
+SET name = excluded.name;`;
+    const doUpdateNextLineUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id) DO
+UPDATE SET name = excluded.name;`;
+    const doNothing = `INSERT INTO users (id)
+VALUES (1)
+ON CONFLICT (id)
+DO NOTHING;`;
+    const commentedConflictTarget = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON /* conflict target */ CONFLICT (id)
+DO UPDATE SET name = excluded.name;`;
+    const predicateReservedIdentifier = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE set IS TRUE
+DO NOTHING;`;
+    const predicateDoIdentifier = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE do IS TRUE
+DO NOTHING;`;
+    const predicateSetIdentifierBeforeSetLine = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON CONFLICT (id) WHERE set IS TRUE DO UPDATE
+SET name = excluded.name;`;
+
+    for (const databaseType of ["postgres", "sqlite"] as const) {
+      for (const sql of [doUpdate, doUpdateNextLineSet, doUpdateNextLineUpdate, doNothing, commentedConflictTarget, predicateReservedIdentifier, predicateDoIdentifier, predicateSetIdentifierBeforeSetLine]) {
+        const expected = sql.slice(0, -1);
+        expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "ON CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+      }
+    }
+  });
+
+  it("keeps MySQL ON DUPLICATE KEY UPDATE actions with the INSERT", () => {
+    const nextLineUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON DUPLICATE KEY
+UPDATE name = 'A';`;
+    const inlineUpdate = `INSERT INTO users (id, name)
+VALUES (1, 'A')
+ON DUPLICATE KEY UPDATE name = 'A';`;
+
+    for (const sql of [nextLineUpdate, inlineUpdate]) {
+      const expected = sql.slice(0, -1);
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, "mysql"))).toEqual([expected]);
+      expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual([expected]);
+      expect(statementRangeAtCursor(sql, indexOf(sql, "ON DUPLICATE KEY"), "mysql")?.sql.trim()).toBe(expected);
+    }
+  });
+
+  it("keeps upsert actions attached without merging following statements or string literals (#17195)", () => {
+    const upsert = `INSERT INTO t (id, note)
+VALUES (1, 'ON CONFLICT (id); SET x = 1')
+ON CONFLICT (id)
+DO UPDATE SET note = excluded.note`;
+    const doNothing = `INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO NOTHING`;
+    const script = `${upsert};
+UPDATE t SET note = 'done';
+SELECT 1;`;
+    expect(rangeSqlTexts(executableStatementRanges(script, "postgres"))).toEqual([upsert, "UPDATE t SET note = 'done'", "SELECT 1"]);
+    expect(rangeSqlTexts(executableStatementRanges(`${doNothing}\nUPDATE t SET note = 'done';`, "postgres"))).toEqual([doNothing, "UPDATE t SET note = 'done'"]);
+    expect(rangeSqlTexts(executableStatementRanges(`${doNothing}\nSET statement_timeout = 0;`, "postgres"))).toEqual([doNothing, "SET statement_timeout = 0"]);
+
+    const stringLines = `INSERT INTO audit (note)
+VALUES ('line 1
+ON CONFLICT (x)
+SET x = 1;');
+SELECT 1;`;
+    expect(rangeSqlTexts(executableStatementRanges(stringLines, "postgres"))).toEqual([`INSERT INTO audit (note)\nVALUES ('line 1\nON CONFLICT (x)\nSET x = 1;')`, "SELECT 1"]);
+  });
 });
 
 describe("statementRangeAtCursor", () => {

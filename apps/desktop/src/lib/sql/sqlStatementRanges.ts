@@ -1029,6 +1029,10 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
       continue;
     }
 
+    if (isInsertUpsertActionContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType, parameterOptions)) {
+      continue;
+    }
+
     if (currentBodyKeyword === "ALTER" && isClickHouseAlterTableUpdateContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
       // ClickHouse mutations use UPDATE as the first ALTER TABLE action, not as
       // a standalone statement. Keep this dialect-specific to preserve soft boundaries elsewhere.
@@ -1549,6 +1553,51 @@ function isMergeActionContinuation(sql: string, statementFrom: number, lineStart
   const words = topLevelWordsBefore(sql, statementFrom, lineStartFrom, 5, databaseType, parameterOptions);
   if (keyword === "SET") return words[words.length - 1] === "UPDATE" && words.includes("THEN") && words.includes("MATCHED");
   return words[words.length - 1] === "THEN" && words.includes("WHEN") && words.includes("MATCHED");
+}
+
+function isInsertUpsertActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
+  // INSERT ... ON CONFLICT / ON DUPLICATE KEY clauses may put SET/DO/UPDATE on
+  // its own line; those lines are part of the INSERT, not a new statement (#17195).
+  if (keyword !== "DO" && keyword !== "UPDATE" && keyword !== "SET") return false;
+  if (!/\b(?:CONFLICT|DUPLICATE)\b/i.test(sql.slice(statementFrom, lineStartFrom))) return false;
+  const { words } = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions);
+  if (!words.includes("INSERT")) return false;
+
+  let markerIndex = -1;
+  let duplicateKey = false;
+  for (let index = words.length - 1; index >= 0; index -= 1) {
+    if (words[index] === "CONFLICT" && words[index - 1] === "ON") {
+      markerIndex = index;
+      break;
+    }
+    if (words[index] === "KEY" && words[index - 1] === "DUPLICATE" && words[index - 2] === "ON") {
+      markerIndex = index;
+      duplicateKey = true;
+      break;
+    }
+  }
+  if (markerIndex === -1) return false;
+
+  const clauseWords = words.slice(markerIndex + 1);
+  if (duplicateKey) return keyword === "UPDATE" && !clauseWords.includes("UPDATE");
+
+  // Only the clause's own DO/UPDATE words advance the phase; identifiers in a
+  // conflict-target WHERE predicate (e.g. `WHERE set IS TRUE`) are ignored.
+  let phase: "target" | "do" | "do_update" | "nothing" = "target";
+  let actionSetSeen = false;
+  for (let index = 0; index < clauseWords.length; index += 1) {
+    const word = clauseWords[index];
+    if (phase === "target" && word === "DO") {
+      const next = clauseWords[index + 1];
+      if (next === undefined || next === "UPDATE" || next === "NOTHING") phase = "do";
+    } else if (phase === "do" && word === "UPDATE") phase = "do_update";
+    else if (phase === "do" && word === "NOTHING") phase = "nothing";
+    else if (phase === "do_update" && word === "SET") actionSetSeen = true;
+  }
+  if (keyword === "DO") return phase === "target";
+  if (keyword === "UPDATE") return phase === "do";
+  if (phase === "do_update") return !actionSetSeen;
+  return phase === "target" && !clauseWords.includes("SET");
 }
 
 function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean {

@@ -1781,6 +1781,7 @@ fn split_statement_range_at_blank_lines(
                 && !scanner.is_masked()
                 && has_executable_sql_with_options(&sql[current_start..line_start], options)
                 && starts_with_soft_statement_keyword(&sql[line_start..statement.end], options)
+                && !keeps_insert_upsert_action_together(sql, current_start, line_start, options)
             {
                 push_statement_range(&mut ranges, sql, current_start, line_start, options);
                 current_start = line_start;
@@ -1798,6 +1799,117 @@ fn split_statement_range_at_blank_lines(
     } else {
         ranges
     }
+}
+
+fn keeps_insert_upsert_action_together(
+    sql: &str,
+    segment_start: usize,
+    line_start: usize,
+    options: SqlParsingOptions,
+) -> bool {
+    let Some(keyword) = first_executable_sql_token_with_options(&sql[line_start..], options) else {
+        return false;
+    };
+    if !["DO", "UPDATE", "SET"].iter().any(|candidate| keyword.eq_ignore_ascii_case(candidate)) {
+        return false;
+    }
+    let segment = &sql[segment_start..line_start];
+    if !contains_ascii_case_insensitive(segment, "CONFLICT") && !contains_ascii_case_insensitive(segment, "DUPLICATE") {
+        return false;
+    }
+    let words = top_level_sql_words(segment, options);
+    if !words.iter().any(|word| word == "INSERT") {
+        return false;
+    }
+
+    let mut marker_index = None;
+    let mut duplicate_key = false;
+    for index in (0..words.len()).rev() {
+        if index > 0 && words[index] == "CONFLICT" && words[index - 1] == "ON" {
+            marker_index = Some(index);
+            break;
+        }
+        if index > 1 && words[index] == "KEY" && words[index - 1] == "DUPLICATE" && words[index - 2] == "ON" {
+            marker_index = Some(index);
+            duplicate_key = true;
+            break;
+        }
+    }
+    let Some(marker_index) = marker_index else {
+        return false;
+    };
+    let clause_words = &words[marker_index + 1..];
+    if duplicate_key {
+        return keyword.eq_ignore_ascii_case("UPDATE") && !clause_words.iter().any(|word| word == "UPDATE");
+    }
+
+    let mut phase = 0u8; // 0 = conflict target, 1 = DO, 2 = DO UPDATE, 3 = DO NOTHING
+    let mut action_set_seen = false;
+    for (index, word) in clause_words.iter().enumerate() {
+        match (phase, word.as_str()) {
+            (0, "DO") => {
+                let next = clause_words.get(index + 1).map(String::as_str);
+                if next.is_none() || matches!(next, Some("UPDATE" | "NOTHING")) {
+                    phase = 1;
+                }
+            }
+            (1, "UPDATE") => phase = 2,
+            (1, "NOTHING") => phase = 3,
+            (2, "SET") => action_set_seen = true,
+            _ => {}
+        }
+    }
+    if keyword.eq_ignore_ascii_case("DO") {
+        return phase == 0;
+    }
+    if keyword.eq_ignore_ascii_case("UPDATE") {
+        return phase == 1;
+    }
+    if phase == 2 {
+        return !action_set_seen;
+    }
+    phase == 0 && !clause_words.iter().any(|word| word == "SET")
+}
+
+fn top_level_sql_words(sql: &str, options: SqlParsingOptions) -> Vec<String> {
+    let mut scanner = SqlScanner::with_profile(options.profile);
+    let mut words = Vec::new();
+    let mut depth = 0usize;
+    let mut word_start = None;
+
+    for (idx, ch) in sql.char_indices() {
+        scanner.step(sql, idx, ch);
+        if scanner.is_masked() {
+            if let Some(start) = word_start.take() {
+                if let Some(word) = sql.get(start..idx).filter(|word| !word.is_empty()) {
+                    words.push(word.to_ascii_uppercase());
+                }
+            }
+            continue;
+        }
+        if depth == 0 && (ch.is_ascii_alphanumeric() || ch == '_' || ch == '$') {
+            if word_start.is_none() && (ch.is_ascii_alphabetic() || ch == '_') {
+                word_start = Some(idx);
+            }
+            continue;
+        }
+        if let Some(start) = word_start.take() {
+            if let Some(word) = sql.get(start..idx).filter(|word| !word.is_empty()) {
+                words.push(word.to_ascii_uppercase());
+            }
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if let Some(start) = word_start {
+        if let Some(word) = sql.get(start..).filter(|word| !word.is_empty()) {
+            words.push(word.to_ascii_uppercase());
+        }
+    }
+    words
 }
 
 fn starts_with_soft_statement_keyword(sql: &str, options: SqlParsingOptions) -> bool {
@@ -9154,6 +9266,62 @@ CREATE OR REPLACE VIEW v_users AS SELECT id, name FROM users;";
         let cursor = sql[..sql.find("CREATE VIEW").unwrap()].encode_utf16().count();
 
         assert_eq!(super::find_statement_at_cursor(sql, cursor), "CREATE VIEW v AS SELECT 1");
+    }
+
+    #[test]
+    fn keeps_reported_postgres_upsert_set_together_across_blank_lines() {
+        let sql = "INSERT INTO public.data_test\n VALUES ('1')\n ON CONFLICT (test)\n\n\n   SET test = '2';";
+        let cursor = sql[..sql.find("SET test").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO public.data_test\n VALUES ('1')\n ON CONFLICT (test)\n\n\n   SET test = '2'"
+        );
+    }
+
+    #[test]
+    fn keeps_postgres_do_update_set_together_across_blank_lines() {
+        let sql =
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) DO UPDATE\n\n\nSET name = excluded.name;";
+        let cursor = sql[..sql.find("SET name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_postgres_do_update_set_with_predicate_identifiers_across_blank_lines() {
+        let sql = "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name;";
+        let cursor = sql[..sql.find("SET name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_mysql_duplicate_key_update_together_across_blank_lines() {
+        let sql = "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON DUPLICATE KEY\n\n\nUPDATE name = 'A';";
+        let cursor = sql[..sql.find("UPDATE name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Mysql),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON DUPLICATE KEY\n\n\nUPDATE name = 'A'"
+        );
+    }
+
+    #[test]
+    fn still_splits_set_statement_after_postgres_do_nothing_across_blank_lines() {
+        let sql = "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO NOTHING\n\n\nSET statement_timeout = 0;";
+        let cursor = sql[..sql.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
     }
 
     #[test]

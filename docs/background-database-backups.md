@@ -82,9 +82,17 @@ volumes:
 Create any additional destination subdirectories inside the mounted root on the
 server before selecting them. The root must be writable by the DBX service
 account. Keep Web authentication enabled. Download and restore operations use
-the same authenticated session as other DBX APIs. Restoration copies the chosen
-backup into DBX's temporary SQL-file workspace and then uses the existing SQL
-execution confirmation dialog; it does not modify the retained backup.
+the same authenticated session as other DBX APIs. Restoration streams directly
+from the authorized server backup through an opaque handle (extracting only
+multi-part `.zip` packages into DBX's temporary workspace) and then uses the
+existing SQL execution confirmation dialog; it does not modify or duplicate the
+retained SQL/gzip backup and does not count against the Web SQL HTTP upload cap
+(`DBX_SQL_FILE_UPLOAD_MAX_MB`, default 1024 MiB). Manually placed `.sql`,
+`.sql.gz`, `.zip`, and `.nb3` backups inside the backup root are discovered on
+demand when opening **Settings > Database Backup** or clicking **Refresh** once
+their modification time has been quiet for at least 5 seconds; restore
+preparation enforces the same stability gate and verifies `(size, mtime)`
+consistency between preview and execution.
 
 Use a single container replica for each data volume. Container restart and
 browser refresh do not erase schedules. SIGTERM requests cancellation and

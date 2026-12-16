@@ -2261,8 +2261,8 @@ test("auto-opens column completion after SELECT and UPDATE column-list keywords"
   assert.equal(shouldAutoOpenSqlCompletion("SELECT ", "SELECT ".length), false);
 });
 
-test("whitespace completion context is limited to projection and SET column slots", () => {
-  const cases: Array<[string, "select-list" | "update-set" | null]> = [
+test("whitespace completion context recognizes clause slots and skips layout edits", () => {
+  const cases: Array<[string, ReturnType<typeof sqlWhitespaceCompletionContext>]> = [
     ["SELECT | FROM public.users", "select-list"],
     ["SELECT DISTINCT | FROM public.users", "select-list"],
     ["SELECT id, | FROM public.users", "select-list"],
@@ -2272,7 +2272,10 @@ test("whitespace completion context is limited to projection and SET column slot
     ["UPDATE public.users SET id = COALESCE(1, | WHERE id = 1", null],
     ["SELECT (SELECT 1 WHERE|) FROM public.users", null],
     ["SELECT CASE WHEN id = 1 AND | END FROM public.users", null],
-    ["SELECT * FROM public.users WHERE |", null],
+    ["SELECT * FROM |", "from"],
+    ["SELECT * FROM public.users WHERE |", "where"],
+    ["SELECT * FROM |  public.users", null],
+    ["SELECT * FROM public.users WHERE |  id = 1", null],
     ["UPDATE users SET id = (SELECT 1), label = COALESCE(1, | NULL)", null],
     ["UPDATE users SET id = CASE WHEN id = 1 THEN 2 ELSE 3 END, | label = 'x'", "update-set"],
     ["SELECT CASE WHEN id = 1 THEN 2 ELSE 3 END, | label FROM users", "select-list"],

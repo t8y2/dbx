@@ -95,6 +95,15 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     return tab.mode === "query" ? { refreshActiveResultRun: true } : {};
   }
 
+  // A local sort is applied to the rows already fetched in the browser. Re-running
+  // the underlying query replaces those rows with the connection's natural order,
+  // so the header sort icon would stay lit while the data is no longer sorted.
+  function reapplyLocalSortAfterRefresh(tab: QueryTab): void {
+    if (tab.resultSortMode !== "local" || !tab.resultSortColumn || !tab.resultSortDirection || tab.resultSortColumnIndex === undefined) return;
+    if (!tab.result) return;
+    queryStore.sortTabResultLocally(tab.id, tab.resultSortColumn, tab.resultSortColumnIndex, tab.resultSortDirection);
+  }
+
   function activeQueryTargetOptions(tab: QueryTab) {
     const executionTarget = queryStore.activeResultExecutionTarget(tab.id);
     if (!executionTarget) return {};
@@ -573,6 +582,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
               preserveResultDuringExecution: true,
             });
           }
+          reapplyLocalSortAfterRefresh(tab);
           console.info("[DBX][reloadData:execute:done]", { traceId, elapsed: elapsed() });
         } catch (e) {
           console.error("[DBX][reloadData:error]", { traceId, elapsed: elapsed(), error: e });
@@ -644,6 +654,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         preserveResultDuringExecution: true,
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
+      reapplyLocalSortAfterRefresh(tab);
       return;
     }
     if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {

@@ -2889,18 +2889,23 @@ fn split_postgres_export_table_ddl(ddl: &str, database_type: DatabaseType) -> (S
     (table_statements.join("\n"), index_statements, trigger_statements)
 }
 
-/// PostgreSQL database export: split inline `FOREIGN KEY` constraints out of a
-/// relation's `CREATE TABLE` and return them as deferred
+fn defers_export_inline_foreign_keys(db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Postgres | DatabaseType::Dameng)
+}
+
+/// PostgreSQL & Dameng database export: split inline `FOREIGN KEY` constraints
+/// out of a relation's `CREATE TABLE` and return them as deferred
 /// `ALTER TABLE ... ADD CONSTRAINT ...` statements.
 ///
-/// Inline foreign keys tie the script's replay to table creation order. The
-/// exporter sorts tables by dependency, but a foreign key cycle can never
+/// Inline foreign keys tie the script's replay to table creation and row
+/// insertion order. The exporter sorts tables by dependency, but a foreign key
+/// cycle (or self-referencing rows emitted out of hierarchy order) can never
 /// satisfy that order, so a backup that inlines its foreign keys cannot be
-/// restored (`ERROR: relation ... does not exist` — issue #10575). Emitting
-/// the constraints after every table and row exists (pg_dump's post-data
-/// position) removes the ordering requirement entirely.
-fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) -> (String, Vec<String>) {
-    let fallback_qualified = crate::transfer::qualified_table(table, schema, &DatabaseType::Postgres, None);
+/// restored (`ERROR: relation ... does not exist` — issue #10575, Dameng
+/// `被引用表[...]不存在` — issue #17256). Emitting the constraints after every
+/// table and row exists removes the ordering requirement entirely.
+fn extract_deferred_foreign_keys(ddl: &str, schema: &str, table: &str, db_type: DatabaseType) -> (String, Vec<String>) {
+    let fallback_qualified = crate::transfer::qualified_table(table, schema, &db_type, None);
     let mut statements = Vec::new();
     let mut deferred = Vec::new();
     for range in crate::db::ddl_scan::top_level_statement_ranges(ddl) {
@@ -2915,7 +2920,7 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
             // to carry its schema, so a mismatch here would fail the replay.
             let qualified = crate::db::ddl_scan::parse_create_table_relation(statement)
                 .map(|(statement_schema, statement_table)| {
-                    crate::transfer::qualified_table(&statement_table, &statement_schema, &DatabaseType::Postgres, None)
+                    crate::transfer::qualified_table(&statement_table, &statement_schema, &db_type, None)
                 })
                 .unwrap_or_else(|| fallback_qualified.clone());
             for clause in removed {
@@ -2925,6 +2930,11 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
         statements.push(stripped);
     }
     (statements.join("\n"), deferred)
+}
+
+#[cfg(test)]
+fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) -> (String, Vec<String>) {
+    extract_deferred_foreign_keys(ddl, schema, table, DatabaseType::Postgres)
 }
 
 fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String {
@@ -6018,9 +6028,9 @@ async fn export_database_sql_core_inner_with_phases(
     let mut total_rows_exported = 0_u64;
     let mut deferred_postgres_indexes = Vec::new();
     let mut deferred_postgres_triggers = Vec::new();
-    // PostgreSQL foreign keys collected from table DDL while writing structure,
-    // emitted at the end of the file (see `extract_postgres_deferred_foreign_keys`).
-    let mut deferred_postgres_foreign_keys: Vec<String> = Vec::new();
+    // Inline foreign keys collected from table DDL while writing structure,
+    // emitted at the end of the file (see `extract_deferred_foreign_keys`).
+    let mut deferred_foreign_keys: Vec<String> = Vec::new();
     // total_objects is known later for the write phase; preparing updates stay
     // presence-only so the UI does not show a counter that later resets.
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
@@ -6374,11 +6384,11 @@ async fn export_database_sql_core_inner_with_phases(
                     deferred_postgres_indexes.extend(indexes);
                     deferred_postgres_triggers.extend(triggers);
                     // Defer inline foreign keys so restore never has to satisfy
-                    // the dependency graph's order (cycles included).
-                    let ddl = if db_type == DatabaseType::Postgres {
+                    // the dependency graph's order (cycles and self-FK data included).
+                    let ddl = if defers_export_inline_foreign_keys(db_type) {
                         let (stripped, deferred) =
-                            extract_postgres_deferred_foreign_keys(&ddl, &request.schema, table_name);
-                        deferred_postgres_foreign_keys.extend(deferred);
+                            extract_deferred_foreign_keys(&ddl, &request.schema, table_name, db_type);
+                        deferred_foreign_keys.extend(deferred);
                         stripped
                     } else {
                         ddl
@@ -7114,10 +7124,10 @@ async fn export_database_sql_core_inner_with_phases(
         writeln!(file, "{trigger}\n").map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
-    // PostgreSQL foreign keys come after every table and row exists, so the
-    // script replays into an empty database no matter what order (or cycle)
-    // the schema's foreign key graph has (issue #10575).
-    for statement in deferred_postgres_foreign_keys {
+    // Deferred foreign keys (PostgreSQL & Dameng) come after every table and
+    // row exists, so the script replays into an empty database no matter what
+    // order (or cycle) the schema's foreign key graph has (issues #10575, #17256).
+    for statement in deferred_foreign_keys {
         writeln!(file, "{statement}\n").map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
@@ -7275,25 +7285,26 @@ mod tests {
         build_export_insert_statements, build_export_insert_statements_excluding,
         build_export_insert_statements_excluding_with_dialect, build_export_object_source_sql, build_export_sql_insert,
         create_database_export_writer, database_export_query_options_for_timeout, database_export_select_sql,
-        database_export_total_objects, decode_unicode_escapes_for_export, drop_table_if_exists_sql,
-        ensure_export_destination_dir, export_destination_identity_mismatch, extract_postgres_deferred_foreign_keys,
-        filter_export_table_infos, format_export_sql_literal, format_export_table_ddl,
-        format_mysql_spatial_export_literal, format_postgres_spatial_export_literal_with_srid,
-        format_sqlserver_spatial_export_literal, format_xugu_spatial_export_literal, generate_postgres_enum_ddl,
-        generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
-        generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl,
-        is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
-        linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, mysql_database_export_preamble,
-        mysql_view_dependencies_from_rows, mysql_view_dependencies_sql, normalize_export_table_ddl,
-        postgres_restore_cleanup_sql, record_export_destination_identity, record_export_error,
-        remaining_rows_under_limit, replace_database_export_select_list, sort_export_views_by_dependencies,
-        sorted_cap_order_expression, split_postgres_export_table_ddl, write_database_export_rows,
-        write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions,
-        BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, DatabaseExportObjectCounts,
-        DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql,
-        PostgresExportEnum, PostgresExportExtension, PostgresExportSequence, PostgresExtensionMembers,
-        SqlInsertDialect, SqlInsertMode, DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT,
-        POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
+        database_export_total_objects, decode_unicode_escapes_for_export, defers_export_inline_foreign_keys,
+        drop_table_if_exists_sql, ensure_export_destination_dir, export_destination_identity_mismatch,
+        extract_deferred_foreign_keys, extract_postgres_deferred_foreign_keys, filter_export_table_infos,
+        format_export_sql_literal, format_export_table_ddl, format_mysql_spatial_export_literal,
+        format_postgres_spatial_export_literal_with_srid, format_sqlserver_spatial_export_literal,
+        format_xugu_spatial_export_literal, generate_postgres_enum_ddl, generate_postgres_extension_ddl,
+        generate_postgres_sequence_create_ddl, generate_postgres_sequence_post_table_ddl,
+        generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl, is_postgres_extension_member_routine,
+        linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo, linux_mount_source_from_proc,
+        linux_network_file_identity_from_mountinfo, mysql_database_export_preamble, mysql_view_dependencies_from_rows,
+        mysql_view_dependencies_sql, normalize_export_table_ddl, postgres_restore_cleanup_sql,
+        record_export_destination_identity, record_export_error, remaining_rows_under_limit,
+        replace_database_export_select_list, sort_export_views_by_dependencies, sorted_cap_order_expression,
+        split_postgres_export_table_ddl, write_database_export_rows, write_database_export_rows_with_mode,
+        write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions,
+        BuildExportSqlInsertOptions, DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter,
+        DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
+        PostgresExportSequence, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
+        DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
+        POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
         POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
     };
     use super::{
@@ -8620,6 +8631,81 @@ mod tests {
             deferred,
             vec![
                 "ALTER TABLE \"inventory\".\"orders\" ADD CONSTRAINT \"orders_product_fk\" FOREIGN KEY (\"product_id\") REFERENCES \"inventory\".\"products\"(\"id\");".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn dameng_export_defers_inline_foreign_keys_preserving_storage_comments_and_indexes() {
+        assert!(defers_export_inline_foreign_keys(DatabaseType::Dameng));
+        assert!(defers_export_inline_foreign_keys(DatabaseType::Postgres));
+        assert!(!defers_export_inline_foreign_keys(DatabaseType::Mysql));
+
+        let ddl = concat!(
+            "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
+            "(\n",
+            "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+            "\"EXECUTION_ID_\" NVARCHAR2(64),\n",
+            "\"PROCESS_INSTANCE_ID_\" NVARCHAR2(64),\n",
+            "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+            "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\"),\n",
+            "CONSTRAINT \"ACT_FK_DJOB_PROC_INST\" FOREIGN KEY(\"PROCESS_INSTANCE_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;\n",
+            "COMMENT ON TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" IS 'deadletter jobs';\n",
+            "CREATE INDEX \"SECRECY_DB2\".\"ACT_IDX_DJOB_CORRELATION_ID\" ON \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" (\"CORRELATION_ID_\");"
+        );
+
+        let (stripped, deferred) =
+            extract_deferred_foreign_keys(ddl, "SECRECY_DB2", "ACT_RU_DEADLETTER_JOB", DatabaseType::Dameng);
+
+        assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
+        assert!(
+            stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+            "stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("COMMENT ON TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" IS 'deadletter jobs';"),
+            "stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("CREATE INDEX \"SECRECY_DB2\".\"ACT_IDX_DJOB_CORRELATION_ID\" ON \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" (\"CORRELATION_ID_\");"),
+            "stripped: {stripped}"
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" ADD CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\");".to_string(),
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" ADD CONSTRAINT \"ACT_FK_DJOB_PROC_INST\" FOREIGN KEY(\"PROCESS_INSTANCE_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\");".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dameng_export_defers_unnamed_and_self_referencing_foreign_keys_and_leaves_plain_tables_intact() {
+        let plain = "CREATE TABLE \"SECRECY_DB2\".\"ACT_RE_DEPLOYMENT\"\n(\n\"ID_\" NVARCHAR2(64) NOT NULL,\nNOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;";
+        let (stripped, deferred) =
+            extract_deferred_foreign_keys(plain, "SECRECY_DB2", "ACT_RE_DEPLOYMENT", DatabaseType::Dameng);
+        assert_eq!(stripped, plain);
+        assert!(deferred.is_empty());
+
+        let self_ref = concat!(
+            "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"\n",
+            "(\n",
+            "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+            "\"PARENT_ID_\" NVARCHAR2(64),\n",
+            "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+            "FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
+        );
+        let (stripped, deferred) =
+            extract_deferred_foreign_keys(self_ref, "", "ACT_RU_EXECUTION", DatabaseType::Dameng);
+        assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
+        assert!(
+            stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+            "stripped: {stripped}"
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_EXECUTION\" ADD FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE;".to_string()
             ]
         );
     }

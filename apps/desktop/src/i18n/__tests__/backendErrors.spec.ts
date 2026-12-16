@@ -308,8 +308,10 @@ function lookup(messages: Record<string, unknown>, key: string): unknown {
 }
 
 describe("backend error translation", () => {
-  test.each(CASES)("$name resolves to a defined English key", ({ key }) => {
-    expect(lookup(en as unknown as Record<string, unknown>, key)).toEqual(expect.any(String));
+  test("every case resolves to a defined English key", () => {
+    for (const { key } of CASES) {
+      expect(lookup(en as unknown as Record<string, unknown>, key), key).toEqual(expect.any(String));
+    }
   });
 
   // zh-CN is the locale that regressed when these messages were switched from
@@ -317,29 +319,37 @@ describe("backend error translation", () => {
   // alongside the other non-English locales.
   const localeKeys = Object.keys(LOCALES) as LocaleKey[];
 
-  test.each(localeKeys)("all structured catalog keys exist in %s", (locale) => {
-    for (const key of STRUCTURED_BACKEND_ERROR_KEYS) {
-      expect(lookup(LOCALES[locale] as unknown as Record<string, unknown>, key), `${locale}:${key}`).toEqual(expect.any(String));
+  test("all structured catalog keys exist in every locale", () => {
+    for (const locale of localeKeys) {
+      for (const key of STRUCTURED_BACKEND_ERROR_KEYS) {
+        expect(lookup(LOCALES[locale] as unknown as Record<string, unknown>, key), `${locale}:${key}`).toEqual(expect.any(String));
+      }
     }
   });
 
-  describe.each(localeKeys)("in %s", (locale) => {
-    const t = translatorFor(locale);
+  test("every case maps to its key and interpolates params in every locale", () => {
+    for (const locale of localeKeys) {
+      const t = translatorFor(locale);
+      for (const { message, key, params } of CASES) {
+        const translated = translateBackendError(t, message);
 
-    test.each(CASES)("$name maps to its key and interpolates params", ({ message, key, params }) => {
-      const translated = translateBackendError(t, message);
+        expect(translated, `${locale}: ${message}`).toBe(params ? t(key, params) : t(key));
+        // A missed placeholder would leak `{path}` style tokens to the user.
+        expect(translated).not.toMatch(/\{[A-Za-z]+\}/);
+        // The raw message must not survive untranslated.
+        if (locale !== "en") expect(translated).not.toBe(message);
+      }
+    }
+  });
 
-      expect(translated).toBe(params ? t(key, params) : t(key));
-      // A missed placeholder would leak `{path}` style tokens to the user.
-      expect(translated).not.toMatch(/\{[A-Za-z]+\}/);
-      // The raw message must not survive untranslated.
-      if (locale !== "en") expect(translated).not.toBe(message);
-    });
-
-    test.each(CASES.filter((entry) => entry.params))("$name keeps captured values in the output", ({ message, params }) => {
-      const translated = translateBackendError(t, message);
-      for (const value of Object.values(params!)) expect(translated).toContain(value);
-    });
+  test("every case keeps captured values in the output in every locale", () => {
+    for (const locale of localeKeys) {
+      const t = translatorFor(locale);
+      for (const { message, params } of CASES.filter((entry) => entry.params)) {
+        const translated = translateBackendError(t, message);
+        for (const value of Object.values(params!)) expect(translated, `${locale}: ${message}`).toContain(value);
+      }
+    }
   });
 
   test("unknown backend messages are passed through untouched", () => {

@@ -266,20 +266,22 @@ function placeholders(message: unknown): string[] {
 describe.each(FEATURE_MESSAGES)("$feature messages", ({ keys: selectors, locales = ALL_LOCALES, translated }) => {
   const keys = selectors.flatMap(resolveKeys);
 
-  it.each(ALL_LOCALES)("%s declares its messages with the English placeholders", (locale) => {
-    for (const key of keys) {
-      const text = lookup(declared[locale], key);
-      const english = lookup(en, key);
-      if (text === undefined && !locales.includes(locale)) continue;
-      expect(text, `${locale}: ${key}`).toBeTypeOf("string");
-      expect((text as string).trim(), `${locale}: ${key}`).not.toBe("");
-      expect(placeholders(text), `${locale}: ${key} placeholders`).toEqual(placeholders(english));
-      if (translated && locale !== "en") expect(text, `${locale}: ${key} must not reuse the English text`).not.toBe(english);
-    }
-    for (const selector of selectors.filter((entry) => entry.endsWith(".*"))) {
-      const namespace = selector.slice(0, -2);
-      const extra = leafPaths(lookup(declared[locale], namespace)).filter((path) => !keys.includes(`${namespace}.${path}`));
-      expect(extra, `${locale}: keys under ${namespace} that English does not declare`).toEqual([]);
+  it("declares its messages with the English placeholders for every locale", () => {
+    for (const locale of ALL_LOCALES) {
+      for (const key of keys) {
+        const text = lookup(declared[locale], key);
+        const english = lookup(en, key);
+        if (text === undefined && !locales.includes(locale)) continue;
+        expect(text, `${locale}: ${key}`).toBeTypeOf("string");
+        expect((text as string).trim(), `${locale}: ${key}`).not.toBe("");
+        expect(placeholders(text), `${locale}: ${key} placeholders`).toEqual(placeholders(english));
+        if (translated && locale !== "en") expect(text, `${locale}: ${key} must not reuse the English text`).not.toBe(english);
+      }
+      for (const selector of selectors.filter((entry) => entry.endsWith(".*"))) {
+        const namespace = selector.slice(0, -2);
+        const extra = leafPaths(lookup(declared[locale], namespace)).filter((path) => !keys.includes(`${namespace}.${path}`));
+        expect(extra, `${locale}: keys under ${namespace} that English does not declare`).toEqual([]);
+      }
     }
   });
 });
@@ -287,41 +289,51 @@ describe.each(FEATURE_MESSAGES)("$feature messages", ({ keys: selectors, locales
 describe("feature message rendering", () => {
   const keys = FEATURE_MESSAGES.flatMap((entry) => entry.keys.flatMap(resolveKeys));
 
-  it.each(ALL_LOCALES)("%s renders every feature message through vue-i18n with its parameters", async (locale) => {
+  it("renders every feature message through the i18n translator with its parameters", async () => {
     const { withEnglishFallback } = await vi.importActual<typeof import("../locales/fallback")>("../locales/fallback");
-    const messages = locale === "en" ? en : withEnglishFallback(declared[locale]);
-    const i18n = createI18n({ legacy: false, locale, messages: { [locale]: messages }, missingWarn: false, fallbackWarn: false });
-    for (const key of keys) {
-      const params = Object.fromEntries(placeholders(lookup(messages, key)).map((name) => [name, `<${name}>`]));
-      const text = i18n.global.t(key, params);
-      expect(text, `${locale}: ${key}`).not.toBe(key);
-      for (const value of Object.values(params)) expect(text, `${locale}: ${key}`).toContain(value);
+    for (const locale of ALL_LOCALES) {
+      const messages = locale === "en" ? en : withEnglishFallback(declared[locale]);
+      const i18n = createI18n({ legacy: false, locale, messages: { [locale]: messages }, missingWarn: false, fallbackWarn: false });
+      for (const key of keys) {
+        const params = Object.fromEntries(placeholders(lookup(messages, key)).map((name) => [name, `<${name}>`]));
+        const text = i18n.global.t(key, params);
+        expect(text, `${locale}: ${key}`).not.toBe(key);
+        for (const value of Object.values(params)) expect(text, `${locale}: ${key}`).toContain(value);
+      }
+      i18n.dispose();
     }
-    i18n.dispose();
   });
 });
 
 describe("feature message content rules", () => {
-  it.each(ALL_LOCALES)("%s renders include syntax literally instead of resolving an i18n link", (locale) => {
-    const i18n = createI18n({ legacy: false, locale, messages: { [locale]: declared[locale] } });
-    expect(i18n.global.t("sqlFile.resolveIncludesHint")).toContain("-- @include");
-    i18n.dispose();
+  it("renders include syntax literally instead of resolving an i18n link for every locale", () => {
+    for (const locale of ALL_LOCALES) {
+      const i18n = createI18n({ legacy: false, locale, messages: { [locale]: declared[locale] } });
+      expect(i18n.global.t("sqlFile.resolveIncludesHint")).toContain("-- @include");
+      i18n.dispose();
+    }
   });
-  it.each(ALL_LOCALES)("%s renders the sidebar connection endpoints suffix @ literally instead of resolving an i18n link", (locale) => {
-    const i18n = createI18n({ legacy: false, locale, messages: { [locale]: declared[locale] } });
-    expect(i18n.global.t("settings.sidebarShowConnectionEndpointsDescription")).toContain("@");
-    expect(i18n.global.t("settings.sidebarShowConnectionEndpointsDescription")).not.toContain("{");
-    i18n.dispose();
+  it("renders the sidebar connection endpoints suffix @ literally instead of resolving an i18n link for every locale", () => {
+    for (const locale of ALL_LOCALES) {
+      const i18n = createI18n({ legacy: false, locale, messages: { [locale]: declared[locale] } });
+      expect(i18n.global.t("settings.sidebarShowConnectionEndpointsDescription")).toContain("@");
+      expect(i18n.global.t("settings.sidebarShowConnectionEndpointsDescription")).not.toContain("{");
+      i18n.dispose();
+    }
   });
-  it.each(EXCEPT_AZ_TR)("%s keeps the Dameng validity labels as the database literals", (locale) => {
-    const objects = (locale === "en" ? en : declared[locale]).objects as Messages | undefined;
-    expect(objects?.validStatus ?? en.objects.validStatus).toBe("VALID");
-    expect(objects?.invalidStatus ?? en.objects.invalidStatus).toBe("INVALID");
+  it("keeps the Dameng validity labels as the database literals for every locale", () => {
+    for (const locale of EXCEPT_AZ_TR) {
+      const objects = (locale === "en" ? en : declared[locale]).objects as Messages | undefined;
+      expect(objects?.validStatus ?? en.objects.validStatus).toBe("VALID");
+      expect(objects?.invalidStatus ?? en.objects.invalidStatus).toBe("INVALID");
+    }
   });
 
-  it.each(ALL_LOCALES)("%s warns that a SQLite rebuild forces CAST conversion with lossy 0.0 values", (locale) => {
-    const notice = String(lookup(declared[locale], "structureEditor.sqliteRebuildNotice"));
-    expect(notice).toContain("CAST");
-    expect(notice).toContain("0.0");
+  it("warns that a SQLite rebuild forces CAST conversion with lossy 0.0 values for every locale", () => {
+    for (const locale of ALL_LOCALES) {
+      const notice = String(lookup(declared[locale], "structureEditor.sqliteRebuildNotice"));
+      expect(notice).toContain("CAST");
+      expect(notice).toContain("0.0");
+    }
   });
 });

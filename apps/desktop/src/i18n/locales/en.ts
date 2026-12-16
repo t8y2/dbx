@@ -5612,6 +5612,15 @@ export default {
     noDatabasesFound: "No databases found",
     schemaRefreshFailed: "Could not refresh schemas. Showing the last list.",
   },
+  sqlServerReplicaHealth: {
+    title: "Always On replica health",
+    unsupported: "Always On availability groups are disabled or unsupported on this instance.",
+    permission: "Insufficient permissions to read replica health on this instance.",
+    empty: "No availability groups are visible on this connection.",
+    partial: "This connection does not have the primary's full view of all replicas.",
+    limited: "Showing the first 5,000 rows.",
+    columns: { group: "Availability group", primary: "Primary replica", replica: "Replica", role: "Role", connected: "Connection", database: "Database", synchronization: "Synchronization", health: "Health", sendQueue: "Log send (KiB)", redoQueue: "Redo (KiB)" },
+  },
   contextMenu: {
     splitTab: "Split",
     batchCloseTabs: "Close multiple tabs",

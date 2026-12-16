@@ -5532,6 +5532,15 @@ export default withEnglishFallback({
     noDatabasesFound: "未找到数据库",
     schemaRefreshFailed: "刷新 schema 失败，已显示上一次的结果。",
   },
+  sqlServerReplicaHealth: {
+    title: "Always On 副本健康",
+    unsupported: "此实例未启用或不支持 Always On 可用性组。",
+    permission: "当前账号没有读取此实例副本健康状态的权限。",
+    empty: "当前连接没有可见的可用性组。",
+    partial: "当前连接无法像主副本一样查看所有副本的完整状态。",
+    limited: "仅显示前 5,000 行。",
+    columns: { group: "可用性组", primary: "主副本", replica: "副本", role: "角色", connected: "连接状态", database: "数据库", synchronization: "同步状态", health: "健康状态", sendQueue: "日志发送 (KiB)", redoQueue: "重做 (KiB)" },
+  },
   contextMenu: {
     splitTab: "拆分",
     batchCloseTabs: "批量关闭",

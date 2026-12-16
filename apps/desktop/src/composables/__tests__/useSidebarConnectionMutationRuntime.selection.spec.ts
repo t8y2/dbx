@@ -1,3 +1,4 @@
+import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE } from "@/lib/connection/connectionAttemptCancellation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { shallowRef } from "vue";
 import { connectionDeleteTargetSnapshot, connectionGroupDeleteTargetSnapshot, deleteConnectionsWithGroup, showDeleteConfirm, showDeleteGroupConfirm, sidebarFormTarget } from "@/components/sidebar/sidebarTreeDialogState";
@@ -338,6 +339,33 @@ describe("sidebar connection group connect", () => {
 
     expect(store.loadTreeNodeChildren).toHaveBeenCalledWith(targetNode);
     expect(store.ensureConnected).not.toHaveBeenCalled();
+  });
+
+  it("stays silent when every group connection is cancelled", async () => {
+    const group = connectionGroupNode("group-parent");
+    const store = connectionStore([group.id]);
+    store.connectionIdsInGroups.mockReturnValue(["conn-1", "conn-2"]);
+    store.ensureConnected.mockRejectedValue(new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE));
+    await runtime(group, store).connectConnectionGroup();
+    expect(mocks.toast).not.toHaveBeenCalled();
+  });
+
+  it("counts only established connections when the other password prompt is dismissed", async () => {
+    const group = connectionGroupNode("group-parent");
+    const store = connectionStore([group.id]);
+    store.connectionIdsInGroups.mockReturnValue(["conn-1", "conn-2"]);
+    store.ensureConnected.mockRejectedValueOnce(new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)).mockResolvedValueOnce(undefined);
+    await runtime(group, store).connectConnectionGroup();
+    expect(mocks.toast).toHaveBeenCalledWith("connection.connected", 2000);
+  });
+
+  it("keeps the actual error when another connection was cancelled first", async () => {
+    const group = connectionGroupNode("group-parent");
+    const store = connectionStore([group.id]);
+    store.connectionIdsInGroups.mockReturnValue(["conn-1", "conn-2"]);
+    store.ensureConnected.mockRejectedValueOnce(new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)).mockRejectedValueOnce(new Error("network error"));
+    await runtime(group, store).connectConnectionGroup();
+    expect(mocks.toast).toHaveBeenCalledWith('connection.connectFailed:{"message":"network error"}', 5000);
   });
 
   it("continues group connects after one connection fails and reports partial success", async () => {

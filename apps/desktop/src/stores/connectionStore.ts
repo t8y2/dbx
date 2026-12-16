@@ -232,6 +232,7 @@ import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, hasInstalledAgentVersion, type AgentDriverInstallState } from "@/lib/connection/agentDriverInstallHint";
 import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
+import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, isCancelledConnectionAttempt } from "@/lib/connection/connectionAttemptCancellation";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { appendVisibleDatabaseSelection } from "@/lib/connection/connectionVisibleDatabases";
@@ -518,8 +519,8 @@ type MetadataListPageResult = TableInfo[] | ObjectInfo[];
 
 type BeforeConnectHandler = (config: ConnectionConfig) => Promise<void>;
 
-export const CONNECTION_ATTEMPT_CANCELLED_MESSAGE = "Connection attempt was cancelled";
-/** Thrown when a no-save-password connection is connected without a typed password. */
+export { CONNECTION_ATTEMPT_CANCELLED_MESSAGE };
+/** Thrown when a password is needed but the caller disabled prompting. */
 export const CONNECTION_PASSWORD_REQUIRED_MESSAGE = "Password is required for this connection";
 /**
  * Thrown by passive wake-ups (callers passing `skipIfClosedByUser`) when the user
@@ -1229,10 +1230,6 @@ export const useConnectionStore = defineStore("connection", () => {
     return connectionErrorMessage(error).includes(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
   }
 
-  function isCancelledConnectionAttempt(error: unknown): boolean {
-    return connectionErrorMessage(error).includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-  }
-
   function beginLocalConnectionAttempt(connectionId: string): number {
     const attempt = ++nextLocalConnectionAttempt;
     bumpConnectionStateRevision(connectionId);
@@ -1330,6 +1327,14 @@ export const useConnectionStore = defineStore("connection", () => {
   /** 用户显式关闭过、且此后没有重新连上的连接（见 `userClosedConnectionIds`）。 */
   function isConnectionClosedByUser(connectionId: string): boolean {
     return !!connectionId && userClosedConnectionIds.value.has(connectionId);
+  }
+
+  // Completion, diagnostics and toolbar prefetch share this policy. Check it
+  // before a remote read, including when a queued lookup runs after dismissal.
+  function shouldDeferMetadataPrefetch(connectionId: string): boolean {
+    if (isConnectionClosedByUser(connectionId)) return true;
+    const config = getConfig(connectionId);
+    return !!config && connectionNeedsPasswordPrompt(config) && !connectedIds.value.has(connectionId);
   }
 
   function markConnectionClosedByUser(connectionId: string): void {
@@ -6059,7 +6064,7 @@ export const useConnectionStore = defineStore("connection", () => {
       connectionId: config.id,
       connectionName: config.name,
     });
-    if (!result) throw new Error(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+    if (!result) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
     return { config: { ...config, password: result.password }, rememberPassword: result.rememberPassword };
   }
 
@@ -10391,7 +10396,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function completionAssistantSearch(request: CompletionAssistantRequest, requestRevision = completionCacheRevision(request.connection_id, request.database), options: { activateConnection?: boolean; allowConnection?: boolean } = {}): Promise<CompletionAssistantResponse> {
     return withCompletionInFlight(`${request.connection_id}:${request.database}:assistant:${requestRevision}:${completionAssistantRequestKey(request)}`, async () => {
-      if (options.allowConnection === false || options.activateConnection === false) {
+      if (options.allowConnection === false || options.activateConnection === false || shouldDeferMetadataPrefetch(request.connection_id)) {
         if (!connectedIds.value.has(request.connection_id)) return { candidates: [], incomplete: true, fallback_used: false };
       } else {
         await ensureConnected(request.connection_id);
@@ -11025,6 +11030,7 @@ export const useConnectionStore = defineStore("connection", () => {
       async () => {
         const existing = completionColumnPrefixIndex.get(cacheKey);
         if (existing) return existing.columns;
+        if (shouldDeferMetadataPrefetch(connectionId)) return [];
         await ensureConnected(connectionId);
         const response = await completionAssistantSearch(
           {
@@ -11072,6 +11078,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return withCompletionInFlight(
       `${connectionId}:completion-databases`,
       async () => {
+        if (shouldDeferMetadataPrefetch(connectionId)) return lookupLocalCompletionDatabases(connectionId);
         await ensureConnected(connectionId);
         const config = getConfig(connectionId);
         const databases = await api.listDatabases(connectionId);
@@ -11093,6 +11100,7 @@ export const useConnectionStore = defineStore("connection", () => {
       return sqlServerCompletionContextCache.value[cacheKey];
     }
     return withCompletionInFlight(`${cacheKey}:sqlserver-completion-context`, async () => {
+      if (shouldDeferMetadataPrefetch(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       await ensureConnected(connectionId);
       const context = await api.getSqlServerCompletionContext(connectionId, database);
       sqlServerCompletionContextCache.value[cacheKey] = context;
@@ -11106,6 +11114,9 @@ export const useConnectionStore = defineStore("connection", () => {
     if (schemaListCache.value[cacheKey]) {
       return schemaListCache.value[cacheKey];
     }
+    // listSchemas can open a metadata pool on its own. Never let completion
+    // bypass login, or cache an empty result while the prompt is pending.
+    if (!connectedIds.value.has(connectionId)) return [];
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
       const schemas = await api.listSchemas(connectionId, database);
       schemaListCache.value[cacheKey] = schemas;
@@ -11373,6 +11384,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await withCompletionInFlight(
         `${scopeKey}:doris-tables:${revision}`,
         async () => {
+          if (shouldDeferMetadataPrefetch(connectionId)) return;
           if (options.allowConnection !== false) await ensureConnected(connectionId, { activate: options.activateConnection !== false });
           const querySchema = catalog ? "" : connectionDatabaseMetadataSchema(getConfig(connectionId), database);
           const tables = await listCompletionTableMetadata(connectionId, database, querySchema, undefined, undefined, catalog);
@@ -11424,11 +11436,11 @@ export const useConnectionStore = defineStore("connection", () => {
     return withCompletionInFlight(
       `${cacheKey}:tables`,
       async () => {
-        if (options.allowConnection === false) {
-          if (!connectedIds.value.has(connectionId)) return lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
-        } else {
-          await ensureConnected(connectionId, { activate: options.activateConnection !== false });
+        if (shouldDeferMetadataPrefetch(connectionId) || (options.allowConnection === false && !connectedIds.value.has(connectionId))) {
+          if (options.requireComplete) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+          return lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
         }
+        if (options.allowConnection !== false) await ensureConnected(connectionId, { activate: options.activateConnection !== false });
 
         if (isSchemaAwareDatabase(connectionId)) {
           if (normalizedFilter || limit) {
@@ -11608,6 +11620,10 @@ export const useConnectionStore = defineStore("connection", () => {
       await withCompletionInFlight(
         `${cacheKey}:objects:${requestRevision}`,
         async () => {
+          if (shouldDeferMetadataPrefetch(connectionId)) {
+            if (options.requireComplete) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+            return;
+          }
           await ensureConnected(connectionId);
           let loadedObjects: SqlCompletionObject[];
           if (filteredRoutineAssistant) {
@@ -11643,7 +11659,7 @@ export const useConnectionStore = defineStore("connection", () => {
       );
     }
 
-    const objects = completionObjectsCache.value[cacheKey] ?? [];
+    const objects = completionObjectsCache.value[cacheKey] ?? (shouldDeferMetadataPrefetch(connectionId) ? lookupLocalCompletionObjects(connectionId, database, filter, limit, schema) : []);
     const filtered = objects.filter((object) => {
       if (databaseType === "oceanbase-oracle") {
         if (object.type === "sequence") {
@@ -11784,7 +11800,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped">(
         `${cacheKey}:columns`,
         async () => {
-          if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
+          if (shouldDeferMetadataPrefetch(connectionId) || (options.activateConnection === false && !connectedIds.value.has(connectionId))) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
           // The completion assistant limits wide tables to 500 candidates.
           if (!options.requireComplete && !usesCurrentSchema && !catalog) {
@@ -11829,6 +11845,7 @@ export const useConnectionStore = defineStore("connection", () => {
           return listCompletionColumns(connectionId, database, table, schema, context, catalog, options);
         }
         if (options.requireComplete) throw new Error("Connection metadata changed while loading columns");
+        if (outcome === "skipped") return lookupLocalCompletionColumns(connectionId, database, completionTable, completionSchema, catalog, context);
         return [];
       }
     }
@@ -11858,6 +11875,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await withCompletionInFlight(
         `${cacheKey}:fkeys`,
         async () => {
+          if (shouldDeferMetadataPrefetch(connectionId)) return;
           await ensureConnected(connectionId);
           const querySchema = metadataQuerySchema(connectionId, database, schema);
           const foreignKeys = await api.listForeignKeys(connectionId, database, querySchema, table);
@@ -11868,7 +11886,10 @@ export const useConnectionStore = defineStore("connection", () => {
         { scope: completionLimiterScope(connectionId, database), kind: "foreignKeys" },
       );
     }
-    if (!completionForeignKeysCache.value[cacheKey]) return listCompletionForeignKeys(connectionId, database, table, schema);
+    if (!completionForeignKeysCache.value[cacheKey]) {
+      if (shouldDeferMetadataPrefetch(connectionId)) return lookupLocalCompletionForeignKeys(connectionId, database, table, schema);
+      return listCompletionForeignKeys(connectionId, database, table, schema);
+    }
 
     const foreignKeys = sqlCompletionForeignKeys(completionForeignKeysCache.value[cacheKey]);
     indexCompletionForeignKeys(connectionId, database, table, schema, foreignKeys);
@@ -13267,6 +13288,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
     connectingIds,
     isConnectionClosedByUser,
+    shouldDeferMetadataPrefetch,
     userClosedConnectionIds,
     connectionErrors,
     setConnectionError,
@@ -13340,6 +13362,7 @@ export const useConnectionStore = defineStore("connection", () => {
     repushPluginConnection,
     reopenPluginConnection,
     cancelConnecting,
+    isCancelledConnectionAttempt,
     disconnect,
     hasDisconnectInFlight,
     markConnectionOffline,

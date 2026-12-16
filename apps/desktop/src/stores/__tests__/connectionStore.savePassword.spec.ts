@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
-import { CONNECTION_PASSWORD_REQUIRED_MESSAGE } from "@/stores/connectionStore";
+import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, CONNECTION_PASSWORD_REQUIRED_MESSAGE } from "@/stores/connectionStore";
 
 function installLocalStorage() {
   const data = new Map<string, string>();
@@ -479,7 +479,7 @@ describe("connectionStore save_password opt-out", () => {
     expect(store.getConfig("pg-1")).toEqual(expect.objectContaining({ password: "", save_password: true }));
   });
 
-  it("connect cancels when the prompt is dismissed", async () => {
+  it.each(["connect", "ensureConnected"] as const)("%s treats a dismissed prompt as cancellation without recording a connection failure", async (entry) => {
     installApiMocks();
     installPasswordPromptMock();
     requestPassword.mockResolvedValue(null);
@@ -488,10 +488,71 @@ describe("connectionStore save_password opt-out", () => {
     const connection = postgresConnection({ id: "pg-1", save_password: false, password: "" });
     store.connections = [connection];
 
-    await expect(store.connect(connection)).rejects.toThrow(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+    const attempt = entry === "connect" ? store.connect(connection) : store.ensureConnected(connection.id);
+    await expect(attempt).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    expect(store.connectionErrors[connection.id]).toBeUndefined();
+    expect(store.connectingIds.has(connection.id)).toBe(false);
 
     const { connectDb } = await import("@/lib/backend/api");
     expect(connectDb).not.toHaveBeenCalled();
+  });
+
+  it("still reports a required password when prompting is disabled", async () => {
+    installApiMocks();
+    installPasswordPromptMock();
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection({ save_password: false })];
+
+    await expect(store.ensureConnected("pg-1", { allowPasswordPrompt: false })).rejects.toThrow(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+    expect(requestPassword).not.toHaveBeenCalled();
+    const { connectDb } = await import("@/lib/backend/api");
+    expect(connectDb).not.toHaveBeenCalled();
+  });
+
+  it("keeps completion local after cancellation and fetches fresh metadata after explicit login (#17034)", async () => {
+    const listDatabases = vi.fn().mockResolvedValue([{ name: "reporting" }]);
+    installApiMocks({ listDatabases });
+    installPasswordPromptMock();
+    requestPassword.mockResolvedValue(null);
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const conn = postgresConnection({ save_password: false });
+    store.connections = [conn];
+    await expect(store.ensureConnected(conn.id)).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    store.treeNodes = [{ id: "users", label: "users", type: "table", connectionId: conn.id, database: "app", schema: "public" }];
+
+    expect(await store.refreshCompletionTables(conn.id, "app", "us", 20, "public")).toEqual([expect.objectContaining({ name: "users" })]);
+    expect(await store.refreshCompletionObjects(conn.id, "app", "fn")).toEqual([]);
+    expect(await store.refreshCompletionColumns(conn.id, "app", "users", "public")).toEqual([]);
+    expect(await store.listCompletionColumnsByPrefix(conn.id, "app", "users", "public", "na")).toEqual([]);
+    expect(await store.refreshCompletionForeignKeys(conn.id, "app", "users", "public")).toEqual([]);
+    expect(await store.refreshCompletionDatabases(conn.id)).toEqual(store.lookupLocalCompletionDatabases(conn.id));
+    expect(listDatabases).not.toHaveBeenCalled();
+    expect(requestPassword).toHaveBeenCalledTimes(1);
+
+    requestPassword.mockResolvedValue({ password: "one-time-input", rememberPassword: false });
+    await store.ensureConnected(conn.id);
+    expect(await store.refreshCompletionDatabases(conn.id)).toContain("reporting");
+    expect(requestPassword).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not open a schema metadata pool before login or cache the skipped lookup (#17034)", async () => {
+    const listSchemas = vi.fn().mockResolvedValue(["public"]);
+    installApiMocks({ listSchemas });
+    installPasswordPromptMock();
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection({ save_password: false })];
+
+    expect(await store.refreshCompletionSchemas("pg-1", "app")).toEqual([]);
+    expect(listSchemas).not.toHaveBeenCalled();
+    expect(requestPassword).not.toHaveBeenCalled();
+
+    requestPassword.mockResolvedValue({ password: "one-time-input", rememberPassword: false });
+    await store.ensureConnected("pg-1");
+    expect(await store.refreshCompletionSchemas("pg-1", "app")).toEqual(["public"]);
+    expect(listSchemas).toHaveBeenCalledTimes(1);
   });
 
   it("connect does not prompt for a saved-password connection or one with a password present", async () => {
@@ -910,7 +971,7 @@ describe("connectionStore plugin password prompt", () => {
     const connection = pluginConnection();
     store.connections = [connection];
 
-    await expect(store.connect(connection)).rejects.toThrow(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+    await expect(store.connect(connection)).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
   });
 
   it("reconnects an open plugin with its saved credential after runtime config changes", async () => {

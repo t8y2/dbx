@@ -61,6 +61,7 @@ import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
+import { isCancelledConnectionAttempt } from "@/lib/connection/connectionAttemptCancellation";
 import { deferUntilPanelResizeEnd, isPanelResizing } from "@/lib/app/panelResizeState";
 import {
   ArrowDown,
@@ -2973,7 +2974,6 @@ async function changeConnection(connectionId: string) {
   const conn = connectionStore.getConfig(connectionId);
   if (!conn || !connectionId) return;
   if (boundConnectionId.value === connectionId) return;
-  clearContextReferences();
   let database = resolveDefaultDatabase(conn, []);
   let schema: string | undefined;
   try {
@@ -2985,9 +2985,11 @@ async function changeConnection(connectionId: string) {
       database = resolveDefaultDatabase(conn, options);
     }
   } catch (e: unknown) {
+    if (isCancelledConnectionAttempt(e)) return;
     const message = e instanceof Error ? e.message : String(e);
     toast(t("connection.connectFailed", { message: appendConnectionErrorHints(conn, translateBackendError(t, message), t) }), 5000);
   }
+  clearContextReferences();
   await rebindConversation(conn, database, schema);
 }
 

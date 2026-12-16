@@ -2532,7 +2532,7 @@ async function addToAi(nodesInput: TreeNode | TreeNode[]) {
       handle.openExternalContext({ target: binding, tableMentions });
     });
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: connectFailureMessage(e, node.connectionId) }), 5000);
+    toastConnectFailed(e, node.connectionId);
   }
 }
 
@@ -2542,9 +2542,11 @@ async function addToAi(nodesInput: TreeNode | TreeNode[]) {
  * (#16101). Takes the id because that is what every call site already holds;
  * an id with no saved connection behind it yields the plain backend message.
  */
-function connectFailureMessage(error: unknown, connectionId?: string): string {
+function toastConnectFailed(error: unknown, connectionId?: string) {
+  if (connectionStore.isCancelledConnectionAttempt(error)) return;
   const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
-  return appendConnectionErrorHints(config, translateBackendError(t, error), t);
+  const message = appendConnectionErrorHints(config, translateBackendError(t, error), t);
+  toast(t("connection.connectFailed", { message }), 5000);
 }
 
 function openAiPanel() {
@@ -3830,12 +3832,7 @@ async function newQuery(options: NewQueryOptions = {}) {
         queryStore.createTab(target.connectionId, "", `${conn.name}:keys`, connectionTarget.kind);
       }
     } catch (e: any) {
-      toast(
-        t("connection.connectFailed", {
-          message: connectFailureMessage(e, target.connectionId),
-        }),
-        5000,
-      );
+      toastConnectFailed(e, target.connectionId);
     }
     return;
   }
@@ -3849,12 +3846,7 @@ async function newQuery(options: NewQueryOptions = {}) {
       }
       await queryStore.openDefaultQuery({ connectionId: target.connectionId, database, catalog: target.catalog });
     } catch (e: any) {
-      toast(
-        t("connection.connectFailed", {
-          message: connectFailureMessage(e, target.connectionId),
-        }),
-        5000,
-      );
+      toastConnectFailed(e, target.connectionId);
     }
     return;
   }
@@ -3907,12 +3899,7 @@ async function newQuery(options: NewQueryOptions = {}) {
       }
     }
   } catch (e: any) {
-    toast(
-      t("connection.connectFailed", {
-        message: connectFailureMessage(e, target.connectionId),
-      }),
-      5000,
-    );
+    toastConnectFailed(e, target.connectionId);
   }
 }
 
@@ -3931,12 +3918,7 @@ async function openConnectionQuery(connectionId: string) {
       await connectionStore.ensureConnected(connectionId);
       await connectionStore.loadNacosNamespaces(connectionId);
     } catch (e: any) {
-      toast(
-        t("connection.connectFailed", {
-          message: connectFailureMessage(e, connectionId),
-        }),
-        5000,
-      );
+      toastConnectFailed(e, connectionId);
     }
     return;
   }
@@ -3944,12 +3926,7 @@ async function openConnectionQuery(connectionId: string) {
     try {
       await queryStore.openPluginConnection(connectionId);
     } catch (e: any) {
-      toast(
-        t("connection.connectFailed", {
-          message: connectFailureMessage(e, connectionId),
-        }),
-        5000,
-      );
+      toastConnectFailed(e, connectionId);
     }
     return;
   }
@@ -3958,12 +3935,7 @@ async function openConnectionQuery(connectionId: string) {
       await connectionStore.ensureConnected(connectionId);
       queryStore.createTab(connectionId, "", `${connection.name}:keys`, initialTarget.kind);
     } catch (e: any) {
-      toast(
-        t("connection.connectFailed", {
-          message: connectFailureMessage(e, connectionId),
-        }),
-        5000,
-      );
+      toastConnectFailed(e, connectionId);
     }
     return;
   }
@@ -3989,12 +3961,7 @@ async function openConnectionQuery(connectionId: string) {
       }
     }
   } catch (e: any) {
-    toast(
-      t("connection.connectFailed", {
-        message: connectFailureMessage(e, connectionId),
-      }),
-      5000,
-    );
+    toastConnectFailed(e, connectionId);
   }
 }
 
@@ -4089,7 +4056,7 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
+    toastConnectFailed(e, target.connectionId);
   }
 }
 
@@ -4099,7 +4066,7 @@ async function onViewTableData(table: SqlObjectNavigationTarget) {
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
+    toastConnectFailed(e, target.connectionId);
   }
 }
 
@@ -4195,7 +4162,7 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
     };
     showQueryEditorObjectSourceDialog.value = true;
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
+    toastConnectFailed(e, target.connectionId);
   }
 }
 
@@ -4245,12 +4212,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
     }
   } catch (e: any) {
     if (!isCurrentTarget()) return;
-    toast(
-      t("connection.connectFailed", {
-        message: connectFailureMessage(e, connectionId),
-      }),
-      5000,
-    );
+    toastConnectFailed(e, connectionId);
   }
 }
 
@@ -4737,8 +4699,7 @@ async function handleQuickOpenSelect(item: any) {
   try {
     await connectionStore.ensureConnected(item.connectionId);
   } catch (error) {
-    console.error("Failed to connect:", error);
-    toast(t("connection.connectFailed", { message: connectFailureMessage(error, item.connectionId) }), 5000);
+    toastConnectFailed(error, item.connectionId);
     return;
   }
 

@@ -245,7 +245,12 @@ class Db2ZosCatalogTest {
                 row("NAME", "ORDER_ALIAS", "TYPE", "A", "REMARKS", ""),
                 row("NAME", "SALES_MQT", "TYPE", "M", "REMARKS", ""),
                 row("NAME", "XML_AUX", "TYPE", "X", "REMARKS", ""),
-                row("NAME", "SESSION_TMP", "TYPE", "G", "REMARKS", ""))));
+                row("NAME", "SESSION_TMP", "TYPE", "G", "REMARKS", ""),
+                row("NAME", "XML_IMPLICIT", "TYPE", "P", "REMARKS", ""),
+                row("NAME", "ORD_HIST", "TYPE", "H", "REMARKS", ""),
+                row("NAME", "ORD_ARCH", "TYPE", "R", "REMARKS", ""),
+                row("NAME", "ORD_CLONE", "TYPE", "C", "REMARKS", ""),
+                row("NAME", "ORD_ACCEL", "TYPE", "D", "REMARKS", ""))));
 
         List<TableInfo> tables = agent.listTables("APP");
 
@@ -259,6 +264,37 @@ class Db2ZosCatalogTest {
         assertEquals("AUXILIARY TABLE", tables.get(4).getTable_type());
         assertEquals("GLOBAL TEMPORARY TABLE", tables.get(5).getTable_type(),
             "the G label must end in TABLE so type filtering keeps the row");
+        assertEquals("TABLE", tables.get(6).getTable_type(), "P is an XML implicit table");
+        assertEquals("HISTORY TABLE", tables.get(7).getTable_type());
+        assertEquals("ARCHIVE TABLE", tables.get(8).getTable_type());
+        assertEquals("CLONE TABLE", tables.get(9).getTable_type());
+        assertEquals("ACCELERATOR TABLE", tables.get(10).getTable_type());
+    }
+
+    /**
+     * Every label has to survive the "tables only" filter. MetadataListConstraints
+     * normalises a type by looking for MATERIALIZED/VIEW/TABLE and leaves anything
+     * else untouched, after which it matches no filter and the row disappears - so
+     * a label like "HISTORY" would look fine unfiltered and vanish as soon as the
+     * user narrowed the tree.
+     */
+    @Test
+    void zosArchiveAndHistoryTablesSurviveATableTypeFilter() {
+        Db2Agent agent = new Db2Agent();
+        zosCatalog(agent);
+        List<String> captured = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(captured,
+            rows(
+                row("NAME", "ORD_HIST", "TYPE", "H", "REMARKS", ""),
+                row("NAME", "ORD_ARCH", "TYPE", "R", "REMARKS", ""),
+                row("NAME", "ORD_CLONE", "TYPE", "C", "REMARKS", ""),
+                row("NAME", "ORD_ACCEL", "TYPE", "D", "REMARKS", ""),
+                row("NAME", "BASE_TABLE", "TYPE", "T", "REMARKS", ""))));
+
+        List<TableInfo> tables = agent.listTables("APP",
+            new MetadataListConstraints(null, null, null, List.of("TABLE")));
+
+        assertEquals(5, tables.size(), "H/R/C/D are tables and must not be filtered out");
     }
 
     @Test

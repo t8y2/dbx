@@ -79,16 +79,18 @@ public final class Db2Agent extends AbstractJdbcAgent {
     /**
      * SYSIBM.SYSTABLES.TYPE values DBX surfaces on z/OS. Every code here must
      * have a branch in {@link #zosTableType}: a code without one reaches the
-     * client as a bare letter, and "G" is additionally dropped by any table-type
-     * filter because it normalises to no known kind.
+     * client as a bare letter, and a code whose label does not contain "TABLE"
+     * or "VIEW" is dropped by any table-type filter once it normalises to no
+     * known kind.
      *
-     * <p>The list is the documented set minus the values that are not tables
-     * under a schema's tree: H (history), R (archive), C (clone) and D
-     * (accelerator-only) are not separately browsable, but P (XML implicit) is a
-     * real table - one is present in a live catalog - so it is included. A type
-     * left out of this list disappears from the tree entirely.
+     * <p>This is the documented set. T/V/A/M/X/G actually appear on the DSN4
+     * subsystem; H (history), R (archive), C (clone), D (accelerator-only) and P
+     * (XML implicit) have no rows there, so their labels cannot be checked
+     * against real data - P did turn up on a second catalog pass. They are
+     * listed anyway so a subsystem that has them shows them instead of hiding
+     * the table from the tree entirely, which is what an unlisted code does.
      */
-    private static final String ZOS_TABLE_TYPES = "'T','V','A','M','X','G','P'";
+    private static final String ZOS_TABLE_TYPES = "'T','V','A','M','X','G','P','H','R','C','D'";
     /**
      * SYSIBM.SYSINDEXES.UNIQUERULE values that make an index unique, verified
      * against a live z/OS catalog: P (unique, no nullable key), U (unique),
@@ -1225,6 +1227,16 @@ public final class Db2Agent extends AbstractJdbcAgent {
             case "X" -> "AUXILIARY TABLE";
             case "G" -> "GLOBAL TEMPORARY TABLE";
             case "P" -> "TABLE";
+            // Archive, history, clone and accelerator-only tables. Each label has
+            // to keep the word TABLE: MetadataListConstraints normalises a type by
+            // looking for MATERIALIZED/VIEW/TABLE, and a label that matches none of
+            // them stays as-is and is then dropped by every table-type filter -
+            // the table would look unfiltered and vanish once the user picked
+            // "tables only".
+            case "H" -> "HISTORY TABLE";
+            case "R" -> "ARCHIVE TABLE";
+            case "C" -> "CLONE TABLE";
+            case "D" -> "ACCELERATOR TABLE";
             default -> zosType;
         };
     }

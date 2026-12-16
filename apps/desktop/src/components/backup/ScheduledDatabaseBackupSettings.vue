@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { Check, ChevronDown, ChevronRight, DatabaseBackup, Download, FileInput, FolderOpen, Loader2, Pencil, Play, Plus, RotateCcw, Search, Square, Trash2 } from "@lucide/vue";
+import { Check, ChevronDown, ChevronRight, DatabaseBackup, Download, FileInput, FolderOpen, Loader2, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, Square, Trash2 } from "@lucide/vue";
 import * as api from "@/lib/backend/api";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import DatabaseBackupConfigFields from "@/components/backup/DatabaseBackupConfigFields.vue";
@@ -54,7 +54,9 @@ const {
   activeRuns,
   heartbeat,
   destinationRoot,
+  discoveringLocalBackups,
   error: backupError,
+  refreshLocalBackups,
   saveSchedule,
   setScheduleEnabled,
   deleteSchedule,
@@ -70,12 +72,20 @@ const desktop = isTauriRuntime();
 const backgroundEnabled = ref(false);
 const backgroundBusy = ref(false);
 onMounted(async () => {
+  void refreshLocalBackups().catch(() => {});
   try {
     backgroundEnabled.value = (await api.databaseBackupBackground()).enabled;
   } catch (error) {
     toast(String(error), 5000);
   }
 });
+async function refreshHistory() {
+  try {
+    await refreshLocalBackups();
+  } catch (error) {
+    toast(translateBackendError(t, error), 5000);
+  }
+}
 async function changeBackground(enabled: boolean) {
   backgroundBusy.value = true;
   try {
@@ -1051,6 +1061,9 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
               <SelectItem value="cancelled">{{ t("databaseBackup.status.cancelled") }}</SelectItem>
             </SelectContent>
           </Select>
+          <Button data-backup-history-refresh type="button" variant="outline" size="icon" class="h-9 w-9" :disabled="discoveringLocalBackups" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="refreshHistory">
+            <RefreshCw class="h-4 w-4" :class="discoveringLocalBackups ? 'animate-spin' : ''" />
+          </Button>
         </div>
       </div>
       <div v-if="selectableFilteredRuns.length > 0" class="flex flex-wrap items-center gap-3 rounded-md border border-border/70 bg-muted/20 px-3 py-2">

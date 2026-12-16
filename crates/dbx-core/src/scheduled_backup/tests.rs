@@ -341,7 +341,7 @@ async fn deletion_removes_emptied_run_directories_but_keeps_shared_ones_and_the_
 }
 
 #[tokio::test]
-async fn snapshot_discovers_manually_placed_backups_deduplicates_and_blocks_symlinks() {
+async fn snapshot_skips_local_discovery_while_explicit_discovery_deduplicates_and_blocks_symlinks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("backups");
     let nested = root.join("prod").join("2026");
@@ -381,13 +381,20 @@ async fn snapshot_discovers_manually_placed_backups_deduplicates_and_blocks_syml
     }];
     service.store.finish(existing.clone()).await.unwrap();
 
-    let first = service.command(BackupCommand::Snapshot).await.unwrap();
-    let second = service.command(BackupCommand::Snapshot).await.unwrap();
-    let runs: Vec<BackupRun> = serde_json::from_value(first["runs"].clone()).unwrap();
-    let runs_again: Vec<BackupRun> = serde_json::from_value(second["runs"].clone()).unwrap();
+    // Hot snapshot poll must stay pure SQLite and never trigger local directory discovery.
+    let snapshot = service.command(BackupCommand::Snapshot).await.unwrap();
+    let snapshot_runs: Vec<BackupRun> = serde_json::from_value(snapshot["runs"].clone()).unwrap();
+    assert_eq!(snapshot_runs.len(), 1);
+    assert_eq!(snapshot_runs[0].id, existing.id);
+
+    // Explicit discovery returns only settled, unrecorded, non-symlink backup files.
+    let first = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let second = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let runs: Vec<BackupRun> = serde_json::from_value(first).unwrap();
+    let runs_again: Vec<BackupRun> = serde_json::from_value(second).unwrap();
 
     let names: std::collections::HashSet<&str> = runs.iter().map(|run| run.schedule_name.as_str()).collect();
-    assert_eq!(runs.len(), 4);
+    assert_eq!(runs.len(), 3);
     assert!(names.contains("prod-dump.sql.gz"));
     assert!(names.contains("prod/2026/orders.sql"));
     assert!(names.contains("split-export.zip"));
@@ -396,7 +403,7 @@ async fn snapshot_discovers_manually_placed_backups_deduplicates_and_blocks_syml
     assert!(!names.contains("symlink-file.sql"));
     assert!(!names.contains("symlink-dir/leak.sql"));
 
-    // IDs are deterministic across polls so the UI does not reset selection/expansion.
+    // IDs are deterministic across refreshes so the UI does not reset selection/expansion.
     let ids_first: Vec<&str> = runs.iter().map(|r| r.id.as_str()).collect();
     let ids_second: Vec<&str> = runs_again.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids_first, ids_second);
@@ -419,8 +426,8 @@ async fn discovered_local_backups_support_desktop_default_backups_dir_without_cr
     let default_backups = dir.path().join("backups");
     assert!(!default_backups.exists());
 
-    let empty = service.command(BackupCommand::Snapshot).await.unwrap();
-    let empty_runs: Vec<BackupRun> = serde_json::from_value(empty["runs"].clone()).unwrap();
+    let empty = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let empty_runs: Vec<BackupRun> = serde_json::from_value(empty).unwrap();
     assert!(empty_runs.is_empty());
     assert!(!default_backups.exists());
 
@@ -429,8 +436,8 @@ async fn discovered_local_backups_support_desktop_default_backups_dir_without_cr
     std::fs::write(&prod_gz, "dummy").unwrap();
     settle_file(&prod_gz);
 
-    let populated = service.command(BackupCommand::Snapshot).await.unwrap();
-    let runs: Vec<BackupRun> = serde_json::from_value(populated["runs"].clone()).unwrap();
+    let populated = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let runs: Vec<BackupRun> = serde_json::from_value(populated).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].schedule_name, "prod_backup.sql.gz");
     assert_eq!(service.file(&runs[0].id, 0).await.unwrap(), prod_gz.canonicalize().unwrap());
@@ -446,23 +453,23 @@ async fn deleting_discovered_local_backup_preserves_file_and_rediscovers_after_r
     settle_file(&prod_gz);
 
     let service = service(dir.path(), Some(root.clone())).await;
-    let initial = service.command(BackupCommand::Snapshot).await.unwrap();
-    let runs: Vec<BackupRun> = serde_json::from_value(initial["runs"].clone()).unwrap();
+    let initial = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let runs: Vec<BackupRun> = serde_json::from_value(initial).unwrap();
     assert_eq!(runs.len(), 1);
     let local_id = runs[0].id.clone();
 
     service.command(BackupCommand::DeleteRuns { ids: vec![local_id] }).await.unwrap();
     // Deleting a discovered entry from history must never delete the user's file on disk.
     assert!(prod_gz.exists());
-    let after_delete = service.command(BackupCommand::Snapshot).await.unwrap();
-    let runs: Vec<BackupRun> = serde_json::from_value(after_delete["runs"].clone()).unwrap();
+    let after_delete = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let runs: Vec<BackupRun> = serde_json::from_value(after_delete).unwrap();
     assert!(runs.is_empty());
 
     // Replacing the file on disk with a new dump (different size/mtime) rediscovers it once settled.
     std::fs::write(&prod_gz, "v2-payload-replaced-content").unwrap();
     settle_file(&prod_gz);
-    let after_replace = service.command(BackupCommand::Snapshot).await.unwrap();
-    let runs: Vec<BackupRun> = serde_json::from_value(after_replace["runs"].clone()).unwrap();
+    let after_replace = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let runs: Vec<BackupRun> = serde_json::from_value(after_replace).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].schedule_name, "prod_385mb.sql.gz");
 }
@@ -477,8 +484,8 @@ async fn renaming_discovered_local_backup_persists_name_and_deletion_still_prese
     settle_file(&prod_gz);
 
     let service = service(dir.path(), Some(root.clone())).await;
-    let initial = service.command(BackupCommand::Snapshot).await.unwrap();
-    let runs: Vec<BackupRun> = serde_json::from_value(initial["runs"].clone()).unwrap();
+    let initial = service.command(BackupCommand::DiscoverLocalBackups).await.unwrap();
+    let runs: Vec<BackupRun> = serde_json::from_value(initial).unwrap();
     let local_id = runs[0].id.clone();
 
     service.command(BackupCommand::Rename { id: local_id.clone(), name: "Production Snapshot".into() }).await.unwrap();
@@ -491,11 +498,37 @@ async fn renaming_discovered_local_backup_persists_name_and_deletion_still_prese
     assert!(!runs[0].files[0].owned);
     assert_eq!(service.file(&local_id, 0).await.unwrap(), prod_gz.canonicalize().unwrap());
 
+    // Once persisted in SQLite, explicit local discovery must not duplicate the renamed backup.
+    let discovered_after_rename: Vec<BackupRun> =
+        serde_json::from_value(service.command(BackupCommand::DiscoverLocalBackups).await.unwrap()).unwrap();
+    assert!(discovered_after_rename.is_empty());
+
     service.command(BackupCommand::DeleteRuns { ids: vec![local_id] }).await.unwrap();
     assert!(prod_gz.exists());
     let after_delete = service.command(BackupCommand::Snapshot).await.unwrap();
     let runs: Vec<BackupRun> = serde_json::from_value(after_delete["runs"].clone()).unwrap();
     assert!(runs.is_empty());
+    let discovered_after_delete: Vec<BackupRun> =
+        serde_json::from_value(service.command(BackupCommand::DiscoverLocalBackups).await.unwrap()).unwrap();
+    assert!(discovered_after_delete.is_empty());
+}
+
+#[tokio::test]
+async fn local_discovery_bounds_read_dir_iteration_at_entry_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    for index in 0..30 {
+        let file = root.join(format!("backup-{index:02}.sql"));
+        std::fs::write(&file, "SELECT 1;").unwrap();
+        settle_file(&file);
+    }
+
+    let service = service(dir.path(), Some(root)).await;
+    let (discovered, scanned_entries) =
+        service.discover_local_runs_with_limits(&[], std::time::SystemTime::now(), true, 10, 500).await.unwrap();
+    assert_eq!(scanned_entries, 10);
+    assert_eq!(discovered.len(), 10);
 }
 
 #[tokio::test]

@@ -38,6 +38,7 @@ const mocks = vi.hoisted(() => ({
   runOneShot: vi.fn(),
   runOneShotBatch: vi.fn(),
   cancelRun: vi.fn(),
+  refreshLocalBackups: vi.fn(async () => {}),
 }));
 
 vi.mock("@/stores/connectionStore", () => ({
@@ -70,7 +71,9 @@ vi.mock("@/composables/useScheduledDatabaseBackups", () => ({
     activeRuns: { __v_isRef: true, value: mocks.activeRuns },
     heartbeat: { __v_isRef: true, value: null },
     destinationRoot: { __v_isRef: true, value: null },
+    discoveringLocalBackups: { __v_isRef: true, value: false },
     error: { __v_isRef: true, value: "" },
+    refreshLocalBackups: mocks.refreshLocalBackups,
     saveSchedule: mocks.saveSchedule,
     setScheduleEnabled: mocks.setScheduleEnabled,
     deleteSchedule: mocks.deleteSchedule,
@@ -377,6 +380,8 @@ afterEach(() => {
   mocks.importBackupFiles.mockReset();
   mocks.renameRun.mockReset();
   mocks.cancelRun.mockClear();
+  mocks.refreshLocalBackups.mockReset();
+  mocks.refreshLocalBackups.mockResolvedValue(undefined);
   mocks.runSchedule.mockReset();
   mocks.runSchedule.mockResolvedValue(null);
   mocks.runOneShot.mockReset();
@@ -443,6 +448,17 @@ describe("ScheduledDatabaseBackupSettings schedule dialog", () => {
     buttonWithText(String(i18n.global.t("databaseBackup.restore"))).click();
     await flush();
     expect(mocks.toast).toHaveBeenCalledWith("Backup file is unavailable", 5000);
+  });
+
+  it("discovers local backups on mount and when the history refresh button is clicked", async () => {
+    await mountSettings();
+    expect(mocks.refreshLocalBackups).toHaveBeenCalledTimes(1);
+
+    const refreshButton = document.body.querySelector<HTMLButtonElement>("[data-backup-history-refresh]");
+    expect(refreshButton).toBeTruthy();
+    refreshButton!.click();
+    await flush();
+    expect(mocks.refreshLocalBackups).toHaveBeenCalledTimes(2);
   });
 
   it("imports outside backup files into the history and restores any file without importing it", async () => {

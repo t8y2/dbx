@@ -16,6 +16,7 @@ use crate::{connection::AppState, database_export::record_export_destination_ide
 #[serde(tag = "action", rename_all = "camelCase")]
 pub enum BackupCommand {
     Snapshot,
+    DiscoverLocalBackups,
     Preview { schedule: BackupSchedule },
     Save { schedule: BackupSchedule },
     DeleteSchedule { id: String },
@@ -118,17 +119,15 @@ impl BackupService {
                 Ok(Value::String(schedule.next_after(chrono::Utc::now())?.to_rfc3339()))
             }
             BackupCommand::Snapshot => {
-                let mut snapshot = self.store.snapshot().await?;
-                let discovered = self.discover_local_runs(&snapshot.runs).await?;
-                if !discovered.is_empty() {
-                    snapshot.runs.extend(discovered);
-                    snapshot.runs.sort_by(|left, right| {
-                        right.started_at.cmp(&left.started_at).then_with(|| right.id.cmp(&left.id))
-                    });
-                }
+                let snapshot = self.store.snapshot().await?;
                 let mut value = serde_json::to_value(snapshot).map_err(|e| e.to_string())?;
                 value["destinationRoot"] = serde_json::to_value(&self.root).map_err(|e| e.to_string())?;
                 Ok(value)
+            }
+            BackupCommand::DiscoverLocalBackups => {
+                let snapshot = self.store.snapshot().await?;
+                let discovered = self.discover_local_runs(&snapshot.runs).await?;
+                serde_json::to_value(discovered).map_err(|e| e.to_string())
             }
             BackupCommand::Save { schedule } => {
                 schedule.validate()?;
@@ -273,36 +272,56 @@ impl BackupService {
         now: SystemTime,
         require_settled: bool,
     ) -> Result<Vec<BackupRun>, String> {
+        let (discovered, _) = self
+            .discover_local_runs_with_limits(
+                existing_runs,
+                now,
+                require_settled,
+                MAX_DISCOVERY_ENTRIES,
+                MAX_DISCOVERED_BACKUPS,
+            )
+            .await?;
+        Ok(discovered)
+    }
+
+    pub(crate) async fn discover_local_runs_with_limits(
+        &self,
+        existing_runs: &[BackupRun],
+        now: SystemTime,
+        require_settled: bool,
+        max_entries: usize,
+        max_discovered: usize,
+    ) -> Result<(Vec<BackupRun>, usize), String> {
         let dismissed = self.store.dismissed_local_backups().await?;
-        let mut known_paths = HashSet::new();
-        for run in existing_runs {
-            for file in &run.files {
-                let raw = PathBuf::from(&file.file_path);
-                if let Ok(canonical) = raw.canonicalize() {
-                    known_paths.insert(canonical);
-                }
-                known_paths.insert(raw);
-            }
-        }
+        let existing_file_paths: Vec<PathBuf> =
+            existing_runs.iter().flat_map(|run| run.files.iter().map(|file| PathBuf::from(&file.file_path))).collect();
         let discovery_root = self.discovery_root.clone();
         let enforced_root = self.root.clone();
         tokio::task::spawn_blocking(move || {
             let Ok(root_meta) = std::fs::metadata(&discovery_root) else {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), 0));
             };
             if !root_meta.is_dir() {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), 0));
             }
             let Ok(canonical_root) = discovery_root.canonicalize() else {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), 0));
             };
             if let Some(enforced) = enforced_root {
                 let Ok(canonical_enforced) = enforced.canonicalize() else {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), 0));
                 };
                 if !canonical_root.starts_with(&canonical_enforced) {
-                    return Ok(Vec::new());
+                    return Ok((Vec::new(), 0));
                 }
+            }
+
+            let mut known_paths = HashSet::with_capacity(existing_file_paths.len() * 2);
+            for raw in existing_file_paths {
+                if let Ok(canonical) = raw.canonicalize() {
+                    known_paths.insert(canonical);
+                }
+                known_paths.insert(raw);
             }
 
             let mut stack = vec![(canonical_root.clone(), 0_usize)];
@@ -311,16 +330,20 @@ impl BackupService {
             let destination_directory = canonical_root.to_string_lossy().into_owned();
 
             while let Some((dir, depth)) = stack.pop() {
+                if scanned_entries >= max_entries || discovered.len() >= max_discovered {
+                    break;
+                }
                 let Ok(read_dir) = std::fs::read_dir(&dir) else {
                     continue;
                 };
-                let mut entries: Vec<_> = read_dir.flatten().collect();
-                entries.sort_by_key(|entry| entry.file_name());
-                for entry in entries {
-                    scanned_entries += 1;
-                    if scanned_entries > MAX_DISCOVERY_ENTRIES || discovered.len() >= MAX_DISCOVERED_BACKUPS {
+                for entry in read_dir {
+                    if scanned_entries >= max_entries || discovered.len() >= max_discovered {
                         break;
                     }
+                    scanned_entries += 1;
+                    let Ok(entry) = entry else {
+                        continue;
+                    };
                     let file_name_os = entry.file_name();
                     let Some(file_name) = file_name_os.to_str() else {
                         continue;
@@ -392,13 +415,10 @@ impl BackupService {
                         error: None,
                     });
                 }
-                if scanned_entries > MAX_DISCOVERY_ENTRIES || discovered.len() >= MAX_DISCOVERED_BACKUPS {
-                    break;
-                }
             }
             discovered
                 .sort_by(|left, right| right.started_at.cmp(&left.started_at).then_with(|| left.id.cmp(&right.id)));
-            Ok(discovered)
+            Ok((discovered, scanned_entries))
         })
         .await
         .map_err(|e| e.to_string())?

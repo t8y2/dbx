@@ -10,6 +10,7 @@ export interface DatabaseBackupSnapshot {
 
 export type DatabaseBackupCommand =
   | { action: "snapshot" }
+  | { action: "discoverLocalBackups" }
   | { action: "preview"; schedule: DatabaseBackupSchedule }
   | { action: "save"; schedule: DatabaseBackupSchedule }
   | { action: "deleteSchedule"; id: string }

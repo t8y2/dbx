@@ -7,25 +7,40 @@ import type { DatabaseBackupSnapshot } from "@/lib/backup/backgroundDatabaseBack
 import { useExportTracker } from "@/composables/useExportTracker";
 
 const schedules = ref<DatabaseBackupSchedule[]>([]);
-const runs = ref<DatabaseBackupRun[]>([]);
+const storedRuns = ref<DatabaseBackupRun[]>([]);
+const discoveredRuns = ref<DatabaseBackupRun[]>([]);
+const runs = computed<DatabaseBackupRun[]>(() => {
+  if (discoveredRuns.value.length === 0) return storedRuns.value;
+  const storedIds = new Set(storedRuns.value.map((run) => run.id));
+  const storedPaths = new Set(storedRuns.value.flatMap((run) => run.files.map((file) => file.filePath)));
+  const visibleDiscovered = discoveredRuns.value.filter((run) => !storedIds.has(run.id) && !run.files.some((file) => storedPaths.has(file.filePath)));
+  if (visibleDiscovered.length === 0) return storedRuns.value;
+  return [...storedRuns.value, ...visibleDiscovered].sort((left, right) => {
+    const cmp = right.startedAt.localeCompare(left.startedAt);
+    return cmp !== 0 ? cmp : right.id.localeCompare(left.id);
+  });
+});
 const activeScheduleIds = reactive(new Set<string>());
 const activeRunIds = reactive(new Set<string>());
 const cancellingRunIds = reactive(new Set<string>());
 const heartbeat = ref<string | null>(null);
 const destinationRoot = ref<string | null>(null);
+const discoveringLocalBackups = ref(false);
 const error = ref("");
 const tracked = new Set<string>();
 let refreshing: Promise<void> | undefined;
+let discovering: Promise<void> | undefined;
+let discoveryGeneration = 0;
 let subscribers = 0;
 let timer: ReturnType<typeof setInterval> | undefined;
 
 export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = {}) {
   const tracker = useExportTracker();
-  const activeRuns = computed(() => runs.value.filter((run) => run.status === "running"));
+  const activeRuns = computed(() => storedRuns.value.filter((run) => run.status === "running"));
 
   function update(snapshot: DatabaseBackupSnapshot) {
     schedules.value = snapshot.schedules;
-    runs.value = snapshot.runs;
+    storedRuns.value = snapshot.runs;
     heartbeat.value = snapshot.heartbeat;
     destinationRoot.value = snapshot.destinationRoot;
     activeScheduleIds.clear();
@@ -86,6 +101,30 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     return refreshing;
   }
 
+  async function refreshLocalBackups() {
+    if (discovering) return discovering;
+    const generation = ++discoveryGeneration;
+    discoveringLocalBackups.value = true;
+    discovering = (async () => {
+      try {
+        await refresh();
+        const discovered = await api.databaseBackupCommand<DatabaseBackupRun[]>({ action: "discoverLocalBackups" });
+        if (generation === discoveryGeneration) {
+          discoveredRuns.value = Array.isArray(discovered) ? discovered : [];
+        }
+        error.value = "";
+      } catch (reason) {
+        error.value = reason instanceof Error ? reason.message : String(reason);
+        appendDebugLog("error", "[DBX][database-backup:discover]", reason);
+        throw reason;
+      }
+    })().finally(() => {
+      discovering = undefined;
+      discoveringLocalBackups.value = false;
+    });
+    return discovering;
+  }
+
   async function refreshAfterMutation() {
     // A poll started before a mutation may still return the previous state.
     await refreshing?.catch(() => {});
@@ -111,7 +150,10 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
   }
 
   async function deleteRuns(ids: readonly string[]) {
+    const removed = new Set(ids);
+    discoveryGeneration += 1;
     await api.databaseBackupCommand({ action: "deleteRuns", ids: [...ids] });
+    discoveredRuns.value = discoveredRuns.value.filter((run) => !removed.has(run.id));
     await refreshAfterMutation();
   }
 
@@ -204,7 +246,9 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     activeRuns,
     heartbeat,
     destinationRoot,
+    discoveringLocalBackups,
     error,
+    refreshLocalBackups,
     saveSchedule,
     setScheduleEnabled,
     deleteSchedule,

@@ -2390,6 +2390,9 @@ export default withEnglishFallback({
       deselectAllColumns: "전체 선택 해제",
       selectColumnsBeforeInsert: "먼저 하나 이상의 열을 선택하세요",
       tableAlias: "테이블 별칭",
+      loadingMore: "더 불러오는 중…",
+      loadingMoreTables: "테이블을 더 불러오는 중…",
+      loadingMoreColumns: "컬럼을 더 불러오는 중…",
       functionDescriptions: {
         COUNT: "행 수를 반환합니다",
         SUM: "숫자 컬럼의 합을 반환합니다",

@@ -882,6 +882,80 @@ class StandardJdbcMetadataTest {
     }
 
     @Test
+    void completionFallsBackToFuzzySubsequencePatternWhenContainsMisses() {
+        List<String> tablePatterns = new ArrayList<>();
+        DatabaseMetaData meta = proxy(DatabaseMetaData.class, (method, args) -> {
+            switch (method.getName()) {
+                case "getSearchStringEscape":
+                    return "\\";
+                case "getTableTypes":
+                    return rows(row("TABLE_TYPE", "TABLE"));
+                case "getTables":
+                    String pattern = (String) args[2];
+                    tablePatterns.add(pattern);
+                    if ("%Z%M%E%S%S%".equals(pattern)) {
+                        return rows(
+                            row("TABLE_NAME", "ZMEST_MESSAGE", "TABLE_TYPE", "TABLE", "TABLE_SCHEM", "SAPHANADB"),
+                            row("TABLE_NAME", "Z_OTHER_TABLE", "TABLE_TYPE", "TABLE", "TABLE_SCHEM", "SAPHANADB")
+                        );
+                    }
+                    return rows();
+                default:
+                    return defaultValue(method.getReturnType());
+            }
+        });
+        Connection conn = proxy(Connection.class, (method, args) ->
+            "getMetaData".equals(method.getName()) ? meta : defaultValue(method.getReturnType()));
+        CompletionAssistantRequest request = request("HXE", "SAPHANADB", "ZMESS", List.of(CompletionAssistantObjectKind.TABLE), null);
+        setField(request, "match_mode", CompletionAssistantMatchMode.CONTAINS);
+
+        CompletionAssistantResponse result = StandardJdbcMetadata.INSTANCE.completionAssistantSearch(conn, profile, "HXE", request);
+
+        assertEquals(List.of("%ZMESS%", "%Z%M%E%S%S%"), tablePatterns);
+        assertEquals(1, result.getCandidates().size());
+        assertEquals("ZMEST_MESSAGE", result.getCandidates().get(0).getName());
+        assertEquals("SAPHANADB", result.getCandidates().get(0).getSchema());
+    }
+
+    @Test
+    void completionFallsBackToNullCatalogWhenDatabaseCatalogReturnsNoRows() {
+        List<String> tableCatalogs = new ArrayList<>();
+        List<String> columnCatalogs = new ArrayList<>();
+        DatabaseMetaData meta = proxy(DatabaseMetaData.class, (method, args) -> {
+            switch (method.getName()) {
+                case "getSearchStringEscape":
+                    return "\\";
+                case "getTableTypes":
+                    return rows(row("TABLE_TYPE", "TABLE"));
+                case "getTables":
+                    tableCatalogs.add((String) args[0]);
+                    return args[0] == null
+                        ? rows(row("TABLE_NAME", "ZMEST_MESSAGE", "TABLE_TYPE", "TABLE", "TABLE_SCHEM", "SAPHANADB"))
+                        : rows();
+                case "getColumns":
+                    columnCatalogs.add((String) args[0]);
+                    return args[0] == null
+                        ? rows(row("COLUMN_NAME", "MSG_ID", "TYPE_NAME", "NVARCHAR", "REMARKS", null))
+                        : rows();
+                default:
+                    return defaultValue(method.getReturnType());
+            }
+        });
+        Connection conn = proxy(Connection.class, (method, args) ->
+            "getMetaData".equals(method.getName()) ? meta : defaultValue(method.getReturnType()));
+
+        CompletionAssistantRequest tableRequest = request("HXE", "SAPHANADB", "ZMES", List.of(CompletionAssistantObjectKind.TABLE), null);
+        CompletionAssistantResponse tables = StandardJdbcMetadata.INSTANCE.completionAssistantSearch(conn, profile, "HXE", tableRequest);
+        assertEquals(Arrays.asList("HXE", null), tableCatalogs);
+        assertEquals(List.of("ZMEST_MESSAGE"), tables.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+
+        CompletionAssistantRequest columnRequest = request("HXE", "SAPHANADB", "MSG", List.of(CompletionAssistantObjectKind.COLUMN), "ZMEST_MESSAGE");
+        CompletionAssistantResponse columns = StandardJdbcMetadata.INSTANCE.completionAssistantSearch(conn, profile, "HXE", columnRequest);
+        assertEquals(Arrays.asList("HXE", null), columnCatalogs);
+        assertEquals(List.of("MSG_ID"), columns.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+    }
+
+    @Test
     void listsOracleTriggersInTheSchemaObjectGroup() throws Exception {
         try (Connection connection = oracleFixture()) {
             List<ObjectInfo> objects = StandardJdbcMetadata.INSTANCE.listObjects(

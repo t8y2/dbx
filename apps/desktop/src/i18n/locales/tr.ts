@@ -1657,6 +1657,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Tüm seçimi kaldır",
       selectColumnsBeforeInsert: "Önce en az bir sütun seçin",
       tableAlias: "Tablo takma adı",
+      loadingMore: "Daha fazlası yükleniyor…",
+      loadingMoreTables: "Daha fazla tablo yükleniyor…",
+      loadingMoreColumns: "Daha fazla sütun yükleniyor…",
       functionDescriptions: {
         COUNT: "Satır sayısını döndürür",
         SUM: "Sayısal bir sütunun toplamını döndürür",

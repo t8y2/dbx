@@ -2616,6 +2616,9 @@ export default withEnglishFallback({
       deselectAllColumns: "ยกเลิกการเลือกทั้งหมด",
       selectColumnsBeforeInsert: "เลือกอย่างน้อยหนึ่งคอลัมน์ก่อน",
       tableAlias: "Alias ตาราง",
+      loadingMore: "กำลังโหลดเพิ่มเติม…",
+      loadingMoreTables: "กำลังโหลดตารางเพิ่มเติม…",
+      loadingMoreColumns: "กำลังโหลดคอลัมน์เพิ่มเติม…",
       functionDescriptions: {
         COUNT: "คืนค่าจำนวนแถว",
         SUM: "คืนค่าผลรวมของคอลัมน์ตัวเลข",

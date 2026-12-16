@@ -2764,6 +2764,9 @@ export default {
       deselectAllColumns: "Deselect all",
       selectColumnsBeforeInsert: "Select at least one column first",
       tableAlias: "Table alias",
+      loadingMore: "Loading more...",
+      loadingMoreTables: "Loading more tables...",
+      loadingMoreColumns: "Loading more columns...",
       functionDescriptions: {
         COUNT: "Returns the number of rows",
         SUM: "Returns the sum of a numeric column",

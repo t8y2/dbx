@@ -2565,4 +2565,71 @@ describe("connectionStore completion assistant", () => {
     expect(listTables).toHaveBeenCalledWith("dameng-1", "", "DBX_TEST", "sys_user", 50);
     expect(fallbackTables).toEqual([{ name: "SYS_USER", schema: "DBX_TEST", type: "table" }]);
   });
+
+  it("falls back to full-filter fuzzy table metadata before 2-char relaxation for SAP HANA schema-qualified completion (#16950)", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [],
+      incomplete: false,
+      fallback_used: false,
+    });
+    const listTables = vi.fn(async (_connectionId: string, _database: string, schema: string, filter?: string) => {
+      if (schema === "SAPHANADB" && filter === "ZMESS") {
+        return [{ name: "ZMEST_MESSAGE", table_type: "TABLE", comment: "SAP HANA message table" }];
+      }
+      return [];
+    });
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+      listTables,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [sapHanaConnection()];
+    store.connectedIds.add("hana-1");
+
+    const tables = await store.listCompletionTables("hana-1", "", "ZMESS", 200, "SAPHANADB");
+
+    expect(completionAssistantSearch.mock.calls.map(([request]) => (request as { match_mode?: string }).match_mode)).toEqual(["prefix", "contains"]);
+    expect(listTables).toHaveBeenCalledOnce();
+    expect(listTables).toHaveBeenCalledWith("hana-1", "", "SAPHANADB", "ZMESS", 600);
+    expect(tables).toEqual([expect.objectContaining({ name: "ZMEST_MESSAGE", schema: "SAPHANADB", type: "table" })]);
+    expect(store.lookupLocalCompletionTables("hana-1", "", "zmess", 20, "saphanadb").map((table) => table.name)).toEqual(["ZMEST_MESSAGE"]);
+  });
+
+  it("ranks fuzzy matches ahead of alphabetical truncation when relaxed metadata fallback exceeds limit (#16950)", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [],
+      incomplete: false,
+      fallback_used: false,
+    });
+    const listTables = vi.fn(async (_connectionId: string, _database: string, _schema: string, filter?: string) => {
+      if (filter === "ZMESS") return [];
+      if (filter === "ZM") {
+        return [...Array.from({ length: 15 }, (_, index) => ({ name: `AZM_NOISE_${String(index).padStart(2, "0")}`, table_type: "TABLE", comment: null })), { name: "ZMEST_MESSAGE", table_type: "TABLE", comment: null }];
+      }
+      return [];
+    });
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+      listTables,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [sapHanaConnection()];
+    store.connectedIds.add("hana-1");
+
+    const tables = await store.listCompletionTables("hana-1", "", "ZMESS", 5, "SAPHANADB");
+
+    expect(listTables.mock.calls.map((call) => call[3])).toEqual(["ZMESS", "ZM"]);
+    expect(tables).toHaveLength(5);
+    expect(tables[0]).toMatchObject({ name: "ZMEST_MESSAGE", schema: "SAPHANADB" });
+  });
 });

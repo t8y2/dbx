@@ -1950,6 +1950,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Odznacz wszystko",
       selectColumnsBeforeInsert: "Najpierw zaznacz co najmniej jedną kolumnę",
       tableAlias: "Alias tabeli",
+      loadingMore: "Ładowanie kolejnych…",
+      loadingMoreTables: "Ładowanie kolejnych tabel…",
+      loadingMoreColumns: "Ładowanie kolejnych kolumn…",
       functionDescriptions: {
         COUNT: "Zwraca liczbę wierszy",
         SUM: "Zwraca sumę wartości kolumny liczbowej",

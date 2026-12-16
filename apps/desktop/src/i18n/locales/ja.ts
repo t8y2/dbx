@@ -2721,6 +2721,9 @@ export default withEnglishFallback({
       deselectAllColumns: "選択をすべて解除",
       selectColumnsBeforeInsert: "少なくとも 1 列選択してください",
       tableAlias: "テーブルエイリアス",
+      loadingMore: "さらに読み込み中…",
+      loadingMoreTables: "テーブルをさらに読み込み中…",
+      loadingMoreColumns: "カラムをさらに読み込み中…",
       functionDescriptions: {
         COUNT: "行数を返す",
         SUM: "数値列の合計を返す",

@@ -2692,6 +2692,9 @@ export default withEnglishFallback({
       deselectAllColumns: "取消全选",
       selectColumnsBeforeInsert: "请至少选择一个字段",
       tableAlias: "表别名",
+      loadingMore: "正在加载更多…",
+      loadingMoreTables: "正在加载更多表…",
+      loadingMoreColumns: "正在加载更多列…",
       functionDescriptions: {
         COUNT: "返回行数",
         SUM: "返回数值列的总和",

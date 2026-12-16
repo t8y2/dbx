@@ -289,6 +289,22 @@ describe("SQL completion theme", () => {
     });
   });
 
+  it("pins the in-popup async loading footer at the bottom of the completion menu", () => {
+    const rules = buildSqlCompletionThemeRules();
+
+    expect(rules[".cm-tooltip.cm-tooltip-autocomplete"]).toMatchObject({
+      display: "flex",
+      flexDirection: "column",
+    });
+    expect(rules[".cm-completion-popup-loading"]).toMatchObject({
+      display: "flex",
+      order: "1",
+    });
+    expect(rules[".cm-completion-loading-spinner"]).toMatchObject({
+      animation: "dbx-completion-loading-spin 0.75s linear infinite",
+    });
+  });
+
   it("pins the completion icon glyph to its box so engines cannot clip it", () => {
     const rules = buildSqlCompletionThemeRules();
 

@@ -1919,6 +1919,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Batalkan semua pilihan",
       selectColumnsBeforeInsert: "Pilih setidaknya satu kolom terlebih dahulu",
       tableAlias: "Alias tabel",
+      loadingMore: "Memuat lainnya…",
+      loadingMoreTables: "Memuat lebih banyak tabel…",
+      loadingMoreColumns: "Memuat lebih banyak kolom…",
       functionDescriptions: {
         COUNT: "Mengembalikan jumlah baris",
         SUM: "Mengembalikan jumlah total kolom numerik",

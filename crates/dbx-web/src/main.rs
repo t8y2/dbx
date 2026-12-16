@@ -1,3 +1,6 @@
+// The SQLCipher credential test nests the connection handlers in one async test future.
+#![cfg_attr(test, recursion_limit = "256")]
+
 mod auth;
 mod captcha;
 mod credentials;

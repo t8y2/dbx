@@ -4,6 +4,7 @@
 //! selection is matched by type and signature, not by name.
 //!
 //! Run against a disposable/local endpoint:
+//!   RUST_MIN_STACK=33554432 \
 //!   DBX_LIVE_POSTGRES_EXPORT_HOST=127.0.0.1 \
 //!   DBX_LIVE_POSTGRES_EXPORT_PORT=5432 \
 //!   DBX_LIVE_POSTGRES_EXPORT_USER=... \
@@ -334,4 +335,67 @@ async fn live_postgres_export_whole_schema_objects_includes_sequences_views_and_
     );
     assert!(full_sql.contains("FUNCTION public.calc_double("), "full export missing SQL function\n{full_sql}");
     assert!(full_sql.contains("FUNCTION public.calc_triple("), "full export missing PL/pgSQL function\n{full_sql}");
+}
+
+/// Also accepts an openGauss endpoint through the PostgreSQL profile.
+#[tokio::test]
+#[ignore = "requires a disposable PostgreSQL or openGauss endpoint"]
+async fn live_postgres_profile_export_restores_sequence() {
+    use dbx_core::sql::SqlFileRequest;
+    use dbx_core::sql_file_import::execute_sql_file_path;
+    use std::time::Instant;
+    use tokio_util::sync::CancellationToken;
+
+    let directory = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    let schema = format!("dbx_export_seq_{}", uuid::Uuid::new_v4().simple());
+    let connection_id = "pg-sequence-export";
+    let database = "postgres";
+    state.configs.write().await.insert(connection_id.to_string(), live_postgres_config(connection_id, database));
+
+    let sql =
+        async |statement: &str| execute_sql_statement(&state, connection_id, database, statement, None, None).await;
+    sql(&format!("CREATE SCHEMA {schema}")).await.unwrap();
+    sql(&format!(
+        "CREATE SEQUENCE {schema}.counter START WITH 5 INCREMENT BY 2 MINVALUE 1 MAXVALUE 999 CACHE 1 NO CYCLE"
+    ))
+    .await
+    .unwrap();
+    let next_value = format!("SELECT nextval('{schema}.counter')::text");
+    assert_eq!(sql(&next_value).await.unwrap().rows, vec![vec![serde_json::json!("5")]]);
+
+    let path = directory.path().join("sequence.sql");
+    let mut request = export_request(
+        connection_id,
+        database,
+        &path,
+        Vec::new(),
+        Some(vec![picked("SEQUENCE", "counter", None)]),
+        false,
+    );
+    request.schema = schema.clone();
+    export_database_sql_core(&state, &request, |_| {}).await.unwrap();
+    sql(&format!("DROP SEQUENCE {schema}.counter")).await.unwrap();
+
+    let request = SqlFileRequest {
+        connection_id: connection_id.to_string(),
+        database: database.to_string(),
+        schema: Some(schema.clone()),
+        execution_id: format!("{schema}-import"),
+        file_path: path.display().to_string(),
+        txn_session_id: None,
+        continue_on_error: false,
+        selected_tables: None,
+        part_cooldown_ms: 0,
+        skip_relational_constraints: false,
+        failure_log_enabled: false,
+        resolve_includes: false,
+        mysql_disable_autocommit: false,
+        encoding: Default::default(),
+    };
+    execute_sql_file_path(&state, &request, &path, CancellationToken::new(), Instant::now(), |_| {}).await.unwrap();
+    assert_eq!(sql(&next_value).await.unwrap().rows, vec![vec![serde_json::json!("7")]]);
+
+    sql(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
 }

@@ -900,7 +900,8 @@ pub const DATABASE_EXPORT_TARGET_STATEMENT_BYTES: usize = 512 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PostgresExportSequence {
     name: String,
-    data_type: String,
+    data_type: Option<String>,
+    create_if_not_exists: bool,
     start_value: String,
     min_value: String,
     max_value: String,
@@ -2938,9 +2939,9 @@ fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String
 
 fn postgres_sequence_options(sequence: &PostgresExportSequence) -> String {
     let cycle = if sequence.cycle { "CYCLE" } else { "NO CYCLE" };
+    let data_type = sequence.data_type.as_ref().map(|value| format!("  AS {value}\n")).unwrap_or_default();
     format!(
-        "  AS {data_type}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
-        data_type = sequence.data_type,
+        "{data_type}  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
         start_value = sequence.start_value,
         increment = sequence.increment,
         min_value = sequence.min_value,
@@ -2950,8 +2951,9 @@ fn postgres_sequence_options(sequence: &PostgresExportSequence) -> String {
 }
 
 fn generate_postgres_sequence_create_ddl(sequence: &PostgresExportSequence, schema: &str) -> String {
+    let guard = if sequence.create_if_not_exists { " IF NOT EXISTS" } else { "" };
     format!(
-        "CREATE SEQUENCE IF NOT EXISTS {}\n{}",
+        "CREATE SEQUENCE{guard} {}\n{}",
         postgres_sequence_qualified_name(schema, &sequence.name),
         postgres_sequence_options(sequence),
     )
@@ -3306,11 +3308,23 @@ async fn list_postgres_export_sequences(
 
     let selected: HashSet<&str> = selected_tables.iter().map(String::as_str).collect();
     let excluded: HashSet<&str> = excluded_tables.iter().map(String::as_str).collect();
+    // PostgreSQL 9.x-compatible servers may reject IF NOT EXISTS (added in 9.5)
+    // and AS (added in 10). Use the compatibility version, including for forks
+    // reached via a PostgreSQL connection, so the dump can replay there.
+    let version = text_client
+        .query("SELECT pg_catalog.current_setting('server_version_num')::int", &[])
+        .await
+        .ok()
+        .and_then(|rows| rows.first().and_then(|row| row.try_get::<_, i32>(0).ok()));
+    let (create_if_not_exists, typed_sequence) = version
+        .map(|version| (version >= 90_500, version >= 100_000))
+        .unwrap_or((!legacy_parameters, !legacy_parameters));
     let mut sequences = rows
         .iter()
         .map(|row| PostgresExportSequence {
             name: row.get::<_, String>(0),
-            data_type: row.get::<_, String>(1),
+            data_type: typed_sequence.then(|| row.get::<_, String>(1)),
+            create_if_not_exists,
             start_value: row.get::<_, String>(2),
             min_value: row.get::<_, String>(3),
             max_value: row.get::<_, String>(4),
@@ -12496,7 +12510,8 @@ mod tests {
     fn postgres_sequence(name: &str) -> PostgresExportSequence {
         PostgresExportSequence {
             name: name.to_string(),
-            data_type: "integer".to_string(),
+            data_type: Some("integer".to_string()),
+            create_if_not_exists: true,
             start_value: "1".to_string(),
             min_value: "1".to_string(),
             max_value: "2147483647".to_string(),

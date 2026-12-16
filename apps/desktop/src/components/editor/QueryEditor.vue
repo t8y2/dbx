@@ -3096,7 +3096,7 @@ watch(
 );
 
 function prefetchCompletionTablesIfEnabled() {
-  if (props.prefetchCompletion) void completionMetadata.prefetchCompletionTables();
+  if (props.prefetchCompletion && settingsStore.editorSettings.completionTriggerMode !== "manual") void completionMetadata.prefetchCompletionTables();
 }
 
 watch(
@@ -3359,7 +3359,7 @@ function applyEditorCompletionExtension() {
 }
 
 watch(
-  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.completionAutoActivationDelayMs],
+  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.completionAutoActivationDelayMs, settingsStore.editorSettings.completionTriggerMode],
   () => {
     applyEditorCompletionExtension();
   },

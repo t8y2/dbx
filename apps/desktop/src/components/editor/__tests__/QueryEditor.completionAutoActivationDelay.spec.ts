@@ -4,7 +4,7 @@ import { createApp, h, reactive, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { Transaction } from "@codemirror/state";
-import { completionStatus } from "@codemirror/autocomplete";
+import { completionStatus, startCompletion } from "@codemirror/autocomplete";
 import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
@@ -84,6 +84,21 @@ describe("completion auto-activation delay (#15340)", () => {
     const settings = useSettingsStore();
     settings.editorSettings.completionAutoActivationDelayMs = 1234;
     await vi.waitFor(() => expect(lastConfig().activateOnTypingDelay).toBe(1234));
+  });
+
+  it("turns off completion on typing in manual mode and keeps explicit completion", async () => {
+    const view = await mountEditor();
+    useSettingsStore().editorSettings.completionTriggerMode = "manual";
+    await vi.waitFor(() => expect(lastConfig().activateOnTyping).toBe(false));
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    view.dispatch({ changes: { from: 0, insert: "SE" }, selection: { anchor: 2 }, annotations: Transaction.userEvent.of("input.type") });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(completionStatus(view.state)).toBeNull();
+
+    expect(startCompletion(view)).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(completionStatus(view.state)).toBe("active");
   });
 
   it.each(["input.type", "input.paste"])("waits after the last %s edit before opening the popup", async (event) => {

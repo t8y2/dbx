@@ -47,7 +47,7 @@ export interface UseDataGridConditionEditorOptions {
   columns?: MaybeRefOrGetter<readonly DataGridConditionColumnOption[] | undefined>;
   historyScope: MaybeRefOrGetter<DataGridConditionHistoryScope>;
   suggestionProvider?: DataGridConditionSuggestionProvider;
-  suggestionDebounceMs?: number;
+  suggestionDebounceMs?: MaybeRefOrGetter<number>;
   suggestionLimit?: number;
   suggestionsEnabled?: MaybeRefOrGetter<boolean>;
   databaseType?: MaybeRefOrGetter<DatabaseType | undefined>;
@@ -594,15 +594,17 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     if (options.suggestionsEnabled !== undefined && !toValue(options.suggestionsEnabled)) return;
     if (!value.trim()) return;
 
-    const target = conditionCompletionTarget(options.kind, value, selectionStart, selectionEnd, toValue(options.identifierQuote));
-
     const requestId = suggestionRequestId;
     const controller = new AbortController();
     suggestionAbortController = controller;
-    suggestionTimer = setTimeout(() => {
-      suggestionTimer = undefined;
-      void loadSuggestions(target, requestId, controller);
-    }, options.suggestionDebounceMs ?? 0);
+    suggestionTimer = setTimeout(
+      () => {
+        suggestionTimer = undefined;
+        const target = conditionCompletionTarget(options.kind, value, selectionStart, selectionEnd, toValue(options.identifierQuote));
+        void loadSuggestions(target, requestId, controller);
+      },
+      toValue(options.suggestionDebounceMs) ?? 0,
+    );
   }
 
   function openHistory() {

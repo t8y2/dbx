@@ -31,6 +31,8 @@ const props = withDefaults(
     quickBuilderColumns?: readonly string[];
     commentByColumn?: ReadonlyMap<string, string>;
     conditionColumns: readonly DataGridConditionColumnOption[];
+    conditionAutoCompletion?: boolean;
+    conditionCompletionDelayMs?: number;
     identifierQuote?: string;
     databaseType?: DatabaseType;
     historyScope: DataGridConditionHistoryScope;
@@ -66,6 +68,7 @@ const props = withDefaults(
   {
     hasFilterConditions: undefined,
     showOrderBy: true,
+    conditionAutoCompletion: true,
     wherePaneRatio: 0.5,
   },
 );
@@ -308,6 +311,8 @@ onUnmounted(onResizeEnd);
         ref="whereEditorRef"
         :model-value="whereInput"
         kind="where"
+        :auto-completion="conditionAutoCompletion"
+        :suggestion-debounce-ms="conditionCompletionDelayMs"
         :columns="conditionColumns"
         :identifier-quote="identifierQuote"
         :database-type="databaseType"
@@ -382,6 +387,8 @@ onUnmounted(onResizeEnd);
       <DataGridConditionEditor
         :model-value="orderByInput"
         kind="orderBy"
+        :auto-completion="conditionAutoCompletion"
+        :suggestion-debounce-ms="conditionCompletionDelayMs"
         :columns="conditionColumns"
         :identifier-quote="identifierQuote"
         :database-type="databaseType"

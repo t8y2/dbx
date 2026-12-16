@@ -21,6 +21,7 @@ const props = withDefaults(
     databaseType?: DatabaseType;
     suggestionProvider?: DataGridConditionSuggestionProvider;
     suggestionDebounceMs?: number;
+    autoCompletion?: boolean;
     disabled?: boolean;
     compact?: boolean;
     apply?: (value: string) => void | boolean | Promise<void | boolean>;
@@ -33,6 +34,7 @@ const props = withDefaults(
     historyEmptyText: "No history yet",
     historyNoMatchesText: "No matching history",
     suggestionDebounceMs: 0,
+    autoCompletion: true,
     disabled: false,
   },
 );
@@ -87,9 +89,16 @@ const editor = useDataGridConditionEditor({
   columns: () => props.columns,
   historyScope: () => props.historyScope,
   suggestionProvider: props.suggestionProvider,
-  suggestionDebounceMs: props.suggestionDebounceMs,
-  suggestionsEnabled: editorFocused,
+  suggestionDebounceMs: () => props.suggestionDebounceMs,
+  suggestionsEnabled: () => editorFocused.value && props.autoCompletion,
 });
+
+watch(
+  () => props.autoCompletion,
+  (enabled) => {
+    if (!enabled && !editor.historyOpen.value) editor.dismiss();
+  },
+);
 
 const activeEditor = computed(() => overlayRef.value ?? inputRef.value);
 const hasValue = computed(() => modelValue.value.trim().length > 0);
@@ -681,7 +690,7 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           :placeholder="props.placeholder"
           :aria-label="props.ariaLabel || props.placeholder"
           role="combobox"
-          aria-autocomplete="list"
+          :aria-autocomplete="props.autoCompletion ? 'list' : 'none'"
           :aria-expanded="editor.dropdownOpen.value"
           :aria-controls="suggestionListId"
           :aria-activedescendant="activeSuggestionId"
@@ -721,7 +730,7 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           :placeholder="props.placeholder"
           :aria-label="props.ariaLabel || props.placeholder"
           role="combobox"
-          aria-autocomplete="list"
+          :aria-autocomplete="props.autoCompletion ? 'list' : 'none'"
           :aria-expanded="editor.dropdownOpen.value"
           :aria-controls="suggestionListId"
           :aria-activedescendant="activeSuggestionId"

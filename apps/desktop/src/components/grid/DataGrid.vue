@@ -17378,6 +17378,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :quick-builder-columns="quickBuilderColumns"
                   :comment-by-column="columnCommentMap"
                   :condition-columns="conditionColumns"
+                  :condition-auto-completion="settingsStore.editorSettings.completionTriggerMode !== 'manual'"
+                  :condition-completion-delay-ms="settingsStore.editorSettings.completionAutoActivationDelayMs"
                   :identifier-quote="conditionIdentifierQuote"
                   :database-type="resolvedDatabaseType"
                   :history-scope="conditionHistoryScope"

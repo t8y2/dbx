@@ -2100,6 +2100,14 @@ jobs:
             --endpoint-url "$R2_ENDPOINT"
           echo "Uploaded JRE packages"
 
+      - name: Purge cached agent registry
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+        run: |
+          bash .github/scripts/purge-cloudflare-cache.sh \
+            https://dl.dbxio.com/agents/agent-registry.json
+
   sync-release-to-cnb:
     name: Sync agents releases to CNB
     needs: release

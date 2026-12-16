@@ -13365,6 +13365,7 @@ mod tests {
             connection_secrets: HashMap::new(),
             jdbc_driver_class: None,
             jdbc_driver_paths: Vec::new(),
+            jdbc_driver_properties: Default::default(),
             one_time: false,
             save_password: true,
             read_only: false,

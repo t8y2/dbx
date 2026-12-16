@@ -1278,6 +1278,7 @@ mod tests {
             connection_string: None,
             jdbc_driver_class: None,
             jdbc_driver_paths: vec![],
+            jdbc_driver_properties: Default::default(),
             redis_connection_mode: None,
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),

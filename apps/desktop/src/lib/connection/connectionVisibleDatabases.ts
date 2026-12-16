@@ -9,7 +9,7 @@ const UNSUPPORTED_VISIBLE_DATABASE_TYPES = new Set<DatabaseType>(["turso", "clou
 
 type VisibleDatabaseConnectionFields = Pick<
   ConnectionConfig,
-  "db_type" | "driver_profile" | "host" | "port" | "username" | "database" | "connection_string" | "url_params" | "redis_connection_mode" | "redis_sentinel_master" | "redis_sentinel_nodes" | "redis_cluster_nodes" | "etcd_endpoints" | "jdbc_driver_class"
+  "db_type" | "driver_profile" | "host" | "port" | "username" | "database" | "connection_string" | "url_params" | "redis_connection_mode" | "redis_sentinel_master" | "redis_sentinel_nodes" | "redis_cluster_nodes" | "etcd_endpoints" | "jdbc_driver_class" | "jdbc_driver_properties"
 >;
 
 type VisibleObjectFilterConnectionFields = VisibleDatabaseConnectionFields & Pick<ConnectionConfig, "visible_databases" | "visible_schemas">;
@@ -65,5 +65,9 @@ function visibleDatabaseFingerprint(connection: VisibleDatabaseConnectionFields)
     redis_cluster_nodes: connection.redis_cluster_nodes || "",
     etcd_endpoints: connection.etcd_endpoints || "",
     jdbc_driver_class: connection.jdbc_driver_class || "",
+    jdbc_driver_properties: Object.entries(connection.jdbc_driver_properties || {})
+      .map(([key, value]) => [key.trim(), value ?? ""] as const)
+      .filter(([key]) => key.length > 0)
+      .sort(([a], [b]) => a.localeCompare(b)),
   });
 }

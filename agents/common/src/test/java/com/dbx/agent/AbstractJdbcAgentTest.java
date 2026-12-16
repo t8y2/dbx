@@ -40,6 +40,53 @@ class AbstractJdbcAgentTest {
     }
 
     @Test
+    void mergesTrimmedDriverPropertiesAndPreservesExplicitCredentials() {
+        TestAgent agent = new TestAgent(new TrackingConnection());
+
+        ConnectParams explicitCredentials = new ConnectParams("localhost", 0, "demo", "SYSDBA", "secret", "", "", false);
+        Map<String, String> custom = new java.util.LinkedHashMap<>();
+        custom.put("  cipherPath  ", "/opt/sm/certs");
+        custom.put("   ", "ignored");
+        custom.put("", "ignored-empty");
+        custom.put("sm4Mode", "CBC");
+        custom.put("emptyVal", null);
+        custom.put("user", "stale-override");
+        custom.put("password", "");
+        explicitCredentials.setJdbc_driver_properties(custom);
+
+        Properties properties = agent.buildConnectionProperties(explicitCredentials);
+        assertEquals("SYSDBA", properties.getProperty("user"));
+        assertEquals("secret", properties.getProperty("password"));
+        assertEquals("/opt/sm/certs", properties.getProperty("cipherPath"));
+        assertEquals("CBC", properties.getProperty("sm4Mode"));
+        assertEquals("", properties.getProperty("emptyVal"));
+        assertEquals(5, properties.size());
+
+        ConnectParams fallbackCredentials = new ConnectParams("localhost", 0, "demo", "", "", "", "", false);
+        fallbackCredentials.setJdbc_driver_properties(Map.of(
+            "user", "prop-user",
+            "password", "prop-pass",
+            "sslMode", "verify-full"
+        ));
+        Properties fallbackProps = agent.buildConnectionProperties(fallbackCredentials);
+        assertEquals("prop-user", fallbackProps.getProperty("user"));
+        assertEquals("prop-pass", fallbackProps.getProperty("password"));
+        assertEquals("verify-full", fallbackProps.getProperty("sslMode"));
+    }
+
+    @Test
+    void deserializesJdbcDriverPropertiesFromJsonRpcConnectParams() {
+        ConnectParams params = new com.google.gson.Gson().fromJson(
+            "{\"host\":\"127.0.0.1\",\"port\":5236,\"username\":\"SYSDBA\",\"password\":\"secret\","
+                + "\"jdbc_driver_properties\":{\"cipherPath\":\"/opt/sm\",\"sm4Mode\":\"CBC\"}}",
+            ConnectParams.class
+        );
+        assertEquals(Map.of("cipherPath", "/opt/sm", "sm4Mode", "CBC"), params.getJdbc_driver_properties());
+        assertFalse(params.toString().contains("/opt/sm"));
+        assertTrue(params.toString().contains("cipherPath"));
+    }
+
+    @Test
     void ownsConnectionLifecycleAndConnectedState() {
         TrackingConnection tracking = new TrackingConnection();
         TestAgent agent = new TestAgent(tracking);

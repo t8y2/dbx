@@ -2236,9 +2236,19 @@ pub(crate) fn normalize_integer_literal(
     if value.bytes().any(|byte| matches!(byte, b'e' | b'E')) {
         return None;
     }
-    let (integer, fraction) = value.split_once('.')?;
-    if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
-        return None;
+    let (integer, fraction) = match value.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        // SQL Server stringifies integers above JS' safe range (safe_i64_to_json), and a
+        // multi-row VALUES list unifies each column to the highest-precedence literal type:
+        // int outranks nvarchar, so a bare `89` beside `N'2128...'` makes SQL Server convert
+        // the big value to int and fail with error 248. Keep such values as numeric literals.
+        None if *db_type == DatabaseType::SqlServer => (value, None),
+        None => return None,
+    };
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
     }
     let digits = integer.strip_prefix('-').or_else(|| integer.strip_prefix('+')).unwrap_or(integer);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -24392,6 +24402,42 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         );
 
         assert_eq!(sql, "INSERT INTO [dbo].[customers] ([name], [note]) VALUES\n(N'Tiếng Việt', N'O''Brien')");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_js_stringified_bigints_numeric_in_mixed_batches() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("name"), String::from("code")],
+            &[Some(String::from("bigint")), Some(String::from("nvarchar(100)")), Some(String::from("varchar(50)"))],
+            &[
+                vec![json!("2128703114673438721"), json!("a"), json!("00123")],
+                vec![json!(89), json!("b"), json!("00123")],
+            ],
+            "hkkqsj",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO [dbo].[hkkqsj] ([id], [name], [code]) VALUES\n(2128703114673438721, N'a', N'00123'),\n(89, N'b', N'00123')"
+        );
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_out_of_range_integer_strings_as_text() {
+        let sql = generate_insert_typed(
+            &[String::from("id")],
+            &[Some(String::from("int"))],
+            &[vec![json!("2128703114673438721")]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(sql, "INSERT INTO [dbo].[events] ([id]) VALUES\n(N'2128703114673438721')");
     }
 
     #[test]

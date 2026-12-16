@@ -11769,7 +11769,7 @@ export default withEnglishFallback({
     tabGroupRowsDescription: "Solo se aplica a una barra de pestañas superior o inferior con la agrupación activada: los grupos ocupan su propia fila y las pestañas del grupo seleccionado aparecen en la fila siguiente.",
     linuxFloatingFrame: "Efecto de transparencia de ventana",
     linuxFloatingFrameDescription: "Habilita automáticamente bordes transparentes en escritorios compatibles. Si la ventana parpadea, se puede desactivar; surte efecto tras aplicar y reiniciar DBX. La configuración de las variables de entorno tiene prioridad.",
-    shortcutExecuteAllSql: "Ejecutar todo el SQL",
+    shortcutExecuteAllSql: "Ejecutar la selección o todo el SQL si no hay selección",
     showConnectionGroupPath: "Mostrar la ruta completa del grupo de la conexión de consulta",
     showConnectionGroupPathDescription: "Cuando está activado, el selector de conexiones de la esquina superior derecha de la página de consulta mostrará la ruta completa del grupo antes del nombre de la conexión; cuando está desactivado, solo mostrará el nombre de la conexión.",
     shortcutCommitTransaction: "Confirmar transacción",

@@ -47,6 +47,7 @@ import { isObjectDependencySection } from "@/lib/database/objectDependencyDetail
 const DANGER_RE = /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i;
 
 interface SqlExecutionOptions {
+  executionScope?: SqlExecutionSnapshot["executionScope"];
   openInNewResultTab?: boolean;
   editorViewportRequestId?: number;
   syntaxDialect?: SqlExecutionSnapshot["syntaxDialect"];
@@ -246,6 +247,7 @@ export function useSqlExecution(deps: {
   const explainMode = ref<"explain" | "autotrace">("explain");
   const showSqlParameterDialog = ref(false);
   const sqlParameterSourceSql = ref("");
+  const sqlParameterExecutionScope = ref<SqlExecutionSnapshot["executionScope"]>();
   const sqlParameterNames = ref<SqlParameterDescriptor[]>([]);
   const sqlParameterDatabaseType = ref<DatabaseType | undefined>();
   const sqlParameterEnabledSyntaxes = ref<SqlParameterSyntax[]>([]);
@@ -344,6 +346,8 @@ export function useSqlExecution(deps: {
     const databaseType = kingbaseSqlDatabaseType(context.connection) ?? effectiveDatabaseTypeForConnection(context.connection) ?? context.connection?.db_type;
     const expand = (sql: string, declarationSql?: string) => (atSetEnabled ? expandSqlVariables(sql, { declarationSql, databaseType }).sql : sql);
     if (typeof source === "string") return { sql: expand(source) };
+    // An explicit whitespace selection must not fall back to the entire script.
+    if (source?.executionScope === "selection" && !source.selectedSql.trim()) return { sql: "", editorViewportRequestId: source.editorViewportRequestId };
 
     const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
     const declarationSql = isSqlExecutionSnapshot(source) ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
@@ -401,6 +405,7 @@ export function useSqlExecution(deps: {
       ...options,
       editorViewportRequestId,
       syntaxDialect: isSqlExecutionSnapshot(sqlOverride) ? sqlOverride.syntaxDialect : options.syntaxDialect,
+      executionScope: isSqlExecutionSnapshot(sqlOverride) ? sqlOverride.executionScope : options.executionScope,
       tabId: context.tabId,
     };
     if (!sql.trim()) {
@@ -582,6 +587,7 @@ export function useSqlExecution(deps: {
       return "blocked";
     }
     sqlParameterSourceSql.value = sql;
+    sqlParameterExecutionScope.value = options.executionScope;
     sqlParameterNames.value = parameters;
     sqlParameterDatabaseType.value = parameterDatabaseType;
     sqlParameterEnabledSyntaxes.value = enabledSyntaxes;
@@ -1299,6 +1305,7 @@ export function useSqlExecution(deps: {
     }
     showSqlParameterDialog.value = false;
     sqlParameterSourceSql.value = "";
+    sqlParameterExecutionScope.value = undefined;
     sqlParameterNames.value = [];
     sqlParameterDatabaseType.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
@@ -1337,6 +1344,7 @@ export function useSqlExecution(deps: {
     // would wait forever (#11962).
     const abandonedTabId = pendingSqlParameterTabId.value;
     sqlParameterSourceSql.value = "";
+    sqlParameterExecutionScope.value = undefined;
     sqlParameterNames.value = [];
     sqlParameterDatabaseType.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
@@ -1413,6 +1421,7 @@ export function useSqlExecution(deps: {
     onDangerConfirm,
     showSqlParameterDialog,
     sqlParameterSourceSql,
+    sqlParameterExecutionScope,
     sqlParameterNames,
     sqlParameterDatabaseType,
     sqlParameterEnabledSyntaxes,

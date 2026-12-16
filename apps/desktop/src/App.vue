@@ -1350,6 +1350,7 @@ const {
   onDangerConfirm,
   showSqlParameterDialog,
   sqlParameterSourceSql,
+  sqlParameterExecutionScope,
   sqlParameterNames,
   sqlParameterDatabaseType,
   sqlParameterEnabledSyntaxes,
@@ -5657,7 +5658,12 @@ async function handleKeydown(e: KeyboardEvent) {
   if (activeTab.value?.mode === "query" && isExecuteAllSqlShortcut(e, shortcuts) && e.target instanceof Element && e.target.closest("[data-query-editor-root]")) {
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat && !activeTab.value.isExecuting && !contentAreaRef.value?.shouldBlockQueryEditorExecutionShortcut?.(e)) requestActiveEditorExecuteAll();
+    if (!e.repeat && !activeTab.value.isExecuting && !contentAreaRef.value?.shouldBlockQueryEditorExecutionShortcut?.(e)) {
+      const tabId = activeTab.value.id;
+      const selection = contentAreaRef.value?.captureQueryEditorExecutionSnapshot(tabId);
+      if (selection) runEditorExecution(tabId, selection);
+      else contentAreaRef.value?.requestQueryEditorExecuteAll(tabId);
+    }
     return;
   }
   if (activeTab.value?.mode === "query" && isExecuteSqlShortcut(e, shortcuts) && e.target instanceof Element && e.target.closest("[data-query-editor-root]")) {
@@ -6665,6 +6671,7 @@ onUnmounted(() => {
           :active-database-type="activeConnection?.db_type"
           :show-sql-parameter-dialog="showSqlParameterDialog"
           :sql-parameter-source-sql="sqlParameterSourceSql"
+          :sql-parameter-execution-scope="sqlParameterExecutionScope"
           :sql-parameter-names="sqlParameterNames"
           :sql-parameter-database-type="sqlParameterDatabaseType"
           :sql-parameter-enabled-syntaxes="sqlParameterEnabledSyntaxes"

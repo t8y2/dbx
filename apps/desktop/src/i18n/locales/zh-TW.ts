@@ -9549,7 +9549,7 @@ export default withEnglishFallback({
     redisDatabaseDisplayLimitDescription: "僅作用於 Redis 連線：側邊欄一次最多顯示的資料庫數量，超出部分可透過「載入更多」查看。",
     redisDatabaseDisplayLimitOption: "{count} 個資料庫",
     shortcutExecuteSql: "執行 SQL",
-    shortcutExecuteAllSql: "執行全部 SQL",
+    shortcutExecuteAllSql: "執行選取的 SQL，未選取時執行全部",
     shortcutExecuteSqlInNewResultTab: "在新結果分頁中執行 SQL",
     shortcutFind: "尋找",
     shortcutGotoLine: "跳至行",

@@ -1,0 +1,155 @@
+// @vitest-environment happy-dom
+
+import { createApp, h, nextTick, reactive, shallowRef } from "vue";
+import { createPinia, setActivePinia } from "pinia";
+import { createI18n } from "vue-i18n";
+import { EditorSelection } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+import QueryEditor from "../QueryEditor.vue";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { setActiveTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
+import type { QueryEditorProps } from "../queryEditorTypes";
+
+vi.mock("@/lib/common/clipboard", () => ({
+  copyToClipboard: vi.fn().mockResolvedValue(undefined),
+  readTextFromClipboard: vi.fn().mockResolvedValue("alice\nbob"),
+}));
+
+const cleanups: Array<() => void> = [];
+
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+  setActiveTableReferencePayload(null);
+  vi.restoreAllMocks();
+});
+
+async function mountEditor(overrides: Partial<QueryEditorProps> = {}, vimEnabled = false, beforeMount?: (stores: { connectionStore: ReturnType<typeof useConnectionStore> }) => void) {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const settingsStore = useSettingsStore();
+  const connectionStore = useConnectionStore();
+  settingsStore.editorSettings.vimModeEnabled = vimEnabled;
+  settingsStore.editorSettings.showExecutionTargetPicker = false;
+  settingsStore.editorSettings.executeMode = "current";
+  settingsStore.editorSettings.executeAllOnBlankLine = false;
+  const props = reactive<QueryEditorProps>({ modelValue: "SELECT 1;\nSELECT 2;", tabId: "split-a", databaseType: "mysql", dialect: "mysql", autoFocus: false, ...overrides });
+  const editor = shallowRef<InstanceType<typeof QueryEditor>>();
+  const onExecute = vi.fn();
+  const onExecuteInNewResultTab = vi.fn();
+  const onClickTable = vi.fn();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp({
+    render: () =>
+      h(QueryEditor, {
+        ...props,
+        ref: editor,
+        onExecute,
+        onExecuteInNewResultTab,
+        onClickTable,
+        "onUpdate:modelValue": (value: string) => {
+          props.modelValue = value;
+        },
+      }),
+  });
+  app.use(pinia);
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en: {} }, missingWarn: false, fallbackWarn: false }));
+  // Lets a test stub store methods before the component setup (and any eager
+  // setup-time work such as completion prefetch) runs during mount.
+  beforeMount?.({ connectionStore });
+  app.mount(host);
+  let mounted = true;
+  const unmount = () => {
+    if (!mounted) return;
+    mounted = false;
+    app.unmount();
+    host.remove();
+  };
+  cleanups.push(unmount);
+  await vi.waitFor(() => expect(host.querySelector(".cm-editor")).not.toBeNull(), { timeout: 5000 });
+  const view = EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+  return { editor: editor.value!, props, view, host, settingsStore, connectionStore, onExecute, onExecuteInNewResultTab, onClickTable, unmount };
+}
+
+describe("QueryEditor component split integration", () => {
+  it.each(["current", "all"] as const)("keeps selection priority in %s mode and immutable toolbar snapshots", async (executeMode) => {
+    const { editor, props, view, settingsStore, onExecute } = await mountEditor();
+    settingsStore.editorSettings.executeMode = executeMode;
+    view.dispatch({ selection: EditorSelection.range(10, 18) });
+    const snapshot = editor.captureExecutionSnapshot();
+    expect(snapshot).toEqual({ fullSql: props.modelValue, selectedSql: "SELECT 2", cursorPos: 18, selectionFrom: 10, selectionTo: 18, executionScope: "selection" });
+    expect(editor.requestExecute()).toBe(true);
+    expect(onExecute).toHaveBeenLastCalledWith(snapshot);
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(snapshot?.selectedSql).toBe("SELECT 2");
+    expect(editor.captureExecutionSnapshot()).toBeUndefined();
+  });
+
+  it.each(["first range", "last range", "empty caret"] as const)("executes disjoint SQL selections in document order with the %s as main", async (main) => {
+    const setup = "SET @dealer_id = 42;";
+    const query = "# selected query\nSELECT @dealer_id\nWHERE @dealer_id = 42;";
+    const modelValue = `${setup}\n\nSELECT 'skipped';\n\n${query}`;
+    const queryFrom = modelValue.indexOf(query);
+    const { editor, view, props, host, settingsStore, onExecute, onExecuteInNewResultTab } = await mountEditor({ modelValue });
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    const selection = EditorSelection.create([EditorSelection.range(0, setup.length), EditorSelection.cursor(setup.length + 2), EditorSelection.range(modelValue.length, queryFrom)], main === "first range" ? 0 : main === "empty caret" ? 1 : 2);
+    view.dispatch({ selection });
+
+    const snapshot = editor.captureExecutionSnapshot();
+    expect(snapshot).toMatchObject({ fullSql: modelValue, selectedSql: `${setup}\n${query}`, selectionFrom: 0, selectionTo: modelValue.length, disjointSelection: true });
+    expect(editor.requestExecute()).toBe(true);
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(snapshot);
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    view.dispatch({ selection });
+    const mac = /Mac/.test(navigator.platform);
+    const executeShortcut = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", metaKey: mac, ctrlKey: !mac, bubbles: true, cancelable: true });
+    view.contentDOM.dispatchEvent(executeShortcut);
+    expect(executeShortcut.defaultPrevented).toBe(true);
+    expect(onExecute).toHaveBeenCalledTimes(2);
+    expect(onExecute).toHaveBeenLastCalledWith(snapshot);
+    view.dispatch({ selection });
+    expect(editor.requestExecuteInNewResultTab()).toBe(true);
+    expect(onExecuteInNewResultTab).toHaveBeenCalledExactlyOnceWith(snapshot);
+    view.dispatch({ selection });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    expect(onExecute).toHaveBeenCalledTimes(3);
+    expect(onExecute).toHaveBeenLastCalledWith(snapshot);
+    expect(editor.requestExecuteAll()).toBe(true);
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue }));
+  });
+
+  it.each(["current", "all"] as const)("runs the selection or the entire script with Alt+X in %s mode", async (executeMode) => {
+    const { host, view, props, settingsStore, onExecute } = await mountEditor();
+    settingsStore.editorSettings.executeMode = executeMode;
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    const executeScript = () => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    view.dispatch({ selection: EditorSelection.range(10, 18) });
+    executeScript();
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: "SELECT 2", selectionFrom: 10, selectionTo: 18, executionScope: "selection" }));
+    view.dispatch({ selection: { anchor: 12 } });
+    executeScript();
+    expect(onExecute).toHaveBeenCalledTimes(2);
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue, executionScope: "all" }));
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+  });
+
+  it.each(["redis", "mongodb", "elasticsearch"] as const)("preserves the non-SQL %s execution path", async (databaseType) => {
+    const { editor, props, host, settingsStore, onExecute } = await mountEditor({ databaseType, modelValue: databaseType === "redis" ? "GET key" : "{}" });
+    settingsStore.editorSettings.showExecutionTargetPicker = true;
+    expect(editor.requestExecute()).toBe(true);
+    await nextTick();
+    expect(onExecute).toHaveBeenCalledWith({
+      fullSql: props.modelValue,
+      selectedSql: databaseType === "mongodb" ? "" : props.modelValue,
+      cursorPos: 0,
+      selectionFrom: 0,
+      selectionTo: databaseType === "mongodb" ? 0 : props.modelValue.length,
+      executionScope: databaseType === "mongodb" ? undefined : "all",
+    });
+    expect(host.querySelector('[role="listbox"]')).toBeNull();
+    expect(await editor.pasteClipboardAsSqlInCondition()).toBe(false);
+  });
+});

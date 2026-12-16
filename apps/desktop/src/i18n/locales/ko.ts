@@ -11586,7 +11586,7 @@ export default withEnglishFallback({
     tabGroupRowsDescription: "탭 표시줄이 위쪽 또는 아래쪽에 있고 그룹화가 활성화된 경우에만 적용됩니다. 그룹은 별도의 줄에 표시되고 선택한 그룹의 탭은 다음 줄에 표시됩니다.",
     linuxFloatingFrame: "창 투명 효과",
     linuxFloatingFrameDescription: "지원되는 데스크톱에서 투명 테두리를 자동으로 활성화합니다. 창이 깜박이면 끌 수 있으며, 적용하고 DBX를 다시 시작한 후 적용됩니다. 환경 변수 설정이 우선합니다.",
-    shortcutExecuteAllSql: "모든 SQL 실행",
+    shortcutExecuteAllSql: "선택한 SQL 실행 (선택하지 않으면 전체 실행)",
     showConnectionGroupPath: "쿼리 연결의 전체 그룹 경로 표시",
     showConnectionGroupPathDescription: "활성화하면 쿼리 페이지 오른쪽 위의 연결 선택기에서 연결 이름 앞에 전체 그룹 경로를 표시합니다. 비활성화하면 연결 이름만 표시합니다.",
     shortcutCommitTransaction: "트랜잭션 커밋",

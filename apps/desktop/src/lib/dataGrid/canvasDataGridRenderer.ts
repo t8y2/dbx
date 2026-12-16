@@ -166,6 +166,8 @@ export interface DrawCanvasDataGridOptions {
   zebraRowBg?: string;
   /** 行号栏取值：`view` = 当前视图序号（默认，与筛选前一致），`source` = 筛选前的原始行号 */
   rowNumberMode?: "view" | "source";
+  /** Navicat 17 shell visual mode: airy zebra without horizontal lines, crisp blue active cell, muted (Null). */
+  navicatStyle?: boolean;
 }
 
 type NumericCanvasContext = CanvasRenderingContext2D & {
@@ -494,6 +496,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
     zebraStriping,
     zebraRowBg,
     rowNumberMode = "view",
+    navicatStyle = false,
   } = options;
   const stripedRows = rawStripedRows ?? zebraStriping ?? true;
   // 框选热路径：整次绘制只判断一次。常见情况（单矩形 / 多列且每段都是多格）可跳过逐格 kind 查询
@@ -525,6 +528,9 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
   const { normalFont, tabularFont, semiboldFont, italicFont, baselineOffsets, theme, searchFill, currentSearchFill, currentSearchBorder, duplicateHighlightFill, nullHighlightFill } = resolveCanvasRenderState(canvas, ctx, isDark, styleKey);
   const crosshairRowBg = rawCrosshairRowBg?.trim() || theme.cellCrosshairRow;
   const crosshairColBg = rawCrosshairColBg?.trim() || theme.cellCrosshairCol;
+  const columnDividerStroke = navicatStyle ? (isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(186, 198, 212, 0.48)") : theme.border;
+  const navicatSelectedCellBg = isDark ? "#2364A5" : "#0078D7";
+  const navicatNullTextColor = isDark ? "rgba(160, 174, 192, 0.55)" : "rgba(156, 167, 182, 0.92)";
 
   const scrollTop = options.virtualScrollTop ?? scroller.scrollTop;
   const scrollLeft = scroller.scrollLeft;
@@ -613,7 +619,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
       ctx.fillStyle = theme.cellSelectedBorder;
       ctx.fillRect(0, y, 3, rowHeight);
     }
-    ctx.strokeStyle = theme.border;
+    ctx.strokeStyle = columnDividerStroke;
     ctx.beginPath();
     ctx.moveTo(rowNumberBorderX, y);
     ctx.lineTo(rowNumberBorderX, y + rowHeight);
@@ -648,11 +654,13 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
     ctx.restore();
     ctx.font = normalFont;
 
-    ctx.strokeStyle = theme.border;
-    ctx.beginPath();
-    ctx.moveTo(0, rowBorderY);
-    ctx.lineTo(width, rowBorderY);
-    ctx.stroke();
+    if (!navicatStyle) {
+      ctx.strokeStyle = theme.border;
+      ctx.beginPath();
+      ctx.moveTo(0, rowBorderY);
+      ctx.lineTo(width, rowBorderY);
+      ctx.stroke();
+    }
     const drawCell = (visibleColIdx: number, baseX: number) => {
       const colWidth = renderedColumnWidths[visibleColIdx] ?? 0;
       const actualColIdx = visibleColumnIndexes[visibleColIdx];
@@ -697,8 +705,9 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         ctx.fillStyle = theme.cellHover;
         ctx.fillRect(clippedX, y, cellPaintWidth, rowHeight);
       }
+      const useNavicatSolidSelection = navicatStyle && selectedCell && !item.isDeleted && !isDirtyCell && !isSearchMatch && !isCurrentSearchMatch;
       if (selectedCell && !item.isDeleted && !isDirtyCell) {
-        ctx.fillStyle = theme.cellSelectedSingle;
+        ctx.fillStyle = useNavicatSolidSelection ? navicatSelectedCellBg : theme.cellSelectedSingle;
         ctx.fillRect(clippedX, y, cellPaintWidth, rowHeight);
       }
       if (selectedFillVisual && isDirtyCell) {
@@ -721,11 +730,13 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         ctx.fillRect(clippedX, y, cellPaintWidth, rowHeight);
       }
 
-      ctx.strokeStyle = theme.border;
-      ctx.beginPath();
-      ctx.moveTo(clippedX, rowBorderY);
-      ctx.lineTo(Math.min(width, clippedX + cellPaintWidth), rowBorderY);
-      ctx.stroke();
+      if (!navicatStyle) {
+        ctx.strokeStyle = theme.border;
+        ctx.beginPath();
+        ctx.moveTo(clippedX, rowBorderY);
+        ctx.lineTo(Math.min(width, clippedX + cellPaintWidth), rowBorderY);
+        ctx.stroke();
+      }
 
       ctx.save();
       ctx.beginPath();
@@ -752,10 +763,20 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         isDirty: isDirtyCell,
         isDeleted: item.isDeleted,
       });
-      const cellTextColor = textRole === "muted" ? theme.mutedForeground : textRole === "type" ? dataGridTypeForeground(theme, typeKind) : theme.foreground;
+      const cellTextColor = useNavicatSolidSelection
+        ? isNullCell
+          ? "rgba(255, 255, 255, 0.82)"
+          : "#FFFFFF"
+        : navicatStyle && isNullCell && !isDirtyCell && !item.isDeleted
+          ? navicatNullTextColor
+          : textRole === "muted"
+            ? theme.mutedForeground
+            : textRole === "type"
+              ? dataGridTypeForeground(theme, typeKind)
+              : theme.foreground;
       ctx.textAlign = isBooleanNullCell ? "center" : isRightAlign ? "right" : "left";
       ctx.fillStyle = cellTextColor;
-      ctx.font = isNullCell ? italicFont : tabularFont;
+      ctx.font = isNullCell && !navicatStyle ? italicFont : tabularFont;
       setCanvasNumericVariant(ctx, isNullCell ? "normal" : "tabular-nums");
       const reservedWidth = rightAlignedActionCell?.rowIndex === item.displayIndex && rightAlignedActionCell.visibleColIdx === visibleColIdx ? rightAlignedActionCell.reservedWidth : 0;
       const { textAnchorX, maxWidth: cellMaxWidth } = resolveCanvasCellTextLayout({ drawX, colWidth, dpr: scaleX, isRightAlign, reservedWidth });
@@ -772,7 +793,8 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
           ctx.stroke();
         }
       } else {
-        const rawDisplayText = (value === null ? newRowCellPlaceholder?.(item, actualColIdx) : null) ?? formatCell(value, actualColIdx, item);
+        const formattedCellValue = (value === null ? newRowCellPlaceholder?.(item, actualColIdx) : null) ?? formatCell(value, actualColIdx, item);
+        const rawDisplayText = navicatStyle && isNullCell && formattedCellValue === "NULL" ? "(Null)" : formattedCellValue;
         const displayText = isEditingThisCell ? "" : gridCellDisplayValue(rawDisplayText, flatteningMultiLineEnabled, showWhitespace && value !== null);
         const text = isEditingThisCell ? displayText : fitCanvasText(ctx, displayText, cellMaxWidth, isBooleanNullCell ? "left" : isRightAlign ? "right" : "left");
         const anchorX = isBooleanNullCell ? alignCanvasPixel(drawX + colWidth / 2, scaleX) : textAnchorX;
@@ -791,7 +813,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
       setCanvasNumericVariant(ctx, "normal");
       ctx.font = normalFont;
 
-      ctx.strokeStyle = theme.border;
+      ctx.strokeStyle = columnDividerStroke;
       ctx.beginPath();
       const columnBorderX = crispCanvasLine(drawX + colWidth - 1, scaleX);
       ctx.moveTo(columnBorderX, y);

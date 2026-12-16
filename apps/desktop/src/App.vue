@@ -13,6 +13,9 @@ import { useI18n } from "vue-i18n";
 import { FileText, FolderPlus } from "@lucide/vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AppToolbar from "@/components/layout/AppToolbar.vue";
+import NavicatHeaderShell from "@/components/layout/navicat/NavicatHeaderShell.vue";
+import NavicatRightInspector from "@/components/layout/navicat/NavicatRightInspector.vue";
+import NavicatStatusBar from "@/components/layout/navicat/NavicatStatusBar.vue";
 import LinuxResizeHandles from "@/components/layout/LinuxResizeHandles.vue";
 import AppTabBar from "@/components/layout/AppTabBar.vue";
 import { createGroupTabBarPortal, GROUP_TAB_BAR_PORTAL } from "@/components/layout/groupTabBarPortal";
@@ -44,6 +47,7 @@ import { useToast } from "@/composables/useToast";
 import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
+import { useUiShell } from "@/composables/useUiShell";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { canDownloadAndInstallUpdate, useAppUpdater } from "@/composables/useAppUpdater";
 import { useMcpUpdateBadge } from "@/composables/useMcpUpdateBadge";
@@ -385,6 +389,7 @@ function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
   toast(message, duration, action);
 }
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
+const { isNavicatShell, menuBarCollapsed, setUiShell, toggleMenuBarCollapsed } = useUiShell();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
 const trackedUpdateTaskCount = computed(() => countActiveUpdateBlockingTasks(activeBackgroundTaskCount.value, queryStore.tabs));
@@ -1636,7 +1641,7 @@ useSnippetAutoUpload();
 useScheduledDatabaseBackups({ scheduler: true });
 
 const appVersion = ref("");
-const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
+const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic" || isNavicatShell.value);
 const workspaceEditorClass = computed(() => workspaceEditorClasses({ minimumsActive: workspaceMinimumsActive.value, classic: isClassicLayout.value, detached: isDetachedWindowContext }));
 const workspacePanelClass = computed(() => workspacePanelClasses({ minimumsActive: workspaceMinimumsActive.value }));
 const isVerticalTabPlacement = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
@@ -4551,6 +4556,15 @@ function settleAiSqlAction(requestId: number | undefined, outcome: AiSqlActionOu
   toast(feedbackText, 5000, reveal);
 }
 
+function onNavicatInsertSnippet(sql: string) {
+  const tab = activeTab.value;
+  if (!tab || tab.mode !== "query") return;
+  const currentSql = tab.sql ?? "";
+  const trimmedCurrent = currentSql.trimEnd();
+  const nextSql = trimmedCurrent ? `${trimmedCurrent}\n\n${sql}` : sql;
+  queryStore.updateSql(tab.id, nextSql);
+}
+
 function onAiAppendSql(sql: string, target: AiConversationBinding, requestId?: number) {
   if (routeAiRedisCommand(sql, false, target)) {
     // Redis keeps its own feedback (`ai.redisConsoleUnreachable`); this only
@@ -6140,8 +6154,74 @@ onUnmounted(() => {
         :class="[isDesktop ? 'h-screen' : 'h-dvh', { 'dbx-desktop-window-frame': drawDesktopWindowFrame, 'pointer-events-none': isQuitPrepared }]"
         :style="[appUiFontFamilyStyle, appShellMinSizeStyle]"
       >
+        <NavicatHeaderShell
+          v-if="!isDetachedWindowContext && isNavicatShell"
+          :is-dark="isDark"
+          :theme-mode="themeMode"
+          :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
+          :workspace-window-targets="tabWindowTransfer.otherTabWindows.value"
+          :workspace-window-names="tabWindowTransfer.workspaceWindowNames.value"
+          :show-sidebar-expand="!sidebarOpen && !isZenMode"
+          :show-ai-panel="showAiPanel"
+          :active-ai-run-count="activeAiRunCount"
+          :awaiting-ai-run-count="awaitingAiRunCount"
+          :show-history="showHistory"
+          :has-closed-tabs="queryStore.canReopenClosedTab"
+          :show-sql-library="showSqlLibraryPanel"
+          :sql-library-save-feedback-id="sqlLibrarySaveFeedbackId"
+          :show-sql-file-panel="sqlFilesDockOpen"
+          :show-driver-store="showDriverStore"
+          :show-plugin-center="showPluginCenter"
+          :show-settings-page="showSettingsPage"
+          :checking-updates="checkingAllUpdates"
+          :has-update-available="toolbarHasUpdateAvailable"
+          :is-downloading-update="isDownloadingUpdate"
+          :download-progress="downloadProgress"
+          :update-version="updateInfo?.latest_version"
+          :update-ready-to-install="updateDownloaded"
+          :update-ready="updateReady"
+          :agent-driver-update-count="showDriverStoreUpdateBadge"
+          :has-mcp-update-available="showMcpSettingsUpdateBadge"
+          :has-connections="connectionStore.connections.length > 0"
+          :can-new-query="canCreateNewQuery"
+          :has-sql-file-connections="hasSqlFileConnections"
+          :immediate-syncing="immediateSyncing"
+          :show-logout="!isDesktop && needsAuth"
+          :menu-bar-collapsed="menuBarCollapsed"
+          :sidebar-open="sidebarOpen"
+          @new-connection="showConnectionDialog = true"
+          @expand-sidebar="setSidebarOpen(true)"
+          @new-query="newQuery({ preferredSource: lastFocusedSidebarSurface ? 'sidebar' : undefined })"
+          @set-theme-mode="setThemeMode"
+          @toggle-ai="toggleRightSidebarPanel('ai')"
+          @toggle-history="toggleRightSidebarPanel('history')"
+          @toggle-sql-library="toggleRightSidebarPanel('sqlLibrary')"
+          @toggle-sql-file-panel="toggleSqlFilesPanel"
+          @open-bookmarks="openBookmarksPanel"
+          @open-github="openGitHub"
+          @open-settings="openSettings(showMcpSettingsUpdateBadge ? 'mcp' : 'appearance')"
+          @open-driver-store="openDriverStorePage"
+          @open-plugin-center="openPluginCenterPage()"
+          @check-updates="handleToolbarUpdateClick"
+          @immediate-sync="openImmediateSync"
+          @open-transfer="dialogs.showTransferDialog.value = true"
+          @open-sql-file="dialogs.showSqlFileDialog.value = true"
+          @open-sql-editor-file="openSqlFile"
+          @open-schema-diff="dialogs.showSchemaDiffDialog.value = true"
+          @open-data-compare="dialogs.showDataCompareDialog.value = true"
+          @open-backups="openSettings('backups')"
+          @open-mcp-settings="openSettings('mcp')"
+          @focus-workspace-window="tabWindowTransfer.focusWorkspaceWindow"
+          @refresh-workspace-windows="tabWindowTransfer.refreshOtherTabWindows"
+          @consolidate-workspace-windows="tabWindowTransfer.consolidateWorkspaceWindows"
+          @rename-workspace-window="tabWindowTransfer.renameWorkspaceWindow"
+          @logout="handleWebLogout"
+          @toggle-menu-bar="toggleMenuBarCollapsed"
+          @toggle-sidebar="setSidebarOpen(!sidebarOpen)"
+          @switch-to-dbx-shell="setUiShell('dbx')"
+        />
         <AppToolbar
-          v-if="!isDetachedWindowContext"
+          v-else-if="!isDetachedWindowContext"
           :is-dark="isDark"
           :theme-mode="themeMode"
           :workspace-window-label="tabWindowTransfer.currentWindowLabel.value"
@@ -6224,6 +6304,7 @@ onUnmounted(() => {
                 :style="narrowWebLayout ? { maxWidth: 'calc(100vw - 2rem)' } : undefined"
                 :resize-enabled="!narrowWebLayout"
                 :classic-layout="isClassicLayout"
+                :hide-endpoint="isNavicatShell"
                 @import="dialogs.onImportClick"
                 @export="dialogs.onExportClick"
                 @start-resize="startSidebarResize"
@@ -6549,6 +6630,13 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <NavicatRightInspector
+            v-if="!isDetachedWindowContext && isNavicatShell && activeTab && !isSpecialPageActive && !isZenMode && !showAiPanel && !showHistory && !showSqlLibraryPanel && !showSqlFilePanel"
+            :active-tab="activeTab"
+            :active-connection="activeConnection"
+            @insert-snippet="onNavicatInsertSnippet"
+          />
+
           <div
             v-if="showAiPanel"
             v-show="!isSpecialPageActive && !isHistoryPanelMaximized && !isZenMode"
@@ -6630,6 +6718,8 @@ onUnmounted(() => {
           </Teleport>
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('right-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
         </div>
+
+        <NavicatStatusBar v-if="!isDetachedWindowContext && isNavicatShell && !isZenMode" :is-dark="isDark" :theme-mode="themeMode" @set-theme-mode="setThemeMode" @switch-to-dbx-shell="setUiShell('dbx')" />
 
         <Dialog
           :open="showResultChangesDialog"

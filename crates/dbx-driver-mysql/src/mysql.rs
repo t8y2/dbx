@@ -2536,9 +2536,10 @@ fn verify_pool_connection_with_setup_fallback<'a>(
             Err(err) => err.into_message(),
         };
 
-        // An expired password rejection (1862 / 1820) cannot be resolved by charset or
-        // setup-statement fallbacks; fail fast so the caller can prompt for a password reset.
-        if is_mysql_password_expired_error(&error) {
+        // Auth, access-denied, host-blocked, connection-limit, and expired-password
+        // rejections cannot be resolved by charset or setup-statement fallbacks; fail
+        // fast so a single failed login never fans out into extra handshakes (#14824).
+        if is_mysql_non_retryable_auth_or_access_error(&error) {
             return Err(MySqlVerifyError::Connect(error));
         }
 
@@ -2723,6 +2724,11 @@ fn verify_pool_connection_with_setup_fallback<'a>(
                 Err(ladder_error) => {
                     log::info!("MySQL retry with {mode:?} mode did not connect: {ladder_error}");
                     last_error = Some(ladder_error);
+                    if mode == MySqlSetupMode::Compatible {
+                        // Dropping the optional setup statement still failed, so adding
+                        // LiteralFloor afterwards cannot succeed.
+                        break;
+                    }
                 }
             }
         }
@@ -2979,6 +2985,9 @@ fn mysql_group_concat_setup_fallback_mode(setup_mode: MySqlSetupMode, error: &st
 /// applied in `Compatible` mode) and its own error is discarded when it fails too.
 fn mysql_setup_probe_fallback_mode(setup_mode: MySqlSetupMode, url: &str, error: &str) -> Option<MySqlSetupMode> {
     if setup_mode != MySqlSetupMode::Standard {
+        return None;
+    }
+    if is_mysql_non_retryable_auth_or_access_error(error) {
         return None;
     }
     // A connection that configures the variable itself never sent the built-in
@@ -3774,6 +3783,9 @@ async fn verify_pool_connection(pool: &MySqlPool, timeout: Duration) -> Result<(
 }
 
 fn mysql_error_should_retry_without_ssl(error: &str) -> bool {
+    if is_mysql_non_retryable_auth_or_access_error(error) {
+        return false;
+    }
     let error = error.to_ascii_lowercase();
     error.contains("handshakefailure")
         || error.contains("handshake")
@@ -3789,12 +3801,73 @@ fn mysql_error_should_retry_without_ssl(error: &str) -> bool {
 }
 
 fn mysql_error_should_retry_with_legacy_eof(error: &str) -> bool {
+    if is_mysql_non_retryable_auth_or_access_error(error) {
+        return false;
+    }
     error.to_ascii_lowercase().contains("packets out of sync")
 }
 
 fn mysql_error_should_retry_without_tcp_keepalive(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("bad file descriptor") && error.contains("os error 9")
+}
+
+fn has_mysql_error_code(lower: &str, code: u16) -> bool {
+    let code_str = code.to_string();
+    let bytes = lower.as_bytes();
+    for prefix in [format!("error {code_str}"), format!("({code_str})"), format!("errno {code_str}")] {
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(&prefix) {
+            let end = search_from + pos + prefix.len();
+            let boundary_ok = prefix.ends_with(')') || bytes.get(end).is_none_or(|b| !b.is_ascii_digit());
+            if boundary_ok {
+                return true;
+            }
+            search_from = end;
+        }
+    }
+    false
+}
+
+/// Returns `true` when `error` reports a MySQL authentication, account, access-denied,
+/// host-blocked, or connection-limit rejection that must fail fast without automatic
+/// fallback retries (to avoid IDS brute-force false positives and `max_connect_errors`
+/// host blocking, #14824).
+pub fn is_mysql_non_retryable_auth_or_access_error(error: &str) -> bool {
+    if is_mysql_password_expired_error(error) {
+        return true;
+    }
+    let lower = error.to_ascii_lowercase();
+    const NON_RETRYABLE_CODES: &[u16] = &[
+        1040, // ER_CON_COUNT_ERROR (Too many connections)
+        1043, // ER_HANDSHAKE_ERROR (Bad handshake)
+        1044, // ER_DBACCESS_DENIED_ERROR
+        1045, // ER_ACCESS_DENIED_ERROR
+        1129, // ER_HOST_IS_BLOCKED
+        1130, // ER_HOST_NOT_PRIVILEGED
+        1203, // ER_TOO_MANY_USER_CONNECTIONS
+        1226, // ER_USER_LIMIT_REACHED
+        1251, // ER_NOT_SUPPORTED_AUTH_MODE
+        1524, // ER_PLUGIN_IS_NOT_LOADED
+        1698, // ER_ACCESS_DENIED_NO_PASSWORD_ERROR
+        3118, // ER_ACCOUNT_HAS_BEEN_LOCKED
+        3159, // ER_SECURE_TRANSPORT_REQUIRED
+    ];
+    if NON_RETRYABLE_CODES.iter().any(|&code| has_mysql_error_code(&lower, code)) {
+        return true;
+    }
+    lower.contains("access denied for user")
+        || lower.contains("is blocked because of many connection errors")
+        || lower.contains("is not allowed to connect to this mysql server")
+        || lower.contains("too many connections")
+        || lower.contains("more than 'max_user_connections' active connections")
+        || lower.contains("has exceeded the 'max_connections_per_hour'")
+        || lower.contains("has exceeded the 'max_user_connections'")
+        || lower.contains("client does not support authentication protocol")
+        || lower.contains("account is locked")
+        || lower.contains("connections using insecure transport are prohibited")
+        || lower.contains("bad handshake")
+        || (lower.contains("plugin") && lower.contains("is not loaded"))
 }
 
 /// Returns `true` when `error` reports that the MySQL account's password has expired
@@ -7204,7 +7277,7 @@ where
             );
             Ok(conn)
         }
-        Err(err) if err == crate::execution::QUERY_CANCELED => {
+        Err(err) if err == crate::execution::QUERY_CANCELED || is_mysql_non_retryable_auth_or_access_error(&err) => {
             let _ = tokio::time::timeout(cleanup_timeout, conn.disconnect()).await;
             Err(err)
         }
@@ -16360,6 +16433,115 @@ mod tests {
         let trace = server.await.unwrap();
         assert_eq!(trace.accept_count, 1, "expired password handshake must fail fast without fallback retries");
         assert!(!trace.client_caps[0].contains(Caps::CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS));
+    }
+
+    #[test]
+    fn is_mysql_non_retryable_auth_or_access_error_matches_auth_block_and_limit_codes() {
+        for err in [
+            "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
+            "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
+            "MySQL connection failed: Server error: ERROR 1698 (28000): Access denied for user 'root'@'localhost'",
+            "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors; unblock with 'mysqladmin flush-hosts'",
+            "MySQL connection failed: Server error: ERROR 1130 (HY000): Host '10.0.0.1' is not allowed to connect to this MySQL server",
+            "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
+            "MySQL connection failed: Server error: ERROR 1203 (42000): User app already has more than 'max_user_connections' active connections",
+            "MySQL connection failed: Server error: ERROR 1226 (42000): User 'app' has exceeded the 'max_connections_per_hour' resource",
+            "MySQL connection failed: Server error: ERROR 1251 (08004): Client does not support authentication protocol requested by server",
+            "MySQL connection failed: Server error: ERROR 1862 (HY000): Your password has expired",
+            "MySQL connection failed: Server error: ERROR 3118 (HY000): Access denied for user 'app'@'%'. Account is locked.",
+            "MySQL connection failed: Server error: ERROR 3159 (HY000): Connections using insecure transport are prohibited while --require_secure_transport=ON.",
+            "MySQL connection failed: Server error: ERROR 1043 (08S01): Bad handshake",
+        ] {
+            assert!(is_mysql_non_retryable_auth_or_access_error(err), "expected non-retryable: {err}");
+            assert_eq!(
+                mysql_setup_probe_fallback_mode(MySqlSetupMode::Standard, "mysql://root:pw@127.0.0.1:3306/app", err),
+                None,
+                "setup probe fallback must skip auth/block/limit error: {err}"
+            );
+            assert!(
+                !mysql_error_should_retry_without_ssl(err),
+                "ssl fallback must skip auth/block/limit error: {err}"
+            );
+        }
+
+        for retryable_or_unrelated in [
+            "MySQL connection failed: Connection refused (os error 61)",
+            "MySQL connection failed: Server error: ERROR 1193 (HY000): Unknown system variable 'group_concat_max_len'",
+            "MySQL connection failed: Server error: ERROR 1064 (42000): You have an error in your SQL syntax",
+            "MySQL connection failed: Server error: ERROR 10450 (HY000): synthetic code sharing 1045 prefix",
+        ] {
+            assert!(
+                !is_mysql_non_retryable_auth_or_access_error(retryable_or_unrelated),
+                "unexpectedly classified as auth/access error: {retryable_or_unrelated}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_fails_fast_on_mysql57_auth_and_host_blocked_errors_without_setup_retries() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        for (code, state, message) in [
+            (1045u16, "28000", "Access denied for user 'app'@'10.0.0.8' (using password: YES)"),
+            (1044u16, "42000", "Access denied for user 'app'@'10.0.0.8' to database 'prod'"),
+            (1129u16, "HY000", "Host '10.0.0.8' is blocked because of many connection errors"),
+            (1040u16, "08004", "Too many connections"),
+            (1698u16, "28000", "Access denied for user 'root'@'localhost'"),
+            (3118u16, "HY000", "Access denied for user 'app'@'%'. Account is locked."),
+            (3159u16, "HY000", "Connections using insecure transport are prohibited"),
+        ] {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let mut accept_count = 0usize;
+                for _ in 0..4 {
+                    let Ok(Ok((mut socket, _))) =
+                        tokio::time::timeout(Duration::from_millis(250), listener.accept()).await
+                    else {
+                        break;
+                    };
+                    accept_count += 1;
+                    if code == 1129 || code == 1040 {
+                        // MySQL 5.7 sends 1129/1040 immediately as the initial packet before handshake.
+                        let err = mysql_test_err_packet(code, state, message);
+                        mysql_tls_test_write(&mut socket, 0, &err).await;
+                        continue;
+                    }
+                    let greeting = mysql_common::packets::HandshakePacket::new(
+                        10,
+                        &b"5.7.40"[..],
+                        1,
+                        *b"12345678",
+                        Some(&b"abcdefghijkl\0"[..]),
+                        Caps::CLIENT_PROTOCOL_41
+                            | Caps::CLIENT_SECURE_CONNECTION
+                            | Caps::CLIENT_PLUGIN_AUTH
+                            | Caps::CLIENT_DEPRECATE_EOF,
+                        33,
+                        StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                        Some(&b"mysql_native_password"[..]),
+                    );
+                    let mut payload = Vec::new();
+                    greeting.serialize(&mut payload);
+                    mysql_tls_test_write(&mut socket, 0, &payload).await;
+                    let _ = mysql_tls_test_packet(&mut socket).await;
+                    let err = mysql_test_err_packet(code, state, message);
+                    mysql_tls_test_write(&mut socket, 2, &err).await;
+                }
+                accept_count
+            });
+
+            // Standard URL without custom sessionVariables so built-in group_concat_max_len setup is active.
+            let url = format!("mysql://app:wrong@127.0.0.1:{port}/prod?ssl-mode=disabled");
+            let err = connect(&url, Duration::from_secs(2)).await.unwrap_err();
+            assert!(is_mysql_non_retryable_auth_or_access_error(&err), "code={code} unexpected err={err}");
+            let accepts = server.await.unwrap();
+            assert_eq!(
+                accepts, 1,
+                "MySQL 5.7.40 error {code} must perform exactly 1 TCP/auth handshake (got {accepts})"
+            );
+        }
     }
 
     #[tokio::test]

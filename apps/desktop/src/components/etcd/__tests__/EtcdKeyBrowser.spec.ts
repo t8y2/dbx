@@ -274,6 +274,7 @@ describe("EtcdKeyBrowser restricted etcd access", () => {
       expect(backend.ensureEtcdAccessCapabilities).toHaveBeenCalledWith("etcd-1", {
         force: true,
         verifyHealth: false,
+        passive: true,
       }),
     );
   });

@@ -163,7 +163,7 @@ import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearc
 import { invalidateSidebarTableSearchBuild, loadOrBuildSidebarTableSearchIndex } from "@/lib/sidebar/sidebarTableSearchIndex";
 import { findDatabaseTreeNode } from "@/lib/sidebar/treeRefreshTarget";
 import { simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
-import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
+import { isNonRetryableAuthOrAccessError, shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
 import { notifyConnectionStateChanged } from "@/lib/connection/connectionStateEvents";
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
@@ -844,7 +844,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const metadataTraceLogger: MetadataLoadTraceLogger = (event) => {
     console.debug("[DBX][metadata-load:trace]", event);
   };
-  const connectInFlight = new Map<string, Promise<void>>();
+  const connectInFlight = new Map<string, Promise<unknown>>();
   // 自动重连冷却：连接 id -> 冷却截止时间（Unix 毫秒）与最近一次失败。
   // 只拦「自动/被动」重连；connect() 与 forceReconnect 会清掉它。
   const automaticReconnectBlockedUntil = new Map<string, number>();
@@ -1001,7 +1001,7 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  async function ensureEtcdAccessCapabilities(connectionId: string, options: { force?: boolean; verifyHealth?: boolean } = {}): Promise<EtcdAccessCapabilities> {
+  async function ensureEtcdAccessCapabilities(connectionId: string, options: { force?: boolean; verifyHealth?: boolean; passive?: boolean } = {}): Promise<EtcdAccessCapabilities> {
     const config = getConfig(connectionId);
     if (config?.db_type !== "etcd") return unrestrictedEtcdAccess;
     const cached = etcdAccessCapabilities.value[connectionId];
@@ -1010,7 +1010,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (existing) return existing;
 
     const load = (async () => {
-      await ensureConnected(connectionId, { verifyHealth: options.verifyHealth ?? false });
+      await ensureConnected(connectionId, { verifyHealth: options.verifyHealth ?? false, ...(options.passive ? { passive: true, skipIfClosedByUser: true } : {}) });
       const currentConfig = getConfig(connectionId);
       if (currentConfig?.db_type !== "etcd") return unrestrictedEtcdAccess;
       const generation = etcdAccessCapabilityGenerations.get(connectionId) ?? 0;
@@ -1778,9 +1778,16 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function noteAutomaticReconnectFailure(connectionId: string, error: unknown) {
+    automaticReconnectBlockedError.set(connectionId, error);
+    if (isNonRetryableAuthOrAccessError(error)) {
+      // 鉴权/账号/主机封禁/连接上限/TLS 证书错误立即熔断，禁止后台自动重试
+      // （避免触发内网 IDS/IPS 爆破误报或 MySQL max_connect_errors 封禁，#14824）。
+      automaticReconnectFailureCount.set(connectionId, AUTOMATIC_RECONNECT_BACKOFF_MS.length + 1);
+      automaticReconnectBlockedUntil.set(connectionId, Number.POSITIVE_INFINITY);
+      return;
+    }
     const failures = (automaticReconnectFailureCount.get(connectionId) ?? 0) + 1;
     automaticReconnectFailureCount.set(connectionId, failures);
-    automaticReconnectBlockedError.set(connectionId, error);
     if (failures > AUTOMATIC_RECONNECT_BACKOFF_MS.length) {
       // 连续多次失败：停止自动重连，等用户显式重试（避免第三方安全客户端被无限触发）。
       automaticReconnectBlockedUntil.set(connectionId, Number.POSITIVE_INFINITY);
@@ -4633,7 +4640,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!cacheKey) return [];
     const connectionGeneration = sidebarTableSearchIndexConnectionGeneration(connectionId);
     const scopeGeneration = sidebarTableSearchIndexScopeGeneration(cacheKey);
-    await ensureConnected(connectionId);
+    await ensureConnected(connectionId, { passive: true, skipIfClosedByUser: true });
     const config = getConfig(connectionId);
     const objectTypes = sidebarIndexedObjectGroupTypes.has(parent.type) ? (objectTypesForGroupNode(parent.type) ?? undefined) : undefined;
     const pageSize = sidebarObjectGroupPageSize();
@@ -5415,6 +5422,7 @@ export const useConnectionStore = defineStore("connection", () => {
       clearPrimaryVisibleObjectNames(id);
       clearConnectionIdentifierQuote(id);
       clearConnectionHealthCheck(id);
+      clearAutomaticReconnectCooldown(id);
     }
     sidebarLayout.value = nextLayout;
     rebuildTreeNodes();
@@ -5492,8 +5500,9 @@ export const useConnectionStore = defineStore("connection", () => {
     useQueryStore().syncTabsDatabaseForConnectionEdit(config.id, previousDatabase, config.database ?? "");
     clearPrimaryVisibleObjectNames(config.id);
     connectedIds.value.delete(config.id);
-    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记不该留下。
+    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记和旧退避/熔断都不该留下。
     clearConnectionClosedByUser(config.id);
+    clearAutomaticReconnectCooldown(config.id);
     clearSidebarStorageCaches(config.id);
     clearConnectionIdentifierQuote(config.id);
     clearConnectionHealthCheck(config.id);
@@ -6173,7 +6182,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearAutomaticReconnectCooldown(config.id);
     const localAttempt = beginLocalConnectionAttempt(config.id);
     const metadataRevision = connectionStateRevision(config.id);
-    try {
+    const connectPromise = (async () => {
       let rememberPassword = false;
       if (passwordChangeState === "ready") {
         const prompted = await ensureConnectionPassword({ ...config, password: "", save_password: false }, true);
@@ -6255,6 +6264,10 @@ export const useConnectionStore = defineStore("connection", () => {
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
       if (config.db_type !== "plugin" && !refreshMetadataBeforeReady) void refreshConnectedDatabaseInfo(id, { ...config, id }, metadataConfigFingerprint, isCurrentMetadata);
       return id;
+    })();
+    connectInFlight.set(config.id, connectPromise);
+    try {
+      return await connectPromise;
     } catch (e) {
       if (isCancelledLocalConnectionAttempt(config.id, localAttempt)) {
         throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
@@ -6263,9 +6276,15 @@ export const useConnectionStore = defineStore("connection", () => {
         if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) clearConnectionError(config.id);
       } else {
         recordConnectionError(config.id, e);
+        // 显式连接失败同样写入被动重连冷却/熔断，避免后台轮询或补全立刻补刀重试
+        // （手动再次点击 connect/ensureConnected 永远不经过被动冷却门禁）。
+        noteAutomaticReconnectFailure(config.id, e);
       }
       throw e;
     } finally {
+      if (connectInFlight.get(config.id) === connectPromise) {
+        connectInFlight.delete(config.id);
+      }
       finishLocalConnectionAttempt(config.id, localAttempt);
     }
   }
@@ -6461,7 +6480,10 @@ export const useConnectionStore = defineStore("connection", () => {
     const stateRevision = bumpConnectionStateRevision(connectionId);
     // 先写标记再清理：清理过程中存活下来的页签（未保存草稿、keep-tabs 模式）一旦被
     // 重新挂载，也不该在这一刻把连接连回来。
-    if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
+    if (options.markClosedByUser !== false) {
+      markConnectionClosedByUser(connectionId);
+      clearAutomaticReconnectCooldown(connectionId);
+    }
     const shouldRemoveOneTimeConnection = getConfig(connectionId)?.one_time === true;
     const shouldRetireCredential = options.markClosedByUser !== false && getConfig(connectionId)?.save_password === false;
     if (!shouldRetireCredential && hasSqlServerActivityTraceForConnection(connectionId)) {
@@ -6709,11 +6731,11 @@ export const useConnectionStore = defineStore("connection", () => {
       if (options.activate !== false) activeConnectionId.value = connectionId;
       return;
     }
-    // 被动重连退避：故障后后台路径（面板轮询/自动刷新/页签恢复，调用方显式传 passive）
-    // 在窗口内不再发起新的 connectDb。用户手动点击/显式重试永远不经过这里，不会被拦。
-    // 第三方安全/零信任客户端会为每次新连接做一次授权检查并弹原生框，这一步把
-    // “每个后台 tick 重连一次”收敛成少量失败，而不是一屏弹框。
-    if (options.passive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(connectionId) > 0) {
+    // 被动重连退避：故障后后台路径（面板轮询/自动刷新/页签恢复/补全/侧栏搜索，调用方显式传
+    // passive 或处于侧栏搜索加载中）在窗口内不再发起新的 connectDb；鉴权/封禁错误直接熔断。
+    // 用户手动点击/显式重试永远不经过这里，不会被拦。
+    const effectivePassive = options.passive === true || isSidebarSearchLoad(connectionId);
+    if (effectivePassive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(connectionId) > 0) {
       throw automaticReconnectCooldownError(connectionId);
     }
     const localAttempt = beginLocalConnectionAttempt(connectionId);
@@ -6790,8 +6812,9 @@ export const useConnectionStore = defineStore("connection", () => {
       // 记到连接节点上，也避免搜索每轮都重复报同一个错。
       if (isSidebarSearchLoad(connectionId) && !isSupersededConnectionAttempt(e)) recordSidebarSearchConnectionFailure(connectionId, e);
       else recordConnectionError(connectionId, e);
-      // 只有后台/被动路径的失败才计入退避；用户主动发起的失败不惩罚后续用户操作。
-      if (options.passive && !isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(connectionId, e);
+      // 任何非取消/非被取代的连接失败都记录被动重连退避/熔断，防止后台路径立刻补刀重试；
+      // 用户主动点击入口不走被动冷却门禁，不会被拦。
+      if (!isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(connectionId, e);
       clearConnectionNodeLoading(connectionId);
       throw e;
     } finally {
@@ -10394,7 +10417,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (options.allowConnection === false || options.activateConnection === false) {
         if (!connectedIds.value.has(request.connection_id)) return { candidates: [], incomplete: true, fallback_used: false };
       } else {
-        await ensureConnected(request.connection_id);
+        await ensureConnected(request.connection_id, { passive: true });
       }
       return api.completionAssistantSearch(request);
     });
@@ -11025,7 +11048,7 @@ export const useConnectionStore = defineStore("connection", () => {
       async () => {
         const existing = completionColumnPrefixIndex.get(cacheKey);
         if (existing) return existing.columns;
-        await ensureConnected(connectionId);
+        await ensureConnected(connectionId, { passive: true });
         const response = await completionAssistantSearch(
           {
             connection_id: connectionId,
@@ -11072,7 +11095,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return withCompletionInFlight(
       `${connectionId}:completion-databases`,
       async () => {
-        await ensureConnected(connectionId);
+        await ensureConnected(connectionId, { passive: true });
         const config = getConfig(connectionId);
         const databases = await api.listDatabases(connectionId);
         setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
@@ -11093,7 +11116,7 @@ export const useConnectionStore = defineStore("connection", () => {
       return sqlServerCompletionContextCache.value[cacheKey];
     }
     return withCompletionInFlight(`${cacheKey}:sqlserver-completion-context`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const context = await api.getSqlServerCompletionContext(connectionId, database);
       sqlServerCompletionContextCache.value[cacheKey] = context;
       evictOldestCacheEntries(sqlServerCompletionContextCache.value, COMPLETION_CACHE_MAX);
@@ -11107,6 +11130,7 @@ export const useConnectionStore = defineStore("connection", () => {
       return schemaListCache.value[cacheKey];
     }
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
+      await ensureConnected(connectionId, { activate: false, passive: true });
       const schemas = await api.listSchemas(connectionId, database);
       schemaListCache.value[cacheKey] = schemas;
       evictOldestCacheEntries(schemaListCache.value, COMPLETION_CACHE_MAX);
@@ -11119,7 +11143,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (elasticsearchCompletionIndicesCache.value[cacheKey]) {
       return elasticsearchCompletionIndicesCache.value[cacheKey];
     }
-    await ensureConnected(connectionId);
+    await ensureConnected(connectionId, { passive: true });
     const indices = await api.elasticsearchListIndices(connectionId);
     elasticsearchCompletionIndicesCache.value[cacheKey] = indices;
     evictOldestCacheEntries(elasticsearchCompletionIndicesCache.value, COMPLETION_CACHE_MAX);
@@ -11132,7 +11156,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = elasticsearchCompletionFieldsCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:es-fields`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const mapping = await api.elasticsearchGetIndexMetadata(connectionId, index, "mapping");
       const fields = flattenElasticsearchMappingFields(mapping);
       elasticsearchCompletionFieldsCache.value[cacheKey] = fields;
@@ -11153,7 +11177,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = redisCompletionKeysCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:redis-keys`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const pageSize = getConfig(connectionId)?.redis_scan_page_size ?? REDIS_SCAN_PAGE_SIZE_DEFAULT;
       // Bounded multi-round SCAN: trade coverage for latency/memory safety.
       const result = await api.redisScanKeysBatch(connectionId, Number(database), 0, "*", pageSize, 6, false);
@@ -11172,7 +11196,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (cached) return cached;
     return withCompletionInFlight(`${connectionId}:redis-command-docs`, async () => {
       const generation = redisCommandDocsCacheGeneration.get(connectionId) ?? 0;
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const db = Number.parseInt(database, 10) || 0;
       let docs: RedisCommandDocumentation[];
       try {
@@ -11208,7 +11232,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = mongoCompletionCollectionsCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:mongo-collections`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const collections = sortSidebarNames((await api.mongoListCollections(connectionId, database)).map((c) => c.name));
       mongoCompletionCollectionsCache.value[cacheKey] = collections;
       evictOldestCacheEntries(mongoCompletionCollectionsCache.value, COMPLETION_CACHE_MAX);
@@ -11222,7 +11246,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = mongoCompletionFieldsCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:mongo-fields`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       let result;
       try {
         result = await api.mongoAggregateDocuments(connectionId, database, collection, '[{"$sample":{"size":100}}]', 100, JSON.stringify({ maxTimeMS: 5000 }));
@@ -11244,7 +11268,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = mongoCompletionIndexesCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:mongo-indexes`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const specs = (await api.mongoListIndexSpecs(connectionId, database, collection)) ?? [];
       const indexes = specs.map((spec) => ({
         name: spec.name,
@@ -11286,7 +11310,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = soqlCompletionObjectsCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:soql-objects`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       const tables = await api.listTables(connectionId, database, "");
       const labelByName = new Map(tables.map((t) => [t.name, t.comment ?? undefined]));
       const objects = sortSidebarNames(tables.map((t) => t.name)).map((name) => ({ name, label: labelByName.get(name) }));
@@ -11306,7 +11330,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const cached = soqlCompletionFieldsCache.value[cacheKey];
     if (cached) return cached;
     return withCompletionInFlight(`${cacheKey}:soql-fields`, async () => {
-      await ensureConnected(connectionId);
+      await ensureConnected(connectionId, { passive: true });
       // Backed by the driver's in-memory describe cache, so repeated loads (e.g. one
       // per keystroke while traversing a relationship) do not re-hit the Salesforce API.
       const columns = await api.getColumns(connectionId, database, "", objectName);
@@ -11334,7 +11358,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (cached) return cached;
     try {
       return await withCompletionInFlight(`${connectionId}:salesforce-current-user`, async () => {
-        await ensureConnected(connectionId);
+        await ensureConnected(connectionId, { passive: true });
         const user = await api.salesforceCurrentUser(connectionId);
         // Never cache an identity-less result: a partial failure would otherwise
         // stick for the session and keep the badge blank.
@@ -11373,7 +11397,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await withCompletionInFlight(
         `${scopeKey}:doris-tables:${revision}`,
         async () => {
-          if (options.allowConnection !== false) await ensureConnected(connectionId, { activate: options.activateConnection !== false });
+          if (options.allowConnection !== false) await ensureConnected(connectionId, { activate: options.activateConnection !== false, passive: true });
           const querySchema = catalog ? "" : connectionDatabaseMetadataSchema(getConfig(connectionId), database);
           const tables = await listCompletionTableMetadata(connectionId, database, querySchema, undefined, undefined, catalog);
           if (revision === completionCacheRevision(connectionId, database)) {
@@ -11427,7 +11451,7 @@ export const useConnectionStore = defineStore("connection", () => {
         if (options.allowConnection === false) {
           if (!connectedIds.value.has(connectionId)) return lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
         } else {
-          await ensureConnected(connectionId, { activate: options.activateConnection !== false });
+          await ensureConnected(connectionId, { activate: options.activateConnection !== false, passive: true });
         }
 
         if (isSchemaAwareDatabase(connectionId)) {
@@ -11608,7 +11632,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await withCompletionInFlight(
         `${cacheKey}:objects:${requestRevision}`,
         async () => {
-          await ensureConnected(connectionId);
+          await ensureConnected(connectionId, { passive: true });
           let loadedObjects: SqlCompletionObject[];
           if (filteredRoutineAssistant) {
             try {
@@ -11785,7 +11809,7 @@ export const useConnectionStore = defineStore("connection", () => {
         `${cacheKey}:columns`,
         async () => {
           if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
-          if (options.activateConnection !== false) await ensureConnected(connectionId);
+          if (options.activateConnection !== false) await ensureConnected(connectionId, { passive: true });
           // The completion assistant limits wide tables to 500 candidates.
           if (!options.requireComplete && !usesCurrentSchema && !catalog) {
             try {
@@ -11858,7 +11882,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await withCompletionInFlight(
         `${cacheKey}:fkeys`,
         async () => {
-          await ensureConnected(connectionId);
+          await ensureConnected(connectionId, { passive: true });
           const querySchema = metadataQuerySchema(connectionId, database, schema);
           const foreignKeys = await api.listForeignKeys(connectionId, database, querySchema, table);
           if (requestRevision !== completionCacheRevision(connectionId, database)) return;

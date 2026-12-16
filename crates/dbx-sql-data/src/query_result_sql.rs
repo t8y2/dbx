@@ -255,12 +255,13 @@ pub fn build_query_pagination_execution_plan(
     }
 
     if let Some(db_type) = options.database_type {
-        let preserve_oracle_11g_query = db_type == DatabaseType::Oracle
+        let preserve_oracle_query = db_type == DatabaseType::Oracle
             && options.use_agent_cursor
-            && server_version.is_some_and(|version| version.trim_start().starts_with("11."))
-            && oracle_query_joins_hierarchical_subquery(&options.sql);
+            && (oracle_query_uses_wm_concat(&options.sql)
+                || (server_version.is_some_and(|version| version.trim_start().starts_with("11."))
+                    && oracle_query_joins_hierarchical_subquery(&options.sql)));
         if matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-            && (preserve_oracle_11g_query || rownum_wrapper_is_unsupported(&options.sql, db_type))
+            && (preserve_oracle_query || rownum_wrapper_is_unsupported(&options.sql, db_type))
         {
             if options.use_agent_cursor {
                 plan.page_limit = Some(options.pagination.limit.max(1));
@@ -1316,12 +1317,14 @@ pub fn sqlserver_result_offset(sql: &str) -> usize {
 }
 
 fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset: usize) -> String {
-    // Prefer the user's own trailing ORDER BY so wrapping the query in a
-    // derived table does not silently override their requested ordering.
-    // Fall back to the first projection column when it cannot be mapped to
-    // the derived table's output columns (existing behavior).
-    let row_number_order = sql_server_derived_pagination_order(statement)
-        .unwrap_or_else(|| format!("ORDER BY {}", sql_server_default_pagination_order(statement)));
+    let Some(row_number_order) = sql_server_derived_pagination_order(statement) else {
+        // Reordering TOP rows by a different column also changes which rows land on each page.
+        // Keep ORDER BY in its original scope and let the driver skip earlier rows.
+        if offset == 0 && top_level_top_row_count(statement).is_some_and(|rows| rows <= limit) {
+            return statement.to_string();
+        }
+        return add_sql_server_rowcount_pagination(statement, limit, offset);
+    };
     if offset == 0 {
         let derived_statement = statement_for_sql_suffix(statement);
         return format!("SELECT TOP ({limit}) * FROM ({derived_statement}) [dbx_page] {row_number_order};");
@@ -1334,11 +1337,8 @@ fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset:
     )
 }
 
-/// Reuses the user's trailing ORDER BY as the pagination sort key when every
-/// expression can be expressed against the derived table's output columns.
-/// Returns None when the statement has no ORDER BY, cannot be parsed, or any
-/// sort expression is not an output column or ordinal, so callers keep their
-/// existing deterministic fallback ordering.
+/// Use a default key only for unordered TOP queries. None means the wrapper
+/// cannot reproduce the requested order against the derived table's columns.
 fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
     let dialect = MsSqlDialect {};
     let Ok(statements) = Parser::parse_sql(&dialect, statement) else {
@@ -1350,10 +1350,13 @@ fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return None;
     };
-    let OrderByKind::Expressions(order_by_exprs) = &query.order_by.as_ref()?.kind else {
+    let Some(order_by) = &query.order_by else {
+        return Some(format!("ORDER BY {}", sql_server_default_pagination_order(statement)));
+    };
+    let OrderByKind::Expressions(order_by_exprs) = &order_by.kind else {
         return None;
     };
-    if order_by_exprs.is_empty() || !sql_server_derived_table_projection_safe(statement) {
+    if order_by_exprs.is_empty() {
         return None;
     }
 
@@ -1380,7 +1383,7 @@ fn sql_server_derived_pagination_order(statement: &str) -> Option<String> {
 /// identifiers already unquoted by the parser) or positional ordinals mapped
 /// to their corresponding output column.
 /// Anything else (functions, unprojected columns, ...) cannot be referenced
-/// from the wrapper and makes the caller fall back to its default ordering.
+/// from the wrapper.
 fn sql_server_order_expr_output_column(
     expr: &Expr,
     output_columns: &[&str],
@@ -2827,6 +2830,38 @@ fn has_top_level_lock(sql: &str) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         token.text == "FOR" && tokens.get(index + 1).is_some_and(|next| next.text == "UPDATE" || next.text == "SHARE")
     })
+}
+
+// Avoid re-evaluating WM_CONCAT in separate ROWNUM windows during load-all
+// and export. A TO_CHAR around the aggregate still consumes its LOB result.
+// Export plans may not carry a server version.
+fn oracle_query_uses_wm_concat(sql: &str) -> bool {
+    const NAME: &str = "WM_CONCAT";
+    if !sql.as_bytes().windows(NAME.len()).any(|word| word.eq_ignore_ascii_case(NAME.as_bytes())) {
+        return false;
+    }
+    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+        return false;
+    };
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return false;
+    };
+    let matches = |part: &ObjectNamePart, expected: &str| {
+        part.as_ident().is_some_and(|id| {
+            id.value == expected || (id.quote_style.is_none() && id.value.eq_ignore_ascii_case(expected))
+        })
+    };
+    visit_expressions(query, |expr| {
+        let Expr::Function(function) = expr else {
+            return ControlFlow::Continue(());
+        };
+        match function.name.0.as_slice() {
+            [f] if matches(f, NAME) => ControlFlow::Break(()),
+            [schema, f] if matches(schema, "WMSYS") && matches(f, NAME) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        }
+    })
+    .is_break()
 }
 
 // Oracle 11g can choose a much slower join order when an outer ROWNUM is
@@ -4664,35 +4699,47 @@ mod tests {
     }
 
     #[test]
-    fn paginates_sqlserver_top_clause_falling_back_for_out_of_range_ordinal() {
-        let sql = "SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC";
-        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
-            original_sql: sql.to_string(),
-            database_type: Some(DatabaseType::SqlServer),
-            limit: 100,
-            offset: 100,
-        });
-        assert!(result.ok);
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER (ORDER BY [ID]) AS [__dbx_row_num] FROM (SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC) dbx_page_source) dbx_page WHERE [__dbx_row_num] > 100 AND [__dbx_row_num] <= 200 ORDER BY [__dbx_row_num];"
-        );
+    fn sqlserver_top_keeps_unprojected_order_when_first_page_fits() {
+        for sql in [
+            "SELECT TOP 10 game_id, config FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP (10) game_id, config, [id] AS [__DBX_PK_0] FROM #game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]",
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+                limit: 100,
+                offset: 0,
+            });
+            assert_eq!(result.sql.as_deref(), Some(sql));
+        }
     }
 
     #[test]
-    fn paginates_existing_sqlserver_top_clause_falls_back_when_order_by_not_projected() {
-        let sql = "SELECT top 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]";
-        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
-            original_sql: sql.to_string(),
-            database_type: Some(DatabaseType::SqlServer),
-            limit: 100,
-            offset: 0,
-        });
-        assert!(result.ok);
-        assert_eq!(
-            result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT top 100 [ID] FROM [dbo].[_WorkList] ORDER BY [SerialNumber]) [dbx_page] ORDER BY [ID];"
-        );
+    fn sqlserver_top_bounds_pages_without_replacing_unmappable_order() {
+        for sql in [
+            "SELECT TOP 10 game_id, config FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 10 game_id FROM #game_configs ORDER BY YEAR(updated_at) DESC, game_id",
+            "SELECT TOP 10 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 3 DESC",
+            "SELECT TOP (2) WITH TIES game_id FROM game_configs ORDER BY updated_at DESC",
+            "SELECT TOP 2 PERCENT game_id FROM game_configs ORDER BY updated_at DESC",
+        ] {
+            for offset in [0, 4, 8] {
+                let page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                    original_sql: sql.to_string(),
+                    database_type: Some(DatabaseType::SqlServer),
+                    limit: 4,
+                    offset,
+                })
+                .sql
+                .unwrap();
+                assert!(
+                    page.starts_with(&format!("EXEC sys.sp_executesql N'SET ROWCOUNT {}; {sql}'", offset + 4)),
+                    "{page}"
+                );
+                assert_eq!(sqlserver_result_offset(&page), offset);
+            }
+        }
     }
 
     #[test]
@@ -7275,6 +7322,56 @@ WHERE u.id = picked.id;
         assert_eq!(plan.page_offset, Some(200));
         assert!(plan.use_agent_result_session);
         assert!(plan.pagination_row_number_column.is_none());
+    }
+
+    #[test]
+    fn oracle_wm_concat_keeps_original_sql_for_grid_and_export() {
+        for sql in [
+            "SELECT DISTINCT a.id, TO_CHAR(wm_concat(d.seq + 1 || d.label)) AS items, x.note
+             FROM accounts a LEFT JOIN details d ON d.id = a.id
+             LEFT JOIN (SELECT id, TO_CHAR(body) AS note FROM notes) x ON x.id = a.id
+             GROUP BY a.id, x.note",
+            "SELECT TO_CHAR(WMSYS.WM_CONCAT(label)) AS items FROM details",
+            "SELECT s.items FROM (SELECT TO_CHAR(Wm_Concat(label)) AS items FROM details) s",
+        ] {
+            // The grid sends the server version. The export planner omits it
+            // and asks to preserve the actual SQL on the first page.
+            for (limit, offset, export) in [(100, 0, false), (100, 100, false), (100_000, 0, false), (10_000, 0, true)]
+            {
+                let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                    sql: sql.into(),
+                    query_base_sql: sql.into(),
+                    database_type: Some(DatabaseType::Oracle),
+                    pagination: QueryPagination { limit, offset, session_id: None },
+                    use_agent_cursor: true,
+                    first_page_uses_actual_sql: export,
+                    execution_hint: None,
+                    server_version: (!export).then(|| "11.2.0.4".into()),
+                    server_comment: None,
+                });
+                assert_eq!(plan.sql_to_execute, sql);
+                assert!(plan.use_agent_result_session);
+                assert!(plan.page_sql.is_none());
+                assert_eq!((plan.page_limit, plan.page_offset), (Some(limit), Some(offset)));
+            }
+            assert!(oracle_plan(sql, 100, 100, false).page_sql.is_some());
+        }
+    }
+
+    #[test]
+    fn oracle_wm_concat_cursor_preference_is_specific_to_function_calls() {
+        for sql in [
+            "SELECT 'wm_concat(x)' AS label FROM details",
+            "SELECT wm_concat FROM details /* wm_concat(x) */",
+            "SELECT custom_wm_concat(label) AS items FROM details",
+            "SELECT app.wm_concat(label) AS items FROM details",
+            r#"SELECT "wm_concat"(label) AS items FROM details"#,
+            "SELECT LISTAGG(label, ',') WITHIN GROUP (ORDER BY seq) AS items FROM details",
+        ] {
+            let plan = oracle_plan(sql, 100, 0, true);
+            assert!(!plan.use_agent_result_session, "{sql}");
+            assert!(plan.sql_to_execute.ends_with("WHERE ROWNUM <= 100;"));
+        }
     }
 
     #[test]

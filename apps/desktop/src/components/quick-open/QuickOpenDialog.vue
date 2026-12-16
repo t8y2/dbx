@@ -44,6 +44,19 @@ import { isQuickOpenMetadataIndexSupported } from "@/lib/quickOpen/quickOpenInde
 const QuickOpenFilePreview = defineAsyncComponent(() => import("./QuickOpenFilePreview.vue"));
 const IME_COMPOSITION_END_GRACE_MS = 100;
 
+// The dialog is as tall as its results. Centered, every change of that height moved the top
+// edge, and the search box with it, by half the change: the box jumped up and down while typing
+// (#16498). The positioner pins the top edge instead, so the dialog only grows and shrinks
+// below it. The height limits subtract the same offset, which keeps the bottom edge inside the
+// viewport however tall the results get.
+const QUICK_OPEN_TOP = "max(24px, calc((var(--dbx-viewport-height) - 720px) / 2))";
+const QUICK_OPEN_MAX_HEIGHT = `calc(var(--dbx-viewport-height) - ${QUICK_OPEN_TOP} - 24px)`;
+const quickOpenSizing = { "--quick-open-top": QUICK_OPEN_TOP, "--quick-open-max-height": QUICK_OPEN_MAX_HEIGHT };
+// The positioner only takes `portal-class`. Tailwind emits arbitrary values it can parse
+// statically, so the offset uses the same expression written out; the variable covers the
+// viewport height it depends on.
+const QUICK_OPEN_PORTAL_CLASS = "place-items-start justify-items-center pt-[max(24px,calc((var(--dbx-viewport-height)-720px)/2))]";
+
 const props = defineProps<{
   open: boolean;
   /** When true, start in content (full-text) search mode on open. */
@@ -815,13 +828,12 @@ watch(selectedIndex, async () => {
   <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
     <DialogContent
       class="p-0 gap-0 rounded-xl overflow-hidden"
-      :class="[
-        searchSettingsOpen ? 'h-[min(660px,calc(var(--dbx-viewport-height)-80px))] !max-w-[min(920px,calc(100vw-32px))] sm:!max-w-[min(920px,calc(100vw-48px))] grid-rows-[minmax(0,1fr)]' : 'max-w-6xl max-h-[calc(var(--dbx-viewport-height)-2rem)]',
-        { 'lg:h-[calc(var(--dbx-viewport-height)-2rem)]': !searchSettingsOpen && contentMode && contentMatchCount > 0 },
-      ]"
+      :class="searchSettingsOpen ? 'h-[min(660px,var(--quick-open-max-height))] !max-w-[min(920px,calc(100vw-32px))] sm:!max-w-[min(920px,calc(100vw-48px))] grid-rows-[minmax(0,1fr)]' : 'max-w-6xl'"
+      :style="quickOpenSizing"
+      :portal-class="QUICK_OPEN_PORTAL_CLASS"
       @escape-key-down="handleDialogEscapeKeyDown"
     >
-      <div :class="searchSettingsOpen ? 'flex h-full min-h-0 flex-col bg-background' : 'flex max-h-[calc(var(--dbx-viewport-height)-2rem)] min-h-0 flex-col bg-background'" @keydown.capture="handleWorkspaceKeyDown">
+      <div :class="['flex min-h-0 flex-col bg-background', searchSettingsOpen ? 'h-full' : ['max-h-[var(--quick-open-max-height)]', { 'lg:h-[var(--quick-open-max-height)]': contentMode && contentMatchCount > 0 }]]" @keydown.capture="handleWorkspaceKeyDown">
         <GlobalSearchSettingsPanel
           v-if="searchSettingsOpen"
           :match-mode="matchMode"

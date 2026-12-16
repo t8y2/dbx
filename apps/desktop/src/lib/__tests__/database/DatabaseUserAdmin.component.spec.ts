@@ -102,6 +102,7 @@ vi.mock("@lucide/vue", () => {
     AlertTriangle: Icon,
     Check: Icon,
     ChevronDown: Icon,
+    Gauge: Icon,
     Globe2: Icon,
     KeyRound: Icon,
     Lock: Icon,
@@ -1394,5 +1395,26 @@ describe("DatabaseUserAdmin MySQL account Host changes", () => {
     expect(root?.textContent).toContain("same-user@old-host");
     expect(root?.querySelector<HTMLInputElement>('input[placeholder="userAdmin.newHost"]')?.value).toBe("existing-host");
     expect(mocks.executeQuery).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("MySQL resource limits", () => {
+  it("loads the exact account, rejects invalid values and previews only changed limits", async () => {
+    await mountNativeMysqlUserAdmin();
+    mocks.executeQuery.mockResolvedValueOnce({ columns: ["max_questions", "max_updates", "max_connections", "max_user_connections"], rows: [[100, 3, 20, "4"]] });
+    findButton("userAdmin.resourceLimits")!.click();
+    await vi.waitFor(() => expect(root?.querySelector('[name="max_user_connections"]')).toBeTruthy());
+    expect(mocks.executeQuery.mock.calls[2][2]).toContain("WHERE User = 'same-user' AND Host = 'old-host'");
+    const input = root!.querySelector<HTMLInputElement>('[name="max_user_connections"]')!;
+    expect(input.value).toBe("4");
+    for (const value of ["4", "", "-1", "1.5", "4294967296", "0"]) {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      expect(findButton("userAdmin.previewSql")?.disabled).toBe(value !== "0");
+    }
+    findButton("userAdmin.previewSql")!.click();
+    await nextTick();
+    expect(root?.textContent).toContain("ALTER USER 'same-user'@'old-host' WITH MAX_USER_CONNECTIONS 0;");
   });
 });

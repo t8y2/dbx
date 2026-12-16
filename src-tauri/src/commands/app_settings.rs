@@ -199,7 +199,7 @@ pub async fn set_promoted_build(
     if build_version.is_empty() || build_version != normalize(env!("CARGO_PKG_VERSION")) {
         return Ok(());
     }
-    if !promoted_build.replace(Some(build_version.clone())) {
+    if !promoted_build.record(&build_version) {
         return Ok(());
     }
     // `AppState` only exists once setup reaches storage; the renderer may call

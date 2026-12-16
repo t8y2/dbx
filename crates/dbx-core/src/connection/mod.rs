@@ -13977,32 +13977,28 @@ sleep 30
 
     #[test]
     fn mysql_client_session_metadata_role_is_isolated_from_workload() {
+        use crate::agent_connection::AgentSessionRole;
+
         let config = mysql_config(Some("analytics"));
+        let metadata_key = |database: &str, session| {
+            let database = super::metadata_pool_database(Some(&config), Some(database));
+            let base = super::base_pool_key_for_config(Some(&config), &config.id, database, None, false);
+            super::pool_key_for_session_role(Some(&config), base, session, AgentSessionRole::Metadata)
+        };
 
         let workload = super::pool_key_for_session_role(
             Some(&config),
             "conn:analytics".to_string(),
             Some("task:1"),
-            crate::agent_connection::AgentSessionRole::Workload,
+            AgentSessionRole::Workload,
         );
-        let metadata = super::pool_key_for_session_role(
-            Some(&config),
-            "conn:analytics".to_string(),
-            Some("task:1"),
-            crate::agent_connection::AgentSessionRole::Metadata,
-        );
+        let metadata = metadata_key("analytics", Some("task:1"));
 
         assert_eq!(workload, "conn:session:task_1");
-        assert_eq!(metadata, "conn:analytics:session:task_1:role:metadata");
+        assert_eq!(metadata, "conn");
+        assert_eq!(metadata, metadata_key("archive", Some("task:2")));
+        assert_eq!(metadata, metadata_key("analytics", None));
         assert_ne!(metadata, workload);
-
-        let base_metadata = super::pool_key_for_session_role(
-            Some(&config),
-            "conn:analytics".to_string(),
-            None,
-            crate::agent_connection::AgentSessionRole::Metadata,
-        );
-        assert_eq!(base_metadata, "conn:analytics");
     }
 
     #[test]

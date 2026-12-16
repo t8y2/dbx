@@ -25,6 +25,14 @@ const OCEANBASE_COMPILE_TYPES = new Set(["PROCEDURE", "FUNCTION", "PACKAGE", "PA
 
 export interface OracleCompileOptions {
   triggerProfile?: Pick<OracleTriggerMetadata, "contractVersion" | "identityMode" | "engine" | "engineVersion">;
+  /**
+   * Compile a package or type as a whole (`COMPILE`), body included, instead of only
+   * its specification. The dialog compiles exactly the unit its list row names, so it
+   * keeps the specification form; a tree or object-panel "Recompile" means the object
+   * the user selected, and a specification-only compile would leave a broken body
+   * INVALID while reporting success.
+   */
+  wholeObject?: boolean;
 }
 
 export function oracleInvalidObjectSourceKind(objectType: string): ObjectSourceKind | null {
@@ -137,14 +145,18 @@ export function buildOracleCompileSql(dbType: DatabaseType, owner: string, objec
   const type = object.type.toUpperCase();
   if (oracleCompileUnsupportedReason(dbType, type, options)) throw new Error("Unsupported Oracle object compile type");
   const qualified = `${quoteOracleIdentifier(owner)}.${quoteOracleIdentifier(object.name)}`;
+  const reuseSettings = dbType === "oracle" ? " REUSE SETTINGS" : "";
   if (type === "SYNONYM") return `ALTER ${owner === "PUBLIC" ? "PUBLIC " : ""}SYNONYM ${owner === "PUBLIC" ? quoteOracleIdentifier(object.name) : qualified} COMPILE`;
   if (type === "MATERIALIZED VIEW") return `ALTER MATERIALIZED VIEW ${qualified} COMPILE`;
-  if (type === "PACKAGE BODY") return `ALTER PACKAGE ${qualified} COMPILE BODY${dbType === "oracle" ? " REUSE SETTINGS" : ""}`;
-  if (type === "PACKAGE" && dbType === "oracle") return `ALTER PACKAGE ${qualified} COMPILE SPECIFICATION REUSE SETTINGS`;
-  if (type === "TYPE") return `ALTER TYPE ${qualified} COMPILE SPECIFICATION${dbType === "oracle" ? " REUSE SETTINGS" : ""}`;
-  if (type === "TYPE BODY") return `ALTER TYPE ${qualified} COMPILE BODY${dbType === "oracle" ? " REUSE SETTINGS" : ""}`;
-  const reuseSettings = dbType === "oracle" && ["PROCEDURE", "FUNCTION", "TRIGGER"].includes(type) ? " REUSE SETTINGS" : "";
-  return `ALTER ${type} ${qualified} COMPILE${reuseSettings}`;
+  if (type === "PACKAGE BODY") return `ALTER PACKAGE ${qualified} COMPILE BODY${reuseSettings}`;
+  // A package or type row names one unit; "Recompile" on the object itself names both
+  // parts, which is why it passes `wholeObject`. Only Oracle has the `SPECIFICATION`
+  // keyword, so the non-Oracle spelling stays exactly what it was.
+  if (type === "PACKAGE") return dbType === "oracle" && !options?.wholeObject ? `ALTER PACKAGE ${qualified} COMPILE SPECIFICATION${reuseSettings}` : `ALTER PACKAGE ${qualified} COMPILE${reuseSettings}`;
+  if (type === "TYPE") return options?.wholeObject ? `ALTER TYPE ${qualified} COMPILE${reuseSettings}` : `ALTER TYPE ${qualified} COMPILE SPECIFICATION${reuseSettings}`;
+  if (type === "TYPE BODY") return `ALTER TYPE ${qualified} COMPILE BODY${reuseSettings}`;
+  const reuse = dbType === "oracle" && ["PROCEDURE", "FUNCTION", "TRIGGER"].includes(type) ? reuseSettings : "";
+  return `ALTER ${type} ${qualified} COMPILE${reuse}`;
 }
 
 export function mapOracleInvalidObjects(rows: unknown[][], owner: string): OracleInvalidObject[] {

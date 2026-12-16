@@ -228,6 +228,12 @@ import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/dd
 import { isCancelSearchShortcut } from "@/lib/editor/keyboardShortcuts";
 import { parseSlashDelimitedRegexQuery } from "@/lib/common/searchPattern";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
+import { runOracleCompileAction } from "@/lib/database/oracleCompileAction";
+import { loadOracleObjectCompileErrors, showsStoredOracleCompileErrors, supportsOracleCompileErrors, type OracleObjectCompileMessage } from "@/lib/table/oracleObjectCompileErrors";
+import { OracleRoutineWriteError, oracleRoutineWriteWasCommitted } from "@/lib/table/oracleRoutineWrite";
+import { objectSourceTabMatches } from "@/lib/table/objectSourceTarget";
+import ObjectSourceCompileErrors from "@/components/objects/ObjectSourceCompileErrors.vue";
+import { buildOracleCompileSql, oracleDictionaryObjectType } from "@/lib/database/oracleCompileSql";
 import { exactOracleTriggerMetadata, oracleTriggerObjectReadOptions, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { tablePageRowAnchorKey } from "@/lib/table/tableTree";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
@@ -630,6 +636,31 @@ function oracleObjectCompileMenuItem(row: ObjectBrowserRow): ContextMenuItem[] {
   ];
 }
 
+/**
+ * 「重新编译」：直接执行 `ALTER … COMPILE` 并读回 ALL_OBJECTS.STATUS / ALL_ERRORS，
+ * 不经过批量修复对话框。
+ *
+ * 与上面的「编译」不同，它不要求对象已经是 INVALID——重编译在对象有效时同样有意义
+ * （例如依赖恢复后确认它能通过）。入口与对话框、左树走同一套引擎规则：OceanBase
+ * 只支持部分类型，触发器还需要精确身份 profile。
+ */
+function oracleDirectCompileMenuItem(row: ObjectBrowserRow): ContextMenuItem[] {
+  const databaseType = effectiveDatabaseType.value;
+  if (databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return [];
+  const owner = row.schema || selectedSchema.value;
+  if (!owner) return [];
+  const profile = row.type === "TRIGGER" ? exactOracleTriggerMetadata(row.trigger) : undefined;
+  if (oracleCompileUnsupportedReason(databaseType, oracleDictionaryObjectType(row.type) ?? row.type, profile ? { triggerProfile: profile } : undefined)) return [];
+  if (!buildOracleCompileSql({ databaseType, objectType: row.type, schema: owner, name: row.name, options: profile ? { triggerProfile: profile } : undefined })) return [];
+  return [
+    {
+      label: t("contextMenu.recompileObject"),
+      icon: Wrench,
+      action: () => void compileOracleObject(row),
+    },
+  ];
+}
+
 function openBrowserTriggerDiagnostics() {
   const snapshot = sourceTriggerSnapshot.value;
   if (!snapshot?.exists) return;
@@ -687,6 +718,21 @@ const sourceEditableText = ref("");
 const sourceDraft = ref("");
 const sourceSaving = ref(false);
 const sourceSaveError = ref("");
+/** Diagnostics of the open object: the ones Oracle stored, or the last save's read-back. */
+const sourceCompileErrors = ref<{ name: string; messages: OracleObjectCompileMessage[] } | null>(null);
+const sourceEditorRef = ref<InstanceType<typeof QueryEditor> | null>(null);
+/**
+ * Whether the source panel's recompile button belongs on screen: the same engine gate the
+ * context menu and the sidebar use, so a kind OceanBase cannot compile is not offered here
+ * either, and a trigger without its exact-identity profile is not offered at all.
+ */
+const sourceCanRecompile = computed(() => {
+  const row = sourceRow.value;
+  if (!row || (effectiveDatabaseType.value !== "oracle" && effectiveDatabaseType.value !== "oceanbase-oracle")) return false;
+  const owner = row.schema || selectedSchema.value || props.database;
+  const profile = row.type === "TRIGGER" ? exactOracleTriggerMetadata(row.trigger) : undefined;
+  return !!buildOracleCompileSql({ databaseType: effectiveDatabaseType.value, objectType: row.type, schema: owner, name: row.name, options: profile ? { triggerProfile: profile } : undefined });
+});
 const sourceTriggerSnapshot = ref<OracleTriggerSnapshot>();
 const sourceDependencyTarget = computed(() => {
   const row = sourceRow.value;
@@ -2815,6 +2861,7 @@ async function loadSourcePanel(row: ObjectBrowserRow, options?: { preserveEditin
     sourceDraft.value = "";
   }
   sourceSaveError.value = "";
+  sourceCompileErrors.value = null;
   // A new source context owns the save spinner: the previous save's finally()
   // can no longer run once this load starts (the guard epoch moved on) — the
   // success path itself closes the panel, which bumps the epoch — so without
@@ -2880,6 +2927,8 @@ async function loadSourcePanel(row: ObjectBrowserRow, options?: { preserveEditin
     if (!sourceCanEdit.value && row.type !== "SEQUENCE") {
       toast(t("objects.sourceReadOnly"), 3000);
     }
+    // Never blocks the source itself: it only adds the badge's explanation.
+    void readStoredSourceCompileErrors(row, schema);
   } catch (e: any) {
     if (sidePanelGuard.isStale(epoch)) return;
     if (keptDraft !== undefined) {
@@ -5562,6 +5611,83 @@ async function compileXuguObject(row: ObjectBrowserRow) {
   }
 }
 
+/**
+ * Oracle answers `ALTER … COMPILE` with success even when the object stays
+ * INVALID, so the action reads ALL_OBJECTS.STATUS back before reporting anything.
+ */
+async function compileOracleObject(row: ObjectBrowserRow) {
+  browserTriggerFeedback.value = undefined;
+  const owner = row.schema || selectedSchema.value || props.database;
+  const profile = row.type === "TRIGGER" ? exactOracleTriggerMetadata(row.trigger) : undefined;
+  const outcome = await runOracleCompileAction({
+    connectionId: props.connection.id,
+    database: props.database,
+    databaseType: effectiveDatabaseType.value,
+    schema: owner,
+    owner,
+    name: row.name,
+    // 树里的类型是 PACKAGE_BODY 这种下划线写法，编译构造器认的就是它。
+    objectType: row.type,
+    ...(profile ? { options: { triggerProfile: profile } } : {}),
+    runQuery: async ({ sql, schema, stage }) => {
+      // 状态和诊断回读只是 SELECT，不能被生产环境写保护拦下来。
+      if (stage !== "compile") return api.executeQuery(props.connection.id, props.database, sql, schema ?? undefined);
+      return executeObjectBrowserSqlWithProductionGuard(sql, () => api.executeQuery(props.connection.id, props.database, sql, schema ?? undefined));
+    },
+  });
+
+  switch (outcome.status) {
+    case "unsupported":
+    case "blocked":
+      return;
+    case "failed":
+      toast(t("contextMenu.tableOperationFailed", { message: outcome.message }), 5000);
+      return;
+    case "success":
+      toast(t("contextMenu.compileObjectSuccess", { name: row.name }));
+      clearCompileErrorsForObject(row, owner);
+      markCompiledObjectValidity(row, owner, true);
+      break;
+    case "invalid":
+      // Not the view-compile wording: this dialog reports whatever kind was recompiled.
+      compileErrorTitle.value = t("contextMenu.recompileObjectFailedTitle");
+      compileErrorMessage.value = t("contextMenu.recompileObjectFailedMessage", { name: row.name, message: outcome.message });
+      showCompileErrorDialog.value = true;
+      markCompiledObjectValidity(row, owner, false);
+      break;
+  }
+  await reload();
+}
+
+/**
+ * 只更新侧栏里该对象的 VALID/INVALID 标记。编译结果已经拿到了，重列整个 schema
+ * 既多一次查询，也会把用户在左树里的滚动位置和展开状态推掉。
+ */
+function markCompiledObjectValidity(row: ObjectBrowserRow, owner: string, valid: boolean) {
+  connectionStore.setObjectNodeValidity({
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: owner,
+    // 左树的节点类型是 package-body 这种写法，对象面板里是 PACKAGE_BODY。
+    objectType: row.type.toLowerCase().replaceAll("_", "-"),
+    name: row.name,
+    valid,
+  });
+}
+
+/**
+ * Drops the diagnostics an open source tab still shows for a just-recompiled object.
+ * Same rule as the tree: only the tabs showing that exact object -- another
+ * connection's same-named package, or the package spec beside its body, keeps its
+ * own diagnostics.
+ */
+function clearCompileErrorsForObject(row: ObjectBrowserRow, owner: string) {
+  const target = { connectionId: props.connection.id, database: props.database, catalog: props.catalog, schema: owner, objectType: row.type, name: row.name };
+  for (const tab of queryStore.tabs) {
+    if (objectSourceTabMatches(tab, target)) queryStore.setObjectSourceCompileErrors(tab.id, undefined);
+  }
+}
+
 async function refreshAfterInvalidObjectCompile(scope: OracleInvalidObjectCompileScope) {
   await completeOracleInvalidObjectCompile(
     scope,
@@ -5890,6 +6016,107 @@ function cancelEditSource() {
   sourceSaveError.value = "";
 }
 
+/** The sidebar spells object kinds `package-body` where the browser uses `PACKAGE_BODY`. */
+function sidebarSourceKind(type: string): string {
+  return type.toLowerCase().replaceAll("_", "-");
+}
+
+/** Mirrors a save or compile result onto the tree node and this panel's own badge. */
+function markSourceValidity(row: ObjectBrowserRow, owner: string, valid: boolean) {
+  row.valid = valid;
+  connectionStore.setObjectNodeValidity({
+    connectionId: props.connection.id,
+    database: props.database,
+    schema: owner,
+    objectType: sidebarSourceKind(row.type),
+    name: row.name,
+    valid,
+  });
+}
+
+/**
+ * Reads the diagnostics Oracle kept from the last failed compile, so opening an
+ * object broken earlier explains itself instead of looking healthy. Only an object
+ * the list already flags INVALID can have them, so a healthy open stays query-free.
+ */
+async function readStoredSourceCompileErrors(row: ObjectBrowserRow, owner: string) {
+  if (row.valid !== false || !supportsOracleCompileErrors(effectiveDatabaseType.value) || !showsStoredOracleCompileErrors(row.type as ObjectSourceKind)) {
+    sourceCompileErrors.value = null;
+    return;
+  }
+  try {
+    const messages = await loadOracleObjectCompileErrors({ connectionId: props.connection.id, database: props.database, schema: owner, name: row.name, objectType: row.type as ObjectSourceKind });
+    if (sourceRow.value?.id !== row.id) return;
+    sourceCompileErrors.value = messages.length > 0 ? { name: row.name, messages } : null;
+  } catch {
+    /* A dictionary read that fails must not keep the source from showing. */
+  }
+}
+
+/** Jumps to a diagnostic's location in the panel editor. */
+function revealSourceCompileError(position: { line: number; column: number }) {
+  const text = sourceEditing.value ? sourceDraft.value : sourceContent.value;
+  const lines = text.split("\n");
+  let offset = 0;
+  for (let index = 0; index < position.line - 1 && index < lines.length; index += 1) offset += lines[index].length + 1;
+  offset += Math.max(0, position.column - 1);
+  sourceEditorRef.value?.focusErrorPosition(offset);
+}
+
+/**
+ * 「重新编译」: `ALTER … COMPILE` plus the `ALL_OBJECTS.STATUS` verdict, and the
+ * diagnostics only for whatever unit ended INVALID — Oracle answers the DDL with
+ * success either way.
+ */
+async function recompileSource() {
+  const row = sourceRow.value;
+  if (!row || sourceLoading.value || sourceSaving.value) return;
+  const owner = row.schema || selectedSchema.value || props.database;
+  const profile = row.type === "TRIGGER" ? exactOracleTriggerMetadata(row.trigger) : undefined;
+  sourceSaving.value = true;
+  try {
+    const outcome = await runOracleCompileAction({
+      connectionId: props.connection.id,
+      database: props.database,
+      databaseType: effectiveDatabaseType.value,
+      schema: owner,
+      owner,
+      name: row.name,
+      objectType: row.type,
+      ...(profile ? { options: { triggerProfile: profile } } : {}),
+      runQuery: async ({ sql, schema: targetSchema, stage }) => {
+        // The read-backs are only SELECTs; the production guard belongs on the DDL.
+        if (stage !== "compile") return api.executeQuery(props.connection.id, props.database, sql, targetSchema ?? undefined);
+        return executeObjectBrowserSqlWithProductionGuard(sql, () => api.executeQuery(props.connection.id, props.database, sql, targetSchema ?? undefined));
+      },
+    });
+    switch (outcome.status) {
+      case "unsupported":
+      case "blocked":
+        return;
+      case "failed":
+        toast(t("contextMenu.tableOperationFailed", { message: outcome.message }), 5000);
+        return;
+      case "success":
+        sourceCompileErrors.value = null;
+        // The other entry points drop the diagnostics of the tabs showing this object;
+        // this one left them on screen after a compile that just succeeded.
+        clearCompileErrorsForObject(row, owner);
+        markSourceValidity(row, owner, true);
+        toast(t("contextMenu.compileObjectSuccess", { name: row.name }), 3000);
+        return;
+      case "invalid": {
+        markSourceValidity(row, owner, false);
+        const messages = await loadOracleObjectCompileErrors({ connectionId: props.connection.id, database: props.database, schema: owner, name: row.name, objectType: row.type as ObjectSourceKind }).catch(() => []);
+        if (sourceRow.value?.id === row.id) sourceCompileErrors.value = messages.length > 0 ? { name: row.name, messages } : null;
+        return;
+      }
+    }
+  } finally {
+    sourceSaving.value = false;
+  }
+}
+
 async function saveSource() {
   if (sourceSaving.value || sourceLoading.value) return;
   if (!sourceCanEdit.value) {
@@ -5930,6 +6157,8 @@ async function saveSource() {
       });
       if (!result.complete || sidePanelGuard.isStale(epoch)) return;
       toast(t("objects.sourceSaved"));
+      sourceCompileErrors.value = null;
+      markSourceValidity(row, schema, true);
       sourceEditing.value = false;
       sourceDraft.value = "";
       await loadSourcePanel(row);
@@ -5969,11 +6198,23 @@ async function saveSource() {
     }
     if (!result || sidePanelGuard.isStale(epoch)) return;
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
+    sourceCompileErrors.value = null;
+    markSourceValidity(row, schema, true);
     sourceEditing.value = false;
     sourceDraft.value = "";
     await openSource(row);
   } catch (e: unknown) {
     if (sidePanelGuard.isStale(epoch)) return;
+    if (oracleRoutineWriteWasCommitted(e) && e instanceof OracleRoutineWriteError && e.operation) {
+      // Oracle committed the DDL and only then reported the errors: the panel must
+      // not claim the save failed, and the draft stays so it can be corrected.
+      const readback = e.operation.readback;
+      const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
+      sourceSaveError.value = t("objects.sourceSaveCommitted", { message: e.message });
+      if (messages.length > 0) sourceCompileErrors.value = { name: row.name, messages };
+      markSourceValidity(row, schema, false);
+      return;
+    }
     sourceSaveError.value = formatObjectSourceSaveError(e, databaseType, row.type as ObjectSourceKind, t("objects.postgresViewColumnChangeHint"));
   } finally {
     await save?.dispose?.();
@@ -7160,6 +7401,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.editView", label: t("contextMenu.editView"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     ...oracleObjectCompileMenuItem(item),
+    ...oracleDirectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "dameng" && item.type === "VIEW" && buildDamengCompileViewSql({ schema: item.schema || selectedSchema.value, name: item.name })
       ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench, disabled: compilingDamengViews.value }]
       : []),
@@ -7194,6 +7436,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   return [
     ...oracleObjectCompileMenuItem(item),
+    ...oracleDirectCompileMenuItem(item),
     ...(supportsPlDebugRoutine(effectiveDatabaseType.value)
       ? [
           {
@@ -7258,6 +7501,7 @@ function getPackageMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   return [
     ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
     ...((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (item.type === "PACKAGE" || item.type === "PACKAGE_BODY") ? [{ label: t("objects.packageSaveAsTitle"), action: () => requestPackageSaveAs(item), icon: CopyPlus }] : []),
+    ...oracleDirectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
@@ -7288,6 +7532,7 @@ function getTypeMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   if (supportsOracleFamilyTypeManagement(effectiveDatabaseType.value)) {
     items.push({ label: t("contextMenu.editObject"), action: () => openSourceTab(item), icon: PencilLine });
     items.push({ label: t("contextMenu.dropObject"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" });
+    items.push(...oracleDirectCompileMenuItem(item));
   }
   if (capabilities.details && item.type === "TYPE") {
     items.push({ label: t("contextMenu.viewDetails"), action: () => void openTypeInfo(item), icon: Info });
@@ -8533,6 +8778,9 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <Button v-if="!sourceEditing && sourceCanEdit && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="editSource">
               <PencilLine class="h-3 w-3" />
             </Button>
+            <Button v-if="sourceSection === 'source' && sourceCanRecompile" variant="ghost" size="icon" class="h-5 w-5" :disabled="sourceLoading || sourceSaving" :title="t('contextMenu.recompileObject')" :aria-label="t('contextMenu.recompileObject')" @click="recompileSource">
+              <Wrench class="h-3 w-3" />
+            </Button>
             <Button v-if="sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="sourceLoading || sourceSaving" :title="t('structureEditor.refresh')" :aria-label="t('structureEditor.refresh')" @click="refreshActiveSource">
               <RefreshCw class="h-3 w-3" :class="{ 'animate-spin': sourceLoading }" />
             </Button>
@@ -8559,6 +8807,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </div>
             <div v-else-if="sourceEditing" class="flex min-h-0 flex-1 flex-col" data-object-source-editor>
               <QueryEditor
+                ref="sourceEditorRef"
                 v-model="sourceDraft"
                 class="min-h-0 flex-1"
                 :connection-id="props.connection.id"
@@ -8577,6 +8826,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             </div>
             <QueryEditor
               v-else
+              ref="sourceEditorRef"
               :key="`source-preview-${sourceRow?.id}`"
               :model-value="sourceContent"
               class="min-h-0 flex-1"
@@ -8592,6 +8842,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               data-object-source-preview
               @open-object-source="openPackageMemberSource"
             />
+            <ObjectSourceCompileErrors v-if="sourceSection === 'source' && sourceCompileErrors" :messages="sourceCompileErrors.messages" :object-name="sourceCompileErrors.name" @navigate="revealSourceCompileError" @dismiss="sourceCompileErrors = null" />
             <div v-if="sourceSaveError" class="shrink-0 whitespace-pre-wrap break-words border-t px-3 py-2 text-xs text-destructive">
               {{ sourceSaveError }}
             </div>

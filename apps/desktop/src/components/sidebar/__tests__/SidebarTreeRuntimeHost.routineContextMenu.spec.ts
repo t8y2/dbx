@@ -127,3 +127,50 @@ describe("Procedure and function sidebar context menu", () => {
     expect(itemLabels).toContain(tr("contextMenu.viewSource"));
   });
 });
+
+/**
+ * The recompile entry has to pass the same engine gate every other Oracle compile
+ * uses, and an exact trigger keeps only its profile-checked compile entry.
+ */
+describe("Oracle recompile entry through the sidebar menu", () => {
+  afterEach(() => {
+    for (const app of mountedApps.splice(0)) app.unmount();
+    document.body.innerHTML = "";
+  });
+
+  const exactTriggerMeta = (name: string) => ({
+    name,
+    timing: "BEFORE",
+    event: "INSERT",
+    enabled: true,
+    valid: true,
+    oracle_metadata: {
+      contractVersion: 1 as const,
+      identityMode: "exact" as const,
+      engine: "oracle" as const,
+      owner: "public",
+      name,
+      scope: "TABLE" as const,
+      reads: { identity: { state: "available" as const } },
+    },
+  });
+
+  it.each(["view", "type"] as const)("offers no recompile entry for a %s on OceanBase", async (type) => {
+    const host = await mountHost("oceanbase-oracle");
+    expect(labels(host.buildContextMenu(node(type, "APP_OBJECT")))).not.toContain(tr("contextMenu.recompileObject"));
+  });
+
+  it.each(["view", "procedure", "package"] as const)("offers recompile for a %s on Oracle", async (type) => {
+    const host = await mountHost("oracle");
+    expect(labels(host.buildContextMenu(node(type, "APP_OBJECT")))).toContain(tr("contextMenu.recompileObject"));
+  });
+
+  // The exact-identity compile entry is the only one a trigger gets: a second generic
+  // entry would skip the trigger profile gate.
+  it("offers exactly one compile entry for an Oracle trigger", async () => {
+    const host = await mountHost("oracle");
+    const itemLabels = labels(host.buildContextMenu(node("trigger", "trg_audit", { meta: exactTriggerMeta("trg_audit") })));
+    expect(itemLabels).not.toContain(tr("contextMenu.recompileObject"));
+    expect(itemLabels.filter((label) => label === tr("processList.oracleInvalidObjects.compile"))).toHaveLength(1);
+  });
+});

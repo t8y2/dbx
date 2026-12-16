@@ -53,10 +53,23 @@ async function settleRunningOperation(operation: OracleRoutineOperation): Promis
 }
 
 export class OracleRoutineWriteError extends Error {
+  /**
+   * True when this error reports on an operation an *earlier* click dispatched.
+   *
+   * While a write is pending, the next Save is only a status check for that write
+   * (see `prepareOracleRoutineSourceSave`), so its outcome says nothing about the
+   * draft the operator has in front of them now -- which was never sent.
+   *
+   * `reconciledDraftChanged` refines that: the reconciliation also noticed the
+   * draft differs from the text it checked, so the earlier operation's compiler
+   * messages describe text the editor no longer holds.
+   */
   constructor(
     public readonly operationId: string,
     public readonly operation: OracleRoutineOperation | null,
     message: string,
+    public readonly reconciled = false,
+    public readonly reconciledDraftChanged = false,
   ) {
     super(message);
     this.name = "OracleRoutineWriteError";
@@ -67,9 +80,24 @@ export function oracleRoutineOperationVerified(operation: OracleRoutineOperation
   return operation.lifecycle === "terminal" && operation.dispatched && operation.acknowledged && operation.readback?.state === "verified";
 }
 
-export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation): void {
+/**
+ * True when the DDL was committed even though the save was reported as failed.
+ *
+ * Oracle accepts `CREATE OR REPLACE` and only then reports the compilation errors,
+ * so the object's source *has* been replaced. Telling the operator the save failed
+ * invites them to assume nothing changed and to stop looking for the broken
+ * version that is now live.
+ */
+export function oracleRoutineWriteWasCommitted(error: unknown): boolean {
+  return error instanceof OracleRoutineWriteError && !error.reconciled && !!error.operation && error.operation.dispatched && error.operation.acknowledged;
+}
+
+export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation, options: { reconciled?: boolean; reconciledDraftChanged?: boolean } = {}): void {
   if (oracleRoutineOperationVerified(operation)) return;
   const pending = operation.lifecycle === "running" || operation.lifecycle === "unproven";
+  // A committed write leaves the tab clean, so "the draft is kept" would describe
+  // the opposite of what the editor now shows.
+  const headlineKey = pending ? "objects.routineWritePending" : operation.dispatched && operation.acknowledged ? "objects.routineWriteCommittedUnverified" : "objects.routineWriteUnverified";
   const stateKey = operation.readback?.state === "invalid" ? "objects.routineReadbackInvalid" : operation.readback?.state === "missing" ? "objects.routineReadbackMissing" : operation.readback?.state === "definition-mismatch" ? "objects.routineReadbackMismatch" : null;
   const companion = operation.readback?.packageCompanion;
   const details = [
@@ -84,7 +112,7 @@ export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation):
   ]
     .filter(Boolean)
     .join("\n");
-  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(pending ? "objects.routineWritePending" : "objects.routineWriteUnverified", { operationId: operation.operationId })}${details ? `\n${details}` : ""}`);
+  throw new OracleRoutineWriteError(operation.operationId, operation, `${i18n.global.t(headlineKey, { operationId: operation.operationId })}${details ? `\n${details}` : ""}`, options.reconciled === true, options.reconciledDraftChanged === true);
 }
 
 /** Prepare BEFORE production confirmation, execute the exact approved draft
@@ -115,21 +143,24 @@ export async function prepareOracleRoutineSourceSave(input: OracleRoutineSaveInp
       await releaseOracleRoutineOperations([pending.operation.operationId]);
     } else {
       // A new Save click is only a status check while an earlier write is pending.
+      // Everything it reports is tagged `reconciled`: the outcome belongs to the
+      // earlier draft, not to the one the operator is looking at now.
       return async () => {
         let observed;
         try {
           observed = await api.observeOracleRoutineOperation(pending.operation.operationId, true);
         } catch {
-          throw new OracleRoutineWriteError(pending.operation.operationId, pending.operation, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }));
+          throw new OracleRoutineWriteError(pending.operation.operationId, pending.operation, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }), true);
         }
-        if (!observed.operation) throw new OracleRoutineWriteError(pending.operation.operationId, null, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }));
+        if (!observed.operation) throw new OracleRoutineWriteError(pending.operation.operationId, null, i18n.global.t("objects.routineWritePending", { operationId: pending.operation.operationId }), true);
         if (observed.operation.lifecycle === "terminal" && pendingSaves.get(key) === pending) {
           pendingSaves.delete(key);
           await releaseOracleRoutineOperations([pending.operation.operationId]);
         }
-        requireVerifiedOracleRoutine(observed.operation);
+        const draftChanged = input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind;
+        requireVerifiedOracleRoutine(observed.operation, { reconciled: true, reconciledDraftChanged: draftChanged });
         // Reconciliation of the previous SQL must never mark a newer draft clean.
-        if (input.sql !== pending.input.sql || input.identity.kind !== pending.input.identity.kind) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"));
+        if (draftChanged) throw new OracleRoutineWriteError(pending.operation.operationId, observed.operation, i18n.global.t("objects.routineWriteDraftChanged"), true, true);
         return observed.operation;
       };
     }

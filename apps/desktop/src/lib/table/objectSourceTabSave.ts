@@ -1,4 +1,5 @@
-import type { ConnectionConfig, QueryTab } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, QueryTab } from "@/types/database";
+import { useConnectionStore } from "@/stores/connectionStore";
 import type { useQueryStore } from "@/stores/queryStore";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
@@ -6,7 +7,8 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceIdentity";
 import { buildExecutableObjectSourceStatements, buildNewObjectSourceStatements, type NewObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
-import { OracleRoutineWriteError } from "@/lib/table/oracleRoutineWrite";
+import { OracleRoutineWriteError, oracleRoutineWriteWasCommitted } from "@/lib/table/oracleRoutineWrite";
+import { supportsOracleCompileErrors } from "@/lib/table/oracleObjectCompileErrors";
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
@@ -16,6 +18,29 @@ interface ObjectSourceTabSaveContext {
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
    * database type alone (GaussDB M/B/MYSQL mode reports a backtick). */
   identifierQuote?: string;
+}
+
+/**
+ * Mirrors a save's compile result onto the object's sidebar node. The tab already
+ * knows whether the object is VALID, so the tree only needs its badge updated --
+ * not the schema re-listed, which would drop the user's scroll position.
+ *
+ * Oracle-only: other engines' saves never carry a compile verdict, and their tree
+ * nodes have no validity to show.
+ */
+function markSavedObjectValidity(tab: QueryTab, databaseType: DatabaseType | undefined, valid: boolean) {
+  if (!supportsOracleCompileErrors(databaseType)) return;
+  const source = tab.objectSource;
+  if (!source) return;
+  useConnectionStore().setObjectNodeValidity({
+    connectionId: tab.connectionId,
+    database: tab.database,
+    schema: source.schema || tab.schema || tab.database,
+    // 左树的节点类型是 package-body 这种写法，页签里是 PACKAGE_BODY。
+    objectType: source.objectType.toLowerCase().replaceAll("_", "-"),
+    name: source.name,
+    valid,
+  });
 }
 
 /**
@@ -39,9 +64,10 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
   const schema = source.schema || tab.schema || database;
   const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
+  // Declared outside the try so the catch can tell an Oracle result from a plain failure.
+  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
 
   try {
-    const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection.db_type;
     if (isOracleFamilyTypeSource(databaseType, source.objectType)) {
       if (!tab.typeSourceEditing && (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete")) return false;
       if (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete") assertSourceIdentity(queryStore.getObjectSourceIdentitySnapshot(tab)!);
@@ -93,8 +119,15 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (executableSql.trim()) result = await executeWithProductionSqlGuard({ connection, database, sql: executableSql, source: t("production.sourceObjectSource"), execute });
     else result = await execute();
     if (!result || !targetIsCurrent()) return false;
-    if (tab.sql === sql) queryStore.markTabClean(tab);
+    // Bind before the badge: a draft's validity belongs to the object it just created,
+    // not to the placeholder name the tab carried before the save. The binding follows the
+    // object the database now holds, so it does not depend on the editor's text being the
+    // text that was sent.
     if (draft) bindSavedDraft(queryStore, tab, source, draft.target, schema);
+    if (tab.sql === sql) {
+      queryStore.markTabClean(tab);
+      markSavedObjectValidity(tab, databaseType, true);
+    }
     toast(objectSourceSaveSuccessMessage(t("objects.sourceSaved"), result.operation), result.operation?.readback?.compilerMessages.length ? 6000 : 2000);
     return true;
   } catch (error: unknown) {
@@ -104,10 +137,29 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (error instanceof OracleRoutineWriteError && error.operation && targetIsCurrent() && tab.sql === sql) {
       const readback = error.operation.readback;
       const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
-      queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+      // A reconciliation that noticed the draft changed reports on text the editor no
+      // longer holds; its line numbers would point at the wrong lines here.
+      if (!(error.reconciled && error.reconciledDraftChanged)) {
+        queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
+      }
+      // The badge mirrors the object the database holds, not the draft on screen, so a
+      // committed write with an invalid read-back leaves it INVALID even when this click
+      // was only a status check of that write. A missing or mismatched read-back says
+      // nothing about validity.
+      if (error.operation.dispatched && error.operation.acknowledged && readback?.state === "invalid") {
+        markSavedObjectValidity(tab, databaseType, false);
+      }
+      // Oracle commits the DDL and only then reports the compilation errors, so the
+      // database holds exactly this draft: the tab is no longer unsaved. Only this
+      // save's own dispatch may clean it -- a reconciliation never sent this draft.
+      if (oracleRoutineWriteWasCommitted(error)) {
+        queryStore.markTabClean(tab);
+      }
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;
-    toast(t("objects.sourceSaveFailed", { message: message || String(error) }), 5000);
+    // The DDL is already committed when Oracle reported the readback failure, so
+    // "failed to save" would be a lie about what the database now holds.
+    toast(t(oracleRoutineWriteWasCommitted(error) ? "objects.sourceSaveCommitted" : "objects.sourceSaveFailed", { message: message || String(error) }), 5000);
     return false;
   } finally {
     queryStore.setObjectSourceSaveStage(tab.id, undefined);

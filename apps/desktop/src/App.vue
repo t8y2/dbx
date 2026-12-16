@@ -120,6 +120,7 @@ import { buildEditableObjectSource } from "@/lib/table/objectSourceEditor";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
+import { oracleRoutineWriteWasCommitted } from "@/lib/table/oracleRoutineWrite";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
@@ -1422,7 +1423,7 @@ async function saveRoutineToDatabase(tabId: string) {
     const result = await saveRoutineDefinitionToDatabase(tab, sql, { connection, tabs: queryStore.tabs, execute: tryExecute, isCurrent: () => queryStore.tabs.includes(tab) && connectionStore.getConfig(tab.connectionId) === connection });
     if (result?.status === "started" && result.ok) toast(t("objects.sourceSaved"), 2000);
   } catch (error: unknown) {
-    toast(t("objects.sourceSaveFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    toast(t(oracleRoutineWriteWasCommitted(error) ? "objects.sourceSaveCommitted" : "objects.sourceSaveFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   } finally {
     pendingRoutineSaves.delete(tabId);
   }

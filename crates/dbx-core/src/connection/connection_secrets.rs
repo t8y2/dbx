@@ -292,6 +292,7 @@ fn persist_transport_layer_secrets(
     match layer {
         TransportLayerConfig::Ssh(ssh) => {
             persist_secret(store, connection_id, &transport_layer_ssh_password_key(index, layer), &ssh.password)?;
+            persist_secret(store, connection_id, &transport_layer_ssh_private_key_key(index, layer), &ssh.private_key)?;
             persist_secret(
                 store,
                 connection_id,
@@ -330,6 +331,16 @@ fn hydrate_transport_layer_secrets(
                     }
                 } else {
                     store.set_secret(&config.id, &password_key, &ssh.password)?;
+                    *needs_rewrite = true;
+                }
+
+                let private_key_key = transport_layer_ssh_private_key_key(index, &layer_for_key);
+                if ssh.private_key.is_empty() {
+                    if let Some(secret) = store.get_secret(&config.id, &private_key_key)? {
+                        ssh.private_key = secret;
+                    }
+                } else {
+                    store.set_secret(&config.id, &private_key_key, &ssh.private_key)?;
                     *needs_rewrite = true;
                 }
 
@@ -959,6 +970,10 @@ fn transport_layer_ssh_password_key(index: usize, layer: &TransportLayerConfig) 
     format!("{}{}.ssh_password", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
 
+fn transport_layer_ssh_private_key_key(index: usize, layer: &TransportLayerConfig) -> String {
+    format!("{}{}.ssh_private_key", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
+}
+
 fn transport_layer_ssh_key_passphrase_key(index: usize, layer: &TransportLayerConfig) -> String {
     format!("{}{}.ssh_key_passphrase", TRANSPORT_LAYER_SECRET_PREFIX, transport_layer_secret_segment(index, layer))
 }
@@ -993,6 +1008,7 @@ fn sanitize_connections(configs: &[ConnectionConfig]) -> Vec<ConnectionConfig> {
                 match layer {
                     TransportLayerConfig::Ssh(ssh) => {
                         ssh.password.clear();
+                        ssh.private_key.clear();
                         ssh.key_passphrase.clear();
                     }
                     TransportLayerConfig::Proxy(proxy) => {
@@ -1186,6 +1202,7 @@ mod tests {
             user: "user".to_string(),
             password: password.to_string(),
             key_path: "~/.ssh/id_ed25519".to_string(),
+            private_key: String::new(),
             key_passphrase: passphrase.to_string(),
             connect_timeout_secs: 5,
             expose_lan: false,
@@ -1954,5 +1971,39 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), raw_config);
             assert_eq!(std::fs::read(&secret_path).unwrap(), raw_secrets);
         }
+    }
+
+    #[test]
+    fn ssh_inline_private_key_moves_to_secret_store_and_is_scrubbed_from_connections_file() {
+        let path = temp_connections_file("ssh-inline-private-key");
+        let store = MemorySecretStore::default();
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nFILE-STORE-SECRET-BODY\n-----END OPENSSH PRIVATE KEY-----";
+        let mut hop = ssh_hop("hop-inline", "", "passphrase-1");
+        hop.key_path.clear();
+        hop.private_key = pem.to_string();
+
+        let mut config = connection("ssh-inline-conn", "db-pass", "");
+        config.transport_layers = vec![TransportLayerConfig::Ssh(hop)];
+
+        save_connections_to_file(&path, &[config.clone()], &store).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("FILE-STORE-SECRET-BODY"), "private_key must never appear in plaintext config JSON");
+        assert!(!raw.contains("passphrase-1"));
+        assert_eq!(
+            store.get_existing("ssh-inline-conn", "transport_layers.hop-inline.ssh_private_key").as_deref(),
+            Some(pem)
+        );
+
+        let loaded = load_connections_from_file(&path, &store).unwrap();
+        assert_eq!(loaded, vec![config]);
+
+        // Clearing inline private_key removes it from the secret store.
+        let mut updated = loaded;
+        if let TransportLayerConfig::Ssh(ssh) = &mut updated[0].transport_layers[0] {
+            ssh.private_key.clear();
+            ssh.key_path = "~/.ssh/id_rsa".to_string();
+        }
+        save_connections_to_file(&path, &updated, &store).unwrap();
+        assert_eq!(store.get_existing("ssh-inline-conn", "transport_layers.hop-inline.ssh_private_key"), None);
     }
 }

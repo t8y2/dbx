@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
+import PasswordTextarea from "@/components/ui/PasswordTextarea.vue";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -13,7 +14,7 @@ import { useToast } from "@/composables/useToast";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { createTunnelProfile, createTunnelProfileTestGuard, tunnelProfileSummary, type TunnelProfileType } from "@/lib/connection/tunnelProfiles";
 import { applySshConfigHostAliasPrefill as prefillSshConfigHostAlias } from "@/lib/connection/sshConfigHosts";
-import { applySshAuthMethod } from "@/lib/connection/sshAuthMethod";
+import { applySshAuthMethod, applySshKeySource, resolveSshKeySource, type SshKeySource } from "@/lib/connection/sshAuthMethod";
 import { stripInvisibleCharactersFromLayer } from "@/lib/connection/credentialSanitizer";
 import * as api from "@/lib/backend/api";
 import type { SshAgentIdentity, SshConfigHostEntry, TunnelProfile } from "@/types/database";
@@ -31,6 +32,7 @@ const isTesting = ref(false);
 const testResult = ref<{ ok: boolean; message: string } | null>(null);
 const testGuard = createTunnelProfileTestGuard();
 const sshConfigHosts = ref<SshConfigHostEntry[]>([]);
+const sshKeySourceOverrides = ref<Record<string, SshKeySource>>({});
 
 function cloneProfiles(profiles: TunnelProfile[]): TunnelProfile[] {
   return JSON.parse(JSON.stringify(profiles)) as TunnelProfile[];
@@ -38,6 +40,7 @@ function cloneProfiles(profiles: TunnelProfile[]): TunnelProfile[] {
 
 function resetDraft() {
   draft.value = cloneProfiles(store.profiles);
+  sshKeySourceOverrides.value = {};
   if (!draft.value.some((profile) => profile.id === selectedId.value)) {
     selectedId.value = draft.value[0]?.id || null;
   }
@@ -61,6 +64,7 @@ watch(
 
 const selected = computed(() => draft.value.find((profile) => profile.id === selectedId.value) || null);
 const selectedSsh = computed(() => (selected.value?.type === "ssh" ? selected.value : null));
+const selectedSshKeySource = computed<SshKeySource>(() => resolveSshKeySource(selectedSsh.value, sshKeySourceOverrides.value));
 const selectedProxy = computed(() => (selected.value?.type === "proxy" ? selected.value : null));
 const selectedHttp = computed(() => (selected.value?.type === "http_tunnel" ? selected.value : null));
 const sshConfigHostAliases = computed(() => sshConfigHosts.value.map((entry) => entry.alias));
@@ -77,6 +81,9 @@ function updateSelectedSshHost(value: string | number) {
   if (!selectedSsh.value) return;
   selectedSsh.value.host = String(value);
   prefillSshConfigHostAlias(selectedSsh.value, sshConfigHosts.value);
+  if (selectedSshKeySource.value === "inline") {
+    selectedSsh.value.key_path = "";
+  }
 }
 
 void loadSshConfigHosts();
@@ -165,9 +172,17 @@ function addProfile(type: TunnelProfileType) {
   selectedId.value = profile.id;
 }
 
+function clearSshKeySourceOverride(id: string) {
+  if (!(id in sshKeySourceOverrides.value)) return;
+  const next = { ...sshKeySourceOverrides.value };
+  delete next[id];
+  sshKeySourceOverrides.value = next;
+}
+
 function removeSelected() {
   const current = selected.value;
   if (!current) return;
+  clearSshKeySourceOverride(current.id);
   draft.value = draft.value.filter((profile) => profile.id !== current.id);
   selectedId.value = draft.value[0]?.id || null;
 }
@@ -178,6 +193,22 @@ function updateSshAuthMethod(value: unknown) {
   const profile = selectedSsh.value;
   if (!profile) return;
   applySshAuthMethod(profile, value);
+  if (profile.auth_method !== "key" && profile.auth_method !== "key+password") {
+    clearSshKeySourceOverride(profile.id);
+  }
+}
+
+function updateSshKeySource(source: SshKeySource) {
+  const profile = selectedSsh.value;
+  if (!profile || selectedSshKeySource.value === source) return;
+  sshKeySourceOverrides.value = { ...sshKeySourceOverrides.value, [profile.id]: applySshKeySource(profile, source) };
+}
+
+function clearSelectedSshPrivateKey() {
+  const profile = selectedSsh.value;
+  if (!profile) return;
+  profile.private_key = "";
+  sshKeySourceOverrides.value = { ...sshKeySourceOverrides.value, [profile.id]: "inline" };
 }
 
 function updateProxyType(value: unknown) {
@@ -341,6 +372,31 @@ async function testSelected() {
           <PasswordInput v-model="selectedSsh.password" class="col-span-3" :placeholder="t('connection.sshPasswordPlaceholder')" />
         </div>
         <div v-if="selectedSsh.auth_method === 'key' || selectedSsh.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">
+          <Label class="text-xs">{{ t("connection.sshKeySource") }}</Label>
+          <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
+            <button
+              type="button"
+              data-ssh-key-source="file"
+              class="h-7 rounded-sm px-3 text-xs transition-colors"
+              :class="selectedSshKeySource === 'file' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              :aria-pressed="selectedSshKeySource === 'file'"
+              @click="updateSshKeySource('file')"
+            >
+              {{ t("connection.sshKeySourceFile") }}
+            </button>
+            <button
+              type="button"
+              data-ssh-key-source="inline"
+              class="h-7 rounded-sm px-3 text-xs transition-colors"
+              :class="selectedSshKeySource === 'inline' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+              :aria-pressed="selectedSshKeySource === 'inline'"
+              @click="updateSshKeySource('inline')"
+            >
+              {{ t("connection.sshKeySourceInline") }}
+            </button>
+          </div>
+        </div>
+        <div v-if="(selectedSsh.auth_method === 'key' || selectedSsh.auth_method === 'key+password') && selectedSshKeySource === 'file'" class="grid grid-cols-4 items-center gap-4">
           <Label class="text-xs">{{ t("connection.sshKeyPath") }}</Label>
           <div class="col-span-3 flex items-center gap-1">
             <Input v-model="selectedSsh.key_path" class="flex-1" placeholder="~/.ssh/id_rsa" />
@@ -352,6 +408,18 @@ async function testSelected() {
               </TooltipTrigger>
               <TooltipContent>{{ t("connection.sshKeyPathBrowse") }}</TooltipContent>
             </Tooltip>
+          </div>
+        </div>
+        <div v-if="(selectedSsh.auth_method === 'key' || selectedSsh.auth_method === 'key+password') && selectedSshKeySource === 'inline'" class="grid grid-cols-4 items-start gap-4">
+          <Label class="pt-2 text-xs">{{ t("connection.sshPrivateKey") }}</Label>
+          <div class="col-span-3 space-y-1.5">
+            <PasswordTextarea v-model="selectedSsh.private_key" class="w-full" textarea-class="min-h-28 font-mono text-xs leading-relaxed" :placeholder="t('connection.sshPrivateKeyPlaceholder')" :saved-placeholder="t('connection.sshPrivateKeySavedPlaceholder')" />
+            <div class="flex items-start justify-between gap-2">
+              <p class="text-xs text-muted-foreground">{{ t("connection.sshPrivateKeyHint") }}</p>
+              <button v-if="selectedSsh.private_key" type="button" data-ssh-private-key-clear class="shrink-0 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" @click="clearSelectedSshPrivateKey">
+                {{ t("connection.sshPrivateKeyClear") }}
+              </button>
+            </div>
           </div>
         </div>
         <div v-if="selectedSsh.auth_method === 'key' || selectedSsh.auth_method === 'key+password'" class="grid grid-cols-4 items-center gap-4">

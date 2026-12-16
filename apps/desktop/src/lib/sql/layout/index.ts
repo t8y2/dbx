@@ -20,6 +20,7 @@ export const DEFAULT_SQL_LAYOUT_OPTIONS: SqlLayoutOptions = {
   linesBetweenQueries: 1,
   useTabs: false,
   fromClauseSourceOnSameLine: true,
+  clauseOnOwnLine: false,
   commaPosition: "after",
   newlineBeforeSemicolon: false,
 };
@@ -78,6 +79,7 @@ export async function formatSqlLayout(request: SqlLayoutRequest): Promise<string
     return printSqlLayout(statements, {
       renderers: createRenderers(engine, dialect, cfg, new engine.Params(cfg.params as SqlFormatterParamValues), options.indentWidth),
       options,
+      onelineClauses: dialect.formatOptions.onelineClauses,
     });
   } catch {
     // Parse failures are the formatter's normal "not supported yet" signal; the

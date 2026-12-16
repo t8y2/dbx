@@ -115,6 +115,43 @@ export function createDataGridHighlightSubmenu(options: {
   };
 }
 
+export function createDataGridColumnFormatterSubmenu(options: {
+  label: string;
+  icon: Component;
+  clearIcon?: Component;
+  activeKind?: string;
+  canClear?: boolean;
+  binaryFormats?: ReadonlyArray<{ kind: string; label: string; action: () => void }>;
+  openFormatterLabel: string;
+  clearLabel: string;
+  openFormatter: () => void;
+  clear: () => void;
+}): DataGridContextMenuItem {
+  const formats = options.binaryFormats ?? [];
+  if (!formats.length) {
+    return {
+      label: options.label,
+      icon: options.icon,
+      checked: options.canClear,
+      action: options.openFormatter,
+    };
+  }
+  return {
+    label: options.label,
+    icon: options.icon,
+    children: [
+      ...formats.map((format) => ({
+        label: format.label,
+        checked: options.activeKind === format.kind,
+        action: format.action,
+      })),
+      { label: "", separator: true },
+      { label: options.openFormatterLabel, icon: options.icon, action: options.openFormatter },
+      { label: options.clearLabel, icon: options.clearIcon, disabled: !options.canClear, action: options.clear },
+    ],
+  };
+}
+
 export function createDataGridColumnContextMenuItems(options: {
   headerColumn: boolean;
   contextColumn: boolean;
@@ -166,6 +203,7 @@ export function createDataGridColumnContextMenuItems(options: {
     clearRememberedColumnWidths?: () => void;
   };
   filterSubmenu: DataGridContextMenuItem;
+  formatterSubmenu?: DataGridContextMenuItem;
   highlightSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
   const items: DataGridContextMenuItem[] = [];
@@ -177,7 +215,8 @@ export function createDataGridColumnContextMenuItems(options: {
     items.push({ label: options.labels.copyNames, action: options.actions.copyNames, icon: options.icons.copy });
     items.push({ label: options.labels.details, action: options.actions.details, icon: options.icons.columnDetails });
     if (options.canCopyAlterSql) items.push({ label: options.labels.copyAlterSql, action: options.actions.copyAlterSql, icon: options.icons.copy });
-    if (options.highlightSubmenu) items.push({ label: "", separator: true }, { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
+    if (options.formatterSubmenu) items.push({ label: "", separator: true }, options.formatterSubmenu);
+    if (options.highlightSubmenu) items.push(...(options.formatterSubmenu ? [] : [{ label: "", separator: true }]), { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }
   if (!options.contextColumn && !options.headerColumn) return items;
   if (options.contextColumn) {

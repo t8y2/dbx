@@ -1,4 +1,6 @@
 use dbx_core::ai::web_search::{TavilyAuthMode, WebSearchConfig};
+use dbx_core::models::connection::ConnectionConfig;
+use dbx_core::persistence::cloud_sync::{apply_sync_snapshot, build_sync_snapshot, ApplySnapshotOptions};
 
 #[tokio::test]
 async fn web_search_config_round_trips_and_clamps_limits() {
@@ -227,4 +229,81 @@ async fn stored_config_missing_endpoint_falls_back_to_disabled_without_reusing_k
     let status = storage.load_web_search_status().await.unwrap();
     assert!(!status.usable);
     assert!(dbx_core::ai::web_search::WebSearchService::new(&loaded).is_err());
+}
+
+#[tokio::test]
+async fn full_sync_restore_and_metadata_replacement_preserve_web_search_secret() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = dbx_core::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+    let target = dbx_core::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+    // A default full snapshot has selection = None, which makes
+    // apply_sync_snapshot treat connections with merge_connections = false and
+    // prune connection_secrets not referenced by the incoming connections.
+    let snapshot = build_sync_snapshot(&source, "test-version", None, None).await.unwrap();
+
+    let mut config = WebSearchConfig::default();
+    config.enabled = true;
+    config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
+    config.providers.tavily.endpoint = "https://search.example.internal".to_string();
+    config.providers.tavily.api_key = "tvly-sync-kept-key".to_string();
+    target.save_web_search_config(&config).await.unwrap();
+
+    apply_sync_snapshot(&target, &snapshot, ApplySnapshotOptions::default()).await.unwrap();
+    let loaded = target.load_web_search_config().await.unwrap();
+    assert_eq!(loaded.providers.tavily.api_key, "tvly-sync-kept-key");
+    assert!(loaded.is_usable());
+    assert!(target.load_web_search_status().await.unwrap().usable);
+
+    // Replacing the whole connection list with no connections runs the same
+    // unreferenced-secret pruning.
+    target.save_connection_metadata_preserving_secrets(&[]).await.unwrap();
+    let loaded_again = target.load_web_search_config().await.unwrap();
+    assert_eq!(loaded_again.providers.tavily.api_key, "tvly-sync-kept-key");
+    assert!(loaded_again.is_usable());
+}
+
+#[tokio::test]
+async fn non_empty_metadata_replacement_prunes_only_unreferenced_connection_secrets() {
+    let directory = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&directory.path().join("dbx.db")).await.unwrap();
+
+    let mut config = WebSearchConfig::default();
+    config.enabled = true;
+    config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
+    config.providers.tavily.endpoint = "https://search.example.internal".to_string();
+    config.providers.tavily.api_key = "tvly-non-empty-retained".to_string();
+    storage.save_web_search_config(&config).await.unwrap();
+
+    let kept: ConnectionConfig = serde_json::from_value(serde_json::json!({
+        "id": "kept-conn",
+        "name": "Kept Connection",
+        "db_type": "sqlite",
+        "host": ":memory:",
+        "port": 0,
+        "username": "",
+        "password": "",
+        "save_password": true
+    }))
+    .unwrap();
+    storage.set_secret("kept-conn", "password", "kept-secret").await.unwrap();
+    storage.set_secret("orphan-conn", "password", "orphan-secret").await.unwrap();
+    storage.set_secret("ai_config.kept", "api_key", "ai-secret").await.unwrap();
+    storage.set_secret("tunnel_profile.kept", "config", "tunnel-secret").await.unwrap();
+    storage.set_secret("dbx.global", "local_device_secret", "global-secret").await.unwrap();
+
+    // Non-empty retained_ids exercises the dynamic placeholder branch.
+    storage.save_connection_metadata_preserving_secrets(&[kept]).await.unwrap();
+
+    assert_eq!(storage.get_secret("kept-conn", "password").await.unwrap().as_deref(), Some("kept-secret"));
+    assert_eq!(storage.get_secret("orphan-conn", "password").await.unwrap(), None);
+    assert_eq!(storage.get_secret("ai_config.kept", "api_key").await.unwrap().as_deref(), Some("ai-secret"));
+    assert_eq!(storage.get_secret("tunnel_profile.kept", "config").await.unwrap().as_deref(), Some("tunnel-secret"));
+    assert_eq!(
+        storage.get_secret("dbx.global", "local_device_secret").await.unwrap().as_deref(),
+        Some("global-secret")
+    );
+    let loaded = storage.load_web_search_config().await.unwrap();
+    assert_eq!(loaded.providers.tavily.api_key, "tvly-non-empty-retained");
+    assert!(loaded.is_usable());
 }

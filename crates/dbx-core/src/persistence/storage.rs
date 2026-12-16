@@ -8176,25 +8176,33 @@ fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
 ) -> Result<(), String> {
+    // web_search is a synthetic connection_id namespace holding the encrypted
+    // Tavily API key, not a saved connection; pruning must never drop it or
+    // stored web search settings become unusable after sync/metadata updates.
     if retained_ids.is_empty() {
         tx.execute(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'",
-            [],
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?1",
+            params![WEB_SEARCH_SECRET_NAMESPACE],
         )
         .map_err(|e| e.to_string())?;
     } else {
         let placeholders = vec!["?"; retained_ids.len()].join(",");
+        let web_search_namespace = WEB_SEARCH_SECRET_NAMESPACE.to_string();
+        let web_search_param = retained_ids.len() + 1;
         let sql = format!(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT IN ({placeholders})
                AND connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'"
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?{web_search_param}"
         );
-        let ids = retained_ids.iter().map(|id| id as &dyn ToSql);
+        let mut ids = retained_ids.iter().map(|id| id as &dyn ToSql).collect::<Vec<_>>();
+        ids.push(&web_search_namespace);
         tx.execute(&sql, params_from_iter(ids)).map_err(|e| e.to_string())?;
     }
     Ok(())

@@ -471,6 +471,8 @@ describe("queryStore multi-statement errors", () => {
     const execution = store.executeTabSql(tabId, "SELECT 1;\nSELECT 2;\nSELECT bad");
     await vi.waitFor(() => expect(store.tabs.find((item) => item.id === tabId)?.batchSqlExecution?.items[0]?.status).toBe("running"));
     const executionId = store.tabs.find((item) => item.id === tabId)!.executionId!;
+    // Only the statement that is running carries its own start.
+    expect(store.tabs.find((item) => item.id === tabId)!.batchSqlExecution!.items.map((item) => item.startedAt !== undefined)).toEqual([true, false, false]);
 
     reportProgress({
       executionId,
@@ -485,7 +487,7 @@ describe("queryStore multi-statement errors", () => {
     expect(store.tabs.find((item) => item.id === tabId)?.batchSqlExecution).toMatchObject({
       completed: 1,
       total: 3,
-      items: [{ status: "success", executionTimeMs: 4, affectedRows: 1 }, { status: "running" }, { status: "pending" }],
+      items: [{ status: "success", executionTimeMs: 4, affectedRows: 1 }, { status: "running", startedAt: expect.any(Number) }, { status: "pending" }],
     });
 
     pendingExecution.resolve([
@@ -1350,6 +1352,30 @@ describe("queryStore multi-statement errors", () => {
     expect(tab.result?.rows).toEqual([[1]]);
     expect(tab.resultRuns).toBeUndefined();
     expect(tab.activeResultRunId).toBeUndefined();
+  });
+
+  it("clears pending snapshots for all result indexes when replacing a multi-result execution (#16677)", async () => {
+    mocks.executeMulti
+      .mockResolvedValueOnce([
+        { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+        { columns: ["value"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+      ])
+      .mockResolvedValueOnce([{ columns: ["value"], rows: [[3]], affected_rows: 0, execution_time_ms: 1 }]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { resultGridInstanceKey } = await import("@/lib/tabs/tabPresentation");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query");
+
+    await store.executeCurrentSql("SELECT 1; SELECT 2");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    const firstKey = resultGridInstanceKey({ ...tab, activeResultIndex: 0 });
+    const secondKey = resultGridInstanceKey({ ...tab, activeResultIndex: 1 });
+    mocks.clearDataGridPendingSnapshot.mockClear();
+
+    await store.executeCurrentSql("SELECT 3");
+
+    expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(firstKey);
+    expect(mocks.clearDataGridPendingSnapshot).toHaveBeenCalledWith(secondKey);
   });
 
   it("uses the immutable target context instead of the result tab namespace", async () => {

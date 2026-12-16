@@ -132,6 +132,8 @@ export interface DrawCanvasDataGridOptions {
   currentSearchMatch: CanvasSearchMatch | null;
   duplicateHighlightKeys?: ReadonlySet<number>;
   nullHighlightKeys?: ReadonlySet<number>;
+  /** Actual column index → resolved CSS fill for structural (primary key / NOT NULL) column colors (see dataGridColumnColor.ts). */
+  columnColorFills?: ReadonlyMap<number, string>;
   formatCell: (value: CellValue, columnIndex: number, row: CanvasDataGridRow) => string;
   isNullValue?: (value: CellValue) => boolean;
   columnIsBoolean?: (columnIndex: number) => boolean;
@@ -464,6 +466,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
     currentSearchMatch,
     duplicateHighlightKeys,
     nullHighlightKeys,
+    columnColorFills,
     formatCell,
     isNullValue,
     newRowCellPlaceholder,
@@ -546,6 +549,8 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
   const paintSearchMatches = !isScrolling && searchMatchKeys.size > 0;
   const paintDuplicateHighlights = !isScrolling && duplicateHighlightKeys !== undefined && duplicateHighlightKeys.size > 0;
   const paintNullHighlights = !isScrolling && nullHighlightKeys !== undefined && nullHighlightKeys.size > 0;
+  // Column colors are a stable background, so unlike the per-cell highlights they stay painted while scrolling.
+  const paintColumnColors = columnColorFills !== undefined && columnColorFills.size > 0;
   const rowNumberBorderX = crispCanvasLine(rowNumberWidth - 1, scaleX);
   const rowNumberTextX = alignCanvasPixel(Math.max(0, rowNumberWidth - 1) / 2, scaleX);
   const rowTextOffsetY = alignCanvasPixel(rowHeight / 2, scaleY);
@@ -667,6 +672,16 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
       const clippedX = Math.max(drawX, rowNumberWidth);
       const cellPaintWidth = Math.min(width, drawX + colWidth) - clippedX;
       if (cellPaintWidth <= 0) return;
+
+      // Column color: right above the row background and below every interactive
+      // or temporary fill (crosshair, dirty, hover, selection, highlights, search).
+      if (paintColumnColors && !selectedFillVisual && !item.isDeleted) {
+        const columnColorFill = columnColorFills.get(actualColIdx);
+        if (columnColorFill) {
+          ctx.fillStyle = columnColorFill;
+          ctx.fillRect(clippedX, y, cellPaintWidth, rowHeight);
+        }
+      }
 
       // 十字列高亮：整列覆盖，叠在行底色之上；脏格/搜索/选中格填充在其后绘制，优先级更高
       if (crosshair?.columnCrosshair && visibleColIdx === crosshair.visibleColIdx && !selectedFillVisual && !item.isDeleted) {

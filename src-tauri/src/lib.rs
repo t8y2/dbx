@@ -3,6 +3,8 @@ mod commands;
 mod data_dir;
 pub use background_backup::run_if_requested as run_backup_worker_if_requested;
 mod db;
+#[cfg(target_os = "linux")]
+mod linux_webkit;
 #[cfg(target_os = "macos")]
 mod macos_app_delegate;
 #[cfg(target_os = "macos")]
@@ -35,6 +37,10 @@ mod windows_appcompat;
 mod windows_appcompat;
 #[cfg(any(target_os = "windows", test))]
 mod windows_appcompat_state;
+#[cfg(any(target_os = "windows", test))]
+mod windows_maximize_bounds;
+#[cfg(any(windows, test))]
+mod windows_uninstall;
 mod workspace_session;
 
 use commands::connection::AppState;
@@ -283,13 +289,10 @@ fn linux_desktop_supports_floating_frame(current_desktop: Option<&std::ffi::OsSt
         .unwrap_or(false)
 }
 
-/// WebKitGTK reads `WEBKIT_DISABLE_DMABUF_RENDERER` and treats any value other than `0` as a
-/// request to use the shared-memory renderer instead of the DMABuf one. The variable can come
-/// from the user, from a packager (the FlatPark Flatpak wrapper exports it unconditionally) or
-/// from [`apply_linux_webkit_rendering_workarounds`] (NVIDIA, Nouveau, software-only GPUs,
-/// AppImage).
+/// WebKitGTK accepts any value except the literal `0` for both
+/// `WEBKIT_DISABLE_DMABUF_RENDERER` and `WEBKIT_DISABLE_COMPOSITING_MODE`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_webkit_dmabuf_renderer_disabled(value: Option<&std::ffi::OsStr>) -> bool {
+fn linux_webkit_switch_enabled(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|value| value != "0")
 }
 
@@ -326,22 +329,22 @@ fn should_enable_linux_floating_frame(
 /// The Linux config declares the main window with `create: false` so its transparency can
 /// depend at runtime on the desktop, the Wayland/X11 session and whether a compositor is available.
 #[cfg(target_os = "linux")]
-fn create_linux_main_window(app: &tauri::App, floating_frame_enabled: bool) -> tauri::Result<()> {
+fn create_linux_main_window(
+    app: &tauri::App,
+    floating_frame_enabled: bool,
+    trial: Option<linux_webkit::Trial>,
+) -> tauri::Result<()> {
     let Some(config) = app.config().app.windows.iter().find(|window| window.label == "main").cloned() else {
         return Ok(());
     };
     let compositing = linux_compositing_available();
-    let native_wayland = linux_uses_native_wayland(
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
-        std::env::var_os("GDK_BACKEND").as_deref(),
-    );
+    let native_wayland = linux_webkit::uses_wayland();
     let override_value = std::env::var_os("DBX_LINUX_FLOATING_FRAME");
     let current_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
-    // `apply_linux_webkit_rendering_workarounds` has already run, so this reflects both the
+    // `linux_webkit::configure` has already run, so this reflects both the
     // inherited environment and the driver-specific workarounds the app applied itself.
     let dmabuf_renderer_disabled =
-        linux_webkit_dmabuf_renderer_disabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
+        linux_webkit_switch_enabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
     let floating_frame = should_enable_linux_floating_frame(
         compositing,
         native_wayland,
@@ -363,7 +366,13 @@ fn create_linux_main_window(app: &tauri::App, floating_frame_enabled: bool) -> t
         // Read by index.html before first paint to draw the rounded, shadowed frame.
         builder = builder.initialization_script("window.__DBX_LINUX_FLOATING__ = true;");
     }
-    builder.build()?;
+    // Only the primary instance reaches setup. Arm after opening storage and
+    // immediately before WebKit can fail while creating the first window.
+    let attempt = trial.and_then(linux_webkit::Trial::begin);
+    let window = builder.build()?;
+    if let Some(attempt) = attempt {
+        attempt.watch(&window);
+    }
     Ok(())
 }
 
@@ -545,18 +554,15 @@ const LINUX_DMABUF_RENDERER_PCI_QUIRKS: &[LinuxDmabufRendererPciQuirk] = &[Linux
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn linux_nvidia_driver_from_state(
-    proprietary_control_exists: bool,
-    proprietary_proc_exists: bool,
+    nvidia_loaded: bool,
+    nvidia_node_available: bool,
     render_driver: Option<&str>,
     prime_render_offload: bool,
 ) -> LinuxNvidiaDriver {
-    // On hybrid laptops the proprietary module is loaded for the dGPU while the
-    // integrated GPU (i915/xe/amdgpu) drives the display and WebKit's renderer.
-    // Applying the NVIDIA workarounds there needlessly disables DMABuf and drops
-    // WebKitGTK to the slow shared-memory path (laggy scrolling everywhere).
-    let renders_on_nvidia =
-        prime_render_offload || render_driver.is_none_or(|driver| driver.eq_ignore_ascii_case("nvidia"));
-    if (proprietary_control_exists || proprietary_proc_exists) && renders_on_nvidia {
+    // An idle NVIDIA module alone says nothing about a known iGPU renderer.
+    if render_driver.is_some_and(|driver| driver.eq_ignore_ascii_case("nvidia"))
+        || ((nvidia_loaded || nvidia_node_available) && (prime_render_offload || render_driver.is_none()))
+    {
         LinuxNvidiaDriver::Proprietary
     } else if render_driver.is_some_and(|driver| driver.eq_ignore_ascii_case("nouveau")) {
         LinuxNvidiaDriver::Nouveau
@@ -671,39 +677,37 @@ fn linux_selected_device_has_dmabuf_quirk(
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_webkit_rendering_workarounds(
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LinuxWebkitRenderer {
+    Default,
+    Disabled,
+    CheckNvidia,
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_webkit_renderer(
     driver: LinuxNvidiaDriver,
     has_hardware_render_device: bool,
     selected_device: Option<&LinuxDrmRenderDevice>,
     uses_native_wayland: bool,
-) -> &'static [(&'static str, &'static str)] {
-    match driver {
-        LinuxNvidiaDriver::Proprietary => {
-            // NVIDIA's proprietary driver needs both DMABuf and explicit-sync
-            // workarounds to avoid blank windows and compositor failures.
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("__NV_DISABLE_EXPLICIT_SYNC", "1")]
-        }
-        LinuxNvidiaDriver::Nouveau => {
-            // WebKitGTK's DMABuf renderer can produce a fully black WebView on
-            // Nouveau while the DOM remains interactive.
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        }
-        LinuxNvidiaDriver::None if !has_hardware_render_device => {
-            // No hardware render device means Mesa can only render through
-            // llvmpipe. WebKitGTK's DMABuf compositing then drives llvmpipe's
-            // gallivm LLVM JIT, which can fail to materialize the compositing
-            // shaders (blank/white window on GPU-less VMs and servers), so
-            // disable the DMABuf renderer there as well.
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        }
-        LinuxNvidiaDriver::None if linux_selected_device_has_dmabuf_quirk(selected_device, uses_native_wayland) => {
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        }
-        LinuxNvidiaDriver::None => {
-            // AMD / Intel and other Mesa drivers keep DMABuf enabled to avoid
-            // unnecessary CPU usage and UI lag on Wayland.
-            &[]
-        }
+) -> LinuxWebkitRenderer {
+    // Nouveau can present a black window with a live DOM. Software-only
+    // devices can crash in llvmpipe's LLVM JIT during compositing.
+    if driver == LinuxNvidiaDriver::Nouveau
+        || !has_hardware_render_device
+        || linux_selected_device_has_dmabuf_quirk(selected_device, uses_native_wayland)
+    {
+        return LinuxWebkitRenderer::Disabled;
+    }
+    if driver != LinuxNvidiaDriver::Proprietary {
+        return LinuxWebkitRenderer::Default;
+    }
+    // A missing node, including an unmatched explicit path, cannot opt
+    // into an accelerated launch just because a new driver is installed.
+    if uses_native_wayland && selected_device.and_then(|d| d.driver.as_deref()) == Some("nvidia") {
+        LinuxWebkitRenderer::CheckNvidia
+    } else {
+        LinuxWebkitRenderer::Disabled
     }
 }
 
@@ -721,7 +725,7 @@ fn linux_appimage_requires_dmabuf_workaround(appimage: Option<&std::ffi::OsStr>)
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn linux_uses_native_wayland(
+fn linux_prefers_wayland(
     wayland_display: Option<&std::ffi::OsStr>,
     session_type: Option<&std::ffi::OsStr>,
     gdk_backend: Option<&std::ffi::OsStr>,
@@ -740,51 +744,6 @@ fn linux_uses_native_wayland(
             .next()
             .is_some_and(|backend| backend.trim().eq_ignore_ascii_case("wayland"))
     })
-}
-
-#[cfg(target_os = "linux")]
-fn apply_linux_webkit_rendering_workarounds() {
-    let render_devices = linux_drm_render_devices();
-    let appimage = std::env::var_os("APPIMAGE");
-    let explicit_device_file = std::env::var_os("WEBKIT_WEB_RENDER_DEVICE_FILE")
-        .filter(|path| !path.is_empty())
-        .map(std::path::PathBuf::from)
-        // Resolve stable /dev/dri/by-path links to the renderD* node used by sysfs.
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path));
-    let selected_device = linux_selected_drm_render_device(explicit_device_file.as_deref(), &render_devices);
-    let nvidia_driver = linux_nvidia_driver_from_state(
-        std::path::Path::new("/dev/nvidiactl").exists(),
-        std::path::Path::new("/proc/driver/nvidia/version").exists(),
-        selected_device.and_then(|device| device.driver.as_deref()),
-        std::env::var_os("__NV_PRIME_RENDER_OFFLOAD").is_some_and(|value| value == "1"),
-    );
-    let has_hardware_render_device =
-        render_devices.iter().any(|device| !linux_drm_driver_is_software_only(device.driver.as_deref()));
-    let uses_native_wayland = linux_uses_native_wayland(
-        std::env::var_os("WAYLAND_DISPLAY").as_deref(),
-        std::env::var_os("XDG_SESSION_TYPE").as_deref(),
-        std::env::var_os("GDK_BACKEND").as_deref(),
-    );
-    // AppImages bundle WebKitGTK/GTK but use the host EGL/GL stack. On some
-    // combinations, WebKit's DMABUF initialization aborts the WebProcess
-    // before it can fall back to software rendering. Keep this opt-out
-    // user-overridable and use the stable shared-memory renderer instead.
-    if linux_appimage_requires_dmabuf_workaround(appimage.as_deref())
-        && linux_webkit_environment_override(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref(), "1")
-            .is_some()
-    {
-        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
-    }
-    for (key, value) in linux_webkit_rendering_workarounds(
-        nvidia_driver,
-        has_hardware_render_device,
-        selected_device,
-        uses_native_wayland,
-    ) {
-        if let Some(value) = linux_webkit_environment_override(std::env::var_os(key).as_deref(), value) {
-            std::env::set_var(key, value);
-        }
-    }
 }
 
 pub(crate) fn is_workspace_window_label(label: &str) -> bool {
@@ -880,12 +839,21 @@ fn main_window_probe_state<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Stri
     )
 }
 
-fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+fn apply_main_window_decorations_and_maximize_guard<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
     if let Some(decorations) = native_window_decorations_override(std::env::consts::OS) {
-        if let Some(window) = app.get_webview_window("main") {
+        if window.is_decorated().ok() != Some(decorations) {
             let _ = window.set_decorations(decorations);
         }
     }
+    #[cfg(target_os = "windows")]
+    windows_maximize_bounds::install_for_webview_window(&window, true);
+}
+
+fn prepare_main_window_for_display<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    apply_main_window_decorations_and_maximize_guard(app);
     window_state_guard::enforce_main_window_bounds(app);
 }
 
@@ -1427,14 +1395,14 @@ mod tests {
         app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label, is_silenced_debug_log_target,
         linux_appimage_requires_dmabuf_workaround, linux_drm_driver_is_software_only,
         linux_drm_render_devices_from_paths, linux_nvidia_driver_from_state, linux_pci_id_from_sysfs_value,
-        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_dmabuf_renderer_disabled,
-        linux_webkit_environment_override, linux_webkit_rendering_workarounds, native_window_decorations_override,
+        linux_prefers_wayland, linux_selected_drm_render_device, linux_webkit_environment_override,
+        linux_webkit_renderer, linux_webkit_switch_enabled, native_window_decorations_override,
         run_shutdown_on_dedicated_thread, should_confirm_app_exit_request, should_enable_linux_floating_frame,
         should_enable_single_instance, should_fallback_to_native_quit, should_hide_window_before_exit,
         should_hide_window_on_close, should_route_linux_close_through_tray, should_setup_desktop_tray,
         should_show_main_window_after_setup, should_show_main_window_before_setup_tasks, startup_data_dir_mode,
         tray_menu_labels_for_locale, uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver,
-        WindowOwnershipState,
+        LinuxWebkitRenderer, WindowOwnershipState,
     };
     use crate::data_dir::DataDirMode;
     use std::ffi::OsStr;
@@ -1620,12 +1588,11 @@ mod tests {
     }
 
     #[test]
-    fn linux_webkit_dmabuf_renderer_disabled_mirrors_webkit_env_parsing() {
-        // WebKitGTK disables the DMABuf renderer for any value other than "0".
-        assert!(!linux_webkit_dmabuf_renderer_disabled(None));
-        assert!(!linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new("0"))));
+    fn linux_webkit_switches_accept_any_value_except_zero() {
+        assert!(!linux_webkit_switch_enabled(None));
+        assert!(!linux_webkit_switch_enabled(Some(OsStr::new("0"))));
         for value in ["1", "true", "", "yes", "00"] {
-            assert!(linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new(value))), "{value:?}");
+            assert!(linux_webkit_switch_enabled(Some(OsStr::new(value))), "{value:?}");
         }
     }
 
@@ -1990,23 +1957,17 @@ mod tests {
     }
 
     #[test]
-    fn applies_driver_specific_linux_webkit_rendering_workarounds() {
+    fn applies_driver_specific_linux_webkit_renderer() {
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::Proprietary, true, None, false),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1"), ("__NV_DISABLE_EXPLICIT_SYNC", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::Proprietary, true, None, false),
+            LinuxWebkitRenderer::Disabled
         );
-        assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::Nouveau, true, None, false),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        );
-        assert_eq!(linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, None, false), &[]);
+        assert_eq!(linux_webkit_renderer(LinuxNvidiaDriver::Nouveau, true, None, false), LinuxWebkitRenderer::Disabled);
+        assert_eq!(linux_webkit_renderer(LinuxNvidiaDriver::None, true, None, false), LinuxWebkitRenderer::Default);
         // Without any hardware render device (GPU-less VM / server) Mesa falls
         // back to llvmpipe, whose DMABuf compositing path can crash the WebKit
         // process.
-        assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, false, None, false),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
-        );
+        assert_eq!(linux_webkit_renderer(LinuxNvidiaDriver::None, false, None, false), LinuxWebkitRenderer::Disabled);
     }
 
     #[test]
@@ -2022,41 +1983,31 @@ mod tests {
         let mut strix_halo_without_driver = strix_halo.clone();
         strix_halo_without_driver.driver = None;
         let adjacent_amd = drm_pci_render_device("/dev/dri/renderD128", "amdgpu", true, 0x1002, 0x1587);
-        let native_wayland =
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), None);
+        let native_wayland = linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), None);
         assert!(native_wayland);
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
+            LinuxWebkitRenderer::Disabled
         );
         assert_eq!(
-            linux_webkit_rendering_workarounds(
-                LinuxNvidiaDriver::None,
-                true,
-                Some(&strix_halo_without_driver),
-                native_wayland,
-            ),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo_without_driver), native_wayland),
+            LinuxWebkitRenderer::Disabled
         );
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(&adjacent_amd), native_wayland),
-            &[]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&adjacent_amd), native_wayland),
+            LinuxWebkitRenderer::Default
         );
 
         for native_wayland in [
-            linux_uses_native_wayland(
-                Some(OsStr::new("wayland-0")),
-                Some(OsStr::new("wayland")),
-                Some(OsStr::new("x11")),
-            ),
-            linux_uses_native_wayland(None, Some(OsStr::new("wayland")), None),
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), None, None),
-            linux_uses_native_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("x11")), None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("wayland")), Some(OsStr::new("x11"))),
+            linux_prefers_wayland(None, Some(OsStr::new("wayland")), None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), None, None),
+            linux_prefers_wayland(Some(OsStr::new("wayland-0")), Some(OsStr::new("x11")), None),
         ] {
             assert!(!native_wayland);
             assert_eq!(
-                linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
-                &[]
+                linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(&strix_halo), native_wayland),
+                LinuxWebkitRenderer::Default
             );
         }
     }
@@ -2068,17 +2019,23 @@ mod tests {
             drm_pci_render_device("/dev/dri/renderD129", "amdgpu", false, 0x1002, 0x1586),
         ];
         let default_device = linux_selected_drm_render_device(None, &devices).unwrap();
-        assert_eq!(linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, Some(default_device), true), &[]);
+        assert_eq!(
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, Some(default_device), true),
+            LinuxWebkitRenderer::Default
+        );
 
         let explicit_device = linux_selected_drm_render_device(Some(Path::new("/dev/dri/renderD129")), &devices);
         assert_eq!(
-            linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, explicit_device, true),
-            &[("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, explicit_device, true),
+            LinuxWebkitRenderer::Disabled
         );
 
         let unmatched_device = linux_selected_drm_render_device(Some(Path::new("/dev/dri/renderD130")), &devices);
         assert!(unmatched_device.is_none());
-        assert_eq!(linux_webkit_rendering_workarounds(LinuxNvidiaDriver::None, true, unmatched_device, true), &[]);
+        assert_eq!(
+            linux_webkit_renderer(LinuxNvidiaDriver::None, true, unmatched_device, true),
+            LinuxWebkitRenderer::Default
+        );
     }
 
     #[test]
@@ -2086,9 +2043,9 @@ mod tests {
         let display = Some(OsStr::new("wayland-0"));
         let session = Some(OsStr::new("wayland"));
 
-        assert!(linux_uses_native_wayland(display, session, None));
-        assert!(linux_uses_native_wayland(display, session, Some(OsStr::new("wayland"))));
-        assert!(!linux_uses_native_wayland(display, session, Some(OsStr::new("x11,wayland,*"))));
+        assert!(linux_prefers_wayland(display, session, None));
+        assert!(linux_prefers_wayland(display, session, Some(OsStr::new("wayland"))));
+        assert!(!linux_prefers_wayland(display, session, Some(OsStr::new("x11,wayland,*"))));
     }
 
     #[test]
@@ -2156,6 +2113,12 @@ pub fn run() {
     let context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
     webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
+
+    let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
+    let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
+    // Set process-wide EGL/WebKit variables before starting Tokio worker threads.
+    #[cfg(target_os = "linux")]
+    let linux_gpu_trial = linux_webkit::configure(&data_dir_resolution.data_dir);
 
     // Metadata/completion command chains nest very large async futures and can
     // exhaust tokio's default 2 MiB worker stack, which aborts the process with
@@ -2235,13 +2198,8 @@ pub fn run() {
     // This must run before `Builder::default().build()` because wry reads the
     // WebView2 environment variables during window creation.
     startup_recovery::run_profile_pre_tauri_hooks();
-    #[cfg(target_os = "linux")]
-    apply_linux_webkit_rendering_workarounds();
-
     let startup_begin = Instant::now();
 
-    let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
-    let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
     data_dir_resolution.prepare().expect("Failed to prepare app data dir");
     let instance_secret = data_dir_resolution.single_instance_secret();
     let window_state_filename = if data_dir_resolution.uses_custom_data_dir() {
@@ -2346,6 +2304,13 @@ pub fn run() {
         .manage(promoted_build::PromotedBuildState::new())
         .on_page_load(|webview, payload| {
             if payload.event() == PageLoadEvent::Started {
+                #[cfg(target_os = "windows")]
+                if let Some(window) = webview.app_handle().get_webview_window(webview.label()) {
+                    let force_undecorated = is_workspace_window_label(webview.label())
+                        || webview.label().starts_with("detached-tab-")
+                        || webview.label().starts_with("plugin-floating-");
+                    windows_maximize_bounds::install_for_webview_window(&window, force_undecorated);
+                }
                 // A renderer that loads a page again (including a WebView2 crash
                 // recovery reload) never runs the previous renderer's unmount
                 // cleanup, so its observation interest is released here before
@@ -2370,6 +2335,10 @@ pub fn run() {
             append_startup_probe(format!("setup entered after {:?}", startup_begin.elapsed()));
             #[cfg(not(target_os = "linux"))]
             {
+                // Apply undecorated style and install the Windows WM_GETMINMAXINFO
+                // work-area guard before restoring a previously maximized window so
+                // startup maximization never overflows onto the taskbar.
+                apply_main_window_decorations_and_maximize_guard(app.handle());
                 window_state_guard::restore_main_window_state(app.handle());
                 window_state_guard::track_main_window_geometry(app.handle());
 
@@ -2436,9 +2405,9 @@ pub fn run() {
             let migration_gate = Arc::new(migration_gate::MigrationGate::new(migration_ready));
             app.manage(migration_gate.clone());
             let desktop_settings = tauri::async_runtime::block_on(storage.load_desktop_settings()).unwrap_or_default();
-            // The app menu — and with it the About panel metadata — is built
-            // before storage exists, so hand the stored marker over now.
-            #[cfg(target_os = "macos")]
+            // Restore the native About version or Windows uninstall entry
+            // even when the next update check is offline.
+            #[cfg(any(target_os = "macos", windows))]
             {
                 let stored_promotion = tauri::async_runtime::block_on(storage.load_promoted_build()).unwrap_or(None);
                 promoted_build::apply_stored_promotion(app.handle(), stored_promotion);
@@ -2447,7 +2416,7 @@ pub fn run() {
             {
                 // Transparency must be chosen before creating the native window. Read the saved
                 // preference first so a disabled frame is never briefly shown during startup.
-                create_linux_main_window(app, desktop_settings.linux_floating_frame_enabled)?;
+                create_linux_main_window(app, desktop_settings.linux_floating_frame_enabled, linux_gpu_trial)?;
                 window_state_guard::restore_main_window_state(app.handle());
                 window_state_guard::track_main_window_geometry(app.handle());
 
@@ -2791,6 +2760,8 @@ pub fn run() {
             commands::app_settings::update_app_appearance_settings,
             commands::app_settings::set_app_locale,
             commands::app_settings::set_promoted_build,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::get_x11_clipboard_text_limit,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -2897,6 +2868,7 @@ pub fn run() {
             commands::salesforce_oauth::salesforce_oauth_password_login,
             commands::salesforce_oauth::salesforce_current_user,
             commands::connection::connect_db,
+            commands::connection::connect_db_with_info,
             commands::connection::connection_final_proxy_port,
             commands::connection::disconnect_db,
             commands::connection::close_database_connection,
@@ -3065,6 +3037,7 @@ pub fn run() {
             commands::query::build_duplicate_table_structure_sql,
             commands::query::build_copy_table_data_sql,
             commands::query::build_executable_object_source_statements,
+            commands::query::build_new_object_source_statements,
             commands::query::validate_oracle_executable_object_source,
             commands::query::prepare_oracle_trigger_sql,
             commands::query::fingerprint_oracle_routine_object_source,
@@ -3672,6 +3645,10 @@ pub fn run() {
                     api.prevent_exit();
                     request_app_close(app_handle, "quit");
                 } else {
+                    #[cfg(target_os = "linux")]
+                    if matches!(*code, None | Some(0) | Some(tauri::RESTART_EXIT_CODE)) {
+                        linux_webkit::cancel_on_clean_exit(app_handle);
+                    }
                     // Restart exits and the no-frontend native quit bypass
                     // `complete_app_close`, so hide the window here too; the
                     // shutdown below gives WindowServer time to remove it.

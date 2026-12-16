@@ -15,7 +15,7 @@
   <p>
 		<a href="https://trendshift.io/repositories/26775?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-26775" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/26775" alt="t8y2%2Fdbx | Trendshift" width="250" height="55"/></a>
     <a href="https://hellogithub.com/repository/t8y2/dbx" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=7f74ffda697241bf996e17e1b0900a21&claim_uid=p0UjnC1TLtyvWSx" alt="Featured｜HelloGitHub" style="width: 250px; height: 54px;" width="250" height="54" /></a>
-	<a href="https://www.producthunt.com/products/dbx/launches/dbx?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-dbx" target="_blank" rel="noopener noreferrer"><img alt="DBX - Lightweight open-source database manager built with Rust | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1136811&amp;theme=light&amp;t=1780979717555"></a>
+	<a href="https://atomgit.com/t8y2/dbx" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/dbx/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
 	  </p>
   <p>
     <img src="https://img.shields.io/badge/MySQL-4479A1?logo=mysql&logoColor=white" />
@@ -82,17 +82,6 @@
 <table>
   <tr>
     <td align="center" valign="middle" width="200">
-      <a href="https://www.jumpserver.org/" target="_blank">
-        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
-      </a>
-    </td>
-    <td>
-      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
-      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" valign="middle" width="200">
       <a href="https://www.rainyun.com/MTE5Mjc4Ng==_" target="_blank">
         <img src="docs/public/sponsors/rainyun-card.png" alt="雨云" width="175" />
       </a>
@@ -151,13 +140,13 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
-      <a href="https://mate.vip/ee/" target="_blank">
-        <img src="docs/public/sponsors/taiyi-card.png" alt="太一企业版" width="175" />
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
+        <img src="docs/public/sponsors/shengsuanyun-card.png" alt="胜算云" width="175" />
       </a>
     </td>
     <td>
-      太一智能体企业版是面向央国企的私有化智能体平台，采用“1+N+N”架构：1 个平台、N 个终端、N 个场景。<strong>可信</strong>：Java 微服务架构，私有化部署，全程留痕可审计。<strong>可控</strong>：关键操作人工审批，资料按密级管理。<strong>可达</strong>：按单位模板直接生成公文、台账和汇报材料。<strong>可复制</strong>：场景方案包化交付，便于推广和二次开发。欢迎预约演示，或在 GitHub 搜索 MateClaw。
-      <a href="https://mate.vip/ee/" target="_blank">访问太一企业版</a>
+      胜算云（Shengsuanyun）是 AI 规模化执行平台，企业级网关一站式接入全球 300+ 主流大模型，兼容 OpenAI、Anthropic、Gemini 协议。通过 DBX 专属渠道注册，即享 7 元新人体验额度。
+      <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">访问胜算云</a>
     </td>
   </tr>
   <tr>
@@ -187,6 +176,17 @@
 ## 🤝 合作伙伴
 
 <table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.jumpserver.org/" target="_blank">
+        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
+      </a>
+    </td>
+    <td>
+      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
+      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
+    </td>
+  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://1panel.cn/" target="_blank">

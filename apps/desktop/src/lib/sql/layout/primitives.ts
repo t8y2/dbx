@@ -1,6 +1,6 @@
 import type { AstNode, CaseExpressionNode, ClauseNode, KeywordNode, LimitClauseNode, ParenthesisNode, SetOperationNode } from "sql-formatter/dist/esm/parser/ast.js";
 import type { SqlLayoutRenderers } from "./internals";
-import type { SqlFormatterSettings } from "../sqlFormatterConfig";
+import type { SqlFormatterCaseWhenLayout, SqlFormatterSettings } from "../sqlFormatterConfig";
 import { clauseRuleContext, hasRuleLineBreak, ruleLogicalNewline } from "./rules";
 
 /**
@@ -57,6 +57,8 @@ export interface SqlLayoutOptions {
    * indented on the next line (`layoutStyle: "clauseNewline"`).
    */
   clauseOnOwnLine: boolean;
+  /** How `CASE WHEN ... THEN / ELSE` branches are laid out. */
+  caseWhenLayout: SqlFormatterCaseWhenLayout;
   /** Whether the terminating semicolon is placed on its own line. */
   newlineBeforeSemicolon: boolean;
 }
@@ -306,6 +308,7 @@ function containsComments(value: unknown, seen = new Set<object>()): boolean {
  * one-field-per-line rule as every other SELECT item.
  */
 function renderCompactCaseExpression(ctx: SqlLayoutContext, node: CaseExpressionNode, width: number): string | null {
+  if (ctx.options.caseWhenLayout !== "auto") return null;
   if (containsComments(node)) return null;
 
   const parts: string[] = [keywordText(node.caseKw, ctx)];

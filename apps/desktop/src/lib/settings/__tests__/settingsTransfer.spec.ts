@@ -727,6 +727,22 @@ describe("settingsTransfer", () => {
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
   });
 
+  it("imports older formatter backups missing caseWhenLayout and preserves explicit values", () => {
+    const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
+    delete legacy.caseWhenLayout;
+    const legacyResult = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
+    expect(legacyResult.ok).toBe(true);
+    if (legacyResult.ok) expect(legacyResult.value.editorSettings.sqlFormatter?.caseWhenLayout).toBe("auto");
+
+    const inlineFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "inline" as const };
+    const inlineResult = parseSettingsTransferFile(fileWith({ sqlFormatter: inlineFormatter }));
+    expect(inlineResult.ok).toBe(true);
+    if (inlineResult.ok) expect(inlineResult.value.editorSettings.sqlFormatter).toEqual(inlineFormatter);
+
+    const invalidResult = parseSettingsTransferFile(fileWith({ sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "compact" } }));
+    expect(invalidResult.ok).toBe(false);
+  });
+
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {
     const overrides = { postgres: { substitution: true }, oracle: { substitution: false } };
     const result = parseSettingsTransferFile(fileWith({ sqlVariableSyntaxOverrides: overrides }));

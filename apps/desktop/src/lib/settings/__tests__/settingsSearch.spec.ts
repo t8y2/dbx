@@ -456,6 +456,7 @@ describe("settings search", () => {
       { titleKey: "settings.sqlFormatterLogicalOperatorNewline", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterCommaPosition", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterFromClauseLayout", category: "formatter", targetId: "formatter" },
+      { titleKey: "settings.sqlFormatterCaseWhenLayout", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterExpressionWidth", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterLinesBetweenQueries", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterPreserveEmptyLines", category: "formatter", targetId: "formatter" },
@@ -507,5 +508,17 @@ describe("settings search", () => {
   it("indexes the clauseNewline option under the SQL formatter layout style entry", () => {
     const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
     expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
+  });
+
+  it("indexes the CASE WHEN layout option and all of its choices under the SQL formatter group", () => {
+    const caseWhenDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-case-when-layout");
+    expect(caseWhenDef).toEqual({
+      id: "formatter-case-when-layout",
+      category: "formatter",
+      titleKey: "settings.sqlFormatterCaseWhenLayout",
+      targetId: "formatter",
+      route: { formatterMode: "form" },
+      keywordKeys: ["settings.sqlFormatterCaseWhenAuto", "settings.sqlFormatterCaseWhenInline", "settings.sqlFormatterCaseWhenNewLine"],
+    });
   });
 });

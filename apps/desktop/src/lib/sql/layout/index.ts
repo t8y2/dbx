@@ -1,5 +1,5 @@
 import type { DialectOptions } from "sql-formatter/dist/esm/dialect.js";
-import { createRenderers, loadEngine, type SqlFormatterEngine, type SqlFormatterParamValues } from "./internals";
+import { createCaseWhenExpressionFormatterClass, createRenderers, loadEngine, type SqlFormatterEngine, type SqlFormatterParamValues } from "./internals";
 import { printSqlLayout, type SqlLayoutOptions } from "./printer";
 import { formatTabularRightFirstKeywordStatements } from "./tabularFirstKeyword";
 
@@ -22,6 +22,7 @@ export const DEFAULT_SQL_LAYOUT_OPTIONS: SqlLayoutOptions = {
   fromClauseSourceOnSameLine: true,
   clauseOnOwnLine: false,
   commaPosition: "after",
+  caseWhenLayout: "auto",
   newlineBeforeSemicolon: false,
 };
 
@@ -77,13 +78,63 @@ export async function formatSqlLayout(request: SqlLayoutRequest): Promise<string
   try {
     const statements = engine.parse(request.sql, dialect, (cfg.paramTypes as Record<string, unknown>) ?? {});
     return printSqlLayout(statements, {
-      renderers: createRenderers(engine, dialect, cfg, new engine.Params(cfg.params as SqlFormatterParamValues), options.indentWidth),
+      renderers: createRenderers(engine, dialect, cfg, new engine.Params(cfg.params as SqlFormatterParamValues), options.indentWidth, options.caseWhenLayout),
       options,
       onelineClauses: dialect.formatOptions.onelineClauses,
     });
   } catch {
     // Parse failures are the formatter's normal "not supported yet" signal; the
     // caller degrades to sql-formatter's own output or to the original text.
+    return null;
+  }
+}
+
+function classicIndentString(cfg: Record<string, unknown>): string {
+  if (cfg.indentStyle === "tabularLeft" || cfg.indentStyle === "tabularRight") return " ".repeat(10);
+  if (cfg.useTabs) return "\t";
+  return " ".repeat(Math.max(1, typeof cfg.tabWidth === "number" ? cfg.tabWidth : 2));
+}
+
+/**
+ * Formats `sql` with sql-formatter's classic/tabular layout while honouring an
+ * explicit DBX `caseWhenLayout` override (`inline` or `newLine`).
+ *
+ * Returns `null` when `caseWhenLayout` is `"auto"`, when sql-formatter's
+ * internals are unavailable, or when parsing fails, so callers fall back to the
+ * public `format()` API.
+ */
+export async function formatSqlClassicCaseLayout(request: SqlLayoutRequest): Promise<string | null> {
+  const caseWhenLayout = request.options?.caseWhenLayout ?? "auto";
+  if (caseWhenLayout === "auto") return null;
+
+  const engine = await loadEngine();
+  if (!engine) return null;
+
+  const dialect = dialectFor(engine, request);
+  const cfg = request.cfg;
+  const params = new engine.Params(cfg.params as SqlFormatterParamValues);
+  const linesBetweenQueries = typeof cfg.linesBetweenQueries === "number" ? cfg.linesBetweenQueries : 1;
+  const newlineBeforeSemicolon = Boolean(cfg.newlineBeforeSemicolon);
+  const indent = classicIndentString(cfg);
+
+  try {
+    const statements = engine.parse(request.sql, dialect, (cfg.paramTypes as Record<string, unknown>) ?? {});
+    const FormatterClass = createCaseWhenExpressionFormatterClass(engine, caseWhenLayout);
+    const rendered = statements.map((statement) => {
+      const layout = new FormatterClass({
+        cfg,
+        dialectCfg: dialect.formatOptions,
+        params,
+        layout: new engine.Layout(new engine.Indentation(indent)),
+      }).format(statement.children);
+      if (statement.hasSemicolon) {
+        if (newlineBeforeSemicolon) layout.add(engine.WS.NEWLINE, ";");
+        else layout.add(engine.WS.NO_NEWLINE, ";");
+      }
+      return layout.toString();
+    });
+    return rendered.join("\n".repeat(linesBetweenQueries + 1)).trimEnd();
+  } catch {
     return null;
   }
 }
@@ -102,7 +153,7 @@ export async function formatSqlTabularRightFirstKeyword(request: SqlLayoutReques
   const dialect = dialectFor(engine, request);
   try {
     const statements = engine.parse(request.sql, dialect, (request.cfg.paramTypes as Record<string, unknown>) ?? {});
-    return formatTabularRightFirstKeywordStatements(engine, dialect, request.cfg, statements);
+    return formatTabularRightFirstKeywordStatements(engine, dialect, request.cfg, statements, request.options?.caseWhenLayout ?? "auto");
   } catch {
     return null;
   }

@@ -7,7 +7,10 @@ mod store;
 mod tests;
 
 pub use models::{BackupConfig, BackupFile, BackupRun, BackupSchedule, BackupTableTarget, Migration, RunRequest};
-pub use service::{BackupCommand, BackupService, IMPORTED_SOURCE};
+pub use service::{
+    backup_file_fingerprint, ensure_backup_file_settled, is_backup_file_settled, BackupCommand, BackupFileFingerprint,
+    BackupService, IMPORTED_SOURCE, LOCAL_BACKUP_STABILITY_WINDOW,
+};
 pub use store::{BackupSnapshot, BackupStore};
 
 /// Metadata and export command chains nest very large async futures - a single

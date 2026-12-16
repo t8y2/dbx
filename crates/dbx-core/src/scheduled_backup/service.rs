@@ -5,6 +5,7 @@ use std::{
     collections::HashSet,
     path::{Component, Path, PathBuf},
     sync::Arc,
+    time::{Duration, SystemTime},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -30,9 +31,53 @@ pub enum BackupCommand {
 /// Source of history entries for backup files created outside DBX, such as Navicat `.nb3` archives.
 pub const IMPORTED_SOURCE: &str = "imported";
 pub const LOCAL_DISCOVERED_ID_PREFIX: &str = "local-";
+/// Minimum quiet period since a backup file's last modification before DBX exposes
+/// it in local discovery or allows restoring it (avoids acting on half-copied files).
+pub const LOCAL_BACKUP_STABILITY_WINDOW: Duration = Duration::from_secs(5);
 const MAX_DISCOVERY_DEPTH: usize = 6;
 const MAX_DISCOVERY_ENTRIES: usize = 5_000;
 const MAX_DISCOVERED_BACKUPS: usize = 500;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupFileFingerprint {
+    pub size_bytes: u64,
+    pub modified_ns: i64,
+}
+
+/// Captures `(size_bytes, modified_ns)` so restore execution can verify the file
+/// was not modified or replaced after preview.
+pub fn backup_file_fingerprint(metadata: &std::fs::Metadata) -> Result<BackupFileFingerprint, String> {
+    let modified = metadata.modified().map_err(|e| format!("Failed to read backup modification time: {e}"))?;
+    let modified_ns = match modified.duration_since(std::time::UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos().min(i64::MAX as u128) as i64,
+        Err(error) => -(error.duration().as_nanos().min(i64::MAX as u128) as i64),
+    };
+    Ok(BackupFileFingerprint { size_bytes: metadata.len(), modified_ns })
+}
+
+/// Returns `true` only when the file's mtime is at least `min_age` older than `now`.
+/// Future timestamps (clock skew or concurrent writes) are treated as unsettled.
+pub fn is_backup_file_settled(metadata: &std::fs::Metadata, now: SystemTime, min_age: Duration) -> bool {
+    if min_age.is_zero() {
+        return true;
+    }
+    let Ok(modified) = metadata.modified() else {
+        return false;
+    };
+    now.duration_since(modified).is_ok_and(|age| age >= min_age)
+}
+
+pub fn ensure_backup_file_settled(
+    metadata: &std::fs::Metadata,
+    now: SystemTime,
+    min_age: Duration,
+) -> Result<(), String> {
+    if is_backup_file_settled(metadata, now, min_age) {
+        Ok(())
+    } else {
+        Err("Backup file was modified too recently and may still be copying; wait a few seconds and try again".into())
+    }
+}
 
 pub(crate) fn is_supported_backup_file_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -219,6 +264,15 @@ impl BackupService {
     }
 
     async fn discover_local_runs(&self, existing_runs: &[BackupRun]) -> Result<Vec<BackupRun>, String> {
+        self.discover_local_runs_at(existing_runs, SystemTime::now(), true).await
+    }
+
+    pub(crate) async fn discover_local_runs_at(
+        &self,
+        existing_runs: &[BackupRun],
+        now: SystemTime,
+        require_settled: bool,
+    ) -> Result<Vec<BackupRun>, String> {
         let dismissed = self.store.dismissed_local_backups().await?;
         let mut known_paths = HashSet::new();
         for run in existing_runs {
@@ -288,6 +342,9 @@ impl BackupService {
                         continue;
                     }
                     if !metadata.is_file() || !is_supported_backup_file_name(file_name) {
+                        continue;
+                    }
+                    if require_settled && !is_backup_file_settled(&metadata, now, LOCAL_BACKUP_STABILITY_WINDOW) {
                         continue;
                     }
                     let Ok(canonical) = path.canonicalize() else {
@@ -366,22 +423,32 @@ impl BackupService {
     }
 
     pub async fn file(&self, id: &str, index: usize) -> Result<PathBuf, String> {
+        self.file_at(id, index, SystemTime::now()).await
+    }
+
+    pub(crate) async fn file_at(&self, id: &str, index: usize, now: SystemTime) -> Result<PathBuf, String> {
         let snapshot = self.store.snapshot().await?;
         if let Some(run) = snapshot.runs.iter().find(|r| r.id == id && r.status == "success") {
             let file = run.files.get(index).ok_or("Backup file not found")?;
-            return self.checked_file(run, Path::new(&file.file_path)).await;
+            return self.checked_file_at(run, Path::new(&file.file_path), Some(now)).await;
         }
         if id.starts_with(LOCAL_DISCOVERED_ID_PREFIX) {
-            let discovered = self.discover_local_runs(&snapshot.runs).await?;
+            // Locate even freshly modified files so `checked_file_at` reports the stability error directly.
+            let discovered = self.discover_local_runs_at(&snapshot.runs, now, false).await?;
             if let Some(run) = discovered.iter().find(|r| r.id == id && r.status == "success") {
                 let file = run.files.get(index).ok_or("Backup file not found")?;
-                return self.checked_file(run, Path::new(&file.file_path)).await;
+                return self.checked_file_at(run, Path::new(&file.file_path), Some(now)).await;
             }
         }
         Err("Completed backup not found".into())
     }
 
-    async fn checked_file(&self, run: &BackupRun, path: &Path) -> Result<PathBuf, String> {
+    async fn checked_file_at(
+        &self,
+        run: &BackupRun,
+        path: &Path,
+        require_settled_at: Option<SystemTime>,
+    ) -> Result<PathBuf, String> {
         let root = self.validate_destination(&run.destination_directory)?;
         crate::database_export::verify_export_destination_identity(&self.state, Path::new(&run.destination_directory))
             .await?;
@@ -418,6 +485,9 @@ impl BackupService {
         if !is_supported_backup_file_name(&name) {
             return Err("Not a SQL backup file".into());
         }
+        if let Some(now) = require_settled_at {
+            ensure_backup_file_settled(&metadata, now, LOCAL_BACKUP_STABILITY_WINDOW)?;
+        }
         Ok(resolved)
     }
 
@@ -440,7 +510,7 @@ impl BackupService {
                 errors.push("File ownership could not be confirmed after interruption; inspect the file before removing it manually".into());
                 continue;
             }
-            match self.checked_file(run, path).await {
+            match self.checked_file_at(run, path, None).await {
                 Ok(path) => match tokio::fs::remove_file(&path).await {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                         retained.push(file.clone());
@@ -549,13 +619,9 @@ fn local_discovered_run_id(relative_path: &str) -> String {
 }
 
 fn file_signature(metadata: &std::fs::Metadata) -> DismissedLocalFile {
-    let modified_ns = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    DismissedLocalFile { modified_ns, size_bytes: metadata.len() }
+    let fingerprint = backup_file_fingerprint(metadata)
+        .unwrap_or(BackupFileFingerprint { size_bytes: metadata.len(), modified_ns: 0 });
+    DismissedLocalFile { modified_ns: fingerprint.modified_ns, size_bytes: fingerprint.size_bytes }
 }
 
 fn canonical_file_signature(path: &Path) -> Option<(String, DismissedLocalFile)> {

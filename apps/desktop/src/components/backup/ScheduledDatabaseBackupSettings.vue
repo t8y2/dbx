@@ -851,7 +851,7 @@ async function revealBackup(file: DatabaseBackupFile) {
   }
 }
 
-const BACKUP_FILE_FILTERS = [{ name: "Database backup", extensions: ["sql", "gz", "nb3"] }];
+const BACKUP_FILE_FILTERS = [{ name: "Database backup", extensions: ["sql", "gz", "zip", "nb3"] }];
 
 async function pickBackupFiles(multiple: boolean): Promise<string[]> {
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -893,7 +893,7 @@ const pendingDeleteMessage = computed(() => {
 
 async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
   try {
-    const prepared = desktop ? file.filePath : await api.prepareDatabaseBackupRestore(run.id, run.files.indexOf(file));
+    const prepared = await api.prepareDatabaseBackupRestore(run.id, run.files.indexOf(file));
     connectionStore.sqlFileSource = {
       connectionId: run.connectionId,
       database: file.database,

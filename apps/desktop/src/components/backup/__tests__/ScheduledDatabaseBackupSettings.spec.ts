@@ -389,7 +389,7 @@ describe("ScheduledDatabaseBackupSettings schedule dialog", () => {
   it.each([true, false])("restores with the correct desktop=%s source", async (desktop) => {
     mocks.desktop = desktop;
     const preview = { fileName: "backup.sql", filePath: "/server/tmp/sql_file/restore-token/backup.sql", preview: "SELECT 1;", sizeBytes: 9, canExecuteWithoutSelectedDatabase: true, cleanupToken: "restore-token" };
-    mocks.prepareDatabaseBackupRestore.mockResolvedValue(preview);
+    mocks.prepareDatabaseBackupRestore.mockResolvedValue(desktop ? "/backups/backup.sql" : preview);
     mocks.runs.push({
       id: "restore-run",
       scheduleName: "Nightly",
@@ -405,9 +405,8 @@ describe("ScheduledDatabaseBackupSettings schedule dialog", () => {
     await flush();
     buttonWithText(String(i18n.global.t("databaseBackup.restore"))).click();
     await flush();
+    expect(mocks.prepareDatabaseBackupRestore).toHaveBeenCalledWith("restore-run", 0);
     expect(mocks.sqlFileSource).toEqual({ connectionId: "mysql-1", database: "app", ...(desktop ? { filePath: "/backups/backup.sql" } : { preview }) });
-    if (desktop) expect(mocks.prepareDatabaseBackupRestore).not.toHaveBeenCalled();
-    else expect(mocks.prepareDatabaseBackupRestore).toHaveBeenCalledWith("restore-run", 0);
   });
 
   it("restores a discovered local backup on the web and formats backend restore errors", async () => {

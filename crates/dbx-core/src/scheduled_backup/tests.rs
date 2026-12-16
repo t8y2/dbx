@@ -165,6 +165,11 @@ async fn service(dir: &std::path::Path, root: Option<std::path::PathBuf>) -> Bac
     BackupService::new(Arc::new(crate::connection::AppState::new(storage)), dir, root)
 }
 
+fn settle_file(path: &std::path::Path) {
+    let settled = std::time::SystemTime::now() - LOCAL_BACKUP_STABILITY_WINDOW - Duration::from_secs(5);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(settled).unwrap();
+}
+
 #[tokio::test]
 async fn web_rejects_external_directories_and_untrusted_history_import() {
     let dir = tempfile::tempdir().unwrap();
@@ -189,8 +194,10 @@ async fn deletion_only_removes_recorded_files_within_the_backup_root() {
     let service = service(dir.path(), Some(root.clone())).await;
     let inside = root.join("test.sql");
     std::fs::write(&inside, "SELECT 1;").unwrap();
+    settle_file(&inside);
     let outside = dir.path().join("outside.sql");
     std::fs::write(&outside, "keep").unwrap();
+    settle_file(&outside);
     let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
     service.store.claim().await.unwrap();
     run.status = "success".into();
@@ -230,6 +237,7 @@ async fn imported_backups_restore_from_their_folder_and_are_never_deleted() {
     std::fs::create_dir(&downloads).unwrap();
     let dump = downloads.join("before-upgrade.sql.gz");
     std::fs::write(&dump, "not inspected").unwrap();
+    settle_file(&dump);
     let import = |path: &std::path::Path| BackupCommand::Import { files: vec![path.to_string_lossy().into_owned()] };
 
     let imported = service.command(import(&dump)).await.unwrap();
@@ -281,6 +289,7 @@ async fn imported_navicat_archives_record_their_source_and_web_imports_stay_in_t
 
     let archive = root.join("navicat.nb3");
     write_archive(&archive);
+    settle_file(&archive);
     let files = vec![archive.to_string_lossy().into_owned()];
     let imported = service.command(BackupCommand::Import { files }).await.unwrap();
     let run: BackupRun = serde_json::from_value(imported[0].clone()).unwrap();
@@ -351,6 +360,7 @@ async fn snapshot_discovers_manually_placed_backups_deduplicates_and_blocks_syml
 
     for path in [&recorded, &top_gz, &nested_sql, &zip_pkg, &hidden, &ignored_txt, &outside, &outside_dir_sql] {
         std::fs::write(path, "SELECT 1;").unwrap();
+        settle_file(path);
     }
     #[cfg(unix)]
     {
@@ -417,6 +427,7 @@ async fn discovered_local_backups_support_desktop_default_backups_dir_without_cr
     std::fs::create_dir(&default_backups).unwrap();
     let prod_gz = default_backups.join("prod_backup.sql.gz");
     std::fs::write(&prod_gz, "dummy").unwrap();
+    settle_file(&prod_gz);
 
     let populated = service.command(BackupCommand::Snapshot).await.unwrap();
     let runs: Vec<BackupRun> = serde_json::from_value(populated["runs"].clone()).unwrap();
@@ -432,6 +443,7 @@ async fn deleting_discovered_local_backup_preserves_file_and_rediscovers_after_r
     std::fs::create_dir(&root).unwrap();
     let prod_gz = root.join("prod_385mb.sql.gz");
     std::fs::write(&prod_gz, "v1-payload").unwrap();
+    settle_file(&prod_gz);
 
     let service = service(dir.path(), Some(root.clone())).await;
     let initial = service.command(BackupCommand::Snapshot).await.unwrap();
@@ -446,8 +458,9 @@ async fn deleting_discovered_local_backup_preserves_file_and_rediscovers_after_r
     let runs: Vec<BackupRun> = serde_json::from_value(after_delete["runs"].clone()).unwrap();
     assert!(runs.is_empty());
 
-    // Replacing the file on disk with a new dump (different size/mtime) rediscovers it automatically.
+    // Replacing the file on disk with a new dump (different size/mtime) rediscovers it once settled.
     std::fs::write(&prod_gz, "v2-payload-replaced-content").unwrap();
+    settle_file(&prod_gz);
     let after_replace = service.command(BackupCommand::Snapshot).await.unwrap();
     let runs: Vec<BackupRun> = serde_json::from_value(after_replace["runs"].clone()).unwrap();
     assert_eq!(runs.len(), 1);
@@ -461,6 +474,7 @@ async fn renaming_discovered_local_backup_persists_name_and_deletion_still_prese
     std::fs::create_dir(&root).unwrap();
     let prod_gz = root.join("prod.sql.gz");
     std::fs::write(&prod_gz, "SELECT 1;").unwrap();
+    settle_file(&prod_gz);
 
     let service = service(dir.path(), Some(root.clone())).await;
     let initial = service.command(BackupCommand::Snapshot).await.unwrap();
@@ -482,6 +496,68 @@ async fn renaming_discovered_local_backup_persists_name_and_deletion_still_prese
     let after_delete = service.command(BackupCommand::Snapshot).await.unwrap();
     let runs: Vec<BackupRun> = serde_json::from_value(after_delete["runs"].clone()).unwrap();
     assert!(runs.is_empty());
+}
+
+#[tokio::test]
+async fn fresh_local_backups_are_skipped_by_discovery_and_rejected_on_restore_until_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    let copying = root.join("in-progress.sql.gz");
+    std::fs::write(&copying, "partial").unwrap();
+    let mtime = std::fs::metadata(&copying).unwrap().modified().unwrap();
+
+    let service = service(dir.path(), Some(root.clone())).await;
+    // Unsettled file must not appear as a completed local backup.
+    assert!(service.discover_local_runs_at(&[], mtime, true).await.unwrap().is_empty());
+    let just_before_window = mtime + LOCAL_BACKUP_STABILITY_WINDOW - Duration::from_millis(100);
+    assert!(service.discover_local_runs_at(&[], just_before_window, true).await.unwrap().is_empty());
+
+    // Once settled, discovery exposes it and restore resolves it.
+    let settled = mtime + LOCAL_BACKUP_STABILITY_WINDOW + Duration::from_secs(1);
+    let discovered = service.discover_local_runs_at(&[], settled, true).await.unwrap();
+    assert_eq!(discovered.len(), 1);
+    let local_id = discovered[0].id.clone();
+    assert_eq!(service.file_at(&local_id, 0, settled).await.unwrap(), copying.canonicalize().unwrap());
+
+    // Restoring the same ID directly while its mtime is still fresh must be rejected explicitly.
+    let err = service.file_at(&local_id, 0, mtime).await.unwrap_err();
+    assert!(err.contains("modified too recently"), "got: {err}");
+
+    // Future mtime (clock skew / concurrent write) is also treated as unsettled.
+    let future = mtime - Duration::from_secs(30);
+    assert!(service.discover_local_runs_at(&[], future, true).await.unwrap().is_empty());
+    assert!(service.file_at(&local_id, 0, future).await.unwrap_err().contains("modified too recently"));
+}
+
+#[tokio::test]
+async fn imported_zip_backups_pass_import_and_checked_file_once_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("backups");
+    std::fs::create_dir(&root).unwrap();
+    let zip_backup = root.join("split-export.zip");
+    std::fs::write(&zip_backup, b"PK\x05\x06\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+    let mtime = std::fs::metadata(&zip_backup).unwrap().modified().unwrap();
+
+    let service = service(dir.path(), Some(root.clone())).await;
+    let imported = service
+        .command(BackupCommand::Import { files: vec![zip_backup.to_string_lossy().into_owned()] })
+        .await
+        .unwrap();
+    let run: BackupRun = serde_json::from_value(imported[0].clone()).unwrap();
+    assert_eq!((run.source.as_str(), run.status.as_str()), (IMPORTED_SOURCE, "success"));
+    assert_eq!(run.files[0].display_name, "split-export.zip");
+    assert!(!run.files[0].owned);
+
+    // Unsettled imported .zip is rejected on restore; settled .zip passes checked_file.
+    assert!(service.file_at(&run.id, 0, mtime).await.unwrap_err().contains("modified too recently"));
+    let settled = mtime + LOCAL_BACKUP_STABILITY_WINDOW + Duration::from_secs(1);
+    assert_eq!(service.file_at(&run.id, 0, settled).await.unwrap(), zip_backup.canonicalize().unwrap());
+
+    // Deleting an imported .zip removes history without deleting the archive on disk.
+    service.delete_runs(vec![run.id]).await.unwrap();
+    assert!(zip_backup.exists());
+    assert!(service.store.snapshot().await.unwrap().runs.is_empty());
 }
 
 #[tokio::test]

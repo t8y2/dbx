@@ -925,11 +925,14 @@ pub struct PeekMessagesResult {
     pub messages: Vec<PeekedMessage>,
     #[serde(default)]
     pub incomplete: bool,
+    /// Number of broker records scanned to assemble this result, when reported by the adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_count: Option<u32>,
 }
 
 impl PeekMessagesResult {
     pub fn complete(messages: Vec<PeekedMessage>) -> Self {
-        Self { messages, incomplete: false }
+        Self { messages, incomplete: false, scanned_count: None }
     }
 }
 
@@ -975,6 +978,10 @@ pub struct PeekMessagesOptions {
     /// where `newest` makes the agent read backward from the end timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sort_order: Option<String>,
+    /// Case-insensitive substring filter applied by Kafka across key, payload,
+    /// and headers before counting records toward the requested page limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1771,7 +1778,18 @@ mod tests {
         let legacy: super::PeekMessagesResult =
             serde_json::from_value(serde_json::json!({ "messages": [] })).expect("deserialize legacy peek result");
         assert!(!legacy.incomplete);
+        assert_eq!(legacy.scanned_count, None);
         assert!(legacy.messages.is_empty());
+
+        let filtered: super::PeekMessagesOptions =
+            serde_json::from_str(r#"{"startPosition":"latest","keyword":"order-9527"}"#).expect("keyword peek options");
+        assert_eq!(filtered.keyword.as_deref(), Some("order-9527"));
+        let filtered_json = serde_json::to_value(&filtered).expect("serialize keyword peek options");
+        assert_eq!(filtered_json.get("keyword").and_then(|value| value.as_str()), Some("order-9527"));
+
+        let scanned = super::PeekMessagesResult { messages: Vec::new(), incomplete: true, scanned_count: Some(500) };
+        let scanned_json = serde_json::to_value(&scanned).expect("serialize scanned peek result");
+        assert_eq!(scanned_json, serde_json::json!({ "messages": [], "incomplete": true, "scannedCount": 500 }));
     }
 
     #[test]

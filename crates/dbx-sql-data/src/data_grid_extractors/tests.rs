@@ -63,6 +63,23 @@ fn temporal_insert_request() -> DataGridExtractRequest {
 }
 
 #[test]
+fn postgres_copy_insert_decodes_bytea_from_both_result_protocols() {
+    let mut request = request(DataGridExtractorId::SqlInserts);
+    request.columns[0].data_type = Some("pg_catalog.bytea".into());
+    request.columns[1].data_type = Some("text".into());
+    request.rows = vec![
+        vec![json!(r"\x00275cFf"), json!(r"\x00275cFf")],
+        vec![json!("0x00275cFf"), json!("plain")],
+        vec![json!(r"\x"), json!(null)],
+    ];
+
+    let sql = extract_data_grid_selection(request).unwrap().text;
+    assert_eq!(sql.matches("decode('00275cFf', 'hex')").count(), 2, "{sql}");
+    assert!(sql.contains("decode('', 'hex')"), "{sql}");
+    assert!(sql.contains(r"E'\\x00275cFf'"), "{sql}");
+}
+
+#[test]
 fn oracle_query_insert_uses_real_result_types_without_table_metadata() {
     for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
         let mut value = serde_json::to_value(request(DataGridExtractorId::SqlInserts)).unwrap();

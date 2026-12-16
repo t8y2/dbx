@@ -119,4 +119,38 @@ describe("QueryEditor source-code SQL paste", () => {
     await pasteInto(view, PLAIN_SQL);
     expect(view.state.doc.toString()).not.toBe(RESTORED_SQL);
   });
+
+  // happy-dom has no layout. Model a 240px viewport with room to scroll the last line to the top.
+  function mockPastedHeight(view: EditorView, textHeight: number) {
+    vi.spyOn(view.scrollDOM, "clientHeight", "get").mockReturnValue(240);
+    vi.spyOn(view, "contentHeight", "get").mockReturnValue(textHeight + 220);
+    vi.spyOn(view, "documentPadding", "get").mockReturnValue({ top: 0, bottom: 220 });
+  }
+
+  it.each([false, true])("shows both rows after pasting over a scrolled script (restoring viewport: %s)", async (restoring) => {
+    const { view } = await mountEditor({ modelValue: "SELECT 0;\n".repeat(46), initialViewport: restoring ? { scrollTop: 600, scrollLeft: 0 } : undefined });
+    mockPastedHeight(view, 40);
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    view.scrollDOM.scrollTop = 600;
+
+    const sql = "SELECT 1;\nSELECT 2;";
+    await pasteInto(view, sql);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+    expect(view.state.doc.toString()).toBe(sql);
+    expect(view.state.selection.main.head).toBe(sql.length);
+    expect(view.scrollDOM.scrollTop).toBe(0);
+  });
+
+  it("does not rewind a replacement that wraps beyond the viewport", async () => {
+    const { view } = await mountEditor({ modelValue: "SELECT 0;\n".repeat(46), forceWordWrap: true });
+    mockPastedHeight(view, 400);
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+    view.scrollDOM.scrollTop = 160;
+
+    await pasteInto(view, "SELECT " + "1 + ".repeat(300) + "1;\nSELECT 2;");
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+
+    expect(view.scrollDOM.scrollTop).toBe(160);
+  });
 });

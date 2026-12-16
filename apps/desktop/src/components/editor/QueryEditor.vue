@@ -1282,6 +1282,23 @@ async function requestPreviewChanges(stackSql?: string) {
   }
 }
 
+function revealShortPastedDocument(editor: EditorViewType) {
+  documentState.cancelEditorViewportRestore();
+  const { doc, selection } = editor.state;
+  editor.requestMeasure({
+    key: revealShortPastedDocument,
+    read: (current) => {
+      if (view.value !== current || current.state.doc !== doc || !current.state.selection.eq(selection)) return false;
+      // scrollPastEnd leaves enough bottom padding to hide the first rows even when all the SQL fits.
+      const documentHeight = current.contentHeight - current.documentPadding.bottom;
+      return documentHeight <= current.scrollDOM.clientHeight * current.scaleY;
+    },
+    write: (fits, current) => {
+      if (fits) current.scrollDOM.scrollTop = 0;
+    },
+  });
+}
+
 // See queryEditorPasteCaretResync.ts for why this nudge is needed (WebKit-only caret bug).
 function resyncCaretAfterPaste(view: EditorViewType) {
   const EditorSelection = codeMirrorRuntime.codeMirrorEditorSelection;
@@ -2757,7 +2774,13 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
               }
             }
-            if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
+            const previousSelection = update.startState.selection.main;
+            const replacedDocument = previousSelection.from === 0 && previousSelection.to === update.startState.doc.length;
+            const pasted = update.transactions.some((tr) => tr.isUserEvent("input.paste"));
+            if (replacedDocument && (pasted || update.transactions.some((tr) => tr.isUserEvent(LARGE_PASTE_HISTORY_USER_EVENT)))) {
+              revealShortPastedDocument(update.view);
+            }
+            if (pasted) {
               resyncCaretAfterPaste(update.view);
             }
           }

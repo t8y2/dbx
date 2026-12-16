@@ -10,7 +10,7 @@ use super::dialect::{capabilities_for, database_label, StructureDialect};
 use super::types::{ColumnIdentity, EditableStructureColumn, SingleColumnAlterSqlOptions, TableStructureSqlResult};
 use super::util::{
     clean, format_default_for_sql, is_protected_manticore_id_column, normalize_default, original_comment,
-    original_default, qualified_table, quote_ident, quote_string,
+    original_default, qualified_table_with, quote_ident, quote_ident_with, quote_string,
 };
 use super::validation::mysql_literal_default_error;
 use crate::table_structure_sql::ColumnExtra;
@@ -24,7 +24,8 @@ fn single_column_literal_default_error(options: &SingleColumnAlterSqlOptions) ->
 pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> TableStructureSqlResult {
     let capabilities = capabilities_for(options.database_type, options.driver_profile.as_deref());
     let dialect = capabilities.dialect;
-    let table = qualified_table(dialect, options.schema.as_deref(), &options.table_name);
+    let identifier_quote = options.identifier_quote.as_deref();
+    let table = qualified_table_with(dialect, options.schema.as_deref(), &options.table_name, identifier_quote);
     let database_label = database_label(options.database_type);
     let mut warnings = Vec::new();
     let mut statements = Vec::new();
@@ -46,7 +47,7 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             warnings.push("Manticore Search id column cannot be dropped from this editor.".to_string());
             return TableStructureSqlResult { statements, warnings };
         }
-        statements.extend(build_drop_column_sql(dialect, &table, original));
+        statements.extend(build_drop_column_sql(dialect, &table, original, identifier_quote));
         return TableStructureSqlResult { statements, warnings };
     }
 
@@ -87,6 +88,7 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             options.schema.as_deref(),
             &options.table_name,
             options.driver_profile.as_deref(),
+            identifier_quote,
         ));
         return TableStructureSqlResult { statements, warnings };
     }
@@ -159,7 +161,9 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
         StructureDialect::Mysql => statements.extend(build_mysql_existing_column_sql(&table, &options.column, "")),
         StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, &options.column)),
         StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, &options.column, "")),
-        StructureDialect::Postgres => statements.extend(build_postgres_existing_column_sql(&table, &options.column)),
+        StructureDialect::Postgres => {
+            statements.extend(build_postgres_existing_column_sql(&table, &options.column, identifier_quote))
+        }
         StructureDialect::Oracle => {
             if options.database_type == Some(crate::models::connection::DatabaseType::Iris) {
                 statements.extend(build_iris_existing_column_sql(&table, &options.column));
@@ -586,35 +590,39 @@ pub(super) fn build_doris_existing_column_sql(
     statements
 }
 
-pub(super) fn build_postgres_existing_column_sql(table: &str, column: &EditableStructureColumn) -> Vec<String> {
-    build_postgres_like_existing_column_sql(table, column, false)
+pub(super) fn build_postgres_existing_column_sql(
+    table: &str,
+    column: &EditableStructureColumn,
+    identifier_quote: Option<&str>,
+) -> Vec<String> {
+    build_postgres_like_existing_column_sql(table, column, false, identifier_quote)
 }
 
 pub(super) fn build_xugu_existing_column_sql(table: &str, column: &EditableStructureColumn) -> Vec<String> {
     // Xugu shares PostgreSQL's per-attribute ALTER flow, but its type clause omits TYPE entirely.
-    build_postgres_like_existing_column_sql(table, column, true)
+    build_postgres_like_existing_column_sql(table, column, true, None)
 }
 
 fn build_postgres_like_existing_column_sql(
     table: &str,
     column: &EditableStructureColumn,
     use_xugu_type_syntax: bool,
+    identifier_quote: Option<&str>,
 ) -> Vec<String> {
     let Some(original) = &column.original else {
         return Vec::new();
     };
     let mut statements = Vec::new();
     let current_name = &column.name;
+    let column_name = quote_ident_with(StructureDialect::Postgres, current_name, identifier_quote);
     if column.name != original.name {
         statements.push(format!(
-            "ALTER TABLE {table} RENAME COLUMN {} TO {};",
-            quote_ident(StructureDialect::Postgres, &original.name),
-            quote_ident(StructureDialect::Postgres, &column.name)
+            "ALTER TABLE {table} RENAME COLUMN {} TO {column_name};",
+            quote_ident_with(StructureDialect::Postgres, &original.name, identifier_quote),
         ));
     }
     let type_changed = column.data_type.trim() != original.data_type.trim();
     if type_changed {
-        let column_name = quote_ident(StructureDialect::Postgres, current_name);
         let data_type = column_data_type(StructureDialect::Postgres, column, None);
         if use_xugu_type_syntax {
             statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} {data_type};"));
@@ -642,17 +650,11 @@ fn build_postgres_like_existing_column_sql(
         if !use_xugu_type_syntax { original.extra.as_deref().and_then(postgres_identity_values) } else { None };
     let curr_identity = if !use_xugu_type_syntax { postgres_identity_from_column(column) } else { None };
     if orig_identity.is_some() && curr_identity.is_none() {
-        statements.push(format!(
-            "ALTER TABLE {table} ALTER COLUMN {} DROP IDENTITY;",
-            quote_ident(StructureDialect::Postgres, current_name)
-        ));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} DROP IDENTITY;"));
     }
     if column.is_nullable != original.is_nullable {
         let action = if column.is_nullable { "DROP NOT NULL" } else { "SET NOT NULL" };
-        statements.push(format!(
-            "ALTER TABLE {table} ALTER COLUMN {} {action};",
-            quote_ident(StructureDialect::Postgres, current_name)
-        ));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} {action};"));
     }
     if (!type_changed || use_xugu_type_syntax)
         && normalize_default(Some(&column.default_value)) != original_default(column)
@@ -666,27 +668,18 @@ fn build_postgres_like_existing_column_sql(
                 format_default_for_sql(StructureDialect::Postgres, &column.data_type, &default_value)
             )
         };
-        statements.push(format!(
-            "ALTER TABLE {table} ALTER COLUMN {} {action};",
-            quote_ident(StructureDialect::Postgres, current_name)
-        ));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} {action};"));
     }
     if !use_xugu_type_syntax {
         match (orig_identity, curr_identity) {
             (None, Some(identity)) => {
                 if column.is_nullable {
-                    statements.push(format!(
-                        "ALTER TABLE {table} ALTER COLUMN {} SET NOT NULL;",
-                        quote_ident(StructureDialect::Postgres, current_name)
-                    ));
+                    statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} SET NOT NULL;"));
                 }
                 if !original_default(column).is_empty()
                     && normalize_default(Some(&column.default_value)) == original_default(column)
                 {
-                    statements.push(format!(
-                        "ALTER TABLE {table} ALTER COLUMN {} DROP DEFAULT;",
-                        quote_ident(StructureDialect::Postgres, current_name)
-                    ));
+                    statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} DROP DEFAULT;"));
                 }
                 let generation = match identity.generation.as_deref() {
                     Some(g) if g.eq_ignore_ascii_case("always") => "ALWAYS",
@@ -698,10 +691,7 @@ fn build_postgres_like_existing_column_sql(
                     let inc = identity.increment.unwrap_or(1);
                     clause.push_str(&format!(" (START WITH {start} INCREMENT BY {inc})"));
                 }
-                statements.push(format!(
-                    "ALTER TABLE {table} ALTER COLUMN {} {clause};",
-                    quote_ident(StructureDialect::Postgres, current_name)
-                ));
+                statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} {clause};"));
             }
             (Some((orig_generation, orig_seed, orig_increment)), Some(identity)) => {
                 let curr_generation = match identity.generation.as_deref() {
@@ -710,23 +700,18 @@ fn build_postgres_like_existing_column_sql(
                 };
                 if !curr_generation.eq_ignore_ascii_case(&orig_generation) {
                     statements.push(format!(
-                        "ALTER TABLE {table} ALTER COLUMN {} SET GENERATED {curr_generation};",
-                        quote_ident(StructureDialect::Postgres, current_name)
+                        "ALTER TABLE {table} ALTER COLUMN {column_name} SET GENERATED {curr_generation};"
                     ));
                 }
                 if identity.seed.unwrap_or(1) != orig_seed.unwrap_or(1) {
                     let new_seed = identity.seed.unwrap_or(1);
-                    statements.push(format!(
-                        "ALTER TABLE {table} ALTER COLUMN {} RESTART WITH {new_seed};",
-                        quote_ident(StructureDialect::Postgres, current_name)
-                    ));
+                    statements.push(format!("ALTER TABLE {table} ALTER COLUMN {column_name} RESTART WITH {new_seed};"));
                 }
                 if identity.increment.unwrap_or(1) != orig_increment.unwrap_or(1) {
                     let new_increment = identity.increment.unwrap_or(1);
                     if new_increment != 0 {
                         statements.push(format!(
-                            "ALTER TABLE {table} ALTER COLUMN {} SET INCREMENT BY {new_increment};",
-                            quote_ident(StructureDialect::Postgres, current_name)
+                            "ALTER TABLE {table} ALTER COLUMN {column_name} SET INCREMENT BY {new_increment};"
                         ));
                     }
                 }
@@ -737,10 +722,7 @@ fn build_postgres_like_existing_column_sql(
     if clean(&column.comment) != original_comment(column) {
         let comment_value =
             if clean(&column.comment).is_empty() { "NULL".to_string() } else { quote_string(&clean(&column.comment)) };
-        statements.push(format!(
-            "COMMENT ON COLUMN {table}.{} IS {comment_value};",
-            quote_ident(StructureDialect::Postgres, current_name)
-        ));
+        statements.push(format!("COMMENT ON COLUMN {table}.{column_name} IS {comment_value};"));
     }
     statements
 }

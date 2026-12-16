@@ -6,6 +6,7 @@ import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
+import { readOracleAlternativeQuoteEnd } from "@/lib/sql/sqlRisk";
 import { isCouchDbDatabaseType, isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 
 /**
@@ -679,6 +680,13 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       statementHitStart = i;
       continue;
     }
+    if (isOracleLikeDatabase(databaseType, parameterOptions) && !customDelimiter && statementStart === -1 && isAtLineStart(sql, i) && isOraclePromptCommandLine(sql, i)) {
+      const lineEnd = findLineEnd(sql, i);
+      i = nextLineStart(sql, lineEnd);
+      statementHitStart = i;
+      pendingHintStart = -1;
+      continue;
+    }
 
     // Line comments consume up to (and including) the newline.
     if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
@@ -723,6 +731,15 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       continue;
     }
 
+    if (isOracleLikeDatabase(databaseType, parameterOptions) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+      const altEnd = readOracleAlternativeQuoteEnd(sql, i);
+      if (altEnd !== undefined) {
+        markContent(i);
+        statementEnd = altEnd;
+        i = altEnd;
+        continue;
+      }
+    }
     if (ch === "'") {
       markContent(i);
       state = "single";
@@ -3141,6 +3158,13 @@ function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSq
       i = close < 0 ? sql.length : close + 2;
       continue;
     }
+    if (isOracleLikeDatabase(databaseType) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+      const altEnd = readOracleAlternativeQuoteEnd(sql, i);
+      if (altEnd !== undefined) {
+        i = altEnd;
+        continue;
+      }
+    }
     if (ch === "'") {
       state = "single";
       i += 1;
@@ -3232,6 +3256,12 @@ function isAtLineStart(sql: string, pos: number): boolean {
 function isSlashLine(sql: string, pos: number): boolean {
   const lineEnd = findLineEnd(sql, pos);
   return sql.slice(pos, lineEnd).trim() === "/";
+}
+
+function isOraclePromptCommandLine(sql: string, pos: number): boolean {
+  if (sql.slice(pos, pos + 6).toLowerCase() !== "prompt") return false;
+  const next = sql[pos + 6];
+  return next === undefined || /\s/.test(next);
 }
 
 function supportsSqlServerGoCommands(databaseType?: DatabaseType): boolean {

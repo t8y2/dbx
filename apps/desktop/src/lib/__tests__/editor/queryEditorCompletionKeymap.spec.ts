@@ -82,13 +82,14 @@ function createHarness(options: {
   selectFirstCompletionOnOpen?: boolean;
   sqlServerSpaceConfirmsCompletion?: boolean;
   imeComposing?: (view: MockView) => boolean;
+  onAiCommentEnter?: (view: MockView) => boolean | undefined;
 }): TabHarness {
   const source = [
     extractDeclaration(/const COMPLETION_REMOTE_LATENCY_BUDGET_MS = \d+;/, "remote completion latency budget"),
     extractDeclaration(/const COMPLETION_DEBOUNCE_DELAY_MS = \d+;/, "completion debounce delay"),
     extractDeclaration(/const COMPLETION_TAB_RETRY_DELAY_MS = \d+;/, "completion retry delay"),
     extractDeclaration(/const COMPLETION_TAB_MAX_WAIT_MS = [^;]+;/, "completion wait timeout"),
-    extractDeclaration(/const COMPLETION_ENTER_MAX_WAIT_MS = \d+;/, "completion Enter wait timeout"),
+    extractDeclaration(/const COMPLETION_ENTER_MAX_WAIT_MS = [^;]+;/, "completion Enter wait timeout"),
     "let pendingCompletionTabTimer: ReturnType<typeof setTimeout> | null = null;",
     "let cancelPendingCompletionEnter: (() => void) | null = null;",
     "let suppressNextSqlCompletionAutoStartUntil = 0;",
@@ -136,6 +137,7 @@ function createHarness(options: {
     "shortcutToCodeMirrorKey",
     "props",
     "isEditorComposing",
+    "onAiCommentEnter",
     `${javascript}\nreturn { handleTab, handleEnter, insertNewlineWithoutCompletion, acceptCompletionOrNextSnippetField, acceptSqlServerCompletionOnSpace, clearPendingCompletionTab, consumeSqlCompletionAutoStartSuppression };`,
   );
   return factory(
@@ -166,6 +168,7 @@ function createHarness(options: {
     shortcutToCodeMirrorKey,
     { databaseType: options.databaseType ?? "mysql" },
     options.imeComposing ?? ((view: MockView) => (view as MockView & { composing?: boolean }).composing === true || (view as MockView & { compositionStarted?: boolean }).compositionStarted === true),
+    options.onAiCommentEnter ?? (() => false),
   ) as TabHarness;
 }
 

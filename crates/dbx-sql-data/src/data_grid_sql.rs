@@ -3133,6 +3133,15 @@ pub fn format_grid_sql_literal_with_spatial(
             return timestamp.to_string();
         }
     }
+    if database_type == Some(DatabaseType::Cassandra)
+        && column_info.is_some_and(|column| is_cassandra_uuid_column_type(&column.data_type))
+        && is_canonical_uuid_literal(&text)
+    {
+        // CQL has no implicit text->uuid coercion: a quoted UUID string is
+        // rejected as an invalid STRING constant for uuid columns, so emit the
+        // bare UUID literal.
+        return text;
+    }
     if column_info.map(|column| is_uuid_column_type(&column.data_type)).unwrap_or(false) {
         if let Some(literal) = format_hex_uuid_literal(&text) {
             return literal;
@@ -3637,6 +3646,24 @@ fn is_uuid_column_type(data_type: &str) -> bool {
     let lower = data_type.trim().to_ascii_lowercase();
     let base = lower.split(['(', ':', ' ']).next().unwrap_or("").trim();
     matches!(base, "uuid" | "uniqueidentifier")
+}
+
+fn is_cassandra_uuid_column_type(data_type: &str) -> bool {
+    let lower = data_type.trim().to_ascii_lowercase();
+    let base = lower.split(['(', ':', ' ']).next().unwrap_or("").trim();
+    matches!(base, "uuid" | "timeuuid")
+}
+
+fn is_canonical_uuid_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, &b)| {
+            if idx == 8 || idx == 13 || idx == 18 || idx == 23 {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn format_hex_uuid_literal(text: &str) -> Option<String> {
@@ -12965,6 +12992,36 @@ mod tests {
                 Some(&uuid_col)
             ),
             "'01a057bf-2bbd-70a6-b3c3-56eb409a0f95'"
+        );
+    }
+
+    #[test]
+    fn cassandra_uuid_column_literals_are_unquoted() {
+        let uuid_col = column("id", "uuid", false, None);
+        let timeuuid_col = column("id", "timeuuid", false, None);
+        let text_col = column("id", "text", false, None);
+
+        assert_eq!(
+            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Cassandra), Some(&uuid_col)),
+            "1bb9ebcf-e598-4c48-b9ea-0931cebdee97"
+        );
+        assert_eq!(
+            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Cassandra), Some(&timeuuid_col)),
+            "1bb9ebcf-e598-4c48-b9ea-0931cebdee97"
+        );
+        // Non-uuid columns and malformed values stay quoted.
+        assert_eq!(
+            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Cassandra), Some(&text_col)),
+            "'1bb9ebcf-e598-4c48-b9ea-0931cebdee97'"
+        );
+        assert_eq!(
+            format_grid_sql_literal(&json!("not-a-uuid"), Some(DatabaseType::Cassandra), Some(&uuid_col)),
+            "'not-a-uuid'"
+        );
+        // Other databases keep their quoted UUID literals.
+        assert_eq!(
+            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Postgres), Some(&uuid_col)),
+            "'1bb9ebcf-e598-4c48-b9ea-0931cebdee97'"
         );
     }
 

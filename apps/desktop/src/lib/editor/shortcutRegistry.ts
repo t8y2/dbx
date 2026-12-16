@@ -11,6 +11,7 @@ export type ShortcutActionId =
   | "explainSql"
   | "formatSql"
   | "expandSelectStar"
+  | "renameSqlAlias"
   | "toggleLineComment"
   | "toggleLineCommentAndAdvance"
   | "toggleBlockComment"
@@ -265,6 +266,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutExpandSelectStar",
     scope: "editor",
     defaultShortcut: "Mod+Shift+X",
+  },
+  {
+    id: "renameSqlAlias",
+    labelKey: "settings.shortcutRenameSqlAlias",
+    scope: "editor",
+    defaultShortcut: "Shift+F6",
   },
   {
     id: "toggleLineComment",
@@ -1163,7 +1170,7 @@ function computeNormalizedShortcutSettings(settings: Partial<ShortcutSettings> |
   }
 
   // 新增动作的默认键可能已经被用户绑定到同作用域的其他动作。保留用户的绑定。
-  for (const actionId of [...TAB_NAVIGATION_HISTORY_ACTIONS, "gotoLine", "createSidebarTable", "createSidebarDatabase"] as ShortcutActionId[]) {
+  for (const actionId of [...TAB_NAVIGATION_HISTORY_ACTIONS, "gotoLine", "createSidebarTable", "createSidebarDatabase", "renameSqlAlias"] as ShortcutActionId[]) {
     if (hasExplicitShortcut(settings, actionId)) continue;
     const definition = SHORTCUT_DEFINITIONS.find((item) => item.id === actionId);
     if (!definition) continue;

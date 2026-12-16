@@ -237,6 +237,23 @@ describe("shortcutRegistry editor actions", () => {
     expect(findShortcutConflict("expandSelectStar", DEFAULT_SHORTCUT_SETTINGS.expandSelectStar, DEFAULT_SHORTCUT_SETTINGS)).toBeNull();
   });
 
+  it("registers a conflict-free Shift+F6 editor shortcut for renaming SQL aliases", () => {
+    const definition = SHORTCUT_DEFINITIONS.find((item) => item.id === "renameSqlAlias");
+
+    expect(definition).toMatchObject({ labelKey: "settings.shortcutRenameSqlAlias", scope: "editor", defaultShortcut: "Shift+F6" });
+    expect(DEFAULT_SHORTCUT_SETTINGS.renameSqlAlias).toBe("Shift+F6");
+    expect(shortcutToCodeMirrorKey(DEFAULT_SHORTCUT_SETTINGS.renameSqlAlias)).toBe("Shift-F6");
+    for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) {
+      const normalized = normalizeShortcutSettings(undefined, platform);
+      expect(normalized.renameSqlAlias).toBe("Shift+F6");
+      expect(findShortcutConflict("renameSqlAlias", normalized.renameSqlAlias, normalized, platform)).toBeNull();
+    }
+    // Preserves an existing user binding that already owns Shift+F6 in the editor scope.
+    const occupied = normalizeShortcutSettings({ toggleCaseSelection: "Shift+F6" }, "Win32");
+    expect(occupied.toggleCaseSelection).toBe("Shift+F6");
+    expect(occupied.renameSqlAlias).toBe("");
+  });
+
   it("registers a configurable editor shortcut for the explain plan", () => {
     const definition = SHORTCUT_DEFINITIONS.find((item) => item.id === "explainSql");
 

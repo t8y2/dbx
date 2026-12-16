@@ -236,6 +236,18 @@ test("clears the gotoLine default when an explicit editor binding already owns i
   assert.equal(explicit.gotoLine, "Ctrl+G");
 });
 
+test("clears the renameSqlAlias default when an explicit editor binding already owns Shift+F6", () => {
+  const occupied = normalizeShortcutSettings({ toggleCaseSelection: "Shift+F6" }, "Win32");
+  assert.equal(occupied.renameSqlAlias, "");
+  assert.equal(occupied.toggleCaseSelection, "Shift+F6");
+
+  const fresh = normalizeShortcutSettings(undefined, "MacIntel");
+  assert.equal(fresh.renameSqlAlias, "Shift+F6");
+
+  const explicit = normalizeShortcutSettings({ renameSqlAlias: "Alt+Shift+R" }, "Win32");
+  assert.equal(explicit.renameSqlAlias, "Alt+Shift+R");
+});
+
 test("matches Mod+number for switching to numbered tabs", () => {
   assert.equal(switchToTabIndexFromShortcut({ key: "1", metaKey: true }), 0);
   assert.equal(switchToTabIndexFromShortcut({ key: "5", ctrlKey: true }), 4);

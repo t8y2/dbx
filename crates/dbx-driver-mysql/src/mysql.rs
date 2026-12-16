@@ -5608,9 +5608,7 @@ pub(super) async fn list_table_names_show_filtered_with_conn(
     for attempt in show_tables_query_attempts(database, filter, exact_names) {
         // An unqualified fallback must never run against a previous borrower's database.
         if !database.trim().is_empty() && attempt.sql == "SHOW FULL TABLES" {
-            // RESET does not restore an absent default database after USE.
-            conn.discard_shared_on_return();
-            select_session_database(conn, database).await?;
+            conn.select_metadata_database(database).await?;
         }
         match conn.query_iter(&attempt.sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
@@ -13928,6 +13926,24 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn shared_metadata_database_selection_quotes_the_name_and_retires_the_session() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_doris_metadata_test_server(listener));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?max_allowed_packet=65536&wait_timeout=60");
+        let profile = MySqlProfile::new(Some(1), 0);
+        let pool = profile.build(false, async { MySqlPool::new(url.as_str(), 1) }).await;
+        let mut conn = pool.get_conn().await.unwrap();
+        conn.select_metadata_database("retail`fas").await.unwrap();
+        drop(conn);
+
+        assert_eq!(pool.idle_connections(), 0);
+        tokio::time::timeout(Duration::from_secs(5), pool.disconnect()).await.unwrap().unwrap();
+        let queries = tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        assert!(queries.iter().any(|sql| sql == "USE `retail``fas`"));
     }
 
     #[tokio::test]

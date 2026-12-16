@@ -221,10 +221,11 @@ impl MySqlProfile {
         let change = ProfileChange { profile: self.clone(), limit, idle };
         loop {
             let changed = self.0.changed.notified();
-            if {
+            let within_limit = {
                 let s = self.state();
                 s.slots.len() + s.controls <= cap
-            } {
+            };
+            if within_limit {
                 return Ok(change);
             }
             changed.await;
@@ -497,12 +498,15 @@ impl MySqlConn {
         }
     }
 
-    pub(super) fn discard_shared_on_return(&mut self) {
+    /// Select a database for an unqualified metadata probe. RESET cannot restore
+    /// an absent default database, so retire a shared lease even if USE is interrupted.
+    pub async fn select_metadata_database(&mut self, database: &str) -> Result<(), String> {
         if let Some(lease) = &mut self.lease {
             if !lease.owner.pinned {
                 lease.discard = true;
             }
         }
+        super::select_session_database(self, database).await
     }
 
     pub async fn disconnect(mut self) -> Result<(), Error> {

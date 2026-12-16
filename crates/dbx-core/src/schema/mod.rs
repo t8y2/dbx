@@ -18566,6 +18566,10 @@ mod ddl_tests {
     }
 
     impl MysqlDdlQueryExecutor for FakeMysqlDdlExecutor {
+        async fn select_fallback_database(&mut self, database: &str) -> Result<(), String> {
+            self.execute(&format!("USE {}", mysql_ident(database))).await.map(|_| ()).map_err(|error| error.to_string())
+        }
+
         async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
             self.executed.push(sql.to_string());
             self.outcomes.pop_front().expect("test outcome for DDL query")
@@ -18598,6 +18602,7 @@ mod ddl_tests {
         let mut executor = FakeMysqlDdlExecutor {
             outcomes: [
                 Err(mysql_server_error(1146, "Table 'retail`fas.account`details' doesn't exist")),
+                Ok(String::new()),
                 Ok("CREATE TABLE `account``details` (`id` int)".to_string()),
             ]
             .into(),
@@ -18609,7 +18614,11 @@ mod ddl_tests {
         assert_eq!(ddl, "CREATE TABLE `account``details` (`id` int);");
         assert_eq!(
             executor.executed,
-            ["SHOW CREATE TABLE `retail``fas`.`account``details`", "SHOW CREATE TABLE `account``details`",]
+            [
+                "SHOW CREATE TABLE `retail``fas`.`account``details`",
+                "USE `retail``fas`",
+                "SHOW CREATE TABLE `account``details`"
+            ]
         );
     }
 
@@ -18703,14 +18712,37 @@ mod ddl_tests {
         let first_error = mysql_server_error(1146, "qualified table doesn't exist");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
-            outcomes: [Err(first_error), Err(mysql_server_error(1146, "unqualified table doesn't exist"))].into(),
+            outcomes: [
+                Err(first_error),
+                Ok(String::new()),
+                Err(mysql_server_error(1146, "unqualified table doesn't exist")),
+            ]
+            .into(),
             executed: Vec::new(),
         };
 
         let error = mysql_ddl_with_executor(&mut executor, "app", "missing").await.unwrap_err();
 
         assert_eq!(error, expected);
-        assert_eq!(executor.executed, ["SHOW CREATE TABLE `app`.`missing`", "SHOW CREATE TABLE `missing`"]);
+        assert_eq!(
+            executor.executed,
+            ["SHOW CREATE TABLE `app`.`missing`", "USE `app`", "SHOW CREATE TABLE `missing`"]
+        );
+    }
+
+    #[tokio::test]
+    async fn mysql_ddl_skips_unqualified_probe_if_database_selection_fails() {
+        let first_error = mysql_server_error(1146, "qualified table doesn't exist");
+        let expected = first_error.to_string();
+        let mut executor = FakeMysqlDdlExecutor {
+            outcomes: [Err(first_error), Err(mysql_server_error(1044, "access denied"))].into(),
+            executed: Vec::new(),
+        };
+
+        let error = mysql_ddl_with_executor(&mut executor, "app", "orders").await.unwrap_err();
+
+        assert_eq!(error, expected);
+        assert_eq!(executor.executed, ["SHOW CREATE TABLE `app`.`orders`", "USE `app`"]);
     }
 
     #[tokio::test]
@@ -18798,14 +18830,23 @@ impl std::fmt::Display for MysqlDdlQueryError {
 }
 
 trait MysqlDdlQueryExecutor {
+    async fn select_fallback_database(&mut self, database: &str) -> Result<(), String>;
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError>;
 }
 
 struct MysqlDdlConnection<'a> {
-    conn: &'a mut mysql_async::Conn,
+    conn: &'a mut db::mysql::MySqlConn,
+    shared: bool,
 }
 
 impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
+    async fn select_fallback_database(&mut self, database: &str) -> Result<(), String> {
+        if self.shared {
+            self.conn.select_metadata_database(database).await?;
+        }
+        Ok(())
+    }
+
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
         use mysql_async::prelude::*;
 
@@ -18841,8 +18882,11 @@ async fn mysql_ddl_with_executor(
         return Err(qualified_error.to_string());
     }
 
-    // Mycat 1.x routes by the logical qualifier but forwards it unchanged to a
-    // physical schema; the metadata pool has already selected the logical database.
+    // Mycat 1.x forwards the logical qualifier to a physical schema. A shared
+    // metadata session has no default database for the unqualified retry.
+    if executor.select_fallback_database(database).await.is_err() {
+        return Err(qualified_error.to_string());
+    }
     let fallback_sql = format!("SHOW CREATE TABLE {}", mysql_ident(table));
     match executor.execute(&fallback_sql).await {
         Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
@@ -18876,7 +18920,8 @@ pub async fn mysql_ddl(pool: &db::mysql::MySqlPool, database: &str, table: &str)
     // DDL request after a period of inactivity could surface a low-level
     // connection error that a manual refresh would have masked.
     let mut conn = db::mysql::get_conn_with_health_check(pool).await?;
-    mysql_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn }, database, table).await
+    mysql_ddl_with_executor(&mut MysqlDdlConnection { conn: &mut conn, shared: pool.managed_shared() }, database, table)
+        .await
 }
 
 async fn external_driver_mysql_ddl(

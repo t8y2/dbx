@@ -131,6 +131,50 @@ test("trims whitespace around a selected quoted table name and ignores non-table
   assert.equal(querySelectedTableCandidate(noSelection, "sqlserver"), null);
 });
 
+test("rejects partial selections of a qualified table name and falls back to the full identifier", () => {
+  const sql = "select * from reporting.users where id = 1";
+  const tableStart = sql.indexOf("users");
+  const schemaStart = sql.indexOf("reporting");
+
+  const selectedTable = {
+    ...queryTab(sql, tableStart + "users".length),
+    editorSelection: { anchor: tableStart, head: tableStart + "users".length },
+  };
+  assert.equal(querySelectedTableCandidate(selectedTable, "postgres"), null);
+  assert.deepEqual(queryCursorTableCandidate(selectedTable, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+
+  const selectedSchema = {
+    ...queryTab(sql, schemaStart + "reporting".length),
+    editorSelection: { anchor: schemaStart, head: schemaStart + "reporting".length },
+  };
+  assert.equal(querySelectedTableCandidate(selectedSchema, "postgres"), null);
+  assert.deepEqual(queryCursorTableCandidate(selectedSchema, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+
+  const threePartSql = "select * from warehouse.reporting.users";
+  const partialStart = threePartSql.indexOf("reporting");
+  const partialSelection = {
+    ...queryTab(threePartSql, partialStart),
+    editorSelection: { anchor: partialStart, head: partialStart + "reporting.users".length },
+  };
+  assert.equal(querySelectedTableCandidate(partialSelection, "postgres"), null);
+  assert.deepEqual(queryCursorTableCandidate(partialSelection, "postgres"), {
+    connectionId: "conn-1",
+    database: "warehouse",
+    schema: "reporting",
+    tableName: "users",
+  });
+});
+
 test("builds database-qualified candidates for multi-database non-schema engines", () => {
   const tab = queryTab("select * from analytics.events", "select * from analytics.events".length, undefined);
 

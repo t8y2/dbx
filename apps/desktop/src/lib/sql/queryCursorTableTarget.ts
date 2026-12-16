@@ -56,11 +56,14 @@ export function querySelectedTableCandidate(tab: QueryTab | undefined | null, da
   const end = Math.max(0, Math.min(tab.sql.length, Math.max(selection.anchor, selection.head)));
   if (start === end) return null;
 
-  const selected = tab.sql.slice(start, end).trim();
+  const rawSelected = tab.sql.slice(start, end);
+  const selected = rawSelected.trim();
   if (!selected) return null;
+  const selectedStart = start + (rawSelected.length - rawSelected.trimStart().length);
+  const selectedEnd = selectedStart + selected.length;
 
-  const extracted = extractQualifiedIdentifierAt(selected, 0);
-  if (!extracted || extracted.start !== 0 || extracted.end !== selected.length) return null;
+  const extracted = extractQualifiedIdentifierAt(tab.sql, selectedStart);
+  if (!extracted || extracted.start !== selectedStart || extracted.end !== selectedEnd) return null;
   const last = extracted.parts[extracted.parts.length - 1];
   if (!last || (!last.quoted && isSqlKeyword(last.value))) return null;
 

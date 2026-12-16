@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Loader2, X } from "@lucide/vue";
 import { computed } from "vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 
@@ -25,7 +26,7 @@ const newestFirst = computed(() => [...persistentMessages.value].reverse());
         </button>
       </div>
     </div>
-    <Transition name="toast">
+    <Transition :css="uiMotionEnabled" name="toast">
       <div v-if="visible" role="status" class="pointer-events-auto w-max max-w-full rounded-lg bg-foreground px-4 py-2 text-sm text-background-solid shadow-lg select-text whitespace-pre-wrap break-words">
         <span>{{ message }}</span>
         <button v-if="action" type="button" class="ml-3 shrink-0 rounded border border-background/40 bg-background/10 px-2 py-0.5 text-xs font-medium hover:bg-background/20" @click="action.onClick()">

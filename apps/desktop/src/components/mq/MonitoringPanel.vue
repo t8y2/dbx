@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatError } from "@/lib/backend/errorUtils";
 import { computed, ref, watch, onMounted, onUnmounted } from "vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { use } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
@@ -137,6 +138,7 @@ const selectedPartitionSubscriptions = computed(() => {
 });
 
 const rateChartOption = computed(() => ({
+  animation: uiMotionEnabled.value,
   tooltip: { trigger: "axis" },
   legend: { top: 0, data: [t("mqMonitoring.chartLegendIn"), t("mqMonitoring.chartLegendOut")] },
   grid: { left: 48, right: 18, top: 36, bottom: 32 },
@@ -149,6 +151,7 @@ const rateChartOption = computed(() => ({
 }));
 
 const backlogChartOption = computed(() => ({
+  animation: uiMotionEnabled.value,
   tooltip: { trigger: "axis" },
   legend: { top: 0, data: [t("mqMonitoring.chartLegendMessages"), t("mqMonitoring.chartLegendBytes")] },
   grid: { left: 56, right: 54, top: 36, bottom: 32 },
@@ -164,6 +167,7 @@ const backlogChartOption = computed(() => ({
 }));
 
 const latencyChartOption = computed(() => ({
+  animation: uiMotionEnabled.value,
   tooltip: { trigger: "axis" },
   legend: { top: 0, data: [t("mqMonitoring.chartLegendConsumerLag")] },
   grid: { left: 56, right: 18, top: 36, bottom: 32 },

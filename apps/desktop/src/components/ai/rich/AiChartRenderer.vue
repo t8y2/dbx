@@ -4,6 +4,7 @@ import { Check, Copy, Download } from "@lucide/vue";
 import { use } from "echarts/core";
 import VChart from "vue-echarts";
 import { useTheme } from "@/composables/useTheme";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useToast } from "@/composables/useToast";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -133,7 +134,7 @@ async function downloadPng() {
       </button>
     </div>
     <div class="min-h-0 flex-1">
-      <VChart ref="chartRef" :option="buildAiChartOption(props.spec, { isDark })" autoresize class="h-full w-full p-2" />
+      <VChart ref="chartRef" :option="{ ...buildAiChartOption(props.spec, { isDark }), animation: uiMotionEnabled }" autoresize class="h-full w-full p-2" />
     </div>
   </section>
   <details class="mb-2 rounded-md border border-zinc-200 text-xs dark:border-zinc-700/50">

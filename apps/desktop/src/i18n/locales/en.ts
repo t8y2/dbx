@@ -10849,6 +10849,8 @@ export default {
     exportDiffSuccess: "Diffs exported: {path}",
   },
   settings: {
+    uiAnimations: "Interface animations",
+    uiAnimationsDescription: "Animate dialogs, loading indicators, smooth scrolling, charts, and maps.",
     toolbarGroup_primary: "Primary actions",
     toolbarGroup_left: "Primary actions and More",
     toolbarGroup_menu: "More menu",

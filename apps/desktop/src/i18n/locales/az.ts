@@ -7942,6 +7942,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
   },
   settings: {
+    uiAnimations: "İnterfeys animasiyaları",
+    uiAnimationsDescription: "Dialoq pəncərələri, yüklənmə göstəriciləri, sürüşdürmə, diaqramlar və xəritələr üçün animasiyalardan istifadə et.",
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",
     mcpHistoryRetentionLimit: "MCP tarixçəsinin saxlanma həddi",
     mcpHistoryRetentionDescription: "MCP çağırış tarixçəsinin sayını SQL tarixçəsindən müstəqil idarə edir.",

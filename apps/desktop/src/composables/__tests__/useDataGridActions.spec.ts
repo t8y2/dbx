@@ -1715,6 +1715,82 @@ describe("useDataGridActions", () => {
     expect(tab.orderByInput).toBeUndefined();
   });
 
+  it("reapplies the active local sort after refreshing table data", async () => {
+    const tab = tableDataTab({
+      result: {
+        columns: ["id", "created_at"],
+        rows: [
+          [1, "2026-01-02"],
+          [2, "2026-01-01"],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+      resultSortColumn: "created_at",
+      resultSortColumnIndex: 1,
+      resultSortDirection: "asc",
+      resultSortMode: "local",
+      tableMeta: {
+        schema: "public",
+        tableName: "users",
+        tableType: "TABLE",
+        columns: [
+          { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+          { name: "created_at", data_type: "timestamp", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
+        ],
+        primaryKeys: ["id"],
+      },
+    });
+    mocks.tabs.push(tab);
+    mocks.executeTabSql.mockResolvedValue(true);
+    mocks.getColumns.mockResolvedValue(tab.tableMeta!.columns);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.executeTabSql).toHaveBeenCalledTimes(1);
+    expect(mocks.sortTabResultLocally).toHaveBeenCalledWith("tab-1", "created_at", 1, "asc");
+    expect(tab.resultSortColumn).toBe("created_at");
+    expect(tab.resultSortMode).toBe("local");
+  });
+
+  it("reapplies the active local sort after refreshing a SQL query result", async () => {
+    const tab = {
+      id: "query-tab",
+      connectionId: "postgres-1",
+      database: "app",
+      title: "Query",
+      sql: "SELECT id, created_at FROM sales",
+      resultBaseSql: "SELECT id, created_at FROM sales",
+      result: {
+        columns: ["id", "created_at"],
+        rows: [
+          [1, "2026-01-02"],
+          [2, "2026-01-01"],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+      resultSortColumn: "created_at",
+      resultSortColumnIndex: 1,
+      resultSortDirection: "desc",
+      resultSortMode: "local",
+      mode: "query",
+      isDirty: false,
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+    } as unknown as QueryTab;
+    mocks.executeTabSql.mockResolvedValue(true);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onReloadData(tab.id, tab.sql, "", "", "", undefined, undefined, "refresh");
+
+    expect(mocks.executeTabSql).toHaveBeenCalledWith("query-tab", "SELECT id, created_at FROM sales", expect.objectContaining({ refreshActiveResultRun: true }));
+    expect(mocks.sortTabResultLocally).toHaveBeenCalledWith("query-tab", "created_at", 1, "desc");
+    expect(tab.resultSortMode).toBe("local");
+  });
+
   it("adds the result's primary key as a tie-breaker when sorting a SQL query result in the database", async () => {
     const tab = {
       id: "tab-1",
@@ -1923,6 +1999,46 @@ describe("useDataGridActions", () => {
     mocks.buildTableSelectSql.mockClear();
     await actions.onSort(tab.id, "payload", 0, "asc");
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: true }));
+  });
+
+  it("retries a failed DataGrid WHERE/ORDER BY execute-sql query without the locator and remembers Hologres connection-wide (#15066)", async () => {
+    const { rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
+    const keylessColumn = { name: "payload", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null };
+    const tab = tableDataTab({
+      whereInput: "payload = 'a'",
+      resultPageLimit: 100,
+      tableMeta: {
+        schema: "public",
+        tableName: "holo_events",
+        tableType: "TABLE",
+        columns: [keylessColumn],
+        primaryKeys: [],
+      },
+    });
+    mocks.tabs.push(tab);
+    const locatorSql = `SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID", * FROM "public"."holo_events" WHERE (payload = 'a') LIMIT 100;`;
+    const fallbackSql = `SELECT * FROM "public"."holo_events" WHERE (payload = 'a') LIMIT 100;`;
+    mocks.buildTableSelectSql.mockResolvedValue(fallbackSql);
+    mocks.executeTabSql.mockImplementation(async (_id: string, sql: string) => {
+      tab.result = sql.includes("__DBX_ROWID")
+        ? ({
+            columns: ["Error"],
+            rows: [["ERROR: Variable tableoid with absolute query level 0, varno 1, varattno -7 can't be found in query translation"]],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            execution_error: true,
+          } as QueryTab["result"])
+        : ({ columns: ["payload"], rows: [["a"]], affected_rows: 0, execution_time_ms: 1 } as QueryTab["result"]);
+    });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onExecuteSql(tab.id, locatorSql);
+
+    expect(mocks.executeTabSql).toHaveBeenCalledTimes(2);
+    expect(mocks.executeTabSql).toHaveBeenNthCalledWith(2, "tab-1", fallbackSql, expect.objectContaining({ preserveResultDuringExecution: true }));
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ includeRowId: false, whereInput: "payload = 'a'" }));
+    expect(tab.result?.execution_error).toBeUndefined();
+    expect(rowIdLocatorUnsupported("postgres-1")).toBe(true);
   });
 
   it("forwards discrete SQL query page offsets past page 100 without append options (#16521)", async () => {

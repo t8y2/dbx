@@ -326,3 +326,22 @@ describe("DataTransferDialog target foreign key checks toggle (#13999)", () => {
     expect(findForeignKeySwitch()?.getAttribute("data-state")).toBe("unchecked");
   });
 });
+
+it("opts in to a MySQL table transaction and keeps foreign key checks enabled", async () => {
+  mountDialog("tgt-mysql");
+  await flushUi();
+  const toggle = document.querySelector<HTMLButtonElement>("#transfer-transaction-per-table")!;
+  expect(toggle.getAttribute("data-state")).toBe("unchecked");
+  toggle.click();
+  await flushUi();
+  expect(findForeignKeySwitch()).toBeNull();
+  findButton(i18n.global.t("transfer.start"))!.click();
+  await flushUi();
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((btn) => btn.textContent?.trim() === i18n.global.t("transfer.start"));
+  buttons[buttons.length - 1]!.click();
+  await flushUi();
+  expect(calls.start).toHaveBeenCalledTimes(1);
+  const sent = calls.start.mock.calls[0]![0] as TransferRequest;
+  expect(sent.transactionPerTable).toBe(true);
+  expect(sent.skipTargetForeignKeyChecks).toBeUndefined();
+});

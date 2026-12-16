@@ -12,7 +12,7 @@ import { connectionDisplayName, tabDisplayTitle } from "@/lib/tabs/tabPresentati
 import { useQueryStore, type ClosedTabHistoryEntry } from "@/stores/queryStore";
 
 const props = defineProps<{ open: boolean; tablesOnly?: boolean; includeOpenTabs?: boolean }>();
-const emit = defineEmits<{ "update:open": [value: boolean] }>();
+const emit = defineEmits<{ "update:open": [value: boolean]; "focus-query-tab": [tabId: string] }>();
 const { t } = useI18n();
 const queryStore = useQueryStore();
 const search = ref("");
@@ -20,6 +20,7 @@ const selectedIndex = ref(0);
 const inputRef = ref<InstanceType<typeof Input>>();
 const listRef = ref<HTMLElement>();
 let navigated = false;
+let queryTabToFocus: string | undefined;
 type RecentTabChoice = { tab: QueryTab; closed?: ClosedTabHistoryEntry };
 const dialogTitle = computed(() => t(props.tablesOnly ? "tabs.recentTablesTitle" : props.includeOpenTabs ? "tabs.recentTabsTitle" : "tabs.recentClosedTitle"));
 const searchLabel = computed(() => t(props.tablesOnly ? "tabs.recentTablesSearch" : "tabs.recentClosedSearch"));
@@ -70,6 +71,7 @@ watch(
   async (open) => {
     if (!open) return;
     navigated = false;
+    queryTabToFocus = undefined;
     search.value = "";
     selectedIndex.value = 0;
     await nextTick();
@@ -99,13 +101,21 @@ function splitSelectedTab() {
 
 function onCloseAutoFocus(event: Event) {
   // Focusing the old editor would focus its group again after a switch or split.
-  if (navigated) event.preventDefault();
+  if (!navigated) return;
+  event.preventDefault();
+  if (queryTabToFocus) emit("focus-query-tab", queryTabToFocus);
 }
 
 function select(entry: RecentTabChoice): void {
-  if (entry.closed) queryStore.reopenClosedTabEntry(entry.closed);
-  else queryStore.switchTab(entry.tab.id);
+  let tabId: string | null;
+  if (entry.closed) {
+    tabId = queryStore.reopenClosedTabEntry(entry.closed);
+  } else {
+    tabId = entry.tab.id;
+    queryStore.switchTab(tabId);
+  }
   navigated = props.includeOpenTabs === true;
+  if (navigated && entry.tab.mode === "query" && tabId) queryTabToFocus = tabId;
   emit("update:open", false);
 }
 

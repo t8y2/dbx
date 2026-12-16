@@ -574,6 +574,13 @@ function openRecentNavigation(mode: "tabs" | "tables") {
   recentNavigationMode.value = mode;
   recentNavigationOpen.value = true;
 }
+
+async function focusRecentQueryTab(tabId: string) {
+  await nextTick();
+  if (!recentNavigationOpen.value && queryStore.activeTabId === tabId) {
+    contentAreaRef.value?.focusSqlEditor();
+  }
+}
 const tabSwitcherIndex = ref(0);
 const agentDriverUpdateCount = ref(0);
 const showHistory = ref(false);
@@ -6773,7 +6780,7 @@ onUnmounted(() => {
         <BackgroundTasksClosePromptDialog v-if="isDesktop && showBackgroundTasksClosePrompt" v-model:open="showBackgroundTasksClosePrompt" :count="activeBackgroundTaskCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveBackgroundTasks" />
         <QuickOpenDialog :open="showQuickOpen" :initial-content-mode="quickOpenForceContent" @update:open="showQuickOpen = $event" @select="handleQuickOpenSelect" />
         <OracleTypeManagementDialog v-if="oracleTypeManagementRequest" />
-        <RecentClosedTabsDialog v-if="recentNavigationMode" v-model:open="recentNavigationOpen" :include-open-tabs="recentNavigationMode === 'tabs'" :tables-only="recentNavigationMode === 'tables'" />
+        <RecentClosedTabsDialog v-if="recentNavigationMode" v-model:open="recentNavigationOpen" :include-open-tabs="recentNavigationMode === 'tabs'" :tables-only="recentNavigationMode === 'tables'" @focus-query-tab="focusRecentQueryTab" />
         <TabSwitcherDialog
           :open="showTabSwitcher"
           :tabs="tabSwitcherTabs"

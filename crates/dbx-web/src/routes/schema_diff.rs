@@ -24,6 +24,7 @@ pub struct GenerateSchemaSyncSqlRequest {
     /// FOREIGN_KEY_CHECKS toggle. Ignored for targets that are not MySQL.
     pub ignore_foreign_key_checks: Option<bool>,
     pub oracle_ddl: Option<dbx_core::schema_diff::OracleSchemaSyncDdlOptions>,
+    pub target_server_version: Option<String>,
 }
 
 pub async fn generate_schema_sync_plan(
@@ -52,7 +53,7 @@ pub async fn generate_schema_sync_plan(
     } else {
         None
     };
-    Ok(Json(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_charset(
+    Ok(Json(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_version(
         &req.diffs,
         req.function_diffs.as_deref().unwrap_or_default(),
         req.sequence_diffs.as_deref().unwrap_or_default(),
@@ -67,6 +68,7 @@ pub async fn generate_schema_sync_plan(
         req.ignore_foreign_key_checks.unwrap_or(false),
         oracle_ddl.as_ref(),
         req.compare_charset.unwrap_or(true),
+        req.target_server_version.as_deref(),
     )))
 }
 
@@ -78,7 +80,7 @@ pub async fn prepare_schema_diff(
 
 pub async fn generate_schema_sync_sql(Json(req): Json<GenerateSchemaSyncSqlRequest>) -> Json<String> {
     Json(
-        dbx_core::schema_diff::generate_schema_sync_sql_plan_with_charset(
+        dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_version(
             &req.diffs,
             req.function_diffs.as_deref().unwrap_or_default(),
             req.sequence_diffs.as_deref().unwrap_or_default(),
@@ -93,6 +95,7 @@ pub async fn generate_schema_sync_sql(Json(req): Json<GenerateSchemaSyncSqlReque
             false,
             None,
             req.compare_charset.unwrap_or(true),
+            req.target_server_version.as_deref(),
         )
         .sync_sql,
     )
@@ -174,6 +177,35 @@ mod tests {
             .iter()
             .any(|issue| issue.direction == "forward" && issue.reason.contains("connection not found")));
         assert!(!plan.sync_sql.is_empty());
+    }
+
+    #[tokio::test]
+    async fn mysql_target_server_version_reaches_both_sql_generation_routes() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = state(directory.path()).await;
+        let value = json!({
+            "diffs": [{
+                "type": "added",
+                "objectType": "table",
+                "name": "orders",
+                "ddl": "CREATE TABLE `orders` (`id` char(36) COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT (uuid())) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+            }],
+            "databaseType": "mysql",
+            "sourceDialect": "mysql",
+            "targetServerVersion": "5.7.44-log"
+        });
+        let request = serde_json::from_value(value.clone()).unwrap();
+        let Json(plan) = generate_schema_sync_plan(State(state), Json(request)).await.unwrap();
+        let Json(sql) = generate_schema_sync_sql(Json(serde_json::from_value(value).unwrap())).await;
+        assert_eq!(plan.sync_sql, sql);
+        assert_eq!(plan.forward_completeness, dbx_core::schema_diff::RollbackCompleteness::Complete);
+        let executable_sql: String =
+            sql.lines().filter(|line| !line.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+        assert!(!executable_sql.contains("utf8mb4_0900_ai_ci"), "{executable_sql}");
+        assert!(!executable_sql.contains("DEFAULT (uuid())"), "{executable_sql}");
+        assert!(executable_sql.contains("utf8mb4_unicode_ci"), "{executable_sql}");
+        assert!(sql.contains("-- Compatibility (MySQL 5.7.44):"), "{sql}");
+        assert!(!plan.version_compatibility_warnings.is_empty());
     }
 
     #[tokio::test]

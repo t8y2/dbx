@@ -474,6 +474,7 @@ mod tests {
             rename_candidates: Vec::new(),
             rollback_graph: None,
             compatibility_warnings: Vec::new(),
+            version_compatibility_warnings: Vec::new(),
             permission_diffs: Vec::new(),
             permission_sync_sql: None,
             dependency_graph: None,

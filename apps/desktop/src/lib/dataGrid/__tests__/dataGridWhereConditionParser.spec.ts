@@ -83,12 +83,63 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseValue("a IN ('x', b)")).toBeNull();
   });
 
-  it.each([String.raw`name LIKE 'abc\%'`, String.raw`name NOT LIKE 'abc\%'`, String.raw`name LIKE '%abc\\'`, "name LIKE 'abc%def'", "name LIKE ' abc%'"])("rejects LIKE patterns the rule would reinterpret: %s", (where) => {
-    expect(parseDataGridWhereCondition(where, ["name"], { databaseType: "postgres", columnTypes: ["text"] })).toBeNull();
+  it("imports PostgreSQL grid-generated LIKE SQL: %s", () => {
+    for (const [where, mode, rawValue] of [
+      [`"action" LIKE '%insert%' ESCAPE '~'`, "like", "insert"],
+      [`"action" NOT LIKE '%insert%' ESCAPE '~'`, "not-like", "insert"],
+      [`"action" LIKE '50~%%' ESCAPE '~'`, "begins-with", "50%"],
+      [`"action" NOT LIKE '%a~_b~~' ESCAPE '~'`, "not-ends-with", "a_b~"],
+      [`"action" LIKE '%O''Brien%' ESCAPE '~'`, "like", "O'Brien"],
+      [`"action" LIKE '%insert' ESCAPE '~'`, "ends-with", "insert"],
+      [`"action" NOT LIKE 'insert%' ESCAPE '~'`, "not-begins-with", "insert"],
+      [`"action" ILIKE '%insert%' ESCAPE '~'`, "ilike", "insert"],
+      [`"action" NOT ILIKE '%insert%' ESCAPE '~'`, "not-ilike", "insert"],
+      [`"action" LIKE '%insert~_50~%~~%' ESCAPE '~'`, "like", "insert_50%~"],
+      [String.raw`"action" LIKE E'%a\\b%' ESCAPE '~'`, "like", String.raw`a\b`],
+      [`"action" LIKE '%%' ESCAPE '~'`, "like", "''"],
+      [`"action" LIKE '%  padded  %' ESCAPE '~'`, "like", "'  padded  '"],
+      [`"action" LIKE '%"quoted"%' ESCAPE '~'`, "like", `'"quoted"'`],
+    ]) {
+      const rules = parseDataGridWhereCondition(`(${where}) AND ("action" IS NOT NULL)`, ["action"], { databaseType: "postgres", columnTypes: ["text"] });
+      expect(rules).toHaveLength(2);
+      expect(rules?.[0]).toMatchObject({ columnName: "action", mode, rawValue });
+    }
   });
 
-  it.each(["name = 'a' || 'b'", "name = 'a' 'b'", "name IN ('a' || 'b', 'c')", "task_id = 1 AND name <> 'a' || 'b'"])("rejects expressions that only look like string literals: %s", (where) => {
-    expect(parseDataGridWhereCondition(where, ["task_id", "name"], { databaseType: "sqlite" })).toBeNull();
+  it("imports PostgreSQL grid casts on %s", () => {
+    for (const [columnType, rawValue] of [
+      ["integer", "01"],
+      ["boolean", "TRUE"],
+      ["uuid", "2ab"],
+      [undefined, "1e2"],
+    ]) {
+      const where = `"value"::text LIKE '%${rawValue}%' ESCAPE '~'`;
+      const rules = parseDataGridWhereCondition(where, ["value"], { databaseType: "postgres", columnTypes: [columnType] });
+      expect(rules?.[0]).toMatchObject({ columnName: "value", mode: "like", rawValue });
+    }
+  });
+
+  it("imports SQLite grid-generated LIKE and keeps literal wildcard characters", () => {
+    const rules = parseDataGridWhereCondition(`"action" LIKE '%insert~_50~%~~%' ESCAPE '~'`, ["action"], { databaseType: "sqlite", columnTypes: ["TEXT"] });
+    expect(rules?.[0]).toMatchObject({ columnName: "action", mode: "like", rawValue: "insert_50%~" });
+  });
+
+  it("keeps unsupported PostgreSQL patterns in WHERE: %s", () => {
+    for (const where of [String.raw`"action" LIKE '%insert%' ESCAPE '\~'`, `"action" LIKE '%a!_%' ESCAPE '!'`, `"action" LIKE '%a_b%' ESCAPE '~'`, `"action" ILIKE 'insert%' ESCAPE '~'`, `"action"::text LIKE '%insert%' ESCAPE '~'`, String.raw`"action" LIKE E'%a\n%' ESCAPE '~'`]) {
+      expect(parseDataGridWhereCondition(where, ["action"], { databaseType: "postgres", columnTypes: ["text"] })).toBeNull();
+    }
+  });
+
+  it("rejects LIKE patterns the rule would reinterpret: %s", () => {
+    for (const where of [String.raw`name LIKE 'abc\%'`, String.raw`name NOT LIKE 'abc\%'`, String.raw`name LIKE '%abc\\'`, "name LIKE 'abc%def'", "name LIKE ' abc%'"]) {
+      expect(parseDataGridWhereCondition(where, ["name"], { databaseType: "postgres", columnTypes: ["text"] })).toBeNull();
+    }
+  });
+
+  it("rejects expressions that only look like string literals: %s", () => {
+    for (const where of ["name = 'a' || 'b'", "name = 'a' 'b'", "name IN ('a' || 'b', 'c')", "task_id = 1 AND name <> 'a' || 'b'"]) {
+      expect(parseDataGridWhereCondition(where, ["task_id", "name"], { databaseType: "sqlite" })).toBeNull();
+    }
   });
 
   it("treats only a standalone NOT between IS and NULL as negated (#15448)", () => {
@@ -122,17 +173,21 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseDataGridWhereCondition("amount LIKE '1%'", typedColumns, () => "id-1")?.[0]?.mode).toBe("begins-with");
   });
 
-  it.each(["", " ESCAPE '~'"])("reimports the MySQL integer NOT LIKE contains rule with suffix %j", (suffix) => {
-    const rules = parseDataGridWhereCondition("`id` NOT LIKE '%1%'" + suffix, ["id"], { databaseType: "mysql", columnTypes: ["int"] });
-    expect(rules?.[0]).toMatchObject({ columnName: "id", mode: "not-like", rawValue: "1" });
+  it("reimports the MySQL integer NOT LIKE contains rule with suffix %j", () => {
+    for (const suffix of ["", " ESCAPE '~'"]) {
+      const rules = parseDataGridWhereCondition("`id` NOT LIKE '%1%'" + suffix, ["id"], { databaseType: "mysql", columnTypes: ["int"] });
+      expect(rules?.[0]).toMatchObject({ columnName: "id", mode: "not-like", rawValue: "1" });
+    }
   });
 
-  it.each([
-    ["`id` NOT LIKE '1' ESCAPE '~'", "not-like-pattern"],
-    ["`id` LIKE '1' ESCAPE '~'", "like-pattern"],
-  ])("imports an exact MySQL pattern with an unused ESCAPE clause: %s", (where, mode) => {
-    const rules = parseDataGridWhereCondition(where, ["id"], { databaseType: "mysql", columnTypes: ["int"] });
-    expect(rules?.[0]).toMatchObject({ columnName: "id", mode, rawValue: "1" });
+  it("imports an exact MySQL pattern with an unused ESCAPE clause: %s", () => {
+    for (const [where, mode] of [
+      ["`id` NOT LIKE '1' ESCAPE '~'", "not-like-pattern"],
+      ["`id` LIKE '1' ESCAPE '~'", "like-pattern"],
+    ]) {
+      const rules = parseDataGridWhereCondition(where, ["id"], { databaseType: "mysql", columnTypes: ["int"] });
+      expect(rules?.[0]).toMatchObject({ columnName: "id", mode, rawValue: "1" });
+    }
   });
 
   it("preserves the wildcard shape and literal escapes generated for MySQL", () => {
@@ -159,17 +214,19 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseDataGridWhereCondition("id NOT LIKE 1", columns, { ...options, databaseType: "postgres" })).toBeNull();
   });
 
-  it.each([
-    ["`id` IN (\n  1,\n  11\n)", "id", "in", "1, 11"],
-    ["`order id` >= 11", "order id", "greater-than-or-equal", "11"],
-    ["`order id` IS NULL", "order id", "is-null", ""],
-    ["`a``b` = 11", "a`b", "equals", "11"],
-    ["`NOT LIKE status` NOT\n LIKE 1", "NOT LIKE status", "not-like-pattern", "1"],
-  ])("imports complete SQL regardless of formatting: %s", (sql, columnName, mode, rawValue) => {
-    const columns = ["id", "order id", "a`b", "NOT LIKE status"];
-    const rules = parseDataGridWhereCondition(sql, columns, { databaseType: "mysql", columnTypes: columns.map(() => "int") });
-    expect(rules).toHaveLength(1);
-    expect(rules?.[0]).toMatchObject({ columnName, mode, rawValue });
+  it("imports complete SQL regardless of formatting: %s", () => {
+    for (const [sql, columnName, mode, rawValue] of [
+      ["`id` IN (\n  1,\n  11\n)", "id", "in", "1, 11"],
+      ["`order id` >= 11", "order id", "greater-than-or-equal", "11"],
+      ["`order id` IS NULL", "order id", "is-null", ""],
+      ["`a``b` = 11", "a`b", "equals", "11"],
+      ["`NOT LIKE status` NOT\n LIKE 1", "NOT LIKE status", "not-like-pattern", "1"],
+    ]) {
+      const columns = ["id", "order id", "a`b", "NOT LIKE status"];
+      const rules = parseDataGridWhereCondition(sql, columns, { databaseType: "mysql", columnTypes: columns.map(() => "int") });
+      expect(rules).toHaveLength(1);
+      expect(rules?.[0]).toMatchObject({ columnName, mode, rawValue });
+    }
   });
 
   it("keeps MySQL session-dependent double quotes in WHERE", () => {
@@ -186,36 +243,38 @@ describe("parseDataGridWhereCondition (#15320)", () => {
   const mysqlColumns = ["id", "name"];
   const mysqlOptions = { databaseType: "mysql", columnTypes: ["int", "varchar(100)"] } as const;
 
-  it.each([
-    ["`id` = 1", "equals", "1", ""],
-    ["`id` <> 1", "not-equals", "1", ""],
-    ["`id` > 1", "greater-than", "1", ""],
-    ["`id` >= 1", "greater-than-or-equal", "1", ""],
-    ["`id` < 1", "less-than", "1", ""],
-    ["`id` <= 1", "less-than-or-equal", "1", ""],
-    ["`id` IS NULL", "is-null", "", ""],
-    ["`id` IS NOT NULL", "is-not-null", "", ""],
-    ["(`name` IS NULL OR `name` = '')", "is-blank", "", ""],
-    ["(`name` IS NOT NULL AND `name` <> '')", "is-not-blank", "", ""],
-    ["`id` LIKE '%1%' ESCAPE '~'", "like", "1", ""],
-    ["`id` NOT LIKE '%1%' ESCAPE '~'", "not-like", "1", ""],
-    ["`id` LIKE '1%' ESCAPE '~'", "begins-with", "1", ""],
-    ["`id` LIKE '%1' ESCAPE '~'", "ends-with", "1", ""],
-    ["`id` NOT LIKE '1%' ESCAPE '~'", "not-begins-with", "1", ""],
-    ["`id` NOT LIKE '%1' ESCAPE '~'", "not-ends-with", "1", ""],
-    ["`id` LIKE '1_%'", "like-pattern", "1_%", ""],
-    ["`name` NOT LIKE 'a%b_c'", "not-like-pattern", "a%b_c", ""],
-    ["`id` IN (1, 11)", "in", "1, 11", ""],
-    ["(`id` IS NULL OR `id` IN (1, 11))", "in", "NULL, 1, 11", ""],
-    ["(`id` IS NOT NULL AND `id` NOT IN (1, 11))", "not-in", "1, 11", ""],
-    ["`id` BETWEEN 1 AND 11", "between", "1", "11"],
-    ["`id` NOT BETWEEN 1 AND 11", "not-between", "1", "11"],
-    ["`name` BETWEEN 'a AND b' AND 'z'", "between", "'a AND b'", "'z'"],
-    ["`name` LIKE '%O''Brien%' ESCAPE '~'", "like", "O'Brien", ""],
-  ])("reimports MySQL panel SQL %s", (sql, mode, rawValue, rawEndValue) => {
-    const rules = parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions);
-    expect(rules).toHaveLength(1);
-    expect(rules?.[0]).toMatchObject({ mode, rawValue, rawEndValue });
+  it("reimports MySQL panel SQL %s", () => {
+    for (const [sql, mode, rawValue, rawEndValue] of [
+      ["`id` = 1", "equals", "1", ""],
+      ["`id` <> 1", "not-equals", "1", ""],
+      ["`id` > 1", "greater-than", "1", ""],
+      ["`id` >= 1", "greater-than-or-equal", "1", ""],
+      ["`id` < 1", "less-than", "1", ""],
+      ["`id` <= 1", "less-than-or-equal", "1", ""],
+      ["`id` IS NULL", "is-null", "", ""],
+      ["`id` IS NOT NULL", "is-not-null", "", ""],
+      ["(`name` IS NULL OR `name` = '')", "is-blank", "", ""],
+      ["(`name` IS NOT NULL AND `name` <> '')", "is-not-blank", "", ""],
+      ["`id` LIKE '%1%' ESCAPE '~'", "like", "1", ""],
+      ["`id` NOT LIKE '%1%' ESCAPE '~'", "not-like", "1", ""],
+      ["`id` LIKE '1%' ESCAPE '~'", "begins-with", "1", ""],
+      ["`id` LIKE '%1' ESCAPE '~'", "ends-with", "1", ""],
+      ["`id` NOT LIKE '1%' ESCAPE '~'", "not-begins-with", "1", ""],
+      ["`id` NOT LIKE '%1' ESCAPE '~'", "not-ends-with", "1", ""],
+      ["`id` LIKE '1_%'", "like-pattern", "1_%", ""],
+      ["`name` NOT LIKE 'a%b_c'", "not-like-pattern", "a%b_c", ""],
+      ["`id` IN (1, 11)", "in", "1, 11", ""],
+      ["(`id` IS NULL OR `id` IN (1, 11))", "in", "NULL, 1, 11", ""],
+      ["(`id` IS NOT NULL AND `id` NOT IN (1, 11))", "not-in", "1, 11", ""],
+      ["`id` BETWEEN 1 AND 11", "between", "1", "11"],
+      ["`id` NOT BETWEEN 1 AND 11", "not-between", "1", "11"],
+      ["`name` BETWEEN 'a AND b' AND 'z'", "between", "'a AND b'", "'z'"],
+      ["`name` LIKE '%O''Brien%' ESCAPE '~'", "like", "O'Brien", ""],
+    ]) {
+      const rules = parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions);
+      expect(rules).toHaveLength(1);
+      expect(rules?.[0]).toMatchObject({ mode, rawValue, rawEndValue });
+    }
   });
 
   it("keeps range bounds and compound conditions together in a chain", () => {
@@ -225,8 +284,10 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseDataGridWhereCondition(orSql, mysqlColumns, mysqlOptions)?.map((rule) => rule.conjunction)).toEqual(["AND", "OR"]);
   });
 
-  it.each(["id BETWEEN 1 AND", "id BETWEEN 1 AND id", "id BETWEEN 1 + 2 AND 11", "id BETWEEN 1 AND 11 OR id = 21 AND id = 2", "id NOT IN (1, NULL)", "id IN (1, NULL)", "name NOT LIKE 'a!_%' ESCAPE '!'", String.raw`name LIKE 'a\%'`])("leaves unrepresentable MySQL SQL intact: %s", (sql) => {
-    expect(parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions)).toBeNull();
+  it("leaves unrepresentable MySQL SQL intact: %s", () => {
+    for (const sql of ["id BETWEEN 1 AND", "id BETWEEN 1 AND id", "id BETWEEN 1 + 2 AND 11", "id BETWEEN 1 AND 11 OR id = 21 AND id = 2", "id NOT IN (1, NULL)", "id IN (1, NULL)", "name NOT LIKE 'a!_%' ESCAPE '!'", String.raw`name LIKE 'a\%'`]) {
+      expect(parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions)).toBeNull();
+    }
   });
 
   it("maps selected columns to the driver-reported declared types by name (#15448)", () => {
@@ -253,11 +314,13 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseOn(cased, "NAME = 'x'")).toBeNull();
   });
 
-  it.each(["status='pending' AND amount>=100", "WHERE (status='pending' AND amount>=100)", "((`status` = 'pending') AND (`amount` >= 100))"])("accepts the same two rules in %s", (text) => {
-    expect(parse(text)?.map(({ columnName, mode, rawValue }) => [columnName, mode, rawValue])).toEqual([
-      ["status", "equals", "'pending'"],
-      ["amount", "greater-than-or-equal", "100"],
-    ]);
+  it("accepts the same two rules in %s", () => {
+    for (const text of ["status='pending' AND amount>=100", "WHERE (status='pending' AND amount>=100)", "((`status` = 'pending') AND (`amount` >= 100))"]) {
+      expect(parse(text)?.map(({ columnName, mode, rawValue }) => [columnName, mode, rawValue])).toEqual([
+        ["status", "equals", "'pending'"],
+        ["amount", "greater-than-or-equal", "100"],
+      ]);
+    }
   });
 
   it("preserves operator grouping and never splits inside a column name", () => {
@@ -293,5 +356,37 @@ describe("parseDataGridWhereCondition (#15320)", () => {
 
   it("accepts a trailing semicolon-stripped condition", () => {
     expect(parse("task_id = 100234;")?.[0]?.rawValue).toBe("100234");
+  });
+
+  it("round-trips ClickHouse toFloat32 and toBFloat16 predicates only on matching columns (#16744)", () => {
+    for (const columnType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "SimpleAggregateFunction(anyLast, Float32)"]) {
+      const rules = parseDataGridWhereCondition("`code` = toFloat32(0.000001) AND `code` <> toFloat32(-1e-6)", ["code"], {
+        databaseType: "clickhouse",
+        columnTypes: [columnType],
+      });
+      expect(rules, columnType).toHaveLength(2);
+      expect(rules?.[0], columnType).toMatchObject({ columnName: "code", mode: "equals", rawValue: "0.000001" });
+      expect(rules?.[1], columnType).toMatchObject({ columnName: "code", mode: "not-equals", rawValue: "-1e-6" });
+    }
+
+    const inRules = parseDataGridWhereCondition("`code` IN (toFloat32(0.000001), toFloat32(0.2))", ["code"], {
+      databaseType: "clickhouse",
+      columnTypes: ["Nullable(Float32)"],
+    });
+    expect(inRules?.[0]).toMatchObject({ columnName: "code", mode: "in", rawValue: "0.000001, 0.2" });
+
+    const bfloatRules = parseDataGridWhereCondition("`weight` >= toBFloat16(0.1)", ["weight"], {
+      databaseType: "clickhouse",
+      columnTypes: ["Nullable(BFloat16)"],
+    });
+    expect(bfloatRules?.[0]).toMatchObject({ columnName: "weight", mode: "greater-than-or-equal", rawValue: "0.1" });
+
+    // Reject non-numeric operands, mismatched cast types, containers, and other dialects.
+    expect(parseDataGridWhereCondition("`code` = toFloat32('0.000001')", ["code"], { databaseType: "clickhouse", columnTypes: ["Float32"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(other)", ["code", "other"], { databaseType: "clickhouse", columnTypes: ["Float32", "Float32"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toBFloat16(0.000001)", ["code"], { databaseType: "clickhouse", columnTypes: ["Float32"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(0.000001)", ["code"], { databaseType: "clickhouse", columnTypes: ["Float64"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(0.000001)", ["code"], { databaseType: "clickhouse", columnTypes: ["Array(Float32)"] })).toBeNull();
+    expect(parseDataGridWhereCondition("`code` = toFloat32(0.000001)", ["code"], { databaseType: "mysql", columnTypes: ["float"] })).toBeNull();
   });
 });

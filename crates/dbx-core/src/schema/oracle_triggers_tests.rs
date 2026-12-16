@@ -205,15 +205,35 @@ async fn legacy_exact_lists_preserve_indexes_and_parent_identity_before_paging()
             assert!(sql.contains("i.GENERATED='N' OR i.GENERATED IS NULL"), "{sql}");
             assert!(
                 sql.starts_with(
-                    "SELECT OBJECT_NAME,OBJECT_TYPE,OWNER,COMMENTS,PARENT_SCHEMA,PARENT_NAME,OBJECT_STATUS"
+                    "SELECT OBJECT_NAME,OBJECT_TYPE,OWNER,COMMENTS,PARENT_SCHEMA,PARENT_NAME,OBJECT_STATUS,CREATED_AT,UPDATED_AT"
                 ),
                 "{sql}"
             );
             assert!(sql.find("LIKE").unwrap() < sql.find("ORDER BY").unwrap(), "{sql}");
             assert!(sql.contains("ROWNUM <= 3") && sql.contains("DBX_RN > 2"), "{sql}");
             Ok(result(
-                &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"],
-                json!([[" Index ", "INDEX", " Owner ", null, " Parent Owner ", " Parent ", "INVALID"]]),
+                &[
+                    "OBJECT_NAME",
+                    "OBJECT_TYPE",
+                    "OWNER",
+                    "COMMENTS",
+                    "PARENT_SCHEMA",
+                    "PARENT_NAME",
+                    "OBJECT_STATUS",
+                    "CREATED_AT",
+                    "UPDATED_AT",
+                ],
+                json!([[
+                    " Index ",
+                    "INDEX",
+                    " Owner ",
+                    null,
+                    " Parent Owner ",
+                    " Parent ",
+                    "INVALID",
+                    "2026-01-10 08:00:00",
+                    "2026-01-11 09:00:00"
+                ]]),
             ))
         });
         let objects =
@@ -224,6 +244,8 @@ async fn legacy_exact_lists_preserve_indexes_and_parent_identity_before_paging()
         assert_eq!(objects[0].parent_schema.as_deref(), Some(" Parent Owner "));
         assert_eq!(objects[0].parent_name.as_deref(), Some(" Parent "));
         assert_eq!(objects[0].valid, Some(false));
+        assert_eq!(objects[0].created_at.as_deref(), Some("2026-01-10 08:00:00"));
+        assert_eq!(objects[0].updated_at.as_deref(), Some("2026-01-11 09:00:00"));
         assert!(objects[0].trigger.is_none());
     }
 }

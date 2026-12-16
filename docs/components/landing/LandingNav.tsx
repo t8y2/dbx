@@ -4,9 +4,13 @@ import Link from "next/link";
 import { Github, Menu, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DocsLang } from "@/lib/i18n";
+import starSnapshot from "@/data/stars.json";
+import { formatStarCount } from "@/lib/stars";
 
 const LANG_CYCLE = ["en", "cn"] as const satisfies readonly DocsLang[];
 const LANG_BUTTON_LABEL: Record<DocsLang, string> = { en: "EN", cn: "中" };
+const STAR_LABEL = formatStarCount(starSnapshot.stars);
+const STAR_ARIA = `GitHub – ${starSnapshot.stars.toLocaleString("en-US")} stars`;
 
 const i18n = {
   en: {
@@ -121,8 +125,9 @@ export function LandingNav({ lang, active }: { lang: DocsLang; active?: "home" |
               {item.label}
             </Link>
           ))}
-          <Link href="https://github.com/t8y2/dbx" target="_blank" rel="noopener noreferrer" aria-label="GitHub" title="GitHub" className="landing-nav-link inline-flex size-9 items-center justify-center rounded-[7px] text-landing-muted max-[760px]:hidden">
-            <Github size={18} strokeWidth={2} />
+          <Link href="https://github.com/t8y2/dbx" target="_blank" rel="noopener noreferrer" aria-label={STAR_ARIA} title={STAR_ARIA} className="landing-star-pill max-[760px]:hidden">
+            <Github size={15} strokeWidth={2} aria-hidden="true" />
+            <span>{STAR_LABEL}</span>
           </Link>
           <Link href={langHref} prefetch={false} aria-label={t.langLabel} title={t.langLabel} className="landing-nav-link ml-1.5 inline-flex h-9 items-center justify-center rounded-[7px] border border-landing-line px-3 text-[13px] font-[650] tracking-tight text-landing-muted" onClick={() => setMenuOpen(false)}>
             {LANG_BUTTON_LABEL[otherLang]}
@@ -157,7 +162,7 @@ export function LandingNav({ lang, active }: { lang: DocsLang; active?: "home" |
             </Link>
           ))}
           <Link href="https://github.com/t8y2/dbx" target="_blank" rel="noopener noreferrer" className="landing-mobile-menu-link" onClick={() => setMenuOpen(false)} tabIndex={menuOpen ? 0 : -1}>
-            <span className="inline-flex items-center gap-2"><Github size={17} /> GitHub</span>
+            <span className="inline-flex items-center gap-2"><Github size={17} /> GitHub <span className="landing-mobile-menu-stars">{STAR_LABEL}</span></span>
             <span aria-hidden="true">↗</span>
           </Link>
         </div>

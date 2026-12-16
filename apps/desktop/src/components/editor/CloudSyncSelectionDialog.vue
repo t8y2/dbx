@@ -94,6 +94,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   tabPlacement: "appearance",
   tabGroupMode: "appearance",
   tabGroupCustomizations: "appearance",
+  tabGroupOrders: "appearance",
   tabSortMode: "appearance",
   tabMaxWidth: "appearance",
   compactTabTitle: "appearance",

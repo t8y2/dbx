@@ -7843,53 +7843,55 @@ test("Spark query execution applies the selected database as schema context", as
   }
 });
 
-test.each([
-  { label: "PostgreSQL", connection: conn("postgres-1"), connectionId: "postgres-1" },
-  { label: "GaussDB", connection: clearableQuerySchemaConn("gaussdb-1", "gaussdb"), connectionId: "gaussdb-1" },
-  { label: "Kingbase", connection: kingbaseConn("kingbase-1"), connectionId: "kingbase-1" },
-])("$label query execution sends the selected schema context", async ({ connection, connectionId }) => {
-  const restoreStorage = installMemoryStorage();
-  setActivePinia(createPinia());
-  const connectionStore = useConnectionStore();
-  const store = useQueryStore();
-  const originalFetch = globalThis.fetch;
+test("$label query execution sends the selected schema context", async () => {
+  for (const { connection, connectionId } of [
+    { label: "PostgreSQL", connection: conn("postgres-1"), connectionId: "postgres-1" },
+    { label: "GaussDB", connection: clearableQuerySchemaConn("gaussdb-1", "gaussdb"), connectionId: "gaussdb-1" },
+    { label: "Kingbase", connection: kingbaseConn("kingbase-1"), connectionId: "kingbase-1" },
+  ]) {
+    const restoreStorage = installMemoryStorage();
+    setActivePinia(createPinia());
+    const connectionStore = useConnectionStore();
+    const store = useQueryStore();
+    const originalFetch = globalThis.fetch;
 
-  connectionStore.addEphemeralConnection(connection);
-  const tabId = store.createTab(connectionId, "qinzhou", "Query", "query", "sdy_smartsite");
-  let executeBody: any;
+    connectionStore.addEphemeralConnection(connection);
+    const tabId = store.createTab(connectionId, "qinzhou", "Query", "query", "sdy_smartsite");
+    let executeBody: any;
 
-  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/query/prepare-pagination-plan") {
-      return new Response(JSON.stringify({ sqlToExecute: "select * from busi_sea_trip_records", useAgentResultSession: false }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+    globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/query/prepare-pagination-plan") {
+        return new Response(JSON.stringify({ sqlToExecute: "select * from busi_sea_trip_records", useAgentResultSession: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/query/execute-multi") {
+        executeBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/query/analyze-editability") {
+        return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected request", { status: 500 });
+    });
+
+    try {
+      await store.executeTabSql(tabId, "select * from busi_sea_trip_records");
+
+      assert.equal(executeBody.database, "qinzhou");
+      assert.equal(executeBody.schema, "sdy_smartsite");
+    } finally {
+      globalThis.fetch = originalFetch;
+      restoreStorage();
     }
-    if (url === "/api/query/execute-multi") {
-      executeBody = JSON.parse(String(init?.body ?? "{}"));
-      return new Response(JSON.stringify([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (url === "/api/query/analyze-editability") {
-      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    return new Response("unexpected request", { status: 500 });
-  });
-
-  try {
-    await store.executeTabSql(tabId, "select * from busi_sea_trip_records");
-
-    assert.equal(executeBody.database, "qinzhou");
-    assert.equal(executeBody.schema, "sdy_smartsite");
-  } finally {
-    globalThis.fetch = originalFetch;
-    restoreStorage();
   }
 });
 

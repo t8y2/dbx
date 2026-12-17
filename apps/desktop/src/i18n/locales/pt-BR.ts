@@ -2486,6 +2486,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "As senhas digitadas não coincidem.",
     expiredPasswordSubmit: "Atualizar senha e conectar",
     expiredPasswordSubmitting: "Atualizando a senha...",
+    elasticsearchSkipVerify: "Ignorar verificação de certificado",
+    elasticsearchSkipVerifyHint: "Quando ativado, não valida certificados TLS — use para endereços com certificado autoassinado ou CA privada (por exemplo, entrada http redirecionada com 30x para https). Ative apenas em redes confiáveis.",
   },
   editor: {
     duckdbDraining: "A consulta anterior do DuckDB ainda está sendo interrompida. Tente novamente em breve.",

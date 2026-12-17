@@ -2660,6 +2660,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "入力されたパスワードが一致しません。",
     expiredPasswordSubmit: "パスワードを更新して接続",
     expiredPasswordSubmitting: "パスワードを更新しています...",
+    elasticsearchSkipVerify: "証明書の検証をスキップ",
+    elasticsearchSkipVerifyHint: "有効にすると TLS 証明書を検証しません。自己署名証明書またはプライベート CA のアドレスに使用します（例: http エントリが 30x で https にリダイレクトされる場合）。信頼できるネットワークでのみ有効にしてください。",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",

@@ -2550,6 +2550,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "รหัสผ่านที่กรอกทั้งสองครั้งไม่ตรงกัน",
     expiredPasswordSubmit: "อัปเดตรหัสผ่านและเชื่อมต่อ",
     expiredPasswordSubmitting: "กำลังอัปเดตรหัสผ่าน...",
+    elasticsearchSkipVerify: "ข้ามการตรวจสอบใบรับรอง",
+    elasticsearchSkipVerifyHint: "เมื่อเปิดใช้งานจะไม่ตรวจสอบใบรับรอง TLS — ใช้สำหรับที่อยู่ที่ใช้ใบรับรองแบบ self-signed หรือ CA ส่วนตัว (เช่น ทางเข้า http ถูกเปลี่ยนเส้นทางด้วย 30x ไปยัง https) เปิดใช้งานเฉพาะในเครือข่ายที่เชื่อถือได้เท่านั้น",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",

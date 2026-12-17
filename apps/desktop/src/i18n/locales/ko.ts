@@ -2326,6 +2326,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "두 번 입력한 비밀번호가 일치하지 않습니다.",
     expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
     expiredPasswordSubmitting: "비밀번호 업데이트 중...",
+    elasticsearchSkipVerify: "인증서 검증 건너뛰기",
+    elasticsearchSkipVerifyHint: "활성화하면 TLS 인증서를 검증하지 않습니다. 자체 서명 인증서 또는 사설 CA가 있는 주소에 사용하세요(예: http 진입점이 30x로 https로 리디렉션되는 경우). 신뢰할 수 있는 네트워크에서만 활성화하세요.",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

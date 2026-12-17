@@ -2357,6 +2357,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Les mots de passe saisis ne correspondent pas.",
     expiredPasswordSubmit: "Mettre à jour le mot de passe et se connecter",
     expiredPasswordSubmitting: "Mise à jour du mot de passe...",
+    elasticsearchSkipVerify: "Ignorer la vérification du certificat",
+    elasticsearchSkipVerifyHint: "Une fois activé, les certificats TLS ne sont pas vérifiés — pour les adresses avec certificat auto-signé ou AC privée (par exemple, une entrée http redirigée en https via un code 30x). À activer uniquement sur un réseau de confiance.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",

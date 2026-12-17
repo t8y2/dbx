@@ -6535,7 +6535,7 @@ export const useQueryStore = defineStore("query", () => {
 
       clearInvalidDataTabSortState(tab, tableMeta.columns);
       const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : tableMeta.primaryKeys;
-      const sortOrder = tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
+      const sortOrder = tab.resultSortMode !== "local" && tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
       const orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;
       const limit = tab.resultPageLimit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize);
       const offset = tab.resultPageOffset ?? 0;
@@ -6576,6 +6576,7 @@ export const useQueryStore = defineStore("query", () => {
       const executeOptions = {
         pagination: { limit, offset },
         preserveResultDuringExecution: true,
+        reapplyLocalSort: tab.resultSortMode === "local" && !orderBy?.trim(),
         publicationOrigin: "refresh" as const,
       };
       let refreshExecuteError: unknown = undefined;
@@ -9168,7 +9169,7 @@ export const useQueryStore = defineStore("query", () => {
       /** Explicit per-query row-cap override confirmed by the user ("For now"). */
       queryResultMaxRowsOverride?: number;
       appendResult?: { maxRows: number };
-      /** Apply the active local sort to freshly fetched rows before publishing them. */
+      /** Reapply the local sort to replacement rows. Other replacements clear it. */
       reapplyLocalSort?: boolean;
       /** Logical-result publication origin for the view-snapshot cache. */
       publicationOrigin?: ResultPublicationOrigin;
@@ -9214,9 +9215,9 @@ export const useQueryStore = defineStore("query", () => {
       const result = results[resultIndex];
       const { resultSortColumn: column, resultSortDirection: direction, resultSortColumnIndex: previousColumnIndex } = current;
       clearLocalResultSortSnapshot(current);
-      if (options?.reapplyLocalSort !== undefined && result && !isQueryExecutionErrorResult(result) && current.resultSortMode === "local" && column && direction) {
-        const columnIndex = previousColumnIndex !== undefined && result.columns[previousColumnIndex] === column ? previousColumnIndex : result.columns.indexOf(column);
-        if (!options.reapplyLocalSort || columnIndex < 0 || result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
+      if (current.resultSortMode === "local") {
+        const columnIndex = result && column ? (previousColumnIndex !== undefined && result.columns[previousColumnIndex] === column ? previousColumnIndex : result.columns.indexOf(column)) : -1;
+        if (!options?.reapplyLocalSort || !result || !column || !direction || isQueryExecutionErrorResult(result) || columnIndex < 0 || result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
           clearResultSortState(current);
         } else {
           current.resultSortColumnIndex = columnIndex;
@@ -9536,7 +9537,7 @@ export const useQueryStore = defineStore("query", () => {
             (rows) => {
               const current = findExecutionTab(id);
               if (current?.executionId !== executionId) return;
-              current.result = markQueryResultRowsRaw(
+              const result = markQueryResultRowsRaw(
                 annotateQueryResultSource(
                   {
                     columns: ["MONITOR"],
@@ -9548,8 +9549,7 @@ export const useQueryStore = defineStore("query", () => {
                   "MONITOR",
                 ),
               );
-              current.results = undefined;
-              current.activeResultIndex = undefined;
+              assignFetchedResults(current, [result]);
               current.queryEditabilityReason = undefined;
               current.queryWriteTargets = undefined;
               current.tableMeta = undefined;
@@ -10886,9 +10886,7 @@ export const useQueryStore = defineStore("query", () => {
           const mergedResults = mergeBatchQueryResults(batchResume.previousResults, results);
           const preferredResult = results.find((result) => isQueryExecutionErrorResult(result)) ?? results[results.length - 1] ?? mergedResults[mergedResults.length - 1];
           const resultIndex = preferredResult ? mergedResults.indexOf(preferredResult) : 0;
-          current.results = mergedResults.length > 1 ? mergedResults : undefined;
-          current.activeResultIndex = mergedResults.length > 1 ? Math.max(0, resultIndex) : undefined;
-          current.result = mergedResults[Math.max(0, resultIndex)];
+          assignFetchedResults(current, mergedResults, mergedResults.length > 1 ? Math.max(0, resultIndex) : undefined);
         } else if (shouldAppendResult) {
           if (results.length !== 1) throw new Error("Expected one result while loading the next segment");
           if (options.pagination?.offset !== current.result!.rows.length) {
@@ -11158,13 +11156,11 @@ export const useQueryStore = defineStore("query", () => {
         const previousDisplayedResults = [current.result, ...(current.results ?? [])];
         const shouldReplaceActiveResultInGroup = options?.replaceActiveResultInGroup === true && Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length;
         if (shouldReplaceActiveResultInGroup) {
-          current.results = activeGroupResults.slice();
-          current.results[activeGroupIndex] = errorResult;
-          current.result = errorResult;
+          const updatedGroup = activeGroupResults.slice();
+          updatedGroup[activeGroupIndex] = errorResult;
+          assignFetchedResults(current, updatedGroup, activeGroupIndex);
         } else {
-          current.result = errorResult;
-          current.results = undefined;
-          current.activeResultIndex = undefined;
+          assignFetchedResults(current, [errorResult]);
         }
         if (!captureResultRun && !refreshActiveResultRun && previousDisplayedResults.some(Boolean)) {
           // A failed in-place refresh keeps the retained run's previous dataset, so

@@ -27,8 +27,8 @@ function mountFields(databaseType: DatabaseType, initialTiming: string, initialE
 }
 
 describe("trigger parameters", () => {
-  it("keeps MySQL row-level and limits an event to one selection", async () => {
-    const { host, input, timing, event } = mountFields("mysql", "BEFORE", "INSERT");
+  it.each(["mysql", "goldendb", "starrocks", "databend", "gbase", "transwarp"] as const)("keeps %s row-level and limits an event to one selection", async (databaseType) => {
+    const { host, input, timing, event } = mountFields(databaseType, "BEFORE", "INSERT");
     expect(input("INSERT")?.type).toBe("radio");
     expect(host.textContent).toContain("FOR EACH ROW");
     expect(input("FOR EACH STATEMENT")).toBeUndefined();
@@ -61,6 +61,8 @@ describe("trigger parameters", () => {
     ["a SQL Server view", "sqlserver", true, "INSTEAD OF", ["INSTEAD OF"]],
     ["an Oracle noneditioning view", "oracle", true, "INSTEAD OF", ["INSTEAD OF"]],
     ["an Oracle editioning view", "oracle", false, "BEFORE EACH ROW", ["BEFORE", "AFTER"]],
+    ["an IRIS view", "iris", true, "INSTEAD OF", ["INSTEAD OF"]],
+    ["a YashanDB view", "yashandb", true, "INSTEAD OF", ["INSTEAD OF"]],
   ] as const)("shows the timing options for %s", (_target, databaseType, view, initialTiming, expected) => {
     const { host } = mountFields(databaseType, initialTiming, "INSERT", { view });
     const radios = [...host.querySelectorAll<HTMLInputElement>('fieldset:first-child input[type="radio"]')];

@@ -173,6 +173,7 @@ import { hasTableStructureRefreshWork, unloadedTableStructureRefreshScope, visib
 import {
   canAddTableStructureColumn,
   getTableStructureCapabilities,
+  getTableStructureTriggerDialect,
   hasLocalTableColumnOrderChange,
   hasTableStructureDatabaseContext,
   isPhysicalTableColumnOrderChange,
@@ -6766,7 +6767,8 @@ const isOracleForeignKeyEditor = computed(() => databaseType.value === "oracle" 
 const canEditForeignKeys = computed(() => (isOracleForeignKeyEditor.value ? true : structureCapabilities.value.foreignKey));
 const canEditTriggers = computed(() => structureDialect.value === "mysql" || structureDialect.value === "oracle" || structureDialect.value === "sqlserver");
 const isOracleTriggerEditor = computed(() => structureDialect.value === "oracle");
-const isSqlServerTriggerEditor = computed(() => structureDialect.value === "sqlserver");
+const triggerDialect = computed(() => getTableStructureTriggerDialect(databaseType.value));
+const isSqlServerTriggerEditor = computed(() => triggerDialect.value === "sqlserver");
 const isOracleTriggerView = computed(() => databaseType.value === "oracle" && props.tableType === "view");
 const isEditioningTriggerView = computed(
   () => isOracleTriggerView.value && (triggers.value.some((trigger) => /^(?:BEFORE|AFTER)(?:\s+(?:EACH\s+ROW|STATEMENT))?$/i.test(trigger.original?.timing.trim() ?? "")) || /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NO\s*)?FORCE\s+)?(?:EDITIONABLE\s+)?EDITIONING\s+VIEW\b/i.test(rawDdlContent.value)),
@@ -6939,7 +6941,7 @@ async function addTrigger() {
     if (primaryKeyUnmounted || target !== triggerStructureKey() || activeTab.value !== "triggers" || !canAddTrigger.value) return;
   }
   activeTab.value = "triggers";
-  const useInsteadOf = insteadOfTriggerView.value && (isSqlServerTriggerEditor.value || databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle" || databaseType.value === "dameng");
+  const useInsteadOf = insteadOfTriggerView.value && (isSqlServerTriggerEditor.value || triggerDialect.value === "oracle" || triggerDialect.value === "dameng");
   const draft: EditableStructureTrigger = {
     id: `new:${uuid()}`,
     name: "",
@@ -8972,6 +8974,8 @@ async function loadActiveTableStructureMetadataIfNeeded() {
   }
   if (loading.value || secondaryMetadataLoading.value) return;
   const scope = withRequiredPostgresPrimaryKeyMetadata(unloadedTableStructureRefreshScope(activeTab.value, loadedMetadataFacets));
+  // A facet the database cannot load must not schedule another metadata request.
+  if (!structureCapabilities.value.comment) scope.tableComment = false;
   if (scope.columns && columnsMetadataReadError.value) {
     errorMessage.value = columnsMetadataReadError.value;
     return;

@@ -2,6 +2,7 @@
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
+import { getTableStructureTriggerDialect } from "@/lib/table/tableStructureCapabilities";
 import type { DatabaseType } from "@/types/database";
 
 const props = defineProps<{ databaseType?: DatabaseType; level?: string | null; view?: boolean; disabled?: boolean }>();
@@ -11,10 +12,11 @@ const { t } = useI18n();
 const id = useId();
 
 const events = ["INSERT", "UPDATE", "DELETE"];
-const dameng = computed(() => props.databaseType === "dameng");
-const oracle = computed(() => props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle" || dameng.value);
-const sqlServer = computed(() => props.databaseType === "sqlserver");
-const mysql = computed(() => props.databaseType === "mysql" || props.databaseType === "goldendb");
+const dialect = computed(() => getTableStructureTriggerDialect(props.databaseType));
+const dameng = computed(() => dialect.value === "dameng");
+const oracle = computed(() => dialect.value === "oracle" || dameng.value);
+const sqlServer = computed(() => dialect.value === "sqlserver");
+const mysql = computed(() => dialect.value === "mysql");
 const timings = computed(() => {
   if (sqlServer.value) return props.view ? ["INSTEAD OF"] : ["AFTER", "INSTEAD OF"];
   if (oracle.value) return props.view ? ["INSTEAD OF"] : ["BEFORE", "AFTER"];

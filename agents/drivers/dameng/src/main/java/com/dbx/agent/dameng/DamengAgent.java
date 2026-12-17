@@ -685,6 +685,10 @@ public final class DamengAgent extends AbstractJdbcAgent {
     }
 
     private List<TableInfo> executeJdbcMetadataTables(String schema, MetadataListConstraints constraints) {
+        return executeJdbcMetadataTables(schema, constraints, false);
+    }
+
+    private List<TableInfo> executeJdbcMetadataTables(String schema, MetadataListConstraints constraints, boolean exactOwner) {
         return unchecked(() -> {
             DatabaseMetaData metadata = requireConnected().getMetaData();
             String schemaPattern = escapeJdbcMetadataPattern(metadata, schema);
@@ -692,6 +696,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
             List<TableInfo> result = new ArrayList<>();
             try (ResultSet rs = metadata.getTables(null, schemaPattern, "%", null)) {
                 while (rs.next()) {
+                    // JDBC accepts a pattern, not an exact owner. Check before filtering and paging.
+                    if (exactOwner && !schema.equals(rs.getString("TABLE_SCHEM"))) continue;
                     String name = rs.getString("TABLE_NAME");
                     String tableType = normalizeObjectType(rs.getString("TABLE_TYPE"));
                     if (name == null || name.isBlank() || !supportedTypes.contains(tableType)) {
@@ -1882,13 +1888,13 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return queryConstrainedObjectsWithoutValidity(schema, constraints, false);
     }
 
-    private List<ObjectInfo> queryConstrainedObjectsWithoutValidity(String schema, MetadataListConstraints constraints, boolean requireDictionary) {
+    private List<ObjectInfo> queryConstrainedObjectsWithoutValidity(String schema, MetadataListConstraints constraints, boolean exactOwner) {
         if (constraints.isExactIdentity()) {
             if (legacyJdbcMetadata) throw new UnsupportedOperationException("Legacy DM metadata does not support exact_metadata_identity_v1");
             return executeConstrainedObjects(schema, buildAccessibleConstrainedObjectsQuery(schema, constraints), constraints);
         }
         if (legacyJdbcMetadata) {
-            return executeJdbcMetadataObjects(schema, constraints);
+            return executeJdbcMetadataObjects(schema, constraints, false);
         }
         if (!includesSupportedObjectTypes(constraints)) {
             return List.of();
@@ -1938,23 +1944,28 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             permissionError.addSuppressed(e);
         }
-        // Exact-identity reads promise an exact name match that JDBC getTables cannot honour, so
-        // they must not silently degrade to the JDBC tier.
-        if (requireDictionary) throw permissionError;
+        // The schema browser requests exact identity for any triggers it discovers. A restricted
+        // owner can still browse JDBC tables/views, but JDBC cannot answer a dedicated trigger read.
+        if (exactOwner && !(constraints.includesTableLikeTypes()
+                && constraints.objectTypeAllowed("TRIGGER")
+                && !constraints.objectTypeAllowed("INDEX")
+                && isDamengMetadataPermissionError(permissionError))) {
+            throw permissionError;
+        }
         try {
-            return executeJdbcMetadataObjects(schema, constraints);
+            return executeJdbcMetadataObjects(schema, constraints, exactOwner);
         } catch (RuntimeException e) {
             e.addSuppressed(permissionError);
             throw e;
         }
     }
 
-    private List<ObjectInfo> executeJdbcMetadataObjects(String schema, MetadataListConstraints constraints) {
+    private List<ObjectInfo> executeJdbcMetadataObjects(String schema, MetadataListConstraints constraints, boolean exactOwner) {
         if (!constraints.includesTableLikeTypes()) {
             return List.of();
         }
         List<ObjectInfo> objects = new ArrayList<>();
-        for (TableInfo table : executeJdbcMetadataTables(schema, constraints)) {
+        for (TableInfo table : executeJdbcMetadataTables(schema, constraints, exactOwner)) {
             objects.add(new ObjectInfo(table.getName(), table.getTable_type(), schema, table.getComment(), table.getValid()));
         }
         return objects;

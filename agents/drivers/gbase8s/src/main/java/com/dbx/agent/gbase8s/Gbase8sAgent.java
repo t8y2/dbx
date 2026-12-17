@@ -90,8 +90,12 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     }
 
     public static String buildUrl(ConnectParams params) {
-        if (!params.getConnection_string().trim().isEmpty()) {
-            return params.getConnection_string();
+        String connectionString = trim(params.getConnection_string());
+        if (!connectionString.isEmpty()) {
+            String targetDatabase = trim(params.getDatabase());
+            return targetDatabase.isEmpty()
+                ? connectionString
+                : replaceDatabaseInConnectionString(connectionString, targetDatabase);
         }
         String extraParams = trimEnd(trimStart(params.getUrl_params().trim(), ':', ';'), ';');
         String database = params.getDatabase().trim().isEmpty() ? "sysmaster" : params.getDatabase().trim();
@@ -109,6 +113,89 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             + String.join(";", jdbcParams);
     }
 
+    static String replaceDatabaseInConnectionString(String connectionString, String database) {
+        String target = trim(database);
+        if (connectionString == null || connectionString.isEmpty() || target.isEmpty()) {
+            return connectionString == null ? "" : connectionString;
+        }
+        for (int i = 0; i < target.length(); i++) {
+            char ch = target.charAt(i);
+            if (ch == ':' || ch == ';' || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '\r' || ch == '\n') {
+                throw new IllegalArgumentException("Invalid GBase 8s database name for JDBC URL: " + target);
+            }
+        }
+        int schemeEnd = connectionString.indexOf("://");
+        if (schemeEnd < 0) {
+            return connectionString;
+        }
+        int authorityStart = schemeEnd + 3;
+        int databaseStart = connectionString.indexOf('/', authorityStart);
+        if (databaseStart >= 0) {
+            int suffixStart = connectionString.length();
+            for (int i = databaseStart + 1; i < connectionString.length(); i++) {
+                char ch = connectionString.charAt(i);
+                if (ch == ':' || ch == ';' || ch == '?' || ch == '#') {
+                    suffixStart = i;
+                    break;
+                }
+            }
+            return connectionString.substring(0, databaseStart + 1) + target + connectionString.substring(suffixStart);
+        }
+        int authorityEnd = findAuthorityEnd(connectionString, authorityStart);
+        return connectionString.substring(0, authorityEnd) + "/" + target + connectionString.substring(authorityEnd);
+    }
+
+    private static int findAuthorityEnd(String url, int authorityStart) {
+        int i = authorityStart;
+        if (i < url.length() && url.charAt(i) == '[') {
+            int closeBracket = url.indexOf(']', i + 1);
+            i = closeBracket >= 0 ? closeBracket + 1 : url.length();
+        } else {
+            while (i < url.length()) {
+                char ch = url.charAt(i);
+                if (ch == ':' || ch == ';' || ch == '?' || ch == '#') {
+                    break;
+                }
+                i++;
+            }
+        }
+        if (i < url.length() && url.charAt(i) == ':') {
+            int portStart = i + 1;
+            int portEnd = portStart;
+            while (portEnd < url.length() && Character.isDigit(url.charAt(portEnd))) {
+                portEnd++;
+            }
+            if (portEnd > portStart && (portEnd == url.length()
+                || url.charAt(portEnd) == ':' || url.charAt(portEnd) == ';'
+                || url.charAt(portEnd) == '?' || url.charAt(portEnd) == '#')) {
+                return portEnd;
+            }
+        }
+        return i;
+    }
+
+    static String overrideConnectionStringLocale(String connectionString, String collate) {
+        if (connectionString == null || connectionString.isEmpty() || collate == null || collate.trim().isEmpty()) {
+            return connectionString == null ? "" : connectionString;
+        }
+        if (!SAFE_DATABASE_LOCALE.matcher(collate.trim()).matches()) {
+            return connectionString;
+        }
+        int schemeEnd = connectionString.indexOf("://");
+        if (schemeEnd < 0) {
+            return connectionString;
+        }
+        int databaseStart = connectionString.indexOf('/', schemeEnd + 3);
+        int searchFrom = databaseStart >= 0 ? databaseStart + 1 : findAuthorityEnd(connectionString, schemeEnd + 3);
+        int paramsColon = connectionString.indexOf(':', searchFrom);
+        if (paramsColon >= 0) {
+            String prefix = connectionString.substring(0, paramsColon + 1);
+            String paramsTail = connectionString.substring(paramsColon + 1);
+            return prefix + overrideLocaleParams(paramsTail, collate);
+        }
+        return connectionString + ":" + overrideLocaleParams("", collate);
+    }
+
     private static String getGbaseServer(ConnectParams params) {
         if (params.getGbase_server() != null && !params.getGbase_server().trim().isEmpty()) {
             return params.getGbase_server().trim();
@@ -123,13 +210,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     private static ConnectParams paramsForDatabase(ConnectParams params, String database) {
         String connectionString = trim(params.getConnection_string());
         if (!connectionString.isEmpty()) {
-            int schemeEnd = connectionString.indexOf("://");
-            int databaseStart = schemeEnd < 0 ? -1 : connectionString.indexOf('/', schemeEnd + 3);
-            if (databaseStart >= 0) {
-                int paramsStart = connectionString.indexOf(':', databaseStart + 1);
-                String suffix = paramsStart >= 0 ? connectionString.substring(paramsStart) : "";
-                connectionString = connectionString.substring(0, databaseStart + 1) + database + suffix;
-            }
+            connectionString = replaceDatabaseInConnectionString(connectionString, database);
         }
 
         ConnectParams databaseParams = new ConnectParams(
@@ -162,13 +243,35 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
      * Return a copy of {@code params} whose {@code CLIENT_LOCALE}/{@code DB_LOCALE} match the real
      * collation of the target database, so one connection profile can open every database on the
      * instance regardless of locale. Falls back to the configured parameters whenever the collation
-     * cannot be resolved (custom connection string, catalog unavailable, or lookup error).
+     * cannot be resolved (catalog unavailable or lookup error).
      */
     private ConnectParams withResolvedDatabaseLocale(ConnectParams params) {
-        if (!params.getConnection_string().trim().isEmpty()) {
-            return params;
+        String connectionString = trim(params.getConnection_string());
+        String explicitDatabase = trim(params.getDatabase());
+        if (!connectionString.isEmpty()) {
+            if (explicitDatabase.isEmpty()) {
+                return params;
+            }
+            String collate = resolveCollate(params, explicitDatabase);
+            if (collate.isEmpty() || collate.equalsIgnoreCase(currentLocaleOf(params))) {
+                return params;
+            }
+            ConnectParams localized = new ConnectParams(
+                params.getHost(),
+                params.getPort(),
+                params.getDatabase(),
+                params.getUsername(),
+                params.getPassword(),
+                params.getUrl_params(),
+                overrideConnectionStringLocale(connectionString, collate),
+                params.isMysql_compat_mode(),
+                params.getJdbc_driver_class(),
+                params.getJdbc_driver_paths()
+            );
+            localized.setGbase_server(getGbaseServer(params));
+            return localized;
         }
-        String database = params.getDatabase().trim().isEmpty() ? "sysmaster" : params.getDatabase().trim();
+        String database = explicitDatabase.isEmpty() ? "sysmaster" : explicitDatabase;
         String collate = resolveCollate(params, database);
         if (collate.isEmpty() || collate.equalsIgnoreCase(currentLocaleOf(params))) {
             return params;
@@ -190,8 +293,11 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     }
 
     private static String collateCacheKey(ConnectParams params, String database) {
-        return params.getHost() + "|" + params.getPort() + "|" + getGbaseServer(params)
-            + "|" + database.toLowerCase(Locale.ROOT);
+        String connectionString = trim(params.getConnection_string());
+        String identity = connectionString.isEmpty()
+            ? params.getHost() + "|" + params.getPort() + "|" + getGbaseServer(params)
+            : replaceDatabaseInConnectionString(connectionString, "_");
+        return identity + "|" + database.toLowerCase(Locale.ROOT);
     }
 
     private String resolveCollate(ConnectParams params, String database) {
@@ -228,6 +334,32 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
      * the connect path.
      */
     private static ConnectParams withProbeLoginTimeout(ConnectParams params) {
+        String connectionString = trim(params.getConnection_string());
+        if (!connectionString.isEmpty()) {
+            if (containsIgnoreCase(connectionString, "LOGIN_TIMEOUT=")) {
+                return params;
+            }
+            int schemeEnd = connectionString.indexOf("://");
+            int databaseStart = schemeEnd < 0 ? -1 : connectionString.indexOf('/', schemeEnd + 3);
+            int searchFrom = databaseStart >= 0 ? databaseStart + 1 : findAuthorityEnd(connectionString, Math.max(schemeEnd + 3, 0));
+            String separator = connectionString.indexOf(':', searchFrom) >= 0
+                ? (connectionString.endsWith(";") || connectionString.endsWith(":") ? "" : ";")
+                : ":";
+            ConnectParams copy = new ConnectParams(
+                params.getHost(),
+                params.getPort(),
+                params.getDatabase(),
+                params.getUsername(),
+                params.getPassword(),
+                params.getUrl_params(),
+                connectionString + separator + "LOGIN_TIMEOUT=" + LOCALE_PROBE_LOGIN_TIMEOUT_SECS,
+                params.isMysql_compat_mode(),
+                params.getJdbc_driver_class(),
+                params.getJdbc_driver_paths()
+            );
+            copy.setGbase_server(params.getGbase_server());
+            return copy;
+        }
         String urlParams = params.getUrl_params() == null ? "" : params.getUrl_params();
         if (containsIgnoreCase(urlParams, "LOGIN_TIMEOUT=")) {
             return params;
@@ -252,6 +384,10 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     }
 
     private static String currentLocaleOf(ConnectParams params) {
+        String connectionString = trim(params.getConnection_string());
+        if (!connectionString.isEmpty()) {
+            return connectionParameterValue(connectionString, "DB_LOCALE");
+        }
         return connectionParameterValue(params.getUrl_params(), "DB_LOCALE");
     }
 

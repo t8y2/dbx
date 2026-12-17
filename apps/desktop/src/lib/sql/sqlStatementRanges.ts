@@ -1560,7 +1560,7 @@ function isInsertUpsertActionContinuation(sql: string, statementFrom: number, li
   // its own line; those lines are part of the INSERT, not a new statement (#17195).
   if (keyword !== "DO" && keyword !== "UPDATE" && keyword !== "SET") return false;
   if (!/\b(?:CONFLICT|DUPLICATE)\b/i.test(sql.slice(statementFrom, lineStartFrom))) return false;
-  const { words } = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions);
+  const { words, ends } = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions);
   if (!words.includes("INSERT")) return false;
 
   let markerIndex = -1;
@@ -1590,6 +1590,19 @@ function isInsertUpsertActionContinuation(sql: string, statementFrom: number, li
   // it is the last identifier of the predicate (`WHERE x = do\nDO NOTHING`, #17212).
   let phase: "target" | "do" | "do_update" | "nothing" = "target";
   let actionSetSeen = false;
+  // A `SET` in the conflict clause counts only when it opens an assignment
+  // (`SET col = ...`): the token scan crosses line breaks and comments, so a
+  // predicate identifier named `set` never qualifies, and a trailing `set` is
+  // judged by the next line's first token (#17212). A quoted or parenthesized
+  // target list stays classified as the clause keyword as before, because
+  // `identifier =` cannot be verified there without parsing the target.
+  const opensAssignment = (clauseIndex: number): boolean => {
+    const from = ends[markerIndex + 1 + clauseIndex];
+    const next = nextNonWhitespaceChar(sql, from);
+    if (next === "(" || next === '"' || next === "`" || next === "[") return true;
+    const target = nextSqlWordToken(sql, from, databaseType, parameterOptions);
+    return target !== null && nextNonWhitespaceChar(sql, target.end) === "=";
+  };
   for (let index = 0; index < clauseWords.length; index += 1) {
     const word = clauseWords[index];
     if (phase === "target" && word === "DO") {
@@ -1598,11 +1611,12 @@ function isInsertUpsertActionContinuation(sql: string, statementFrom: number, li
     } else if (phase === "do" && word === "UPDATE") phase = "do_update";
     else if (phase === "do" && word === "NOTHING") phase = "nothing";
     else if (phase === "do_update" && word === "SET") actionSetSeen = true;
+    else if (phase === "target" && word === "SET" && opensAssignment(index)) actionSetSeen = true;
   }
   if (keyword === "DO") return phase === "target";
   if (keyword === "UPDATE") return phase === "do";
   if (phase === "do_update") return !actionSetSeen;
-  return phase === "target" && !clauseWords.includes("SET");
+  return phase === "target" && !actionSetSeen;
 }
 
 function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean {

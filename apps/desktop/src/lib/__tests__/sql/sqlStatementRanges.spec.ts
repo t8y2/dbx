@@ -1378,6 +1378,36 @@ UPDATE SET active = excluded.active;`;
     }
   });
 
+  it("keeps the conflict-clause SET continuation when the conflict target contains a set identifier (#17212)", () => {
+    const reportedSetIdentifier = `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) WHERE x = set
+SET a = 1;`;
+    const predicateSetIdentifier = `INSERT INTO users (id, name, set)
+VALUES (1, 'A', true)
+ON CONFLICT (id) WHERE set IS TRUE
+SET name = excluded.name;`;
+
+    for (const databaseType of ["postgres", "sqlite"] as const) {
+      for (const sql of [reportedSetIdentifier, predicateSetIdentifier]) {
+        const expected = sql.slice(0, -1);
+        expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "ON CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+      }
+
+      // A SET that already opened its assignment still ends the statement.
+      for (const sql of [
+        `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) DO UPDATE SET a = excluded.a
+SET statement_timeout = 0;`,
+        `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) SET a = 2
+SET statement_timeout = 0;`,
+      ]) {
+        const statements = rangeSqlTexts(executableStatementRanges(sql, databaseType));
+        expect(statements).toHaveLength(2);
+        expect(statements[1]).toBe("SET statement_timeout = 0");
+      }
+    }
+  });
+
   it("keeps MySQL ON DUPLICATE KEY UPDATE actions with the INSERT", () => {
     const nextLineUpdate = `INSERT INTO users (id, name)
 VALUES (1, 'A')

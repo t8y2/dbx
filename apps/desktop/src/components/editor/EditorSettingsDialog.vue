@@ -155,7 +155,7 @@ import {
   MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
-import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadSqlEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
@@ -8661,7 +8661,7 @@ watch(
     const currentPreviewStatementFrameComp = currentStatementFrameComp;
     const currentEditorViewModule = editorViewModule;
 
-    const themeExt = await loadEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
+    const themeExt = await loadSqlEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
     if (
       previewView.value !== currentPreviewView ||
       fontThemeComp !== currentFontThemeComp ||
@@ -8766,7 +8766,7 @@ watch(previewRef, async (el) => {
   previewSqlDiagnostics = previewDiagnosticsForSql(currentPreviewSql());
 
   const ss = previewSettings.value;
-  const themeExt = await loadEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
+  const themeExt = await loadSqlEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
   if (!previewInitialized || previewRef.value !== previewHost) return;
   const previewBasicSetup = (basicSetup as readonly import("@codemirror/state").Extension[]).slice(2);
   const diagnosticTheme = EditorView.baseTheme({

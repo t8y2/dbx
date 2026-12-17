@@ -70,5 +70,7 @@ docker run --rm \
     fi
   '
 
-mv -f "$repo_root/out/dbx-desktop.$target_arch" "$output"
+if [ "$(cd "$(dirname "$repo_root/out/dbx-desktop.$target_arch")" && pwd)/$(basename "$repo_root/out/dbx-desktop.$target_arch")" != "$(cd "$(dirname "$output")" && pwd)/$(basename "$output")" ]; then
+  mv -f "$repo_root/out/dbx-desktop.$target_arch" "$output"
+fi
 echo "外壳已生成：$output"

@@ -81,7 +81,9 @@ pub fn log(data_dir: &Path, message: &str) {
     let trimmed = if path.metadata().map(|meta| meta.len() > 64 * 1024).unwrap_or(false) {
         std::fs::read_to_string(&path)
             .map(|existing| {
-                let keep_from = existing.len().saturating_sub(48 * 1024);
+                let target = existing.len().saturating_sub(48 * 1024);
+                let keep_from =
+                    existing.char_indices().find(|(index, _)| *index >= target).map(|(index, _)| index).unwrap_or(0);
                 existing[keep_from..].to_string()
             })
             .unwrap_or_default()
@@ -159,4 +161,20 @@ pub fn write_report(data_dir: &Path, probe: &str, webkit: Option<String>) {
     };
     let _ = file.write_all(report.as_bytes());
     eprintln!("[dbx-shell] 渲染诊断报告：{}", path.display());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::log;
+
+    #[test]
+    fn log_truncation_keeps_utf8_boundaries() {
+        let dir = tempfile::tempdir().expect("temporary diagnostics directory");
+        log(dir.path(), &"界".repeat(40_000));
+        log(dir.path(), "tail");
+        let bytes = std::fs::read(dir.path().join("shell-diagnostics.log")).expect("diagnostics log");
+        let text = String::from_utf8(bytes).expect("diagnostics remain valid UTF-8");
+        assert!(text.ends_with("tail\n"));
+        assert!(text.len() <= 64 * 1024 + 32);
+    }
 }

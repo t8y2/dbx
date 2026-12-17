@@ -43,9 +43,22 @@ fn pruned(name: &str) -> bool {
 
 fn scan(dir: &Path, filter: &Regex, depth: usize, remaining: &mut usize) -> Result<Vec<Value>> {
     let mut entries = vec![];
-    for item in fs::read_dir(dir)? {
-        let item = item?;
-        let ty = item.file_type()?;
+    let items = match fs::read_dir(dir) {
+        Ok(items) => items,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(entries),
+        Err(error) => return Err(error.into()),
+    };
+    for item in items {
+        let item = match item {
+            Ok(item) => item,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let ty = match item.file_type() {
+            Ok(ty) => ty,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
+            Err(error) => return Err(error.into()),
+        };
         if !ty.is_file() && !ty.is_dir() {
             continue;
         }
@@ -55,7 +68,21 @@ fn scan(dir: &Path, filter: &Regex, depth: usize, remaining: &mut usize) -> Resu
         }
         *remaining = remaining.checked_sub(1).ok_or("目录项目过多，请选择更小的子目录")?;
         let path = item.path();
-        let children = if ty.is_dir() { scan(&path, filter, depth + 1, remaining)? } else { vec![] };
+        let children = if ty.is_dir() {
+            match scan(&path, filter, depth + 1, remaining) {
+                Ok(children) => children,
+                Err(error)
+                    if error
+                        .downcast_ref::<io::Error>()
+                        .is_some_and(|error| error.kind() == io::ErrorKind::PermissionDenied) =>
+                {
+                    vec![]
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            vec![]
+        };
         entries.push(json!({"name":name,"path":path,"is_dir":ty.is_dir(),"children":children,
             "modified_at":modified(&item.metadata()?)/1_000_000}));
     }

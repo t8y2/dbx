@@ -14,9 +14,9 @@ use glib::Cast;
 use gtk::prelude::*;
 use webkit2gtk::{
     CookieManager, CookieManagerExt, DownloadExt, NavigationPolicyDecision, NavigationPolicyDecisionExt,
-    NavigationType, NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt,
-    URIRequestExt, UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext,
-    WebContextExt, WebContextExtManual, WebView, WebViewExt,
+    NetworkProxyMode, PolicyDecisionExt, PolicyDecisionType, SettingsExt as WebkitSettingsExt, URIRequestExt,
+    UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt,
+    WebContextExtManual, WebView, WebViewExt,
 };
 
 use crate::backend::Backend;
@@ -70,6 +70,20 @@ struct LaunchInfo {
     decorated: bool,
 }
 
+fn local_port(uri: &str) -> Option<u16> {
+    let authority = uri.strip_prefix("http://")?.split(['/', '?', '#']).next()?;
+    let (host, port) = authority.rsplit_once(':')?;
+    (host == "127.0.0.1").then(|| port.parse().ok()).flatten()
+}
+
+fn is_local_uri(uri: &str, port: u16) -> bool {
+    local_port(uri) == Some(port)
+}
+
+fn is_local_blob_uri(uri: &str, port: u16) -> bool {
+    uri.strip_prefix("blob:").is_some_and(|uri| is_local_uri(uri, port))
+}
+
 /// 注入到每个文档最前面的外壳桥：窗口按钮与拖拽转成 WebKit 消息，由 GTK 执行。
 /// 官方 Tauri 版在 Linux 上就是「无系统标题栏 + 前端自绘按钮」，这里等价实现。
 const SHELL_BRIDGE_JS: &str = r#"(function () {
@@ -85,7 +99,12 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     close: function () { post("close"); },
     finishClose: function (action) { post("finish-close|" + action); },
     setZoom: function (scale) { post("zoom|" + scale); },
-    setClipboard: function (text, html) { post("clip|" + String(text) + "|" + String(html || "")); },
+    // JSON keeps clipboard contents intact when either value contains pipes,
+    // newlines, quotes, or non-ASCII text. The Rust side validates the page
+    // origin before accepting this privileged message.
+    setClipboard: function (text, html) {
+      post("clip-json|" + JSON.stringify({ text: String(text), html: String(html || "") }));
+    },
     notify: function (title, body) { post("notify|" + String(title) + "|" + String(body)); },
     openWindow: function (label, url) { post("open-window:" + String(label) + "|" + String(url)); },
     closeWindow: function (label) { post("close-window:" + String(label)); },
@@ -452,11 +471,15 @@ fn build_window(
         let app_for_bridge = app.clone();
         let context_for_bridge = context.clone();
         let view_for_bridge = webview.clone();
+        let bridge_port = launch.port;
         let pty_registry = crate::pty::registry();
         crate::update_bridge::install(&ucm, &webview, app, launch.port, windows.clone(), pty_registry.clone());
         let data_dir_for_bridge = data_dir.clone();
         let registry_for_bridge = windows.clone();
         ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
+            if !view_for_bridge.uri().is_some_and(|uri| is_local_uri(&uri, bridge_port)) {
+                return;
+            }
             // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
             let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
             let kind = message.split([':', '|']).next().unwrap_or("").to_string();
@@ -522,10 +545,10 @@ fn build_window(
                     eprintln!("[dbx-shell][plugin-debug] {rest}");
                     crate::render::log(&data_dir_for_bridge, &format!("plugin-debug {rest}"));
                 }
-                other if other.starts_with("clip|") => {
-                    let rest = other.trim_start_matches("clip|");
-                    let (text, html) = rest.split_once('|').unwrap_or((rest, ""));
-                    set_clipboard(text, html, &data_dir_for_bridge);
+                other if other.starts_with("clip-json|") => {
+                    if let Some((text, html)) = parse_clipboard_message(other) {
+                        set_clipboard(&text, &html, &data_dir_for_bridge);
+                    }
                 }
                 other if other.starts_with("notify|") => {
                     let rest = other.trim_start_matches("notify|");
@@ -625,11 +648,11 @@ fn build_window(
         let app_for_new = app.clone();
         let context_for_new = context.clone();
         let windows_for_new = windows.clone();
-        let origin_for_new = format!("http://127.0.0.1:{}", launch.port);
+        let bridge_port = launch.port;
         webview.connect_create(move |_, action| {
             let uri = action.request().and_then(|request| request.uri());
             if let Some(uri) = uri {
-                if uri.starts_with(&origin_for_new) {
+                if is_local_uri(&uri, bridge_port) {
                     open_secondary_window(
                         &app_for_new,
                         &context_for_new,
@@ -661,10 +684,8 @@ fn build_window(
         settings.set_enable_page_cache(false);
     }
 
-    let origin = format!("http://127.0.0.1:{}", launch.port);
+    let bridge_port = launch.port;
     {
-        let blob_origin = format!("blob:{origin}/");
-        let origin = origin.clone();
         webview.connect_decide_policy(move |_, decision, decision_type| {
             if decision_type != PolicyDecisionType::NavigationAction {
                 return false;
@@ -675,19 +696,18 @@ fn build_window(
             let Some(action) = navigation.navigation_action() else {
                 return false;
             };
-            if action.navigation_type() != NavigationType::LinkClicked {
-                return false;
-            }
             let Some(uri) = action.request().and_then(|request| request.uri()) else {
                 return false;
             };
             // DBX exports use same-origin object URLs. WebKit owns the bytes
             // and must handle the anchor's download attribute in this view.
-            if uri.starts_with(&origin) || uri.starts_with(&blob_origin) {
+            if is_local_uri(&uri, bridge_port) || is_local_blob_uri(&uri, bridge_port) {
                 return false;
             }
-            if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
-                eprintln!("[dbx-shell] 无法用系统浏览器打开 {uri}: {error}");
+            if uri.starts_with("http://") || uri.starts_with("https://") {
+                if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
+                    eprintln!("[dbx-shell] 无法用系统浏览器打开 {uri}: {error}");
+                }
             }
             decision.ignore();
             true
@@ -1244,10 +1264,15 @@ fn open_secondary_window(
         let window_for_bridge = window.clone();
         let app_for_bridge = app.clone();
         let registry_for_bridge = windows.clone();
+        let view_for_bridge = webview.clone();
+        let bridge_port = local_port(url);
         if let Some(ucm) = webview.user_content_manager() {
             ucm.register_script_message_handler("dbxShell");
             add_shell_scripts(&ucm);
             ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
+                if bridge_port.is_none_or(|port| !view_for_bridge.uri().is_some_and(|uri| is_local_uri(&uri, port))) {
+                    return;
+                }
                 let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
                 if message == "close" {
                     // 二级窗口的关闭按钮：只关这个窗口
@@ -1355,6 +1380,12 @@ fn set_clipboard(text: &str, html: &str, data_dir: &Path) {
     crate::render::log(&data_dir_owned, "剪贴板已写入（text/html + text/plain）");
 }
 
+fn parse_clipboard_message(message: &str) -> Option<(String, String)> {
+    let payload = message.strip_prefix("clip-json|")?;
+    let value = serde_json::from_str::<serde_json::Value>(payload).ok()?;
+    Some((value.get("text")?.as_str()?.to_owned(), value.get("html")?.as_str()?.to_owned()))
+}
+
 /// `--clipboard-test`：写入 text/html + text/plain 并读回校验。
 fn clipboard_self_test(data_dir: &Path) {
     set_clipboard("DBX_CLIP_PLAIN", "<b>DBX_CLIP_HTML</b>", data_dir);
@@ -1385,5 +1416,34 @@ fn linux_release_pretty() -> String {
         version
     } else {
         "Linux".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_local_blob_uri, is_local_uri, parse_clipboard_message};
+
+    #[test]
+    fn clipboard_message_preserves_delimiters_and_unicode() {
+        let message = r##"clip-json|{"text":"a|b\n中文","html":"<b title=\"x|y\">中文</b>"}"##;
+        assert_eq!(
+            parse_clipboard_message(message),
+            Some(("a|b\n中文".to_owned(), "<b title=\"x|y\">中文</b>".to_owned()))
+        );
+    }
+
+    #[test]
+    fn malformed_clipboard_messages_are_ignored() {
+        assert_eq!(parse_clipboard_message("clip-json|not-json"), None);
+        assert_eq!(parse_clipboard_message("clip|plain|html"), None);
+    }
+
+    #[test]
+    fn bridge_origin_rejects_userinfo_and_other_hosts() {
+        assert!(is_local_uri("http://127.0.0.1:47100/workspace", 47100));
+        assert!(is_local_blob_uri("blob:http://127.0.0.1:47100/uuid", 47100));
+        assert!(!is_local_uri("http://127.0.0.1:47100@evil.example/", 47100));
+        assert!(!is_local_uri("http://127.0.0.1:47100.evil/", 47100));
+        assert!(!is_local_uri("https://127.0.0.1:47100/", 47100));
     }
 }

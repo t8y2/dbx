@@ -4,8 +4,8 @@ import { useI18n } from "vue-i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { aiModelOptions } from "@/lib/ai/aiConfigList";
-import { isCliProvider } from "@/lib/ai/aiConfigCandidates";
-import { normalizeMcpApprovalAiSettings } from "@/lib/mcp/mcpApprovalSummary";
+import { isMcpApprovalAiCandidate } from "@/lib/mcp/mcpApprovalSummary";
+import { normalizeMcpApprovalAiSettings } from "@/lib/mcp/mcpApprovalAiSettings";
 
 const props = defineProps<{ disabled?: boolean }>();
 const settings = useSettingsStore();
@@ -13,7 +13,7 @@ const { t } = useI18n();
 const busy = ref(false);
 const error = ref(false);
 const selection = computed(() => normalizeMcpApprovalAiSettings(settings.editorSettings.mcpApprovalAi));
-const options = computed(() => settings.aiConfigs.filter((config) => !isCliProvider(config.provider)).flatMap((config) => aiModelOptions(config, []).map((model) => ({ value: JSON.stringify([config.id, model.id]), label: `${config.name} / ${model.displayName || model.id}` }))));
+const options = computed(() => settings.aiConfigs.filter(isMcpApprovalAiCandidate).flatMap((config) => aiModelOptions(config, []).map((model) => ({ value: JSON.stringify([config.id, model.id]), label: `${config.name} / ${model.displayName || model.id}` }))));
 const value = computed(() => (selection.value.configId ? JSON.stringify([selection.value.configId, selection.value.modelId]) : "__none__"));
 onMounted(() => {
   void settings.initAiConfigs().catch(() => {
@@ -33,7 +33,7 @@ async function save(value: string | boolean) {
   busy.value = true;
   error.value = false;
   try {
-    await settings.updateEditorSettingsAndPersist({ mcpApprovalAi: next });
+    await settings.updateEditorSettingsAndPersist({ mcpApprovalAi: normalizeMcpApprovalAiSettings(next) });
   } catch {
     error.value = true;
   } finally {

@@ -1,25 +1,18 @@
 import type { AiCompletionRequest } from "@/lib/backend/tauri";
 import type { AiConfig, AiConfigItem } from "@/types/ai";
 import { aiModelOptions } from "@/lib/ai/aiConfigList";
-import { isCliProvider } from "@/lib/ai/aiConfigCandidates";
+import { isAiConfigModelCandidate } from "@/lib/ai/aiConfigCandidates";
+import { getAiProviderPreset } from "@/stores/settingsStore";
+import type { McpApprovalAiSettings } from "./mcpApprovalAiSettings";
 
-export interface McpApprovalAiSettings {
-  configId: string;
-  modelId: string;
-  autoGenerate: boolean;
-}
-
-export function normalizeMcpApprovalAiSettings(value?: Partial<McpApprovalAiSettings> | null): McpApprovalAiSettings {
-  return {
-    configId: typeof value?.configId === "string" ? value.configId.trim() : "",
-    modelId: typeof value?.modelId === "string" ? value.modelId.trim() : "",
-    autoGenerate: value?.autoGenerate === true,
-  };
+export function isMcpApprovalAiCandidate(config: AiConfig): boolean {
+  const preset = getAiProviderPreset(config.provider, config.endpoint);
+  return isAiConfigModelCandidate(config, preset.requiresApiKey, false) && (config.provider !== "minimax" || config.apiStyle === "completions");
 }
 
 export function resolveMcpApprovalAiConfig(configs: AiConfigItem[], selection: McpApprovalAiSettings): AiConfig | null {
   const config = configs.find((item) => item.id === selection.configId);
-  if (!config || isCliProvider(config.provider) || !config.endpoint.trim() || !aiModelOptions(config, []).some((model) => model.id === selection.modelId)) return null;
+  if (!config || !isMcpApprovalAiCandidate(config) || !aiModelOptions(config, []).some((model) => model.id === selection.modelId)) return null;
   return { ...config, model: selection.modelId };
 }
 

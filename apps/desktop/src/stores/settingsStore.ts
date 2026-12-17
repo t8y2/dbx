@@ -6,7 +6,7 @@ import { normalizePluginGraphicsEngineIds } from "@/lib/plugins/pluginGraphicsEn
 import { normalizePluginShortcutSettings, type PluginShortcutSettings } from "@/lib/plugins/pluginShortcuts";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
-import { normalizeMcpApprovalAiSettings, type McpApprovalAiSettings } from "@/lib/mcp/mcpApprovalSummary";
+import { normalizeMcpApprovalAiSettings, type McpApprovalAiSettings } from "@/lib/mcp/mcpApprovalAiSettings";
 import { aiConfigToItem, generateId, getConfigKey } from "@/lib/ai/aiConfigList";
 import { AI_CONVERSATION_FONT_FAMILY_DEFAULT, AI_CONVERSATION_FONT_SIZE_DEFAULT, normalizeAiConversationFontFamily, normalizeAiConversationFontSize } from "@/lib/ai/aiTypography";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, LEGACY_PRESET_FONT_MAP } from "@/lib/app/appFonts";

@@ -4,7 +4,9 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { aiComplete } from "@/lib/backend/api";
-import { buildMcpApprovalSummaryRequest, normalizeMcpApprovalAiSettings, parseMcpApprovalSummary, resolveMcpApprovalAiConfig, type McpApprovalSummary, type McpApprovalSummaryInput } from "@/lib/mcp/mcpApprovalSummary";
+import { buildMcpApprovalSummaryRequest, parseMcpApprovalSummary, resolveMcpApprovalAiConfig, type McpApprovalSummary, type McpApprovalSummaryInput } from "@/lib/mcp/mcpApprovalSummary";
+
+import { normalizeMcpApprovalAiSettings } from "@/lib/mcp/mcpApprovalAiSettings";
 
 const props = defineProps<{ approval: McpApprovalSummaryInput }>();
 const { t, locale } = useI18n();
@@ -12,13 +14,12 @@ const settings = useSettingsStore();
 const loading = ref(false);
 const result = ref<McpApprovalSummary | null>(null);
 const errorKey = ref("");
-const model = ref("");
 const initialized = ref(false);
 let revision = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const selection = computed(() => normalizeMcpApprovalAiSettings(settings.editorSettings.mcpApprovalAi));
 const config = computed(() => resolveMcpApprovalAiConfig(settings.aiConfigs, selection.value));
-const identity = computed(() => JSON.stringify([props.approval, locale.value, selection.value.configId, selection.value.modelId, config.value]));
+const identity = computed(() => JSON.stringify([props.approval.id, locale.value, selection.value.configId, selection.value.modelId]));
 const riskClass = computed(() => ({ low: "bg-emerald-500", medium: "bg-amber-500", high: "bg-red-500", unknown: "bg-slate-400" })[result.value?.riskLevel || "unknown"]);
 function reset() {
   revision += 1;
@@ -26,16 +27,11 @@ function reset() {
   loading.value = false;
   result.value = null;
   errorKey.value = "";
-  model.value = "";
 }
-watch(
-  identity,
-  () => {
-    reset();
-    if (initialized.value && selection.value.autoGenerate && config.value) void generate();
-  },
-  { flush: "sync" },
-);
+watch(identity, () => {
+  reset();
+  if (initialized.value && selection.value.autoGenerate && config.value) void generate();
+});
 onUnmounted(reset);
 onMounted(async () => {
   try {
@@ -57,7 +53,6 @@ async function generate() {
   reset();
   const generation = revision;
   const request = buildMcpApprovalSummaryRequest({ ...props.approval }, config.value, locale.value);
-  model.value = config.value.model;
   loading.value = true;
   timer = setTimeout(() => {
     if (generation !== revision) return;

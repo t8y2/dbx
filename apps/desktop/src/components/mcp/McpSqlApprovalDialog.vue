@@ -50,6 +50,18 @@ interface ToolConsent {
 const { t } = useI18n();
 const pending = ref<Approval[]>([]);
 const current = computed(() => pending.value[0]);
+const summaryInput = computed(() => {
+  const approval = current.value;
+  if (!approval) return null;
+  return {
+    id: approval.id,
+    kind: approval.type === "sql" ? "sql" : approval.kind,
+    tool: approval.type === "sql" ? "SQL" : approval.tool,
+    connection: approval.connection_name,
+    database: approval.database,
+    original: approval.type === "sql" ? approval.sql : approval.detail,
+  };
+});
 const now = ref(Date.now());
 const rememberTool = ref(false);
 const rejecting = ref(false);
@@ -208,18 +220,7 @@ function toolTitle(approval: Extract<Approval, { type: "tool" }>): string {
           {{ t("settings.mcpToolApprovalAutoApprove") }}
         </label>
       </div>
-      <McpApprovalAiSummary
-        v-if="current"
-        :key="current.id"
-        :approval="{
-          id: current.id,
-          kind: current.type === 'sql' ? 'sql' : current.kind,
-          tool: current.type === 'sql' ? 'SQL' : current.tool,
-          connection: current.connection_name,
-          database: current.database,
-          original: current.type === 'sql' ? current.sql : current.detail,
-        }"
-      />
+      <McpApprovalAiSummary v-if="summaryInput" :key="summaryInput.id" :approval="summaryInput" />
       <DialogFooter class="flex-col items-stretch gap-3 sm:flex-col">
         <div class="space-y-1.5" data-mcp-approval-countdown>
           <div class="h-1 w-full overflow-hidden rounded-full bg-muted">

@@ -21,7 +21,7 @@ const ai = vi.hoisted(() => ({
   },
 }));
 vi.mock("@/lib/backend/api", () => ({ aiComplete: ai.complete }));
-vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ ...ai.settings, initAiConfigs: ai.init, initEditorSettings: async () => undefined }) }));
+vi.mock("@/stores/settingsStore", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/stores/settingsStore")>()), useSettingsStore: () => ({ ...ai.settings, initAiConfigs: ai.init, initEditorSettings: async () => undefined }) }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: bridge.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({

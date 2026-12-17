@@ -48,7 +48,9 @@ const emit = defineEmits<{ restore: []; close: [] }>();
 function onAction(kind: "restore" | "close", event?: unknown) {
   const click = event as MouseEvent | undefined;
   click?.stopPropagation?.();
-  emit(kind);
+  // Typed emits only accept literal event names (no union argument).
+  if (kind === "restore") emit("restore");
+  else emit("close");
 }
 </script>
 

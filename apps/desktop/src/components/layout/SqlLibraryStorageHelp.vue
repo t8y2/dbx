@@ -24,7 +24,7 @@ async function openAppData() {
   <HelpTooltip :label="label" side="bottom" :side-offset="4" :close-delay="250" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
     <I18nT v-if="isTauriRuntime()" keypath="sqlLibrary.storageHelp" scope="global">
       <template #appData>
-        <button type="button" class="cursor-pointer font-semibold text-sky-300 underline underline-offset-2 hover:text-sky-200 dark:text-sky-800 dark:hover:text-sky-950" :title="t('migration.openDataDir')" @click.stop="openAppData">
+        <button type="button" class="cursor-pointer font-semibold text-sky-300 underline underline-offset-2 hover:text-sky-200 dark:text-sky-800 dark:hover:text-sky-950" :title="t('migration.openDataDir')" @mousedown.prevent @click.stop="openAppData">
           {{ t("sqlLibrary.storageAppData") }}
         </button>
       </template>

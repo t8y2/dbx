@@ -2,7 +2,7 @@
 import { createApp } from "vue";
 import { createI18n } from "vue-i18n";
 import { expect, it, vi } from "vitest";
-import zh from "@/i18n/locales/zh-CN";
+import zhMessages from "@/i18n/locales/zh-CN";
 import { openSavedSqlStorageDir } from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import SqlLibraryStorageHelp from "./SqlLibraryStorageHelp.vue";
@@ -15,6 +15,7 @@ it.each([true, false])("links only the app data phrase on desktop (desktop=%s)",
   vi.mocked(isTauriRuntime).mockReturnValue(desktop);
   const host = document.createElement("div");
   const app = createApp(SqlLibraryStorageHelp);
+  const zh = zhMessages as { sqlLibrary: Record<string, string>; migration: Record<string, string> };
   app.use(createI18n({ legacy: false, locale: "zh", messages: { zh: { sqlLibrary: { storageHelp: zh.sqlLibrary.storageHelp, storageAppData: zh.sqlLibrary.storageAppData }, migration: { openDataDir: zh.migration.openDataDir } } } }));
   app.mount(host);
   try {

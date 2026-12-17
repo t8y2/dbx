@@ -1,4 +1,5 @@
 import { LITERAL_PARAMETER_SYNTAX, QUERY_PARAMETER_SYNTAX, SQLSERVER_PARAMETER_SYNTAX, TERADATA_PARAMETER_SYNTAX, type ParameterSyntax } from "./connectionParameterDocument";
+import { usesHiveKerberosParams } from "../database/hiveKerberosOptions";
 import { MYSQL_DATA_CHARSETS } from "./mysqlDataCharset";
 
 export interface ConnectionParameterContext {
@@ -73,6 +74,8 @@ export function connectionParameterSyntax(context: ConnectionParameterContext): 
   const url = context.connection_string?.trim().toLowerCase() ?? "";
   if (context.db_type === "sqlserver" || url.startsWith("jdbc:sqlserver:")) return SQLSERVER_PARAMETER_SYNTAX;
   if (context.db_type === "teradata" || url.startsWith("jdbc:teradata:")) return TERADATA_PARAMETER_SYNTAX;
+  // The Hive Kerberos form accepts both separators and saves properties with semicolons.
+  if (usesHiveKerberosParams(context.db_type)) return { ...QUERY_PARAMETER_SYNTAX, separator: ";", mixedSeparators: true };
   if (["db2", "informix", "gbase8s"].includes(context.db_type) || /^jdbc:(db2|informix-sqli|gbasedbt-sqli):/.test(url)) return { ...LITERAL_PARAMETER_SYNTAX, leadingColon: true };
   if (["exasol", "bigquery", "spanner"].includes(context.db_type) || url.startsWith("jdbc:exa:") || /^jdbc:(dremio|phoenix):/.test(url)) return LITERAL_PARAMETER_SYNTAX;
   // Oracle Go uses url.ParseQuery even in OCI mode; Oracle JDBC Easy Connect uses literal values.

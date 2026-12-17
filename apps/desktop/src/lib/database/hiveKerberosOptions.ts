@@ -17,17 +17,44 @@ const KRB5_CONF_PREFIX = "-Djava.security.krb5.conf=";
 const JAAS_CONFIG_PREFIX = "-Djava.security.auth.login.config=";
 const SUBJECT_CREDS_PREFIX = "-Djavax.security.auth.useSubjectCredsOnly=";
 
-export function hiveKerberosFormConfig(urlParams?: string, agentJavaOptions?: string[]): HiveKerberosFormConfig {
+export function usesHiveKerberosParams(dbType: string): boolean {
+  return ["hive", "argo", "transwarp", "kyuubi", "impala"].includes(dbType);
+}
+
+type HiveAuthFields = Pick<HiveKerberosFormConfig, "authMode" | "principal">;
+
+function hiveAuthFields(urlParams?: string): HiveAuthFields {
   const params = parseHiveUrlParams(urlParams);
   const auth = getHiveUrlParam(params, "auth").toLowerCase();
-  const principal = getHiveUrlParam(params, "principal");
-  const java = parseHiveKerberosJavaOptions(agentJavaOptions || []);
+  const principal = decodePrincipal(getHiveUrlParam(params, "principal"));
+  return { authMode: auth === "kerberos" || principal ? "kerberos" : "none", principal };
+}
 
-  return {
-    authMode: auth === "kerberos" || principal ? "kerberos" : "none",
-    principal,
-    ...java,
-  };
+// The parameter table URL-encodes edited cells, while the authentication field shows the decoded principal.
+function decodePrincipal(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, " "));
+  } catch {
+    return value;
+  }
+}
+
+export function hiveKerberosFormConfig(urlParams?: string, agentJavaOptions?: string[]): HiveKerberosFormConfig {
+  return { ...hiveAuthFields(urlParams), ...parseHiveKerberosJavaOptions(agentJavaOptions || []) };
+}
+
+// Show pending authentication edits without normalizing an untouched parameter document.
+export function hiveParameterEditorValue(urlParams: string | undefined, authMode: HiveKerberosAuthMode, principal: string): string {
+  const current = hiveAuthFields(urlParams);
+  if (current.authMode === authMode && (authMode === "none" || current.principal === principal.trim())) return urlParams ?? "";
+  return applyHiveKerberosUrlParams(urlParams, authMode === "kerberos", principal);
+}
+
+// Unrelated edits must not reset a pending Kerberos selection or the JVM fields.
+export function hiveParameterAuthChange(before: string | undefined, after: string): HiveAuthFields | undefined {
+  const previous = hiveAuthFields(before);
+  const next = hiveAuthFields(after);
+  return previous.authMode === next.authMode && previous.principal === next.principal ? undefined : next;
 }
 
 export function applyHiveKerberosSubmitConfig(config: HiveKerberosSubmitConfig): {
@@ -42,11 +69,14 @@ export function applyHiveKerberosSubmitConfig(config: HiveKerberosSubmitConfig):
 }
 
 export function applyHiveKerberosUrlParams(urlParams: string | undefined, enabled: boolean, principal: string): string {
-  const params = parseHiveUrlParams(urlParams).filter((param) => shouldKeepHiveUrlParam(param, enabled));
+  const original = parseHiveUrlParams(urlParams);
+  const params = original.filter((param) => shouldKeepHiveUrlParam(param, enabled));
   if (enabled) {
     const normalizedPrincipal = principal.trim();
     if (normalizedPrincipal) {
-      params.push({ key: "principal", value: normalizedPrincipal });
+      const saved = getHiveUrlParam(original, "principal");
+      const value = decodePrincipal(saved) === normalizedPrincipal ? saved : encodeURIComponent(normalizedPrincipal).replace(/%2F/g, "/").replace(/%40/g, "@");
+      params.push({ key: "principal", value });
     }
   }
   return serializeHiveUrlParams(params);

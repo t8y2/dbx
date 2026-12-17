@@ -1,11 +1,62 @@
 import { describe, expect, it } from "vitest";
-import { patchConnectionParameter } from "./connectionParameterDocument";
+import { connectionParameterSyntax } from "./connectionParameterCatalog";
+import { parseConnectionParameters, patchConnectionParameter, writeConnectionParameters } from "./connectionParameterDocument";
 import { setMysqlDataCharset } from "./mysqlDataCharset";
 import { withOracleLegacyCharset } from "./oracleLegacyCharset";
+import { applyHiveKerberosSubmitConfig, applyHiveKerberosUrlParams, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue } from "../database/hiveKerberosOptions";
 import { setMysqlCleartextPasswordAuthEnabled } from "../database/mysqlConnectionOptions";
 
 describe("existing connection controls preserve parameter-editor documents", () => {
   const source = "?localInfilePath=%2ftmp%2fa.csv&localInfilePath=/tmp/b.csv&unknown=%FF&flag&empty=&plus=a+b";
+  it.each(["hive", "argo", "transwarp", "kyuubi", "impala"])("shows each saved Kerberos parameter in its own row for %s", (db_type) => {
+    const saved = applyHiveKerberosUrlParams("keytab=%2ftmp%2fa%3Bb.keytab&krb5Conf=%2Fetc%2Fkrb5.conf", true, "hive/_HOST@EXAMPLE.COM");
+    const document = parseConnectionParameters(saved, connectionParameterSyntax({ db_type }));
+    expect(document.entries.map(({ key, value }) => [key, value])).toEqual([
+      ["keytab", "/tmp/a;b.keytab"],
+      ["krb5Conf", "/etc/krb5.conf"],
+      ["principal", "hive/_HOST@EXAMPLE.COM"],
+    ]);
+    expect(writeConnectionParameters(document, document.entries)).toEqual({ value: saved, errors: [] });
+  });
+  it("preserves mixed Hive separators when editing a row and uses a semicolon for new rows", () => {
+    const syntax = connectionParameterSyntax({ db_type: "hive" });
+    const document = parseConnectionParameters("transportMode=http&httpPath=old;principal=hive/_HOST@EXAMPLE.COM", syntax);
+    document.entries[1].value = "a&b";
+    const added = { id: "new", key: "ssl", value: "true", hasEquals: true, editable: true };
+    const result = writeConnectionParameters(document, [...document.entries, added]);
+    expect(result).toEqual({ value: "transportMode=http&httpPath=a%26b;principal=hive/_HOST@EXAMPLE.COM;ssl=true", errors: [] });
+    expect(parseConnectionParameters(result.value, syntax).entries.map((entry) => entry.value)).toEqual(["http", "a&b", "hive/_HOST@EXAMPLE.COM", "true"]);
+  });
+  it("keeps the last principal edit across the authentication form, parameter table and save", () => {
+    const saved = "keytab=%2ftmp%2fhive.keytab;principal=hive/old@EXAMPLE.COM";
+    const form = hiveKerberosFormConfig(saved);
+    form.principal = "hive/form@EXAMPLE.COM";
+    form.krb5ConfPath = "/etc/pending.conf";
+    const draft = hiveParameterEditorValue(saved, form.authMode, form.principal);
+    const document = parseConnectionParameters(draft, connectionParameterSyntax({ db_type: "hive" }));
+    expect(document.entries[1].value).toBe(form.principal);
+    document.entries[1].value = "hive/table@EXAMPLE.COM";
+    const edited = writeConnectionParameters(document, document.entries).value;
+    const auth = hiveParameterAuthChange(draft, edited);
+    expect(auth).toEqual({ authMode: "kerberos", principal: "hive/table@EXAMPLE.COM" });
+    const submitted = applyHiveKerberosSubmitConfig({ ...form, ...auth, urlParams: edited });
+    expect(submitted.urlParams).toBe(edited);
+    expect(submitted.agentJavaOptions).toEqual(["-Djava.security.krb5.conf=/etc/pending.conf"]);
+    expect(hiveKerberosFormConfig(submitted.urlParams).principal).toBe("hive/table@EXAMPLE.COM");
+    expect(applyHiveKerberosUrlParams(edited, true, "hive/final@EXAMPLE.COM")).toBe("keytab=%2ftmp%2fhive.keytab;principal=hive/final@EXAMPLE.COM");
+  });
+  it("syncs adding and deleting a raw principal without resetting pending authentication on unrelated edits", () => {
+    const source = "keytab=x&krb5Conf=y";
+    const principal = "hive/_HOST@EXAMPLE.COM";
+    const raw = source + ";principal=" + principal;
+    expect(hiveParameterEditorValue(raw, "kerberos", principal)).toBe(raw);
+    expect(hiveParameterAuthChange(source, raw)).toEqual({ authMode: "kerberos", principal });
+    expect(hiveParameterAuthChange(raw, source)).toEqual({ authMode: "none", principal: "" });
+    expect(hiveParameterAuthChange(raw, "auth=kerberos")).toEqual({ authMode: "kerberos", principal: "" });
+    expect(hiveParameterEditorValue(raw, "none", principal)).toBe("keytab=x;krb5Conf=y");
+    const pending = hiveParameterEditorValue(source, "kerberos", "");
+    expect(hiveParameterAuthChange(pending, "keytab=changed;krb5Conf=y")).toBeUndefined();
+  });
   it("patches only a selected key, retaining opaque and repeated parameters", () => {
     expect(patchConnectionParameter(source, "ssl-mode", "required")).toBe(source + "&ssl-mode=required");
     expect(patchConnectionParameter(source + "&ssl-mode=disabled", "ssl-mode", "required")).toBe(source + "&ssl-mode=required");

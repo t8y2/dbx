@@ -23,5 +23,5 @@ export const LOCALE_OPTIONS: LocaleOption[] = [
   { value: "th", flag: "🇹🇭", flagIcon: "th", label: "ภาษาไทย" },
   { value: "tr", flag: "🇹🇷", flagIcon: "tr", label: "Türkçe" },
   { value: "zh-CN", flag: "🇨🇳", flagIcon: "cn", label: "简体中文" },
-  { value: "zh-TW", flag: "繁", label: "繁體中文" },
+  { value: "zh-TW", flag: "🇨🇳", flagIcon: "cn", label: "繁體中文" },
 ];

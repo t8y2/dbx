@@ -65,7 +65,9 @@ function osNameIncludesVersion(name: string, version: string): boolean {
     .split(/[\s(),/]+/)
     .some((token) => {
       const release = token.replace(/^v(?=\d)/, "");
-      return release === id || release.startsWith(`${id}.`) || release.startsWith(`${id}-`) || id.startsWith(`${release}.`);
+      // A name like Alpine Linux v3.21 can omit the patch. A bare major alone
+      // doesn't identify the minor release we need for diagnostics.
+      return release === id || release.startsWith(`${id}.`) || release.startsWith(`${id}-`) || (release.includes(".") && id.startsWith(`${release}.`));
     });
 }
 

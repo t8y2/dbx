@@ -97,6 +97,7 @@ test.each([
   ["Arch Linux", null, "Arch Linux"],
   ["openSUSE Leap", "15.6", "openSUSE Leap 15.6"],
   ["Example Linux 142", "42", "Example Linux 142 42"],
+  ["Example Linux 4", "4.10", "Example Linux 4 4.10"],
   ["Example Linux 4.10", "4.1", "Example Linux 4.10 4.1"],
 ])("shows the release once in both settings and copied support info for %s with version %s", (osName, osVersion, expected) => {
   const info: AppSupportInfo = { appVersion: "0.6.82", runtime: "desktop", osName, osVersion, arch: "x86_64" };

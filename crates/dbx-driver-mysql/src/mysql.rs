@@ -4846,9 +4846,9 @@ pub async fn list_tables_filtered(
             "Falling back to SHOW TABLES for database `{database}` after information_schema.TABLES returned no named tables"
         );
         // A second checkout here can exhaust the pool when several databases are browsed together.
-        return list_tables_show_filtered(&mut conn, database, filter)
-            .await
-            .map(|tables| filter_list_tables_fallback(tables, filter, limit, offset, object_types, table_name_filter));
+        return list_tables_show_filtered(&mut conn, database, filter).await.map(|(tables, _)| {
+            filter_list_tables_fallback(tables, filter, limit, offset, object_types, table_name_filter)
+        });
     }
 
     Ok(tables)
@@ -5560,6 +5560,16 @@ async fn list_table_names_show_filtered(
     list_table_names_show_filtered_with_conn(&mut conn, database, filter, exact_names).await
 }
 
+/// Only a pool configured for the requested database can safely retry SHOW
+/// without a qualifier. A setup USE takes precedence over the URL database.
+pub fn metadata_connection_targets_database(conn: &mysql_async::Conn, database: &str) -> bool {
+    let opts = conn.opts();
+    match opts.setup().iter().rev().find_map(|sql| sql.strip_prefix("USE ")) {
+        Some(selected) => selected == quote_identifier(database),
+        None => opts.db_name() == Some(database),
+    }
+}
+
 pub(super) async fn list_table_names_show_filtered_with_conn(
     conn: &mut mysql_async::Conn,
     database: &str,
@@ -5568,10 +5578,7 @@ pub(super) async fn list_table_names_show_filtered_with_conn(
 ) -> Result<Vec<TableInfo>, String> {
     let mut last_error = None;
     let mut rows = None;
-    // A shared pool can have no default database, or a different one. Only a
-    // pool bound to the requested database can use the proxy fallback without FROM.
-    let use_current_database = conn.opts().db_name() == Some(database)
-        || conn.opts().setup().contains(&format!("USE {}", quote_identifier(database)));
+    let use_current_database = metadata_connection_targets_database(conn, database);
     for attempt in show_tables_query_attempts(database, filter, exact_names, use_current_database) {
         match conn.query_iter(&attempt.sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
@@ -5736,12 +5743,12 @@ async fn list_tables_show_filtered(
     conn: &mut mysql_async::Conn,
     database: &str,
     filter: Option<&str>,
-) -> Result<Vec<TableInfo>, String> {
+) -> Result<(Vec<TableInfo>, HashMap<String, TableStatusMeta>), String> {
     let filter = filter.filter(|value| !value.trim().is_empty());
     let status = match list_table_status_show_filtered(conn, database, filter).await {
         Ok(status) => status,
         Err(err) => {
-            log::warn!("Skipping filtered table status for database `{}`: {}", database, err);
+            log::warn!("Skipping table status for database `{}`: {}", database, err);
             HashMap::new()
         }
     };
@@ -5755,7 +5762,7 @@ async fn list_tables_show_filtered(
             table.comment = meta.comment.clone();
         }
     }
-    Ok(tables)
+    Ok((tables, status))
 }
 
 pub async fn list_tables_show(pool: &MySqlPool, database: &str) -> Result<Vec<TableInfo>, String> {
@@ -6035,6 +6042,7 @@ pub async fn list_objects(
                     );
                     None
                 }
+                Err(err) if err.is_fatal() => return Err(err.to_string()),
                 Err(err) => {
                     log::debug!(
                         "Falling back to SHOW TABLES for object browser database `{database}` after information_schema.TABLES rows failed: {err}"
@@ -6042,6 +6050,7 @@ pub async fn list_objects(
                     None
                 }
             },
+            Err(err) if err.is_fatal() => return Err(err.to_string()),
             Err(err) => {
                 log::debug!(
                     "Falling back to SHOW TABLES for object browser database `{database}` after information_schema.TABLES failed: {err}"
@@ -6052,14 +6061,9 @@ pub async fn list_objects(
         if let Some(table_rows) = table_rows {
             objects.extend(table_rows.iter().map(|row| row_to_object(row, database)));
         } else {
-            drop(conn);
             objects.extend(
-                list_table_objects_show_filtered(pool, database, object_types, query_limit, query_offset).await?,
+                list_table_objects_show_filtered(&mut conn, database, object_types, query_limit, query_offset).await?,
             );
-            if !wants_routines {
-                return Ok(PagedObjectList { objects, paging_applied });
-            }
-            conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
         }
     }
 
@@ -6315,13 +6319,13 @@ pub async fn list_table_objects_show(pool: &MySqlPool, database: &str) -> Result
 }
 
 async fn list_table_objects_show_filtered(
-    pool: &MySqlPool,
+    conn: &mut mysql_async::Conn,
     database: &str,
     object_types: Option<&[String]>,
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<Vec<ObjectInfo>, String> {
-    let (tables, status) = list_tables_show_with_status(pool, database).await?;
+    let (tables, status) = list_tables_show_filtered(conn, database, None).await?;
     Ok(filter_table_objects_fallback(table_infos_to_objects(tables, &status, database), object_types, limit, offset))
 }
 
@@ -13893,10 +13897,14 @@ mod tests {
             let tables = list_tables_filtered(&pool, "a`b", filter, None, None, None, None).await.unwrap();
             assert!(tables.is_empty());
         }
+        let types = ["TABLE".into(), "TRIGGER".into(), "EVENT".into()];
+        list_objects(&pool, "a`b", Some(&types), None, None).await.unwrap();
         pool.disconnect().await.unwrap();
         let queries = server.await.unwrap();
         assert!(queries.iter().any(|sql| sql == "SHOW FULL TABLES FROM `a``b`"));
         assert!(queries.iter().any(|sql| sql.starts_with("SHOW FULL TABLES FROM `a``b` WHERE ")));
+        assert!(queries.iter().any(|sql| sql.contains("information_schema.TRIGGERS")));
+        assert!(queries.iter().any(|sql| sql.contains("information_schema.EVENTS")));
     }
 
     #[tokio::test]

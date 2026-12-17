@@ -1182,11 +1182,10 @@ async fn list_tables_core_impl(
         }
     }
     let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "tables").await;
-    let pool_database = browser_pool_database(db_config.as_ref(), database);
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
-        pool_database,
+        Some(database),
         metadata_session.client_session_id(),
         || {
             list_tables_once(
@@ -1199,7 +1198,6 @@ async fn list_tables_core_impl(
                 offset,
                 object_types,
                 table_name_filter,
-                pool_database,
                 metadata_session.client_session_id(),
                 page_table_roots,
                 parent_table,
@@ -2850,13 +2848,12 @@ async fn list_tables_once(
     offset: Option<usize>,
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
-    pool_database: Option<&str>,
     client_session_id: Option<&str>,
     page_table_roots: bool,
     parent_table: Option<&str>,
 ) -> Result<Vec<db::TableInfo>, String> {
     let pool_key =
-        state.get_or_create_metadata_pool_for_session(connection_id, pool_database, client_session_id).await?;
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
     let db_config = connection_config(state, connection_id).await;
 
     #[cfg(feature = "mq-admin")]
@@ -8592,7 +8589,7 @@ fn mysql_object_statistics_budget(config: Option<&ConnectionConfig>) -> Option<D
     config.filter(|config| is_native_mysql_browser_config(config)).map(mysql_browser_explicit_budget)
 }
 
-fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
+pub(crate) fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Mysql
         && config
             .driver_profile
@@ -8601,16 +8598,6 @@ fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
         && !db::mysql_compatible::uses_show_metadata(config)
         && !is_mycat_config(config)
         && mysql_table_list_source_for_config(Some(config)) != MysqlTableListSource::ShowFullTables
-}
-
-// Native MySQL table, object and statistics lists name the database in their SQL.
-// Keep retries on the same connection-level pool without changing the query target.
-fn browser_pool_database<'a>(config: Option<&ConnectionConfig>, database: &'a str) -> Option<&'a str> {
-    if config.is_some_and(is_native_mysql_browser_config) {
-        None
-    } else {
-        Some(database)
-    }
 }
 
 /// Keep in sync with frontend `supportsMysqlTablePartitions`.
@@ -8643,7 +8630,7 @@ pub async fn list_objects_core_with_loading_options(
     let config = connection_config(state, connection_id).await;
     if let Some(lightweight) = lightweight.filter(|_| config.as_ref().is_some_and(is_native_mysql_browser_config)) {
         let lightweight_comment = mysql_lightweight_comment_for_config(config.as_ref());
-        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, None, None).await?;
+        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         if matches!(
             clone_metadata_pool(state, &pool_key).await,
             Some(PoolKind::Mysql(_, MysqlMode::Normal | MysqlMode::Bare))
@@ -8651,8 +8638,9 @@ pub async fn list_objects_core_with_loading_options(
             // `lightweight` selects the cheaper query shape, not a separate wall clock:
             // both paths follow the session query timeout.
             let budget = mysql_browser_interactive_budget(config.as_ref());
-            return retry_metadata_connection(state, connection_id, None, || async {
-                let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, None, None).await?;
+            return retry_metadata_connection(state, connection_id, Some(database), || async {
+                let pool_key =
+                    state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
                 let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) =
                     clone_metadata_pool(state, &pool_key).await
                 else {
@@ -8718,11 +8706,10 @@ pub async fn list_objects_core_with_options(
         }
     }
     let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "objects").await;
-    let pool_database = browser_pool_database(db_config.as_ref(), database);
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
-        pool_database,
+        Some(database),
         metadata_session.client_session_id(),
         || async {
             let objects = list_objects_once(
@@ -8735,7 +8722,6 @@ pub async fn list_objects_core_with_options(
                 offset,
                 object_types,
                 table_name_filter,
-                pool_database,
                 metadata_session.client_session_id(),
                 options,
             )
@@ -8770,11 +8756,10 @@ pub async fn list_object_statistics_core_with_identity(
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let metadata_session =
         EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "object-statistics").await;
-    let pool_database = browser_pool_database(state.configs.read().await.get(connection_id), database);
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
-        pool_database,
+        Some(database),
         metadata_session.client_session_id(),
         || {
             list_object_statistics_once(
@@ -8783,7 +8768,6 @@ pub async fn list_object_statistics_core_with_identity(
                 database,
                 schema,
                 exact_identity,
-                pool_database,
                 metadata_session.client_session_id(),
             )
         },
@@ -9259,11 +9243,10 @@ async fn list_object_statistics_once(
     database: &str,
     schema: &str,
     exact_identity: bool,
-    pool_database: Option<&str>,
     client_session_id: Option<&str>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let pool_key =
-        state.get_or_create_metadata_pool_for_session(connection_id, pool_database, client_session_id).await?;
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
     let db_config = connection_config(state, connection_id).await;
     let pool_handle = state.pool_handle(&pool_key).await;
     try_sqlserver!(pool_handle, list_object_statistics, schema);
@@ -9422,12 +9405,11 @@ async fn list_objects_once(
     offset: Option<usize>,
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
-    pool_database: Option<&str>,
     client_session_id: Option<&str>,
     options: &MetadataReadOptions,
 ) -> Result<ObjectListOutcome, String> {
     let pool_key =
-        state.get_or_create_metadata_pool_for_session(connection_id, pool_database, client_session_id).await?;
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
     let db_config = connection_config(state, connection_id).await;
     if options.is_exact() {
         if let Some(result) = oracle_triggers::list_objects(
@@ -9897,7 +9879,6 @@ async fn list_completion_objects_once(
                 None,
                 None,
                 None,
-                Some(database),
                 None,
                 &Default::default(),
             )
@@ -18579,11 +18560,16 @@ mod ddl_tests {
     }
 
     struct FakeMysqlDdlExecutor {
+        selected_database: Option<&'static str>,
         outcomes: std::collections::VecDeque<Result<String, MysqlDdlQueryError>>,
         executed: Vec<String>,
     }
 
     impl MysqlDdlQueryExecutor for FakeMysqlDdlExecutor {
+        fn targets_database(&self, database: &str) -> bool {
+            self.selected_database == Some(database)
+        }
+
         async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
             self.executed.push(sql.to_string());
             self.outcomes.pop_front().expect("test outcome for DDL query")
@@ -18601,6 +18587,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_uses_one_qualified_query_on_success() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Ok("CREATE TABLE `users` (`id` int)".to_string())].into(),
             executed: Vec::new(),
         };
@@ -18614,6 +18601,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_retries_unqualified_after_no_such_table() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("retail`fas"),
             outcomes: [
                 Err(mysql_server_error(1146, "Table 'retail`fas.account`details' doesn't exist")),
                 Ok("CREATE TABLE `account``details` (`id` int)".to_string()),
@@ -18636,6 +18624,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_falls_back_to_materialized_view_after_a_doris_refusal() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [
                 Err(mysql_server_error(
                     1105,
@@ -18661,6 +18650,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_falls_back_to_materialized_view_without_a_database() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [
                 Err(mysql_server_error(
                     1105,
@@ -18688,6 +18678,7 @@ mod ddl_tests {
         );
         let expected = refusal.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(refusal), Err(mysql_server_error(1064, "You have an error in your SQL syntax"))].into(),
             executed: Vec::new(),
         };
@@ -18706,6 +18697,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_does_not_probe_materialized_views_for_unrelated_failures() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(mysql_server_error(1105, "errCode = 2, detailMessage = table is broken"))].into(),
             executed: Vec::new(),
         };
@@ -18721,6 +18713,7 @@ mod ddl_tests {
         let first_error = mysql_server_error(1146, "qualified table doesn't exist");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(first_error), Err(mysql_server_error(1146, "unqualified table doesn't exist"))].into(),
             executed: Vec::new(),
         };
@@ -18732,10 +18725,26 @@ mod ddl_tests {
     }
 
     #[tokio::test]
+    async fn mysql_ddl_never_returns_a_same_named_table_from_a_different_database() {
+        for selected_database in [None, Some("other")] {
+            let error = mysql_server_error(1146, "app.users doesn't exist");
+            let expected = error.to_string();
+            let mut executor = FakeMysqlDdlExecutor {
+                selected_database,
+                outcomes: [Err(error), Ok("CREATE TABLE users (wrong_db int)".to_string())].into(),
+                executed: Vec::new(),
+            };
+            assert_eq!(mysql_ddl_with_executor(&mut executor, "app", "users").await.unwrap_err(), expected);
+            assert_eq!(executor.executed.len(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn mysql_ddl_does_not_retry_other_server_errors() {
         let first_error = mysql_server_error(1044, "access denied");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(first_error), Ok("unexpected fallback".to_string())].into(),
             executed: Vec::new(),
         };
@@ -18751,6 +18760,7 @@ mod ddl_tests {
         let first_error = mysql_server_error(1146, "table doesn't exist");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(first_error), Ok("unexpected fallback".to_string())].into(),
             executed: Vec::new(),
         };
@@ -18764,6 +18774,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_does_not_retry_result_parsing_errors() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [
                 Err(MysqlDdlQueryError::Result("DDL not found".to_string())),
                 Ok("unexpected fallback".to_string()),
@@ -18816,6 +18827,7 @@ impl std::fmt::Display for MysqlDdlQueryError {
 }
 
 trait MysqlDdlQueryExecutor {
+    fn targets_database(&self, database: &str) -> bool;
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError>;
 }
 
@@ -18824,6 +18836,10 @@ struct MysqlDdlConnection<'a> {
 }
 
 impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
+    fn targets_database(&self, database: &str) -> bool {
+        db::mysql::metadata_connection_targets_database(self.conn, database)
+    }
+
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
         use mysql_async::prelude::*;
 
@@ -18855,7 +18871,7 @@ async fn mysql_ddl_with_executor(
         let name = mysql_qualified_name(database, table);
         return mysql_materialized_view_ddl(executor, &name, qualified_error).await;
     }
-    if database.trim().is_empty() || !qualified_error.is_no_such_table() {
+    if database.trim().is_empty() || !qualified_error.is_no_such_table() || !executor.targets_database(database) {
         return Err(qualified_error.to_string());
     }
 

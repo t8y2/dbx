@@ -176,8 +176,10 @@ async fn existing_pool_shares_app_concurrency_limit_and_queue_timeout() {
             operations.push(operation);
         }
         assert_eq!(entered.load(Ordering::SeqCst), 6);
+        // Sessionless native MySQL metadata shares a single pool across databases.
+        let queued_database = if db_type == DatabaseType::Mysql { "other" } else { "app" };
         let mut queued =
-            Box::pin(run_metadata_connection_for_session(&state, "conn", Some("app"), None, false, || {
+            Box::pin(run_metadata_connection_for_session(&state, "conn", Some(queued_database), None, false, || {
                 entered.fetch_add(1, Ordering::SeqCst);
                 async { Ok(()) }
             }));
@@ -242,6 +244,23 @@ async fn existing_pool_releases_permits_on_success_error_and_cancellation_withou
     assert_eq!(queued_calls.load(Ordering::SeqCst), 0);
     let mut next = Box::pin(state.acquire_metadata_permit("conn", Some("app"), DatabaseType::Postgres, None));
     assert!(matches!(futures::poll!(next.as_mut()), std::task::Poll::Ready(Ok(_))));
+}
+
+#[tokio::test]
+async fn mysql_metadata_lookup_reuses_only_the_host_or_target_database_pool() {
+    let (_dir, state) = state(DatabaseType::Mysql).await;
+    assert_eq!(state.connection_identifier_quote("conn", Some("app")).await.unwrap(), None);
+    assert!(state.with_connection_pools(|pools| pools.is_empty()).await);
+    for (registered, expected) in [("conn:other", None), ("conn:app", Some("conn:app")), ("conn", Some("conn"))] {
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(registered.to_string(), PoolKind::agent(AgentDriverClient::test_stub()));
+            })
+            .await;
+        let key = state.existing_metadata_pool_key_for_session("conn", Some("app"), None).await;
+        assert_eq!(key.as_deref(), expected);
+        state.update_connection_pools(|pools| pools.remove(registered)).await;
+    }
 }
 
 #[tokio::test]

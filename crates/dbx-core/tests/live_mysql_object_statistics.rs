@@ -44,7 +44,9 @@ async fn estimated_rows_for(state: &AppState, connection_id: &str, database: &st
 #[ignore = "requires DBX_LIVE_MYSQL_HOST/PORT/USER/PASSWORD/DATABASE pointing at MySQL 8"]
 async fn live_mysql_browser_reuses_the_connection_pool_across_databases() {
     use dbx_core::schema::{
-        list_databases_core, list_object_statistics_core, list_objects_core_with_loading_options, list_tables_core,
+        get_columns_core, get_table_comment_core, list_completion_objects_core, list_databases_core,
+        list_foreign_keys_core, list_indexes_core, list_object_statistics_core, list_objects_core_with_loading_options,
+        list_partitions_core, list_tables_core, list_triggers_core,
     };
     use std::collections::BTreeSet;
 
@@ -84,7 +86,19 @@ async fn live_mysql_browser_reuses_the_connection_pool_across_databases() {
             assert!(objects.iter().all(|object| object.schema.as_deref() == Some(db)));
         }
         let statistics = list_object_statistics_core(&state, id, db, "").await.unwrap();
-        assert!(statistics.iter().all(|entry| entry.schema.as_deref() == Some(db)));
+        assert!(statistics.iter().all(|entry| entry.schema.as_deref() == Some(db) && names.contains(&entry.name)));
+        list_completion_objects_core(&state, id, db, "").await.unwrap();
+        if db == "information_schema" {
+            let table = "TABLES";
+            assert!(statistics.iter().any(|entry| entry.name.eq_ignore_ascii_case(table)));
+            let columns = get_columns_core(&state, id, db, "", table).await.unwrap();
+            assert!(columns.iter().any(|column| column.name.eq_ignore_ascii_case("TABLE_SCHEMA")));
+            list_indexes_core(&state, id, db, "", table).await.unwrap();
+            list_foreign_keys_core(&state, id, db, "", table).await.unwrap();
+            list_triggers_core(&state, id, db, "", table).await.unwrap();
+            list_partitions_core(&state, id, db, "", table).await.unwrap();
+            get_table_comment_core(&state, id, db, "", table).await.unwrap();
+        }
         let pools = state.connection_pools_snapshot().await;
         assert_eq!(pools.len(), 1, "unexpected pools: {:?}", pools.keys());
         assert!(pools.contains_key(id));

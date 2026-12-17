@@ -32,8 +32,8 @@ use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
 use crate::transfer::{
     escape_value_typed, execute_on_pool, generate_insert_typed_from_value_rows, get_columns_for_transfer,
-    normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
-    supports_primary_key_upsert, SqlBatchLimits,
+    is_numeric_target_type, is_temporal_column_type, normalize_integer_literal, normalize_thousands_numeric_literal,
+    qualified_table, quote_identifier, supports_primary_key_upsert, SqlBatchLimits,
 };
 
 mod delimited_reader;
@@ -5553,6 +5553,15 @@ fn textual_source_columns_for_import(
         .collect()
 }
 
+/// Numeric and temporal columns have no empty-string value: PostgreSQL and strict MySQL
+/// reject `''`, and SQL Server silently stores `0` for numeric columns. Delimited imports keep
+/// empty fields as `""` by default (only `\N` means NULL), so an empty cell bound for one
+/// of these columns is written as NULL instead (#17222). Text columns keep the empty string.
+fn is_empty_string_for_non_text_target(value: &serde_json::Value, data_type: Option<&str>) -> bool {
+    value.as_str().is_some_and(str::is_empty)
+        && data_type.is_some_and(|data_type| is_numeric_target_type(data_type) || is_temporal_column_type(data_type))
+}
+
 fn normalize_import_value_cow<'a>(
     value: &'a serde_json::Value,
     data_type: Option<&str>,
@@ -5560,6 +5569,9 @@ fn normalize_import_value_cow<'a>(
     kingbase_oracle_mode: bool,
     date_time_format: Option<&str>,
 ) -> Cow<'a, serde_json::Value> {
+    if is_empty_string_for_non_text_target(value, data_type) {
+        return Cow::Owned(serde_json::Value::Null);
+    }
     let normalized =
         normalize_import_temporal_value_cow(value, data_type, db_type, kingbase_oracle_mode, date_time_format);
     // Strip validated thousands separators before integer canonicalization so "1,234.00"
@@ -13403,6 +13415,67 @@ second</t></si>
                 "{value} -> {data_type}"
             );
         }
+    }
+
+    #[test]
+    fn csv_empty_fields_import_as_null_for_numeric_and_temporal_targets() {
+        // #17222: with the dialog defaults (empty fields stay empty strings, only `\N` is
+        // NULL) an empty cell reached a PostgreSQL BIGINT column as `''` and the whole
+        // import failed with `invalid input syntax for type bigint: ""`.
+        let options = TableImportParseOptions {
+            has_header: Some(true),
+            empty_string_as_null: Some(false),
+            null_literal: None,
+            ..Default::default()
+        };
+        let parsed = parse_delimited_bytes_with_options(
+            "name,born,debut,note\nA,190,2026-01-02,\nB,,,x\nC,174,,\\N\n".as_bytes(),
+            TableImportSourceFormat::Csv,
+            &options,
+            10,
+        )
+        .unwrap();
+        assert_eq!(parsed.rows[1][1], serde_json::json!(""), "the parser keeps the empty field as an empty string");
+
+        for (db_type, expected) in [
+            (
+                DatabaseType::Postgres,
+                "INSERT INTO \"issue_6491\" (\"name\", \"born\", \"debut\", \"note\") VALUES\n\
+                 ('A', '190', '2026-01-02', ''),\n('B', NULL, NULL, 'x'),\n('C', '174', NULL, NULL)",
+            ),
+            (
+                DatabaseType::Mysql,
+                "INSERT INTO `issue_6491` (`name`, `born`, `debut`, `note`) VALUES\n\
+                 ('A', 190, '2026-01-02', ''),\n('B', NULL, NULL, 'x'),\n('C', 174, NULL, NULL)",
+            ),
+        ] {
+            let batches = import_batches_for(
+                parsed.rows.clone(),
+                &[("name", "text"), ("born", "bigint"), ("debut", "date"), ("note", "text")],
+                &db_type,
+            );
+            assert_eq!(batches[0].sql, expected, "{db_type:?}");
+        }
+
+        // The row-value path used by bulk loaders goes through the same normalization.
+        assert_eq!(
+            normalize_import_value(
+                &serde_json::json!(""),
+                Some("numeric(10,2)"),
+                &DatabaseType::SqlServer,
+                false,
+                None
+            ),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            normalize_import_value(&serde_json::json!(""), Some("varchar(20)"), &DatabaseType::SqlServer, false, None),
+            serde_json::json!("")
+        );
+        assert_eq!(
+            normalize_import_value(&serde_json::json!(""), None, &DatabaseType::Postgres, false, None),
+            serde_json::json!("")
+        );
     }
 
     #[test]

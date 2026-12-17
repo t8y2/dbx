@@ -943,6 +943,29 @@ fn canonical_decimal(value: &str) -> Option<CanonicalDecimal> {
     Some(CanonicalDecimal { negative, digits, exponent })
 }
 
+/// Expand exact decimal text (including scientific notation) only if it fits
+/// the requested fixed-point domain. Never round or allocate based on an unbounded exponent.
+pub fn exact_decimal_literal(value: &str, precision: u8, scale: u8) -> Option<String> {
+    let integer_width = precision.checked_sub(scale)?;
+    let CanonicalDecimal { negative, digits, exponent } = canonical_decimal(value)?;
+    if digits == "0" {
+        return Some(digits);
+    }
+    let point = exponent.checked_add(digits.len() as i64)?;
+    if point > i64::from(integer_width) || exponent < -i64::from(scale) {
+        return None;
+    }
+    let sign = if negative { "-" } else { "" };
+    Some(if point <= 0 {
+        format!("{sign}0.{}{digits}", "0".repeat((-point) as usize))
+    } else if exponent >= 0 {
+        format!("{sign}{digits}{}", "0".repeat(exponent as usize))
+    } else {
+        let (whole, fraction) = digits.split_at(point as usize);
+        format!("{sign}{whole}.{fraction}")
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IndexInfo {
     /// Dictionary-derived index owner, independent of the parent table owner.

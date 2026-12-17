@@ -86,10 +86,7 @@ function isSelected(index: number): boolean {
           <span v-else class="max-w-full shrink-0 truncate font-mono">{{ item.label }}</span>
           <span v-if="detail" class="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">{{ detail }}</span>
         </span>
-        <!-- The slot keeps its width on every row so the hint never shifts the text. -->
-        <span class="flex w-7 shrink-0 justify-end">
-          <KeyCap v-if="isSelected(index)" label="Tab" />
-        </span>
+        <KeyCap v-if="isSelected(index)" label="Tab" />
       </button>
     </div>
   </Teleport>

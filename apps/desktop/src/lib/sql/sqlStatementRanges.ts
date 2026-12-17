@@ -3481,6 +3481,7 @@ interface SqlServerResultBatch {
   statements?: SqlServerBatchStatement[];
   hasImplicitBoundary: boolean;
   hasOnlyLeadingUse?: boolean;
+  leadingUse?: string;
 }
 
 function sqlServerResultBatchKeywordAt(sql: string, pos: number, parameterOptions?: SqlParameterOptions): SqlServerBatchStatement["keyword"] | undefined {
@@ -3488,10 +3489,17 @@ function sqlServerResultBatchKeywordAt(sql: string, pos: number, parameterOption
   return SQLSERVER_RESULT_BATCH_KEYWORDS.find((keyword) => keyword === word);
 }
 
-export function isSqlServerMultiStatementBatch(sql: string): boolean {
+/** Clearing a database sort executes the base SQL directly. A single range
+ * can still be a control-flow block or a write returning rows via OUTPUT. */
+export function isSqlServerSortableQuery(sql: string): boolean {
   const statements = splitSqlStatementRanges(sql, "sqlserver");
-  if (statements.length !== 1) return statements.length > 1;
-  return splitStatementRangeAtSoftStarts(sql, statements[0]!, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length > 1;
+  if (statements.length !== 1) return false;
+  const statement = statements[0]!;
+  const keyword = nextSqlWord(sql, statement.from, "sqlserver");
+  if (keyword !== "SELECT" && keyword !== "WITH") return false;
+  if (splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length !== 1) return false;
+  const { words } = topLevelWordsInRange(sql, statement.from, statement.to, "sqlserver");
+  return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
 }
 
 /** Detect implicit batches before rewriting and map sources when the statements allow it. */
@@ -3519,10 +3527,22 @@ export function sqlServerResultBatchRanges(sql: string, parameterOptions?: SqlPa
   // without any SELECT keeps the single-statement path it has always used.
   if (selectCount === 0) return undefined;
   if (canMapResults && selectCount > 1) return { statements: ranges, hasImplicitBoundary };
-  if (canMapResults && hasImplicitBoundary && selectCount === 1 && ranges[ranges.length - 1]?.keyword === "SELECT" && ranges.slice(0, -1).every((range) => range.keyword === "USE")) {
-    return { statements: ranges, hasImplicitBoundary, hasOnlyLeadingUse: true };
+  // Setup statements do not consume a result. Only a pure USE prefix can
+  // be separated from the SELECT for the existing pagination rewrite.
+  if (canMapResults && ranges.length > 1 && ranges[ranges.length - 1]?.keyword === "SELECT") {
+    const hasOnlyLeadingUse = ranges.slice(0, -1).every((range) => range.keyword === "USE");
+    return { statements: ranges, hasImplicitBoundary, hasOnlyLeadingUse };
   }
-  if (hasImplicitBoundary) return { hasImplicitBoundary };
+  if (hasImplicitBoundary) {
+    // Keep a known, unconditional USE prefix even when the rest of the
+    // batch (e.g. IF ... SELECT) cannot be aligned with returned grids.
+    let leadingUse: string | undefined;
+    for (const range of ranges) {
+      if (range.keyword !== "USE") break;
+      leadingUse = range.sql;
+    }
+    return { hasImplicitBoundary, leadingUse };
+  }
   return undefined;
 }
 

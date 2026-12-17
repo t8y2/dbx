@@ -1532,6 +1532,21 @@ describe("useDataGridActions", () => {
     expect(mocks.toast).toHaveBeenCalledWith("grid.sortUnsupported", 5000);
   });
 
+  it.each(["INSERT INTO logs(id) VALUES(1)\nSELECT id FROM logs", "BEGIN INSERT INTO logs(id) VALUES(1); SELECT id FROM logs; END", "WITH ids AS (SELECT 1 AS id) INSERT INTO logs OUTPUT inserted.id SELECT id FROM ids", "SELECT id INTO #copy FROM logs"])(
+    "does not sort or replay a SQL Server write when clearing a rejected sort (%s)",
+    async (sql) => {
+      const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+      const tab = { ...tableDataTab(), mode: "query", connectionId: "sql-1", sql, resultBaseSql: sql, result } as QueryTab;
+      mocks.getConfig.mockReturnValue({ id: "sql-1", db_type: "sqlserver" });
+      const actions = useDataGridActions(computed(() => tab));
+      await actions.onSort(tab.id, "id", 0, "asc");
+      expect(tab.resultSortDirection).toBeUndefined();
+      await actions.onSort(tab.id, "id", 0, null);
+      expect(mocks.buildSortedQuerySql).not.toHaveBeenCalled();
+      expect(mocks.executeTabSql).not.toHaveBeenCalled();
+    },
+  );
+
   it("database-sorts a single T-SQL query with a trailing backslash in a string", async () => {
     const sql = "SELECT 'C:\\' AS path, 'SELECT' AS label";
     const result = { columns: ["path", "label"], rows: [["C:\\", "SELECT"]], affected_rows: 0, execution_time_ms: 1 };

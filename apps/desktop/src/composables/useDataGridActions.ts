@@ -28,7 +28,7 @@ import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
-import { isSqlServerMultiStatementBatch } from "@/lib/sql/sqlStatementRanges";
+import { isSqlServerSortableQuery } from "@/lib/sql/sqlStatementRanges";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
@@ -882,7 +882,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const executionTarget = targetOptions.executionTarget;
     const config = connectionStore.getConfig(executionTarget?.connectionId ?? tab.connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
-    if (effectiveDbType === "sqlserver" && isSqlServerMultiStatementBatch(baseSql)) {
+    if (effectiveDbType === "sqlserver" && !isSqlServerSortableQuery(baseSql)) {
       toast(t("grid.sortUnsupported"), 5000);
       return;
     }

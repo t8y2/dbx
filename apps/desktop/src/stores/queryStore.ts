@@ -599,7 +599,10 @@ function annotateQueryResultSources(
   let useDatabase: string | undefined;
   const implicitBatch = sqlServerBatch?.hasImplicitBoundary === true;
   const sqlServerStatements = sqlServerBatch?.statements;
-  if (implicitBatch && !sqlServerStatements) return { results };
+  if (implicitBatch && !sqlServerStatements) {
+    const leadingUse = sqlServerBatch.leadingUse;
+    return { results, useDatabase: leadingUse && !results.some((result) => result.execution_error) ? useDatabaseFromStatement(leadingUse, databaseType) : undefined };
+  }
   let sqlServerUseDatabase: string | undefined;
   let sqlServerSources = sqlServerStatements
     ? (() => {
@@ -618,7 +621,7 @@ function annotateQueryResultSources(
   // Messages do not consume a SELECT. Extra or missing data and errors make
   // positional mapping unsafe. Explicit batches still have their usual mapping.
   if (sqlServerSources && (dataResults.length !== sqlServerSources.length || dataResults.some((result) => result.columns.length === 0 || result.execution_error))) {
-    if (implicitBatch) return { results };
+    if (implicitBatch) return { results, useDatabase: results.some((result) => result.execution_error) ? undefined : sqlServerUseDatabase };
     sqlServerSources = undefined;
     sqlServerUseDatabase = undefined;
     dataResults = results;

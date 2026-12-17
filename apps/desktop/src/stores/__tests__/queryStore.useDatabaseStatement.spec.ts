@@ -56,9 +56,9 @@ describe("queryStore USE database statement", () => {
     installLocalStorage();
     setActivePinia(createPinia());
     mocks.getConfig.mockReturnValue({ id: "mysql-1", name: "MySQL", db_type: "mysql", query_timeout_secs: 45 });
-    mocks.executeMulti.mockReset().mockResolvedValue([okResult]);
+    mocks.executeMulti.mockReset().mockImplementation(async () => [{ ...okResult }]);
     mocks.executeMultiWithProgress.mockImplementation((connectionId, database, sql, _onProgress, schema, options) => mocks.executeMulti(connectionId, database, sql, schema, options?.executionId, options));
-    mocks.executeQuery.mockResolvedValue(okResult);
+    mocks.executeQuery.mockImplementation(async () => ({ ...okResult }));
     mocks.closeClientConnectionSession.mockResolvedValue(true);
     mocks.saveOpenTabsState.mockResolvedValue(undefined);
     mocks.ensureConnected.mockResolvedValue(undefined);
@@ -199,6 +199,33 @@ describe("queryStore USE database statement", () => {
     expect(mocks.preparePaginationPlan).toHaveBeenCalledWith(expect.objectContaining({ sql: query }));
     expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe("USE next\n" + page);
     expect(store.activeResultExecutionTarget(id)?.database).toBe("next");
+  });
+
+  it.each(["SET NOCOUNT ON\nSELECT DB_NAME() AS name", "IF 1=1 SELECT DB_NAME() AS name"])("follows a successful leading USE even with an implicit body (%s)", async (body) => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: "sqlserver" });
+    const sql = "USE [next];\n" + body;
+    const row = { ...okResult, columns: ["name"], rows: [["next"]] };
+    mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, server_message: true }, row]).mockResolvedValueOnce([{ ...row }]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("connection", "original", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql);
+    const tab = store.tabs.find((entry) => entry.id === id)!;
+    expect(tab.database).toBe("next");
+    expect(store.activeBatchExecutionTarget(id)?.database).toBe("original");
+    expect(tab.results?.[1]?.sourceStatement).toBe(body.startsWith("IF") ? undefined : "SELECT DB_NAME() AS name");
+    await store.executeTabSql(id, "SELECT DB_NAME()");
+    expect(mocks.executeMulti.mock.calls.at(-1)?.[1]).toBe("next");
+  });
+
+  it("does not follow an unsuccessful USE in a mixed SQL Server batch", async () => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: "sqlserver" });
+    mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, execution_error: true }]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("connection", "original", "Query", "query");
+    await store.executeTabSql(id, "USE missing;\nSET NOCOUNT ON\nSELECT DB_NAME()");
+    expect(store.tabs.find((entry) => entry.id === id)?.database).toBe("original");
   });
 
   it("does not apply single-query pagination to an implicit mixed SQL Server batch", async () => {

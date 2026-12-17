@@ -52,21 +52,25 @@ test("uses HTTPS and port 443 by default for native Databend DSNs", () => {
   assert.equal(parsed.urlParams, "warehouse=etl&ssl=true");
 });
 
-test.each(["databend", "jdbc:databend"])("keeps explicit TLS and warehouse in %s URLs", (scheme) => {
-  const parsed = parseConnectionUrl(`${scheme}://alice:secret@warehouse.example.com:443/default?ssl=true&warehouse=default`);
+test("keeps explicit TLS and warehouse in %s URLs", () => {
+  for (const scheme of ["databend", "jdbc:databend"]) {
+    const parsed = parseConnectionUrl(`${scheme}://alice:secret@warehouse.example.com:443/default?ssl=true&warehouse=default`);
 
-  assert.equal(parsed.dbType, "databend");
-  assert.equal(parsed.port, 443);
-  assert.equal(parsed.ssl, true);
-  assert.equal(parsed.urlParams, "ssl=true&warehouse=default");
+    assert.equal(parsed.dbType, "databend");
+    assert.equal(parsed.port, 443);
+    assert.equal(parsed.ssl, true);
+    assert.equal(parsed.urlParams, "ssl=true&warehouse=default");
+  }
 });
 
-test.each(["enable", "require"])("translates Databend sslmode=%s into the JDBC ssl flag", (mode) => {
-  const parsed = parseConnectionUrl(`jdbc:databend://warehouse.example.com:443/default?sslmode=${mode}&warehouse=default`);
+test("translates Databend sslmode=%s into the JDBC ssl flag", () => {
+  for (const mode of ["enable", "require"]) {
+    const parsed = parseConnectionUrl(`jdbc:databend://warehouse.example.com:443/default?sslmode=${mode}&warehouse=default`);
 
-  assert.equal(parsed.ssl, true);
-  assert.equal(new URLSearchParams(parsed.urlParams).get("ssl"), "true");
-  assert.equal(new URLSearchParams(parsed.urlParams).get("warehouse"), "default");
+    assert.equal(parsed.ssl, true);
+    assert.equal(new URLSearchParams(parsed.urlParams).get("ssl"), "true");
+    assert.equal(new URLSearchParams(parsed.urlParams).get("warehouse"), "default");
+  }
 });
 
 test("uses port 443 for secure Databend JDBC URLs without an explicit port", () => {
@@ -117,8 +121,10 @@ test("preserves typed credentials when importing a credential-free Databend URL"
   assert.equal(applied.url_params, "warehouse=default&ssl=true");
 });
 
-test.each(["ssl=invalid", "sslmode=invalid", "ssl=false&sslmode=require", "ssl=true&sslmode=disable"])("rejects invalid or conflicting Databend TLS options: %s", (params) => {
-  assert.throws(() => parseConnectionUrl(`databend://alice:secret@warehouse.example.com/default?${params}`), /Databend.*(?:ssl|sslmode)/);
+test("rejects invalid or conflicting Databend TLS options: %s", () => {
+  for (const params of ["ssl=invalid", "sslmode=invalid", "ssl=false&sslmode=require", "ssl=true&sslmode=disable"]) {
+    assert.throws(() => parseConnectionUrl(`databend://alice:secret@warehouse.example.com/default?${params}`), /Databend.*(?:ssl|sslmode)/);
+  }
 });
 
 test("preserves encoded Databend warehouse parameters and decodes credentials and database", () => {
@@ -130,20 +136,24 @@ test("preserves encoded Databend warehouse parameters and decodes credentials an
   assert.equal(parsed.urlParams, "warehouse=etl%2Dwh&role=reader&ssl=true");
 });
 
-test.each(["SSL=TRUE", "%73sl=%74rue", "Ssl=%20true%20", "SSLMODE=REQUIRE", "sslmode=%20ENABLE%20"])("normalizes Databend TLS options for the JDBC driver: %s", (params) => {
-  const parsed = parseConnectionUrl(`databend://warehouse.example.com/default?${params}&warehouse=default`);
-  const options = new URLSearchParams(parsed.urlParams);
+test("normalizes Databend TLS options for the JDBC driver: %s", () => {
+  for (const params of ["SSL=TRUE", "%73sl=%74rue", "Ssl=%20true%20", "SSLMODE=REQUIRE", "sslmode=%20ENABLE%20"]) {
+    const parsed = parseConnectionUrl(`databend://warehouse.example.com/default?${params}&warehouse=default`);
+    const options = new URLSearchParams(parsed.urlParams);
 
-  assert.equal(parsed.ssl, true);
-  assert.equal(parsed.port, 443);
-  assert.equal(options.get("ssl"), "true");
-  assert.equal(options.get("warehouse"), "default");
-  assert.ok(!parsed.urlParams.includes("%20"));
-  assert.ok(!parsed.urlParams.includes("SSL"));
+    assert.equal(parsed.ssl, true);
+    assert.equal(parsed.port, 443);
+    assert.equal(options.get("ssl"), "true");
+    assert.equal(options.get("warehouse"), "default");
+    assert.ok(!parsed.urlParams.includes("%20"));
+    assert.ok(!parsed.urlParams.includes("SSL"));
+  }
 });
 
-test.each(["ssl=false&ssl=true", "SSL=true&ssl=true", "sslmode=disable&sslmode=require", "%73sl=true&ssl=false"])("rejects duplicate Databend TLS parameters: %s", (params) => {
-  assert.throws(() => parseConnectionUrl(`databend://warehouse.example.com/default?${params}`), /Duplicate Databend/);
+test("rejects duplicate Databend TLS parameters: %s", () => {
+  for (const params of ["ssl=false&ssl=true", "SSL=true&ssl=true", "sslmode=disable&sslmode=require", "%73sl=true&ssl=false"]) {
+    assert.throws(() => parseConnectionUrl(`databend://warehouse.example.com/default?${params}`), /Duplicate Databend/);
+  }
 });
 
 test("does not interpret semicolons inside Databend parameter values as TLS options", () => {
@@ -193,19 +203,21 @@ test("uses the Dameng display name without changing its connection profile", () 
   assert.equal(parsed.driverLabel, "达梦 Dameng");
 });
 
-test.each(["kingbase", "kingbase8", "jdbc:kingbase8"])("parses %s connection URLs as native KingBase connections", (scheme) => {
-  assert.deepEqual(parseConnectionUrl(`${scheme}://framework:secret@172.21.203.70:443/hq_official?sslmode=disable`), {
-    dbType: "kingbase",
-    driverProfile: "kingbase",
-    driverLabel: "金仓KingbaseES",
-    host: "172.21.203.70",
-    port: 443,
-    username: "framework",
-    password: "secret",
-    database: "hq_official",
-    urlParams: "sslmode=disable",
-    ssl: false,
-  });
+test("parses %s connection URLs as native KingBase connections", () => {
+  for (const scheme of ["kingbase", "kingbase8", "jdbc:kingbase8"]) {
+    assert.deepEqual(parseConnectionUrl(`${scheme}://framework:secret@172.21.203.70:443/hq_official?sslmode=disable`), {
+      dbType: "kingbase",
+      driverProfile: "kingbase",
+      driverLabel: "金仓KingbaseES",
+      host: "172.21.203.70",
+      port: 443,
+      username: "framework",
+      password: "secret",
+      database: "hq_official",
+      urlParams: "sslmode=disable",
+      ssl: false,
+    });
+  }
 });
 
 test("shows the vendor KingBase URL scheme in the connection form", () => {

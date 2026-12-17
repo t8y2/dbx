@@ -42,10 +42,12 @@ const props = withDefaults(
 const emit = defineEmits<{ restore: []; close: [] }>();
 
 // Button clicks must not also fire the consumer's root @click (click-to-open),
-// so propagation is stopped before emitting. The click payload can be absent
-// in test mocks that emit without an event object — tolerate that.
-function onAction(kind: "restore" | "close", event?: MouseEvent) {
-  event?.stopPropagation?.();
+// so propagation is stopped before emitting. The payload type varies (native
+// event here, component-emitted or absent in tests) — treat it as unknown and
+// stop propagation only when a real event object came through.
+function onAction(kind: "restore" | "close", event?: unknown) {
+  const click = event as MouseEvent | undefined;
+  click?.stopPropagation?.();
   emit(kind);
 }
 </script>

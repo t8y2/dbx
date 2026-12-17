@@ -1076,12 +1076,8 @@ fn format_standard_sql_literal(
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
-    // Only MySQL gets 0x... hex literals in Standard mode; other MySQL-family
-    // targets keep their previous quoting here (StarRocks only parses X'...').
-    if database_type == Some(DatabaseType::Mysql) {
-        if let Some(literal) = format_mysql_binary_export_column_literal(value, column_type) {
-            return literal;
-        }
+    if let Some(literal) = format_mysql_binary_export_column_literal(value, database_type, column_type) {
+        return literal;
     }
     if let Some(number) = value.as_number() {
         return number.to_string();
@@ -1152,14 +1148,12 @@ fn format_export_sql_literal_typed(
     if let Some(literal) = format_sqlserver_spatial_export_literal(value, database_type, column_type) {
         return literal;
     }
-    if is_mysql_compatible_export_literal_target(database_type) {
-        if let Some(literal) = format_mysql_binary_export_column_literal(value, column_type) {
+    if let Some(literal) = format_mysql_binary_export_column_literal(value, database_type, column_type) {
+        return literal;
+    }
+    if is_mysql_compatible_export_literal_target(database_type) && column_type.is_some_and(is_export_numeric_type) {
+        if let Some(literal) = format_export_numeric_literal(value) {
             return literal;
-        }
-        if column_type.is_some_and(is_export_numeric_type) {
-            if let Some(literal) = format_export_numeric_literal(value) {
-                return literal;
-            }
         }
     }
     if is_sqlserver_binary_export_column(database_type, column_type) {
@@ -1990,12 +1984,19 @@ fn decode_mysql_spatial_export_wkb(hex: &str) -> Option<Vec<u8>> {
 }
 
 /// MySQL-family binary columns arrive from the drivers as `0x` hex text.
-/// Callers own the target guard: the Source dialect keeps its existing
-/// MySQL-compatible family scope, while Standard SQL only opts in for MySQL
-/// (#2614, #17329). The column-type guard keeps text columns that merely start
-/// with `0x` quoted.
-fn format_mysql_binary_export_column_literal(value: &Value, column_type: Option<&str>) -> Option<String> {
-    if column_type.is_some_and(is_mysql_binary_export_type) {
+/// Emit the family-wide `X'...'` literal: MySQL and GoldenDB accept it, while
+/// StarRocks and Doris parse only this binary literal form (`0x...` lexes as an
+/// identifier there). One spelling also covers legacy profile connections whose
+/// export options still report `DatabaseType::Mysql` for a Doris/StarRocks
+/// server. The column-type guard keeps text columns that merely start with `0x`
+/// quoted (#2614, #17329).
+fn format_mysql_binary_export_column_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if is_mysql_compatible_export_literal_target(database_type) && column_type.is_some_and(is_mysql_binary_export_type)
+    {
         return format_mysql_binary_export_literal(value);
     }
     None
@@ -2012,13 +2013,18 @@ fn format_mysql_binary_export_literal(value: &Value) -> Option<String> {
 fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
     let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        // DBX exposes MySQL binary cells as 0x-prefixed hex text. Keep it as a
-        // MySQL hex literal so exported INSERT statements round-trip bytes.
-        Some(if hex.is_empty() { "X''".to_string() } else { format!("0x{hex}") })
-    } else {
-        None
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
+    // Driver values always have an even number of hex digits; an odd count is
+    // padded the way MySQL treats 0xabc as 0x0abc so X'...' stays parseable.
+    Some(if hex.is_empty() {
+        "X''".to_string()
+    } else if hex.len() % 2 == 1 {
+        format!("X'0{hex}'")
+    } else {
+        format!("X'{hex}'")
+    })
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
@@ -10983,7 +10989,7 @@ mod tests {
         assert_eq!(
             statements,
             vec![
-                "INSERT INTO `t_test_01` (`id`, `f_blob`, `note`) VALUES\n(1, 0x68656c6c6f, '0x68656c6c6f'),\n(2, X'', '1');"
+                "INSERT INTO `t_test_01` (`id`, `f_blob`, `note`) VALUES\n(1, X'68656c6c6f', '0x68656c6c6f'),\n(2, X'', '1');"
             ]
         );
     }
@@ -11433,7 +11439,8 @@ mod tests {
         // #17329: MySQL binary columns arrive as 0x hex strings. Quoting them
         // stores the text bytes (or overflows BINARY(n)), while text columns
         // that merely start with 0x must stay quoted.
-        let hash_hex = format!("0x{}", "ab".repeat(32));
+        let hash_digits = "ab".repeat(32);
+        let hash_literal = format!("X'{hash_digits}'");
         let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
             "databaseType": "mysql",
             "insertDialect": "standard",
@@ -11441,7 +11448,7 @@ mod tests {
             "columns": ["id", "raw_bytes", "hash_bytes", "empty_blob", "nullable_blob", "plain_text"],
             "columnTypes": ["int", "longblob", "binary(32)", "varbinary(16)", "blob", "varchar(16)"],
             "rows": [
-                [1, "0x00ff", hash_hex.clone(), "0x", null, "0x00ff"],
+                [1, "0x00ff", format!("0x{hash_digits}"), "0x", null, "0x00ff"],
                 [2, null, "0x", "0xdeadbeef", "0x01", "plain"]
             ],
             "batchSize": 10
@@ -11453,90 +11460,101 @@ mod tests {
         assert_eq!(
             sql,
             format!(
-                "INSERT INTO `binary_values` (`id`, `raw_bytes`, `hash_bytes`, `empty_blob`, `nullable_blob`, `plain_text`) VALUES\n(1, 0x00ff, {hash_hex}, X'', NULL, '0x00ff'),\n(2, NULL, X'', 0xdeadbeef, 0x01, 'plain');"
+                "INSERT INTO `binary_values` (`id`, `raw_bytes`, `hash_bytes`, `empty_blob`, `nullable_blob`, `plain_text`) VALUES\n(1, X'00ff', {hash_literal}, X'', NULL, '0x00ff'),\n(2, NULL, X'', X'deadbeef', X'01', 'plain');"
             )
         );
     }
 
     #[test]
-    fn standard_sql_insert_non_mysql_mysql_compatible_targets_keep_binary_quoted() {
-        // StarRocks only parses X'...' binary literals, so Standard SQL must
-        // not extend MySQL's 0x... spelling to the other MySQL-family targets.
-        for database_type in ["doris", "starrocks", "goldendb"] {
-            let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
-                "databaseType": database_type,
-                "insertDialect": "standard",
-                "tableName": "t",
-                "columns": ["payload", "label"],
-                "columnTypes": ["varbinary(16)", "varchar(16)"],
-                "rows": [["0x00ff", "0x00ff"]],
-                "batchSize": 10
-            }))
-            .expect("deserialize Standard SQL INSERT payload");
+    fn mysql_family_binary_columns_export_with_x_binary_literals_in_both_dialects() {
+        // StarRocks and Doris only parse X'...' binary literals (0x... lexes as
+        // an identifier), and legacy db_type=mysql profile connections resolve
+        // to Mysql in export options, so every MySQL-family target uses the
+        // same X'...' spelling in both INSERT dialects.
+        for database_type in ["mysql", "doris", "starrocks", "goldendb"] {
+            for dialect in ["source", "standard"] {
+                let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+                    "databaseType": database_type,
+                    "insertDialect": dialect,
+                    "tableName": "t",
+                    "columns": ["payload", "label"],
+                    "columnTypes": ["varbinary(16)", "varchar(16)"],
+                    "rows": [["0x00ff", "0x00ff"]],
+                    "batchSize": 10
+                }))
+                .expect("deserialize SQL INSERT payload");
 
-            let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+                let sql = build_export_sql_insert(options).expect("build SQL INSERT");
 
-            assert!(sql.ends_with("VALUES ('0x00ff', '0x00ff');"), "{database_type}: {sql}");
+                assert!(sql.ends_with("VALUES (X'00ff', '0x00ff');"), "{database_type}/{dialect}: {sql}");
+            }
         }
     }
 
     #[test]
-    fn mysql_database_export_standard_and_source_dialects_keep_binary_hex_literals() {
-        let hash_hex = format!("0x{}", "ab".repeat(32));
-        for insert_dialect in [SqlInsertDialect::Source, SqlInsertDialect::Standard] {
-            let sql = build_database_sql_export(BuildDatabaseSqlExportOptions {
-                database_name: "dbx17329".to_string(),
-                exported_at: Some("2026-12-17T00:00:00.000Z".to_string()),
-                tables: vec![ExportedTableSql {
-                    display_name: "demo_binary".to_string(),
-                    database_type: Some(DatabaseType::Mysql),
-                    identifier_quote: None,
+    fn mysql_family_database_export_keeps_binary_literals_in_both_dialects() {
+        let hash_digits = "ab".repeat(32);
+        let hash_literal = format!("X'{hash_digits}'");
+        for database_type in [DatabaseType::Mysql, DatabaseType::Doris, DatabaseType::StarRocks, DatabaseType::Goldendb]
+        {
+            for insert_dialect in [SqlInsertDialect::Source, SqlInsertDialect::Standard] {
+                let sql = build_database_sql_export(BuildDatabaseSqlExportOptions {
+                    database_name: "dbx17329".to_string(),
+                    exported_at: Some("2026-12-17T00:00:00.000Z".to_string()),
+                    tables: vec![ExportedTableSql {
+                        display_name: "demo_binary".to_string(),
+                        database_type: Some(database_type),
+                        identifier_quote: None,
+                        schema: None,
+                        table_name: Some("demo_binary".to_string()),
+                        qualified_table_name: None,
+                        ddl: None,
+                        columns: vec![
+                            "id".to_string(),
+                            "raw_bytes".to_string(),
+                            "hash_bytes".to_string(),
+                            "plain_text".to_string(),
+                        ],
+                        column_types: vec![
+                            Some("int".to_string()),
+                            Some("varbinary(16)".to_string()),
+                            Some("binary(32)".to_string()),
+                            Some("varchar(16)".to_string()),
+                        ],
+                        column_extras: Vec::new(),
+                        spatial_columns: Vec::new(),
+                        spatial_values: Vec::new(),
+                        rows: vec![
+                            vec![json!(1), json!("0x00fe"), json!(format!("0x{hash_digits}")), json!("0x00ff")],
+                            vec![json!(2), json!("0x"), Value::Null, json!("plain")],
+                        ],
+                        truncated: false,
+                    }],
+                    row_limit_per_table: None,
+                    insert_batch_size: None,
+                    insert_dialect,
+                    connection_id: None,
+                    database: None,
                     schema: None,
-                    table_name: Some("demo_binary".to_string()),
-                    qualified_table_name: None,
-                    ddl: None,
-                    columns: vec![
-                        "id".to_string(),
-                        "raw_bytes".to_string(),
-                        "hash_bytes".to_string(),
-                        "plain_text".to_string(),
-                    ],
-                    column_types: vec![
-                        Some("int".to_string()),
-                        Some("longblob".to_string()),
-                        Some("binary(32)".to_string()),
-                        Some("varchar(16)".to_string()),
-                    ],
-                    column_extras: Vec::new(),
-                    spatial_columns: Vec::new(),
-                    spatial_values: Vec::new(),
-                    rows: vec![
-                        vec![json!(1), json!("0x00fe"), json!(hash_hex.clone()), json!("0x00ff")],
-                        vec![json!(2), json!("0x"), Value::Null, json!("plain")],
-                    ],
-                    truncated: false,
-                }],
-                row_limit_per_table: None,
-                insert_batch_size: None,
-                insert_dialect,
-                connection_id: None,
-                database: None,
-                schema: None,
-                omit_auto_increment: false,
-                omit_database_qualifier: false,
-                preserve_original_language: false,
-            })
-            .expect("build MySQL database export");
+                    omit_auto_increment: false,
+                    omit_database_qualifier: false,
+                    preserve_original_language: false,
+                })
+                .expect("build database export");
 
-            assert!(sql.contains(&format!("(1, 0x00fe, {hash_hex}, '0x00ff')")), "{insert_dialect:?}: {sql}");
-            assert!(sql.contains("(2, X'', NULL, 'plain')"), "{insert_dialect:?}: {sql}");
+                assert!(
+                    sql.contains(&format!("(1, X'00fe', {hash_literal}, '0x00ff')")),
+                    "{database_type:?}/{insert_dialect:?}: {sql}"
+                );
+                assert!(sql.contains("(2, X'', NULL, 'plain')"), "{database_type:?}/{insert_dialect:?}: {sql}");
+            }
         }
     }
 
     #[test]
     fn standard_sql_insert_mysql_binary_column_without_hex_keeps_quoted_fallback() {
         // Matches the Source dialect: malformed binary-column values keep the
-        // existing quoted fallback instead of emitting invalid 0x syntax.
+        // existing quoted fallback instead of emitting invalid binary syntax.
         assert_eq!(format_standard_sql_literal(&json!("0xzz"), Some(DatabaseType::Mysql), Some("blob")), "'0xzz'");
     }
 
@@ -11549,7 +11567,11 @@ mod tests {
         assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
         assert_eq!(
             format_standard_sql_literal(&json!("0X00FF"), Some(DatabaseType::Mysql), Some("varbinary(16)")),
-            "0x00FF"
+            "X'00FF'"
+        );
+        assert_eq!(
+            format_standard_sql_literal(&json!("0xabc"), Some(DatabaseType::StarRocks), Some("varbinary(16)")),
+            "X'0abc'"
         );
         assert_eq!(
             format_standard_sql_literal(&json!("0x12'34"), Some(DatabaseType::Mysql), Some("blob")),

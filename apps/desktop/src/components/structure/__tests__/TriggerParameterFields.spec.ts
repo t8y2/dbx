@@ -57,6 +57,17 @@ describe("trigger parameters", () => {
     }
   });
 
+  it.each([
+    ["a SQL Server view", "sqlserver", true, "INSTEAD OF", ["INSTEAD OF"]],
+    ["an Oracle noneditioning view", "oracle", true, "INSTEAD OF", ["INSTEAD OF"]],
+    ["an Oracle editioning view", "oracle", false, "BEFORE EACH ROW", ["BEFORE", "AFTER"]],
+  ] as const)("shows the timing options for %s", (_target, databaseType, view, initialTiming, expected) => {
+    const { host } = mountFields(databaseType, initialTiming, "INSERT", { view });
+    const radios = [...host.querySelectorAll<HTMLInputElement>('fieldset:first-child input[type="radio"]')];
+    expect(radios.map((radio) => radio.parentElement?.textContent?.trim())).toEqual(expected);
+    expect(radios[0]?.checked).toBe(true);
+  });
+
   it("keeps a bare Dameng INSTEAD OF trigger row-level without changing the draft", async () => {
     const { input, timing } = mountFields("dameng", "INSTEAD OF", "INSERT", { view: true });
     expect(input("INSTEAD OF")?.checked).toBe(true);

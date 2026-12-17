@@ -1,5 +1,8 @@
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
+    // UXDB JDBC 2.1.2.3p links the unshaded SCRAM-SHA-256 implementation from com.ongres.scram.
+    // Bundle that runtime closure so the shaded agent can authenticate with scram-sha-256.
+    runtimeOnly 'com.ongres.scram:client:2.1'
 }
 
 tasks.named('shadowJar') {

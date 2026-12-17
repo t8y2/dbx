@@ -32,8 +32,8 @@ use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
 use crate::transfer::{
     escape_value_typed, execute_on_pool, generate_insert_typed_from_value_rows, get_columns_for_transfer,
-    is_numeric_target_type, is_temporal_column_type, normalize_integer_literal, normalize_thousands_numeric_literal,
-    qualified_table, quote_identifier, supports_primary_key_upsert, SqlBatchLimits,
+    normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
+    supports_primary_key_upsert, SqlBatchLimits,
 };
 
 mod delimited_reader;
@@ -5491,7 +5491,9 @@ fn normalize_import_temporal_value_cow<'a>(
     )
 }
 
-fn is_textual_import_target_type(data_type: &str) -> bool {
+/// Lowercases a target column type and strips ClickHouse `Nullable(...)` / `LowCardinality(...)`
+/// wrappers so classifiers see the underlying type.
+fn unwrapped_import_target_type(data_type: &str) -> String {
     let mut lower = data_type.trim().trim_matches('"').to_ascii_lowercase();
     loop {
         let unwrapped = ["nullable", "lowcardinality"].iter().find_map(|wrapper| {
@@ -5505,6 +5507,11 @@ fn is_textual_import_target_type(data_type: &str) -> bool {
             None => break,
         }
     }
+    lower
+}
+
+fn is_textual_import_target_type(data_type: &str) -> bool {
+    let lower = unwrapped_import_target_type(data_type);
     if lower == "long raw" || lower.starts_with("long raw(") {
         return false;
     }
@@ -5558,8 +5565,53 @@ fn textual_source_columns_for_import(
 /// empty fields as `""` by default (only `\N` means NULL), so an empty cell bound for one
 /// of these columns is written as NULL instead (#17222). Text columns keep the empty string.
 fn is_empty_string_for_non_text_target(value: &serde_json::Value, data_type: Option<&str>) -> bool {
-    value.as_str().is_some_and(str::is_empty)
-        && data_type.is_some_and(|data_type| is_numeric_target_type(data_type) || is_temporal_column_type(data_type))
+    value.as_str().is_some_and(str::is_empty) && data_type.is_some_and(is_numeric_or_temporal_import_target_type)
+}
+
+/// Covers the numeric and temporal spellings of the supported dialects, including the types
+/// this importer creates itself (`DATETIME2`, ClickHouse `Int64`/`Float64`/`DateTime64`).
+fn is_numeric_or_temporal_import_target_type(data_type: &str) -> bool {
+    let lower = unwrapped_import_target_type(data_type);
+    let base = lower.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
+    let sized = |prefix: &str| {
+        base.strip_prefix(prefix).is_some_and(|bits| !bits.is_empty() && bits.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    matches!(
+        base,
+        "smallint"
+            | "integer"
+            | "int"
+            | "bigint"
+            | "tinyint"
+            | "mediumint"
+            | "numeric"
+            | "decimal"
+            | "dec"
+            | "number"
+            | "real"
+            | "float"
+            | "double"
+            | "binary_float"
+            | "binary_double"
+            | "money"
+            | "smallmoney"
+            | "date"
+            | "date32"
+            | "time"
+            | "timetz"
+            | "datetime"
+            | "datetime2"
+            | "smalldatetime"
+            | "datetimeoffset"
+            | "datetime64"
+            | "timestamptz"
+            | "year"
+            | "interval"
+    ) || base.starts_with("timestamp")
+        || sized("int")
+        || sized("uint")
+        || sized("float")
+        || sized("decimal")
 }
 
 fn normalize_import_value_cow<'a>(
@@ -13457,21 +13509,76 @@ second</t></si>
             assert_eq!(batches[0].sql, expected, "{db_type:?}");
         }
 
-        // The row-value path used by bulk loaders goes through the same normalization.
-        assert_eq!(
-            normalize_import_value(
-                &serde_json::json!(""),
-                Some("numeric(10,2)"),
-                &DatabaseType::SqlServer,
-                false,
-                None
-            ),
-            serde_json::Value::Null
+        // PostgreSQL COPY and SQL Server bulk rows go through the same normalization.
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2, 3],
+            vec!["name", "born", "debut", "note"].into_iter().map(str::to_string).collect(),
+            vec![
+                Some("text".to_string()),
+                Some("bigint".to_string()),
+                Some("timestamp without time zone".to_string()),
+                Some("text".to_string()),
+            ],
         );
         assert_eq!(
-            normalize_import_value(&serde_json::json!(""), Some("varchar(20)"), &DatabaseType::SqlServer, false, None),
-            serde_json::json!("")
+            build_postgres_copy_text_row(&parsed.rows[1], &plan, None, 1).unwrap(),
+            b"B\t\\N\t\\N\tx\n".to_vec()
         );
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2, 3],
+            vec!["name", "born", "debut", "note"].into_iter().map(str::to_string).collect(),
+            vec![
+                Some("nvarchar(max)".to_string()),
+                Some("money".to_string()),
+                Some("datetime2(7)".to_string()),
+                Some("nvarchar(max)".to_string()),
+            ],
+        );
+        assert_eq!(
+            sqlserver_bulk_text_row(&parsed.rows[0], &plan, None, 0, SQLSERVER_BULK_ROW_MEMORY_BYTES).unwrap(),
+            vec![
+                Some("A".to_string()),
+                Some("190".to_string()),
+                Some("2026-01-02 00:00:00".to_string()),
+                Some(String::new())
+            ]
+        );
+        assert_eq!(
+            sqlserver_bulk_text_row(&parsed.rows[1], &plan, None, 1, SQLSERVER_BULK_ROW_MEMORY_BYTES).unwrap(),
+            vec![Some("B".to_string()), None, None, Some("x".to_string())]
+        );
+
+        for data_type in [
+            "integer",
+            "int4",
+            "int unsigned",
+            "double precision",
+            "NUMBER(10,2)",
+            "BINARY_DOUBLE",
+            "smallmoney",
+            "Int64",
+            "UInt8",
+            "Float64",
+            "Decimal128(4)",
+            "Nullable(Int64)",
+            "LowCardinality(Nullable(Date32))",
+            "DateTime64(3)",
+            "datetime2(7)",
+            "smalldatetime",
+            "datetimeoffset",
+            "timestamptz",
+            "TIMESTAMP(6) WITH TIME ZONE",
+            "time without time zone",
+            "INTERVAL DAY TO SECOND",
+            "year",
+        ] {
+            assert!(is_numeric_or_temporal_import_target_type(data_type), "{data_type}");
+        }
+        for data_type in
+            ["text", "varchar(20)", "Nullable(String)", "bytea", "boolean", "uuid", "json", "interval_text", "integers"]
+        {
+            assert!(!is_numeric_or_temporal_import_target_type(data_type), "{data_type}");
+        }
         assert_eq!(
             normalize_import_value(&serde_json::json!(""), None, &DatabaseType::Postgres, false, None),
             serde_json::json!("")

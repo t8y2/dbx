@@ -2255,7 +2255,7 @@ pub(crate) fn normalize_integer_literal(
 /// separator in the source text is formatting rather than data. Covers the
 /// PostgreSQL/Oracle spellings and the MySQL-family ones (`int`, `tinyint`,
 /// `mediumint`); a type not listed here keeps its literal text.
-pub(crate) fn is_numeric_target_type(data_type: &str) -> bool {
+fn is_numeric_target_type(data_type: &str) -> bool {
     let normalized = data_type.trim().to_ascii_lowercase();
     let base = normalized.split(['(', ' ']).next().unwrap_or("");
     matches!(
@@ -5038,7 +5038,7 @@ fn normalize_mysql_temporal_literal(value: &str, column_type: Option<&str>) -> O
     }
 }
 
-pub(crate) fn is_temporal_column_type(column_type: &str) -> bool {
+fn is_temporal_column_type(column_type: &str) -> bool {
     temporal_column_kind(Some(column_type)).is_some()
 }
 

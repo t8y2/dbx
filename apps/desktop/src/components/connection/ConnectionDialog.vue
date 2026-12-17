@@ -3782,6 +3782,11 @@ function switchH2ConnectionMode(mode: H2ConnectionMode) {
   resetTestState();
 }
 
+function switchDuckDbEngine(profile: "duckdb" | "duckdb-2") {
+  form.value.driver_profile = profile;
+  resetTestState();
+}
+
 function switchEtcdApiVersion(profile: "etcd" | "etcd-v2") {
   form.value.driver_profile = profile;
   resetTestState();
@@ -4214,6 +4219,7 @@ const filePathPlaceholder = computed(() => {
   return "/path/to/database.db or :memory:";
 });
 const supportsMemoryDatabasePath = computed(() => form.value.db_type === "sqlite" || form.value.db_type === "duckdb");
+const duckdbUsesPreviewEngine = computed(() => form.value.db_type === "duckdb" && form.value.driver_profile === "duckdb-2");
 const sqliteExtensionPaths = computed({
   get: () => sqliteExtensionPathsFromParams(form.value.url_params),
   set: (value: string) => {
@@ -8611,6 +8617,18 @@ function openExternalUrl(url: string) {
                         </p>
                         <p v-else-if="supportsMemoryDatabasePath" class="text-xs text-muted-foreground">
                           {{ t("connection.memoryDatabasePathHint") }}
+                        </p>
+                      </div>
+                    </div>
+                    <div v-if="form.db_type === 'duckdb'" class="grid grid-cols-4 items-start gap-4">
+                      <Label :class="connectionLabelTopClass">{{ t("connection.duckdbEngine") }}</Label>
+                      <div class="col-span-3 space-y-1.5">
+                        <div class="flex flex-wrap gap-2">
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'outline' : 'default'" @click="switchDuckDbEngine('duckdb')">DuckDB 1.5.5</Button>
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'default' : 'outline'" @click="switchDuckDbEngine('duckdb-2')">DuckDB 2.0.1</Button>
+                        </div>
+                        <p v-if="duckdbUsesPreviewEngine" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400">
+                          {{ t("connection.duckdbEnginePreviewHint") }}
                         </p>
                       </div>
                     </div>

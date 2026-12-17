@@ -1605,6 +1605,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDBファイルを作成",
     createSqliteFile: "SQLiteデータベースを作成",
     memoryDatabasePathHint: "インメモリのSQLiteまたはDuckDBデータベースを作成するには :memory: を使用してください。",
+    duckdbEngine: "エンジンバージョン",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 で作成したデータベースは 2.0 ストレージ形式になり 1.x では開けません。一部の SQL 構文と既定値も 1.5.5 と異なります。既存のデータベースファイルは引き続き読み取れます。",
     sqliteCipherKey: "SQLite暗号化キー",
     sqliteCipherKeyPlaceholder: "暗号化されていないSQLiteでは空のままにします",
     sqliteExtensions: "SQLite拡張",

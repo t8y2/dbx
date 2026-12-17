@@ -723,6 +723,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDB faylı yarat",
     createSqliteFile: "SQLite verilənlər bazası yarat",
     memoryDatabasePathHint: "Operativ yaddaşda SQLite və ya DuckDB verilənlər bazası yaratmaq üçün :memory: dəyərindən istifadə edin.",
+    duckdbEngine: "Mühərrik versiyası",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 ilə yaradılan verilənlər bazaları 1.x versiyasının aça bilmədiyi 2.0 saxlama formatından istifadə edir; bəzi SQL sintaksisi və standart dəyərlər 1.5.5-dən fərqlidir. Mövcud fayllar oxuna bilər.",
     sqliteCipherKey: "SQLite şifrələmə açarı",
     sqliteCipherKeyPlaceholder: "Şifrələnməmiş SQLite üçün boş saxlayın",
     sqliteExtensions: "SQLite genişlənmələri",

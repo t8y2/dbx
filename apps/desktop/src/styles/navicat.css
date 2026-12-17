@@ -344,9 +344,13 @@ html[data-ui-shell="navicat"].dark [data-grid-root] {
   --data-grid-cell-hover-bg: rgb(44 55 68);
 }
 
-/* Airy Navicat 17 DOM rows: remove heavy horizontal gridlines, soften vertical column dividers */
+/* Crisp Navicat 17 DOM rows: uniform subtle horizontal & vertical cell gridlines */
 html[data-ui-shell="navicat"] [data-grid-root] .data-grid-row {
-  border-bottom-color: transparent !important;
+  border-bottom-color: rgba(186, 198, 212, 0.48) !important;
+}
+
+html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-row {
+  border-bottom-color: rgba(148, 163, 184, 0.16) !important;
 }
 
 html[data-ui-shell="navicat"] [data-grid-root] .data-grid-cell,

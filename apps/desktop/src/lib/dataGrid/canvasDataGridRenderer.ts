@@ -166,7 +166,7 @@ export interface DrawCanvasDataGridOptions {
   zebraRowBg?: string;
   /** 行号栏取值：`view` = 当前视图序号（默认，与筛选前一致），`source` = 筛选前的原始行号 */
   rowNumberMode?: "view" | "source";
-  /** Navicat 17 shell visual mode: airy zebra without horizontal lines, crisp blue active cell, muted (Null). */
+  /** Navicat 17 shell visual mode: airy zebra with crisp light gridlines, solid blue active cell, muted (Null). */
   navicatStyle?: boolean;
 }
 
@@ -529,6 +529,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
   const crosshairRowBg = rawCrosshairRowBg?.trim() || theme.cellCrosshairRow;
   const crosshairColBg = rawCrosshairColBg?.trim() || theme.cellCrosshairCol;
   const columnDividerStroke = navicatStyle ? (isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(186, 198, 212, 0.48)") : theme.border;
+  const rowDividerStroke = navicatStyle ? (isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(186, 198, 212, 0.48)") : theme.border;
   const navicatSelectedCellBg = isDark ? "#2364A5" : "#0078D7";
   const navicatNullTextColor = isDark ? "rgba(160, 174, 192, 0.55)" : "rgba(156, 167, 182, 0.92)";
 
@@ -654,13 +655,11 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
     ctx.restore();
     ctx.font = normalFont;
 
-    if (!navicatStyle) {
-      ctx.strokeStyle = theme.border;
-      ctx.beginPath();
-      ctx.moveTo(0, rowBorderY);
-      ctx.lineTo(width, rowBorderY);
-      ctx.stroke();
-    }
+    ctx.strokeStyle = rowDividerStroke;
+    ctx.beginPath();
+    ctx.moveTo(0, rowBorderY);
+    ctx.lineTo(width, rowBorderY);
+    ctx.stroke();
     const drawCell = (visibleColIdx: number, baseX: number) => {
       const colWidth = renderedColumnWidths[visibleColIdx] ?? 0;
       const actualColIdx = visibleColumnIndexes[visibleColIdx];
@@ -730,13 +729,11 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         ctx.fillRect(clippedX, y, cellPaintWidth, rowHeight);
       }
 
-      if (!navicatStyle) {
-        ctx.strokeStyle = theme.border;
-        ctx.beginPath();
-        ctx.moveTo(clippedX, rowBorderY);
-        ctx.lineTo(Math.min(width, clippedX + cellPaintWidth), rowBorderY);
-        ctx.stroke();
-      }
+      ctx.strokeStyle = rowDividerStroke;
+      ctx.beginPath();
+      ctx.moveTo(clippedX, rowBorderY);
+      ctx.lineTo(Math.min(width, clippedX + cellPaintWidth), rowBorderY);
+      ctx.stroke();
 
       ctx.save();
       ctx.beginPath();

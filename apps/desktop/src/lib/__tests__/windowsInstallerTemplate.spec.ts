@@ -151,11 +151,13 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
   });
 
   it("caches Win7 Rust compilation without wrapping C or C++ compilers", () => {
-    const releaseWin7Job = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-offline:"), releaseWorkflow.indexOf("  static-browser:"));
+    const releaseWin7StaticBrowserStart = releaseWorkflow.indexOf("  build-windows-7-static-browser:");
+    const releaseWin7InstallerJob = releaseWorkflow.slice(releaseWorkflow.indexOf("  build-windows-7-offline:"), releaseWin7StaticBrowserStart);
+    const releaseWin7StaticBrowserJob = releaseWorkflow.slice(releaseWin7StaticBrowserStart, releaseWorkflow.indexOf("  static-browser:"));
     const ciWin7Job = ciWorkflow.slice(ciWorkflow.indexOf("  windows-win7-bundle:"), ciWorkflow.indexOf("  duckdb-windows-driver:"));
 
-    expect(releaseWin7Job).toContain("swatinem/rust-cache@v2");
-    expect(releaseWin7Job).not.toMatch(/RUSTC_WRAPPER|SCCACHE_|sccache/i);
+    expect(releaseWin7InstallerJob).toContain("swatinem/rust-cache@v2");
+    expect(releaseWin7InstallerJob).not.toMatch(/RUSTC_WRAPPER|SCCACHE_|sccache/i);
     for (const line of [
       "RUSTC_WRAPPER: sccache",
       "SCCACHE_GHA_ENABLED: ${{ secrets.SCCACHE_S3_BUCKET == '' && 'true' || 'false' }}",
@@ -167,8 +169,9 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
       expect(ciWin7Job).toContain(line);
     }
     expect(ciWin7Job).not.toMatch(/^\s+(?:CC|CXX):/m);
-    expect(releaseWin7Job).toContain('CARGO_PROFILE_RELEASE_LTO: "thin"');
-    expect(releaseWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"');
+    expect(releaseWin7StaticBrowserJob).not.toMatch(/RUSTC_WRAPPER|SCCACHE_|sccache/i);
+    expect(releaseWin7StaticBrowserJob).toContain('CARGO_PROFILE_RELEASE_LTO: "false"');
+    expect(releaseWin7StaticBrowserJob).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"');
     expect(ciWin7Job).toContain('CARGO_PROFILE_RELEASE_LTO: "off"');
     expect(ciWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"');
   });

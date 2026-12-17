@@ -346,23 +346,23 @@ html[data-ui-shell="navicat"].dark [data-grid-root] {
 
 /* Crisp Navicat 17 DOM rows: uniform subtle horizontal & vertical cell gridlines */
 html[data-ui-shell="navicat"] [data-grid-root] .data-grid-row {
-  border-bottom-color: rgba(186, 198, 212, 0.48) !important;
+  border-bottom-color: #dfe5ec !important;
 }
 
 html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-row {
-  border-bottom-color: rgba(148, 163, 184, 0.16) !important;
+  border-bottom-color: #2d333b !important;
 }
 
 html[data-ui-shell="navicat"] [data-grid-root] .data-grid-cell,
 html[data-ui-shell="navicat"] [data-grid-root] .data-grid-row-number {
-  border-right-color: rgba(186, 198, 212, 0.48) !important;
+  border-right-color: #dfe5ec !important;
   padding-top: 2px;
   padding-bottom: 2px;
 }
 
 html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-cell,
 html[data-ui-shell="navicat"].dark [data-grid-root] .data-grid-row-number {
-  border-right-color: rgba(148, 163, 184, 0.16) !important;
+  border-right-color: #2d333b !important;
 }
 
 html[data-ui-shell="navicat"] [data-grid-root] .data-grid-cell--selected-single {

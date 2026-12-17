@@ -528,8 +528,10 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
   const { normalFont, tabularFont, semiboldFont, italicFont, baselineOffsets, theme, searchFill, currentSearchFill, currentSearchBorder, duplicateHighlightFill, nullHighlightFill } = resolveCanvasRenderState(canvas, ctx, isDark, styleKey);
   const crosshairRowBg = rawCrosshairRowBg?.trim() || theme.cellCrosshairRow;
   const crosshairColBg = rawCrosshairColBg?.trim() || theme.cellCrosshairCol;
-  const columnDividerStroke = navicatStyle ? (isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(186, 198, 212, 0.48)") : theme.border;
-  const rowDividerStroke = navicatStyle ? (isDark ? "rgba(148, 163, 184, 0.16)" : "rgba(186, 198, 212, 0.48)") : theme.border;
+  // Use opaque blended colors in Navicat mode so full-row and per-cell horizontal
+  // divider passes never double-composite into a darker line.
+  const columnDividerStroke = navicatStyle ? (isDark ? "#2D333B" : "#DFE5EC") : theme.border;
+  const rowDividerStroke = navicatStyle ? (isDark ? "#2D333B" : "#DFE5EC") : theme.border;
   const navicatSelectedCellBg = isDark ? "#2364A5" : "#0078D7";
   const navicatNullTextColor = isDark ? "rgba(160, 174, 192, 0.55)" : "rgba(156, 167, 182, 0.92)";
 
@@ -882,7 +884,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         drawCell(fcIdx, cellX);
       }
       // 重绘行底部边框（冻结区域部分）
-      ctx.strokeStyle = theme.border;
+      ctx.strokeStyle = rowDividerStroke;
       ctx.beginPath();
       ctx.moveTo(rowNumberWidth, rowBorderY);
       ctx.lineTo(rowNumberWidth + frozenWidth, rowBorderY);

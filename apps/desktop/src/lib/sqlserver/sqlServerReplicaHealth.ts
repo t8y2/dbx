@@ -2,12 +2,25 @@ import type { QueryResult } from "@/types/database";
 
 export const SQL_SERVER_REPLICA_HEALTH_LIMIT = 5000;
 
+// Older servers also filter cluster database names by database visibility.
 const capabilitySql = `SELECT
   CONVERT(int, SERVERPROPERTY('IsHadrEnabled')) AS hadr_enabled,
-  CASE WHEN CONVERT(int, SERVERPROPERTY('ProductMajorVersion')) >= 16
+  CASE WHEN server_version.major_version >= 16
     THEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER PERFORMANCE STATE')
     ELSE HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW SERVER STATE') END AS can_view_state,
-  HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') AS can_view_definitions`;
+  CASE
+    WHEN server_version.major_version >= 16
+      THEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY PERFORMANCE DEFINITION')
+    WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') = 1
+      AND (
+        HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE') = 1
+        OR HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY DATABASE') = 1
+        OR HAS_PERMS_BY_NAME('master', 'DATABASE', 'CREATE DATABASE') = 1
+      )
+      THEN 1
+    ELSE 0
+  END AS can_view_metadata
+FROM (VALUES (CONVERT(int, SERVERPROPERTY('ProductMajorVersion')))) AS server_version(major_version)`;
 
 const healthSql = `SELECT
   ag.name AS group_name,
@@ -46,7 +59,7 @@ export async function loadSqlServerReplicaHealth(query: Query): Promise<SqlServe
   const capabilityRow = capability.rows[0];
   const capabilityCell = getCell(capability);
   if (!capabilityRow || Number(capabilityCell(capabilityRow, "hadr_enabled")) !== 1) return { status: "unsupported" };
-  if (Number(capabilityCell(capabilityRow, "can_view_state")) !== 1 || Number(capabilityCell(capabilityRow, "can_view_definitions")) !== 1) return { status: "permission" };
+  if (Number(capabilityCell(capabilityRow, "can_view_state")) !== 1 || Number(capabilityCell(capabilityRow, "can_view_metadata")) !== 1) return { status: "permission" };
 
   const result = await query(healthSql, SQL_SERVER_REPLICA_HEALTH_LIMIT + 1);
   if (!result.rows.length) return { status: "empty" };

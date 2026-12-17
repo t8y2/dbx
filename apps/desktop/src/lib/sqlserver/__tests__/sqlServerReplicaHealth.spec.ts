@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { loadSqlServerReplicaHealth, SQL_SERVER_REPLICA_HEALTH_LIMIT } from "../sqlServerReplicaHealth";
 
-const capability = (enabled: number | null, state: number, definitions = 1) => ({ columns: ["HADR_ENABLED", "CAN_VIEW_STATE", "CAN_VIEW_DEFINITIONS"], rows: [[enabled, state, definitions]] });
+const capability = (enabled: number | null, state: number, metadata: number | null = 1) => ({ columns: ["HADR_ENABLED", "CAN_VIEW_STATE", "CAN_VIEW_METADATA"], rows: [[enabled, state, metadata]] });
 const healthColumns = ["group_name", "replica_name", "local_role", "log_send_kib", "redo_kib", "primary_replica", "database_name", "synchronization_health"];
 
 describe("SQL Server replica health", () => {
@@ -10,10 +10,24 @@ describe("SQL Server replica health", () => {
     [0, 1, 1, "unsupported"],
     [1, 0, 1, "permission"],
     [1, 1, 0, "permission"],
-  ] as const)("avoids catalog access for capability %s/%s/%s", async (enabled, state, definitions, status) => {
-    const query = vi.fn().mockResolvedValue(capability(enabled, state, definitions));
+    [1, 1, null, "permission"],
+  ] as const)("avoids catalog access for capability %s/%s/%s", async (enabled, state, metadata, status) => {
+    const query = vi.fn().mockResolvedValue(capability(enabled, state, metadata));
     expect(await loadSqlServerReplicaHealth(query)).toEqual({ status });
     expect(query).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^SELECT[\s\S]*VIEW SERVER PERFORMANCE STATE[\s\S]*VIEW SERVER STATE/), 1);
+  });
+
+  it("checks version-specific catalog permissions and legacy database visibility", async () => {
+    const query = vi.fn<(sql: string, maxRows: number) => Promise<ReturnType<typeof capability>>>().mockResolvedValue(capability(0, 0));
+    await loadSqlServerReplicaHealth(query);
+
+    const [sql] = query.mock.calls[0];
+    expect(sql.replace(/\s+/g, " ")).toContain(
+      "CASE WHEN server_version.major_version >= 16 THEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY PERFORMANCE DEFINITION') " +
+        "WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') = 1 AND ( " +
+        "HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE') = 1 OR HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY DATABASE') = 1 " +
+        "OR HAS_PERMS_BY_NAME('master', 'DATABASE', 'CREATE DATABASE') = 1 ) THEN 1 ELSE 0 END AS can_view_metadata",
+    );
   });
 
   it("distinguishes an empty visible inventory", async () => {

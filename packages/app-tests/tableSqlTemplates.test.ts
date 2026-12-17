@@ -117,6 +117,32 @@ test("builds DELETE template with TODO WHERE clause when no primary key exists",
   );
 });
 
+test("builds INSERT/UPDATE/DELETE templates honoring lower keywordCase (#17301)", () => {
+  const options = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns, keywordCase: "lower" as const };
+  assert.equal(buildTableInsertTemplate(options), 'insert into "public"."users" ("name", "created_at")\nvalues (\'name_value\', CURRENT_TIMESTAMP);');
+  assert.equal(buildTableUpdateTemplate(options), 'update "public"."users"\nset "name" = \'name_value\',\n    "created_at" = CURRENT_TIMESTAMP\nwhere "id" = 0;');
+  assert.equal(buildTableDeleteTemplate(options), 'delete from "public"."users"\nwhere "id" = 0;');
+  assert.equal(
+    buildTableDeleteTemplate({
+      databaseType: "sqlite",
+      tableName: "audit",
+      columns: [col({ name: "message", data_type: "text" })],
+      keywordCase: "lower",
+    }),
+    'delete from "audit"\nwhere /* TODO: add WHERE clause */;',
+  );
+});
+
+test("keeps INSERT/UPDATE/DELETE templates byte-identical for upper, preserve and the default", () => {
+  const base = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns };
+  for (const keywordCase of ["upper", "preserve", undefined] as const) {
+    const options = { ...base, keywordCase };
+    assert.equal(buildTableInsertTemplate(options), 'INSERT INTO "public"."users" ("name", "created_at")\nVALUES (\'name_value\', CURRENT_TIMESTAMP);');
+    assert.equal(buildTableUpdateTemplate(options), 'UPDATE "public"."users"\nSET "name" = \'name_value\',\n    "created_at" = CURRENT_TIMESTAMP\nWHERE "id" = 0;');
+    assert.equal(buildTableDeleteTemplate(options), 'DELETE FROM "public"."users"\nWHERE "id" = 0;');
+  }
+});
+
 test("builds GaussDB M templates with the detected backtick identifier mode", () => {
   const options = {
     databaseType: "gaussdb" as const,

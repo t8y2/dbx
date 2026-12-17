@@ -341,6 +341,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   let activeCompletionOrigin: SqlCompletionTriggerOrigin | null = null;
   let whitespaceOnlyInputDoc: Text | null = null;
+  let confirmedKeywordDoc: Text | null = null;
 
   function markTypedCompletionActivation() {
     typedCompletionActivationUntil = Date.now() + 500;
@@ -921,7 +922,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       activeCompletionOrigin = originForSqlCompletionProvider(activeCompletionOrigin, context.explicit);
       const origin = activeCompletionOrigin;
       const whitespaceOnlyInput = whitespaceOnlyInputDoc === currentState.doc;
-      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || isSqlIndentation(currentState.doc, position))) return null;
+      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || confirmedKeywordDoc === currentState.doc || isSqlIndentation(currentState.doc, position))) return null;
       if (origin !== "explicit" && whitespaceOnlyInput && settingsStore.editorSettings.completionTriggerMode === "require-prefix") return null;
       if (origin !== "explicit" && whitespaceOnlyInput && !sqlWhitespaceCompletionContext(fullDoc, position, sqlCompletionDialectOptions())) return null;
       const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentState);
@@ -1216,10 +1217,13 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     deferredCompletionTriggerTimer = null;
   }
 
-  function scheduleDeferredCompletionTrigger(currentView: EditorViewType, insertedText?: string, removedText = "") {
+  function scheduleDeferredCompletionTrigger(currentView: EditorViewType, insertedText?: string, removedText = "", confirmedKeyword = false) {
     clearDeferredCompletionTrigger();
     const version = deferredCompletionTriggerVersion;
     const expectedDoc = currentView.state.doc;
+    // Recasing uses an input.type transaction, which also invokes CodeMirror's implicit provider.
+    confirmedKeywordDoc = confirmedKeyword ? expectedDoc : null;
+    if (confirmedKeyword) return;
     const expectedSelection = currentView.state.selection;
     const delay = settingsStore.editorSettings.completionAutoActivationDelayMs;
     const mode = settingsStore.editorSettings.completionTriggerMode;
@@ -2212,6 +2216,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     invalidateRequests() {
       clearDeferredCompletionTrigger();
       whitespaceOnlyInputDoc = null;
+      confirmedKeywordDoc = null;
       completionEpoch++;
       cancelEditorSqlCompletionAnalysis();
     },

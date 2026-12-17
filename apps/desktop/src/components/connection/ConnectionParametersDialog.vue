@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { uuid } from "@/lib/common/utils";
-import { connectionParameterCatalog, connectionParameterSyntax, hasInceptorParameterSemicolon, parameterDefinitionForKey, parameterValueError, type ConnectionParameterContext, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterCatalog, connectionParameterSyntax, hasHiveJdbcParameterSemicolon, parameterDefinitionForKey, parameterValueError, type ConnectionParameterContext, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { parameterIsSecret, parseConnectionParameters, writeConnectionParameters, type ParameterEntry } from "@/lib/connection/connectionParameterDocument";
 
 const open = defineModel<boolean>("open", { default: false });
@@ -69,8 +69,8 @@ const entryError = (entry: ParameterEntry): string => {
   return error ? tr(`${error}Error`) : "";
 };
 const draftValue = computed(() => (mode.value === "raw" ? rawDraft.value : serialized.value.value));
-const inceptorSemicolon = computed(() => hasInceptorParameterSemicolon(props.context, draftValue.value));
-const invalid = computed(() => inceptorSemicolon.value || (mode.value === "table" && (serialized.value.errors.length > 0 || entries.value.some((entry) => entryError(entry)))));
+const hiveJdbcSemicolon = computed(() => hasHiveJdbcParameterSemicolon(props.context, draftValue.value));
+const invalid = computed(() => hiveJdbcSemicolon.value || (mode.value === "table" && (serialized.value.errors.length > 0 || entries.value.some((entry) => entryError(entry)))));
 
 function loadRaw(value: string) {
   document.value = parseConnectionParameters(value, syntax.value);
@@ -262,7 +262,7 @@ function rowValue(row: Row): string {
           <Button type="button" variant="outline" @click="rawVisible = true">{{ tr("revealRaw") }}</Button>
         </div>
       </div>
-      <p v-if="inceptorSemicolon" role="alert" class="text-xs text-destructive">{{ tr("inceptorSemicolon") }}</p>
+      <p v-if="hiveJdbcSemicolon" role="alert" class="text-xs text-destructive">{{ tr("hiveJdbcSemicolon") }}</p>
       <DialogFooter
         ><Button type="button" variant="outline" @click="open = false">{{ t("common.cancel") }}</Button
         ><Button type="button" :disabled="externalChanged || invalid" @click="apply">{{ tr("apply") }}</Button></DialogFooter

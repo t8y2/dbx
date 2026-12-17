@@ -2463,7 +2463,7 @@ export default withEnglishFallback({
       addAnother: "Agregar otro valor",
       noMatches: "No hay parámetros coincidentes. Puede agregar parámetros personalizados con el botón de arriba.",
       opaqueHint: "Algunos parámetros existentes contienen escapes o formatos no reconocidos y se conservarán tal cual; si necesita modificarlos, use el texto original.",
-      inceptorSemicolon: "Inceptor trunca los valores de parámetros que contienen punto y coma. Elimine del valor los puntos y comas o %3B.",
+      hiveJdbcSemicolon: "Este controlador JDBC trunca los valores de parámetros que contienen punto y coma. Elimine del valor los puntos y comas o %3B.",
       serializationError: "Revise el nombre y el valor del parámetro. Es posible que el controlador actual requiera otro formato de escape; puede usar el texto original para conservar su sintaxis.",
       integerError: "Introduzca un número entero dentro del intervalo admitido.",
       booleanError: "Seleccione un valor booleano admitido.",

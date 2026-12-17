@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionParameterSyntax, hasInceptorParameterSemicolon } from "./connectionParameterCatalog";
+import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon } from "./connectionParameterCatalog";
 import { parseConnectionParameters, patchConnectionParameter, writeConnectionParameters } from "./connectionParameterDocument";
 import { setMysqlDataCharset } from "./mysqlDataCharset";
 import { withOracleLegacyCharset } from "./oracleLegacyCharset";
@@ -29,19 +29,26 @@ describe("existing connection controls preserve parameter-editor documents", () 
     const syntax = connectionParameterSyntax({ db_type: "jdbc", connection_string: "jdbc:mysql://localhost/db" });
     expect(parseConnectionParameters("sessionVariables=a=1;b=2", syntax).entries[0].value).toBe("a=1;b=2");
   });
-  it.each([{ db_type: "transwarp" }, { db_type: "jdbc", connection_string: "jdbc:inceptor2://localhost/default" }, { db_type: "jdbc", connection_string: "jdbc:transwarp2://localhost/default" }])("detects Inceptor values that would be silently truncated for %o", (context) => {
+  it.each([
+    { db_type: "transwarp" },
+    { db_type: "jdbc", connection_string: " JDBC:Hive2://localhost/default " },
+    { db_type: "jdbc", connection_string: "jdbc:kyuubi://localhost/default" },
+    { db_type: "jdbc", connection_string: "jdbc:inceptor2://localhost/default" },
+    { db_type: "jdbc", connection_string: "jdbc:transwarp2://localhost/default" },
+  ])("detects JDBC values that would be silently truncated for %o", (context) => {
     const document = parseConnectionParameters("keytab=old;ssl=true", connectionParameterSyntax(context));
     document.entries[0].value = "/tmp/a;b.keytab";
     const edited = writeConnectionParameters(document, document.entries).value;
-    expect(hasInceptorParameterSemicolon(context, edited)).toBe(true);
-    expect(hasInceptorParameterSemicolon(context, "keytab=a%3bb;ssl=true")).toBe(true);
-    expect(hasInceptorParameterSemicolon(context, "keytab=a%253Bb;ssl=true")).toBe(false);
-    expect(hasInceptorParameterSemicolon(context, applyHiveKerberosUrlParams("", true, "hive/a;b@EXAMPLE.COM"))).toBe(true);
+    expect(hasHiveJdbcParameterSemicolon(context, edited)).toBe(true);
+    expect(hasHiveJdbcParameterSemicolon(context, "keytab=a%3bb;ssl=true")).toBe(true);
+    expect(hasHiveJdbcParameterSemicolon(context, "keytab=ok;ssl=true")).toBe(false);
+    expect(hasHiveJdbcParameterSemicolon(context, "keytab=a%253Bb;ssl=true")).toBe(false);
+    expect(hasHiveJdbcParameterSemicolon(context, applyHiveKerberosUrlParams("", true, "hive/a;b@EXAMPLE.COM"))).toBe(true);
   });
-  it("keeps encoded semicolons in native Hive values", () => {
-    const context = { db_type: "hive" };
+  it.each(["hive", "kyuubi", "argo", "impala"])("keeps encoded semicolons in native %s values after JDBC import", (db_type) => {
+    const context = { db_type, connection_string: "jdbc:hive2://localhost/default" };
     const raw = "keytab=%2Ftmp%2Fa%3Bb.keytab;ssl=true";
-    expect(hasInceptorParameterSemicolon(context, raw)).toBe(false);
+    expect(hasHiveJdbcParameterSemicolon(context, raw)).toBe(false);
     expect(parseConnectionParameters(raw, connectionParameterSyntax(context)).entries[0].value).toBe("/tmp/a;b.keytab");
   });
   it("preserves mixed Hive separators when editing a row and uses a semicolon for new rows", () => {

@@ -2373,7 +2373,7 @@ export default withEnglishFallback({
       addAnother: "Aggiungi un altro valore",
       noMatches: "Nessun parametro corrispondente. Puoi aggiungere parametri personalizzati tramite il pulsante in alto.",
       opaqueHint: "Alcuni parametri esistenti contengono sequenze di escape o formati non riconosciuti e verranno conservati così come sono; per modificarli, usa il testo non elaborato.",
-      inceptorSemicolon: "Inceptor tronca i valori dei parametri che contengono punti e virgola. Rimuovi i punti e virgola o %3B dal valore.",
+      hiveJdbcSemicolon: "Questo driver JDBC tronca i valori dei parametri che contengono punti e virgola. Rimuovi i punti e virgola o %3B dal valore.",
       serializationError: "Controlla il nome e il valore del parametro. Il driver corrente potrebbe richiedere un formato di escape diverso; puoi usare il testo non elaborato per preservarne la sintassi.",
       integerError: "Inserisci un numero intero compreso nell'intervallo supportato.",
       booleanError: "Seleziona un valore booleano supportato.",

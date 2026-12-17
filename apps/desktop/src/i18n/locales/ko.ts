@@ -2301,7 +2301,7 @@ export default withEnglishFallback({
       addAnother: "값 하나 더 추가",
       noMatches: "일치하는 매개변수가 없습니다. 위의 버튼으로 사용자 지정 매개변수를 추가할 수 있습니다.",
       opaqueHint: "일부 기존 매개변수에 인식할 수 없는 이스케이프 또는 형식이 포함되어 있으며, 원래대로 유지됩니다. 수정하려면 원본 텍스트를 사용하세요.",
-      inceptorSemicolon: "Inceptor는 세미콜론이 포함된 매개변수 값을 잘라냅니다. 값에서 세미콜론 또는 %3B를 제거하세요.",
+      hiveJdbcSemicolon: "이 JDBC 드라이버는 세미콜론이 포함된 매개변수 값을 잘라냅니다. 값에서 세미콜론 또는 %3B를 제거하세요.",
       serializationError: "매개변수 이름과 값을 확인하세요. 현재 드라이버에는 다른 이스케이프 형식이 필요할 수 있으며, 원본 텍스트를 사용하여 해당 구문을 유지할 수 있습니다.",
       integerError: "지원되는 범위의 정수를 입력하세요.",
       booleanError: "지원되는 부울 값을 선택하세요.",

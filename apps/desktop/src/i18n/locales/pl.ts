@@ -945,7 +945,7 @@ export default withEnglishFallback({
 
   connection: {
     parameterEditor: {
-      inceptorSemicolon: "Inceptor obcina wartości parametrów zawierające średniki. Usuń średniki lub %3B z wartości.",
+      hiveJdbcSemicolon: "Ten sterownik JDBC obcina wartości parametrów zawierające średniki. Usuń średniki lub %3B z wartości.",
     },
     defaultSqlSaveDirectory: "Domyślny folder zapisu SQL",
     chooseSqlSaveDirectory: "Wybierz folder zapisu SQL",

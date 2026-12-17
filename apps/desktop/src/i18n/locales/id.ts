@@ -884,7 +884,7 @@ export default withEnglishFallback({
 
   connection: {
     parameterEditor: {
-      inceptorSemicolon: "Inceptor memotong nilai parameter yang berisi titik koma. Hapus titik koma atau %3B dari nilai tersebut.",
+      hiveJdbcSemicolon: "Driver JDBC ini memotong nilai parameter yang berisi titik koma. Hapus titik koma atau %3B dari nilai tersebut.",
     },
     defaultSqlSaveDirectory: "Folder penyimpanan SQL bawaan",
     chooseSqlSaveDirectory: "Pilih folder penyimpanan SQL",

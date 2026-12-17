@@ -2357,7 +2357,7 @@ export default withEnglishFallback({
       addAnother: "再新增一個值",
       noMatches: "沒有符合的參數，可透過上方按鈕新增自訂參數。",
       opaqueHint: "部分現有參數包含無法辨識的逸出或格式，將按原樣保留；需要修改時請使用原始文字。",
-      inceptorSemicolon: "Inceptor 會截斷含分號的參數值。請移除值中的分號或 %3B。",
+      hiveJdbcSemicolon: "目前的 JDBC 驅動程式會截斷含分號的參數值。請移除值中的分號或 %3B。",
       serializationError: "請檢查參數名稱和值。目前驅動程式可能需要其他逸出格式，可使用原始文字保留其語法。",
       integerError: "請輸入支援範圍內的整數。",
       booleanError: "請選擇支援的布林值。",

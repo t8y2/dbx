@@ -13,7 +13,7 @@ import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
-import { connectionParameterSyntax, hasInceptorParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
 import type { ProductionBadgeScope } from "@/types/database";
@@ -6059,8 +6059,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   // Pasted credentials may carry invisible characters that trim() keeps (#9043).
   sanitizeConnectionCredentials(config);
   // A pasted JDBC URL can supply properties directly, bypassing the parameter editor.
-  if (hasInceptorParameterSemicolon(config, config.url_params) || hasInceptorParameterSemicolon(config, config.connection_string?.match(/[;?#].*/)?.[0])) {
-    throw new Error(t("connection.parameterEditor.inceptorSemicolon"));
+  if (hasHiveJdbcParameterSemicolon(config, config.url_params) || hasHiveJdbcParameterSemicolon(config, config.connection_string?.match(/[;?#].*/)?.[0])) {
+    throw new Error(t("connection.parameterEditor.hiveJdbcSemicolon"));
   }
   const mysqlCharsetError = mysqlDataCharsetValidation(config);
   if (mysqlCharsetError) throw new Error(t(mysqlCharsetError));

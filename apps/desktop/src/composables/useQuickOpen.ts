@@ -761,13 +761,16 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         description: getConnectionLabel(file.connectionId),
         connectionId: file.connectionId,
         connectionName: getConnectionLabel(file.connectionId),
+        database: file.database || undefined,
+        catalog: file.catalog,
         sqlFileId: file.id,
         searchText: `${file.name} ${getConnectionLabel(file.connectionId)}`,
       }));
   });
 
   const sqlLibraryRecentItems = computed<QuickOpenItem[]>(() => {
-    return [...sqlLibraryAllItems.value]
+    return sqlLibraryAllItems.value
+      .filter(matchesDatabaseScope)
       .sort((a, b) => {
         const fileA = savedSqlStore.getFile(a.sqlFileId!);
         const fileB = savedSqlStore.getFile(b.sqlFileId!);
@@ -996,9 +999,12 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
   });
   const databaseScope = computed(() => databaseScopes.value.find((item) => item.id === databaseScopeId.value));
 
-  function matchesDatabaseScope(item: Pick<QuickOpenItem, "connectionId" | "database" | "catalog">): boolean {
+  function matchesDatabaseScope(item: Pick<QuickOpenItem, "connectionId" | "database" | "catalog"> & { type?: QuickOpenItem["type"] }): boolean {
     const scope = databaseScope.value;
-    return !scope || !item.connectionId || (scope.connectionId === item.connectionId && scope.database === item.database && scope.catalog === item.catalog);
+    if (!scope || !item.connectionId) return true;
+    if (scope.connectionId !== item.connectionId) return false;
+    if (item.type === "sql_library_file" && !item.database) return !item.catalog || item.catalog === scope.catalog;
+    return scope.database === item.database && scope.catalog === item.catalog;
   }
 
   // Update the local inverted index only when stable local sources change —

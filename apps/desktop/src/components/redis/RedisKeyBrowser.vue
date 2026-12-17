@@ -66,6 +66,7 @@ import { isCancelSearchShortcut } from "@/lib/editor/keyboardShortcuts";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { useToast } from "@/composables/useToast";
+import { scanRedisFuzzyPage } from "@/lib/redis/redisFuzzyScan";
 import { redisFuzzySearchScanBudget, createRedisKeyPatternMatcher, redisKeySearchPattern, redisGroupSubtreePattern } from "@/lib/redis/redisKeyPattern";
 import { filterRedisKeyTemplates, resolveRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { forgetRedisKeySearchHistory, loadRedisKeySearchHistory, rememberRedisKeySearchHistory, type RedisKeySearchHistoryScope } from "@/lib/redis/redisKeySearchHistory";
@@ -1656,6 +1657,18 @@ function bufferFetchAllScanResult(result: RedisScanResult, buffer: RedisKeyInfo[
 }
 
 async function scanNextPage(requestId = searchRequestId, operationId?: number, iterationBudget?: ScanIterationBudget): Promise<boolean> {
+  // A bare fuzzy toggle still browses "*". Type and expiry filters require
+  // inline metadata to decide which keys belong in the result.
+  if (searchMode.value === "key" && fuzzyKeySearch.value && isSearchMode.value && !hasKeyMetadataFilter.value) {
+    return scanRedisFuzzyPage({
+      cursor: scanCursor.value,
+      totalKeys: lastTotalKeys.value,
+      budget: iterationBudget,
+      current: () => isCurrentScanOperation(requestId, operationId),
+      scan: (cursor, count, iterations, includeTypes) => api.redisScanKeysBatch(props.connectionId, props.db, cursor, scanKeyPattern.value, count, iterations, includeTypes),
+      append: (result) => appendScanResult(filterScanResultToScope(result)),
+    });
+  }
   const result = await fetchScanPage(requestId, operationId, iterationBudget);
   if (!isCurrentScanOperation(requestId, operationId)) return false;
   if (result.cancelled) valueSearchPaused.value = true;

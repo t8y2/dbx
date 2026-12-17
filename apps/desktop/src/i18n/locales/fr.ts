@@ -1199,7 +1199,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Bibliothèque SQL",
-    storageHelp: "Le contenu de la bibliothèque SQL est stocké dans les données de l'application DBX, et non sous forme de fichiers .sql autonomes sur le disque.\nPour utiliser des fichiers dans le système de fichiers, exportez la bibliothèque SQL.",
+    storageAppData: "données de l'application",
+    storageHelp: "Le contenu de la bibliothèque SQL est stocké dans les {appData} DBX, et non sous forme de fichiers .sql autonomes sur le disque.\nPour utiliser des fichiers dans le système de fichiers, exportez la bibliothèque SQL.",
     unassociated: "Non associé",
     deletedConnection: "Connexion supprimée",
     openInCurrentDatabase: "Ouvrir dans la base de données actuelle",
@@ -2883,6 +2884,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    duplicateColumnTitle: "Noms de colonnes en double",
+    duplicateColumnDisplay: "Seuls les en-têtes ont changé",
+    duplicateColumnHint: "Le nom de colonne « {name} » est en double. Utilisez AS pour lui donner un alias unique.",
     showStatusSql: "Afficher le SQL dans le pied de page",
     showStatusSqlHint: "Affiche le SQL dans le pied de page de tous les résultats de requêtes et grilles de données de tables.",
     rows: "{count} lignes",
@@ -10932,7 +10936,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Position intelligente",
     completionTriggerModePositionalDescription: "Afficher automatiquement les candidats selon la position courante dans la syntaxe SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostics sémantiques SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Si activé, l’éditeur signale les problèmes sémantiques tels que les tables et colonnes inconnues. Désactivez pour réduire l’analyse et les vérifications de métadonnées sur du SQL volumineux.",
+    sqlSemanticDiagnosticsEnabledDescription: "Par défaut, seuls les doublons de noms de colonnes sont vérifiés en local. Désactivez puis réactivez cette option pour détecter aussi les tables et colonnes inconnues. Rétablissez les valeurs par défaut pour revenir aux contrôles locaux.",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
     blockDdlExecution: "Bloquer l’exécution DDL interactive (anti-erreur)",

@@ -1401,7 +1401,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "ไลบรารี SQL",
-    storageHelp: "เนื้อหาไลบรารี SQL จัดเก็บในข้อมูลแอป DBX ไม่ใช่ไฟล์ .sql แยกบนดิสก์\nหากต้องการใช้ไฟล์ในระบบไฟล์ ให้ส่งออกไลบรารี SQL",
+    storageAppData: "ข้อมูลแอป",
+    storageHelp: "เนื้อหาไลบรารี SQL จัดเก็บใน{appData} DBX ไม่ใช่ไฟล์ .sql แยกบนดิสก์\nหากต้องการใช้ไฟล์ในระบบไฟล์ ให้ส่งออกไลบรารี SQL",
     unassociated: "ไม่มีการเชื่อมโยง",
     deletedConnection: "ลบการเชื่อมต่อแล้ว",
     openInCurrentDatabase: "เปิดในฐานข้อมูลปัจจุบัน",
@@ -3096,6 +3097,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",
+    duplicateColumnDisplay: "ปรับเฉพาะหัวคอลัมน์",
+    duplicateColumnHint: "ชื่อคอลัมน์ “{name}” ซ้ำกัน ใช้ AS เพื่อตั้งชื่อแทนที่ไม่ซ้ำ",
     savingBulkChanges: "กำลังบันทึกการเปลี่ยนแปลง {count} รายการ",
     setTablePageSizeDefault: "ตั้งค่าเริ่มต้นสำหรับตารางนี้",
     resetTablePageSizeDefault: "ใช้ค่าเริ่มต้นส่วนกลาง",
@@ -12360,7 +12364,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "ตำแหน่งอัจฉริยะ",
     completionTriggerModePositionalDescription: "แสดงตัวเลือกอัตโนมัติตามตำแหน่ง Syntax ของ SQL ปัจจุบัน",
     sqlSemanticDiagnosticsEnabled: "การวินิจฉัยความหมายของ SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "เมื่อเปิดใช้ Editor จะรายงานปัญหาด้านความหมาย เช่น ตารางและคอลัมน์ที่ไม่รู้จัก ปิดเพื่อลดการตรวจ Parser และ Metadata สำหรับ SQL ขนาดใหญ่",
+    sqlSemanticDiagnosticsEnabledDescription: "ค่าเริ่มต้นจะตรวจเฉพาะชื่อคอลัมน์ผลลัพธ์ที่ซ้ำกันในเครื่อง ปิดแล้วเปิดอีกครั้งเพื่อตรวจหาตารางและคอลัมน์ที่ไม่รู้จักด้วย คืนค่าเริ่มต้นเพื่อกลับไปตรวจเฉพาะในเครื่อง",
     confirmDangerousSqlExecution: "ยืนยันก่อนการดำเนินการอันตราย",
     confirmDangerousSqlExecutionDescription: "เมื่อปิด SQL ที่เป็นอันตรายและการลบแถวตารางหรือเอกสารจะทำงานโดยไม่แสดง Dialog คำเตือน",
     blockDdlExecution: "บล็อกการรัน DDL แบบโต้ตอบ (ป้องกันความผิดพลาด)",

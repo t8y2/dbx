@@ -621,7 +621,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL kitabxanası",
-    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX tətbiq verilənlərində saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
+    storageAppData: "tətbiq verilənlərində",
+    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX {appData} saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
     unassociated: "Əlaqələndirilməyib",
     deletedConnection: "Əlaqə silinib",
     openInCurrentDatabase: "Cari verilənlər bazasında aç",
@@ -2024,6 +2025,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    duplicateColumnTitle: "Təkrarlanan sütun adları",
+    duplicateColumnDisplay: "Yalnız başlıqlar dəyişib",
+    duplicateColumnHint: "“{name}” sütun adı təkrarlanır. AS ilə fərqli ad verin.",
     savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",
@@ -8861,7 +8865,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Ağıllı mövqe",
     completionTriggerModePositionalDescription: "Cari SQL sintaksisi mövqeyinə əsasən namizədləri avtomatik göstər.",
     sqlSemanticDiagnosticsEnabled: "SQL semantik diaqnostikası",
-    sqlSemanticDiagnosticsEnabledDescription: "Aktiv olduqda redaktor naməlum cədvəl və sütunlar kimi semantik problemləri bildirir. Böyük SQL üçün təhlili və metaverilən yoxlamalarını azaltmaq məqsədilə deaktiv edin.",
+    sqlSemanticDiagnosticsEnabledDescription: "Standart olaraq yalnız təkrarlanan nəticə sütunu adları yerli yoxlanır. Naməlum cədvəl və sütunları da yoxlamaq üçün söndürüb yenidən yandırın. Yalnız yerli yoxlamalara qayıtmaq üçün standart parametrləri bərpa edin.",
     confirmDangerousSqlExecution: "Təhlükəli əməliyyatlardan əvvəl təsdiq et",
     confirmDangerousSqlExecutionDescription: "Deaktiv olduqda təhlükəli SQL əmrləri, cədvəl sətirlərinin və ya sənədlərin silinməsi xəbərdarlıq dialoqu olmadan icra olunur.",
     blockDdlExecution: "İnteraktiv DDL icrasını blokla (səhv qoruması)",

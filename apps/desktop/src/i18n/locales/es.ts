@@ -1327,7 +1327,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Biblioteca SQL",
-    storageHelp: "El contenido de la Biblioteca SQL se guarda en los datos de la aplicación DBX, no como archivos .sql independientes en el disco.\nPara usarlo en el sistema de archivos, exporta la Biblioteca SQL.",
+    storageAppData: "datos de la aplicación",
+    storageHelp: "El contenido de la Biblioteca SQL se guarda en los {appData} DBX, no como archivos .sql independientes en el disco.\nPara usarlo en el sistema de archivos, exporta la Biblioteca SQL.",
     unassociated: "Sin asociación",
     deletedConnection: "Conexión eliminada",
     openInCurrentDatabase: "Abrir en la base de datos actual",
@@ -2951,6 +2952,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {
+    duplicateColumnTitle: "Nombres de columna duplicados",
+    duplicateColumnDisplay: "Solo se ajustaron los encabezados",
+    duplicateColumnHint: "El nombre de columna «{name}» está repetido. Usa AS para asignarle un alias único.",
     savingBulkChanges: "Guardando {count} cambios",
     setTablePageSizeDefault: "Fijar valor predeterminado para esta tabla",
     resetTablePageSizeDefault: "Usar el valor predeterminado global",
@@ -10635,7 +10639,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Posición inteligente",
     completionTriggerModePositionalDescription: "Muestra sugerencias automáticamente según la posición sintáctica SQL actual.",
     sqlSemanticDiagnosticsEnabled: "Diagnóstico semántico de SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Al activarse, el editor informa de problemas semánticos como tablas y columnas desconocidas. Desactívalo para reducir el análisis y las comprobaciones de metadatos en SQL grandes.",
+    sqlSemanticDiagnosticsEnabledDescription: "Por defecto solo se comprueban localmente los nombres de columna duplicados. Desactiva y vuelve a activar la opción para detectar también tablas y columnas desconocidas. Restablece los valores predeterminados para volver a la comprobación local.",
     confirmDangerousSqlExecution: "Confirmar antes de operaciones peligrosas",
     confirmDangerousSqlExecutionDescription: "Cuando se desactiva, el SQL peligroso y la eliminación de filas o documentos se ejecutan sin el diálogo de advertencia.",
     blockDdlExecution: "Bloquear ejecución interactiva de DDL (protección contra errores)",

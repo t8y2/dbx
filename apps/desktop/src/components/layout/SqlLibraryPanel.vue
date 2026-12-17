@@ -44,7 +44,7 @@ import SqlPanelSearch from "@/components/layout/SqlPanelSearch.vue";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import CustomContextMenu, { type ContextMenuItem as CtxMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
-import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
+import SqlLibraryStorageHelp from "./SqlLibraryStorageHelp.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import SqlLibrarySearchSnippet from "@/components/layout/SqlLibrarySearchSnippet.vue";
 import SqlSearchMatchSnippet from "@/components/layout/SqlSearchMatchSnippet.vue";
@@ -1909,9 +1909,7 @@ defineExpose({
     <input v-if="!isTauriRuntime()" ref="directoryInput" type="file" class="hidden" :webkitdirectory="''" multiple @change="importBrowserDirectory" />
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
       <span class="text-px-13 font-medium">{{ t("sqlLibrary.title") }}</span>
-      <HelpTooltip :label="t('sqlLibrary.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
-        {{ t("sqlLibrary.storageHelp") }}
-      </HelpTooltip>
+      <SqlLibraryStorageHelp />
       <span v-if="hasSelection" class="text-px-12 text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">

@@ -21,21 +21,32 @@ export function sidebarMenuScope(type: SidebarMenuTargetType): SidebarMenuScope 
 }
 
 const primaryActions: Record<SidebarMenuScope, readonly string[]> = {
-  connection: ["connection.cancelConnecting", "contextMenu.openConnection", "contextMenu.disconnectConnection", "contextMenu.newQuery", "savedSql.openDefaultQuery", "contextMenu.openDatabaseBrowser", "contextMenu.createDatabase", "contextMenu.editConnection", "contextMenu.refreshChildren"],
+  connection: [
+    "connection.cancelConnecting",
+    "contextMenu.openConnection",
+    "contextMenu.disconnectConnection",
+    "contextMenu.newQuery",
+    "savedSql.openDefaultQuery",
+    "contextMenu.openDatabaseBrowser",
+    "connection.batchTestConnections",
+    "contextMenu.createDatabase",
+    "contextMenu.editConnection",
+    "contextMenu.refreshChildren",
+  ],
   // Closing a database hides itself once the database is already closed, so it leads the database menu
   // and "browse objects" stays first for databases that cannot be closed.
   database: ["contextMenu.closeDatabaseConnection", "contextMenu.openObjectBrowser", "contextMenu.newQuery", "savedSql.openDefaultQuery", "contextMenu.createTable", "contextMenu.createDatabase", "contextMenu.refreshChildren"],
   schema: ["contextMenu.openObjectBrowser", "contextMenu.newQuery", "savedSql.openDefaultQuery", "contextMenu.createTable", "contextMenu.refreshChildren"],
   table: ["contextMenu.viewData", "contextMenu.openInNewDataTab", "contextMenu.editStructure", "contextMenu.newQuery", "contextMenu.refreshChildren"],
   view: ["contextMenu.viewData", "contextMenu.openInNewDataTab", "contextMenu.editView", "contextMenu.newQuery", "contextMenu.refreshChildren"],
-  "sql-editor": ["editor.execute", "editor.format", "editor.contextMenu.copySelection", "editor.contextMenu.cutSelection", "editor.contextMenu.pasteFromClipboard", "editor.contextMenu.findReplace"],
+  "sql-editor": ["editor.execute", "editor.format", "editor.contextMenu.undo", "editor.contextMenu.redo", "editor.contextMenu.copySelection", "editor.contextMenu.cutSelection", "editor.contextMenu.pasteFromClipboard", "editor.contextMenu.findReplace"],
 };
 
 const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly string[]>> = {
   connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
   database: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject", "visibleSchemas.title"],
   schema: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
-  table: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
+  table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   view: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   "sql-editor": ["toolbar.explainPlan", "editor.contextMenu.uppercaseSelection", "editor.contextMenu.lowercaseSelection", "editor.contextMenu.screenshotSelection"],
 };
@@ -72,11 +83,24 @@ export function reorderSidebarMenuEntries(savedOrder: readonly string[], visible
 }
 
 const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
-  data: ["contextMenu.importData", "contextMenu.exportData", "contextMenu.exportDatabase", "contextMenu.exportAllDatabases", "transfer.dataTransfer", "dataCompare.title", "contextMenu.backupSqliteDatabase", "contextMenu.restoreSqliteDatabase", "databaseBackup.title", "databaseSearch.open"],
+  data: [
+    "toolbar.executeAllSqlNoTimeout",
+    "contextMenu.importData",
+    "contextMenu.exportData",
+    "contextMenu.exportDatabase",
+    "contextMenu.exportAllDatabases",
+    "transfer.dataTransfer",
+    "dataCompare.title",
+    "contextMenu.backupSqliteDatabase",
+    "contextMenu.restoreSqliteDatabase",
+    "databaseBackup.title",
+    "databaseSearch.open",
+  ],
   sql: ["contextMenu.generateSql", "contextMenu.copyGeneratedSql", "contextMenu.sqlHistory", "contextMenu.addToAi", "modelGeneration.title", "sqlFile.title"],
   structure: [
     "contextMenu.editObject",
     "contextMenu.viewDdl",
+    "contextMenu.peekStructure",
     "contextMenu.viewSource",
     "contextMenu.viewDependencies",
     "oracleSecurity.tableGrants",
@@ -91,7 +115,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "diff.title",
     "dataDictionary.title",
   ],
-  copy: ["contextMenu.copyName", "contextMenu.copyConnectionInfo", "contextMenu.copyStructureAs", "contextMenu.copyFinalProxyPort", "contextMenu.copyTable", "contextMenu.pasteTable"],
+  copy: ["contextMenu.copyName", "contextMenu.copyConnectionInfo", "contextMenu.copyStructureAs", "contextMenu.copyFinalProxyPort", "contextMenu.copyTable", "contextMenu.pasteTable", "contextMenu.copyView", "contextMenu.pasteView"],
   organize: [
     "contextMenu.setDefaultDatabase",
     "contextMenu.clearDefaultDatabase",
@@ -99,6 +123,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.clearDefaultSchema",
     "contextMenu.editDatabaseProperties",
     "contextMenu.renameDatabase",
+    "contextMenu.renameSchema",
     "contextMenu.createSchema",
     "contextMenu.editSchemaComment",
     "contextMenu.configureVisibleObjects",
@@ -129,6 +154,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
     "contextMenu.damengJobAdmin",
     "contextMenu.vacuumTable",
     "contextMenu.mysqlAutoIncrement",
+    "contextMenu.mysqlTableMaintenance",
   ],
 };
 
@@ -139,7 +165,7 @@ export function sidebarMenuActionGroup(item: ContextMenuItem): MenuGroup {
   const id = item.sidebarActionId;
   if (id?.startsWith("editor.object.") || id === "editor.contextMenu.expandSelectStar") return "structure";
   if (id === "plDebug.start.title" || id === "settings.shortcutExecuteSqlInNewResultTab" || id === "toolbar.explainPlan" || id === "editor.previewChanges" || id === "editor.contextMenu.export") return "data";
-  if (id === "editor.contextMenu.copySelectionAsRichText" || id === "editor.contextMenu.screenshotSelection" || id === "editor.contextMenu.pasteRestoringSourceSql") return "copy";
+  if (id === "editor.contextMenu.copySelectionAsRichText" || id === "editor.contextMenu.screenshotSelection" || id === "editor.contextMenu.pasteRestoringSourceSql" || id === "editor.contextMenu.compareWithClipboard") return "copy";
   if (id === "editor.contextMenu.folding" || id === "editor.contextMenu.addNextSelectionOccurrence" || id === "editor.contextMenu.selectAllSelectionOccurrences" || id === "editor.contextMenu.selectCurrentStatement" || id === "editor.contextMenu.selectAll") return "selection";
   if (id === "toolbar.executeAllSql" || id?.startsWith("editor.contextMenu.")) return "sql";
   for (const [group, ids] of Object.entries(groupActions)) if (id && ids.includes(id)) return group as MenuGroup;

@@ -23,14 +23,19 @@ export interface QueryTableCandidateAtPositionInput {
   position: number;
 }
 
-export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "edit-view" | "view-source" | "view-ddl";
+export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "import-data" | "edit-view" | "view-source" | "view-ddl";
 
 export type QueryContextObjectRoute =
   | { event: "viewTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "peekTableStructure"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "editTableStructure"; payload: [target: SqlObjectNavigationTarget] }
+  | { event: "importTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "openObjectSource"; payload: [target: SqlObjectNavigationTarget, initialEditing: boolean] }
   | { event: "viewTableDdl"; payload: [target: SqlObjectNavigationTarget] };
+
+export interface QueryContextObjectActionsOptions {
+  canImportData?: boolean;
+}
 
 export function extractQualifiedIdentifierPartsAt(sql: string, pos: number) {
   let parts = extractIdentifierPartsAt(sql, pos);
@@ -89,10 +94,12 @@ export function queryTableNavigationTargetAtSqlPosition(input: QueryTableCandida
   const candidate = queryTableCandidateAtSqlPosition(input);
   if (!candidate) return sqlObjectNavigationTarget(target);
 
+  // Preserve authoritative metadata casing when the resolved target already names the same schema.
+  const schema = target.schema && candidate.schema && sameIdentifier(target.schema, candidate.schema) ? target.schema : candidate.schema;
   return sqlObjectNavigationTarget({
     ...target,
     database: candidate.database,
-    schema: candidate.schema,
+    schema,
   });
 }
 
@@ -113,20 +120,27 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
     : preferredSchema
       ? (nameMatches.find((table) => sameIdentifier(table.schema, preferredSchema)) ?? nameMatches.find((table) => !table.schema) ?? nameMatches[0])
       : nameMatches[0];
+  // Oracle synonyms complete under their own name but navigate to the object
+  // they resolve to; otherwise a synonym of a view would offer table actions and
+  // "edit view" would query the synonym as if it were a view (#15752).
+  const resolvedTarget = match?.target;
   return sqlObjectNavigationTarget({
-    name: match?.name ?? candidate.tableName,
+    name: resolvedTarget?.name ?? match?.name ?? candidate.tableName,
     database: candidate.database,
-    schema: match?.schema ?? candidate.schema,
-    type: match?.type,
+    schema: resolvedTarget?.schema ?? match?.schema ?? candidate.schema,
+    type: resolvedTarget?.type ?? match?.type,
   });
 }
 
-export function queryContextObjectActions(type?: SqlObjectNavigationType): QueryContextObjectAction[] {
+export function queryContextObjectActions(type?: SqlObjectNavigationType, options?: QueryContextObjectActionsOptions): QueryContextObjectAction[] {
   if (type === "view" || type === "materialized_view") {
     return ["view-data", "peek-table-structure", "edit-view", "view-source", "view-ddl"];
   }
-  // Unknown metadata preserves the historical table actions instead of disabling existing entry points.
-  return ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"];
+  // Unknown metadata preserves the historical table actions so cold caches still expose entry points;
+  // Data Import shares that menu entry for table and uncached candidates, then verifies the target against
+  // live connection metadata when invoked before opening the write wizard.
+  const canOfferImport = (type === undefined || type === "table") && Boolean(options?.canImportData);
+  return ["view-data", "peek-table-structure", "edit-table-structure", ...(canOfferImport ? (["import-data"] as const) : []), "view-ddl"];
 }
 
 export function queryContextObjectRoute(action: QueryContextObjectAction, target: SqlObjectNavigationTarget): QueryContextObjectRoute {
@@ -137,6 +151,8 @@ export function queryContextObjectRoute(action: QueryContextObjectAction, target
       return { event: "peekTableStructure", payload: [target] };
     case "edit-table-structure":
       return { event: "editTableStructure", payload: [target] };
+    case "import-data":
+      return { event: "importTableData", payload: [target] };
     case "edit-view":
       return { event: "openObjectSource", payload: [target, true] };
     case "view-source":

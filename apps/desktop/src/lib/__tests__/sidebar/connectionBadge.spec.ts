@@ -43,6 +43,7 @@ describe("sidebar connection badges", () => {
     expect(connectionBadge(connection("redis"))).toMatchObject({ asset: "redis", color: "#983d48", basic: false });
     expect(connectionBadge(connection("mysql"))).toMatchObject({ asset: "mysql", color: "#28d43b", basic: false });
     expect(connectionBadge(connection("mysql", "mariadb"))?.asset).toBe("mariadb");
+    expect(connectionBadge(connection("redis", "valkey"))?.asset).toBe("valkey");
     expect(connectionBadge(connection("mq", "kafka"))?.asset).toBe("kafka");
     expect(connectionBadge(connection("mq", "rabbitmq"))?.asset).toBe("rabbitmq");
     expect(connectionBadge(connection("oracle", "future-oci-profile"))?.asset).toBe("oracle");

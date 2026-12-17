@@ -2,7 +2,7 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { CompletionMetadataScope } from "./queryEditorTypes";
 import { insertValueHintColumnNames } from "@/lib/sql/insertValueHintColumns";
 import { COMPLETION_METADATA_CONCURRENCY } from "@/stores/connectionStore";
-import { getSqlCompletionContext, oceanBaseCompletionCacheKey } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, oceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
 import { analyzeSqlCompletion, type SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
@@ -17,6 +17,7 @@ import { usesLocalOnlyEditorCompletionMetadata, usesOnDemandOnlyEditorColumnMeta
 import * as api from "@/lib/backend/api";
 import { isSqlVirtualTableReference } from "@/lib/sql/semantic/diagnostics";
 import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionReferencedTable, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import type { DatabaseType, SqlTableReference } from "@/types/database";
 import type { ShallowRef } from "vue";
 import type { EditorView } from "@codemirror/view";
@@ -35,6 +36,7 @@ interface QueryEditorCompletionMetadataOptions {
   connectionStore: ReturnType<typeof useConnectionStore>;
   sqlBehaviorDialect: () => QueryEditorProps["dialect"];
   syntaxDialect?: () => QueryEditorProps["syntaxDialect"];
+  parameterOptions?: () => SqlParameterOptions | undefined;
   remoteLatencyBudgetMs: number;
   maxCompletionTables: number;
   onDemandMinPrefix: number;
@@ -66,11 +68,21 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   const loadedColumnsByTable = new Set<string>();
   const completionAnalysisWorker = createSqlCompletionAnalysisWorker();
 
+  function currentParameterOptions(): SqlParameterOptions | undefined {
+    return options.parameterOptions?.();
+  }
+
+  function parameterOptionsCacheKey(parameterOptions?: SqlParameterOptions): string {
+    return parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "";
+  }
+
   function sqlCompletionDialectOptions() {
+    const parameterOptions = currentParameterOptions();
     return {
       databaseType: props.databaseType,
       dialect: sqlBehaviorDialect(),
       editorState: view.value?.state,
+      ...(parameterOptions ? { parameterOptions } : {}),
     };
   }
 
@@ -80,13 +92,24 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     position: number;
     databaseType: DatabaseType | undefined;
     dialect: string | undefined;
+    parameterKey: string;
     context: ReturnType<typeof getSqlCompletionContext>;
   } | null = null;
 
   function getEditorSqlCompletionContext(sql: string, position: number, editorState = view.value?.state): ReturnType<typeof getSqlCompletionContext> {
     const dialect = sqlBehaviorDialect();
     const doc = editorState?.doc;
-    if (doc && editorCompletionContextCache?.doc === doc && editorCompletionContextCache.editorState === editorState && editorCompletionContextCache.position === position && editorCompletionContextCache.databaseType === props.databaseType && editorCompletionContextCache.dialect === dialect) {
+    const parameterOptions = currentParameterOptions();
+    const parameterKey = parameterOptionsCacheKey(parameterOptions);
+    if (
+      doc &&
+      editorCompletionContextCache?.doc === doc &&
+      editorCompletionContextCache.editorState === editorState &&
+      editorCompletionContextCache.position === position &&
+      editorCompletionContextCache.databaseType === props.databaseType &&
+      editorCompletionContextCache.dialect === dialect &&
+      editorCompletionContextCache.parameterKey === parameterKey
+    ) {
       return editorCompletionContextCache.context;
     }
 
@@ -94,6 +117,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       databaseType: props.databaseType,
       dialect,
       editorState,
+      ...(parameterOptions ? { parameterOptions } : {}),
     });
     if (doc) {
       editorCompletionContextCache = {
@@ -102,6 +126,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
         position,
         databaseType: props.databaseType,
         dialect,
+        parameterKey,
         context,
       };
     }
@@ -116,6 +141,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     dialect: QueryEditorProps["dialect"];
     driverProfile: string | undefined;
     syntaxDialect: QueryEditorProps["syntaxDialect"];
+    parameterKey: string;
     result: Promise<SqlCompletionAnalysisResult | null>;
   } | null = null;
 
@@ -124,6 +150,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const doc = editorState?.doc;
     const driverProfile = props.connectionId ? connectionStore.getConfig(props.connectionId)?.driver_profile : undefined;
     const syntaxDialect = options.syntaxDialect?.() ?? props.syntaxDialect;
+    const parameterOptions = currentParameterOptions();
+    const parameterKey = parameterOptionsCacheKey(parameterOptions);
     if (
       doc &&
       editorCompletionAnalysisCache?.doc === doc &&
@@ -132,7 +160,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       editorCompletionAnalysisCache.databaseType === props.databaseType &&
       editorCompletionAnalysisCache.dialect === dialect &&
       editorCompletionAnalysisCache.driverProfile === driverProfile &&
-      editorCompletionAnalysisCache.syntaxDialect === syntaxDialect
+      editorCompletionAnalysisCache.syntaxDialect === syntaxDialect &&
+      editorCompletionAnalysisCache.parameterKey === parameterKey
     ) {
       return editorCompletionAnalysisCache.result;
     }
@@ -145,6 +174,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       semanticCompletionEnabled: SEMANTIC_SQL_COMPLETION_ENABLED,
       syntaxDialect,
       driverProfile,
+      ...(parameterOptions ? { parameterOptions } : {}),
     };
     const result = editorState && shouldUseQueryEditorLargeDocumentModeForSize(editorState.doc.length, editorState.doc.lines) ? completionAnalysisWorker.analyze(request, editorState) : Promise.resolve(analyzeSqlCompletion(request, editorState));
     if (doc && editorState) {
@@ -156,6 +186,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
         dialect,
         driverProfile,
         syntaxDialect,
+        parameterKey,
         result,
       };
     }
@@ -176,6 +207,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     position: number;
     databaseType: DatabaseType | undefined;
     dialect: string | undefined;
+    parameterKey: string;
     model: SqlSemanticModel;
   } | null = null;
 
@@ -183,13 +215,24 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (!SEMANTIC_SQL_COMPLETION_ENABLED) return null;
     const dialect = sqlBehaviorDialect();
     const doc = editorState?.doc;
-    if (doc && editorSemanticModelCache?.doc === doc && editorSemanticModelCache.editorState === editorState && editorSemanticModelCache.position === position && editorSemanticModelCache.databaseType === props.databaseType && editorSemanticModelCache.dialect === dialect) {
+    const parameterOptions = currentParameterOptions();
+    const parameterKey = parameterOptionsCacheKey(parameterOptions);
+    if (
+      doc &&
+      editorSemanticModelCache?.doc === doc &&
+      editorSemanticModelCache.editorState === editorState &&
+      editorSemanticModelCache.position === position &&
+      editorSemanticModelCache.databaseType === props.databaseType &&
+      editorSemanticModelCache.dialect === dialect &&
+      editorSemanticModelCache.parameterKey === parameterKey
+    ) {
       return editorSemanticModelCache.model;
     }
     const model = buildSqlSemanticModel(sql, position, {
       databaseType: props.databaseType,
       dialect,
       editorState,
+      ...(parameterOptions ? { parameterOptions } : {}),
     });
     if (doc) {
       editorSemanticModelCache = {
@@ -198,6 +241,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
         position,
         databaseType: props.databaseType,
         dialect,
+        parameterKey,
         model,
       };
     }
@@ -249,6 +293,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   }
 
   function completionCacheKey(table: { name: string; catalog?: string | null; database?: string | null; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean }, scope?: CompletionMetadataScope) {
+    if (props.databaseType === "oracle") return oracleCompletionCacheKey(table, scope?.schema ?? props.schema);
     if (props.databaseType === "oceanbase-oracle") return oceanBaseCompletionCacheKey(table, scope?.schema ?? props.schema);
     const schema = table.schema ?? scope?.schema ?? props.schema;
     const scopedDatabase = scope && scope.database !== props.database ? scope.database : undefined;
@@ -259,14 +304,14 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   }
 
   /**
-   * Look up cached columns for a referenced table, matching unquoted Oracle-family
+   * Look up cached columns for a referenced table, matching unquoted Dameng
    * identifiers across casing variations while preserving exact matching for quoted names.
    */
   function getCachedColumnsForTable(table: { name: string; catalog?: string | null; database?: string | null; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean }, scope?: CompletionMetadataScope): SqlCompletionColumn[] | undefined {
     const exactKey = completionCacheKey(table, scope);
     const exact = cachedColumnsByTable.get(exactKey);
     if (exact) return exact;
-    if ((props.databaseType !== "oracle" && props.databaseType !== "dameng") || table.nameQuoted || table.schemaQuoted) return undefined;
+    if (props.databaseType !== "dameng" || table.nameQuoted || table.schemaQuoted) return undefined;
     const normalizedExactKey = exactKey.toLowerCase();
     for (const [key, columns] of cachedColumnsByTable.entries()) {
       if (key.includes(":quoted:")) continue;
@@ -434,7 +479,9 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const target = completionMetadataTarget(table, scope);
     if (!target) return null;
     const localMatches = connectionStore.lookupLocalCompletionTables(props.connectionId, target.database, table.name, MAX_COMPLETION_TABLES, target.schema, target.catalog);
-    const localExact = localMatches.find((item) => completionTablesMatch(item, table));
+    // Native Oracle diagnostic references have already been folded using their SQL quote flags.
+    const matchesReference = (item: SqlCompletionTable) => (props.databaseType === "oracle" ? item.name === table.name && (!target.schema || item.schema === target.schema) : completionTablesMatch(item, table));
+    const localExact = localMatches.find(matchesReference);
     if (localExact) {
       cachedTables = mergeCompletionTables(cachedTables, [localExact]);
       return localExact;
@@ -444,14 +491,23 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       verifySchemaMetadata: !!target.schema,
     });
     cachedTables = mergeCompletionTables(cachedTables, remoteMatches);
-    return remoteMatches.find((item) => completionTablesMatch(item, table)) ?? null;
+    return remoteMatches.find(matchesReference) ?? null;
   }
 
   async function ensureColumnsForTable(table: { name: string; database?: string | null; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean }, reference: Pick<SqlCompletionReferencedTable, "nameQuoted" | "schemaQuoted"> = table, scope?: CompletionMetadataScope): Promise<boolean> {
     if (isVirtualCompletionTableReference(table)) return false;
     const cacheTable = { ...table, ...reference };
     const cacheKey = completionCacheKey(cacheTable, scope);
-    if (getCachedColumnsForTable(cacheTable, scope)) return true;
+    const cachedColumns = getCachedColumnsForTable(cacheTable, scope);
+    if (cachedColumns && cachedColumns.length > 0) {
+      // Diagnostics and hover read the exact cache key, so share columns found
+      // through a case-insensitive hit under that key instead of only reporting a hit.
+      if (!cachedColumnsByTable.has(cacheKey)) {
+        cachedColumnsByTable.set(cacheKey, cachedColumns);
+        loadedColumnsByTable.add(cacheKey.toLowerCase());
+      }
+      return true;
+    }
     if (!props.connectionId || props.database == null) return false;
     const target = completionMetadataTarget(table, scope);
     if (!target) return false;
@@ -582,12 +638,26 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
    * Warm the active database's table index after a tab/database switch so the
    * first keystroke can use local metadata instead of waiting for a cold remote
    * query. Best effort: a failed prefetch must never affect editing.
+   *
+   * When the tab has a database, the listing is scoped to the tab schema
+   * (props.schema) instead of being left undefined: schema-aware backends then
+   * query `schema = tab` directly, so the results are indexed under the schema
+   * scope that `lookupLocalCompletionTables` reads for this tab. An unscoped
+   * listing only covers search_path-visible relations (Postgres) or the whole
+   * database, which leaves tabs pinned to a schema outside the search path
+   * with a permanently cold local index. Root-schema editors (Dameng) keep the
+   * unscoped listing and resolve the schema through `currentSchema` (#15630).
    */
   async function prefetchCompletionTables(): Promise<void> {
     if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata()) return;
     const generation = completionCacheGeneration;
+    // Schema names are a separate cheap listing; warm them too so `schema.`
+    // qualifier completion and database/schema disambiguation do not pay a
+    // cold remote lookup on the first keystroke. Fire-and-forget: schema names
+    // are read through the store cache, so no merge is needed here.
+    void connectionStore.refreshCompletionSchemas(props.connectionId, props.database).catch(() => {});
     try {
-      const tables = await connectionStore.listCompletionTables(props.connectionId, props.database, "", Math.max(MAX_COMPLETION_TABLES, 500), undefined, false, props.schema, props.catalog, { activateConnection: false });
+      const tables = await connectionStore.listCompletionTables(props.connectionId, props.database, "", Math.max(MAX_COMPLETION_TABLES, 500), props.database ? props.schema : undefined, false, props.schema, props.catalog, { activateConnection: false });
       if (generation !== completionCacheGeneration) return;
       const scopedTables = tables.map((table) => ({
         ...table,
@@ -600,9 +670,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     }
   }
 
-  function listCompletionTablesWithLatencyBudget(connectionId: string, database: string, filter: string, limit: number, schema?: string, globalSearch = false, catalog = props.catalog, currentSchema = props.schema): Promise<SqlCompletionTable[]> {
+  function listCompletionTablesWithLatencyBudget(connectionId: string, database: string, filter: string, limit: number, schema?: string, globalSearch = false, catalog = props.catalog, currentSchema = props.schema, allowLocalFallback = true): Promise<SqlCompletionTable[]> {
     const generation = completionCacheGeneration;
-    const local = connectionStore.lookupLocalCompletionTables(connectionId, database, filter, limit, globalSearch ? undefined : schema, catalog).map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
     const remote = connectionStore.listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog).then((tables) => {
       // A database/schema switch clears the cache while this request is still in
       // flight; never merge the old result into the new scope.
@@ -611,8 +680,11 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       cachedTables = mergeCompletionTables(cachedTables, scopedTables);
       return scopedTables;
     });
-    if (local.length === 0) return remote;
-    return withCompletionLatencyBudget(remote, local);
+    // The local index can return fuzzy rows which the editor cannot display in
+    // the current context. Wait for remote data if there was no local result.
+    if (!allowLocalFallback) return remote;
+    const local = connectionStore.lookupLocalCompletionTables(connectionId, database, filter, limit, globalSearch ? undefined : schema, catalog).map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+    return local.length === 0 ? remote : withCompletionLatencyBudget(remote, local);
   }
 
   function mergeCompletionObjects(existing: SqlCompletionObject[], incoming: SqlCompletionObject[]) {

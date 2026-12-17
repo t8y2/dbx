@@ -446,6 +446,70 @@ func (s *server) channelFor(params jsonObject) (*amqp.Channel, error) {
 	return channel, nil
 }
 
+// ephemeralChannelFor opens a dedicated AMQP channel for operations like peek
+// that hold temporary unacknowledged deliveries. Closing the returned channel
+// guarantees the broker requeues any unacked messages on early exit without
+// disrupting the shared channel used by other operations.
+func (s *server) ephemeralChannelFor(params jsonObject) (*amqp.Channel, *amqp.Connection, error) {
+	if s.cachedConnection == nil {
+		config := deepCopyObject(connectionObject(params))
+		if vhost := stringOrNull(params, "virtual_host"); vhost != nil && strings.TrimSpace(*vhost) != "" {
+			config["virtual_host"] = *vhost
+		}
+		ownedConnection, err := openConnection(config)
+		if err != nil {
+			return nil, nil, err
+		}
+		channel, err := ownedConnection.Channel()
+		if err != nil {
+			closeConnection(ownedConnection)
+			return nil, nil, err
+		}
+		return channel, ownedConnection, nil
+	}
+	defaultVhost := stringOrDefault(s.cachedConnection, "virtual_host", "/")
+	vhost := effectiveVhost(params, s.cachedConnection)
+	var connection *amqp.Connection
+	if vhost == defaultVhost {
+		if s.connection == nil || s.connection.IsClosed() {
+			closeConnection(s.connection)
+			reconnected, err := openConnection(s.cachedConnection)
+			if err != nil {
+				return nil, nil, err
+			}
+			s.connection = reconnected
+		}
+		connection = s.connection
+	} else {
+		client := s.vhostClients[vhost]
+		if client == nil || client.connection == nil || client.connection.IsClosed() {
+			if client != nil {
+				client.close()
+				delete(s.vhostClients, vhost)
+			}
+			config := deepCopyObject(s.cachedConnection)
+			config["virtual_host"] = vhost
+			opened, err := openConnection(config)
+			if err != nil {
+				return nil, nil, err
+			}
+			sharedChannel, err := opened.Channel()
+			if err != nil {
+				closeConnection(opened)
+				return nil, nil, err
+			}
+			client = &vhostClient{connection: opened, channel: sharedChannel}
+			s.vhostClients[vhost] = client
+		}
+		connection = client.connection
+	}
+	channel, err := connection.Channel()
+	if err != nil {
+		return nil, nil, err
+	}
+	return channel, nil, nil
+}
+
 func (s *server) primaryChannel() (*amqp.Channel, error) {
 	if s.connection != nil && !s.connection.IsClosed() && !needsNewChannel(s.channel) {
 		return s.channel, nil

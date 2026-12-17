@@ -63,6 +63,7 @@ describe("redisGroupSubtreePattern", () => {
 
   it("supports custom separators and preserves empty segments", () => {
     expect(redisGroupSubtreePattern(["a", "b"], "/")).toBe("a/b/*");
+    expect(redisGroupSubtreePattern(["a", "b"], "*")).toBe("a\\*b\\**");
     expect(redisGroupSubtreePattern(["a", "", "c"])).toBe("a::c:*");
   });
 

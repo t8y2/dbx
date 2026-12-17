@@ -18,12 +18,15 @@ const TableImportDialog = defineAsyncComponent(() => import("@/components/import
 const MongoImportDialog = defineAsyncComponent(() => import("@/components/document/MongoImportDialog.vue"));
 const MongoDatabaseDumpDialog = defineAsyncComponent(() => import("@/components/document/MongoDatabaseDumpDialog.vue"));
 const DamengDumpDialog = defineAsyncComponent(() => import("@/components/document/DamengDumpDialog.vue"));
+const OracleDatapumpDialog = defineAsyncComponent(() => import("@/components/document/OracleDatapumpDialog.vue"));
+const OracleDatapumpTaskIndicator = defineAsyncComponent(() => import("@/components/document/OracleDatapumpTaskIndicator.vue"));
 const FieldLineageDialog = defineAsyncComponent(() => import("@/components/lineage/FieldLineageDialog.vue"));
 const ConfigPassphraseDialog = defineAsyncComponent(() => import("@/components/config/ConfigPassphraseDialog.vue"));
 const ConfigConnectionSelectDialog = defineAsyncComponent(() => import("@/components/config/ConfigConnectionSelectDialog.vue"));
 const DatabaseSearchDialog = defineAsyncComponent(() => import("@/components/search/DatabaseSearchDialog.vue"));
 const SshHostKeyPromptDialog = defineAsyncComponent(() => import("@/components/ssh/SshHostKeyPromptDialog.vue"));
 const ConnectionPasswordPromptDialog = defineAsyncComponent(() => import("@/components/connection/ConnectionPasswordPromptDialog.vue"));
+const ExpiredPasswordDialog = defineAsyncComponent(() => import("@/components/connection/ExpiredPasswordDialog.vue"));
 const DatabaseExportDialog = defineAsyncComponent(() => import("@/components/export/DatabaseExportDialog.vue"));
 const DataGenerateDialog = defineAsyncComponent(() => import("@/components/generate/DataGenerateDialog.vue"));
 const PlDebugLaunchDialog = defineAsyncComponent(() => import("@/components/debug/PlDebugLaunchDialog.vue"));
@@ -51,6 +54,8 @@ const props = defineProps<{
   connectionInitialTab?: ConfigTab;
   showDangerDialog: boolean;
   dangerSql: string;
+  dangerDialogMode?: "confirm" | "ddl-blocked";
+  dangerBlockedOperations?: string[];
   suppressDangerConfirm: boolean;
   activeDatabaseType?: DatabaseType;
   showSqlParameterDialog: boolean;
@@ -72,6 +77,7 @@ const emit = defineEmits<{
   connectFailed: [message: string];
   openDriverStore: [focus?: DriverStoreFocus];
   openTunnelProfileSettings: [];
+  openEditorSettings: [section?: string];
   openConnectionSettings: [connectionId: string, initialTab: "advanced"];
   openLineageTarget: [
     target: {
@@ -114,6 +120,12 @@ const dialogs = useDialogSources();
 const transferDialogMounted = useMountedOnce(() => dialogs.showTransferDialog.value);
 const sqlFileDialogMounted = useMountedOnce(() => dialogs.showSqlFileDialog.value);
 const mongoImportDialogMounted = useMountedOnce(() => dialogs.showMongoImportDialog.value);
+const isDdlBlockedDialog = computed(() => props.dangerDialogMode === "ddl-blocked");
+const ddlBlockedOperationsText = computed(() => (props.dangerBlockedOperations?.length ? props.dangerBlockedOperations.join(", ") : "DDL"));
+function openDdlGuardSettings() {
+  emit("update:showDangerDialog", false);
+  emit("openEditorSettings", "editor-block-ddl-execution");
+}
 const productionConfirmationDetails = computed(() => {
   const request = productionSafetyStore.pending;
   if (!request) return "";
@@ -188,13 +200,25 @@ watch(
   <DangerConfirmDialog
     v-if="showDangerDialog"
     :open="showDangerDialog"
+    :title="isDdlBlockedDialog ? t('settings.ddlExecutionBlockedTitle') : undefined"
+    :message="isDdlBlockedDialog ? t('settings.ddlExecutionBlocked', { operation: ddlBlockedOperationsText }) : undefined"
+    :details-text="isDdlBlockedDialog ? t('settings.blockDdlExecutionScopeHint') : undefined"
     :sql="dangerSql"
-    :show-suppress-toggle="activeDatabaseType !== 'redis'"
+    :show-confirm="!isDdlBlockedDialog"
+    :cancel-label="isDdlBlockedDialog ? t('common.close') : undefined"
+    :initial-focus="isDdlBlockedDialog ? 'cancel' : 'confirm'"
+    :show-suppress-toggle="!isDdlBlockedDialog && activeDatabaseType !== 'redis'"
     :suppress-future-prompts="suppressDangerConfirm"
     @update:open="emit('update:showDangerDialog', $event)"
     @update:suppress-future-prompts="emit('update:suppressDangerConfirm', $event)"
     @confirm="emit('dangerConfirm')"
-  />
+  >
+    <template v-if="isDdlBlockedDialog" #footer-actions>
+      <Button variant="outline" data-testid="ddl-guard-open-settings" @click="openDdlGuardSettings">
+        {{ t("settings.openEditorSettings") }}
+      </Button>
+    </template>
+  </DangerConfirmDialog>
   <DangerConfirmDialog
     v-if="productionSafetyStore.pending"
     :open="true"
@@ -256,6 +280,7 @@ watch(
     :prefill-catalog="dialogs.transferPrefillCatalog.value"
     :prefill-schema="dialogs.transferPrefillSchema.value"
     :prefill-tables="dialogs.transferPrefillTables.value"
+    :prefill-views="dialogs.transferPrefillViews.value"
     :prefill-target-connection-id="dialogs.transferPrefillTargetConnectionId.value"
     :prefill-target-database="dialogs.transferPrefillTargetDatabase.value"
     :prefill-target-schema="dialogs.transferPrefillTargetSchema.value"
@@ -325,6 +350,8 @@ watch(
     :mode="dialogs.mongoDatabaseDumpMode.value"
   />
   <DamengDumpDialog v-if="dialogs.showDamengDumpDialog.value" v-model:open="dialogs.showDamengDumpDialog.value" :connection-id="dialogs.damengDumpPrefillConnectionId.value" :database="dialogs.damengDumpPrefillDatabase.value" :mode="dialogs.damengDumpMode.value" />
+  <OracleDatapumpDialog v-if="dialogs.showOracleDatapumpDialog.value" v-model:open="dialogs.showOracleDatapumpDialog.value" :connection-id="dialogs.oracleDatapumpPrefillConnectionId.value" :database="dialogs.oracleDatapumpPrefillDatabase.value" :mode="dialogs.oracleDatapumpMode.value" />
+  <OracleDatapumpTaskIndicator />
   <DataGenerateDialog
     v-if="dialogs.showTableDataGenerateDialog.value"
     v-model:open="dialogs.showTableDataGenerateDialog.value"
@@ -418,4 +445,5 @@ watch(
   </Dialog>
   <SshHostKeyPromptDialog />
   <ConnectionPasswordPromptDialog />
+  <ExpiredPasswordDialog />
 </template>

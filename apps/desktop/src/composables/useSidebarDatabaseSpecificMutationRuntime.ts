@@ -16,6 +16,7 @@ import {
   mergeExtraOptionsIntoRequest,
   mongoCollectionKindFromNode,
   mongoCloneCollectionPreview,
+  mongoCreateCollectionPreview,
   mongoCreateIndexRequestFromSpec,
   mongoCreateIndexFormFromRow,
   mongoCreateIndexPreview,
@@ -80,6 +81,10 @@ import {
   cloneMongoCollectionName,
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
+  showCreateMongoCollectionDialog,
+  createMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
   showCreateMongoIndexDialog,
   showCreateMeilisearchIndexDialog,
   meilisearchCreateIndexUid,
@@ -156,6 +161,12 @@ export function useSidebarDatabaseSpecificMutationRuntime(options: SidebarDataba
   function canCloneMongoCollectionNode(node: TreeNode): boolean {
     return canMutateMongoCollectionNode(node) && isCloneableMongoCollection(node.label, mongoCollectionKindFromNode(node));
   }
+
+  function canCreateMongoCollectionNode(node: TreeNode): boolean {
+    return node.type === "mongo-db" && !!node.database && usesAnyMongoDriver(node);
+  }
+
+  const canCreateMongoCollection = computed(() => canCreateMongoCollectionNode(activeNode.value));
 
   function canMutateElasticsearchIndexNode(node: TreeNode): boolean {
     if (!node.connectionId) return false;
@@ -239,7 +250,7 @@ export function useSidebarDatabaseSpecificMutationRuntime(options: SidebarDataba
           }
         } catch (error) {
           connectionStore.removeTreeNode(node.id);
-          toast(t("contextMenu.objectDropRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
+          toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
         }
       },
       onError: (error) => {
@@ -293,6 +304,45 @@ export function useSidebarDatabaseSpecificMutationRuntime(options: SidebarDataba
       },
       onError: (error) => {
         cloneMongoCollectionError.value = translateBackendError(t, errorMessage(error));
+      },
+    });
+  }
+
+  function prepareCreateMongoCollectionDialog() {
+    createMongoCollectionName.value = "";
+    createMongoCollectionError.value = "";
+    createMongoCollectionLoading.value = false;
+    showCreateMongoCollectionDialog.value = true;
+  }
+
+  async function confirmCreateMongoCollection() {
+    const node = sidebarFormTarget.value ?? activeNode.value;
+    const connectionId = node.connectionId;
+    const database = node.database;
+    // Collection names are identifiers: keep them exactly as entered, only reject empty input.
+    const collectionName = createMongoCollectionName.value;
+    if (!canCreateMongoCollectionNode(node) || !connectionId || !database || !collectionName) return;
+
+    createMongoCollectionError.value = "";
+    await runMongoSidebarMutation({
+      connection: connectionStore.getConfig(connectionId),
+      database,
+      reviewText: mongoCreateCollectionPreview(database, collectionName),
+      source: t("production.sourceSidebar"),
+      loading: createMongoCollectionLoading,
+      beforeExecute: () => connectionStore.ensureConnected(connectionId),
+      execute: () => api.mongoCreateCollection(connectionId, database, collectionName),
+      onSuccess: async () => {
+        toast(t("contextMenu.createCollectionSuccess", { name: collectionName }), 3000);
+        showCreateMongoCollectionDialog.value = false;
+        try {
+          await connectionStore.loadMongoCollections(connectionId, database);
+        } catch (error) {
+          toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
+        }
+      },
+      onError: (error) => {
+        createMongoCollectionError.value = translateBackendError(t, errorMessage(error));
       },
     });
   }
@@ -1303,6 +1353,14 @@ export function useSidebarDatabaseSpecificMutationRuntime(options: SidebarDataba
     cloneMongoCollectionName,
     cloneMongoCollectionError,
     cloneMongoCollectionLoading,
+    canCreateMongoCollectionNode,
+    canCreateMongoCollection,
+    prepareCreateMongoCollectionDialog,
+    confirmCreateMongoCollection,
+    showCreateMongoCollectionDialog,
+    createMongoCollectionName,
+    createMongoCollectionError,
+    createMongoCollectionLoading,
     mongoIndexNameForNode,
     canDropMongoIndexNode,
     canDropMongoIndex,

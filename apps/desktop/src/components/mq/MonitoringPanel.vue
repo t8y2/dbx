@@ -621,10 +621,11 @@ onUnmounted(() => {
       </div>
 
       <div class="stats-section">
-        <div class="monitoring-message-heading">
+        <div class="section-title-row">
+          <h4>{{ t("mqMessages.messageList") }}</h4>
           <button type="button" class="btn-sm" @click="emit('navigate-tab', { tab: 'messages', topic })">{{ t("mqMessages.queryTitle") }}</button>
         </div>
-        <MessageBrowser :connection-id="connectionId" :topic="getTopicRef()" mq-system-kind="kafka" appearance="monitoring" />
+        <MessageBrowser :connection-id="connectionId" :topic="getTopicRef()" mq-system-kind="kafka" appearance="monitoring" kafka-table />
       </div>
     </div>
 
@@ -1492,14 +1493,6 @@ onUnmounted(() => {
 .health-badge.unavailable {
   background: color-mix(in srgb, var(--monitor-muted) 8%, transparent);
   color: var(--monitor-muted);
-}
-
-.monitoring-message-heading {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  margin-bottom: 12px;
 }
 
 @keyframes monitor-spin {

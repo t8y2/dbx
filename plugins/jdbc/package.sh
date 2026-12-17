@@ -8,7 +8,11 @@ ZIP_PATH="$ROOT/dist/dbx-jdbc-plugin-$VERSION.zip"
 LATEST_ZIP_PATH="$ROOT/dist/dbx-jdbc-plugin-latest.zip"
 
 cd "$ROOT"
-./gradlew -q shadowJar -x test
+# -Dorg.gradle.internal.repository.* retries dependency resolution when
+# Maven Central rate-limits CI builds instead of failing the release job.
+./gradlew -q shadowJar -x test \
+  -Dorg.gradle.internal.repository.max.retries=3 \
+  -Dorg.gradle.internal.repository.initial.delay=250
 
 rm -rf "$PACKAGE_DIR" "$ZIP_PATH" "$LATEST_ZIP_PATH"
 mkdir -p "$PACKAGE_DIR/bin" "$PACKAGE_DIR/lib"

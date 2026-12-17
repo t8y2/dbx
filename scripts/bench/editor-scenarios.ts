@@ -33,7 +33,7 @@ const api = {
     const count = options.count ?? 1;
     const pinia = createPinia();
     setActivePinia(pinia);
-    Object.assign(useSettingsStore().editorSettings, { showStatementRunButtons: true, showCurrentStatementFrame: true, showInsertValueHints: true, sqlSemanticDiagnosticsEnabled: true, completionTriggerMode: "positional" });
+    Object.assign(useSettingsStore().editorSettings, { showStatementRunButtons: true, showCurrentStatementFrame: true, showInsertValueHints: true, sqlSemanticDiagnosticsMode: "enabled", sqlSemanticDiagnosticsEnabled: true, completionTriggerMode: "positional" });
     const stop = longTasks();
     const startedAt = performance.now();
     for (let index = 0; index < count; index++) {

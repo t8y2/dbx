@@ -14,6 +14,8 @@ import { PLUGIN_CONNECTIONS_CAPABILITY, PLUGIN_CONNECTIONS_READ_PERMISSION, PLUG
 import { requirePluginConnectionEditFields } from "@/lib/connection/pluginConnectionEdit";
 import { floatingWindowLabel } from "@/lib/app/windowContext";
 import { parseFloatingWindowRequest, type FloatingRect, type OpenFloatingWindowRequest, type OpenFloatingWindowResult } from "@/lib/plugins/pluginFloatingWindow";
+import { declaresAnyObservationPermission, pluginObservationPermission } from "./pluginObservation";
+import type { PluginHostObservationEvent, PluginHostObservationGap } from "@/types/pluginObservation";
 
 const PLUGIN_MESSAGE_SOURCE = "dbx-plugin";
 const HOST_MESSAGE_SOURCE = "dbx-host";
@@ -316,6 +318,8 @@ export interface PluginHostBridgeApi {
   closeFileHandle?(pluginId: string, handleId: string): Promise<void>;
   /** Whether this host receives OS file drops on the plugin's behalf (desktop only). */
   receiveOsDrops?: boolean;
+  /** Whether this host can subscribe to host observation events; presence gates the `observations` capability. */
+  subscribeHostObservations?(onEvent: (event: PluginHostObservationEvent) => void, onGap?: (gap: PluginHostObservationGap) => void): Promise<() => void> | (() => void);
   /** Persistent per-plugin key-value storage for sandboxed UIs; resolves null when the key is unset. */
   storageGet?(pluginId: string, key: string): Promise<unknown>;
   storageSet?(pluginId: string, key: string, value: unknown): Promise<void>;
@@ -553,6 +557,10 @@ export class PluginHostBridge {
         },
         [PLUGIN_CONNECTIONS_CAPABILITY]: !!this.api.listConnections || !!this.api.listAllConnections,
         [PLUGIN_CONNECTION_EDIT_CAPABILITY]: !!this.api.connectionEditor && this.hasPermission(PLUGIN_CONNECTION_EDIT_PERMISSION),
+        // Host observation bus: advertised only to a plugin that declared a
+        // host.observe:* permission on a host that can subscribe; each event is
+        // still filtered by the matching permission in forwardObservation.
+        observations: !!this.api.subscribeHostObservations && declaresAnyObservationPermission(this.plugin.manifest.permissions),
       },
       context: snapshotPluginWorkbenchContext(this.context),
     });
@@ -624,6 +632,45 @@ export class PluginHostBridge {
     if (!target) return;
     const buffer = base64ToBytes(event.dataBase64);
     target.postMessage({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "binary", channel: event.channel, data: buffer }, "*", [buffer]);
+  }
+
+  /**
+   * Forward one host observation event when the workbench plugin declared the
+   * matching `host.observe:*` permission. Unknown kinds are dropped (fail
+   * closed) so a future kind without a mapping cannot leak through.
+   */
+  forwardObservation(event: PluginHostObservationEvent): void {
+    const permission = pluginObservationPermission(event.kind);
+    if (!permission || !this.hasPermission(permission)) return;
+    this.post({
+      source: HOST_MESSAGE_SOURCE,
+      version: BRIDGE_VERSION,
+      type: "hostevent",
+      id: event.id,
+      kind: event.kind,
+      tsMs: event.tsMs,
+      connectionId: event.connectionId,
+      database: event.database,
+      payload: event.payload,
+    });
+  }
+
+  /**
+   * Forward an explicit drop notice from the host observation bus.
+   *
+   * Gaps are stream-level: the drop happens before the per-category filter, so
+   * any plugin that declared a `host.observe:*` permission receives them,
+   * regardless of which categories it subscribed to. Consumers must count
+   * drops from this signal, never from `id` gaps.
+   */
+  forwardObservationGap(gap: PluginHostObservationGap): void {
+    if (!declaresAnyObservationPermission(this.plugin.manifest.permissions)) return;
+    this.post({
+      source: HOST_MESSAGE_SOURCE,
+      version: BRIDGE_VERSION,
+      type: "hosteventgap",
+      skipped: gap.skipped,
+    });
   }
 
   /** Tell the plugin whether an OS-level file drag is currently over its workbench. */
@@ -1223,9 +1270,16 @@ export interface PluginSandboxOptions {
 export function pluginSandboxDocument(html: string, permissions?: readonly string[], theme?: PluginBridgeTheme, options?: PluginSandboxOptions): string {
   const networkOrigins = pluginNetworkOrigins(permissions);
   const connectSrc = networkOrigins.length > 0 ? `connect-src ${networkOrigins.join(" ")};` : "connect-src 'none';";
+  // `form-action` does not inherit from `default-src`, so it is pinned to 'none'
+  // explicitly: `allow-forms` restores `submit` dispatch for plugin `<form>`s
+  // (handlers call `preventDefault()`), but a navigating submission must never
+  // leave the document. Declared `host.network:` origins live in `connect-src`
+  // only (CORS-governed fetch); mirroring them into `form-action` would allow
+  // non-CORS cross-origin form POSTs and real iframe navigation.
+  const formAction = "form-action 'none';";
   const assetSource = pluginAssetCspSource(options?.baseUrl);
   const scriptSrc = options?.allowUnsafeEval ? "script-src 'unsafe-inline' 'unsafe-eval'" : "script-src 'unsafe-inline'";
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${scriptSrc} blob:${assetSource}; style-src 'unsafe-inline' blob:; img-src data: blob:${assetSource}; font-src data: blob:${assetSource}; ${connectSrc} media-src data: blob:${assetSource};">`;
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${scriptSrc} blob:${assetSource}; style-src 'unsafe-inline' blob:; img-src data: blob:${assetSource}; font-src data: blob:${assetSource}; ${connectSrc} ${formAction} media-src data: blob:${assetSource};">`;
   // <base> must precede relative URLs resolved from the srcdoc itself (such as
   // inlined CSS url() references), so it leads the injection.
   const base = options?.baseUrl && assetSource ? `<base href="${escapeHtmlAttribute(options.baseUrl)}">` : "";
@@ -1364,7 +1418,7 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
     .replace(/\u2029/g, "\\u2029");
   return `(() => {
     const pending = new Map();
-    const listeners = { event: new Set(), binary: new Set(), init: new Set(), context: new Set(), filedrop: new Set(), dragstate: new Set(), close: new Set() };
+    const listeners = { event: new Set(), binary: new Set(), init: new Set(), context: new Set(), filedrop: new Set(), dragstate: new Set(), close: new Set(), hostevent: new Set(), hosteventgap: new Set() };
     let sequence = 0;
     let contributionId;
     let context;
@@ -1624,6 +1678,8 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
       }),
       onEvent: (listener) => { listeners.event.add(listener); return () => listeners.event.delete(listener); },
       onBinary: (listener) => { listeners.binary.add(listener); return () => listeners.binary.delete(listener); },
+      onHostEvent: (listener) => { listeners.hostevent.add(listener); return () => listeners.hostevent.delete(listener); },
+      onHostGap: (listener) => { listeners.hosteventgap.add(listener); return () => listeners.hosteventgap.delete(listener); },
       onContext: (listener) => { listeners.context.add(listener); return () => listeners.context.delete(listener); },
       onInit: (listener) => { listeners.init.add(listener); if (context !== undefined) listener(context); return () => listeners.init.delete(listener); },
       // §8.3 workbench/close handshake: the host sends workbench/close before
@@ -1674,6 +1730,21 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         const payload = { channel: message.channel, data: message.data ? new Uint8Array(message.data) : new Uint8Array(0) };
         listeners.binary.forEach((listener) => listener(payload));
         document.dispatchEvent(new CustomEvent('dbx-plugin-binary', { detail: payload }));
+      } else if (message.type === 'hostevent') {
+        const observation = {
+          id: typeof message.id === 'number' ? message.id : 0,
+          kind: typeof message.kind === 'string' ? message.kind : '',
+          tsMs: typeof message.tsMs === 'number' ? message.tsMs : Date.now(),
+          connectionId: typeof message.connectionId === 'string' ? message.connectionId : undefined,
+          database: typeof message.database === 'string' ? message.database : undefined,
+          payload: message.payload,
+        };
+        listeners.hostevent.forEach((listener) => listener(observation));
+        document.dispatchEvent(new CustomEvent('dbx-plugin-host-event', { detail: observation }));
+      } else if (message.type === 'hosteventgap') {
+        const gap = { skipped: typeof message.skipped === 'number' ? message.skipped : 0 };
+        listeners.hosteventgap.forEach((listener) => listener(gap));
+        document.dispatchEvent(new CustomEvent('dbx-plugin-host-gap', { detail: gap }));
       } else if (message.type === 'filedrop') {
         const files = Array.isArray(message.files) ? message.files : [];
         const position = (message.position && typeof message.position.x === 'number' && typeof message.position.y === 'number')

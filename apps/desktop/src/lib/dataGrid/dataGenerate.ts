@@ -106,8 +106,8 @@ export interface GeneratorParams {
   // range
   start?: string;
   end?: string;
-  min?: number;
-  max?: number;
+  min?: number | string;
+  max?: number | string;
   // text
   minLength?: number;
   maxLength?: number;
@@ -119,10 +119,10 @@ export interface GeneratorParams {
   weekdayMode?: "all" | "weekday" | "custom";
   weekdays?: number[];
   // sequence
-  startValue?: number;
-  increment?: number;
-  sequenceMin?: number;
-  sequenceMax?: number;
+  startValue?: number | string;
+  increment?: number | string;
+  sequenceMin?: number | string;
+  sequenceMax?: number | string;
   sequenceCycle?: boolean;
   // enum
   values?: string;
@@ -200,18 +200,15 @@ export interface GeneratedSqlExpression {
   display: string;
 }
 
-export interface ColumnGenerateConfig {
+export interface ColumnGenerateConfig extends ColumnAttrs {
   columnName: string;
-  dataType: string;
   rowCount: number;
   generatorKey?: string;
   generatorLabel?: string;
   generatorCategory?: string;
   generatorCategoryLabel?: string;
   generatorParams?: GeneratorParams;
-  isAutoIncrement?: boolean;
   isTag?: boolean;
-  columnDefault?: string | null;
 }
 
 export interface TableGenerateConfig {
@@ -1307,6 +1304,7 @@ export function findGeneratorKey(columnName: string, dataType: string, isAutoInc
 
 export interface ColumnAttrs {
   dataType: string;
+  isPrimaryKey?: boolean;
   isAutoIncrement?: boolean;
   columnDefault?: string | null;
   numericPrecision?: number | null;
@@ -1315,6 +1313,77 @@ export interface ColumnAttrs {
   /// True when a single-column unique constraint (primary key or unique index)
   /// covers this column on the target table.
   uniqueConstraint?: boolean;
+}
+
+function oracleCharacterLimit(attrs: ColumnAttrs, databaseType?: DatabaseType) {
+  const match = /^\s*(n?(?:varchar2?|char))\s*(?:\(\s*(\d+)\s*(byte|char)?\s*\))?\s*$/i.exec(attrs.dataType);
+  if (!match) return null;
+  const type = match[1].toLowerCase();
+  const unit = match[3]?.toLowerCase();
+  if (!unit && !type.endsWith("2") && databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return null;
+  const length = attrs.characterMaximumLength && attrs.characterMaximumLength > 0 ? attrs.characterMaximumLength : Number(match[2]);
+  if (!(length > 0)) return null;
+  // Older Oracle metadata may omit the unit. Use the conservative byte budget
+  // for regular character columns, never for NCHAR/NVARCHAR2 or explicit CHAR.
+  return { length, bytes: unit !== "char" && !type.startsWith("n") };
+}
+
+function fitCharacterValue(value: string, limit: { length: number; bytes: boolean }): string {
+  if (!limit.bytes && value.length <= limit.length) return value;
+  let remaining = limit.length;
+  let end = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    const width = !limit.bytes || code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+    if (width > remaining) break;
+    remaining -= width;
+    end += char.length;
+  }
+  // An empty string is NULL in Oracle. A single multibyte character may
+  // already exceed the budget of a non-null VARCHAR2(1 BYTE).
+  return end === 0 && value.length > 0 ? "X" : value.slice(0, end);
+}
+
+function oracleNumberShape(attrs: ColumnAttrs, databaseType?: DatabaseType) {
+  // Bounding by NUMBER(p,s) is an Oracle-family rule. Snowflake and Dameng report NUMBER too,
+  // and their columns keep the generic defaults below.
+  if (databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return null;
+  const match = /^\s*number\s*(?:\(\s*(\d+|\*)\s*(?:,\s*(-?\d+)\s*)?\))?\s*$/i.exec(attrs.dataType);
+  if (!match) return null;
+  const precision = attrs.numericPrecision || Number(match[1]);
+  if (!Number.isInteger(precision) || precision < 1 || precision > 38) return null;
+  const scale = attrs.numericScale ?? Number(match[2] ?? 0);
+  return Number.isInteger(scale) && scale >= -84 && scale <= 127 ? { precision, scale } : null;
+}
+
+function constrainOracleNumber(params: GeneratorParams, { precision, scale }: { precision: number; scale: number }): GeneratorParams {
+  // Bound the random range, not the sampled value: clipping samples to 9
+  // would make almost every value from an old 0..127 profile the same.
+  const decimals = params.numberType === "integer" ? 0 : Math.max(0, Math.min(100, scale, params.decimalPlaces ?? scale));
+  // Keep wide integer bounds exact. For fractions stay below the next power
+  // of ten even when JS would round a long run of nines up to it.
+  const integerDigits = precision - scale;
+  const digits = Math.min(integerDigits + decimals, 15);
+  let limit: number | bigint = 0;
+  if (decimals === 0 && integerDigits > 0) {
+    limit = BigInt("9".repeat(Math.min(precision, integerDigits)) + "0".repeat(Math.max(0, -scale)));
+  } else if (digits > 0) {
+    limit = Number(`${"9".repeat(digits)}e${integerDigits - digits}`);
+  }
+  const bound = (input: number | string | undefined, fallback: number) => {
+    const parsed = parseNumericInput(input);
+    const n = parsed?.value ?? fallback;
+    if (n >= -limit && n <= limit) return parsed ? input : fallback;
+    const capped = n < 0 ? -limit : limit;
+    return typeof capped === "bigint" && !Number.isSafeInteger(Number(capped)) ? String(capped) : Number(capped);
+  };
+  return {
+    ...params,
+    min: bound(params.min, 0),
+    max: bound(params.max, 1000),
+    numberType: decimals > 0 ? "decimal" : "integer",
+    decimalPlaces: decimals > 0 ? decimals : undefined,
+  };
 }
 
 /// Generators that already produce a distinct value per row, so an extra
@@ -1334,18 +1403,18 @@ const INHERENTLY_UNIQUE_GENERATORS = new Set(["sequence", "uuid"]);
  * `sequence` / `uuid` already emit a distinct value per row, so the extra
  * bookkeeping stays off for them.
  */
-export function defaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string): GeneratorParams {
-  const params = buildDefaultGeneratorParams(_columnName, attrs, generatorKey);
+export function defaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string, databaseType?: DatabaseType): GeneratorParams {
+  const params = buildDefaultGeneratorParams(_columnName, attrs, generatorKey, databaseType);
   if (attrs.uniqueConstraint && !INHERENTLY_UNIQUE_GENERATORS.has(generatorKey)) params.unique = true;
   return params;
 }
 
-function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string): GeneratorParams {
+function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, generatorKey: string, databaseType?: DatabaseType): GeneratorParams {
   const params: GeneratorParams = {};
   const type = attrs.dataType.toLowerCase();
   const precision = attrs.numericPrecision ?? null;
   const scale = attrs.numericScale ?? null;
-  const charLen = attrs.characterMaximumLength ?? null;
+  const charLen = oracleCharacterLimit(attrs)?.length ?? attrs.characterMaximumLength ?? null;
   if (!attrs.isAutoIncrement && generatedDefaultValue(attrs.columnDefault, attrs.dataType) !== undefined) {
     params.includeDefault = false;
     params.defaultPercent = 100;
@@ -1358,6 +1427,8 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
   }
 
   if (generatorKey === "number") {
+    const shape = oracleNumberShape(attrs, databaseType);
+    if (shape) return constrainOracleNumber({ ...params, min: 0, max: 999999 }, shape);
     const isDecimal = type.includes("decimal") || type.includes("numeric") || type.includes("float") || type.includes("double") || type === "real";
     const col = _columnName.toLowerCase();
     const isAmount = /price|amount|total|cost|fee|balance|salary|income|revenue|tax|discount|money|payment|price/i.test(col);
@@ -1477,6 +1548,16 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
       params.maxLength = 20;
       return params;
     }
+    const baseType = normalizeColumnDataType(type);
+    if (attrs.isPrimaryKey && (baseType.includes("char") || baseType.includes("text") || baseType === "clob")) {
+      const typeLength = Number(/\(\s*(\d+)(?:\s+(?:char|byte))?\s*\)/.exec(type)?.[1]);
+      const declaredLength = charLen && charLen > 0 ? charLen : typeLength;
+      const length = declaredLength > 0 ? Math.min(declaredLength, 32) : 32;
+      params.textFormat = "hex";
+      params.minLength = length;
+      params.maxLength = length;
+      return params;
+    }
     if (charLen !== null && charLen > 0) {
       const effectiveLen = Math.min(charLen, 2000);
       if (effectiveLen <= 20) {
@@ -1531,7 +1612,21 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
 
   if (generatorKey === "enum") {
     const normalizedType = normalizeColumnDataType(attrs.dataType);
-    const isNum = normalizedType.includes("int") || normalizedType.includes("bool") || /^bit\b/.test(normalizedType) || normalizedType.includes("decimal") || normalizedType.includes("numeric") || normalizedType.includes("float") || normalizedType.includes("double") || normalizedType === "real";
+    const shape = oracleNumberShape(attrs, databaseType);
+    if (shape && shape.scale >= shape.precision) {
+      params.values = `0\n${10 ** -shape.scale}`;
+      return params;
+    }
+    const isNum =
+      normalizedType === "number" ||
+      normalizedType.includes("int") ||
+      normalizedType.includes("bool") ||
+      /^bit\b/.test(normalizedType) ||
+      normalizedType.includes("decimal") ||
+      normalizedType.includes("numeric") ||
+      normalizedType.includes("float") ||
+      normalizedType.includes("double") ||
+      normalizedType === "real";
     const isBoolType = isBooleanColumnType(attrs.dataType);
     const isBoolName = /^(is|has|had|can|did|enable|disable|allow|use|visible|deleted|active|flag)[_-]?/i.test(_columnName);
     if (isBoolType || (isNum && isBoolName)) {
@@ -1698,17 +1793,182 @@ export function getGeneratorCategoryAndLabel(key: string): { category: string; c
   return { category: "general", categoryLabel: "通用", label: key };
 }
 
-export function generateValue(columnName: string, dataType: string, generatorKey: string | undefined, rowIndex: number, params?: GeneratorParams, columnDefault?: string | null): unknown {
-  // null / default overrides
-  if (params?.includeNull && params.nullPercent && Math.random() * 100 < params.nullPercent) return null;
-  const defaultValue = generatedDefaultValue(columnDefault, dataType);
-  if (defaultValue !== undefined) {
-    const includeDefault = params?.includeDefault ?? false;
-    const defaultPercent = params?.defaultPercent ?? 100;
-    if (includeDefault && defaultPercent > 0 && Math.random() * 100 < defaultPercent) return defaultValue;
+type NumericInput = { readonly integer: true; readonly value: bigint } | { readonly integer: false; readonly value: number };
+
+const MAX_EXACT_NUMERIC_INPUT_DIGITS = 10000;
+
+function parseExactDecimalInteger(text: string): bigint | undefined {
+  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i.exec(text);
+  if (!match) return undefined;
+  const [, sign, integerPart = "", fractionPart = "", leadingFraction = "", exponentText] = match;
+  const fractional = integerPart ? fractionPart : leadingFraction;
+  const digits = `${integerPart}${fractional}`.replace(/^0+/, "");
+  if (!digits) return 0n;
+  const exponent = exponentText ? Number(exponentText) : 0;
+  if (!Number.isSafeInteger(exponent)) return undefined;
+  const shift = exponent - fractional.length;
+  let integerDigits: string;
+  if (shift >= 0) {
+    if (digits.length + shift > MAX_EXACT_NUMERIC_INPUT_DIGITS) return undefined;
+    integerDigits = digits + "0".repeat(shift);
+  } else {
+    const fractionalZeros = -shift;
+    if (fractionalZeros >= digits.length || !/^0+$/.test(digits.slice(-fractionalZeros))) return undefined;
+    integerDigits = digits.slice(0, -fractionalZeros);
+  }
+  const value = BigInt(integerDigits);
+  return sign === "-" ? -value : value;
+}
+
+function parseNumericInput(value: number | string | undefined): NumericInput | undefined {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return undefined;
+    if (Number.isInteger(value)) return { integer: true, value: BigInt(value) };
+    return { integer: false, value };
+  }
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) return undefined;
+  const exactInteger = parseExactDecimalInteger(trimmed);
+  if (exactInteger !== undefined) return { integer: true, value: exactInteger };
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric)) return undefined;
+  return { integer: false, value: numeric };
+}
+
+function numericInputAsNumber(parsed: NumericInput): number {
+  return parsed.integer ? Number(parsed.value) : parsed.value;
+}
+
+export function numericInputValueAsNumber(value: number | string | undefined, fallback: number): number {
+  const parsed = parseNumericInput(value);
+  return parsed === undefined ? fallback : numericInputAsNumber(parsed);
+}
+
+function positiveModulo(value: bigint, divisor: bigint): bigint {
+  return ((value % divisor) + divisor) % divisor;
+}
+
+function generatedIntegerValue(value: bigint): number | bigint {
+  return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value;
+}
+
+/** Returns the next exact integer sequence start for an integer query value. */
+export function nextIntegerSequenceStart(value: unknown): number | string {
+  let next: bigint | undefined;
+  if (typeof value === "bigint") next = value + 1n;
+  else if (typeof value === "number" && Number.isSafeInteger(value)) next = BigInt(value) + 1n;
+  else if (typeof value === "string") {
+    const integer = parseExactDecimalInteger(value.trim());
+    if (integer !== undefined) next = integer + 1n;
+  }
+  if (next === undefined) return 1;
+  return next >= BigInt(Number.MIN_SAFE_INTEGER) && next <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(next) : next.toString();
+}
+
+function randomBigIntBelow(limit: bigint): bigint {
+  const bits = limit.toString(2).length;
+  const firstBits = bits % 30 || 30;
+  while (true) {
+    let value = BigInt(Math.floor(Math.random() * 2 ** firstBits));
+    for (let remaining = bits - firstBits; remaining > 0; remaining -= 30) {
+      value = (value << 30n) + BigInt(Math.floor(Math.random() * 2 ** 30));
+    }
+    if (value < limit) return value;
+  }
+}
+
+/** Generates a uniformly distributed integer, keeping arbitrarily large integer bounds exact. */
+export function generateRandomInteger(minimumInput: number | string | undefined, maximumInput: number | string | undefined): number | bigint {
+  const minimum = parseNumericInput(minimumInput) ?? { integer: true as const, value: 1n };
+  const maximum = parseNumericInput(maximumInput) ?? { integer: true as const, value: 1000n };
+  if (minimum.integer && maximum.integer) {
+    const minValue = minimum.value;
+    const maxValue = maximum.value;
+    if (minValue >= BigInt(Number.MIN_SAFE_INTEGER) && maxValue <= BigInt(Number.MAX_SAFE_INTEGER)) {
+      return randInt(Number(minValue), Number(maxValue));
+    }
+    const range = maxValue - minValue + 1n;
+    if (range <= 0n) return generatedIntegerValue(minValue);
+    return generatedIntegerValue(minValue + randomBigIntBelow(range));
+  }
+  return randInt(numericInputAsNumber(minimum), numericInputAsNumber(maximum));
+}
+
+/** Generates a decimal using the same numeric-input normalization as integer generation. */
+export function generateRandomDecimal(minimumInput: number | string | undefined, maximumInput: number | string | undefined, decimals: number): number {
+  return randDecimal(numericInputValueAsNumber(minimumInput, 1), numericInputValueAsNumber(maximumInput, 1000), decimals);
+}
+
+/** Calculates a sequence value exactly for integer inputs while preserving decimal-sequence compatibility. */
+export function generateSequenceValue(rowIndex: number, params?: GeneratorParams): number | bigint {
+  const start = parseNumericInput(params?.startValue) ?? { integer: true as const, value: 1n };
+  const increment = parseNumericInput(params?.increment) ?? { integer: true as const, value: 1n };
+  const minimum = parseNumericInput(params?.sequenceMin);
+  const maximum = parseNumericInput(params?.sequenceMax);
+  const exactInteger = [start, increment, minimum, maximum].every((value) => value === undefined || value.integer);
+
+  if (!exactInteger) {
+    const startNumber = numericInputAsNumber(start);
+    const incrementNumber = numericInputAsNumber(increment);
+    let value = startNumber + rowIndex * incrementNumber;
+    if (minimum !== undefined && maximum !== undefined && params?.sequenceCycle) {
+      const minNumber = numericInputAsNumber(minimum);
+      const maxNumber = numericInputAsNumber(maximum);
+      const range = maxNumber - minNumber + 1;
+      value = minNumber + ((((value - minNumber) % range) + range) % range);
+    } else if (minimum !== undefined && value < numericInputAsNumber(minimum)) {
+      value = numericInputAsNumber(minimum);
+    } else if (maximum !== undefined && value > numericInputAsNumber(maximum)) {
+      value = numericInputAsNumber(maximum);
+    }
+    return value;
   }
 
-  const key = generatorKey ?? findGeneratorKey(columnName, dataType);
+  let value = start.value as bigint;
+  value += BigInt(rowIndex) * (increment.value as bigint);
+  const minValue = minimum?.value as bigint | undefined;
+  const maxValue = maximum?.value as bigint | undefined;
+  if (minValue !== undefined && maxValue !== undefined && params?.sequenceCycle && maxValue >= minValue) {
+    const range = maxValue - minValue + 1n;
+    value = minValue + positiveModulo(value - minValue, range);
+  } else if (minValue !== undefined && value < minValue) {
+    value = minValue;
+  } else if (maxValue !== undefined && value > maxValue) {
+    value = maxValue;
+  }
+  return generatedIntegerValue(value);
+}
+
+export function generateValue(columnName: string, dataType: string, generatorKey: string | undefined, rowIndex: number, params?: GeneratorParams, columnDefault?: string | null, databaseType?: DatabaseType): unknown {
+  return createColumnGenerator({ columnName, dataType, generatorKey, generatorParams: params, columnDefault }, databaseType)(rowIndex);
+}
+
+// Resolve constraints once per column for both preview and streamed inserts.
+// Saved profiles and reset generator settings can predate the current defaults.
+function createColumnGenerator(column: Omit<ColumnGenerateConfig, "rowCount">, databaseType?: DatabaseType) {
+  const { columnName, dataType } = column;
+  const key = column.generatorKey ?? findGeneratorKey(columnName, dataType);
+  const shape = key === "number" ? oracleNumberShape(column, databaseType) : null;
+  let params = shape ? constrainOracleNumber(column.generatorParams ?? {}, shape) : column.generatorParams;
+  const limit = oracleCharacterLimit(column, databaseType);
+  if (limit && key === "text") {
+    const maxLength = Math.min(params?.maxLength ?? 500, limit.length);
+    const minLength = Math.min(params?.minLength ?? 50, maxLength);
+    // The handful of sample paragraphs share too few prefixes for short unique columns.
+    const textFormat = params?.textFormat ?? (params?.unique ? "alphanumeric" : "lorem");
+    params = { ...params, minLength, maxLength, textFormat };
+  }
+  const defaultValue = generatedDefaultValue(column.isAutoIncrement ? null : column.columnDefault, dataType);
+  return (rowIndex: number) => {
+    if (params?.includeNull && params.nullPercent && Math.random() * 100 < params.nullPercent) return null;
+    if (defaultValue !== undefined && params?.includeDefault && Math.random() * 100 < (params.defaultPercent ?? 100)) return defaultValue;
+    const value = generateColumnValue(columnName, dataType, key, rowIndex, params);
+    return limit && typeof value === "string" ? fitCharacterValue(value, limit) : value;
+  };
+}
+
+function generateColumnValue(columnName: string, dataType: string, key: string, rowIndex: number, params?: GeneratorParams): unknown {
   if ((key === "date" || key === "datetime") && rowIndex === 0) {
     console.log("[dbx:gen] col=%s key=%s start=%j end=%j allDay=%j", columnName, key, params?.start, params?.end, params?.allDay);
   }
@@ -1717,23 +1977,12 @@ export function generateValue(columnName: string, dataType: string, generatorKey
     const min = params?.min ?? 1;
     const max = params?.max ?? 1000;
     if (params?.numberType === "decimal") {
-      return randDecimal(min, max, params.decimalPlaces ?? 2);
+      return generateRandomDecimal(min, max, params.decimalPlaces ?? 2);
     }
-    return randInt(min, max);
+    return generateRandomInteger(min, max);
   }
   if (key === "sequence") {
-    const start = params?.startValue ?? 1;
-    const inc = params?.increment ?? 1;
-    let val = start + rowIndex * inc;
-    if (params?.sequenceMin !== undefined && params?.sequenceMax !== undefined && params?.sequenceCycle) {
-      const range = params.sequenceMax - params.sequenceMin + 1;
-      val = params.sequenceMin + ((((val - params.sequenceMin) % range) + range) % range);
-    } else if (params?.sequenceMin !== undefined && val < params.sequenceMin) {
-      val = params.sequenceMin;
-    } else if (params?.sequenceMax !== undefined && val > params.sequenceMax) {
-      val = params.sequenceMax;
-    }
-    return val;
+    return generateSequenceValue(rowIndex, params);
   }
   if (key === "datetime") {
     const start = params?.start ? parseLocalDate(params.start) : new Date("2020-01-01");
@@ -1849,7 +2098,7 @@ export function generateValue(columnName: string, dataType: string, generatorKey
     return params?.uuidHyphens !== false ? uuid.join("-") : uuid.join("");
   }
   if (key === "foreign_key") {
-    return randInt(params?.min ?? 1, params?.max ?? 500);
+    return randInt(numericInputValueAsNumber(params?.min, 1), numericInputValueAsNumber(params?.max, 500));
   }
   if (key === "image") return `0x${Array.from({ length: 16 }, () => randInt(0, 255).toString(16).padStart(2, "0")).join("")}`;
   if (key === "regex") {
@@ -1903,7 +2152,7 @@ function formatOracleTemporalValue(value: string, dataType: string): string | nu
 export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType, dataType?: string): string {
   if (isGeneratedSqlExpression(value)) return value.sql;
   if (value === null || value === undefined) return "NULL";
-  if (typeof value === "number") return String(value);
+  if (typeof value === "number" || typeof value === "bigint") return String(value);
   if (typeof value === "boolean") return value ? "1" : "0";
   const stringValue = String(value);
   const bitLiteral = formatBitStringLiteral(stringValue, databaseType, dataType);
@@ -1990,6 +2239,7 @@ function generatedValueIdentity(value: unknown): string {
   if (value === null) return "null";
   if (value === undefined) return "undefined";
   if (typeof value === "number") return `number:${value}`;
+  if (typeof value === "bigint") return `bigint:${value}`;
   if (typeof value === "boolean") return `boolean:${value}`;
   if (typeof value === "string") return `string:${value}`;
   return `${typeof value}:${JSON.stringify(value)}`;
@@ -2041,6 +2291,7 @@ export interface TableGenerateChunkState {
   readonly targetTable: string;
   readonly columnList: string;
   readonly insertPrefix: string;
+  readonly generators: ((rowIndex: number) => unknown)[];
   readonly uniqueValues: (Set<string> | null)[];
   readonly tagValues: Map<string, unknown>;
   nextIndex: number;
@@ -2061,6 +2312,7 @@ export function createTableGenerateState(config: TableGenerateConfig, databaseTy
     targetTable,
     columnList,
     insertPrefix: `INSERT INTO ${targetTable} (${columnList}) VALUES`,
+    generators: config.columns.map((column) => createColumnGenerator(column, databaseType)),
     uniqueValues: config.columns.map((column) => (column.generatorParams?.unique ? new Set<string>() : null)),
     tagValues: new Map<string, unknown>(),
     nextIndex: 0,
@@ -2083,7 +2335,7 @@ export function generateTableRowsChunk(config: TableGenerateConfig, state: Table
         const seen = state.uniqueValues[columnIndex]!;
         let found = false;
         for (let attempt = 0; attempt < MAX_UNIQUE_GENERATION_ATTEMPTS; attempt++) {
-          value = generateValue(col.columnName, col.dataType, col.generatorKey, i, col.generatorParams, col.isAutoIncrement ? null : col.columnDefault);
+          value = state.generators[columnIndex](i);
           const identity = generatedValueIdentity(value);
           if (!seen.has(identity)) {
             seen.add(identity);
@@ -2095,7 +2347,7 @@ export function generateTableRowsChunk(config: TableGenerateConfig, state: Table
           throw new UniqueValueGenerationError(config.tableName, col.columnName, MAX_UNIQUE_GENERATION_ATTEMPTS);
         }
       } else {
-        value = generateValue(col.columnName, col.dataType, col.generatorKey, i, col.generatorParams, col.isAutoIncrement ? null : col.columnDefault);
+        value = state.generators[columnIndex](i);
       }
       if (state.isTdengineStable && col.isTag) {
         state.tagValues.set(col.columnName, value);

@@ -68,6 +68,7 @@ export const databaseIconColors: Readonly<Record<string, string>> = {
   questdb: "#892c6c",
   rabbitmq: "#a5551d",
   redis: "#a02321",
+  valkey: "#123678",
   redshift: "#205b98",
   rocketmq: "#a5551d",
   "rqlite.png": "#1d78a5",

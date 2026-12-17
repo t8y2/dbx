@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
-import { Activity, AlertTriangle, Database, Gauge, HardDrive, Loader2, RefreshCcw, Server, Users } from "@lucide/vue";
+import { Activity, AlertTriangle, Clock, Database, HardDrive, Loader2, RefreshCcw, Server, Users } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import { connectionIconType, serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import {
@@ -81,6 +84,15 @@ trackUiState(() => ({ refreshSeconds: refreshSeconds.value }));
 
 const connection = computed(() => connectionStore.getConfig(props.connectionId));
 const connectionName = computed(() => connection.value?.name ?? "");
+
+// Server identity in the redis/valkey dashboard header style: product artwork
+// plus a "Product Version" badge from the Xugu VERSION() scalar.
+const serverIdentity = computed(() => {
+  const info = connection.value?.database_info;
+  const name = info?.productName?.trim() || "XuguDB";
+  const versionText = version.value || info?.productVersion || "";
+  return { iconType: connectionIconType(connection.value), label: serverIdentityLabel(name, versionText) };
+});
 const supported = computed(() => connectionSupportsXuguServerDashboard(connection.value));
 const runInfoByNode = computed(() => new Map(runInfo.value.map((entry) => [entry.nodeId, entry])));
 const sessionsByNode = computed(() => new Map(sessions.value.map((entry) => [entry.nodeId, entry])));
@@ -276,7 +288,7 @@ function startAutoRefresh() {
   }, refreshSeconds.value * 1000);
 }
 
-function changeRefresh(value: string) {
+function changeRefresh(value: unknown) {
   refreshSeconds.value = Number(value);
   startAutoRefresh();
 }
@@ -291,18 +303,24 @@ onUnmounted(stopAutoRefresh);
 
 <template>
   <div class="flex h-full min-h-0 flex-col bg-background">
+    <!-- Header toolbar: server identity on the left, refresh controls on the right -->
     <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
-      <Gauge class="h-4 w-4 text-primary" />
-      <div class="truncate text-sm font-semibold">{{ t("xuguServerDashboard.title") }}</div>
-      <Badge variant="outline" class="h-5 max-w-56 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
-        <span class="hidden text-xs text-muted-foreground sm:inline">{{ version || "—" }}</span>
-        <select :value="String(refreshSeconds)" class="h-7 rounded-md border bg-background px-2 text-xs" @change="changeRefresh(($event.target as HTMLSelectElement).value)">
-          <option value="0">{{ t("xuguServerDashboard.off") }}</option>
-          <option value="5">5s</option>
-          <option value="10">10s</option>
-          <option value="30">30s</option>
-        </select>
+        <Select :model-value="String(refreshSeconds)" @update:model-value="changeRefresh">
+          <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+            <Clock class="mr-1 size-3" />
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">{{ t("xuguServerDashboard.off") }}</SelectItem>
+            <SelectItem value="5">5s</SelectItem>
+            <SelectItem value="10">10s</SelectItem>
+            <SelectItem value="30">30s</SelectItem>
+          </SelectContent>
+        </Select>
         <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loading" @click="load">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
           <RefreshCcw v-else class="h-3.5 w-3.5" />
@@ -322,11 +340,7 @@ onUnmounted(stopAutoRefresh);
         <span>{{ t("xuguServerDashboard.partialData") }}</span>
       </div>
 
-      <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <div class="rounded-lg border bg-card p-3">
-          <div class="text-xs text-muted-foreground">{{ t("xuguServerDashboard.version") }}</div>
-          <div class="mt-2 truncate text-sm font-semibold">{{ version || "—" }}</div>
-        </div>
+      <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <div class="rounded-lg border bg-card p-3">
           <div class="flex items-center gap-1.5 text-xs text-muted-foreground"><Server class="h-3.5 w-3.5" />{{ t("xuguServerDashboard.onlineNodes") }}</div>
           <div class="mt-2 text-xl font-semibold">

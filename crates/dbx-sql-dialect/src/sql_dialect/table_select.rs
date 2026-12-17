@@ -191,6 +191,17 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::Binary => {
                 (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "B")
             }
+            // MySQL protocol servers other than MySQL itself (MatrixOne, HighGo's
+            // MySQL endpoint, ...) may have no `left(json, integer)` overload: a JSON
+            // column holding a non-string scalar fails the whole preview with
+            // `invalid argument function left, bad value [JSON BIGINT]` (#16799).
+            // MySQL coerces JSON implicitly, and `CAST(json AS CHAR)` renders the
+            // same text there. The cast is verified against MySQL and MatrixOne
+            // only; other MySQL-protocol servers, HighGo's MySQL compatibility
+            // mode included, are unverified.
+            Some(DatabaseType::Mysql) if kind == LargeValuePreviewKind::TextCast => {
+                (format!("LEFT(CAST({quoted} AS CHAR), {prefix_size}) AS {quoted}"), "T")
+            }
             Some(DatabaseType::Mysql) => (format!("LEFT({quoted}, {prefix_size}) AS {quoted}"), "T"),
             Some(DatabaseType::Postgres) if kind == LargeValuePreviewKind::Binary => {
                 (format!("substring({quoted} from 1 for {prefix_size}) AS {quoted}"), "B")
@@ -223,7 +234,15 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
             _ => return None,
         };
         let marker = if database_type == Some(DatabaseType::Mysql) {
-            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({quoted})) AS {marker_alias}")
+            // The marker must measure exactly the text the preview above exposed, so
+            // JSON columns are measured after the same cast and never hand a raw JSON
+            // value to `LENGTH()`.
+            let measured = if kind == LargeValuePreviewKind::TextCast {
+                format!("CAST({quoted} AS CHAR)")
+            } else {
+                quoted.clone()
+            };
+            format!("CONCAT('{marker_kind}:{preview_size}:', LENGTH({measured})) AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Postgres) && kind == LargeValuePreviewKind::Binary {
             format!("'{marker_kind}:{preview_size}:' || octet_length({quoted})::text AS {marker_alias}")
         } else if database_type == Some(DatabaseType::Oracle) {
@@ -340,21 +359,23 @@ pub fn build_table_data_select_sql_with_database(
         )
     };
     let predicate = normalize_where_input(options.where_input.as_deref());
-    // Time-series engines like InfluxDB scan every shard when no time
-    // predicate is given, which turns the sidebar quick-open ("show me
-    // the latest rows") into a full-shard scan on any non-trivial
-    // dataset. Data-tab callers opt in to a rolling 5-minute window when
-    // the user has not provided their own WHERE; sampling and export
-    // callers keep the historical unfiltered behavior, and users can
-    // broaden the window by editing the SQL.
-    let effective_predicate = if predicate.is_empty() && options.inject_default_time_series_where {
-        default_time_series_predicate(database_type).unwrap_or_default()
+    // A TDengine super table is a union of every child table: reading it without a
+    // tag/time condition scans all of them and can exhaust server memory. Data-tab
+    // callers (open, refresh, paging) therefore get the structure only, an empty page,
+    // until the user supplies a condition. Sampling and export callers keep the full read.
+    let limit = if options.guard_unbounded_scan
+        && predicate.is_empty()
+        && is_tdengine_stable_table(database_type, options.table_type.as_deref())
+    {
+        0
     } else {
-        predicate
+        limit
     };
-    let where_clause =
-        if effective_predicate.is_empty() { String::new() } else { format!(" WHERE ({effective_predicate})") };
-    let default_order_by = if matches!(database_type, Some(DatabaseType::InfluxDb) | Some(DatabaseType::InfluxDb3)) {
+    let where_clause = if predicate.is_empty() { String::new() } else { format!(" WHERE ({predicate})") };
+    let default_order_by = if matches!(
+        database_type,
+        Some(DatabaseType::InfluxDb) | Some(DatabaseType::InfluxDb3) | Some(DatabaseType::Cnosdb)
+    ) {
         // InfluxQL only allows sorting of the timestamp column; SQL-mode
         // InfluxDB 3 tables also key naturally on `time`.
         Some("time DESC".to_string())
@@ -380,12 +401,12 @@ pub fn build_table_data_select_sql_with_database(
         && uses_postgres_ctid(database_type)
         && is_postgres_base_table_type(options.table_type.as_deref())
         && options.primary_keys.is_empty()
-        // Greenplum connects as plain PostgreSQL and reports itself through
-        // version(); its segments reject system-column references like
-        // `tableoid`/`ctid`/`xmin` with "cannot retrieve a system column in
-        // this context" (#13227). Cloudberry's version also carries the
-        // Greenplum lineage, so one substring covers both.
-        && !is_greenplum_server(options.server_version.as_deref());
+        // Greenplum/Cloudberry segments and Hologres' query translator reject
+        // system-column references like `tableoid`/`ctid`/`xmin` (#13227, #15066).
+        && !postgres_server_rejects_system_column_locator(
+            options.server_version.as_deref(),
+            options.driver_profile.as_deref(),
+        );
     let offset = options.offset.unwrap_or(0);
     // Oracle previews ride the ROWNUM inline view: the truncated projections
     // and marker columns live in the inner SELECT, and the outer page SELECT
@@ -496,6 +517,17 @@ pub fn build_table_data_select_sql_with_database(
                 "SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} FETCH FIRST {limit} ROWS ONLY"
             )
         }
+        // Trino/PrestoDB clause order: `OFFSET` precedes the row limit, and
+        // `FETCH FIRST` is missing from PrestoDB releases older than 0.280
+        // (#16800).
+        TablePaginationStrategy::OffsetLimit => {
+            let offset = options
+                .offset
+                .filter(|offset| *offset > 0)
+                .map(|offset| format!(" OFFSET {offset}"))
+                .unwrap_or_default();
+            format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} LIMIT {limit}")
+        }
         TablePaginationStrategy::Rownum => {
             let rownum_inner_select_columns = if include_oracle_row_id || oracle_preview_items.is_some() {
                 &select_columns
@@ -554,32 +586,6 @@ pub fn build_table_data_select_sql_with_database(
                 .unwrap_or_default();
             format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order} LIMIT {limit}{offset};")
         }
-    }
-}
-
-/// Default WHERE predicate for time-series engines whose data model
-/// makes an unbounded `SELECT *` an accidental full-shard scan. When a
-/// data-tab caller opts in and the user has not supplied their own
-/// WHERE, we inject a rolling five-minute window on the mandatory
-/// `time` column so that sidebar quick-open queries stay cheap on
-/// production-sized tables. Users can broaden or drop the filter by
-/// editing the generated SQL.
-///
-/// Syntax is per-engine and cannot be shared:
-///
-/// * **InfluxDB 1.x / 2.x** — sidebar SELECTs go to the `/query`
-///   endpoint and are parsed as InfluxQL. InfluxQL accepts Go-style
-///   duration literals directly (`5m`, `1h`, `30s`).
-/// * **InfluxDB 3.x** — queries go through DataFusion SQL and require
-///   ANSI interval literals (`INTERVAL '5 minutes'`).
-///
-/// Returns `None` for engines where no default is appropriate — the
-/// caller then falls through to the historical unfiltered behavior.
-fn default_time_series_predicate(database_type: Option<DatabaseType>) -> Option<String> {
-    match database_type? {
-        DatabaseType::InfluxDb => Some("time > now() - 5m".to_string()),
-        DatabaseType::InfluxDb3 => Some("time > now() - INTERVAL '5 minutes'".to_string()),
-        _ => None,
     }
 }
 
@@ -799,7 +805,11 @@ pub fn build_table_select_sql(options: TableSelectSqlOptions<'_>) -> String {
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT {select_columns} FROM {table}{order_by};"),
         TablePaginationStrategy::Unbounded => format!("SELECT {select_columns} FROM {table}{order_by}"),
-        TablePaginationStrategy::QuestDbLimit | TablePaginationStrategy::LimitOffset => {
+        // Same first-page rendering: this bounded summary path never offsets,
+        // and a bare `LIMIT` is valid in both engines' grammar.
+        TablePaginationStrategy::QuestDbLimit
+        | TablePaginationStrategy::LimitOffset
+        | TablePaginationStrategy::OffsetLimit => {
             format!("SELECT {select_columns} FROM {table}{order_by} LIMIT {limit};")
         }
     }
@@ -920,7 +930,7 @@ pub(super) fn is_tdengine_tbname(database_type: Option<DatabaseType>, name: &str
     database_type == Some(DatabaseType::Tdengine) && name.eq_ignore_ascii_case(DBX_TDENGINE_TBNAME_COLUMN)
 }
 
-fn tdengine_should_include_tbname(database_type: Option<DatabaseType>, table_type: Option<&str>) -> bool {
+fn is_tdengine_stable_table(database_type: Option<DatabaseType>, table_type: Option<&str>) -> bool {
     if database_type != Some(DatabaseType::Tdengine) {
         return false;
     }
@@ -928,6 +938,11 @@ fn tdengine_should_include_tbname(database_type: Option<DatabaseType>, table_typ
         table_type.map(|value| value.trim().to_ascii_uppercase()),
         Some(value) if value == "STABLE" || value == "SUPER TABLE" || value == "SUPERTABLE"
     )
+}
+
+/// Only super tables expose the `tbname` pseudo column that identifies the child table.
+fn tdengine_should_include_tbname(database_type: Option<DatabaseType>, table_type: Option<&str>) -> bool {
+    is_tdengine_stable_table(database_type, table_type)
 }
 
 pub(super) fn build_select_columns(
@@ -1083,15 +1098,16 @@ pub(super) fn build_db2_table_select_page_sql(
     )
 }
 
-/// Whether a plain-PostgreSQL connection's reported server version identifies
-/// a Greenplum-lineage engine whose segments cannot retrieve system columns.
-/// Covers both Greenplum and its Cloudberry fork, whose `version()` reports
-/// `PostgreSQL 14.4 (Cloudberry Database ...)` without the "greenplum" word.
-fn is_greenplum_server(server_version: Option<&str>) -> bool {
-    server_version.is_some_and(|version| {
-        let version = version.to_ascii_lowercase();
-        version.contains("greenplum") || version.contains("cloudberry")
-    })
+/// Whether a PostgreSQL-family connection's reported server version or driver
+/// profile identifies an engine whose execution layer rejects system-column
+/// tuple locators (`tableoid`/`ctid`/`xmin`): Greenplum, Apache Cloudberry,
+/// and Alibaba Cloud Hologres (#13227, #15066).
+fn postgres_server_rejects_system_column_locator(server_version: Option<&str>, driver_profile: Option<&str>) -> bool {
+    let matches_engine = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("greenplum") || lower.contains("cloudberry") || lower.contains("hologres")
+    };
+    server_version.is_some_and(matches_engine) || driver_profile.is_some_and(matches_engine)
 }
 
 /// Neo4j 5.0 replaced `id()` with `elementId()`, and servers before that only know `id()`, so the
@@ -1290,7 +1306,7 @@ mod tests {
             offset: None,
             use_driver_row_offset: false,
             where_input: None,
-            inject_default_time_series_where: false,
+            guard_unbounded_scan: false,
             include_row_id: false,
             project_columns: false,
         }
@@ -1369,60 +1385,44 @@ mod tests {
     }
 
     #[test]
-    fn influxdb_table_select_uses_star_and_rolling_window() {
-        // InfluxDB tables can carry dozens of tags/fields; enumerating them
-        // all in the SELECT list produces an unreadable wall of names.
-        // Emit `SELECT *` (InfluxQL supports it natively) and inject a
-        // rolling five-minute WHERE so the query stays cheap on production
-        // data. Users can narrow the projection or widen the window by
-        // editing the generated SQL.
+    fn influxdb_table_select_uses_star_without_hidden_time_window() {
+        // InfluxDB tables can carry dozens of tags/fields, so the data view
+        // emits `SELECT *` (InfluxQL supports it natively). It must not add a
+        // hidden time predicate: the grid is how users browse the whole
+        // measurement, and a rolling window made older rows unreachable while
+        // OFFSET paging walked out of the window.
         assert_eq!(
             build_table_data_select_sql(TableDataSelectSqlOptions {
                 database_type: Some(DatabaseType::InfluxDb),
                 database: Some("monitor".to_string()),
                 table_name: "cpu".to_string(),
                 columns: vec!["time".to_string(), "host".to_string(), "value".to_string()],
-                inject_default_time_series_where: true,
+                guard_unbounded_scan: true,
                 ..Default::default()
             }),
-            "SELECT * FROM \"cpu\" WHERE (time > now() - 5m) ORDER BY time DESC LIMIT 100;"
+            "SELECT * FROM \"cpu\" ORDER BY time DESC LIMIT 100;"
         );
     }
 
     #[test]
-    fn influxdb3_table_select_injects_datafusion_interval() {
-        // InfluxDB 3.x runs DataFusion SQL, which needs ANSI INTERVAL
-        // literals rather than InfluxQL's Go-style duration form.
+    fn influxdb3_table_select_uses_star_without_hidden_time_window() {
+        // InfluxDB 3.x runs DataFusion SQL; like InfluxQL it needs no time
+        // bound for a LIMITed descending read, so the data view stays complete.
         assert_eq!(
             build_table_data_select_sql(TableDataSelectSqlOptions {
                 database_type: Some(DatabaseType::InfluxDb3),
                 database: Some("monitor".to_string()),
                 table_name: "cpu".to_string(),
-                inject_default_time_series_where: true,
+                guard_unbounded_scan: true,
                 ..Default::default()
             }),
-            "SELECT * FROM \"cpu\" WHERE (time > now() - INTERVAL '5 minutes') ORDER BY time DESC LIMIT 100;"
+            "SELECT * FROM \"cpu\" ORDER BY time DESC LIMIT 100;"
         );
     }
 
     #[test]
-    fn influxdb_table_select_without_opt_in_stays_unfiltered() {
-        // Sampling (agent_tools) and whole-table export (csv_export) build
-        // SQL without the opt-in flag and must keep the historical
-        // unbounded scan semantics.
-        let sql = build_table_data_select_sql(TableDataSelectSqlOptions {
-            database_type: Some(DatabaseType::InfluxDb),
-            database: Some("monitor".to_string()),
-            table_name: "cpu".to_string(),
-            ..Default::default()
-        });
-        assert!(!sql.contains("WHERE"), "unexpected default WHERE in non-opt-in SQL: {sql}");
-    }
-
-    #[test]
     fn influxdb_table_select_honors_user_supplied_where() {
-        // When the caller passes their own predicate the default window is
-        // dropped — otherwise widening the range would require a new option.
+        // A user-supplied predicate is used as-is.
         assert_eq!(
             build_table_data_select_sql(TableDataSelectSqlOptions {
                 database_type: Some(DatabaseType::InfluxDb),
@@ -1437,8 +1437,7 @@ mod tests {
 
     #[test]
     fn non_time_series_engines_get_no_default_where() {
-        // The rolling-window default is scoped to time-series engines; other
-        // dialects keep their historical unfiltered behavior.
+        // No dialect receives an implicit WHERE from the table-data path.
         let sql = build_table_data_select_sql(TableDataSelectSqlOptions {
             database_type: Some(DatabaseType::Postgres),
             schema: Some("public".to_string()),
@@ -1446,6 +1445,20 @@ mod tests {
             ..Default::default()
         });
         assert!(!sql.contains("WHERE"), "unexpected WHERE in non-time-series SQL: {sql}");
+    }
+
+    #[test]
+    fn cnosdb_table_select_orders_by_time_desc() {
+        assert_eq!(
+            build_table_data_select_sql(TableDataSelectSqlOptions {
+                database_type: Some(DatabaseType::Cnosdb),
+                database: Some("mytest".to_string()),
+                table_name: "bbb_test".to_string(),
+                columns: vec!["time".to_string(), "station".to_string(), "temperature".to_string()],
+                ..Default::default()
+            }),
+            "SELECT * FROM \"bbb_test\" ORDER BY time DESC LIMIT 100;"
+        );
     }
 
     #[test]

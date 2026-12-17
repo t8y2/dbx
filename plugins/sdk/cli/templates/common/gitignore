@@ -3,3 +3,6 @@
 .dbx-repository-signing-key.env
 .DS_Store
 *.log
+# The release workflow uploads this file with the candidates; a committed copy
+# goes stale and ends up submitting the wrong pins.
+/release-candidates.json

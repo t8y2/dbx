@@ -1316,7 +1316,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Libreria SQL",
-    storageHelp: "Il contenuto della Libreria SQL viene salvato nei dati dell'app DBX, non come file .sql autonomi sul disco.\nPer usarlo nel file system, esporta la Libreria SQL.",
+    storageAppData: "dati dell'app",
+    storageHelp: "Il contenuto della Libreria SQL viene salvato nei {appData} DBX, non come file .sql autonomi sul disco.\nPer usarlo nel file system, esporta la Libreria SQL.",
     unassociated: "Non associato",
     deletedConnection: "Connessione eliminata",
     openInCurrentDatabase: "Apri nel database corrente",

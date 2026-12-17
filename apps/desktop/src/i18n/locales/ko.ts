@@ -1325,7 +1325,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL 라이브러리",
-    storageHelp: "SQL 라이브러리 내용은 디스크의 독립된 .sql 파일이 아니라 DBX 앱 데이터에 저장됩니다.\n파일 시스템에서 사용하려면 SQL 라이브러리를 내보내세요.",
+    storageAppData: "앱 데이터",
+    storageHelp: "SQL 라이브러리 내용은 디스크의 독립된 .sql 파일이 아니라 DBX {appData}에 저장됩니다.\n파일 시스템에서 사용하려면 SQL 라이브러리를 내보내세요.",
     unassociated: "연결되지 않음",
     deletedConnection: "삭제된 연결",
     openInCurrentDatabase: "현재 데이터베이스에서 열기",

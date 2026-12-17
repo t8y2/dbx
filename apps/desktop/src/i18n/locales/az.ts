@@ -621,7 +621,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL kitabxanası",
-    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX tətbiq verilənlərində saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
+    storageAppData: "tətbiq verilənlərində",
+    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX {appData} saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
     unassociated: "Əlaqələndirilməyib",
     deletedConnection: "Əlaqə silinib",
     openInCurrentDatabase: "Cari verilənlər bazasında aç",

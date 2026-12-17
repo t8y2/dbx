@@ -1500,7 +1500,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQLライブラリ",
-    storageHelp: "SQLライブラリの内容はDBXのアプリデータに保存され、ディスク上の独立した.sqlファイルではありません。\nファイルシステムで使用するには、SQLライブラリをエクスポートしてください。",
+    storageAppData: "アプリデータ",
+    storageHelp: "SQLライブラリの内容はDBXの{appData}に保存され、ディスク上の独立した.sqlファイルではありません。\nファイルシステムで使用するには、SQLライブラリをエクスポートしてください。",
     unassociated: "未関連付け",
     deletedConnection: "削除された接続",
     openInCurrentDatabase: "現在のデータベースで開く",

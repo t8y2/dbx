@@ -15,7 +15,7 @@ it.each([true, false])("links only the app data phrase on desktop (desktop=%s)",
   vi.mocked(isTauriRuntime).mockReturnValue(desktop);
   const host = document.createElement("div");
   const app = createApp(SqlLibraryStorageHelp);
-  app.use(createI18n({ legacy: false, locale: "zh", messages: { zh } }));
+  app.use(createI18n({ legacy: false, locale: "zh", messages: { zh: { sqlLibrary: { storageHelp: zh.sqlLibrary.storageHelp, storageAppData: zh.sqlLibrary.storageAppData }, migration: { openDataDir: zh.migration.openDataDir } } } }));
   app.mount(host);
   try {
     expect(host.textContent).toContain("保存在 DBX 应用数据中");

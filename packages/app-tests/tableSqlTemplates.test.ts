@@ -143,6 +143,24 @@ test("keeps INSERT/UPDATE/DELETE templates byte-identical for upper, preserve an
   }
 });
 
+test("re-cases boolean and spatial placeholder literals with keywordCase (#17301)", () => {
+  const placeholderColumns = [col({ name: "id", data_type: "integer", is_primary_key: true, extra: "auto_increment" }), col({ name: "enabled", data_type: "boolean" }), col({ name: "location", data_type: "geometry" })];
+  const base = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns: placeholderColumns };
+  // sql-formatter lowercases TRUE/NULL under keywordCase: lower, so the
+  // generated literals must follow it or the INSERT/UPDATE disagrees with the
+  // formatter right after insertion.
+  assert.equal(buildTableInsertTemplate({ ...base, keywordCase: "lower" }), 'insert into "public"."users" ("enabled", "location")\nvalues (true, null);');
+  assert.equal(buildTableUpdateTemplate({ ...base, keywordCase: "lower" }), 'update "public"."users"\nset "enabled" = true,\n    "location" = null\nwhere "id" = 0;');
+  assert.equal(buildTableDeleteTemplate({ ...base, keywordCase: "lower" }), 'delete from "public"."users"\nwhere "id" = 0;');
+  for (const keywordCase of ["upper", "preserve", undefined] as const) {
+    assert.equal(buildTableInsertTemplate({ ...base, keywordCase }), 'INSERT INTO "public"."users" ("enabled", "location")\nVALUES (TRUE, NULL);');
+    assert.equal(buildTableUpdateTemplate({ ...base, keywordCase }), 'UPDATE "public"."users"\nSET "enabled" = TRUE,\n    "location" = NULL\nWHERE "id" = 0;');
+  }
+  // Engines that spell booleans as the numeric literal keep it as-is.
+  const sqliteColumns = [col({ name: "id", data_type: "integer", is_primary_key: true }), col({ name: "enabled", data_type: "boolean" })];
+  assert.equal(buildTableInsertTemplate({ databaseType: "sqlite", tableName: "audit", columns: sqliteColumns, keywordCase: "lower" }), 'insert into "audit" ("id", "enabled")\nvalues (0, 1);');
+});
+
 test("builds GaussDB M templates with the detected backtick identifier mode", () => {
   const options = {
     databaseType: "gaussdb" as const,

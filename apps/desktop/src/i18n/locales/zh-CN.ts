@@ -1622,6 +1622,8 @@ export default withEnglishFallback({
     createDuckDbFile: "新建 DuckDB 文件",
     createSqliteFile: "新建 SQLite 数据库",
     memoryDatabasePathHint: "输入 :memory: 可创建 SQLite 或 DuckDB 内存数据库。",
+    duckdbEngine: "引擎版本",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 新建的数据库文件使用 2.0 存储格式，1.x 无法打开；部分 SQL 语法和默认行为也与 1.5.5 不同。已有数据库文件仍可正常读取。",
     sqliteCipherKey: "SQLite 加密密码",
     sqliteCipherKeyPlaceholder: "未加密 SQLite 留空",
     sqliteExtensions: "SQLite 扩展库",

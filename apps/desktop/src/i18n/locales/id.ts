@@ -919,6 +919,8 @@ export default withEnglishFallback({
     createDuckDbFile: "Buat file DuckDB",
     createSqliteFile: "Buat database SQLite",
     memoryDatabasePathHint: "Gunakan :memory: untuk membuat database SQLite atau DuckDB in-memory.",
+    duckdbEngine: "Versi mesin",
+    duckdbEnginePreviewHint: "Basis data yang dibuat oleh DuckDB 2.0.1 memakai format penyimpanan 2.0 yang tidak dapat dibuka versi 1.x, dan sebagian sintaks serta nilai bawaan SQL berbeda dari 1.5.5. Berkas basis data yang ada tetap dapat dibaca.",
     sqliteCipherKey: "Kunci Enkripsi SQLite",
     sqliteCipherKeyPlaceholder: "Biarkan kosong untuk SQLite tanpa enkripsi",
     sqliteExtensions: "Ekstensi SQLite",

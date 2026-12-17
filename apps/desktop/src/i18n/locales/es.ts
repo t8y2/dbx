@@ -1434,6 +1434,8 @@ export default withEnglishFallback({
     createDuckDbFile: "Crear archivo DuckDB",
     createSqliteFile: "Crear base de datos SQLite",
     memoryDatabasePathHint: "Usa :memory: para crear una base de datos SQLite o DuckDB en memoria.",
+    duckdbEngine: "Versión del motor",
+    duckdbEnginePreviewHint: "Las bases creadas por DuckDB 2.0.1 usan el formato de almacenamiento 2.0, que 1.x no puede abrir, y parte de la sintaxis y los valores predeterminados de SQL difieren de 1.5.5. Los archivos existentes siguen siendo legibles.",
     sqliteCipherKey: "Clave de cifrado de SQLite",
     sqliteCipherKeyPlaceholder: "Déjalo vacío para SQLite sin cifrar",
     sqliteExtensions: "Extensiones de SQLite",

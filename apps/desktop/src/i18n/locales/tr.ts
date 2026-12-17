@@ -723,6 +723,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDB dosyası oluştur",
     createSqliteFile: "SQLite veritabanı oluştur",
     memoryDatabasePathHint: "Bellek içi SQLite veya DuckDB veritabanı oluşturmak için :memory: kullanın.",
+    duckdbEngine: "Motor sürümü",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 ile oluşturulan veritabanları 1.x'in açamayacağı 2.0 depolama biçimini kullanır; bazı SQL sözdizimi ve varsayılanları 1.5.5'ten farklıdır. Mevcut veritabanı dosyaları okunabilir.",
     sqliteCipherKey: "SQLite Şifreleme Anahtarı",
     sqliteCipherKeyPlaceholder: "Şifrelenmemiş SQLite için boş bırakın",
     sqliteExtensions: "SQLite Uzantıları",

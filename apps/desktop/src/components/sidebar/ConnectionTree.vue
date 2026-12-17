@@ -946,6 +946,7 @@ const filteredNodes = computed(() => {
   });
   const qualified = qualifiedGlobalSearch.value;
   const treeSearchOptions = {
+    keepNavigation: !qualified && !searchableNodeTypes.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
     searchExpandedIds: searchExpandedIds.value,

@@ -63,6 +63,7 @@ export function resolveSidebarObjectSearchFilter(nodes: readonly TreeNode[], tar
 
 export interface SidebarTreeSearchMatcherOptions extends SidebarSearchMatcherOptions {
   resolveLabel?: (node: TreeNode) => string;
+  keepNavigation?: boolean;
   /** Partition groups explicitly expanded during the current search projection. */
   searchExpandedIds?: ReadonlySet<string>;
 }
@@ -74,7 +75,7 @@ export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds
   const matcherOptions = typeof options === "function" ? undefined : options;
   const matchLabel = query ? createSidebarLabelMatcher(query, matcherOptions) : undefined;
   if (!matchLabel && searchableNodeTypes === undefined) return nodes;
-  return filterSidebarTreeWithMatcher(nodes, matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, matcherOptions?.matchMode === "exact" && !matcherOptions.regexMode, matcherOptions?.searchExpandedIds);
+  return filterSidebarTreeWithMatcher(nodes, matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, matcherOptions?.matchMode === "exact" && !matcherOptions.regexMode, matcherOptions?.searchExpandedIds, matchLabel && matcherOptions?.keepNavigation ? new WeakSet<TreeNode>() : undefined);
 }
 
 export function reuseLiveSidebarTreeNodes(indexedNodes: TreeNode[], liveNodes: readonly TreeNode[]): TreeNode[] {
@@ -608,6 +609,8 @@ function isUnloadedTypeFilterContainer(node: TreeNode, searchableNodeTypes: Read
   return false;
 }
 
+const navigationTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "mongo-db", "redis-db", "doris-catalog", "linked-server", "linked-server-catalog", "linked-server-schema", "table-vgroup", "saved-sql-root", "saved-sql-folder"]);
+
 function filterSidebarTreeWithMatcher(
   nodes: TreeNode[],
   matchLabel: SidebarLabelMatcher | undefined,
@@ -617,6 +620,7 @@ function filterSidebarTreeWithMatcher(
   query?: string,
   exactNameOnly = false,
   searchExpandedIds?: ReadonlySet<string>,
+  navigationOnly?: WeakSet<TreeNode>,
 ): TreeNode[] {
   const filteredNodes: { node: TreeNode; score: number }[] = [];
 
@@ -638,6 +642,17 @@ function filterSidebarTreeWithMatcher(
         return [{ node: child, score: match?.score ?? 0 }];
       });
       filteredNodes.push(...matches);
+      continue;
+    }
+
+    if (navigationOnly && (navigationTypes.has(node.type) || (node.type.startsWith("group-") && !node.tableName && !hiddenUtility))) {
+      const children = node.children ? filterSidebarTreeWithMatcher(node.children, matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, searchExpandedIds, navigationOnly) : undefined;
+      // Retained folders alone must not auto-expand every branch on each keystroke.
+      const hasMatch = children?.some((child) => !navigationOnly.has(child));
+      const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded);
+      const projected = { ...node, children, isExpanded };
+      if (!hasMatch) navigationOnly.add(projected);
+      filteredNodes.push({ node: projected, score: 0 });
       continue;
     }
 

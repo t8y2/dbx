@@ -1412,3 +1412,24 @@ test("preserves unexpanded database containers when filtering by table type with
     ["users"],
   );
 });
+
+test("global search keeps navigation available without treating a database name as a table match", () => {
+  const folder: TreeNode = {
+    id: "tables",
+    type: "group-tables",
+    label: "tree.tables",
+    children: [
+      { id: "orders", type: "table", label: "orders" },
+      { id: "users", type: "table", label: "users" },
+    ],
+  };
+  const database: TreeNode = { id: "db", type: "database", label: "orders", children: [folder] };
+  const group: TreeNode = { id: "group", type: "connection-group", label: "Other", children: [{ id: "offline", type: "connection", label: "Offline" }] };
+  const nodes: TreeNode[] = [{ id: "live", type: "connection", label: "Live", children: [database] }, group];
+
+  const [live, other] = filterSidebarTree(nodes, "orders", new Set(), undefined, { keepNavigation: true });
+  assert.equal(live.isExpanded, true);
+  assert.deepEqual(live.children?.[0].children?.[0].children?.map((node) => node.id), ["orders"]);
+  assert.equal(other.children?.[0].id, "offline");
+  assert.equal(other.isExpanded, false);
+});

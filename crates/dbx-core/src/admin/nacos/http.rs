@@ -170,8 +170,8 @@ pub struct NacosOpenApiAdmin {
     token: Mutex<Option<AccessToken>>,
     rnacos_console_session: RNacosConsoleSessionHandle,
     detected_rnacos: AtomicBool,
-    /// Set once a connection with an implied `/nacos` context is found to be
-    /// served at the server root; later requests then skip the context.
+    /// Set once a configured or implied context path is confirmed to be served
+    /// at the server root; later requests then skip the context.
     root_context_detected: AtomicBool,
     detected_major_version: AtomicU8,
     managed_namespace_fallback_used: AtomicBool,
@@ -218,13 +218,38 @@ impl NacosOpenApiAdmin {
     }
 
     /// The context path requests use: the configured one, or the server root
-    /// once an implied default context turned out to be wrong (#14527).
+    /// once a configured or implied context turned out to be served at the
+    /// root (#14527).
     fn effective_context_path(&self) -> &str {
         if self.root_context_detected.load(Ordering::Relaxed) {
             ""
         } else {
             &self.cfg.context_path
         }
+    }
+
+    /// Confirms via a read-only probe that this Nacos endpoint is actually
+    /// served at the server root before retrying a non-GET request that failed
+    /// with 404 under a default `/nacos` context path.
+    async fn confirm_root_context_served(&self) -> bool {
+        let probe_paths: &[&str] = if self.is_v3_console() {
+            &["/v3/console/server/state", "/v3/console/health/readiness"]
+        } else if self.is_official_v3() {
+            &["/v3/admin/core/state"]
+        } else {
+            &["/v1/console/server/state", "/v1/ns/operator/servers", "/health"]
+        };
+        for &probe_path in probe_paths {
+            if !self.api_path_allowed(probe_path) {
+                continue;
+            }
+            if let Ok(resp) = self.send_once(reqwest::Method::GET, probe_path, "", &[], None, None, None).await {
+                if resp.status().is_success() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn endpoint_with_context(&self, path: &str, context_path: &str) -> Result<String, String> {
@@ -261,8 +286,23 @@ impl NacosOpenApiAdmin {
     ) -> Result<reqwest::Response, String> {
         let context_path = self.effective_context_path();
         let resp = self.send_once(method.clone(), path, context_path, query, form, body, auth_token).await?;
-        if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
-            return Ok(resp);
+        let is_read = method == reqwest::Method::GET || method == reqwest::Method::HEAD;
+        if !is_read {
+            if resp.status() != reqwest::StatusCode::NOT_FOUND
+                || context_path.trim().is_empty()
+                || !(self.cfg.context_path_implied || context_path == "/nacos")
+            {
+                return Ok(resp);
+            }
+            let status = resp.status();
+            let detail = resp.text().await.unwrap_or_default();
+            if !(self.cfg.context_path_implied || looks_like_wrong_context_path(&detail, context_path))
+                || !self.confirm_root_context_served().await
+            {
+                return Err(format_status_error(status, &detail, path));
+            }
+            self.root_context_detected.store(true, Ordering::Relaxed);
+            return self.send_once(method, path, "", query, form, body, auth_token).await;
         }
         if !self.should_retry_without_context(resp.status()) {
             return Ok(resp);
@@ -279,7 +319,7 @@ impl NacosOpenApiAdmin {
             return Err(format!("Nacos admin {path} returned {status}: {}", detail.trim()));
         }
         let resp = self.send_once(method, path, "", query, form, body, auth_token).await?;
-        if implied_context_not_found && resp.status().is_success() {
+        if resp.status().is_success() {
             self.root_context_detected.store(true, Ordering::Relaxed);
         }
         Ok(resp)
@@ -380,13 +420,23 @@ impl NacosOpenApiAdmin {
         let context_path = self.effective_context_path();
         let (mut resp, all_not_found) = self.try_login_paths(&form, context_path, &mut errors).await;
         // Login is a POST, so it never takes the GET-only retry without the
-        // context path. A profile-less connection to a deployment served at
-        // the server root answers every probe under the implied `/nacos`
-        // context with 404; retry the probes at the root (#14527).
-        if resp.is_none() && all_not_found && self.cfg.context_path_implied && !context_path.trim().is_empty() {
-            resp = self.try_login_paths(&form, "", &mut errors).await.0;
+        // context path. A deployment served at the server root answers every
+        // probe under an implied or default `/nacos` context with 404; retry
+        // the probes at the root (#14527).
+        let wrong_default_context_login = context_path == "/nacos"
+            && !errors.is_empty()
+            && errors.iter().all(|error| looks_like_wrong_context_path(error, context_path));
+        if resp.is_none()
+            && all_not_found
+            && !context_path.trim().is_empty()
+            && (self.cfg.context_path_implied || wrong_default_context_login)
+        {
+            let mut root_errors = Vec::new();
+            resp = self.try_login_paths(&form, "", &mut root_errors).await.0;
             if resp.is_some() {
                 self.root_context_detected.store(true, Ordering::Relaxed);
+            } else if self.cfg.context_path_implied {
+                errors.extend(root_errors);
             }
         }
         let resp = resp.ok_or_else(|| {
@@ -3907,19 +3957,23 @@ fn rnacos_namespace_directory_endpoint_unavailable(error: &str) -> bool {
         .any(|status| error.contains(&format!("returned {status}")))
 }
 
+fn format_status_error(status: reqwest::StatusCode, detail: &str, path: &str) -> String {
+    let detail = compact_response_detail(detail);
+    let message = if detail.is_empty() {
+        format!("Nacos admin {path} returned {status}")
+    } else {
+        format!("Nacos admin {path} returned {status}: {detail}")
+    };
+    classified_error(classify_nacos_error(&message), &message)
+}
+
 async fn error_for_status(resp: reqwest::Response, path: &str) -> Result<reqwest::Response, String> {
     let status = resp.status();
     if status.is_success() {
         return Ok(resp);
     }
     let detail = resp.text().await.unwrap_or_default();
-    let detail = compact_response_detail(&detail);
-    let message = if detail.is_empty() {
-        format!("Nacos admin {path} returned {status}")
-    } else {
-        format!("Nacos admin {path} returned {status}: {detail}")
-    };
-    Err(classified_error(classify_nacos_error(&message), &message))
+    Err(format_status_error(status, &detail, path))
 }
 
 async fn publish_response(resp: reqwest::Response, path: &str, uses_cas: bool) -> Result<(), String> {
@@ -4715,6 +4769,14 @@ mod tests {
         let response = format!(
             "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BODY}",
             BODY.len()
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+    }
+
+    async fn write_not_found_json_response(socket: &mut tokio::net::TcpStream, body: &str) {
+        let response = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
         );
         socket.write_all(response.as_bytes()).await.unwrap();
     }
@@ -8991,5 +9053,221 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("group name is required"));
+    }
+
+    #[tokio::test]
+    async fn v3_console_publish_reuses_root_context_detected_by_get_fallback() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(read_request_target(&mut socket).await.starts_with("/nacos/v3/console/cs/config/list?"));
+            write_not_found_json_response(
+                &mut socket,
+                r#"{"status":404,"error":"Not Found","message":"No static resource nacos/v3/console/cs/config/list.","path":"/nacos/v3/console/cs/config/list"}"#,
+            )
+            .await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(read_request_target(&mut socket).await.starts_with("/v3/console/cs/config/list?"));
+            write_json_response(&mut socket, r#"{"code":0,"data":{"totalCount":0,"pageItems":[]}}"#).await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /v3/console/cs/config HTTP/1.1"), "unexpected request: {request}");
+            assert_eq!(request_form_value(&request, "dataId"), Some("app.yaml"));
+            assert_eq!(request_form_value(&request, "groupName"), Some("DEFAULT_GROUP"));
+            write_json_response(&mut socket, r#"{"code":0,"message":"success","data":true}"#).await;
+        });
+
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.api_plane = Some(NacosApiPlane::Console);
+        config.context_path = "/nacos".to_string();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+
+        let list = admin
+            .list_configs(NacosConfigQuery {
+                namespace: Some("public".to_string()),
+                search: None,
+                group: None,
+                group_contains: false,
+                data_id: None,
+                app_name: None,
+                page_no: Some(1),
+                page_size: Some(20),
+            })
+            .await
+            .unwrap();
+        assert_eq!(list.total_count, 0);
+
+        admin
+            .publish_config(NacosConfigUpsert {
+                data_id: "app.yaml".to_string(),
+                group: "DEFAULT_GROUP".to_string(),
+                namespace: Some("public".to_string()),
+                content: "server:\n  port: 8080\n".to_string(),
+                config_type: Some("yaml".to_string()),
+                app_name: None,
+                desc: None,
+                tags: None,
+                cas_md5: None,
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn v3_console_cold_publish_falls_back_to_root_after_confirming_console_state() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /nacos/v3/console/cs/config HTTP/1.1"));
+            write_not_found_json_response(
+                &mut socket,
+                r#"{"status":404,"error":"Not Found","message":"No endpoint POST /nacos/v3/console/cs/config.","path":"/nacos/v3/console/cs/config"}"#,
+            )
+            .await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request_target(&mut socket).await, "/v3/console/server/state");
+            write_json_response(&mut socket, r#"{"version":"3.2.1","auth_enabled":"false"}"#).await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /v3/console/cs/config HTTP/1.1"), "unexpected request: {request}");
+            write_json_response(&mut socket, r#"{"code":0,"message":"success","data":true}"#).await;
+        });
+
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.api_plane = Some(NacosApiPlane::Console);
+        config.context_path = "/nacos".to_string();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+
+        admin
+            .publish_config(NacosConfigUpsert {
+                data_id: "app.yaml".to_string(),
+                group: "DEFAULT_GROUP".to_string(),
+                namespace: Some("public".to_string()),
+                content: "enabled: true\n".to_string(),
+                config_type: Some("yaml".to_string()),
+                app_name: None,
+                desc: None,
+                tags: None,
+                cas_md5: None,
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn v3_console_cold_publish_preserves_404_when_root_console_probe_fails() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /nacos/v3/console/cs/config HTTP/1.1"));
+            write_not_found_json_response(
+                &mut socket,
+                r#"{"status":404,"error":"Not Found","message":"No endpoint POST /nacos/v3/console/cs/config.","path":"/nacos/v3/console/cs/config"}"#,
+            )
+            .await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request_target(&mut socket).await, "/v3/console/server/state");
+            write_not_found_response(&mut socket).await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request_target(&mut socket).await, "/v3/console/health/readiness");
+            write_not_found_response(&mut socket).await;
+
+            assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
+        });
+
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.api_plane = Some(NacosApiPlane::Console);
+        config.context_path = "/nacos".to_string();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+
+        let error = admin
+            .publish_config(NacosConfigUpsert {
+                data_id: "app.yaml".to_string(),
+                group: "DEFAULT_GROUP".to_string(),
+                namespace: Some("public".to_string()),
+                content: "enabled: true\n".to_string(),
+                config_type: Some("yaml".to_string()),
+                app_name: None,
+                desc: None,
+                tags: None,
+                cas_md5: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.contains("NACOS_ERROR[apiVersionMismatch]"), "unexpected error: {error}");
+        assert!(error.contains("No endpoint POST /nacos/v3/console/cs/config."), "unexpected error: {error}");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn v3_console_login_falls_back_from_default_nacos_context_to_root() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /nacos/v3/auth/user/login HTTP/1.1"));
+            write_not_found_json_response(
+                &mut socket,
+                r#"{"status":404,"error":"Not Found","message":"No endpoint POST /nacos/v3/auth/user/login.","path":"/nacos/v3/auth/user/login"}"#,
+            )
+            .await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /v3/auth/user/login HTTP/1.1"));
+            write_json_response(&mut socket, r#"{"code":0,"data":{"accessToken":"console-token","tokenTtl":18000}}"#)
+                .await;
+
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            assert!(request.starts_with("POST /v3/console/cs/config HTTP/1.1"), "unexpected request: {request}");
+            assert!(request.to_ascii_lowercase().contains("accesstoken: console-token"));
+            write_json_response(&mut socket, r#"{"code":0,"message":"success","data":true}"#).await;
+        });
+
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.api_plane = Some(NacosApiPlane::Console);
+        config.context_path = "/nacos".to_string();
+        config.auth =
+            NacosAuthConfig::UsernamePassword { username: "nacos".to_string(), password: "secret".to_string() };
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+
+        admin
+            .publish_config(NacosConfigUpsert {
+                data_id: "app.yaml".to_string(),
+                group: "DEFAULT_GROUP".to_string(),
+                namespace: Some("public".to_string()),
+                content: "enabled: true\n".to_string(),
+                config_type: Some("yaml".to_string()),
+                app_name: None,
+                desc: None,
+                tags: None,
+                cas_md5: None,
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
     }
 }

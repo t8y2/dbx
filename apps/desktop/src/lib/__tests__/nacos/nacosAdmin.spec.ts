@@ -28,6 +28,7 @@ import {
   parseNacosRawBody,
   parseNacosRawQuery,
   normalizeNacosEndpoint,
+  resolveNacosContextPathForApiPlaneSwitch,
   resolveRNacosOpenApiFallback,
   resolveNacosConfigCopyText,
   resolveNacosConfigSaveCompletion,
@@ -82,6 +83,15 @@ describe("nacosAdmin helpers", () => {
       contextPath: "/nacos",
     });
     expect(() => normalizeNacosEndpoint("http://user:secret@nacos.example", { implementation: "nacos" })).toThrow(/embedded credentials/i);
+  });
+
+  it("clears the default /nacos context path only when switching to Nacos 3 Console API", () => {
+    expect(resolveNacosContextPathForApiPlaneSwitch("/nacos", "console")).toBe("");
+    expect(resolveNacosContextPathForApiPlaneSwitch("nacos/", "console")).toBe("");
+    expect(resolveNacosContextPathForApiPlaneSwitch("/gateway/nacos", "console")).toBe("/gateway/nacos");
+    expect(resolveNacosContextPathForApiPlaneSwitch("/console", "console")).toBe("/console");
+    expect(resolveNacosContextPathForApiPlaneSwitch("/nacos", "admin")).toBe("/nacos");
+    expect(resolveNacosContextPathForApiPlaneSwitch("", "admin")).toBe("");
   });
 
   it("derives and validates Prometheus endpoints", () => {

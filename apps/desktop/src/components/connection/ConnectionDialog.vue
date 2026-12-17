@@ -185,7 +185,7 @@ import {
   type SqlServerAuthentication,
 } from "@/lib/connection/sqlServerAuthentication";
 import { parseSqlServerHostPort, resolveSqlServerPortSubmission } from "@/lib/sqlserver/sqlServerHostPort";
-import { normalizeNacosConsoleUrl, normalizeNacosEndpoint, normalizeNacosMetricsUrl, parseNacosManagedNamespaces } from "@/lib/nacos/nacosAdmin";
+import { normalizeNacosConsoleUrl, normalizeNacosEndpoint, normalizeNacosMetricsUrl, parseNacosManagedNamespaces, resolveNacosContextPathForApiPlaneSwitch } from "@/lib/nacos/nacosAdmin";
 import { loadReadableNacosNamespaces, nacosNamespaceIdentity, normalizeNacosNamespaceSelection } from "@/lib/nacos/nacosNamespaceVisibility";
 import {
   ArrowLeft,
@@ -1312,6 +1312,12 @@ const nacosConnectionProfile = computed<NacosConnectionProfile>(() => {
   if (nacosImplementation.value === "rnacos") return "rnacos";
   return nacosVersionMode.value === "v3" ? "v3" : "v2";
 });
+
+function selectNacosApiPlane(plane: NacosApiPlane) {
+  if (nacosApiPlane.value === plane) return;
+  nacosApiPlane.value = plane;
+  nacosContextPath.value = resolveNacosContextPathForApiPlaneSwitch(nacosContextPath.value, plane);
+}
 
 function selectNacosConnectionProfile(profile: NacosConnectionProfile) {
   if (profile === "rnacos") {
@@ -9080,7 +9086,7 @@ function openExternalUrl(url: string) {
                               class="min-w-0 rounded px-3 py-2 text-left transition-colors"
                               :class="nacosApiPlane === plane ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'"
                               :aria-pressed="nacosApiPlane === plane"
-                              @click="nacosApiPlane = plane"
+                              @click="selectNacosApiPlane(plane)"
                             >
                               <span class="block text-sm font-medium">{{ t(`nacos.nacosApiPlane${plane === "admin" ? "Admin" : "Console"}`) }}</span>
                               <span class="mt-0.5 block text-xs leading-4">{{ t(`nacos.nacosApiPlane${plane === "admin" ? "Admin" : "Console"}Hint`) }}</span>

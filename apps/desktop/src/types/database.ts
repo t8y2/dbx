@@ -3360,6 +3360,7 @@ export interface TransferTaskConfig {
   quoteTargetColumnNames: boolean;
   /** Omit NOT NULL constraints on non-primary-key columns when creating target tables. */
   stripNotNull?: boolean;
+  transactionPerTable?: boolean;
   /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */

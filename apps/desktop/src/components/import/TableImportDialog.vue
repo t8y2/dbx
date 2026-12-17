@@ -360,15 +360,18 @@ const canImport = computed(() => {
   });
 });
 const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | undefined>(() => {
-  const databaseType = structureDatabaseType.value;
-  if (wizardStep.value !== "review" || targetMode.value !== "existing" || !canImport.value || !preview.value) return;
-  if (databaseType !== "mysql" && databaseType !== "postgres" && databaseType !== "sqlite") return;
+  const connection = selectedConnection.value;
+  const currentPreview = preview.value;
+  if (wizardStep.value !== "review" || targetMode.value !== "existing" || !canImport.value || !currentPreview || !connection) return;
+  if (connection.db_type !== "mysql" && connection.db_type !== "postgres" && connection.db_type !== "sqlite") return;
   return {
-    databaseType,
+    connectionId: connection.id,
+    database: props.prefillDatabase || "",
+    filePath: currentPreview.filePath,
+    sourceFormat: sourceFormat.value,
+    parseOptions: importParseOptions(sourceFormat.value, currentPreview, selectedSheet.value),
     schema: targetSchema.value,
     table: targetTableName.value,
-    sourceColumns: preview.value.columns,
-    rows: preview.value.rows.slice(0, 10),
     mappings: mappedColumns.value,
     targetColumnTypes: targetColumns.value.map((column) => [column.name, column.data_type]),
     primaryKeyColumns: primaryKeyColumns.value.map((column) => column.name),
@@ -1002,12 +1005,27 @@ async function loadPreview(fileOrPath = selectedSource.value) {
   try {
     const nextPreview = await previewSelectedImportFile(fileOrPath);
     if (requestId !== previewRequestId) return;
+    // A delayed preview (e.g. the first Excel sheet) can finish after
+    // the user has already edited the mappings. Keep those edits when
+    // the same source still exposes the same ordered set of columns.
+    // Selecting the implicit first sheet by name changes its fingerprint.
+    const previous = preview.value;
+    const keepMapping =
+      (wizardStep.value === "mapping" || wizardStep.value === "review") &&
+      previous &&
+      fileOrPath === selectedSource.value &&
+      previous.filePath === nextPreview.filePath &&
+      previous.fileType === nextPreview.fileType &&
+      previous.columns.length === nextPreview.columns.length &&
+      previous.columns.every((name, index) => name === nextPreview.columns[index]);
     preview.value = nextPreview;
     if (sourceFormat.value === "excel" && !selectedSheet.value && nextPreview.sheets?.length) {
       selectedSheet.value = nextPreview.sheets[0];
     }
-    applyAutoMapping();
-    applySuggestedColumnDataTypes(nextPreview);
+    if (!keepMapping) {
+      applyAutoMapping();
+      applySuggestedColumnDataTypes(nextPreview);
+    }
   } catch (e: any) {
     if (requestId !== previewRequestId) return;
     preview.value = null;
@@ -1735,9 +1753,9 @@ async function previewImportWriteSql() {
   importWritePreviewLoading.value = true;
   importWritePreviewError.value = "";
   try {
-    const sql = await api.previewTableImportWriteSql(request);
+    const { sql, sampleRows } = await api.previewTableImportWriteSql(request);
     if (request !== importWritePreviewRequest.value) return;
-    importWritePreviewSql.value = `-- ${t("tableImport.importWriteSqlSample", { rows: request.rows.length })}\n\n${sql}`;
+    importWritePreviewSql.value = `-- ${t("tableImport.importWriteSqlSample", { rows: sampleRows })}\n\n${sql}`;
   } catch (error: unknown) {
     if (request !== importWritePreviewRequest.value) return;
     importWritePreviewError.value = error instanceof Error ? error.message : String(error);

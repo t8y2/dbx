@@ -3690,7 +3690,7 @@ export async function previewTableImportFile(fileOrPath: string | File | TableIm
   return res.json();
 }
 
-export function previewTableImportWriteSql(request: import("@/lib/backend/tauri").TableImportSqlPreviewRequest): Promise<string> {
+export function previewTableImportWriteSql(request: import("@/lib/backend/tauri").TableImportSqlPreviewRequest): Promise<import("@/lib/backend/tauri").TableImportSqlPreview> {
   return post("/api/import/preview-write-sql", request);
 }
 

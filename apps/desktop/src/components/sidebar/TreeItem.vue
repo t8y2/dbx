@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { objectIcons } from "@/components/icons/objectIcons";
 import { ref, computed, inject, nextTick, shallowRef, watch, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -25,7 +26,6 @@ import {
   Pin,
   Search,
   Plus,
-  ScrollText,
   Braces,
   Package,
   Check,
@@ -60,8 +60,8 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
 import {
   alignedCommentLeadingWidth,
+  canSidebarTreeNodeShowExpander,
   canTreeNodePin,
-  canTreeNodeShowExpander,
   isSidebarCommentSupportedType,
   sidebarTreeNodeComment,
   trailingCommentAvailableWidth,
@@ -124,7 +124,6 @@ import { useDragSort } from "@/composables/useDragSort";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
-import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
@@ -288,7 +287,7 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "table-vgroup":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-emerald-500" };
     case "database":
-      return { icon: Database, colorClass: "text-yellow-500" };
+      return objectIcons.DATABASE;
     case "tablespace":
       return { icon: Database, colorClass: "text-orange-500" };
     case "datafile":
@@ -300,20 +299,20 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "linked-server-catalog":
       return { icon: Database, colorClass: "text-yellow-500" };
     case "linked-server-schema":
-      return { icon: FolderOpen, colorClass: "text-sky-400" };
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
     case "schema": {
       const databaseType = node.connectionId ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) : undefined;
       if (isXuguPublicSynonymTreeNode(databaseType, node.type, node.schema)) return { icon: Link2, colorClass: "text-sky-500" };
       if (isXuguSchedulerJobTreeNode(databaseType, node.type, node.schema)) return { icon: CalendarClock, colorClass: "text-primary" };
-      return { icon: FolderOpen, colorClass: "text-amber-500" };
+      return node.isExpanded ? { ...objectIcons.SCHEMA, icon: FolderOpen } : objectIcons.SCHEMA;
     }
     case "table":
       if (externalTableKind(node)) return { icon: Link2, colorClass: "text-cyan-500" };
-      return { icon: Table, colorClass: "text-green-500" };
+      return objectIcons.TABLE;
     case "view":
-      return { icon: Eye, colorClass: "text-purple-500" };
+      return objectIcons.VIEW;
     case "materialized_view":
-      return { icon: Eye, colorClass: "text-indigo-500" };
+      return objectIcons.MATERIALIZED_VIEW;
     case "column": {
       const kind = sidebarColumnIndexKind(node);
       if (kind) return { icon: kind === "primary" ? Key : Hash, colorClass: columnIndexColorClass(kind) };
@@ -336,7 +335,7 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "group-triggers":
       return { icon: Zap, colorClass: "text-orange-400" };
     case "group-events":
-      return { icon: Clock, colorClass: "text-orange-400" };
+      return objectIcons.EVENT;
     case "group-constraints":
       return { icon: Key, colorClass: "text-amber-500" };
     case "group-table-partitions":
@@ -366,9 +365,9 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "fkey":
       return { icon: Link, colorClass: "text-blue-300" };
     case "trigger":
-      return { icon: Zap, colorClass: "text-orange-300" };
+      return objectIcons.TRIGGER;
     case "event":
-      return { icon: Clock, colorClass: "text-orange-400" };
+      return objectIcons.EVENT;
     case "redis-db":
       return { icon: Database, colorClass: "text-red-400" };
     case "mq-tenant":
@@ -406,22 +405,22 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "meilisearch-system":
       return { icon: Gauge, colorClass: "text-emerald-500" };
     case "procedure":
-      return { icon: ScrollText, colorClass: "text-blue-500" };
+      return objectIcons.PROCEDURE;
     case "function":
     case "postgres-aggregate-functions":
-      return { icon: Braces, colorClass: "text-amber-500" };
+      return objectIcons.FUNCTION;
     case "sequence":
-      return { icon: ListTree, colorClass: "text-emerald-500" };
+      return objectIcons.SEQUENCE;
     case "oracle-db-links":
     case "oracle-db-link":
     case "synonym":
-      return { icon: Link2, colorClass: "text-sky-500" };
+      return objectIcons.SYNONYM;
     case "job":
       return { icon: Clock, colorClass: "text-orange-400" };
     case "package":
-      return { icon: Package, colorClass: "text-cyan-500" };
+      return objectIcons.PACKAGE;
     case "package-body":
-      return { icon: FileCode, colorClass: "text-cyan-400" };
+      return objectIcons.PACKAGE_BODY;
     case "type":
       return { icon: Braces, colorClass: "text-violet-500" };
     case "type-body":
@@ -429,29 +428,29 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "type-member":
       return { icon: Columns3, colorClass: "text-muted-foreground" };
     case "group-tables":
-      return { icon: Table, colorClass: "text-green-500" };
+      return objectIcons.TABLE;
     case "group-dolt-system-tables":
       return { icon: Table, colorClass: "text-slate-500" };
     case "group-views":
-      return { icon: Eye, colorClass: "text-purple-500" };
+      return objectIcons.VIEW;
     case "group-materialized-views":
       return { icon: Eye, colorClass: "text-indigo-500" };
     case "group-procedures":
-      return { icon: ScrollText, colorClass: "text-blue-500" };
+      return objectIcons.PROCEDURE;
     case "group-functions":
-      return { icon: Braces, colorClass: "text-amber-500" };
+      return objectIcons.FUNCTION;
     case "group-internal-functions":
       return { icon: Braces, colorClass: "text-emerald-500" };
     case "group-udf-functions":
       return { icon: Braces, colorClass: "text-orange-500" };
     case "group-sequences":
-      return { icon: ListTree, colorClass: "text-emerald-500" };
+      return objectIcons.SEQUENCE;
     case "group-synonyms":
-      return { icon: Link2, colorClass: "text-sky-500" };
+      return objectIcons.SYNONYM;
     case "group-jobs":
       return { icon: Clock, colorClass: "text-orange-400" };
     case "group-packages":
-      return { icon: Package, colorClass: "text-cyan-500" };
+      return objectIcons.PACKAGE;
     case "group-package-bodies":
       return { icon: Package, colorClass: "text-cyan-500" };
     case "group-types":
@@ -873,19 +872,13 @@ async function cancelConnectionAttempt() {
   }
 }
 
-const canExpand = computed(() => {
-  // PostgreSQL-family custom types: only show the expander when the type has
-  // loadable members; types without members (enum/domain/range/base) do not
-  // expand even if the catalog row lists child metadata.
-  if (activeNode.value.type === "type" && customTypeCapabilities(currentDatabaseType()).details) {
-    return activeNode.value.hasMembers === true || (activeNode.value.hasMembers === undefined && supportsOracleTypeAttributeExpansion(currentDatabaseType()));
-  }
-  return canTreeNodeShowExpander({
-    type: activeNode.value.type,
-    childCount: activeNode.value.children?.length ?? 0,
-    explicitContainer: activeNode.value.type === "oracle-db-links" || (activeNode.value.type === "package" && activeNode.value.children !== undefined) || activeNode.value.xuguTypeMembersExpandable === true,
-  });
-});
+const canExpand = computed(() =>
+  canSidebarTreeNodeShowExpander(activeNode.value, {
+    databaseType: currentDatabaseType(),
+    childrenLoaded: connectionStore.isTreeNodeChildrenLoaded(activeNode.value.id),
+    hasActiveChildSearch: Boolean(connectionStore.sidebarTableSearchQueries?.[activeNode.value.id]?.trim()),
+  }),
+);
 
 const isPinned = computed(() => activeNode.value.pinned || connectionStore.isTreeNodePinned(activeNode.value));
 

@@ -3656,20 +3656,35 @@ where
     if pipeline.is_empty() {
         return Ok(rows);
     }
-    let replies = con.req_packed_commands(&pipeline, 0, pipeline.len()).await.map_err(|error| error.to_string())?;
+    // Values are optional. Retain the TYPE and TTL results if the preview pipeline fails.
+    let Ok(replies) = con.req_packed_commands(&pipeline, 0, pipeline.len()).await else {
+        return Ok(rows);
+    };
     if replies.len() != pipeline.len() {
-        return Err("Redis did not return one preview per string key".to_string());
+        return Ok(rows);
     }
-    for (row, reply) in rows.iter_mut().filter(|row| row.key_type == "string").zip(replies) {
-        // A key may have changed type or have no read permission. Leave only that preview unavailable.
-        if let RedisRawValue::BulkString(bytes) = reply {
-            // A range can end inside a UTF-8 character. Preserve binary values with invalid interior bytes.
-            let end = match std::str::from_utf8(&bytes) {
-                Err(error) if bytes.len() == PREVIEW_BYTES && error.error_len().is_none() => error.valid_up_to(),
-                _ => bytes.len(),
-            };
-            row.string_preview = Some(redis_blob_from_bytes(&bytes[..end]));
-        }
+    let string_keys = keys.iter().zip(&mut rows).filter(|(_, row)| row.key_type == "string");
+    for ((key, row), reply) in string_keys.zip(replies) {
+        let bytes = match reply {
+            RedisRawValue::BulkString(bytes) => bytes,
+            RedisRawValue::ServerError(error) => {
+                let rejected = redis::RedisError::from(error).to_string();
+                if !is_redis_out_of_bounds_error(&rejected) {
+                    continue;
+                }
+                let Ok((bytes, _, _)) = read_string_preview_by_length(con, key, PREVIEW_BYTES, rejected).await else {
+                    continue;
+                };
+                bytes
+            }
+            _ => continue,
+        };
+        // A range can end inside a UTF-8 character. Preserve binary values with invalid interior bytes.
+        let end = match std::str::from_utf8(&bytes) {
+            Err(error) if bytes.len() == PREVIEW_BYTES && error.error_len().is_none() => error.valid_up_to(),
+            _ => bytes.len(),
+        };
+        row.string_preview = Some(redis_blob_from_bytes(&bytes[..end]));
     }
     Ok(rows)
 }

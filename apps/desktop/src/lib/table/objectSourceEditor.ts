@@ -100,6 +100,25 @@ export async function buildExecutableObjectSourceSql(input: BuildEditableObjectS
   return api.buildExecutableObjectSourceSql(input);
 }
 
+export type NewObjectSourceStatements = {
+  statements: string[];
+  /**
+   * Object the draft's source declares, unquoted; `schema` only when the source qualifies the
+   * name. Absent when the header cannot be read: the statements still run, but the tab then has
+   * no object it can bind itself to.
+   */
+  target?: { schema?: string; name: string };
+};
+
+/**
+ * Statements that create a brand-new object from a template draft. Nothing is dropped, unlike
+ * the replacement sequence: a draft never selected the object behind its placeholder name, nor
+ * whatever already holds the name it declares.
+ */
+export function buildNewObjectSourceStatements(input: BuildEditableObjectSourceSqlInput): Promise<NewObjectSourceStatements> {
+  return api.buildNewObjectSourceStatements(input);
+}
+
 export function resolveObjectSourceEditDraft(databaseType: DatabaseType | undefined, objectType: ObjectSourceKind, formatted: string, editable: string): string {
   if (databaseType === "mysql" && objectType === "VIEW" && formatted.trim()) return formatted;
   return editable;

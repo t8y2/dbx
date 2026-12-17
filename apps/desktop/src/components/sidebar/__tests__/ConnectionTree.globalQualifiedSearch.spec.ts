@@ -5,7 +5,7 @@ import { mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQua
 import type { TreeNode } from "@/types/database";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
-const compiled = compileConnectionTreeTestScript(["qualifiedGlobalSearch", "globalIndexSearchQuery", "filterGloballyIndexedTables"]);
+const compiled = compileConnectionTreeTestScript(["qualifiedGlobalSearch", "keepSearchNavigation", "globalIndexSearchQuery", "filterGloballyIndexedTables"]);
 
 function connectionTree(): TreeNode {
   return {
@@ -97,7 +97,9 @@ function fixture(query: string, scopes: SidebarRegexIndexScope[] = [scope("APP")
   const deferredSearchQuery = ref(query);
   const searchMatchMode = ref<"fuzzy" | "contains" | "edges" | "exact">("fuzzy");
   const globalTableSearchScopes = ref<SidebarRegexIndexScope[]>(scopes);
+  const searchableNodeTypes = ref<Set<string>>();
   const bindings = {
+    searchableNodeTypes,
     computed,
     deferredSearchQuery,
     regexMode: ref(false),
@@ -109,17 +111,19 @@ function fixture(query: string, scopes: SidebarRegexIndexScope[] = [scope("APP")
     splitQualifiedTableQuery,
     qualifiedTableQueryMatchesScope,
   };
-  const api = new Function(...Object.keys(bindings), `${compiled}; return { qualifiedGlobalSearch, globalIndexSearchQuery, filterGloballyIndexedTables };`)(...Object.values(bindings)) as {
+  const api = new Function(...Object.keys(bindings), `${compiled}; return { qualifiedGlobalSearch, keepSearchNavigation, globalIndexSearchQuery, filterGloballyIndexedTables };`)(...Object.values(bindings)) as {
     qualifiedGlobalSearch: { value: { schema: string; name: string } | null };
+    keepSearchNavigation: { value: boolean };
     globalIndexSearchQuery: { value: string };
     filterGloballyIndexedTables: (nodes: TreeNode[]) => TreeNode[];
   };
-  return { ...api, deferredSearchQuery, globalTableSearchScopes };
+  return { ...api, deferredSearchQuery, globalTableSearchScopes, searchableNodeTypes };
 }
 
 test("a qualified query keeps only the named schema", () => {
   const view = fixture("app.orders");
   expect(view.qualifiedGlobalSearch.value).toEqual({ schema: "app", name: "orders" });
+  expect(view.keepSearchNavigation.value).toBe(false);
   expect(view.globalIndexSearchQuery.value).toBe("orders");
 
   const result = view.filterGloballyIndexedTables([connectionTree()]);
@@ -151,4 +155,11 @@ test("a flat engine resolves database.table through the database node", () => {
   const view = fixture("mydb.orders", [flatScope()]);
   const result = view.filterGloballyIndexedTables([flatTree()]);
   expect(labels(result)).toContain("ORDERS");
+});
+
+test("navigation retention only applies to unscoped global searches", () => {
+  const view = fixture("orders");
+  expect(view.keepSearchNavigation.value).toBe(true);
+  view.searchableNodeTypes.value = new Set(["table"]);
+  expect(view.keepSearchNavigation.value).toBe(false);
 });

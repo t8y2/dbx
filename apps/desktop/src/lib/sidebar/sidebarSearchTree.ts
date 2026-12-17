@@ -609,7 +609,30 @@ function isUnloadedTypeFilterContainer(node: TreeNode, searchableNodeTypes: Read
   return false;
 }
 
-const navigationTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "mongo-db", "redis-db", "doris-catalog", "linked-server", "linked-server-catalog", "linked-server-schema", "table-vgroup", "saved-sql-root", "saved-sql-folder"]);
+const navigationTypes = new Set<TreeNodeType>([
+  "connection-group",
+  "connection",
+  "database",
+  "schema",
+  "mongo-db",
+  "redis-db",
+  "doris-catalog",
+  "vector-database",
+  "mq-tenant",
+  "nacos-namespace",
+  "etcd-root",
+  "zookeeper-root",
+  "consul-root",
+  "mongo-gridfs",
+  "mongo-buckets",
+  "linked-server-root",
+  "linked-server",
+  "linked-server-catalog",
+  "linked-server-schema",
+  "table-vgroup",
+  "saved-sql-root",
+  "saved-sql-folder",
+]);
 
 function filterSidebarTreeWithMatcher(
   nodes: TreeNode[],
@@ -651,7 +674,8 @@ function filterSidebarTreeWithMatcher(
       const hasMatch = children?.some((child) => !navigationOnly.has(child));
       const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded || !!searchExpandedIds?.has(node.id));
       const projected = { ...node, children, isExpanded };
-      if (!hasMatch) navigationOnly.add(projected);
+      // A matching folder reveals its ancestors without exposing unrelated objects below it.
+      if (!hasMatch && !matchLabel?.(normalizedLabel(node, resolveLabel))) navigationOnly.add(projected);
       filteredNodes.push({ node: projected, score: 0 });
       continue;
     }

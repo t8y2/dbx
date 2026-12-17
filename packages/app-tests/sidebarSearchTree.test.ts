@@ -1436,3 +1436,26 @@ test("global search keeps navigation available without treating a database name 
   assert.equal(other.children?.[0].id, "offline");
   assert.equal(other.isExpanded, false);
 });
+
+test("a matching database reveals its path but still filters unrelated tables and respects manual collapse", () => {
+  const database: TreeNode = { id: "db", type: "database", label: "archive", children: [{ id: "users", type: "table", label: "users" }] };
+  const nodes: TreeNode[] = [{ id: "group", type: "connection-group", label: "Team", children: [{ id: "conn", type: "connection", label: "Local", children: [database] }] }];
+  const [group] = filterSidebarTree(nodes, "archive", new Set(), undefined, { keepNavigation: true });
+  assert.equal(group.isExpanded, true);
+  assert.equal(group.children?.[0].isExpanded, true);
+  assert.deepEqual(group.children?.[0].children?.[0].children, []);
+  assert.equal(filterSidebarTree(nodes, "archive", new Set(["group"]), undefined, { keepNavigation: true })[0].isExpanded, false);
+});
+
+test("unmatched service directories remain manually expandable during search", () => {
+  const types: TreeNodeType[] = ["vector-database", "mq-tenant", "nacos-namespace", "etcd-root", "zookeeper-root", "consul-root", "mongo-gridfs", "mongo-buckets", "linked-server-root"];
+  const nodes: TreeNode[] = types.map((type) => ({ id: type, type, label: type }));
+  nodes.push({ id: "root", type: "linked-server-root", label: "Servers", children: [{ id: "server", type: "linked-server", label: "Remote" }] });
+  const result = filterSidebarTree(nodes, "absent", new Set(), undefined, { keepNavigation: true, searchExpandedIds: new Set(["root"]) });
+  assert.deepEqual(
+    result.map((node) => node.id),
+    [...types, "root"],
+  );
+  assert.equal(result.at(-1)?.isExpanded, true);
+  assert.equal(result.at(-1)?.children?.[0].id, "server");
+});

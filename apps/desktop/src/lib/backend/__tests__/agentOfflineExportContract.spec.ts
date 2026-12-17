@@ -133,4 +133,15 @@ describe("offline Agent export transport contract", () => {
     expect(dialog).toContain(':error="offlineExportError"');
     expect(dialog).toContain('@confirm="exportOfflinePackage"');
   });
+
+  it("keeps offline import error toasts visible long enough to read (#17251)", () => {
+    const importZip = sourceSection(driverStore, "async function importOfflineZip", "\n\n// An offline package keeps importing");
+    expect(importZip).toContain('toast(t("driverStore.offlineImportFailed", { error: backendError(e) }), 8000);');
+
+    const importResult = sourceSection(driverStore, "function toastOfflineImportResult", "\n\nasync function importDriverFile");
+    expect(importResult).toMatch(/t\("driverStore\.offlineImportPartial"[\s\S]*?\),\s*8000,\s*\);/);
+
+    const importDriverFile = sourceSection(driverStore, "async function importDriverFile", "\n\nasync function reinstallJre");
+    expect(importDriverFile).toContain('toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }), 8000);');
+  });
 });

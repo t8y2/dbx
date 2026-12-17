@@ -755,7 +755,7 @@ async function importOfflineZip() {
     await Promise.all([refreshAgents(), loadJdbcDrivers(), loadJdbcPluginStatus()]);
     toastOfflineImportResult(result);
   } catch (e: any) {
-    toast(t("driverStore.offlineImportFailed", { error: backendError(e) }));
+    toast(t("driverStore.offlineImportFailed", { error: backendError(e) }), 8000);
   } finally {
     importingZip.value = false;
     activeAgentOperationId.value = null;
@@ -777,6 +777,7 @@ function toastOfflineImportResult(result: AgentOfflineImportResult) {
         item: failure.is_jre ? `JRE ${failure.key}` : driverLabel(failure.key),
         error: failure.error,
       }),
+      8000,
     );
     return;
   }
@@ -823,7 +824,7 @@ async function importDriverFile(driver: AgentDriverInfo) {
     try {
       await installSelectedFile(selected);
     } catch (e: any) {
-      toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }));
+      toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }), 8000);
     } finally {
       importingDriver.value = null;
     }

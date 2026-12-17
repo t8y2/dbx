@@ -2400,6 +2400,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Введенные пароли не совпадают.",
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
+    agentStartupTrustDirHint: "Сбой запуска агента может быть вызван тем, что программа безопасности сканирует или блокирует файлы агента DBX. Добавьте следующий каталог в доверенную зону (белый список) программы безопасности и повторите попытку: {dir}",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",

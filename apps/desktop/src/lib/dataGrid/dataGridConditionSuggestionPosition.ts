@@ -25,18 +25,27 @@ export interface DataGridConditionSuggestionContent {
   comment?: string | null;
 }
 
-const COMMENTED_SUGGESTION_MIN_WIDTH = 360;
-const COMMENTED_SUGGESTION_MAX_WIDTH = 520;
+export const CONDITION_SUGGESTION_MAX_WIDTH = 600;
 
 function textWidthUnits(value: string): number {
   return [...value].reduce((total, character) => total + (character.charCodeAt(0) > 0xff ? 2 : 1), 0);
 }
 
+export function fieldMenuWidth(labels: readonly string[], characterWidth: number, reservedWidth: number): number {
+  const longest = labels.reduce((width, label) => Math.max(width, textWidthUnits(label)), 0);
+  return Math.min(CONDITION_SUGGESTION_MAX_WIDTH, Math.max(360, Math.ceil(longest * characterWidth) + reservedWidth));
+}
+
 export function getDataGridConditionSuggestionPreferredWidth(suggestions: readonly DataGridConditionSuggestionContent[]): number | undefined {
-  const hasComment = suggestions.some((suggestion) => (suggestion.kind === "column" || suggestion.kind === "keyword") && !!suggestion.comment?.trim());
-  if (!hasComment) return undefined;
-  const longestFieldUnits = suggestions.reduce((longest, suggestion) => (suggestion.kind === "column" || suggestion.kind === "keyword" ? Math.max(longest, textWidthUnits(suggestion.value)) : longest), 0);
-  return Math.min(COMMENTED_SUGGESTION_MAX_WIDTH, Math.max(COMMENTED_SUGGESTION_MIN_WIDTH, Math.ceil(longestFieldUnits * 7.5 + 208)));
+  const entries = suggestions.filter((suggestion) => suggestion.kind !== "history");
+  const hasComment = entries.some((suggestion) => suggestion.comment?.trim());
+  if (!hasComment && !entries.some((suggestion) => suggestion.kind === "column")) return undefined;
+  // 14px monospace with space for padding, scrollbar, Tab and optional comments.
+  return fieldMenuWidth(
+    entries.map((entry) => entry.value),
+    8.5,
+    hasComment ? 208 : 80,
+  );
 }
 
 export function getDataGridConditionSuggestionPosition(inputRect: DataGridConditionSuggestionRect, options: DataGridConditionSuggestionPositionOptions): DataGridConditionSuggestionPosition {

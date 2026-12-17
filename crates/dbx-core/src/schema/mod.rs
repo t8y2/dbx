@@ -17905,6 +17905,22 @@ mod ddl_tests {
     }
 
     #[test]
+    fn postgres_table_ddl_renders_column_collations() {
+        let mut key = column("sort_key", "character varying(10)");
+        key.collation = Some("\"C\"".into());
+        key.is_nullable = false;
+        key.column_default = Some("'a'".into());
+        let mut generated = column("label", "text");
+        generated.collation = Some("\"sort.rules\".\"sort\"\"order\"".into());
+        generated.extra = Some("generated always as (sort_key) stored".into());
+
+        let ddl = render_postgres_table_ddl("public", "t", &[key, generated, column("plain", "text")], &[], &[], None);
+        assert!(ddl.contains("\"sort_key\" character varying(10) COLLATE \"C\" NOT NULL DEFAULT 'a'"), "{ddl}");
+        assert!(ddl.contains("\"label\" text COLLATE \"sort.rules\".\"sort\"\"order\" generated always as"), "{ddl}");
+        assert_eq!(ddl.matches(" COLLATE ").count(), 2);
+    }
+
+    #[test]
     fn postgres_table_ddl_renders_check_constraints_for_ordinary_tables() {
         let ddl = render_postgres_table_ddl_with_partition_info(
             "public",
@@ -20220,6 +20236,11 @@ fn render_postgres_table_ddl_with_constraints_and_partition_info(
                     _ => None,
                 };
                 let mut line = format!("  {} {}", pg_ident(&c.name), serial_type.unwrap_or(&c.data_type));
+                // Like format_type, the PostgreSQL catalog query already quotes the qualified name.
+                if let Some(collation) = &c.collation {
+                    line.push_str(" COLLATE ");
+                    line.push_str(collation);
+                }
                 let generated_clause = c
                     .extra
                     .as_deref()

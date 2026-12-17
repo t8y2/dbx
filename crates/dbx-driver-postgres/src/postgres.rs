@@ -5879,6 +5879,22 @@ fn postgres_columns_for_relations_query_tiers() -> [&'static str; 4] {
     ]
 }
 
+// A domain can have its own default collation. Only look up deviations
+// from the declared type, including an explicit override back to "default".
+// Quote each identifier in PostgreSQL so a dot in a name stays literal and
+// a custom collation resolves even outside the replay session's search_path.
+macro_rules! postgres_column_collation_sql {
+    () => {
+        "CASE WHEN a.attcollation <> t.typcollation THEN ( \
+           SELECT CASE WHEN ns.nspname = 'pg_catalog' THEN '' ELSE pg_catalog.quote_ident(ns.nspname) || '.' END \
+                  || pg_catalog.quote_ident(coll.collname) \
+           FROM pg_catalog.pg_collation coll \
+           JOIN pg_catalog.pg_namespace ns ON ns.oid = coll.collnamespace \
+           WHERE coll.oid = a.attcollation \
+         ) END AS column_collation "
+    };
+}
+
 // Sibling of `POSTGRES_COLUMNS_SQL`/`POSTGRES_COLUMNS_COMPAT_SQL` below (~line
 // 4880): same column list and detection logic (identity/serial inference,
 // numeric precision/scale, enum values), batched by oid instead of a single
@@ -5888,7 +5904,8 @@ fn postgres_columns_for_relations_query_tiers() -> [&'static str; 4] {
 // positionally by `column_info_from_row_offset`. A change to one almost
 // certainly needs the same change in the other.
 fn postgres_columns_for_relations_sql() -> &'static str {
-    "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
+    concat!(
+        "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              CASE WHEN a.attgenerated <> '' THEN NULL ELSE pg_get_expr(ad.adbin, ad.adrelid) END AS column_default, \
@@ -5923,8 +5940,9 @@ fn postgres_columns_for_relations_sql() -> &'static str {
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
              CASE WHEN enum_t.oid IS NULL THEN NULL \
                ELSE COALESCE((SELECT array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text \
-                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values \
-             FROM pg_attribute a \
+                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values, ",
+        postgres_column_collation_sql!(),
+        "FROM pg_attribute a \
              JOIN pg_class c ON c.oid = a.attrelid \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type enum_t ON enum_t.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype WHEN t.typtype = 'e' THEN t.oid ELSE NULL END AND enum_t.typtype = 'e' \
@@ -5954,6 +5972,7 @@ fn postgres_columns_for_relations_sql() -> &'static str {
              WHERE c.oid = ANY($1::pg_catalog.int8[]) \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY c.oid, a.attnum"
+    )
 }
 
 // Compat-tier sibling of `POSTGRES_COLUMNS_COMPAT_SQL` (~line 4938) — see the
@@ -5983,7 +6002,7 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
                THEN (a.atttypmod - 4) & 65535 ELSE NULL END AS numeric_scale, \
              CASE WHEN t.typname IN ('varchar', 'bpchar') AND a.atttypmod > 0 \
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, NULL::text AS column_collation \
              FROM pg_attribute a \
              JOIN pg_class c ON c.oid = a.attrelid \
              JOIN pg_type t ON t.oid = a.atttypid \
@@ -6059,7 +6078,7 @@ macro_rules! postgres_columns_for_relations_information_schema_sql {
              ic.numeric_precision::text AS numeric_precision, \
              ic.numeric_scale::text AS numeric_scale, \
              ic.character_maximum_length::text AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, NULL::text AS column_collation \
              FROM information_schema.columns ic \
              JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema \
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ic.table_name \
@@ -6119,6 +6138,7 @@ fn column_info_from_row_offset(row: &impl ValueRow, offset: usize) -> ColumnInfo
         numeric_scale: pg_row_try_i32(row, offset + 8),
         character_maximum_length: pg_row_try_i32(row, offset + 9),
         enum_values: parse_enum_values_from_row(row, offset + 10),
+        collation: row.try_get::<_, Option<String>>(offset + 11).ok().flatten(),
         metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
         ..Default::default()
     }
@@ -9340,8 +9360,9 @@ const POSTGRES_COLUMNS_SQL: &str = concat!(
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
              CASE WHEN enum_t.oid IS NULL THEN NULL \
                ELSE COALESCE((SELECT array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text \
-                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values \
-             FROM pg_attribute a \
+                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values, ",
+    postgres_column_collation_sql!(),
+    "FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type enum_t ON enum_t.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype WHEN t.typtype = 'e' THEN t.oid ELSE NULL END AND enum_t.typtype = 'e' \
              LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
@@ -9402,7 +9423,7 @@ const POSTGRES_COLUMNS_COMPAT_SQL: &str = concat!(
                THEN (a.atttypmod - 4) & 65535 ELSE NULL END AS numeric_scale, \
              CASE WHEN t.typname IN ('varchar', 'bpchar') AND a.atttypmod > 0 \
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, NULL::text AS column_collation \
              FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
@@ -9470,7 +9491,7 @@ macro_rules! information_schema_columns_sql {
              c.numeric_precision::text AS numeric_precision, \
              c.numeric_scale::text AS numeric_scale, \
              c.character_maximum_length::text AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, NULL::text AS column_collation \
              FROM information_schema.columns c \
              WHERE c.table_schema = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN current_schema() ELSE $1 END) \
              AND c.table_name = $2 \

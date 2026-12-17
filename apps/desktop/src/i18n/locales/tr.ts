@@ -1593,6 +1593,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Girilen parolalar eşleşmiyor.",
     expiredPasswordSubmit: "Parolayı güncelle ve bağlan",
     expiredPasswordSubmitting: "Parola güncelleniyor...",
+    agentStartupTrustDirHint: "Agent başlatma hatası, güvenlik yazılımının DBX Agent dosyalarını tarıyor veya engelliyor olmasından kaynaklanabilir. Lütfen aşağıdaki dizini güvenlik yazılımınızın güvenilen bölgelerine (beyaz listesine) ekleyin ve ardından yeniden deneyin: {dir}",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

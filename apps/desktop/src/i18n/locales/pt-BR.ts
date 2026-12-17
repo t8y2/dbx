@@ -2488,6 +2488,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "As senhas digitadas não coincidem.",
     expiredPasswordSubmit: "Atualizar senha e conectar",
     expiredPasswordSubmitting: "Atualizando a senha...",
+    agentStartupTrustDirHint: "A falha na inicialização do Agent pode ocorrer porque o software de segurança está verificando ou bloqueando os arquivos do Agent do DBX. Adicione o diretório a seguir à zona de confiança (lista de permissões) do software de segurança e tente novamente: {dir}",
   },
   editor: {
     duckdbDraining: "A consulta anterior do DuckDB ainda está sendo interrompida. Tente novamente em breve.",

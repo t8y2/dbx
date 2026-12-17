@@ -4638,8 +4638,8 @@ export default withEnglishFallback({
     hualongSponsored: "1 $ de crédit offert",
     hualongDescription:
       "🐉 Relais de modèles de source officielle pour les développeurs intensifs d'IA ! Séries Codex et Claude 100 % authentiques, avec facturation vérifiable au niveau du jeton, contrats entreprise et factures.\n🎉Inscrivez-vous avec le code promo DBX&HUALONG pour obtenir 1 $ de crédit offert !",
-    astraflowDescription: "AstraFlow par UCloud donne accès à plus de 200 modèles d'IA courants avec une seule clé d'API, compatible avec l'API OpenAI.\n🎁 50 ¥ de crédit offert — [obtenez-le maintenant](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx) !",
-    astraflowSponsored: "50 ¥ de crédit offert",
+    astraflowDescription: "AstraFlow par UCloud donne accès à plus de 200 modèles d'IA courants avec une seule clé d'API, compatible avec l'API OpenAI.\n🎁 25 ¥ de crédit offert — [obtenez-le maintenant](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx) !",
+    astraflowSponsored: "25 ¥ de crédit offert",
     packyapiSponsored: "1 $ de crédit offert",
     packyapiDescription:
       "⚡ PackyCode est un relais d'API stable pour les principaux modèles d'IA : un seul point d'accès, une seule clé, un basculement automatique et des routes rapides dédiées pour Codex et Claude Code.\n🎁 Les nouveaux utilisateurs reçoivent 1 $ de crédit offert et une remise sur la première recharge ; paiement en RMB à 1:1 sans majoration de conversion, avec des remises de groupe jusqu'à 80 %.",

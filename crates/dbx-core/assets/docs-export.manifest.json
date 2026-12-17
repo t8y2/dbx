@@ -37,7 +37,7 @@
     "apps/desktop/src/i18n/locales/docs/pt-BR.ts": "f92c0b95b1b807c60a5136677808ed5014d9061dffd970aa5866eb1c82300dc5",
     "apps/desktop/src/i18n/locales/docs/zh-CN.ts": "2092c39277f2a6774405124d1f167bbcbc5f633d8f82bbd2b28ff5e12d78f3f7",
     "apps/desktop/src/i18n/locales/docs/zh-TW.ts": "691cf502248dbd09358c6c276990945013b26c52fb682bcd56b26f378daea29c",
-    "apps/desktop/src/lib/app/localeOptions.ts": "ee15c2a234ed22a81fcd0221b9c8a111325ef63c9bed9c95b8dfc10a8f02ceea",
+    "apps/desktop/src/lib/app/localeOptions.ts": "2a2a3a7a1eaa9ca0f9cb9915e7a151eceef56e05ff7a34ffcb1aa8fdafad3c65",
     "apps/desktop/src/lib/common/utils.ts": "76c4b2af1e03edeb8db389d9b2c1b56b72a57a1b5198d4e224671c1445c527da",
     "apps/desktop/src/lib/database/postgresTypeDisplay.ts": "3241ab8261cb3cab71c4700c95619d29862e45ea083b50e5dc0437bae61e4900",
     "apps/desktop/src/lib/diagram/erDiagram.ts": "c22416a9a5ec5e619acc2d8bc5451254a25abe29fc518e9fb4f611e076fe7b1f",

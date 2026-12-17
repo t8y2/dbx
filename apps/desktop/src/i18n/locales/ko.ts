@@ -1431,6 +1431,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDB 파일 만들기",
     createSqliteFile: "SQLite 데이터베이스 만들기",
     memoryDatabasePathHint: "인메모리 SQLite 또는 DuckDB 데이터베이스를 만들려면 :memory:를 사용하세요.",
+    duckdbEngine: "엔진 버전",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1에서 만든 데이터베이스는 2.0 저장 형식을 사용하므로 1.x에서 열 수 없고, 일부 SQL 구문과 기본값도 1.5.5와 다릅니다. 기존 데이터베이스 파일은 계속 읽을 수 있습니다.",
     sqliteCipherKey: "SQLite 암호화 키",
     sqliteCipherKeyPlaceholder: "암호화하지 않은 SQLite는 비워 두세요",
     sqliteExtensions: "SQLite 확장",
@@ -2326,6 +2328,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "두 번 입력한 비밀번호가 일치하지 않습니다.",
     expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
     expiredPasswordSubmitting: "비밀번호 업데이트 중...",
+    agentStartupTrustDirHint: "Agent 시작에 실패한 것은 보안 소프트웨어가 DBX의 Agent 파일을 검사하거나 차단하고 있기 때문일 수 있습니다. 아래 디렉터리를 보안 소프트웨어의 신뢰 영역(화이트리스트)에 추가한 후 다시 시도하세요: {dir}",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

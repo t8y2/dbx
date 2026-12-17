@@ -919,6 +919,8 @@ export default withEnglishFallback({
     createDuckDbFile: "Buat file DuckDB",
     createSqliteFile: "Buat database SQLite",
     memoryDatabasePathHint: "Gunakan :memory: untuk membuat database SQLite atau DuckDB in-memory.",
+    duckdbEngine: "Versi mesin",
+    duckdbEnginePreviewHint: "Basis data yang dibuat oleh DuckDB 2.0.1 memakai format penyimpanan 2.0 yang tidak dapat dibuka versi 1.x, dan sebagian sintaks serta nilai bawaan SQL berbeda dari 1.5.5. Berkas basis data yang ada tetap dapat dibaca.",
     sqliteCipherKey: "Kunci Enkripsi SQLite",
     sqliteCipherKeyPlaceholder: "Biarkan kosong untuk SQLite tanpa enkripsi",
     sqliteExtensions: "Ekstensi SQLite",
@@ -1853,6 +1855,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Kata sandi yang dimasukkan tidak cocok.",
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
+    agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",

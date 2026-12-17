@@ -723,6 +723,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDB dosyası oluştur",
     createSqliteFile: "SQLite veritabanı oluştur",
     memoryDatabasePathHint: "Bellek içi SQLite veya DuckDB veritabanı oluşturmak için :memory: kullanın.",
+    duckdbEngine: "Motor sürümü",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 ile oluşturulan veritabanları 1.x'in açamayacağı 2.0 depolama biçimini kullanır; bazı SQL sözdizimi ve varsayılanları 1.5.5'ten farklıdır. Mevcut veritabanı dosyaları okunabilir.",
     sqliteCipherKey: "SQLite Şifreleme Anahtarı",
     sqliteCipherKeyPlaceholder: "Şifrelenmemiş SQLite için boş bırakın",
     sqliteExtensions: "SQLite Uzantıları",
@@ -1591,6 +1593,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Girilen parolalar eşleşmiyor.",
     expiredPasswordSubmit: "Parolayı güncelle ve bağlan",
     expiredPasswordSubmitting: "Parola güncelleniyor...",
+    agentStartupTrustDirHint: "Agent başlatma hatası, güvenlik yazılımının DBX Agent dosyalarını tarıyor veya engelliyor olmasından kaynaklanabilir. Lütfen aşağıdaki dizini güvenlik yazılımınızın güvenilen bölgelerine (beyaz listesine) ekleyin ve ardından yeniden deneyin: {dir}",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

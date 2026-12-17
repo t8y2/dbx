@@ -795,12 +795,13 @@ jobs:
             arch: x86_64
     env:
       CARGO_INCREMENTAL: "0"
-      # Fat LTO + codegen-units=1 from the workspace release profile OOMs the
-      # runner while linking dbx-web for the win7 target (three failed attempts
-      # on 2026-12-14, rustc-LLVM ERROR: out of memory). Thin LTO with parallel
-      # codegen units cuts peak memory for this optional artifact; every other
-      # release build keeps the full-fat profile.
-      CARGO_PROFILE_RELEASE_LTO: "thin"
+      # The workspace release profile (fat LTO + codegen-units=1) OOMs the
+      # runner while linking dbx-web for the win7 target (rustc-LLVM ERROR:
+      # out of memory, 2026-12-14; thin LTO only held for one day before
+      # 2026-12-16 OOM'd again). LTO is off entirely for this optional
+      # artifact — no cross-crate inlining keeps peak LLVM memory flat as
+      # the workspace grows; every other release build keeps full-fat LTO.
+      CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the legacy PE

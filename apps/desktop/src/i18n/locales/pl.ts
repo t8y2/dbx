@@ -944,6 +944,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      inceptorSemicolon: "Inceptor obcina wartości parametrów zawierające średniki. Usuń średniki lub %3B z wartości.",
+    },
     defaultSqlSaveDirectory: "Domyślny folder zapisu SQL",
     chooseSqlSaveDirectory: "Wybierz folder zapisu SQL",
     clearSqlSaveDirectory: "Wyczyść folder zapisu SQL",

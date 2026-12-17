@@ -13,7 +13,7 @@ import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
-import { connectionParameterSyntax, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterSyntax, hasInceptorParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
 import type { ProductionBadgeScope } from "@/types/database";
@@ -6058,6 +6058,10 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.agent_java_options && config.agent_java_options.length === 0) config.agent_java_options = undefined;
   // Pasted credentials may carry invisible characters that trim() keeps (#9043).
   sanitizeConnectionCredentials(config);
+  // A pasted JDBC URL can supply properties directly, bypassing the parameter editor.
+  if (hasInceptorParameterSemicolon(config, config.url_params) || hasInceptorParameterSemicolon(config, config.connection_string?.match(/[;?#].*/)?.[0])) {
+    throw new Error(t("connection.parameterEditor.inceptorSemicolon"));
+  }
   const mysqlCharsetError = mysqlDataCharsetValidation(config);
   if (mysqlCharsetError) throw new Error(t(mysqlCharsetError));
   return config as ConnectionConfig;
@@ -10461,7 +10465,7 @@ function openExternalUrl(url: string) {
                       <p class="col-span-3 text-xs text-muted-foreground">{{ t("connection.oracleTnsPathHint") }}</p>
                     </div>
 
-                    <template v-if="form.db_type === 'hive' || form.db_type === 'transwarp' || form.db_type === 'kyuubi' || form.db_type === 'impala'">
+                    <template v-if="usesHiveKerberosParams(form.db_type)">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.hiveAuthMode") }}</Label>
                         <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">

@@ -1,0 +1,77 @@
+// @vitest-environment happy-dom
+import { createPinia } from "pinia";
+import { TooltipProvider } from "reka-ui";
+import { expect, it, vi } from "vitest";
+import { createApp, h, nextTick } from "vue";
+import { createI18n } from "vue-i18n";
+import zh from "@/i18n/locales/zh-CN";
+import type { ConnectionConfig } from "@/types/database";
+import ConnectionDialog from "../ConnectionDialog.vue";
+
+vi.mock("@/lib/backend/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/backend/api")>()),
+  listenAgentInstallProgress: async () => () => {},
+  connectionParameters: async () => ({ available: true, parameters: [] }),
+}));
+
+function mountDialog(db_type: ConnectionConfig["db_type"]) {
+  const editConfig: ConnectionConfig = {
+    id: "hive-test",
+    name: "Hive",
+    db_type,
+    driver_profile: db_type === "transwarp" ? "transwarp-inceptor" : db_type,
+    connection_string: db_type === "jdbc" ? "jdbc:hive2://localhost/default" : undefined,
+    host: "localhost",
+    port: 10000,
+    username: "hive",
+    password: "",
+    url_params: "keytab=%2Ftmp%2Fhive.keytab;krb5Conf=%2Fetc%2Fkrb5.conf;principal=hive/argo@EXAMPLE.COM",
+  };
+  const app = createApp({ render: () => h(TooltipProvider, {}, () => h(ConnectionDialog, { open: true, editConfig })) });
+  app.use(createPinia());
+  app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zh } }));
+  app.mount(document.createElement("div"));
+  return app;
+}
+
+function button(label: string) {
+  return Array.from(document.querySelectorAll("button")).find((el) => el.textContent?.trim() === label)!;
+}
+
+it("shows the saved Kerberos principal in the ArgoDB authentication form", async () => {
+  const app = mountDialog("argo");
+  try {
+    await nextTick();
+    expect(button("Kerberos").getAttribute("aria-pressed")).toBe("true");
+    expect(Array.from(document.querySelectorAll("input"), (input) => input.value)).toContain("hive/argo@EXAMPLE.COM");
+  } finally {
+    app.unmount();
+  }
+});
+
+it.each(["jdbc", "hive", "transwarp"] as const)("renders separate rows and validates the table and raw draft for %s", async (type) => {
+  const app = mountDialog(type);
+  try {
+    await nextTick();
+    document.querySelector<HTMLButtonElement>("#connection-parameters-open")!.click();
+    await nextTick();
+    expect(Array.from(document.querySelectorAll("tbody tr td:first-child button"), (el) => el.textContent)).toEqual(["keytab", "krb5Conf", "principal"]);
+    if (type === "jdbc") return;
+    const input = document.querySelector<HTMLInputElement>("#connection-parameter-value")!;
+    input.value = "/tmp/a;b.keytab";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(button("应用").disabled).toBe(type === "transwarp");
+    button("原始文本").click();
+    await nextTick();
+    const raw = document.querySelector<HTMLTextAreaElement>("#connection-parameter-raw")!;
+    expect(raw.value).toContain("a%3Bb.keytab");
+    expect(button("应用").disabled).toBe(type === "transwarp");
+    raw.value = raw.value.replace("a%3Bb", "ab");
+    raw.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(button("应用").disabled).toBe(false);
+  } finally {
+    app.unmount();
+  }
+});

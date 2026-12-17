@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionParameterSyntax } from "./connectionParameterCatalog";
+import { connectionParameterSyntax, hasInceptorParameterSemicolon } from "./connectionParameterCatalog";
 import { parseConnectionParameters, patchConnectionParameter, writeConnectionParameters } from "./connectionParameterDocument";
 import { setMysqlDataCharset } from "./mysqlDataCharset";
 import { withOracleLegacyCharset } from "./oracleLegacyCharset";
@@ -9,14 +9,40 @@ import { setMysqlCleartextPasswordAuthEnabled } from "../database/mysqlConnectio
 describe("existing connection controls preserve parameter-editor documents", () => {
   const source = "?localInfilePath=%2ftmp%2fa.csv&localInfilePath=/tmp/b.csv&unknown=%FF&flag&empty=&plus=a+b";
   it.each(["hive", "argo", "transwarp", "kyuubi", "impala"])("shows each saved Kerberos parameter in its own row for %s", (db_type) => {
-    const saved = applyHiveKerberosUrlParams("keytab=%2ftmp%2fa%3Bb.keytab&krb5Conf=%2Fetc%2Fkrb5.conf", true, "hive/_HOST@EXAMPLE.COM");
+    const saved = applyHiveKerberosUrlParams("keytab=%2ftmp%2fa.keytab&krb5Conf=%2Fetc%2Fkrb5.conf", true, "hive/_HOST@EXAMPLE.COM");
     const document = parseConnectionParameters(saved, connectionParameterSyntax({ db_type }));
     expect(document.entries.map(({ key, value }) => [key, value])).toEqual([
-      ["keytab", "/tmp/a;b.keytab"],
+      ["keytab", "/tmp/a.keytab"],
       ["krb5Conf", "/etc/krb5.conf"],
       ["principal", "hive/_HOST@EXAMPLE.COM"],
     ]);
     expect(writeConnectionParameters(document, document.entries)).toEqual({ value: saved, errors: [] });
+  });
+  it.each(["hive2", "inceptor2", "transwarp2", "kyuubi", "impala"])("recognizes Hive-style parameters for a generic JDBC %s URL", (protocol) => {
+    const syntax = connectionParameterSyntax({ db_type: "jdbc", connection_string: ` JDBC:${protocol.toUpperCase()}://localhost/default ` });
+    const document = parseConnectionParameters("a=1;b=x%26y&c=3", syntax);
+    expect(document.entries.map((entry) => entry.value)).toEqual(["1", "x&y", "3"]);
+    const added = { id: "new", key: "ssl", value: "true", hasEquals: true, editable: true };
+    expect(writeConnectionParameters(document, [...document.entries, added]).value).toBe("a=1;b=x%26y&c=3;ssl=true");
+  });
+  it("keeps semicolons inside ordinary JDBC query values", () => {
+    const syntax = connectionParameterSyntax({ db_type: "jdbc", connection_string: "jdbc:mysql://localhost/db" });
+    expect(parseConnectionParameters("sessionVariables=a=1;b=2", syntax).entries[0].value).toBe("a=1;b=2");
+  });
+  it.each([{ db_type: "transwarp" }, { db_type: "jdbc", connection_string: "jdbc:inceptor2://localhost/default" }, { db_type: "jdbc", connection_string: "jdbc:transwarp2://localhost/default" }])("detects Inceptor values that would be silently truncated for %o", (context) => {
+    const document = parseConnectionParameters("keytab=old;ssl=true", connectionParameterSyntax(context));
+    document.entries[0].value = "/tmp/a;b.keytab";
+    const edited = writeConnectionParameters(document, document.entries).value;
+    expect(hasInceptorParameterSemicolon(context, edited)).toBe(true);
+    expect(hasInceptorParameterSemicolon(context, "keytab=a%3bb;ssl=true")).toBe(true);
+    expect(hasInceptorParameterSemicolon(context, "keytab=a%253Bb;ssl=true")).toBe(false);
+    expect(hasInceptorParameterSemicolon(context, applyHiveKerberosUrlParams("", true, "hive/a;b@EXAMPLE.COM"))).toBe(true);
+  });
+  it("keeps encoded semicolons in native Hive values", () => {
+    const context = { db_type: "hive" };
+    const raw = "keytab=%2Ftmp%2Fa%3Bb.keytab;ssl=true";
+    expect(hasInceptorParameterSemicolon(context, raw)).toBe(false);
+    expect(parseConnectionParameters(raw, connectionParameterSyntax(context)).entries[0].value).toBe("/tmp/a;b.keytab");
   });
   it("preserves mixed Hive separators when editing a row and uses a semicolon for new rows", () => {
     const syntax = connectionParameterSyntax({ db_type: "hive" });

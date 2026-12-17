@@ -70,12 +70,21 @@ const ORACLE_PARAMETERS = [
   }),
 ];
 
+const INCEPTOR_URL = /^jdbc:(inceptor2|transwarp2):/i;
+
+// Inceptor decodes the URI before splitting properties. Even %3B inside a value becomes a separator.
+export function hasInceptorParameterSemicolon(context: ConnectionParameterContext, params?: string): boolean {
+  if (context.db_type !== "transwarp" && !(context.db_type === "jdbc" && INCEPTOR_URL.test(context.connection_string?.trim() ?? ""))) return false;
+  return /%3b/i.test(params ?? "");
+}
+
 export function connectionParameterSyntax(context: ConnectionParameterContext): ParameterSyntax {
   const url = context.connection_string?.trim().toLowerCase() ?? "";
   if (context.db_type === "sqlserver" || url.startsWith("jdbc:sqlserver:")) return SQLSERVER_PARAMETER_SYNTAX;
   if (context.db_type === "teradata" || url.startsWith("jdbc:teradata:")) return TERADATA_PARAMETER_SYNTAX;
   // The Hive Kerberos form accepts both separators and saves properties with semicolons.
-  if (usesHiveKerberosParams(context.db_type)) return { ...QUERY_PARAMETER_SYNTAX, separator: ";", mixedSeparators: true };
+  const hiveJdbc = context.db_type === "jdbc" && (INCEPTOR_URL.test(url) || /^jdbc:(hive2|kyuubi|impala):/.test(url));
+  if (usesHiveKerberosParams(context.db_type) || hiveJdbc) return { ...QUERY_PARAMETER_SYNTAX, separator: ";", mixedSeparators: true };
   if (["db2", "informix", "gbase8s"].includes(context.db_type) || /^jdbc:(db2|informix-sqli|gbasedbt-sqli):/.test(url)) return { ...LITERAL_PARAMETER_SYNTAX, leadingColon: true };
   if (["exasol", "bigquery", "spanner"].includes(context.db_type) || url.startsWith("jdbc:exa:") || /^jdbc:(dremio|phoenix):/.test(url)) return LITERAL_PARAMETER_SYNTAX;
   // Oracle Go uses url.ParseQuery even in OCI mode; Oracle JDBC Easy Connect uses literal values.

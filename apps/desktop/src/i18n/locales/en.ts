@@ -1649,6 +1649,7 @@ export default {
       addAnother: "Add another value",
       noMatches: "No matching parameters. Custom parameters can be added above.",
       opaqueHint: "Some existing parameters contain an unrecognized escape or format. They are preserved unchanged; use raw text to edit them.",
+      inceptorSemicolon: "Inceptor truncates parameter values containing semicolons. Remove any semicolons or %3B from the value.",
       serializationError: "Check parameter names and values. This driver may require a different escaping format; raw text can preserve its original syntax.",
       integerError: "Enter a whole number within the supported range.",
       booleanError: "Choose a supported boolean value.",

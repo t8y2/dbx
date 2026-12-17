@@ -687,6 +687,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      inceptorSemicolon: "Inceptor nöqtəli vergül olan parametr dəyərlərini kəsir. Dəyərdən nöqtəli vergülü və ya %3B-ni silin.",
+    },
     defaultSqlSaveDirectory: "SQL faylları üçün standart qovluq",
     chooseSqlSaveDirectory: "SQL faylları üçün qovluq seçin",
     clearSqlSaveDirectory: "SQL faylları üçün qovluğu təmizləyin",

@@ -113,8 +113,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: frontend-test (${{ matrix.shard }}/2)
+        shard: [1, 2, 3, 4]
+    name: frontend-test (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@v7
 
@@ -134,10 +134,10 @@ jobs:
 
       - name: Run frontend test shard
         env:
-          VITEST_SHARD: ${{ matrix.shard }}/2
+          VITEST_SHARD: ${{ matrix.shard }}/4
         run: >-
           pnpm exec vitest run
-          --shard=${{ matrix.shard }}/2
+          --shard=${{ matrix.shard }}/4
           --reporter=default
           --reporter=github-actions
           --reporter=./.github/scripts/ci-vitest-file-timing-reporter.mjs

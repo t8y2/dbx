@@ -12,15 +12,14 @@ import { connectionDisplayName, tabDisplayTitle } from "@/lib/tabs/tabPresentati
 import { useQueryStore, type ClosedTabHistoryEntry } from "@/stores/queryStore";
 
 const props = defineProps<{ open: boolean; tablesOnly?: boolean; includeOpenTabs?: boolean }>();
-const emit = defineEmits<{ "update:open": [value: boolean]; "focus-query-tab": [tabId: string] }>();
+const emit = defineEmits<{ "update:open": [value: boolean]; "focus-tab": [tabId: string] }>();
 const { t } = useI18n();
 const queryStore = useQueryStore();
 const search = ref("");
 const selectedIndex = ref(0);
 const inputRef = ref<InstanceType<typeof Input>>();
 const listRef = ref<HTMLElement>();
-let navigated = false;
-let queryTabToFocus: string | undefined;
+let tabToFocus: string | null = null;
 type RecentTabChoice = { tab: QueryTab; closed?: ClosedTabHistoryEntry };
 const dialogTitle = computed(() => t(props.tablesOnly ? "tabs.recentTablesTitle" : props.includeOpenTabs ? "tabs.recentTabsTitle" : "tabs.recentClosedTitle"));
 const searchLabel = computed(() => t(props.tablesOnly ? "tabs.recentTablesSearch" : "tabs.recentClosedSearch"));
@@ -70,8 +69,7 @@ watch(
   () => props.open,
   async (open) => {
     if (!open) return;
-    navigated = false;
-    queryTabToFocus = undefined;
+    tabToFocus = null;
     search.value = "";
     selectedIndex.value = 0;
     await nextTick();
@@ -94,16 +92,17 @@ const splitCandidate = computed(() => {
 });
 
 function splitSelectedTab() {
-  if (!splitCandidate.value || !queryStore.splitTabRight(splitCandidate.value)) return;
-  navigated = true;
+  const tabId = splitCandidate.value;
+  if (!tabId || !queryStore.splitTabRight(tabId)) return;
+  tabToFocus = tabId;
   emit("update:open", false);
 }
 
 function onCloseAutoFocus(event: Event) {
   // Focusing the old editor would focus its group again after a switch or split.
-  if (!navigated) return;
+  if (!tabToFocus) return;
   event.preventDefault();
-  if (queryTabToFocus) emit("focus-query-tab", queryTabToFocus);
+  emit("focus-tab", tabToFocus);
 }
 
 function select(entry: RecentTabChoice): void {
@@ -114,8 +113,7 @@ function select(entry: RecentTabChoice): void {
     tabId = entry.tab.id;
     queryStore.switchTab(tabId);
   }
-  navigated = props.includeOpenTabs === true;
-  if (navigated && entry.tab.mode === "query" && tabId) queryTabToFocus = tabId;
+  tabToFocus = props.includeOpenTabs ? tabId : null;
   emit("update:open", false);
 }
 

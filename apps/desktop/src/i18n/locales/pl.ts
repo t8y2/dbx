@@ -10064,7 +10064,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Inteligentna pozycja",
     completionTriggerModePositionalDescription: "Pokazuj podpowiedzi automatycznie na podstawie bieżącej pozycji składniowej SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostyka semantyczna SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Gdy włączone, edytor zgłasza problemy semantyczne, takie jak nieznane tabele i kolumny. Wyłącz, aby ograniczyć parsowanie i sprawdzanie metadanych dla dużych plików SQL.",
+    sqlSemanticDiagnosticsEnabledDescription: "Domyślnie lokalnie sprawdzane są tylko powtarzające się nazwy kolumn wynikowych. Wyłącz i włącz ponownie, aby wykrywać także nieznane tabele i kolumny. Przywróć ustawienia domyślne, aby wrócić do kontroli lokalnej.",
     confirmDangerousSqlExecution: "Potwierdzaj przed niebezpiecznymi operacjami",
     confirmDangerousSqlExecutionDescription: "Gdy wyłączone, niebezpieczny kod SQL oraz usuwanie wierszy tabeli lub dokumentów uruchamiają się bez okna ostrzegawczego.",
     blockDdlExecution: "Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)",

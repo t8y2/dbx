@@ -10710,7 +10710,7 @@ export default withEnglishFallback({
     restoreSqlFromSourcePasteDescription: "Java、JavaScript、Python などのソースからコピーした文字列連結の SQL（引用符・プラス記号・エスケープ改行を含む）を、貼り付け時に通常の SQL へ復元します。明確な連結のみを対象とし、それ以外はそのまま貼り付けます。",
     autoCloseBracketsDescription: "左括弧や左引用符を入力すると、対応する右括弧や右引用符を自動的に挿入します",
     sqlSemanticDiagnosticsEnabled: "SQLセマンティック診断",
-    sqlSemanticDiagnosticsEnabledDescription: "有効時、エディターは不明なテーブルや列などの意味的な問題を表示します。大きなSQLの解析とメタデータ確認の負荷を減らすには無効にします。",
+    sqlSemanticDiagnosticsEnabledDescription: "既定では結果の列名の重複のみをローカルで確認します。オフにしてから再度オンにすると、不明なテーブルや列も確認します。既定値に戻すとローカル確認のみになります。",
     confirmDangerousSqlExecution: "危険な操作の前に確認",
     confirmDangerousSqlExecutionDescription: "無効時、危険なSQLおよびテーブル行やドキュメントの削除が警告ダイアログなしで実行されます。",
     blockDdlExecution: "対話的な DDL 実行をブロック（誤操作防止）",

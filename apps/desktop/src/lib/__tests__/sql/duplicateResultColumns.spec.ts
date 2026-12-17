@@ -21,6 +21,15 @@ describe("duplicate result column warnings", () => {
     expect(labels("SELECT 1 AS `订单号`, 2 AS `订单号`")).toEqual(["`订单号`"]);
   });
 
+  it.each(["TOP 10", "TOP 10 PERCENT", "DISTINCT TOP (10)", "TOP (@size) PERCENT WITH TIES"])("skips SQL Server %s before the first result column", (modifier) => {
+    expect(labels(`SELECT ${modifier} a.id, b.id FROM a JOIN b ON a.id = b.id ORDER BY a.id`, "sqlserver")).toEqual(["id"]);
+  });
+
+  it("keeps ordinary columns named top", () => {
+    expect(labels("SELECT top, top FROM t")).toEqual(["top"]);
+    expect(labels("SELECT [top], [top] FROM t", "sqlserver")).toEqual(["[top]"]);
+  });
+
   it("does not mistake CASE terminators for aliases", () => {
     expect(labels("SELECT CASE WHEN x THEN 1 ELSE 0 END, CASE WHEN y THEN 2 ELSE 0 END FROM t")).toEqual([]);
     expect(labels("SELECT 1 AS '状态', CASE WHEN x THEN 1 ELSE 0 END 状态 FROM t")).toEqual(["状态"]);

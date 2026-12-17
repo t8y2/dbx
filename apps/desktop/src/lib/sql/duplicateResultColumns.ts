@@ -43,6 +43,17 @@ export function duplicateResultColumns(ranges: readonly SqlTextRange[], options:
     if (select < 0) continue;
     let start = select + 1;
     if (tokens[start]?.normalized === "distinct" || tokens[start]?.normalized === "all") start++;
+    if (dialect.id === "sqlserver" && tokens[start]?.normalized === "top") {
+      // Nested tokens were filtered above, so TOP (expression) leaves just ().
+      let afterTop = start;
+      if (tokens[start + 1]?.kind === "number") afterTop += 2;
+      else if (tokens[start + 1]?.text === "(" && tokens[start + 2]?.text === ")") afterTop += 3;
+      if (afterTop > start) {
+        start = afterTop;
+        if (tokens[start]?.normalized === "percent") start++;
+        if (tokens[start]?.normalized === "with" && tokens[start + 1]?.normalized === "ties") start += 2;
+      }
+    }
     const seen = new Set<string>();
     for (let i = start; i <= tokens.length; i++) {
       const token = tokens[i];

@@ -10532,7 +10532,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "스마트 위치",
     completionTriggerModePositionalDescription: "현재 SQL 구문 위치에 따라 후보를 자동으로 표시합니다.",
     sqlSemanticDiagnosticsEnabled: "SQL 의미 진단",
-    sqlSemanticDiagnosticsEnabledDescription: "활성화하면 편집기가 알 수 없는 테이블과 컬럼 같은 의미 문제를 보고합니다. 대규모 SQL의 파싱과 메타데이터 검사를 줄이려면 비활성화하세요.",
+    sqlSemanticDiagnosticsEnabledDescription: "기본적으로 결과 열 이름 중복만 로컬에서 검사합니다. 껐다가 다시 켜면 알 수 없는 테이블과 열도 검사합니다. 기본값으로 복원하면 로컬 검사만 수행합니다.",
     confirmDangerousSqlExecution: "위험한 작업 전에 확인",
     confirmDangerousSqlExecutionDescription: "비활성화하면 위험한 SQL과 테이블 행 또는 문서 삭제가 경고 대화상자 없이 실행됩니다.",
     blockDdlExecution: "대화형 DDL 실행 차단(실수 방지)",

@@ -1,3 +1,4 @@
+import { sqlDiagnosticsPolicy } from "@/lib/settings/sqlSemanticDiagnostics";
 import { onBeforeUnmount, type ShallowRef, type ComputedRef } from "vue";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { useConnectionStore } from "@/stores/connectionStore";
@@ -227,7 +228,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
   }
 
   function shouldSkipSqlSemanticDiagnostics() {
-    return isGraphQueryDatabase(props.databaseType) || props.databaseType === "victoriametrics" || props.databaseType === "salesforce" || (props.databaseType !== "redis" && props.databaseType !== "mongodb" && settingsStore.editorSettings.sqlSemanticDiagnosticsMode === "disabled");
+    return isGraphQueryDatabase(props.databaseType) || props.databaseType === "victoriametrics" || props.databaseType === "salesforce" || (props.databaseType !== "redis" && props.databaseType !== "mongodb" && !sqlDiagnosticsPolicy(settingsStore.editorSettings.sqlSemanticDiagnosticsMode).active);
   }
 
   function rangesOverlap(left: { from: number; to: number }, right: { from: number; to: number }): boolean {
@@ -462,7 +463,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     }
     const visibleRanges = currentView.visibleRanges.length > 0 ? currentView.visibleRanges : [currentView.viewport];
     const backgroundAnalysis = options.boundedAnalysisEnabled?.() === true;
-    const duplicateColumnsOnly = !settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled;
+    const duplicateColumnsOnly = !sqlDiagnosticsPolicy(settingsStore.editorSettings.sqlSemanticDiagnosticsMode).full;
     const prepared = backgroundAnalysis
       ? (await diagnosticAnalysisWorker.analyze({ sql, duplicateColumnsOnly, dialect: sqlBehaviorDialect(), cursor: currentView.state.selection.main.head, databaseType: props.databaseType, driverProfile: sqlDriverProfile.value, parameterOptions: sqlStatementParameterOptions(), visibleRanges }))
           ?.document
@@ -659,7 +660,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     if (!SQL_UNKNOWN_OBJECT_HIGHLIGHT_ENABLED || !runtime.editorIsActive) return [];
     if (options.queryEditorSelectionLanguage() !== "sql") return [];
     if (props.databaseType === "mongodb") return [];
-    if (!settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled || shouldSkipSqlSemanticDiagnostics()) return [];
+    if (!sqlDiagnosticsPolicy(settingsStore.editorSettings.sqlSemanticDiagnosticsMode).full || shouldSkipSqlSemanticDiagnostics()) return [];
     if (props.databaseType && NON_SQL_UNKNOWN_OBJECT_DATABASE_TYPES.has(props.databaseType)) return [];
     if (!props.connectionId || props.database == null) return [];
     const doc = currentView.state.doc;

@@ -10628,7 +10628,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Posición inteligente",
     completionTriggerModePositionalDescription: "Muestra sugerencias automáticamente según la posición sintáctica SQL actual.",
     sqlSemanticDiagnosticsEnabled: "Diagnóstico semántico de SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Al activarse, el editor informa de problemas semánticos como tablas y columnas desconocidas. Desactívalo para reducir el análisis y las comprobaciones de metadatos en SQL grandes.",
+    sqlSemanticDiagnosticsEnabledDescription: "Por defecto solo se comprueban localmente los nombres de columna duplicados. Desactiva y vuelve a activar la opción para detectar también tablas y columnas desconocidas. Restablece los valores predeterminados para volver a la comprobación local.",
     confirmDangerousSqlExecution: "Confirmar antes de operaciones peligrosas",
     confirmDangerousSqlExecutionDescription: "Cuando se desactiva, el SQL peligroso y la eliminación de filas o documentos se ejecutan sin el diálogo de advertencia.",
     blockDdlExecution: "Bloquear ejecución interactiva de DDL (protección contra errores)",

@@ -9444,7 +9444,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "智慧位置提示",
     completionTriggerModePositionalDescription: "根據目前 SQL 語法位置自動顯示候選。",
     sqlSemanticDiagnosticsEnabled: "SQL 語意診斷",
-    sqlSemanticDiagnosticsEnabledDescription: "開啟後，編輯器會提示未知資料表、欄位等語意問題；關閉可減少 SQL 解析和中繼資料檢查的效能負擔。",
+    sqlSemanticDiagnosticsEnabledDescription: "預設僅在本機檢查結果欄位是否重名。關閉後再開啟，還會檢查未知的資料表和欄位。還原預設值即可回到僅檢查重名的模式。",
     confirmDangerousSqlExecution: "執行危險操作前彈出確認",
     confirmDangerousSqlExecutionDescription: "關閉後，危險 SQL 以及表格列或文件刪除將不再彈出確認。",
     blockDdlExecution: "攔截互動式 DDL 執行（防誤操作）",

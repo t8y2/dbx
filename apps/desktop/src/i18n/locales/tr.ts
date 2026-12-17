@@ -8767,7 +8767,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Akıllı konum",
     completionTriggerModePositionalDescription: "Adayları geçerli SQL sözdizimi konumuna göre otomatik göster.",
     sqlSemanticDiagnosticsEnabled: "SQL anlamsal tanılama",
-    sqlSemanticDiagnosticsEnabledDescription: "Etkinleştirildiğinde düzenleyici, bilinmeyen tablolar ve sütunlar gibi anlamsal sorunları bildirir. Büyük SQL'lerde ayrıştırma ve meta veri denetimlerini azaltmak için kapatın.",
+    sqlSemanticDiagnosticsEnabledDescription: "Varsayılan olarak yalnızca yinelenen sonuç sütunu adları yerel olarak denetlenir. Bilinmeyen tablo ve sütunları da denetlemek için kapatıp yeniden açın. Yalnızca yerel denetimlere dönmek için varsayılanları geri yükleyin.",
     confirmDangerousSqlExecution: "Tehlikeli işlemlerden önce onayla",
     confirmDangerousSqlExecutionDescription: "Kapatıldığında tehlikeli SQL ile tablo satırı veya belge silme işlemleri uyarı iletişim kutusu olmadan çalışır.",
     blockDdlExecution: "Etkileşimli DDL yürütmesini engelle (hata koruması)",

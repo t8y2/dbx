@@ -12353,7 +12353,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "ตำแหน่งอัจฉริยะ",
     completionTriggerModePositionalDescription: "แสดงตัวเลือกอัตโนมัติตามตำแหน่ง Syntax ของ SQL ปัจจุบัน",
     sqlSemanticDiagnosticsEnabled: "การวินิจฉัยความหมายของ SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "เมื่อเปิดใช้ Editor จะรายงานปัญหาด้านความหมาย เช่น ตารางและคอลัมน์ที่ไม่รู้จัก ปิดเพื่อลดการตรวจ Parser และ Metadata สำหรับ SQL ขนาดใหญ่",
+    sqlSemanticDiagnosticsEnabledDescription: "ค่าเริ่มต้นจะตรวจเฉพาะชื่อคอลัมน์ผลลัพธ์ที่ซ้ำกันในเครื่อง ปิดแล้วเปิดอีกครั้งเพื่อตรวจหาตารางและคอลัมน์ที่ไม่รู้จักด้วย คืนค่าเริ่มต้นเพื่อกลับไปตรวจเฉพาะในเครื่อง",
     confirmDangerousSqlExecution: "ยืนยันก่อนการดำเนินการอันตราย",
     confirmDangerousSqlExecutionDescription: "เมื่อปิด SQL ที่เป็นอันตรายและการลบแถวตารางหรือเอกสารจะทำงานโดยไม่แสดง Dialog คำเตือน",
     blockDdlExecution: "บล็อกการรัน DDL แบบโต้ตอบ (ป้องกันความผิดพลาด)",

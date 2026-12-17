@@ -10930,7 +10930,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Position intelligente",
     completionTriggerModePositionalDescription: "Afficher automatiquement les candidats selon la position courante dans la syntaxe SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostics sémantiques SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Si activé, l’éditeur signale les problèmes sémantiques tels que les tables et colonnes inconnues. Désactivez pour réduire l’analyse et les vérifications de métadonnées sur du SQL volumineux.",
+    sqlSemanticDiagnosticsEnabledDescription: "Par défaut, seuls les doublons de noms de colonnes sont vérifiés en local. Désactivez puis réactivez cette option pour détecter aussi les tables et colonnes inconnues. Rétablissez les valeurs par défaut pour revenir aux contrôles locaux.",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
     blockDdlExecution: "Bloquer l’exécution DDL interactive (anti-erreur)",

@@ -2575,7 +2575,7 @@ function onSearchToggle(node: TreeNode) {
   const expanded = new Set(searchExpandedIds.value);
   if (node.isExpanded) {
     next.add(node.id);
-    if (node.type === "group-partitions") expanded.delete(node.id);
+    expanded.delete(node.id);
     const collectDescendants = (children: readonly TreeNode[]) => {
       for (const child of children) {
         next.add(child.id);
@@ -2588,7 +2588,7 @@ function onSearchToggle(node: TreeNode) {
     if (node.children?.length) collectDescendants(node.children);
   } else {
     next.delete(node.id);
-    if (node.type === "group-partitions") expanded.add(node.id);
+    expanded.add(node.id);
   }
   searchCollapsedIds.value = next;
   searchExpandedIds.value = expanded;

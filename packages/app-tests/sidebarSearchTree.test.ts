@@ -1429,7 +1429,10 @@ test("global search keeps navigation available without treating a database name 
 
   const [live, other] = filterSidebarTree(nodes, "orders", new Set(), undefined, { keepNavigation: true });
   assert.equal(live.isExpanded, true);
-  assert.deepEqual(live.children?.[0].children?.[0].children?.map((node) => node.id), ["orders"]);
+  assert.deepEqual(
+    live.children?.[0].children?.[0].children?.map((node) => node.id),
+    ["orders"],
+  );
   assert.equal(other.children?.[0].id, "offline");
   assert.equal(other.isExpanded, false);
 });

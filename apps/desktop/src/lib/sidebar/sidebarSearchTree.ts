@@ -64,7 +64,7 @@ export function resolveSidebarObjectSearchFilter(nodes: readonly TreeNode[], tar
 export interface SidebarTreeSearchMatcherOptions extends SidebarSearchMatcherOptions {
   resolveLabel?: (node: TreeNode) => string;
   keepNavigation?: boolean;
-  /** Partition groups explicitly expanded during the current search projection. */
+  /** Nodes explicitly expanded during the current search projection. */
   searchExpandedIds?: ReadonlySet<string>;
 }
 
@@ -649,7 +649,7 @@ function filterSidebarTreeWithMatcher(
       const children = node.children ? filterSidebarTreeWithMatcher(node.children, matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, searchExpandedIds, navigationOnly) : undefined;
       // Retained folders alone must not auto-expand every branch on each keystroke.
       const hasMatch = children?.some((child) => !navigationOnly.has(child));
-      const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded);
+      const isExpanded = !collapsedIds.has(node.id) && (hasMatch || !!node.isExpanded || !!searchExpandedIds?.has(node.id));
       const projected = { ...node, children, isExpanded };
       if (!hasMatch) navigationOnly.add(projected);
       filteredNodes.push({ node: projected, score: 0 });

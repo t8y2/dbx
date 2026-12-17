@@ -3231,3 +3231,22 @@ html.dbx-bg-active .cm-gutters.cm-gutters-scrolled-x {
 html.dark .dbx-panel {
   border-color: color-mix(in srgb, rgb(104 112 126) 40%, var(--background));
 }
+
+/* Floating overlay drag (task pills etc., see composables/useViewportDrag.ts):
+ * hovering keeps the default arrow cursor (a grab hand here would suggest the
+ * pill is a drag-only handle, but a plain click opens it); the cursor only
+ * turns grabbing while the button is held / a drag is active, which also keeps
+ * text selection from starting mid-drag. */
+.dbx-floating-drag-handle {
+  touch-action: none;
+  user-select: none;
+}
+
+.dbx-floating-drag-handle:active {
+  cursor: grabbing;
+}
+
+body.dbx-floating-dragging {
+  cursor: grabbing !important;
+  user-select: none !important;
+}

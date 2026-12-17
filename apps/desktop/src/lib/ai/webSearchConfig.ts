@@ -1,4 +1,4 @@
-import type { WebSearchConfig } from "@/types/ai";
+import type { WebSearchConfig, WebSearchToggleMode } from "@/types/ai";
 
 export const DEFAULT_TAVILY_ENDPOINT = "https://api.tavily.com";
 export const DEFAULT_EXA_MCP_ENDPOINT = "https://mcp.exa.ai/mcp";
@@ -8,6 +8,66 @@ export const MAX_WEB_SEARCH_ENDPOINT_CHARS = 2048;
 export const MAX_WEB_SEARCH_API_KEY_CHARS = 512;
 /** Broadcast after settings save so an open AiAssistant refreshes availability. */
 export const WEB_SEARCH_CONFIG_CHANGED_EVENT = "dbx-web-search-config-changed";
+/** Local per-device memory of the composer's sticky toggle state. */
+export const WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY = "dbx-ai-web-search-sticky-enabled";
+
+export function resolveWebSearchToggleMode(value: unknown): WebSearchToggleMode {
+  return value === "sticky" ? "sticky" : "per_message";
+}
+
+export function readStickyWebSearchEnabled(): boolean {
+  try {
+    return localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function writeStickyWebSearchEnabled(enabled: boolean): void {
+  try {
+    if (enabled) localStorage.setItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY, "true");
+    else localStorage.removeItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY);
+  } catch {
+    // Storage unavailable: keep the in-memory toggle state only.
+  }
+}
+
+export function clearStickyWebSearchEnabled(): void {
+  try {
+    localStorage.removeItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY);
+  } catch {
+    // Storage unavailable: nothing to clear.
+  }
+}
+
+/**
+ * Applies the sticky-authorization invalidation rule at the save boundary:
+ * only an enabled, usable sticky configuration may keep a stored opt-in.
+ * Settings calls this after a successful save so the rule also runs while the
+ * AI panel is unmounted.
+ */
+export function reconcileStickyWebSearchPreference(usable: boolean, toggleMode: unknown): void {
+  if (!usable || resolveWebSearchToggleMode(toggleMode) !== "sticky") clearStickyWebSearchEnabled();
+}
+
+export interface WebSearchConfigChangedDetail {
+  usable: boolean;
+  toggleMode: WebSearchToggleMode;
+}
+
+/**
+ * Secret-free notification for open AI panels after a successful Settings
+ * save. `usable` and `toggleMode` let a mounted composer revoke suspended
+ * per-message authorization even when an earlier status request is still in
+ * flight.
+ */
+export function dispatchWebSearchConfigChanged(usable: boolean, toggleMode: unknown): void {
+  const detail: WebSearchConfigChangedDetail = {
+    usable,
+    toggleMode: resolveWebSearchToggleMode(toggleMode),
+  };
+  window.dispatchEvent(new CustomEvent<WebSearchConfigChangedDetail>(WEB_SEARCH_CONFIG_CHANGED_EVENT, { detail }));
+}
 
 const SENSITIVE_QUERY_PARAMS = new Set([
   "access_token",
@@ -118,6 +178,7 @@ export function defaultWebSearchConfig(): WebSearchConfig {
     version: 1,
     enabled: false,
     activeProvider: "tavily",
+    toggleMode: "per_message",
     providers: {
       tavily: {
         authMode: "keyless",

@@ -10,13 +10,14 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n, { setLocale } from "@/i18n";
 import EditorSettingsDialog from "@/components/editor/EditorSettingsDialog.vue";
-import { WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
+import { WEB_SEARCH_CONFIG_CHANGED_EVENT, WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY } from "@/lib/ai/webSearchConfig";
 import type { WebSearchConfig } from "@/types/ai";
 
 const hoisted = vi.hoisted(() => ({
   config: null as WebSearchConfig | null,
   saves: [] as WebSearchConfig[],
   failLoad: false,
+  failSave: false,
 }));
 
 function cloneJson<T>(value: T): T {
@@ -49,6 +50,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
       return cloneJson(hoisted.config);
     },
     saveWebSearchConfig: async (config: WebSearchConfig) => {
+      if (hoisted.failSave) throw new Error("save failed");
       hoisted.saves.push(cloneJson(config));
       hoisted.config = cloneJson(config);
     },
@@ -60,6 +62,7 @@ function baseConfig(overrides: Partial<WebSearchConfig["providers"]["tavily"]> =
     version: 1,
     enabled: false,
     activeProvider: "tavily",
+    toggleMode: "per_message",
     providers: {
       tavily: {
         authMode: "keyless",
@@ -165,6 +168,7 @@ beforeEach(async () => {
   hoisted.config = baseConfig();
   hoisted.saves = [];
   hoisted.failLoad = false;
+  hoisted.failSave = false;
   configChangedEvents = 0;
   window.addEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, onConfigChanged);
   localStorage.clear();
@@ -401,7 +405,86 @@ describe("Settings dialog Web Search section", { timeout: 30_000 }, () => {
     });
   });
 
-  it("preserves an explicitly cleared endpoint across reload instead of restoring the public default", async () => {
+  it("loads and saves the composer web search toggle behavior", async () => {
+    hoisted.config = { ...baseConfig(), toggleMode: "sticky" };
+    await mountAiTab();
+
+    expect(section().querySelector("#ai-web-search-toggle-mode")!.textContent).toContain("Stay on until turned off");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(1);
+    expect(hoisted.saves[0].toggleMode).toBe("sticky");
+
+    await chooseOption("ai-web-search-toggle-mode", "Current message only");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(2);
+    expect(hoisted.saves[1].toggleMode).toBe("per_message");
+
+    unmountAiTab();
+    await mountAiTab();
+    expect(section().querySelector("#ai-web-search-toggle-mode")!.textContent).toContain("Current message only");
+  });
+
+  it("clears the sticky preference when web search is disabled without the composer mounted", async () => {
+    localStorage.setItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY, "true");
+    hoisted.config = { ...baseConfig(), enabled: true, toggleMode: "sticky" };
+    await mountAiTab();
+
+    section().querySelector<HTMLButtonElement>("#ai-web-search-enabled")!.click();
+    await settle();
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(1);
+    expect(hoisted.saves[0].enabled).toBe(false);
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBeNull();
+
+    // Re-enabling and saving again must not resurrect the revoked preference.
+    section().querySelector<HTMLButtonElement>("#ai-web-search-enabled")!.click();
+    await settle();
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(2);
+    expect(hoisted.saves[1].enabled).toBe(true);
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBeNull();
+  });
+
+  it("clears the sticky preference when switching modes away from sticky", async () => {
+    localStorage.setItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY, "true");
+    hoisted.config = { ...baseConfig(), enabled: true, toggleMode: "sticky" };
+    await mountAiTab();
+
+    await chooseOption("ai-web-search-toggle-mode", "Current message only");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(1);
+    expect(hoisted.saves[0].toggleMode).toBe("per_message");
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBeNull();
+
+    // Switching back to sticky must not restore the invalidated preference.
+    await chooseOption("ai-web-search-toggle-mode", "Stay on until turned off");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(2);
+    expect(hoisted.saves[1].toggleMode).toBe("sticky");
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBeNull();
+  });
+
+  it("keeps the sticky preference when a save fails", async () => {
+    localStorage.setItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY, "true");
+    hoisted.config = { ...baseConfig(), enabled: true, toggleMode: "sticky" };
+    await mountAiTab();
+
+    hoisted.failSave = true;
+    section().querySelector<HTMLButtonElement>("#ai-web-search-enabled")!.click();
+    await settle();
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toEqual([]);
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBe("true");
+  });
+
+  it("persists an explicitly saved empty endpoint across reload instead of restoring the public default", async () => {
     const cases = [
       {
         providerKey: "deepseek" as const,

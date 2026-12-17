@@ -1,4 +1,6 @@
-use dbx_core::ai::web_search::{ExaMcpAuthMode, TavilyAuthMode, WebSearchConfig, WebSearchProviderKind};
+use dbx_core::ai::web_search::{
+    ExaMcpAuthMode, TavilyAuthMode, WebSearchConfig, WebSearchProviderKind, WebSearchToggleMode,
+};
 use dbx_core::models::connection::ConnectionConfig;
 use dbx_core::persistence::cloud_sync::{apply_sync_snapshot, build_sync_snapshot, ApplySnapshotOptions};
 
@@ -16,6 +18,7 @@ async fn web_search_config_round_trips_and_clamps_limits() {
 
     let mut config = WebSearchConfig::default();
     config.enabled = true;
+    config.toggle_mode = WebSearchToggleMode::Sticky;
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.api_key = "tvly-secret-key".to_string();
     config.limits.max_results = 99;
@@ -24,15 +27,19 @@ async fn web_search_config_round_trips_and_clamps_limits() {
 
     let loaded = storage.load_web_search_config().await.unwrap();
     assert!(loaded.enabled);
+    assert_eq!(loaded.toggle_mode, WebSearchToggleMode::Sticky);
     assert_eq!(loaded.providers.tavily.api_key, "tvly-secret-key");
     assert_eq!(loaded.limits.max_results, 10, "limits are clamped on save/load");
     assert_eq!(loaded.limits.timeout_seconds, 5);
+    let status = storage.load_web_search_status().await.unwrap();
+    assert_eq!(status.toggle_mode, WebSearchToggleMode::Sticky);
 
-    // Reopening from disk must still recover the encrypted API key.
+    // Reopening from disk must still recover the encrypted API key and mode.
     drop(storage);
     let reopened = dbx_core::persistence::test_storage::open(&path).await.unwrap();
     let loaded_again = reopened.load_web_search_config().await.unwrap();
     assert_eq!(loaded_again.providers.tavily.api_key, "tvly-secret-key");
+    assert_eq!(loaded_again.toggle_mode, WebSearchToggleMode::Sticky);
     assert!(loaded_again.enabled);
 }
 

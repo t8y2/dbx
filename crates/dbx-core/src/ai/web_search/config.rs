@@ -238,6 +238,18 @@ fn validate_api_key_length(key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How the composer's web search toggle behaves after a message is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebSearchToggleMode {
+    /// The Globe toggle authorizes a single message and resets after send.
+    #[default]
+    PerMessage,
+    /// The Globe toggle stays on until the user turns it off; the frontend
+    /// remembers the on/off choice locally across messages and restarts.
+    Sticky,
+}
+
 /// Global web search settings. Independent from AI provider configurations:
 /// any tool-capable model can use any configured search provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +263,8 @@ pub struct WebSearchConfig {
     #[serde(default)]
     pub active_provider: WebSearchProviderKind,
     #[serde(default)]
+    pub toggle_mode: WebSearchToggleMode,
+    #[serde(default)]
     pub providers: WebSearchProvidersConfig,
     #[serde(default)]
     pub limits: WebSearchLimits,
@@ -262,6 +276,7 @@ impl Default for WebSearchConfig {
             version: WEB_SEARCH_CONFIG_VERSION,
             enabled: false,
             active_provider: WebSearchProviderKind::Tavily,
+            toggle_mode: WebSearchToggleMode::PerMessage,
             providers: WebSearchProvidersConfig::default(),
             limits: WebSearchLimits::default(),
         }
@@ -387,6 +402,7 @@ pub struct WebSearchStatus {
     pub configured: bool,
     pub usable: bool,
     pub active_provider: WebSearchProviderKind,
+    pub toggle_mode: WebSearchToggleMode,
 }
 
 impl WebSearchStatus {
@@ -398,6 +414,7 @@ impl WebSearchStatus {
             configured,
             usable: config.enabled && configured,
             active_provider: config.active_provider,
+            toggle_mode: config.toggle_mode,
         }
     }
 }
@@ -412,6 +429,7 @@ mod tests {
         assert!(!config.enabled);
         assert_eq!(config.version, WEB_SEARCH_CONFIG_VERSION);
         assert_eq!(config.active_provider, WebSearchProviderKind::Tavily);
+        assert_eq!(config.toggle_mode, WebSearchToggleMode::PerMessage);
         assert_eq!(config.providers.tavily.auth_mode, TavilyAuthMode::Keyless);
         assert_eq!(config.providers.tavily.endpoint, DEFAULT_TAVILY_ENDPOINT);
         assert_eq!(config.limits.max_results, 5);
@@ -476,6 +494,28 @@ mod tests {
         config.providers.tavily.api_key = "tvly-stale".to_string();
         let normalized = config.normalized();
         assert!(normalized.providers.tavily.api_key.is_empty());
+    }
+
+    #[test]
+    fn toggle_mode_defaults_per_message_and_round_trips_sticky() {
+        let defaults = WebSearchConfig::default();
+        assert_eq!(defaults.toggle_mode, WebSearchToggleMode::PerMessage);
+        assert_eq!(WebSearchStatus::from_config(&defaults).toggle_mode, WebSearchToggleMode::PerMessage);
+
+        let legacy = serde_json::json!({ "version": 1, "enabled": false, "activeProvider": "tavily" });
+        let parsed: WebSearchConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.toggle_mode, WebSearchToggleMode::PerMessage);
+
+        let sticky = serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "activeProvider": "tavily",
+            "toggleMode": "sticky"
+        });
+        let parsed: WebSearchConfig = serde_json::from_value(sticky).unwrap();
+        assert_eq!(parsed.toggle_mode, WebSearchToggleMode::Sticky);
+        assert_eq!(WebSearchStatus::from_config(&parsed).toggle_mode, WebSearchToggleMode::Sticky);
+        assert_eq!(serde_json::to_value(&parsed.normalized()).unwrap()["toggleMode"], "sticky");
     }
 
     #[test]

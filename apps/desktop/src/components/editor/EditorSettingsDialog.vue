@@ -316,8 +316,20 @@ import { buildQueryEditorLineNumbersExtension } from "@/lib/editor/queryEditorLi
 import { normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { prepareImportedAiConfigs, validateConfigName, generateId, type AiConfigItem, type ConfigNameValidationResult } from "@/lib/ai/aiConfigList";
 import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSourceConfigs, selectedAiImportConfigs, type AiImportDraft } from "@/lib/ai/aiImportSelection";
-import type { CcSwitchImportSkipped, DeepSeekWebSearchConfig, ExaMcpAuthMode, ExaMcpWebSearchConfig, SearXngWebSearchConfig, TavilyAuthMode, TavilyWebSearchConfig, WebSearchConfig, WebSearchLimits, WebSearchProviderKind } from "@/types/ai";
-import { DEFAULT_DEEPSEEK_ENDPOINT, DEFAULT_EXA_MCP_ENDPOINT, DEFAULT_SEARXNG_ENDPOINT_PLACEHOLDER, DEFAULT_TAVILY_ENDPOINT, defaultWebSearchConfig, hasSensitiveWebSearchEndpointData, isValidWebSearchEndpoint, WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
+import type { CcSwitchImportSkipped, DeepSeekWebSearchConfig, ExaMcpAuthMode, ExaMcpWebSearchConfig, SearXngWebSearchConfig, TavilyAuthMode, TavilyWebSearchConfig, WebSearchConfig, WebSearchLimits, WebSearchProviderKind, WebSearchToggleMode } from "@/types/ai";
+import {
+  DEFAULT_DEEPSEEK_ENDPOINT,
+  DEFAULT_EXA_MCP_ENDPOINT,
+  DEFAULT_SEARXNG_ENDPOINT_PLACEHOLDER,
+  DEFAULT_TAVILY_ENDPOINT,
+  defaultWebSearchConfig,
+  hasSensitiveWebSearchEndpointData,
+  isValidWebSearchEndpoint,
+  dispatchWebSearchConfigChanged,
+  isWebSearchProviderReady,
+  reconcileStickyWebSearchPreference,
+  resolveWebSearchToggleMode,
+} from "@/lib/ai/webSearchConfig";
 import { currentExecutableStatementRange, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, executableStatementRangeStartingAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, normalizeHiddenCommonColumnNames, parseTableColumnTemplateFields, resolveHiddenCommonColumnNames, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
@@ -7481,6 +7493,7 @@ async function saveMaxAgentTurnsSetting() {
 // stored encrypted by the backend; this form only round-trips it.
 const editWebSearchEnabled = ref(false);
 const editWebSearchProvider = ref<WebSearchProviderKind>("tavily");
+const editWebSearchToggleMode = ref<WebSearchToggleMode>("per_message");
 const editWebSearchTavily = ref<TavilyWebSearchConfig>({ ...defaultWebSearchConfig().providers.tavily });
 const editWebSearchExaMcp = ref<ExaMcpWebSearchConfig>({ ...defaultWebSearchConfig().providers.exa_mcp });
 const editWebSearchDeepSeek = ref<DeepSeekWebSearchConfig>({ ...defaultWebSearchConfig().providers.deepseek });
@@ -7623,6 +7636,7 @@ async function loadWebSearchSetting() {
     const defaults = defaultWebSearchConfig();
     editWebSearchEnabled.value = config.enabled;
     editWebSearchProvider.value = config.activeProvider;
+    editWebSearchToggleMode.value = resolveWebSearchToggleMode(config.toggleMode ?? defaults.toggleMode);
     editWebSearchTavily.value = {
       authMode: config.providers?.tavily?.authMode ?? defaults.providers.tavily.authMode,
       // Preserve an explicitly saved empty endpoint instead of silently
@@ -7717,13 +7731,19 @@ async function saveWebSearchSetting() {
         endpoint: editWebSearchSearXng.value.endpoint.trim(),
       },
     };
-    await saveWebSearchConfig({
+    const savedConfig: WebSearchConfig = {
       version: 1,
       enabled: editWebSearchEnabled.value,
       activeProvider: editWebSearchProvider.value,
+      toggleMode: editWebSearchToggleMode.value,
       providers,
       limits: loadedWebSearchLimits.value,
-    });
+    };
+    await saveWebSearchConfig(savedConfig);
+    // The AI panel may be closed, so invalidate or keep the stored sticky
+    // opt-in right here at the save boundary using the same usability rules
+    // as the composer. A failed save throws above and leaves it untouched.
+    reconcileStickyWebSearchPreference(isWebSearchProviderReady(savedConfig), savedConfig.toggleMode);
     // Reflect the normalized payload in the drafts so the form matches what
     // was persisted (and cleared secrets are not resubmitted later).
     editWebSearchTavily.value = { ...providers.tavily };
@@ -7731,7 +7751,7 @@ async function saveWebSearchSetting() {
     editWebSearchDeepSeek.value = { ...providers.deepseek };
     editWebSearchSearXng.value = { ...providers.searxng };
     toast(t("ai.webSearchSaved"));
-    window.dispatchEvent(new Event(WEB_SEARCH_CONFIG_CHANGED_EVENT));
+    dispatchWebSearchConfigChanged(isWebSearchProviderReady(savedConfig), savedConfig.toggleMode);
   } catch (e: any) {
     toast(e?.message || String(e), 5000);
   } finally {
@@ -13866,6 +13886,25 @@ LIMIT 100;</pre>
                     </p>
                   </div>
                   <Switch id="ai-web-search-enabled" :model-value="editWebSearchEnabled" :disabled="!webSearchLoaded || webSearchLoading || webSearchSaving" @update:model-value="(value) => (editWebSearchEnabled = Boolean(value))" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="ai-web-search-toggle-mode">
+                      {{ t("ai.webSearchToggleMode") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("ai.webSearchToggleModeDescription") }}
+                    </p>
+                  </div>
+                  <Select :model-value="editWebSearchToggleMode" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchToggleMode = resolveWebSearchToggleMode(value))">
+                    <SelectTrigger id="ai-web-search-toggle-mode" class="h-8 w-48 shrink-0 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="per_message">{{ t("ai.webSearchToggleModePerMessage") }}</SelectItem>
+                      <SelectItem value="sticky">{{ t("ai.webSearchToggleModeSticky") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div class="grid gap-3 sm:grid-cols-2">
                   <div class="space-y-1.5">

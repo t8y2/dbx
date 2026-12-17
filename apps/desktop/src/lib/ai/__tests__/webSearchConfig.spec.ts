@@ -1,12 +1,15 @@
+// @vitest-environment happy-dom
+
 import { describe, expect, it } from "vitest";
 
-import { defaultWebSearchConfig, hasSensitiveWebSearchEndpointData, isValidWebSearchEndpoint, isWebSearchProviderReady } from "../webSearchConfig";
+import { clearStickyWebSearchEnabled, defaultWebSearchConfig, hasSensitiveWebSearchEndpointData, isValidWebSearchEndpoint, isWebSearchProviderReady, readStickyWebSearchEnabled, resolveWebSearchToggleMode, WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY, writeStickyWebSearchEnabled } from "../webSearchConfig";
 
 describe("webSearchConfig helpers", () => {
   it("default config is disabled and mirrors backend defaults", () => {
     const config = defaultWebSearchConfig();
     expect(config.enabled).toBe(false);
     expect(config.activeProvider).toBe("tavily");
+    expect(config.toggleMode).toBe("per_message");
     expect(config.providers.tavily.authMode).toBe("keyless");
     expect(config.providers.tavily.endpoint).toBe("https://api.tavily.com");
     expect(config.providers.exa_mcp).toEqual({ authMode: "anonymous", endpoint: "https://mcp.exa.ai/mcp", apiKey: "" });
@@ -159,5 +162,24 @@ describe("webSearchConfig helpers", () => {
     };
     expect(isWebSearchProviderReady(longEndpoint)).toBe(false);
     expect(isWebSearchProviderReady(null)).toBe(false);
+  });
+
+  it("normalizes toggle mode and persists the sticky toggle preference locally", () => {
+    expect(resolveWebSearchToggleMode("sticky")).toBe("sticky");
+    expect(resolveWebSearchToggleMode("per_message")).toBe("per_message");
+    expect(resolveWebSearchToggleMode(undefined)).toBe("per_message");
+    expect(resolveWebSearchToggleMode("bogus")).toBe("per_message");
+
+    localStorage.clear();
+    expect(readStickyWebSearchEnabled()).toBe(false);
+    writeStickyWebSearchEnabled(true);
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBe("true");
+    expect(readStickyWebSearchEnabled()).toBe(true);
+    writeStickyWebSearchEnabled(false);
+    expect(localStorage.getItem(WEB_SEARCH_STICKY_ENABLED_STORAGE_KEY)).toBeNull();
+    expect(readStickyWebSearchEnabled()).toBe(false);
+    writeStickyWebSearchEnabled(true);
+    clearStickyWebSearchEnabled();
+    expect(readStickyWebSearchEnabled()).toBe(false);
   });
 });

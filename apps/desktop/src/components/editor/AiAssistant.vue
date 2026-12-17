@@ -226,7 +226,7 @@ import { databaseManifestEntry } from "@/lib/database/databaseDriverManifest";
 import type { AgentEvent } from "@/lib/backend/tauri";
 import { buildAiAgentPlan } from "@/lib/ai/aiAgentPlan";
 import { comparePluginConnectionOrder } from "@/lib/ai/pluginConnectionOrder";
-import { WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
+import { clearStickyWebSearchEnabled, readStickyWebSearchEnabled, resolveWebSearchToggleMode, WEB_SEARCH_CONFIG_CHANGED_EVENT, writeStickyWebSearchEnabled, type WebSearchConfigChangedDetail } from "@/lib/ai/webSearchConfig";
 import { extractFirstSqlCodeBlock, extractSingleSqlCodeBlock } from "@/lib/ai/aiSqlExecutionPolicy";
 import type { AiSqlActionReport } from "@/lib/ai/aiSqlActionFeedback";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
@@ -259,7 +259,7 @@ import {
   type AiRunStatus,
 } from "@/lib/backend/api";
 import type { AiMessage } from "@/lib/backend/api";
-import type { AiConfigItem, AiEffortCapability, AiEffortOption, AiEffortSelection } from "@/types/ai";
+import type { AiConfigItem, AiEffortCapability, AiEffortOption, AiEffortSelection, WebSearchToggleMode } from "@/types/ai";
 import type { ConnectionConfig, InstalledPlugin, QueryTab, SavedSqlFile, TableInfo } from "@/types/database";
 import { fetchNamespaceOptionsForConnection, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
@@ -1966,21 +1966,85 @@ watch(skillCapabilityUnavailable, (unavailable) => {
 const skillSelectorTriggerLabel = computed(() => t(skillCapabilityUnavailable.value ? "ai.skillsUnsupportedForCliProvider" : "ai.skillsEntry"));
 
 // Web search capability: global settings decide availability, the composer
-// Globe toggle decides per-run opt-in (default off). Hidden for CLI providers,
-// which run their own tool loop and do not receive DBX's web tools.
+// Globe toggle decides per-run opt-in. In per-message mode (default) it
+// resets after each send; in sticky mode the choice is remembered locally
+// until the user turns it off or web search becomes unavailable. Hidden for
+// CLI providers, which run their own tool loop and do not receive DBX's web
+// tools.
 const webSearchConfigAvailable = ref(false);
 const webSearchEnabled = ref(false);
+const webSearchToggleMode = ref<WebSearchToggleMode>("per_message");
+const webSearchReconciling = ref(false);
 const webSearchToggleVisible = computed(() => webSearchConfigAvailable.value && !!activeFullConfig.value && !isCliProvider(activeFullConfig.value.provider));
+const webSearchToggleHint = computed(() => {
+  if (webSearchToggleMode.value === "sticky") {
+    return webSearchEnabled.value ? t("ai.webSearchToggleStickyOnHint") : t("ai.webSearchToggleStickyOffHint");
+  }
+  return webSearchEnabled.value ? t("ai.webSearchToggleOnHint") : t("ai.webSearchToggleOffHint");
+});
+let webSearchRefreshSeq = 0;
+let webSearchDisposed = false;
+let webSearchPendingPerMessageOptIn = false;
 
-async function refreshWebSearchAvailability() {
+async function refreshWebSearchAvailability(suspendBeforeRefresh = false) {
+  if (suspendBeforeRefresh) {
+    // Fail closed while a configuration-change refresh is in flight: the
+    // previous authorization (especially sticky mode) may no longer be valid.
+    // Remember an unchanged per-message selection only so a harmless Settings
+    // save can restore it once the latest status confirms the same mode.
+    const pending = webSearchConfigAvailable.value && webSearchToggleMode.value === "per_message" && webSearchEnabled.value;
+    webSearchPendingPerMessageOptIn = webSearchPendingPerMessageOptIn || pending;
+    webSearchEnabled.value = false;
+  }
+  const seq = ++webSearchRefreshSeq;
+  webSearchReconciling.value = true;
+  let status: Awaited<ReturnType<typeof loadWebSearchStatus>> | null = null;
   try {
     // Secret-free status: the chat panel never needs the stored API key.
-    const status = await loadWebSearchStatus();
-    webSearchConfigAvailable.value = Boolean(status?.usable);
+    status = await loadWebSearchStatus();
   } catch {
-    webSearchConfigAvailable.value = false;
+    status = null;
   }
-  if (!webSearchConfigAvailable.value) webSearchEnabled.value = false;
+  // Ignore stale responses and anything finishing after the panel closed.
+  if (webSearchDisposed || seq !== webSearchRefreshSeq) return;
+  webSearchReconciling.value = false;
+  const usable = Boolean(status?.usable);
+  const mode = usable ? resolveWebSearchToggleMode(status?.toggleMode) : "per_message";
+  const preservePerMessageOptIn = usable && webSearchPendingPerMessageOptIn && webSearchToggleMode.value === "per_message" && mode === "per_message";
+  webSearchPendingPerMessageOptIn = false;
+  webSearchConfigAvailable.value = usable;
+  webSearchToggleMode.value = mode;
+  if (!usable) {
+    webSearchEnabled.value = false;
+    // Turning web search off globally (or invalidating the provider) resets
+    // the sticky preference too, so re-enabling later never sends queries
+    // without a fresh opt-in.
+    clearStickyWebSearchEnabled();
+  } else if (mode === "sticky") {
+    webSearchEnabled.value = readStickyWebSearchEnabled();
+  } else {
+    clearStickyWebSearchEnabled();
+    webSearchEnabled.value = preservePerMessageOptIn;
+  }
+}
+
+function handleWebSearchConfigChanged(event?: Event) {
+  const detail = (event as CustomEvent<Partial<WebSearchConfigChangedDetail> | undefined> | undefined)?.detail;
+  const savedRevokesPerMessage = !!detail && (!detail.usable || resolveWebSearchToggleMode(detail.toggleMode) !== "per_message");
+  if (savedRevokesPerMessage) {
+    // The save boundary already revoked authorization; drop any suspended
+    // per-message opt-in before refresh() could otherwise remember it.
+    webSearchPendingPerMessageOptIn = false;
+    webSearchEnabled.value = false;
+  }
+  void refreshWebSearchAvailability(true);
+}
+
+function toggleWebSearch() {
+  if (webSearchReconciling.value) return;
+  const next = !webSearchEnabled.value;
+  webSearchEnabled.value = next;
+  if (webSearchToggleMode.value === "sticky") writeStickyWebSearchEnabled(next);
 }
 
 function getModelsForConfig(configId: string) {
@@ -4741,10 +4805,16 @@ async function send() {
   // prompt rather than a second decision that could drift away from it.
   const allowSkills = Boolean(sendSkillListing?.length);
   // Resolved once per send so later toggle/config changes cannot alter the
-  // request that is already being assembled. The toggle authorizes this one
-  // message only, matching the "on for this message" hint, so reset it now.
-  const webSearchEnabledForRun = webSearchToggleVisible.value && webSearchEnabled.value;
-  webSearchEnabled.value = false;
+  // request that is already being assembled. Per-message mode authorizes this
+  // one message only and resets now; sticky mode keeps the chosen state.
+  // While a configuration refresh is reconciling, fail closed.
+  const webSearchEnabledForRun = !webSearchReconciling.value && webSearchToggleVisible.value && webSearchEnabled.value;
+  if (webSearchToggleMode.value !== "sticky") {
+    webSearchEnabled.value = false;
+    // A message sent during suspension consumes any pending opt-in, so the
+    // later refresh must not restore it for the next message.
+    webSearchPendingPerMessageOptIn = false;
+  }
   // The bodies this request should replay: the ones loaded in this session, plus
   // the ones this conversation had loaded before a restart and never kept on disk
   // (Req 13). Only when the request declares the skill tools — a send with no
@@ -6835,7 +6905,7 @@ onMounted(async () => {
   window.addEventListener("resize", handleWindowResize);
   document.addEventListener("dbx:tauri-file-drop", onTauriFileDrop as EventListener);
   window.addEventListener(DBX_TABLE_REFERENCE_DROP_EVENT, onTableReferenceDropEvent);
-  window.addEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, refreshWebSearchAvailability);
+  window.addEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, handleWebSearchConfigChanged);
   void refreshWebSearchAvailability();
   if (typeof ResizeObserver !== "undefined" && assistantRootRef.value) {
     promptPanelResizeObserver = new ResizeObserver(handleObservedPanelResize);
@@ -7180,7 +7250,9 @@ onUnmounted(() => {
   window.removeEventListener("resize", handleWindowResize);
   document.removeEventListener("dbx:tauri-file-drop", onTauriFileDrop as EventListener);
   window.removeEventListener(DBX_TABLE_REFERENCE_DROP_EVENT, onTableReferenceDropEvent);
-  window.removeEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, refreshWebSearchAvailability);
+  window.removeEventListener(WEB_SEARCH_CONFIG_CHANGED_EVENT, handleWebSearchConfigChanged);
+  webSearchDisposed = true;
+  webSearchRefreshSeq += 1;
   promptPanelResizeObserver?.disconnect();
   if (responsiveControlMeasureFrame !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
     window.cancelAnimationFrame(responsiveControlMeasureFrame);
@@ -8587,12 +8659,21 @@ async function openExternalUrl(url: string) {
             <span class="ai-prompt-action-spacer min-w-0 flex-1" />
             <Tooltip v-if="webSearchToggleVisible">
               <TooltipTrigger as-child>
-                <Button variant="ghost" size="icon" class="ai-web-search-toggle h-7 w-7 shrink-0" :class="webSearchEnabled ? 'bg-primary/10 text-primary hover:bg-primary/15' : ''" :aria-pressed="webSearchEnabled" :aria-label="t('ai.webSearchToggle')" @click="webSearchEnabled = !webSearchEnabled">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="ai-web-search-toggle h-7 w-7 shrink-0"
+                  :class="webSearchEnabled ? 'bg-primary/10 text-primary hover:bg-primary/15' : ''"
+                  :disabled="webSearchReconciling"
+                  :aria-pressed="webSearchEnabled"
+                  :aria-label="t('ai.webSearchToggle')"
+                  @click="toggleWebSearch"
+                >
                   <Globe class="h-3.5 w-3.5" />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="top" class="max-w-72 text-xs leading-relaxed">
-                {{ webSearchEnabled ? t("ai.webSearchToggleOnHint") : t("ai.webSearchToggleOffHint") }}
+                {{ webSearchToggleHint }}
               </TooltipContent>
             </Tooltip>
             <template v-if="settings.aiConfigs.length > 0">

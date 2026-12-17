@@ -145,6 +145,8 @@ export interface AiChatSelectionState {
 export type WebSearchProviderKind = "tavily" | "exa_mcp" | "deepseek" | "searxng";
 export type TavilyAuthMode = "keyless" | "api_key";
 export type ExaMcpAuthMode = "anonymous" | "api_key";
+/** How the composer Globe toggle behaves after a message is sent. */
+export type WebSearchToggleMode = "per_message" | "sticky";
 
 export interface TavilyWebSearchConfig {
   authMode: TavilyAuthMode;
@@ -190,6 +192,7 @@ export interface WebSearchConfig {
   version: number;
   enabled: boolean;
   activeProvider: WebSearchProviderKind;
+  toggleMode: WebSearchToggleMode;
   providers: WebSearchProvidersConfig;
   limits: WebSearchLimits;
 }
@@ -200,4 +203,5 @@ export interface WebSearchStatus {
   configured: boolean;
   usable: boolean;
   activeProvider: WebSearchProviderKind;
+  toggleMode: WebSearchToggleMode;
 }

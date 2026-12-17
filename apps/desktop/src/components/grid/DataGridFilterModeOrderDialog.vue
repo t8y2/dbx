@@ -11,7 +11,7 @@ const props = defineProps<{
   databaseType?: string;
   options: readonly DataGridFilterModeOption[];
 }>();
-const emit = defineEmits<{ "update:open": [value: boolean]; saved: [] }>();
+const emit = defineEmits<{ "update:open": [value: boolean] }>();
 const { t } = useI18n();
 const draft = ref<DataGridFilterModeOption[]>([]);
 
@@ -47,7 +47,6 @@ function save() {
     props.databaseType,
     draft.value.map((item) => item.value),
   );
-  emit("saved");
   emit("update:open", false);
 }
 </script>

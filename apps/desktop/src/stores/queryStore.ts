@@ -3431,7 +3431,11 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab) return id;
 
-    const results = markQueryResultsRowsRaw(queryResults);
+    const connStore = useConnectionStore();
+    const conn = connStore.getConfig(connectionId);
+    const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
+    const parameterOptions = sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(connectionId, database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined);
+    const results = annotateQueryResultSources(markQueryResultsRowsRaw(queryResults), sql, database, effectiveDbType, undefined, parameterOptions).results;
     const firstDataResult = results.findIndex((result) => result.columns.length > 0);
     const activeIndex = firstDataResult >= 0 ? firstDataResult : 0;
     tab.lastExecutedSql = sql;

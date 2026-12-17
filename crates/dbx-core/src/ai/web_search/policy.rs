@@ -95,6 +95,70 @@ const SENSITIVE_QUERY_PARAMS: &[&str] = &[
     "x-goog-signature",
 ];
 
+fn query_param_is_sensitive(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    SENSITIVE_QUERY_PARAMS.contains(&lower.as_str())
+        || lower.contains("apikey")
+        || lower.contains("api_key")
+        || lower.contains("api-key")
+        || lower.contains("secret")
+        || lower.contains("password")
+        || lower.ends_with("token")
+}
+
+/// Form-urlencoded decoding as specified for URL query/fragment components:
+/// literal `+` becomes a space before percent escapes are decoded, so `%2B`
+/// stays a literal plus sign.
+fn form_decode(input: &str) -> String {
+    let plus_replaced: String = input.chars().map(|c| if c == '+' { ' ' } else { c }).collect();
+    percent_decode(&plus_replaced)
+}
+
+fn endpoint_params_look_sensitive(text: &str) -> bool {
+    let Some(start) = text.find(['?', '#']) else {
+        return false;
+    };
+    for part in text[start + 1..].split(['&', '#']) {
+        let Some((name, value)) = part.split_once('=') else {
+            continue;
+        };
+        let name = form_decode(name);
+        let value = form_decode(value);
+        if query_param_is_sensitive(&name)
+            || contains_sensitive_data(&value)
+            || contains_sensitive_data(&format!("{name}={value}"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns an error when a service endpoint string embeds credentials or
+/// sensitive query/fragment data. Unlike [`validate_service_endpoint`] this
+/// does not require a complete URL so inactive provider drafts with empty or
+/// incomplete endpoints can still be saved, while credential-bearing strings
+/// can never enter plaintext settings JSON.
+pub fn validate_service_endpoint_credential_safety(raw: &str) -> Result<(), WebSearchError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let decoded = percent_decode(trimmed);
+    if contains_sensitive_data(trimmed) || contains_sensitive_data(&decoded) {
+        return Err(WebSearchError::SensitiveDataDetected);
+    }
+    if endpoint_params_look_sensitive(trimmed) || endpoint_params_look_sensitive(&decoded) {
+        return Err(WebSearchError::SensitiveDataDetected);
+    }
+    if let Ok(url) = url::Url::parse(trimmed) {
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(WebSearchError::InvalidArguments("service endpoint must not contain credentials".to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// Validates the URL a model wants `web_fetch` to read. Only public http(s)
 /// destinations without embedded credentials or sensitive query data are
 /// allowed; fragments are stripped because they never reach an origin server
@@ -133,7 +197,7 @@ pub fn validate_fetch_url(raw: &str) -> Result<url::Url, WebSearchError> {
     }
     for (name, value) in url.query_pairs() {
         let name = name.to_ascii_lowercase();
-        if SENSITIVE_QUERY_PARAMS.contains(&name.as_str())
+        if query_param_is_sensitive(&name)
             || contains_sensitive_data(&value)
             || contains_sensitive_data(&format!("{name}={value}"))
         {
@@ -197,6 +261,7 @@ pub fn validate_service_endpoint(raw: &str) -> Result<String, WebSearchError> {
     if url.host_str().is_none() {
         return Err(WebSearchError::InvalidArguments("service endpoint has no host".to_string()));
     }
+    validate_service_endpoint_credential_safety(trimmed)?;
     Ok(trimmed.to_string())
 }
 
@@ -372,8 +437,52 @@ mod tests {
     fn service_endpoint_accepts_private_hosts_but_not_credentials() {
         assert_eq!(validate_service_endpoint("https://api.tavily.com/").unwrap(), "https://api.tavily.com");
         assert_eq!(validate_service_endpoint("http://searxng.internal:8080/").unwrap(), "http://searxng.internal:8080");
+        assert_eq!(
+            validate_service_endpoint("https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa").unwrap(),
+            "https://mcp.exa.ai/mcp?tools=web_search_exa,web_fetch_exa"
+        );
         assert!(validate_service_endpoint("https://user:pass@api.tavily.com").is_err());
         assert!(validate_service_endpoint("ftp://api.tavily.com").is_err());
         assert!(validate_service_endpoint("   ").is_err());
+        for endpoint in [
+            "https://mcp.exa.ai/mcp?exaApiKey=secret",
+            "https://api.example.com/mcp?api_key=secret",
+            "https://api.example.com/mcp?access_token=secret",
+            "https://api.example.com/mcp?q=sk-proj-abcdefghijklmnopqrstuvwx",
+            "https://api.example.com/mcp?q=Bearer%20abcdefghijklmno",
+            "https://api.example.com/mcp?q=Bearer+abcdefghijklmno",
+            "https://api.example.com/mcp#access_token=secret",
+        ] {
+            assert!(
+                matches!(validate_service_endpoint(endpoint), Err(WebSearchError::SensitiveDataDetected)),
+                "should reject: {endpoint}"
+            );
+        }
+    }
+
+    #[test]
+    fn credential_safety_allows_empty_drafts_but_rejects_embedded_secrets() {
+        assert!(validate_service_endpoint_credential_safety("").is_ok());
+        assert!(validate_service_endpoint_credential_safety("   ").is_ok());
+        assert!(validate_service_endpoint_credential_safety("not a complete url").is_ok());
+        assert!(validate_service_endpoint_credential_safety("https://mcp.exa.ai/mcp?tools=web_search_exa").is_ok());
+        assert!(validate_service_endpoint_credential_safety(
+            "https://mcp.exa.ai/mcp?tools=web_search_exa+web_fetch_exa&version=c%2B%2B"
+        )
+        .is_ok());
+        for endpoint in [
+            "https://mcp.exa.ai/mcp?exaApiKey=secret",
+            "https://api.example.com?q=Bearer%20abcdefghijklmno",
+            "https://api.example.com?q=Bearer+abcdefghijklmno",
+            "https://api.example.com#access_token=secret",
+            "https://user:pass@api.example.com",
+            "https://user@api.example.com",
+            "not a url password=hunter2",
+        ] {
+            assert!(
+                validate_service_endpoint_credential_safety(endpoint).is_err(),
+                "should reject credential-bearing endpoint: {endpoint}"
+            );
+        }
     }
 }

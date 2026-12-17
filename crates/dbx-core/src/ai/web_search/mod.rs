@@ -17,7 +17,8 @@ pub mod tools;
 pub mod types;
 
 pub use config::{
-    TavilyAuthMode, TavilyConfig, WebSearchConfig, WebSearchLimits, WebSearchProvidersConfig, WebSearchStatus,
+    DeepSeekConfig, ExaMcpAuthMode, ExaMcpConfig, SearXngConfig, TavilyAuthMode, TavilyConfig, WebSearchConfig,
+    WebSearchLimits, WebSearchProvidersConfig, WebSearchStatus, DEFAULT_DEEPSEEK_ENDPOINT, DEFAULT_EXA_MCP_ENDPOINT,
     DEFAULT_TAVILY_ENDPOINT, MAX_RESULTS_HARD_LIMIT, WEB_SEARCH_CONFIG_VERSION,
 };
 pub use error::WebSearchError;

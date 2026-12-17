@@ -1312,6 +1312,7 @@ dependencies = [
  "redis",
  "regex",
  "reqwest",
+ "rmcp",
  "rusqlite",
  "rustls 0.23.42",
  "rustls-pemfile 2.2.0",
@@ -1321,6 +1322,7 @@ dependencies = [
  "sha1 0.10.7",
  "sha2 0.10.9",
  "sqlparser",
+ "sse-stream",
  "ssfmt",
  "sysinfo",
  "tar",
@@ -1328,6 +1330,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-util",
+ "url",
  "uuid",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",
@@ -2911,6 +2914,8 @@ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -4980,6 +4985,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "rmcp"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab5023804cbe0304cbe06197ac16e645a0a0d0ffa2953bf735c15c2fa0213350"
+dependencies = [
+ "base64 0.23.0",
+ "bytes",
+ "chrono",
+ "futures",
+ "http",
+ "indexmap",
+ "pin-project-lite",
+ "serde",
+ "serde_json",
+ "sse-stream",
+ "thiserror 2.0.19",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "rsa"
 version = "0.10.0-rc.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5781,6 +5809,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c123f296ade4ec4b8b0f6162116e6629f5146922ca5ab40ca9d3c2e73ab4761e"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

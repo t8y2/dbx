@@ -5,6 +5,8 @@ use super::types::WebSearchProviderKind;
 
 pub const WEB_SEARCH_CONFIG_VERSION: u32 = 1;
 pub const DEFAULT_TAVILY_ENDPOINT: &str = "https://api.tavily.com";
+pub const DEFAULT_EXA_MCP_ENDPOINT: &str = "https://mcp.exa.ai/mcp";
+pub const DEFAULT_DEEPSEEK_ENDPOINT: &str = "https://api.deepseek.com";
 pub const MAX_RESULTS_HARD_LIMIT: usize = 10;
 
 fn default_version() -> u32 {
@@ -13,6 +15,14 @@ fn default_version() -> u32 {
 
 fn default_endpoint() -> String {
     DEFAULT_TAVILY_ENDPOINT.to_string()
+}
+
+fn default_exa_mcp_endpoint() -> String {
+    DEFAULT_EXA_MCP_ENDPOINT.to_string()
+}
+
+fn default_deepseek_endpoint() -> String {
+    DEFAULT_DEEPSEEK_ENDPOINT.to_string()
 }
 
 fn default_max_results() -> u32 {
@@ -123,11 +133,109 @@ impl TavilyConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExaMcpAuthMode {
+    /// Hosted Exa MCP works anonymously with rate limits.
+    #[default]
+    Anonymous,
+    ApiKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExaMcpConfig {
+    #[serde(default)]
+    pub auth_mode: ExaMcpAuthMode,
+    /// Required once an `exa_mcp` object exists, like Tavily: a missing
+    /// endpoint means the stored config is incomplete or corrupt, so loading
+    /// fails closed instead of sending a stored key to the public default.
+    pub endpoint: String,
+    /// Stored through the encrypted secret store; never in app-settings JSON.
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for ExaMcpConfig {
+    fn default() -> Self {
+        Self { auth_mode: ExaMcpAuthMode::Anonymous, endpoint: default_exa_mcp_endpoint(), api_key: String::new() }
+    }
+}
+
+impl ExaMcpConfig {
+    pub fn is_configured(&self) -> bool {
+        if self.endpoint.trim().is_empty() {
+            return false;
+        }
+        match self.auth_mode {
+            ExaMcpAuthMode::Anonymous => true,
+            ExaMcpAuthMode::ApiKey => !self.api_key.trim().is_empty(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepSeekConfig {
+    /// Required once a `deepseek` object exists; see [`ExaMcpConfig::endpoint`].
+    pub endpoint: String,
+    /// Stored through the encrypted secret store; never in app-settings JSON.
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl Default for DeepSeekConfig {
+    fn default() -> Self {
+        Self { endpoint: default_deepseek_endpoint(), api_key: String::new() }
+    }
+}
+
+impl DeepSeekConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.endpoint.trim().is_empty() && !self.api_key.trim().is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearXngConfig {
+    /// Self-hosted SearXNG base URL; empty until the user configures one.
+    #[serde(default)]
+    pub endpoint: String,
+}
+
+impl SearXngConfig {
+    pub fn is_configured(&self) -> bool {
+        !self.endpoint.trim().is_empty()
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebSearchProvidersConfig {
     #[serde(default)]
     pub tavily: TavilyConfig,
+    #[serde(rename = "exa_mcp", default)]
+    pub exa_mcp: ExaMcpConfig,
+    #[serde(default)]
+    pub deepseek: DeepSeekConfig,
+    #[serde(default)]
+    pub searxng: SearXngConfig,
+}
+
+fn normalize_service_endpoint(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match policy::validate_service_endpoint(trimmed) {
+        Ok(endpoint) => endpoint,
+        Err(_) => trimmed.to_string(),
+    }
+}
+
+fn validate_api_key_length(key: &str) -> Result<(), String> {
+    if key.chars().count() > 512 {
+        return Err("API key is too long".to_string());
+    }
+    Ok(())
 }
 
 /// Global web search settings. Independent from AI provider configurations:
@@ -171,20 +279,28 @@ impl WebSearchConfig {
         copy.version = self.version;
         copy.limits = self.limits.clamped();
         let tavily = &mut copy.providers.tavily;
-        let trimmed_endpoint = tavily.endpoint.trim();
-        tavily.endpoint = match policy::validate_service_endpoint(trimmed_endpoint) {
-            Ok(endpoint) => endpoint,
-            Err(_) => trimmed_endpoint.to_string(),
-        };
+        tavily.endpoint = normalize_service_endpoint(&tavily.endpoint);
         tavily.api_key = tavily.api_key.trim().to_string();
         if tavily.auth_mode == TavilyAuthMode::Keyless {
             tavily.api_key.clear();
         }
+        let exa_mcp = &mut copy.providers.exa_mcp;
+        exa_mcp.endpoint = normalize_service_endpoint(&exa_mcp.endpoint);
+        exa_mcp.api_key = exa_mcp.api_key.trim().to_string();
+        if exa_mcp.auth_mode == ExaMcpAuthMode::Anonymous {
+            exa_mcp.api_key.clear();
+        }
+        let deepseek = &mut copy.providers.deepseek;
+        deepseek.endpoint = normalize_service_endpoint(&deepseek.endpoint);
+        deepseek.api_key = deepseek.api_key.trim().to_string();
+        copy.providers.searxng.endpoint = normalize_service_endpoint(&copy.providers.searxng.endpoint);
         copy
     }
 
     /// Validates user-supplied or stored values. Must run on the raw config
-    /// before [`Self::normalized`] is trusted for network use.
+    /// before [`Self::normalized`] is trusted for network use. Only the active
+    /// provider is validated so switching providers never requires clearing or
+    /// fixing credentials that belong to another, currently inactive provider.
     pub fn validate(&self) -> Result<(), String> {
         if self.version != WEB_SEARCH_CONFIG_VERSION {
             return Err(format!(
@@ -192,13 +308,56 @@ impl WebSearchConfig {
                 self.version, WEB_SEARCH_CONFIG_VERSION
             ));
         }
-        policy::validate_service_endpoint(&self.providers.tavily.endpoint).map_err(|error| error.to_string())?;
-        let api_key = self.providers.tavily.api_key.trim();
-        if self.providers.tavily.auth_mode == TavilyAuthMode::ApiKey && api_key.is_empty() {
-            return Err("API key is required when the Tavily authentication mode is API key".to_string());
+        match self.active_provider {
+            WebSearchProviderKind::Tavily => {
+                policy::validate_service_endpoint(&self.providers.tavily.endpoint)
+                    .map_err(|error| error.to_string())?;
+                let api_key = self.providers.tavily.api_key.trim();
+                if self.providers.tavily.auth_mode == TavilyAuthMode::ApiKey && api_key.is_empty() {
+                    return Err("API key is required when the Tavily authentication mode is API key".to_string());
+                }
+                validate_api_key_length(api_key)
+            }
+            WebSearchProviderKind::ExaMcp => {
+                policy::validate_service_endpoint(&self.providers.exa_mcp.endpoint)
+                    .map_err(|error| error.to_string())?;
+                let api_key = self.providers.exa_mcp.api_key.trim();
+                if self.providers.exa_mcp.auth_mode == ExaMcpAuthMode::ApiKey && api_key.is_empty() {
+                    return Err("API key is required when the Exa MCP authentication mode is API key".to_string());
+                }
+                validate_api_key_length(api_key)
+            }
+            WebSearchProviderKind::DeepSeek => {
+                policy::validate_service_endpoint(&self.providers.deepseek.endpoint)
+                    .map_err(|error| error.to_string())?;
+                let api_key = self.providers.deepseek.api_key.trim();
+                if api_key.is_empty() {
+                    return Err("API key is required for DeepSeek web search".to_string());
+                }
+                validate_api_key_length(api_key)
+            }
+            WebSearchProviderKind::SearXng => policy::validate_service_endpoint(&self.providers.searxng.endpoint)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
         }
-        if api_key.chars().count() > 512 {
-            return Err("API key is too long".to_string());
+    }
+
+    /// Rejects embedded credentials or sensitive query/fragment values in
+    /// every provider endpoint, including inactive providers whose endpoints
+    /// are persisted verbatim into non-secret settings JSON. Empty or
+    /// incomplete inactive drafts are allowed; usability checks for the active
+    /// provider stay in [`Self::validate`]. Error messages name the provider
+    /// without echoing the endpoint or secret value.
+    pub fn validate_endpoint_credential_safety(&self) -> Result<(), String> {
+        let endpoints = [
+            ("Tavily", &self.providers.tavily.endpoint),
+            ("Exa MCP", &self.providers.exa_mcp.endpoint),
+            ("DeepSeek", &self.providers.deepseek.endpoint),
+            ("SearXNG", &self.providers.searxng.endpoint),
+        ];
+        for (provider, endpoint) in endpoints {
+            policy::validate_service_endpoint_credential_safety(endpoint)
+                .map_err(|_| format!("{provider} service endpoint must not contain credentials or sensitive data"))?;
         }
         Ok(())
     }
@@ -207,7 +366,9 @@ impl WebSearchConfig {
     pub fn is_provider_configured(&self) -> bool {
         match self.active_provider {
             WebSearchProviderKind::Tavily => self.providers.tavily.is_configured(),
-            WebSearchProviderKind::ExaMcp | WebSearchProviderKind::DeepSeek | WebSearchProviderKind::SearXng => false,
+            WebSearchProviderKind::ExaMcp => self.providers.exa_mcp.is_configured(),
+            WebSearchProviderKind::DeepSeek => self.providers.deepseek.is_configured(),
+            WebSearchProviderKind::SearXng => self.providers.searxng.is_configured(),
         }
     }
 
@@ -331,6 +492,30 @@ mod tests {
     }
 
     #[test]
+    fn stored_exa_and_deepseek_configs_without_endpoint_are_rejected() {
+        let exa_without_endpoint = serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "activeProvider": "exa_mcp",
+            "providers": { "exa_mcp": { "authMode": "api_key", "apiKey": "exa-orphan" } }
+        });
+        assert!(serde_json::from_value::<WebSearchConfig>(exa_without_endpoint).is_err());
+        let deepseek_without_endpoint = serde_json::json!({
+            "version": 1,
+            "enabled": true,
+            "activeProvider": "deepseek",
+            "providers": { "deepseek": { "apiKey": "sk-orphan" } }
+        });
+        assert!(serde_json::from_value::<WebSearchConfig>(deepseek_without_endpoint).is_err());
+        // An absent provider object still uses the full default (with endpoint).
+        let absent_provider = serde_json::json!({ "version": 1, "enabled": false, "activeProvider": "tavily" });
+        let parsed: WebSearchConfig = serde_json::from_value(absent_provider).unwrap();
+        assert_eq!(parsed.providers.exa_mcp.endpoint, DEFAULT_EXA_MCP_ENDPOINT);
+        assert_eq!(parsed.providers.deepseek.endpoint, DEFAULT_DEEPSEEK_ENDPOINT);
+        assert_eq!(parsed.providers.searxng.endpoint, "");
+    }
+
+    #[test]
     fn api_key_mode_requires_key_to_validate() {
         let mut config = WebSearchConfig::default();
         config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
@@ -347,5 +532,108 @@ mod tests {
         let config = WebSearchConfig::default();
         assert!(config.is_provider_configured());
         assert!(!config.is_usable());
+    }
+
+    #[test]
+    fn non_default_providers_have_expected_defaults() {
+        let config = WebSearchConfig::default();
+        assert_eq!(config.providers.exa_mcp.auth_mode, ExaMcpAuthMode::Anonymous);
+        assert_eq!(config.providers.exa_mcp.endpoint, DEFAULT_EXA_MCP_ENDPOINT);
+        assert!(config.providers.exa_mcp.is_configured());
+        assert_eq!(config.providers.deepseek.endpoint, DEFAULT_DEEPSEEK_ENDPOINT);
+        assert!(config.providers.deepseek.api_key.is_empty());
+        assert!(!config.providers.deepseek.is_configured());
+        assert!(config.providers.searxng.endpoint.is_empty());
+        assert!(!config.providers.searxng.is_configured());
+    }
+
+    #[test]
+    fn exa_mcp_anonymous_is_usable_and_api_key_mode_requires_key() {
+        let mut config = WebSearchConfig::default();
+        config.enabled = true;
+        config.active_provider = WebSearchProviderKind::ExaMcp;
+        assert!(config.validate().is_ok());
+        assert!(config.is_usable(), "hosted Exa MCP works anonymously");
+
+        config.providers.exa_mcp.auth_mode = ExaMcpAuthMode::ApiKey;
+        assert!(config.validate().is_err());
+        assert!(!config.is_provider_configured());
+        config.providers.exa_mcp.api_key = " exa-test ".to_string();
+        assert!(config.validate().is_ok());
+        assert!(config.is_usable());
+
+        // Anonymous mode never keeps a stale key after normalization.
+        config.providers.exa_mcp.auth_mode = ExaMcpAuthMode::Anonymous;
+        config.providers.exa_mcp.api_key = "exa-stale".to_string();
+        let normalized = config.normalized();
+        assert!(normalized.providers.exa_mcp.api_key.is_empty());
+        assert!(normalized.validate().is_ok());
+    }
+
+    #[test]
+    fn deepseek_requires_endpoint_and_api_key() {
+        let mut config = WebSearchConfig::default();
+        config.enabled = true;
+        config.active_provider = WebSearchProviderKind::DeepSeek;
+        assert!(config.validate().is_err());
+        assert!(!config.is_usable());
+
+        config.providers.deepseek.api_key = " sk-test ".to_string();
+        assert!(config.validate().is_ok());
+        assert!(config.is_usable());
+
+        config.providers.deepseek.endpoint = "ftp://invalid.example".to_string();
+        assert!(config.validate().is_err());
+        assert!(!config.is_usable());
+        let normalized = config.normalized();
+        assert_eq!(normalized.providers.deepseek.endpoint, "ftp://invalid.example");
+        assert!(normalized.validate().is_err());
+    }
+
+    #[test]
+    fn searxng_requires_explicit_endpoint_and_rejects_invalid_one() {
+        let mut config = WebSearchConfig::default();
+        config.enabled = true;
+        config.active_provider = WebSearchProviderKind::SearXng;
+        assert!(config.validate().is_err(), "empty SearXNG endpoint is not usable");
+        assert!(!config.is_usable());
+
+        config.providers.searxng.endpoint = "http://searxng.internal:8080/".to_string();
+        let normalized = config.normalized();
+        assert_eq!(normalized.providers.searxng.endpoint, "http://searxng.internal:8080");
+        assert!(normalized.validate().is_ok());
+        assert!(normalized.is_usable());
+
+        config.providers.searxng.endpoint = "ftp://bad.example".to_string();
+        assert!(config.validate().is_err());
+        assert!(!config.is_usable());
+    }
+
+    #[test]
+    fn inactive_provider_credentials_do_not_block_switching() {
+        let mut config = WebSearchConfig::default();
+        config.enabled = true;
+        config.active_provider = WebSearchProviderKind::Tavily;
+        // Inactive providers may be half-configured or invalid; only the
+        // active provider is required to validate.
+        config.providers.deepseek.endpoint = "ftp://broken.example".to_string();
+        config.providers.exa_mcp.auth_mode = ExaMcpAuthMode::ApiKey;
+        assert!(config.validate().is_ok());
+        assert!(config.is_usable());
+
+        config.active_provider = WebSearchProviderKind::ExaMcp;
+        assert!(config.validate().is_err());
+        config.active_provider = WebSearchProviderKind::DeepSeek;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn provided_limits_and_provider_endpoints_are_normalized() {
+        let mut config = WebSearchConfig::default();
+        config.providers.exa_mcp.endpoint = " https://mcp.exa.ai/mcp/ ".to_string();
+        config.providers.deepseek.endpoint = " https://api.deepseek.com/ ".to_string();
+        let normalized = config.normalized();
+        assert_eq!(normalized.providers.exa_mcp.endpoint, DEFAULT_EXA_MCP_ENDPOINT);
+        assert_eq!(normalized.providers.deepseek.endpoint, DEFAULT_DEEPSEEK_ENDPOINT);
     }
 }

@@ -316,8 +316,8 @@ import { buildQueryEditorLineNumbersExtension } from "@/lib/editor/queryEditorLi
 import { normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { prepareImportedAiConfigs, validateConfigName, generateId, type AiConfigItem, type ConfigNameValidationResult } from "@/lib/ai/aiConfigList";
 import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSourceConfigs, selectedAiImportConfigs, type AiImportDraft } from "@/lib/ai/aiImportSelection";
-import type { CcSwitchImportSkipped, TavilyAuthMode, WebSearchConfig, WebSearchLimits, WebSearchProviderKind } from "@/types/ai";
-import { DEFAULT_TAVILY_ENDPOINT, defaultWebSearchConfig, isValidWebSearchEndpoint, WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
+import type { CcSwitchImportSkipped, DeepSeekWebSearchConfig, ExaMcpAuthMode, ExaMcpWebSearchConfig, SearXngWebSearchConfig, TavilyAuthMode, TavilyWebSearchConfig, WebSearchConfig, WebSearchLimits, WebSearchProviderKind } from "@/types/ai";
+import { DEFAULT_DEEPSEEK_ENDPOINT, DEFAULT_EXA_MCP_ENDPOINT, DEFAULT_SEARXNG_ENDPOINT_PLACEHOLDER, DEFAULT_TAVILY_ENDPOINT, defaultWebSearchConfig, hasSensitiveWebSearchEndpointData, isValidWebSearchEndpoint, WEB_SEARCH_CONFIG_CHANGED_EVENT } from "@/lib/ai/webSearchConfig";
 import { currentExecutableStatementRange, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, executableStatementRangeStartingAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, normalizeHiddenCommonColumnNames, parseTableColumnTemplateFields, resolveHiddenCommonColumnNames, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
@@ -7481,14 +7481,138 @@ async function saveMaxAgentTurnsSetting() {
 // stored encrypted by the backend; this form only round-trips it.
 const editWebSearchEnabled = ref(false);
 const editWebSearchProvider = ref<WebSearchProviderKind>("tavily");
-const editWebSearchEndpoint = ref(DEFAULT_TAVILY_ENDPOINT);
-const editWebSearchAuthMode = ref<TavilyAuthMode>("keyless");
-const editWebSearchApiKey = ref("");
+const editWebSearchTavily = ref<TavilyWebSearchConfig>({ ...defaultWebSearchConfig().providers.tavily });
+const editWebSearchExaMcp = ref<ExaMcpWebSearchConfig>({ ...defaultWebSearchConfig().providers.exa_mcp });
+const editWebSearchDeepSeek = ref<DeepSeekWebSearchConfig>({ ...defaultWebSearchConfig().providers.deepseek });
+const editWebSearchSearXng = ref<SearXngWebSearchConfig>({ ...defaultWebSearchConfig().providers.searxng });
 const loadedWebSearchLimits = ref<WebSearchLimits>(defaultWebSearchConfig().limits);
 const webSearchLoaded = ref(false);
 const webSearchLoading = ref(false);
 const webSearchSaving = ref(false);
 const webSearchLoadError = ref("");
+
+const editWebSearchEndpoint = computed({
+  get: () => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        return editWebSearchExaMcp.value.endpoint;
+      case "deepseek":
+        return editWebSearchDeepSeek.value.endpoint;
+      case "searxng":
+        return editWebSearchSearXng.value.endpoint;
+      default:
+        return editWebSearchTavily.value.endpoint;
+    }
+  },
+  set: (value: string) => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        editWebSearchExaMcp.value.endpoint = value;
+        break;
+      case "deepseek":
+        editWebSearchDeepSeek.value.endpoint = value;
+        break;
+      case "searxng":
+        editWebSearchSearXng.value.endpoint = value;
+        break;
+      default:
+        editWebSearchTavily.value.endpoint = value;
+        break;
+    }
+  },
+});
+
+const editWebSearchAuthMode = computed<TavilyAuthMode | ExaMcpAuthMode>({
+  get: () => (editWebSearchProvider.value === "exa_mcp" ? editWebSearchExaMcp.value.authMode : editWebSearchTavily.value.authMode),
+  set: (value: TavilyAuthMode | ExaMcpAuthMode) => {
+    if (editWebSearchProvider.value === "exa_mcp") {
+      editWebSearchExaMcp.value.authMode = value as ExaMcpAuthMode;
+    } else if (editWebSearchProvider.value === "tavily") {
+      editWebSearchTavily.value.authMode = value as TavilyAuthMode;
+    }
+  },
+});
+
+const editWebSearchApiKey = computed({
+  get: () => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        return editWebSearchExaMcp.value.apiKey;
+      case "deepseek":
+        return editWebSearchDeepSeek.value.apiKey;
+      case "searxng":
+        return "";
+      default:
+        return editWebSearchTavily.value.apiKey;
+    }
+  },
+  set: (value: string) => {
+    switch (editWebSearchProvider.value) {
+      case "exa_mcp":
+        editWebSearchExaMcp.value.apiKey = value;
+        break;
+      case "deepseek":
+        editWebSearchDeepSeek.value.apiKey = value;
+        break;
+      case "searxng":
+        break;
+      default:
+        editWebSearchTavily.value.apiKey = value;
+        break;
+    }
+  },
+});
+
+const webSearchSupportsAuth = computed(() => editWebSearchProvider.value === "tavily" || editWebSearchProvider.value === "exa_mcp");
+const webSearchRequiresApiKey = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "tavily":
+      return editWebSearchTavily.value.authMode === "api_key";
+    case "exa_mcp":
+      return editWebSearchExaMcp.value.authMode === "api_key";
+    case "deepseek":
+      return true;
+    default:
+      return false;
+  }
+});
+const webSearchShowApiKey = computed(() => webSearchRequiresApiKey.value);
+const webSearchProviderDescription = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "exa_mcp":
+      return t("ai.webSearchProviderExaMcpDescription");
+    case "deepseek":
+      return t("ai.webSearchProviderDeepSeekDescription");
+    case "searxng":
+      return t("ai.webSearchProviderSearXngDescription");
+    default:
+      return t("ai.webSearchProviderTavilyDescription");
+  }
+});
+const webSearchEndpointPlaceholder = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "exa_mcp":
+      return DEFAULT_EXA_MCP_ENDPOINT;
+    case "deepseek":
+      return DEFAULT_DEEPSEEK_ENDPOINT;
+    case "searxng":
+      return DEFAULT_SEARXNG_ENDPOINT_PLACEHOLDER;
+    default:
+      return DEFAULT_TAVILY_ENDPOINT;
+  }
+});
+const webSearchApiKeyPlaceholder = computed(() => {
+  switch (editWebSearchProvider.value) {
+    case "exa_mcp":
+      return "exa-...";
+    case "deepseek":
+      return "sk-...";
+    case "searxng":
+      return "";
+    default:
+      return t("ai.webSearchApiKeyPlaceholder");
+  }
+});
 
 async function loadWebSearchSetting() {
   if (webSearchLoaded.value || webSearchLoading.value) return;
@@ -7496,14 +7620,31 @@ async function loadWebSearchSetting() {
   webSearchLoadError.value = "";
   try {
     const config: WebSearchConfig = await loadWebSearchConfig();
+    const defaults = defaultWebSearchConfig();
     editWebSearchEnabled.value = config.enabled;
     editWebSearchProvider.value = config.activeProvider;
-    editWebSearchEndpoint.value = config.providers.tavily.endpoint || DEFAULT_TAVILY_ENDPOINT;
-    editWebSearchAuthMode.value = config.providers.tavily.authMode;
-    editWebSearchApiKey.value = config.providers.tavily.apiKey ?? "";
+    editWebSearchTavily.value = {
+      authMode: config.providers?.tavily?.authMode ?? defaults.providers.tavily.authMode,
+      // Preserve an explicitly saved empty endpoint instead of silently
+      // rebinding a stored API key to the public default endpoint.
+      endpoint: config.providers?.tavily?.endpoint ?? DEFAULT_TAVILY_ENDPOINT,
+      apiKey: config.providers?.tavily?.apiKey ?? "",
+    };
+    editWebSearchExaMcp.value = {
+      authMode: config.providers?.exa_mcp?.authMode ?? defaults.providers.exa_mcp.authMode,
+      endpoint: config.providers?.exa_mcp?.endpoint ?? DEFAULT_EXA_MCP_ENDPOINT,
+      apiKey: config.providers?.exa_mcp?.apiKey ?? "",
+    };
+    editWebSearchDeepSeek.value = {
+      endpoint: config.providers?.deepseek?.endpoint ?? DEFAULT_DEEPSEEK_ENDPOINT,
+      apiKey: config.providers?.deepseek?.apiKey ?? "",
+    };
+    editWebSearchSearXng.value = {
+      endpoint: config.providers?.searxng?.endpoint ?? "",
+    };
     // Limits have no UI here yet; preserve whatever is stored instead of
     // overwriting it with defaults on save.
-    loadedWebSearchLimits.value = config.limits ?? defaultWebSearchConfig().limits;
+    loadedWebSearchLimits.value = config.limits ?? defaults.limits;
     webSearchLoaded.value = true;
   } catch (e: any) {
     webSearchLoadError.value = e?.message || String(e);
@@ -7513,30 +7654,82 @@ async function loadWebSearchSetting() {
   }
 }
 
+function webSearchProviderLabel(provider: WebSearchProviderKind): string {
+  switch (provider) {
+    case "exa_mcp":
+      return t("ai.webSearchProviderExaMcp");
+    case "deepseek":
+      return t("ai.webSearchProviderDeepSeek");
+    case "searxng":
+      return t("ai.webSearchProviderSearXng");
+    default:
+      return t("ai.webSearchProviderTavily");
+  }
+}
+
 async function saveWebSearchSetting() {
   if (!webSearchLoaded.value) return;
+  // Inactive provider endpoints are persisted to plaintext settings too, so
+  // reject embedded credentials across all providers before any validation or
+  // save can pass them through.
+  const providerEndpoints: Array<[WebSearchProviderKind, string]> = [
+    ["tavily", editWebSearchTavily.value.endpoint],
+    ["exa_mcp", editWebSearchExaMcp.value.endpoint],
+    ["deepseek", editWebSearchDeepSeek.value.endpoint],
+    ["searxng", editWebSearchSearXng.value.endpoint],
+  ];
+  for (const [provider, rawEndpoint] of providerEndpoints) {
+    if (rawEndpoint.trim() && hasSensitiveWebSearchEndpointData(rawEndpoint)) {
+      toast(t("ai.webSearchEndpointSensitive", { provider: webSearchProviderLabel(provider) }), 5000);
+      return;
+    }
+  }
   const endpoint = editWebSearchEndpoint.value.trim();
   if (!isValidWebSearchEndpoint(endpoint)) {
     toast(t("ai.webSearchInvalidEndpoint"), 5000);
     return;
   }
+  if (webSearchRequiresApiKey.value && !editWebSearchApiKey.value.trim()) {
+    toast(t("ai.webSearchApiKeyRequired"), 5000);
+    return;
+  }
   webSearchSaving.value = true;
   try {
+    const tavilyAuthMode = editWebSearchTavily.value.authMode;
+    const exaAuthMode = editWebSearchExaMcp.value.authMode;
+    const providers = {
+      tavily: {
+        authMode: tavilyAuthMode,
+        endpoint: editWebSearchTavily.value.endpoint.trim(),
+        // Keyless never carries a key; the backend also clears it there.
+        apiKey: tavilyAuthMode === "api_key" ? editWebSearchTavily.value.apiKey.trim() : "",
+      },
+      exa_mcp: {
+        authMode: exaAuthMode,
+        endpoint: editWebSearchExaMcp.value.endpoint.trim(),
+        apiKey: exaAuthMode === "api_key" ? editWebSearchExaMcp.value.apiKey.trim() : "",
+      },
+      deepseek: {
+        endpoint: editWebSearchDeepSeek.value.endpoint.trim(),
+        apiKey: editWebSearchDeepSeek.value.apiKey.trim(),
+      },
+      searxng: {
+        endpoint: editWebSearchSearXng.value.endpoint.trim(),
+      },
+    };
     await saveWebSearchConfig({
       version: 1,
       enabled: editWebSearchEnabled.value,
       activeProvider: editWebSearchProvider.value,
-      providers: {
-        tavily: {
-          authMode: editWebSearchAuthMode.value,
-          endpoint,
-          // Keyless never carries a key; the backend also clears it there.
-          apiKey: editWebSearchAuthMode.value === "api_key" ? editWebSearchApiKey.value.trim() : "",
-        },
-      },
+      providers,
       limits: loadedWebSearchLimits.value,
     });
-    if (editWebSearchAuthMode.value !== "api_key") editWebSearchApiKey.value = "";
+    // Reflect the normalized payload in the drafts so the form matches what
+    // was persisted (and cleared secrets are not resubmitted later).
+    editWebSearchTavily.value = { ...providers.tavily };
+    editWebSearchExaMcp.value = { ...providers.exa_mcp };
+    editWebSearchDeepSeek.value = { ...providers.deepseek };
+    editWebSearchSearXng.value = { ...providers.searxng };
     toast(t("ai.webSearchSaved"));
     window.dispatchEvent(new Event(WEB_SEARCH_CONFIG_CHANGED_EVENT));
   } catch (e: any) {
@@ -13683,29 +13876,38 @@ LIMIT 100;</pre>
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value="tavily">{{ t("ai.webSearchProviderTavily") }}</SelectItem>
+                        <SelectItem value="exa_mcp">{{ t("ai.webSearchProviderExaMcp") }}</SelectItem>
+                        <SelectItem value="deepseek">{{ t("ai.webSearchProviderDeepSeek") }}</SelectItem>
+                        <SelectItem value="searxng">{{ t("ai.webSearchProviderSearXng") }}</SelectItem>
                       </SelectContent>
                     </Select>
-                    <p class="text-[11px] text-muted-foreground">{{ t("ai.webSearchProviderTavilyDescription") }}</p>
+                    <p class="text-[11px] text-muted-foreground">{{ webSearchProviderDescription }}</p>
                   </div>
-                  <div class="space-y-1.5">
+                  <div v-if="webSearchSupportsAuth" class="space-y-1.5">
                     <Label for="ai-web-search-auth">{{ t("ai.webSearchAuthMode") }}</Label>
-                    <Select :model-value="editWebSearchAuthMode" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchAuthMode = value as TavilyAuthMode)">
+                    <Select :model-value="editWebSearchAuthMode" :disabled="!webSearchLoaded || webSearchSaving" @update:model-value="(value) => (editWebSearchAuthMode = value as TavilyAuthMode | ExaMcpAuthMode)">
                       <SelectTrigger id="ai-web-search-auth" class="h-8 w-full text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="keyless">{{ t("ai.webSearchAuthKeyless") }}</SelectItem>
-                        <SelectItem value="api_key">{{ t("ai.webSearchAuthApiKey") }}</SelectItem>
+                        <template v-if="editWebSearchProvider === 'tavily'">
+                          <SelectItem value="keyless">{{ t("ai.webSearchAuthKeyless") }}</SelectItem>
+                          <SelectItem value="api_key">{{ t("ai.webSearchAuthApiKey") }}</SelectItem>
+                        </template>
+                        <template v-else>
+                          <SelectItem value="anonymous">{{ t("ai.webSearchAuthAnonymous") }}</SelectItem>
+                          <SelectItem value="api_key">{{ t("ai.webSearchAuthApiKey") }}</SelectItem>
+                        </template>
                       </SelectContent>
                     </Select>
                   </div>
                   <div class="space-y-1.5 sm:col-span-2">
                     <Label for="ai-web-search-endpoint">{{ t("ai.webSearchEndpoint") }}</Label>
-                    <Input id="ai-web-search-endpoint" v-model="editWebSearchEndpoint" class="h-8 text-xs" :placeholder="DEFAULT_TAVILY_ENDPOINT" :disabled="!webSearchLoaded || webSearchSaving" />
+                    <Input id="ai-web-search-endpoint" v-model="editWebSearchEndpoint" class="h-8 text-xs" :placeholder="webSearchEndpointPlaceholder" :disabled="!webSearchLoaded || webSearchSaving" />
                   </div>
-                  <div v-if="editWebSearchAuthMode === 'api_key'" class="space-y-1.5 sm:col-span-2">
+                  <div v-if="webSearchShowApiKey" class="space-y-1.5 sm:col-span-2">
                     <Label for="ai-web-search-api-key">{{ t("ai.webSearchApiKey") }}</Label>
-                    <Input id="ai-web-search-api-key" v-model="editWebSearchApiKey" type="password" autocomplete="off" class="h-8 text-xs" :placeholder="t('ai.webSearchApiKeyPlaceholder')" :disabled="!webSearchLoaded || webSearchSaving" />
+                    <Input id="ai-web-search-api-key" v-model="editWebSearchApiKey" type="password" autocomplete="off" class="h-8 text-xs" :placeholder="webSearchApiKeyPlaceholder" :disabled="!webSearchLoaded || webSearchSaving" />
                   </div>
                 </div>
                 <p class="text-[11px] text-muted-foreground">{{ t("ai.webSearchPrivacyNote") }}</p>

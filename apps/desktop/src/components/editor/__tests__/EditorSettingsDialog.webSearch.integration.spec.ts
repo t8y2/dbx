@@ -50,6 +50,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     },
     saveWebSearchConfig: async (config: WebSearchConfig) => {
       hoisted.saves.push(cloneJson(config));
+      hoisted.config = cloneJson(config);
     },
   };
 });
@@ -65,6 +66,18 @@ function baseConfig(overrides: Partial<WebSearchConfig["providers"]["tavily"]> =
         endpoint: "https://api.tavily.com",
         apiKey: "",
         ...overrides,
+      },
+      exa_mcp: {
+        authMode: "anonymous",
+        endpoint: "https://mcp.exa.ai/mcp",
+        apiKey: "",
+      },
+      deepseek: {
+        endpoint: "https://api.deepseek.com",
+        apiKey: "",
+      },
+      searxng: {
+        endpoint: "",
       },
     },
     limits: {
@@ -106,6 +119,13 @@ async function mountAiTab() {
   app.use(i18n);
   app.mount(host);
   await settle();
+}
+
+function unmountAiTab() {
+  app?.unmount();
+  host?.remove();
+  document.body.innerHTML = "";
+  app = undefined;
 }
 
 function section(): HTMLElement {
@@ -223,5 +243,221 @@ describe("Settings dialog Web Search section", { timeout: 30_000 }, () => {
     // API key mode starts empty instead of re-submitting the old secret.
     await chooseOption("ai-web-search-auth", "API key");
     expect(section().querySelector<HTMLInputElement>("#ai-web-search-api-key")!.value).toBe("");
+  });
+
+  it("switches providers, requires an Exa key in API-key mode, and preserves per-provider drafts", async () => {
+    await mountAiTab();
+
+    // Exa MCP starts anonymous: no API key field, existing Tavily draft kept.
+    await chooseOption("ai-web-search-provider", "Exa MCP");
+    expect(section().querySelector("#ai-web-search-auth")).not.toBeNull();
+    expect(section().querySelector("#ai-web-search-api-key")).toBeNull();
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("https://mcp.exa.ai/mcp");
+    expect(section().textContent).toContain("hosted MCP endpoint");
+
+    await chooseOption("ai-web-search-auth", "API key");
+    const exaKeyInput = section().querySelector<HTMLInputElement>("#ai-web-search-api-key");
+    expect(exaKeyInput, "Exa API key mode must reveal the API key field").not.toBeNull();
+
+    // Missing key blocks save.
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toEqual([]);
+
+    await setInputValue("ai-web-search-endpoint", "https://mcp.exa.ai/custom");
+    await setInputValue("ai-web-search-api-key", " exa-draft ");
+
+    // DeepSeek always requires an API key and hides the auth select.
+    await chooseOption("ai-web-search-provider", "DeepSeek");
+    expect(section().querySelector("#ai-web-search-auth")).toBeNull();
+    const deepSeekKey = section().querySelector<HTMLInputElement>("#ai-web-search-api-key");
+    expect(deepSeekKey).not.toBeNull();
+    expect(deepSeekKey!.value).toBe("");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("https://api.deepseek.com");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toEqual([]);
+    await setInputValue("ai-web-search-api-key", " sk-draft ");
+
+    // SearXNG has no auth or API key field and needs an explicit endpoint.
+    await chooseOption("ai-web-search-provider", "SearXNG");
+    expect(section().querySelector("#ai-web-search-auth")).toBeNull();
+    expect(section().querySelector("#ai-web-search-api-key")).toBeNull();
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toEqual([]);
+    await setInputValue("ai-web-search-endpoint", "http://localhost:8080/");
+    section().querySelector<HTMLButtonElement>("#ai-web-search-enabled")!.click();
+    await settle();
+    buttonByText(section(), "Save").click();
+    await settle();
+
+    expect(hoisted.saves).toHaveLength(1);
+    expect(hoisted.saves[0]).toMatchObject({
+      enabled: true,
+      activeProvider: "searxng",
+      providers: {
+        tavily: { authMode: "keyless", endpoint: "https://api.tavily.com", apiKey: "" },
+        exa_mcp: { authMode: "api_key", endpoint: "https://mcp.exa.ai/custom", apiKey: "exa-draft" },
+        deepseek: { endpoint: "https://api.deepseek.com", apiKey: "sk-draft" },
+        searxng: { endpoint: "http://localhost:8080/" },
+      },
+    });
+    expect(configChangedEvents).toBe(1);
+
+    // Switching back restores the untouched per-provider drafts.
+    await chooseOption("ai-web-search-provider", "Exa MCP");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("https://mcp.exa.ai/custom");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-api-key")!.value).toBe("exa-draft");
+    await chooseOption("ai-web-search-provider", "DeepSeek");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-api-key")!.value).toBe("sk-draft");
+  });
+
+  it("loads every stored provider config and keeps secrets when saving another provider", async () => {
+    const base = baseConfig();
+    hoisted.config = {
+      ...base,
+      enabled: true,
+      activeProvider: "deepseek",
+      providers: {
+        tavily: { authMode: "api_key", endpoint: "https://tavily.internal", apiKey: "tvly-stored" },
+        exa_mcp: { authMode: "api_key", endpoint: "https://mcp.exa.ai/stored", apiKey: "exa-stored" },
+        deepseek: { endpoint: "https://deepseek.internal", apiKey: "sk-stored" },
+        searxng: { endpoint: "http://searx.internal:8080" },
+      },
+    };
+    await mountAiTab();
+
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("https://deepseek.internal");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-api-key")!.value).toBe("sk-stored");
+
+    await chooseOption("ai-web-search-provider", "Exa MCP");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("https://mcp.exa.ai/stored");
+    expect(section().querySelector<HTMLInputElement>("#ai-web-search-api-key")!.value).toBe("exa-stored");
+
+    // Change the active provider back to DeepSeek and save; every stored key
+    // (including inactive providers) is round-tripped.
+    await chooseOption("ai-web-search-provider", "DeepSeek");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves).toHaveLength(1);
+    expect(hoisted.saves[0]).toMatchObject({
+      enabled: true,
+      activeProvider: "deepseek",
+      providers: {
+        tavily: { authMode: "api_key", endpoint: "https://tavily.internal", apiKey: "tvly-stored" },
+        exa_mcp: { authMode: "api_key", endpoint: "https://mcp.exa.ai/stored", apiKey: "exa-stored" },
+        deepseek: { endpoint: "https://deepseek.internal", apiKey: "sk-stored" },
+        searxng: { endpoint: "http://searx.internal:8080" },
+      },
+    });
+  });
+
+  async function attemptInactiveCredentialSave(providerLabel: string, endpoint: string, apiKey?: string) {
+    await mountAiTab();
+    await chooseOption("ai-web-search-provider", providerLabel);
+    if (apiKey) await setInputValue("ai-web-search-api-key", apiKey);
+    await setInputValue("ai-web-search-endpoint", endpoint);
+    await chooseOption("ai-web-search-provider", "Tavily");
+    buttonByText(section(), "Save").click();
+    await settle();
+    expect(hoisted.saves, `${providerLabel} credential in inactive endpoint must not save`).toEqual([]);
+  }
+
+  // Each provider gets a fresh mount so a previously configured unsafe draft
+  // cannot mask a missing check for the current provider.
+  it("rejects an Exa credential in an inactive endpoint", async () => {
+    await attemptInactiveCredentialSave("Exa MCP", "https://mcp.exa.ai/mcp?exaApiKey=example-secret");
+  });
+
+  it("rejects a form-encoded Bearer credential in an inactive endpoint", async () => {
+    await attemptInactiveCredentialSave("Exa MCP", "https://mcp.exa.ai/mcp?q=Bearer+abcdefghijklmno");
+  });
+
+  it("rejects a DeepSeek access token in an inactive endpoint", async () => {
+    await attemptInactiveCredentialSave("DeepSeek", "https://api.deepseek.com?access_token=deepseek-token", "sk-draft");
+  });
+
+  it("rejects userinfo in an inactive SearXNG endpoint", async () => {
+    await attemptInactiveCredentialSave("SearXNG", "https://user:hunter2@searx.internal");
+  });
+
+  it("saves empty and non-sensitive inactive endpoints", async () => {
+    await mountAiTab();
+    await chooseOption("ai-web-search-provider", "Exa MCP");
+    await setInputValue("ai-web-search-endpoint", "https://mcp.exa.ai/mcp?tools=web_search_exa+web_fetch_exa&version=c%2B%2B");
+    await chooseOption("ai-web-search-provider", "DeepSeek");
+    await setInputValue("ai-web-search-api-key", "sk-draft");
+    await chooseOption("ai-web-search-provider", "Tavily");
+    buttonByText(section(), "Save").click();
+    await settle();
+
+    expect(hoisted.saves).toHaveLength(1);
+    expect(hoisted.saves[0].providers).toMatchObject({
+      exa_mcp: { endpoint: "https://mcp.exa.ai/mcp?tools=web_search_exa+web_fetch_exa&version=c%2B%2B" },
+      deepseek: { endpoint: "https://api.deepseek.com", apiKey: "sk-draft" },
+      searxng: { endpoint: "" },
+    });
+  });
+
+  it("preserves an explicitly cleared endpoint across reload instead of restoring the public default", async () => {
+    const cases = [
+      {
+        providerKey: "deepseek" as const,
+        providerLabel: "DeepSeek",
+        otherLabel: "Tavily",
+        apiKey: "sk-proxy",
+        authMode: undefined,
+      },
+      {
+        providerKey: "exa_mcp" as const,
+        providerLabel: "Exa MCP",
+        otherLabel: "Tavily",
+        apiKey: "exa-proxy",
+        authMode: "api_key" as const,
+      },
+      {
+        providerKey: "tavily" as const,
+        providerLabel: "Tavily",
+        otherLabel: "Exa MCP",
+        apiKey: "tvly-proxy",
+        authMode: "api_key" as const,
+      },
+    ];
+    for (const item of cases) {
+      hoisted.config = baseConfig();
+      hoisted.config.enabled = true;
+      hoisted.config.activeProvider = item.providerKey;
+      if (item.providerKey === "deepseek") {
+        hoisted.config.providers.deepseek = { endpoint: "https://proxy.example", apiKey: item.apiKey };
+      } else if (item.providerKey === "exa_mcp") {
+        hoisted.config.providers.exa_mcp = { authMode: "api_key", endpoint: "https://proxy.example/mcp", apiKey: item.apiKey };
+      } else {
+        hoisted.config.providers.tavily = { authMode: "api_key", endpoint: "https://proxy.example", apiKey: item.apiKey };
+      }
+      hoisted.saves = [];
+
+      await mountAiTab();
+      await setInputValue("ai-web-search-endpoint", "");
+      await chooseOption("ai-web-search-provider", item.otherLabel);
+      buttonByText(section(), "Save").click();
+      await settle();
+      expect(hoisted.saves, `${item.providerKey} inactive empty endpoint should save`).toHaveLength(1);
+      expect(hoisted.saves[0].providers[item.providerKey]).toMatchObject({ endpoint: "", apiKey: item.apiKey });
+
+      // Reopen settings from the persisted config: the empty endpoint must
+      // stay empty instead of falling back to the public default.
+      unmountAiTab();
+      hoisted.saves = [];
+      await mountAiTab();
+      await chooseOption("ai-web-search-provider", item.providerLabel);
+      expect(section().querySelector<HTMLInputElement>("#ai-web-search-endpoint")!.value).toBe("");
+      expect(section().querySelector<HTMLInputElement>("#ai-web-search-api-key")!.value).toBe(item.apiKey);
+      buttonByText(section(), "Save").click();
+      await settle();
+      expect(hoisted.saves, `${item.providerKey} with empty endpoint must not save`).toEqual([]);
+      unmountAiTab();
+    }
   });
 });

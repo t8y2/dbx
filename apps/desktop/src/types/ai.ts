@@ -144,6 +144,7 @@ export interface AiChatSelectionState {
 
 export type WebSearchProviderKind = "tavily" | "exa_mcp" | "deepseek" | "searxng";
 export type TavilyAuthMode = "keyless" | "api_key";
+export type ExaMcpAuthMode = "anonymous" | "api_key";
 
 export interface TavilyWebSearchConfig {
   authMode: TavilyAuthMode;
@@ -152,8 +153,28 @@ export interface TavilyWebSearchConfig {
   apiKey: string;
 }
 
+export interface ExaMcpWebSearchConfig {
+  authMode: ExaMcpAuthMode;
+  endpoint: string;
+  /** Stored encrypted by the backend; never written into app settings JSON. */
+  apiKey: string;
+}
+
+export interface DeepSeekWebSearchConfig {
+  endpoint: string;
+  /** Stored encrypted by the backend; never written into app settings JSON. */
+  apiKey: string;
+}
+
+export interface SearXngWebSearchConfig {
+  endpoint: string;
+}
+
 export interface WebSearchProvidersConfig {
   tavily: TavilyWebSearchConfig;
+  exa_mcp: ExaMcpWebSearchConfig;
+  deepseek: DeepSeekWebSearchConfig;
+  searxng: SearXngWebSearchConfig;
 }
 
 export interface WebSearchLimits {

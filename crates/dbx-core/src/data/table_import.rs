@@ -4396,17 +4396,13 @@ impl XlsxStreamRowsState {
         self.row_range.last_data_row.is_some_and(|last| absolute_row > last)
     }
 
-    fn is_text_source_column(
-        &mut self,
-        absolute_row: usize,
-        absolute_column: usize,
-        text_source_columns: &HashSet<String>,
-    ) -> bool {
-        let _ = self.ensure_column_range(absolute_row, absolute_column);
-        absolute_column
-            .checked_sub(self.start_column)
-            .and_then(|offset| self.columns.get(offset))
-            .is_some_and(|column| text_source_columns.contains(column))
+    fn is_text_source_column(&self, absolute_column: usize, text_source_columns: &HashSet<String>) -> bool {
+        let offset = absolute_column - self.start_column;
+        if self.columns.is_empty() {
+            // Without a title row, the first data row is decoded before its column names are emitted.
+            return text_source_columns.contains(&format!("column_{}", offset + 1));
+        }
+        self.columns.get(offset).is_some_and(|column| text_source_columns.contains(column))
     }
 
     fn push_cell(
@@ -4694,7 +4690,14 @@ fn stream_xlsx_rows_to_channel_with_control(
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                 if let Some((row, column)) = current_position.take() {
                     if row >= min_import_row && !rows.selected_range_finished(row) {
-                        let format_as_text = rows.is_text_source_column(row, column, &text_source_columns);
+                        rows.ensure_column_range(row, column)?;
+                        if rows.current_row != Some(row) {
+                            // Finalize the title row before deciding how to decode the first data cell.
+                            rows.flush_current_row(progress)?;
+                        }
+                        let format_as_text = row >= row_range.data_start_row
+                            && !text_source_columns.is_empty()
+                            && rows.is_text_source_column(column, &text_source_columns);
                         let value = xlsx_stream_cell_value(
                             &current_cell,
                             &mut shared_strings,

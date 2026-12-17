@@ -351,8 +351,8 @@ test("mold downloads are isolated from extraction in CI and keepalive", () => {
   }
   assert.ok(job("agent-rust").includes("run: bash ../.github/scripts/ci-install-mold.sh"));
   const keepalive = readFileSync(new URL("../workflows/cache-keepalive.yml", import.meta.url), "utf8");
-  assert.ok(keepalive.includes("run: bash .github/scripts/ci-install-mold.sh"));
-  assert.ok(keepalive.includes("sudo python3 .github/scripts/ci-install-system-deps.py"));
+  assert.ok(keepalive.includes("prune-sccache-entries"));
+  assert.ok(!keepalive.includes("rust-test-keepalive"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-install-mold.test.py"));
   assert.ok(job("github-scripts").includes("./.github/scripts/prepare-webview2-win7-runtime.test.ps1"));
 });

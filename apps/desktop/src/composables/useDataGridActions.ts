@@ -8,8 +8,8 @@ import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/table
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions, tableDataPreviewRowBudget } from "@/lib/dataGrid/dataGridLargeValues";
 import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGridPagination";
-import { editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
@@ -93,6 +93,15 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     // Reloads/pagination/sorting re-run the displayed SQL; they are result-view
     // operations and must not capture another result run when auto-keep is on.
     return tab.mode === "query" ? { refreshActiveResultRun: true } : {};
+  }
+
+  // A local sort is applied to the rows already fetched in the browser. Re-running
+  // the underlying query replaces those rows with the connection's natural order,
+  // so the header sort icon would stay lit while the data is no longer sorted.
+  function reapplyLocalSortAfterRefresh(tab: QueryTab): void {
+    if (tab.resultSortMode !== "local" || !tab.resultSortColumn || !tab.resultSortDirection || tab.resultSortColumnIndex === undefined) return;
+    if (!tab.result) return;
+    queryStore.sortTabResultLocally(tab.id, tab.resultSortColumn, tab.resultSortColumnIndex, tab.resultSortDirection);
   }
 
   function activeQueryTargetOptions(tab: QueryTab) {
@@ -180,13 +189,16 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
   // 定位器。重试失败不改共享能力状态，让真实的服务端错误可见。
   async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
     await queryStore.executeTabSql(tab.id, sql, executeOptions);
-    if (!shouldRetryWithoutRowIdLocator(sql, tabResultFor(tab))) return;
+    const failedResult = tabResultFor(tab);
+    if (!shouldRetryWithoutRowIdLocator(sql, failedResult)) return;
     try {
       const fallbackSql = await rebuildSql();
       queryStore.updateSql(tab.id, fallbackSql);
       await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
       const fallbackMeta = tableMetaForDataTab(tab);
-      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined);
+      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) {
+        markRowIdLocatorUnsupportedForError(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined, queryResultErrorText(failedResult));
+      }
     } catch {
       // Keep the fallback/build error visible without changing shared capability memory.
     }
@@ -338,7 +350,20 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const tab = resolveActionTab(tabId);
     if (!tab) return;
     queryStore.updateSql(tab.id, sql);
-    await queryStore.executeTabSql(tab.id, sql, { preserveResultDuringExecution: true });
+    const executeOptions = { preserveResultDuringExecution: true };
+    if (tab.mode === "data" && sql.includes(DBX_ROWID_COLUMN) && tableMetaForDataTab(tab)) {
+      await executeTableDataSqlWithRowIdFallback(tab, sql, executeOptions, () =>
+        buildTableSql(tab, {
+          whereInput: tab.whereInput,
+          orderBy: combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput),
+          limit: tableDataPageLimit(tab),
+          offset: 0,
+          includeRowId: false,
+        }),
+      );
+      return;
+    }
+    await queryStore.executeTabSql(tab.id, sql, executeOptions);
   }
 
   async function onReloadData(tabId: string | undefined, sql?: string, _searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) {
@@ -557,6 +582,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
               preserveResultDuringExecution: true,
             });
           }
+          reapplyLocalSortAfterRefresh(tab);
           console.info("[DBX][reloadData:execute:done]", { traceId, elapsed: elapsed() });
         } catch (e) {
           console.error("[DBX][reloadData:error]", { traceId, elapsed: elapsed(), error: e });
@@ -628,6 +654,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         preserveResultDuringExecution: true,
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
+      reapplyLocalSortAfterRefresh(tab);
       return;
     }
     if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {

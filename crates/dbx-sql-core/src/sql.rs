@@ -1848,8 +1848,12 @@ fn keeps_insert_upsert_action_together(
     for (index, word) in clause_words.iter().enumerate() {
         match (phase, word.as_str()) {
             (0, "DO") => {
-                let next = clause_words.get(index + 1).map(String::as_str);
-                if next.is_none() || matches!(next, Some("UPDATE" | "NOTHING")) {
+                // The segment stops at the line break, not at a token boundary: a bare
+                // trailing `DO` is the clause keyword only when the next line opens with an
+                // action keyword, otherwise it is the last identifier of the conflict
+                // target predicate (`WHERE x = do`, #17212).
+                let next = clause_words.get(index + 1).map_or(keyword, String::as_str);
+                if next.eq_ignore_ascii_case("UPDATE") || next.eq_ignore_ascii_case("NOTHING") {
                     phase = 1;
                 }
             }
@@ -9299,6 +9303,29 @@ CREATE OR REPLACE VIEW v_users AS SELECT id, name FROM users;";
         assert_eq!(
             find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
             "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_set_continuation_when_conflict_predicate_ends_with_do_identifier() {
+        // A `DO` line is only a soft statement keyword for HANA script blocks, so in this
+        // splitter the conflict predicate's trailing `do` identifier can only strand a
+        // `SET`/`UPDATE` line (#17212).
+        let set_continuation = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do\n\n\nSET a = 2;";
+        let cursor = set_continuation[..set_continuation.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(set_continuation, cursor, DatabaseType::Postgres),
+            set_continuation.trim_end_matches(';')
+        );
+
+        // A trailing identifier followed by a real `DO` clause keyword still opens the
+        // action clause: `WHERE do` + `DO` + line-start `UPDATE SET ...` stays one statement.
+        let do_update_next_line =
+            "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do DO\n\n\nUPDATE SET a = excluded.a;";
+        let cursor = do_update_next_line[..do_update_next_line.find("UPDATE SET").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(do_update_next_line, cursor, DatabaseType::Postgres),
+            do_update_next_line.trim_end_matches(';')
         );
     }
 

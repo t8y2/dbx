@@ -1356,6 +1356,28 @@ SET name = excluded.name;`;
     }
   });
 
+  it("keeps the upsert action when the conflict-target predicate ends in an identifier named do (#17212)", () => {
+    const reportedRepro = `INSERT INTO t(a,b) VALUES(1,2) ON CONFLICT (id) WHERE x = do
+DO NOTHING;`;
+    const doUpdate = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE active = do
+DO UPDATE SET active = excluded.active;`;
+    const doUpdateNextLineUpdate = `INSERT INTO users (id, active)
+VALUES (1, true)
+ON CONFLICT (id) WHERE active = do DO
+UPDATE SET active = excluded.active;`;
+
+    for (const databaseType of ["postgres", "sqlite"] as const) {
+      for (const sql of [reportedRepro, doUpdate, doUpdateNextLineUpdate]) {
+        const expected = sql.slice(0, -1);
+        expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "ON CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+      }
+    }
+  });
+
   it("keeps MySQL ON DUPLICATE KEY UPDATE actions with the INSERT", () => {
     const nextLineUpdate = `INSERT INTO users (id, name)
 VALUES (1, 'A')

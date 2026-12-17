@@ -1583,13 +1583,18 @@ function isInsertUpsertActionContinuation(sql: string, statementFrom: number, li
 
   // Only the clause's own DO/UPDATE words advance the phase; identifiers in a
   // conflict-target WHERE predicate (e.g. `WHERE set IS TRUE`) are ignored.
+  // A `DO` opens the action clause only when an action keyword follows it. The
+  // segment that ends at the line break is not where the token stream ends, so
+  // a bare trailing `DO` counts as the keyword only when the next line starts
+  // with `UPDATE`/`NOTHING` (`ON CONFLICT (id) DO\nUPDATE SET ...`); otherwise
+  // it is the last identifier of the predicate (`WHERE x = do\nDO NOTHING`, #17212).
   let phase: "target" | "do" | "do_update" | "nothing" = "target";
   let actionSetSeen = false;
   for (let index = 0; index < clauseWords.length; index += 1) {
     const word = clauseWords[index];
     if (phase === "target" && word === "DO") {
-      const next = clauseWords[index + 1];
-      if (next === undefined || next === "UPDATE" || next === "NOTHING") phase = "do";
+      const next = clauseWords[index + 1] ?? keyword;
+      if (next === "UPDATE" || next === "NOTHING") phase = "do";
     } else if (phase === "do" && word === "UPDATE") phase = "do_update";
     else if (phase === "do" && word === "NOTHING") phase = "nothing";
     else if (phase === "do_update" && word === "SET") actionSetSeen = true;

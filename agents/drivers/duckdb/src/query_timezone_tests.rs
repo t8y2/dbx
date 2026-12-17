@@ -72,18 +72,18 @@ impl Drop for ExtensionRepository {
 }
 
 #[test]
-fn bundled_icu_registers_session_timezone_without_extension_requests() {
+fn session_timezone_does_not_request_unregistered_icu() {
     let repository = ExtensionRepository::new();
     let con = duckdb::Connection::open_in_memory().unwrap();
     repository.configure(&con);
 
     for _ in 0..3 {
-        assert!(duckdb_session_timezone(&con).unwrap().is_some());
+        assert!(duckdb_session_timezone(&con).unwrap().is_none());
     }
     assert_eq!(repository.request_count(), 0);
 
-    assert!(con.query_row::<String, _, _>("SELECT current_setting('TimeZone')", [], |row| row.get(0)).is_ok());
-    assert_eq!(repository.request_count(), 0);
+    assert!(con.query_row::<String, _, _>("SELECT current_setting('TimeZone')", [], |row| row.get(0)).is_err());
+    assert!(repository.request_count() > 0);
 }
 
 #[test]
@@ -97,7 +97,6 @@ fn ordinary_queries_preserve_extension_settings_and_connection_reuse() {
                 duckdb::Connection::open_in_memory().unwrap()
             };
             repository.configure(&con);
-            con.execute_batch("SET TimeZone = 'UTC'").unwrap();
             con.execute_batch(&format!("SET autoinstall_known_extensions = {autoinstall}")).unwrap();
             duckdb_execute(&con, "CREATE TABLE sample AS SELECT 7 AS id").unwrap();
             for _ in 0..3 {
@@ -170,9 +169,9 @@ fn session_timezone_tracks_set_and_connection_local_state() {
 }
 
 #[test]
-fn session_timezone_uses_bundled_icu_during_prepare() {
+fn session_timezone_observes_icu_loaded_during_prepare() {
     let con = duckdb::Connection::open_in_memory().unwrap();
-    assert!(duckdb_session_timezone(&con).unwrap().is_some());
+    assert!(duckdb_session_timezone(&con).unwrap().is_none());
     let result = duckdb_execute(
         &con,
         "SELECT current_setting('TimeZone'), TIMESTAMPTZ '2025-01-15 12:00:00+00' AS instant, \

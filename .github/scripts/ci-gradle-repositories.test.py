@@ -25,6 +25,25 @@ class RepositoryTests(unittest.TestCase):
         if cls.gradle is None:
             raise RuntimeError("Run agents/gradlew --version first to prepare the pinned Gradle distribution")
 
+    def test_cnb_appended_plugin_mirror_scope(self):
+        # CNB concatenates its beforeSettings hook with our init script.
+        with tempfile.TemporaryDirectory(prefix="dbx-gradle-cnb-") as directory:
+            root = Path(directory)
+            (root / "settings.gradle").write_text("", encoding="utf-8")
+            combined = root / "combined.gradle"
+            combined.write_text(INIT.read_text(encoding="utf-8") + """
+beforeSettings { settings ->
+    def target = System.getenv('DBX_CI_GRADLE_ROOT')
+    assert settings.settingsDir.canonicalPath == target
+}
+""", encoding="utf-8")
+            result = subprocess.run(
+                [str(self.gradle), "--offline", "--no-daemon", "--project-dir", directory,
+                 "--init-script", str(combined), "help"],
+                cwd=ROOT, env={**os.environ, "DBX_CI_GRADLE_ROOT": str(root.resolve())},
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_repository_authentication(self):
         cases = [
             ("public-primary", "primary", "mavenCentral()", False, False),

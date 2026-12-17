@@ -335,6 +335,14 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     return Array.from({ length: range.endCol - range.startCol + 1 }, (_, index) => range.startCol + index);
   }
 
+  function singleSelectedColumnIndex(): number | undefined {
+    if (hasRowSelection.value) return;
+    if (hasColumnSelection.value) return selectedColumnIndexes.value.size === 1 ? selectedColumnIndexes.value.values().next().value : undefined;
+    if (!hasCellSelection.value) return;
+    const indexes = cellSelectionColumnIndexes();
+    return indexes.length === 1 ? indexes[0] : undefined;
+  }
+
   function selectAllCells() {
     const range = allCellsSelectionRange(displayItems.value.length, columns.value.length);
     if (!range) return;
@@ -743,6 +751,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     selectedCellMatrix,
     selectedCellCount,
     firstSelectedCellPosition,
+    singleSelectedColumnIndex,
     hasCellSelection,
     isSelectingAll,
     selectedCellKeys,

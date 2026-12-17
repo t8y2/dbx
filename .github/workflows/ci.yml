@@ -113,8 +113,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: frontend-test (${{ matrix.shard }}/2)
+        shard: [1, 2, 3, 4]
+    name: frontend-test (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@v7
 
@@ -134,10 +134,10 @@ jobs:
 
       - name: Run frontend test shard
         env:
-          VITEST_SHARD: ${{ matrix.shard }}/2
+          VITEST_SHARD: ${{ matrix.shard }}/4
         run: >-
           pnpm exec vitest run
-          --shard=${{ matrix.shard }}/2
+          --shard=${{ matrix.shard }}/4
           --reporter=default
           --reporter=github-actions
           --reporter=./.github/scripts/ci-vitest-file-timing-reporter.mjs
@@ -1029,10 +1029,11 @@ jobs:
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
       CARGO_INCREMENTAL: "0"
-      # Test binaries default to full debug info; the workspace-wide test build
-      # then fills the runner disk during linking (mold: failed to write).
-      # Backtraces stay usable via the minimal line tables.
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+      # Nextest links every workspace test binary before running any tests.
+      # Omit line tables and strip native dependency debug sections for this group.
+      RUSTFLAGS: ${{ matrix.group == 'workspace' && '-C debuginfo=0' || '-C debuginfo=line-tables-only' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.group == 'workspace' && '0' || 'line-tables-only' }}
+      CARGO_PROFILE_TEST_STRIP: ${{ matrix.group == 'workspace' && 'debuginfo' || 'none' }}
       # Deep async export tests exceed the Rust test harness's default thread stack on Linux.
       RUST_MIN_STACK: 8388608
       RUSTC_WRAPPER: sccache
@@ -1214,7 +1215,7 @@ jobs:
         run: python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh
 
       - name: JDBC response recovery tests
-        run: bash ./plugins/jdbc/gradlew -p plugins/jdbc --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
+        run: python3 .github/scripts/ci-gradle.py jdbc-test -- ./gradlew --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
 
   offline-jdbc-release:
     needs: changes
@@ -1417,10 +1418,9 @@ jobs:
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'
               - '.github/workflows/contributors.yml'
-              - '.github/workflows/issue-claim.yml'
+              - '.github/workflows/issue-automation.yml'
               - '.github/workflows/notify.yml'
               - '.github/workflows/plugin-dev-host.yml'
-              - '.github/workflows/spam-comment-guard.yml'
               - '.github/workflows/mcp-release.yml'
               - '.github/workflows/publish-packages.yml'
               - '.github/workflows/plugin-release-reusable.yml'
@@ -1690,6 +1690,22 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
           go version -m "$output" | tee "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
           grep -q ': go1\.20\.14$' "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
+      - name: Setup Hive Windows-compatible Go
+        if: matrix.driver == 'hive-go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.20.14"
+          cache-dependency-path: agents/drivers/hive-go/go.sum
+      - name: Test Hive Windows-compatible native build
+        if: matrix.driver == 'hive-go'
+        run: |
+          cd drivers/hive-go
+          export GOTOOLCHAIN=local
+          go test -mod=readonly ./...
+          output="$RUNNER_TEMP/dbx-agent-hive-windows-x64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
+          go version -m "$output" | tee "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
+          grep -q ': go1\.20\.14$' "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
     strategy:
       fail-fast: false
       max-parallel: 4

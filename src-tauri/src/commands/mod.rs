@@ -28,6 +28,8 @@ pub mod hbase_cmd;
 pub mod history;
 pub mod keychain;
 pub mod launch_args;
+#[cfg(target_os = "linux")]
+pub mod linux_clipboard;
 pub mod list_sql_files;
 pub mod local_backup;
 pub mod mcp;

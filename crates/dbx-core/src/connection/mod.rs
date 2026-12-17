@@ -2527,7 +2527,9 @@ impl AppState {
         let path = expand_tilde(&config.host);
         let init_script = config.init_script.clone();
         let process_limit = self.duckdb_worker_max_processes.load(Ordering::Relaxed);
-        let installed_driver = self.agent_manager.driver_native_path("duckdb");
+        let driver_key = crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
+            .unwrap_or("duckdb");
+        let installed_driver = self.agent_manager.driver_native_path(driver_key);
         let has_driver_override =
             std::env::var_os(db::duckdb_worker_process::DUCKDB_DRIVER_PATH_ENV).is_some_and(|value| !value.is_empty());
         let client = if installed_driver.is_file() && !has_driver_override {
@@ -7240,7 +7242,10 @@ impl AppState {
             #[cfg(feature = "duckdb-sidecar")]
             if matches!(pool, PoolKind::DuckDbWorker(_)) {
                 if let Some(config) = config_for_pool_key(pool_key, &configs) {
-                    connections_by_key.entry("duckdb".to_string()).or_default().push(config.name.clone());
+                    let driver_key =
+                        crate::agent_catalog::agent_key(&DatabaseType::DuckDb, config.driver_profile.as_deref())
+                            .unwrap_or("duckdb");
+                    connections_by_key.entry(driver_key.to_string()).or_default().push(config.name.clone());
                 }
                 continue;
             }

@@ -454,7 +454,6 @@ import {
 } from "@/lib/settings/settingsSearch";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
-import LocaleFlag from "@/components/icons/LocaleFlag.vue";
 import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   DEFAULT_WEB_DAV_REMOTE_PATH,
@@ -9795,20 +9794,14 @@ onUnmounted(() => {
                   <div class="settings-row-group">
                     <SettingsRow data-settings-search-id="appearance-language" :label="t('settings.languageTitle')" :description="t('settings.languageHelp')">
                       <Select :model-value="currentLocale()" @update:model-value="onLocaleChange" @update:open="onLocaleOpenChange">
-                        <SelectTrigger class="h-8 w-full gap-0.5 px-0.5" :aria-label="t('settings.languageTitle')">
+                        <SelectTrigger class="h-8 w-full gap-1" :aria-label="t('settings.languageTitle')">
                           <SelectValue>
-                            <span v-if="selectedLocaleOption" class="flex min-w-0 items-center gap-0.5">
-                              <LocaleFlag :option="selectedLocaleOption" />
-                              <span class="truncate">{{ selectedLocaleOption.label }}</span>
-                            </span>
+                            <span v-if="selectedLocaleOption" class="truncate">{{ selectedLocaleOption.label }}</span>
                           </SelectValue>
                         </SelectTrigger>
                         <SelectContent class="w-[150px]" @pointerleave="restoreLocaleOptionPreview">
                           <SelectItem v-for="locale in LOCALE_OPTIONS" :key="locale.value" :value="locale.value" :text-value="locale.label" @pointerenter="scheduleLocaleOptionPreview(locale.value)" @focus="previewLocaleOption(locale.value)">
-                            <div class="flex items-center gap-1">
-                              <LocaleFlag :option="locale" />
-                              <span>{{ locale.label }}</span>
-                            </div>
+                            {{ locale.label }}
                           </SelectItem>
                         </SelectContent>
                       </Select>

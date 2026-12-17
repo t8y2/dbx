@@ -10,7 +10,7 @@ export function documentQueryMenuPosition(rect: DataGridConditionSuggestionRect,
   return getDataGridConditionSuggestionPosition(rect, {
     viewportWidth,
     preferredWidth: fieldMenuWidth(
-      items.map((item) => item.label),
+      items.map((item) => ({ value: item.label })),
       7.5,
       160,
     ),

@@ -34,6 +34,20 @@ describe("getDataGridConditionSuggestionPosition", () => {
     expect(position.width).toBeLessThanOrEqual(600);
   });
 
+  test("sizes mixed columns by the widest field and comment on the same row", () => {
+    const short = { value: "customer_id", kind: "column" as const, comment: "客户在外部订单系统中的唯一标识，用于跨系统对账和售后查询" };
+    const long = { value: "customer_shipping_address_province", kind: "column" as const, comment: "收货省份" };
+    const width = getDataGridConditionSuggestionPreferredWidth([short, long]);
+    expect(width).toBeGreaterThan(500);
+    expect(width).toBeLessThan(600);
+    expect(width).toBe(getDataGridConditionSuggestionPreferredWidth([short]));
+    expect(width).toBeGreaterThan(getDataGridConditionSuggestionPreferredWidth([long])!);
+  });
+
+  test("limits long comments even when the field is short", () => {
+    expect(getDataGridConditionSuggestionPreferredWidth([{ value: "id", kind: "column", comment: "外部标识".repeat(50) }])).toBe(600);
+  });
+
   test("widens commented keyword suggestions within the configured maximum", () => {
     const preferredWidth = getDataGridConditionSuggestionPreferredWidth([{ value: "BETWEEN", kind: "keyword", comment: "BETWEEN ... AND ..." }]);
     expect(preferredWidth).toBeGreaterThanOrEqual(360);

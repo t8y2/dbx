@@ -769,11 +769,11 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           @mousemove="onSuggestionPointerMove(index, suggestion, $event)"
           @mouseleave="onSuggestionPointerLeave"
         >
-          <CompletionFieldLabel v-if="suggestion.kind === 'column'" :label="suggestion.value" :title="suggestion.value" class="data-grid-condition-suggestion-field" :class="suggestion.comment ? 'shrink-0 max-w-[calc(100%-3rem)]' : 'flex-1'" />
+          <CompletionFieldLabel v-if="suggestion.kind === 'column'" :label="suggestion.value" :title="suggestion.value" class="data-grid-condition-suggestion-field" :class="suggestion.comment ? 'shrink-0 max-w-[calc(100%-2.75rem)]' : 'flex-1'" />
           <span v-else data-condition-history-text class="data-grid-condition-suggestion-field min-w-0 truncate" :class="suggestion.comment ? 'max-w-[75%] shrink-0' : 'flex-1'" :title="suggestion.value">
             {{ suggestion.value }}
           </span>
-          <span v-if="suggestion.comment" class="ml-3 min-w-0 flex-1 truncate text-right text-muted-foreground" :title="suggestion.comment">{{ suggestion.comment }}</span>
+          <span v-if="suggestion.comment" class="ml-2 min-w-0 flex-1 truncate text-right text-muted-foreground" :title="suggestion.comment">{{ suggestion.comment }}</span>
           <!-- The slot keeps its width on every row so the hint never shifts the text. -->
           <span class="ml-2 flex w-7 shrink-0 justify-end">
             <KeyCap v-if="index === acceptTargetIndex" label="Tab" />

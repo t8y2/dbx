@@ -31,21 +31,24 @@ function textWidthUnits(value: string): number {
   return [...value].reduce((total, character) => total + (character.charCodeAt(0) > 0xff ? 2 : 1), 0);
 }
 
-export function fieldMenuWidth(labels: readonly string[], characterWidth: number, reservedWidth: number): number {
-  const longest = labels.reduce((width, label) => Math.max(width, textWidthUnits(label)), 0);
-  return Math.min(CONDITION_SUGGESTION_MAX_WIDTH, Math.max(360, Math.ceil(longest * characterWidth) + reservedWidth));
+export function fieldMenuWidth(rows: readonly Pick<DataGridConditionSuggestionContent, "value" | "comment">[], characterWidth: number, reservedWidth: number): number {
+  let width = 360;
+  for (const row of rows) {
+    // Size each pair together. The longest comment can belong to the shortest field.
+    const labelWidth = textWidthUnits(row.value) * characterWidth;
+    const comment = row.comment?.trim();
+    const commentWidth = comment ? 8 + textWidthUnits(comment) * 6.5 : 0;
+    width = Math.max(width, reservedWidth + labelWidth + commentWidth);
+    if (width >= CONDITION_SUGGESTION_MAX_WIDTH) return CONDITION_SUGGESTION_MAX_WIDTH;
+  }
+  return Math.ceil(width);
 }
 
 export function getDataGridConditionSuggestionPreferredWidth(suggestions: readonly DataGridConditionSuggestionContent[]): number | undefined {
   const entries = suggestions.filter((suggestion) => suggestion.kind !== "history");
-  const hasComment = entries.some((suggestion) => suggestion.comment?.trim());
-  if (!hasComment && !entries.some((suggestion) => suggestion.kind === "column")) return undefined;
-  // 14px monospace with space for padding, scrollbar, Tab and optional comments.
-  return fieldMenuWidth(
-    entries.map((entry) => entry.value),
-    8.5,
-    hasComment ? 208 : 80,
-  );
+  if (!entries.some((entry) => entry.kind === "column" || entry.comment?.trim())) return undefined;
+  // 14px monospace with space for padding, scrollbar and Tab.
+  return fieldMenuWidth(entries, 8.5, 80);
 }
 
 export function getDataGridConditionSuggestionPosition(inputRect: DataGridConditionSuggestionRect, options: DataGridConditionSuggestionPositionOptions): DataGridConditionSuggestionPosition {

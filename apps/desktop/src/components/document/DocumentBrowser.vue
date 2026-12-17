@@ -147,6 +147,7 @@ const props = defineProps<{
   collection: string;
   databaseType?: DatabaseType;
   tableMeta?: NonNullable<QueryTab["tableMeta"]>;
+  revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
   /** Tab id; query conditions are cached per tab and restored on remount. */
   stateKey?: string;
 }>();
@@ -3258,6 +3259,7 @@ defineExpose({ focusSearch });
       ref="dataGridRef"
       class="flex-1 min-h-0"
       :result="gridResult"
+      :reveal-column-request="props.revealColumnRequest"
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"

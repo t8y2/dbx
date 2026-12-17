@@ -138,7 +138,9 @@ impl S3Client {
             config.region.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_REGION);
         let region = region.to_string();
         let endpoint = parse_endpoint(config.endpoint.as_deref(), &region)?;
-        let builder = Client::builder();
+        // Desktop dependencies also enable native-tls, whose macOS backend
+        // cannot negotiate TLS 1.3. Select Rustls explicitly for S3 endpoints.
+        let builder = Client::builder().use_rustls_tls();
         let builder =
             if webdav_endpoint_uses_direct_connection(endpoint.as_str()) { builder.no_proxy() } else { builder };
         let http = builder.build().map_err(|e| format!("Failed to build S3 HTTP client: {e}"))?;

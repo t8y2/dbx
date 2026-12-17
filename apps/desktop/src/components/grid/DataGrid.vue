@@ -3080,6 +3080,22 @@ const visibleColumns = computed(() => visibleColumnIndexes.value.map((index) => 
 // result columns so duplicate-label handling (#12214) and INSERT targets stay
 // correct. Duplicate labels are disambiguated for display only (#12452).
 const displayColumnNames = computed(() => dedupeResultColumnNames(props.result.columns));
+const duplicateColumnMappings = computed(() => {
+  if (props.context !== "results") return "";
+  const mappings: string[] = [];
+  displayColumnNames.value.forEach((display, index) => {
+    const original = props.result.columns[index];
+    if (display !== original) mappings.push(`${original} → ${display}`);
+  });
+  return mappings.join(" · ");
+});
+const duplicateWarningDismissed = ref(false);
+watch(
+  () => props.result,
+  () => {
+    duplicateWarningDismissed.value = false;
+  },
+);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -17691,6 +17707,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+            <X class="size-3.5" />
+          </button>
+        </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
           <span>{{ t(truncationHintKey, { count: result.rows.length }) }}</span>

@@ -1297,7 +1297,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Библиотека SQL",
-    storageHelp: "Содержимое библиотеки SQL хранится в данных приложения DBX, а не в виде отдельных .sql-файлов на диске.\nЧтобы использовать файлы в файловой системе, экспортируйте библиотеку SQL.",
+    storageAppData: "данных приложения",
+    storageHelp: "Содержимое библиотеки SQL хранится в {appData} DBX, а не в виде отдельных .sql-файлов на диске.\nЧтобы использовать файлы в файловой системе, экспортируйте библиотеку SQL.",
     unassociated: "Без связи",
     deletedConnection: "Подключение удалено",
     openInCurrentDatabase: "Открыть в текущей базе данных",
@@ -2946,6 +2947,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    duplicateColumnTitle: "Повторяющиеся имена столбцов",
+    duplicateColumnDisplay: "Изменены только заголовки",
+    duplicateColumnHint: "Имя столбца «{name}» повторяется. Задайте уникальный псевдоним с помощью AS.",
     savingBulkChanges: "Сохранение изменений ({count})",
     setTablePageSizeDefault: "Сохранить значение для этой таблицы",
     resetTablePageSizeDefault: "Использовать глобальное значение",
@@ -12048,7 +12052,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Умная позиция",
     completionTriggerModePositionalDescription: "Показывать кандидатов автоматически в зависимости от текущей синтаксической позиции SQL.",
     sqlSemanticDiagnosticsEnabled: "Семантическая диагностика SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Если включено, редактор сообщает о семантических проблемах, таких как неизвестные таблицы и столбцы. Отключите, чтобы уменьшить разбор и проверки метаданных для больших SQL.",
+    sqlSemanticDiagnosticsEnabledDescription: "По умолчанию локально проверяются только повторы имён столбцов результата. Выключите и снова включите проверку, чтобы также выявлять неизвестные таблицы и столбцы. Сбросьте настройки, чтобы вернуться к локальной проверке.",
     confirmDangerousSqlExecution: "Подтверждать перед опасными операциями",
     confirmDangerousSqlExecutionDescription: "Если отключено, опасный SQL и удаление строк таблиц или документов выполняются без предупреждающего диалога.",
     blockDdlExecution: "Блокировать интерактивное выполнение DDL (защита от ошибок)",

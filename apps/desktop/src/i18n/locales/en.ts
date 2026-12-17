@@ -3247,6 +3247,9 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    duplicateColumnTitle: "Duplicate column names",
+    duplicateColumnDisplay: "Only the grid headers changed",
+    duplicateColumnHint: "Duplicate result column “{name}”. Use AS to give it a unique alias.",
     savingBulkChanges: "Saving {count} changes",
     setTablePageSizeDefault: "Set default for this table",
     resetTablePageSizeDefault: "Use global default",
@@ -11903,7 +11906,7 @@ export default {
     completionTriggerModePositional: "Smart position",
     completionTriggerModePositionalDescription: "Show candidates automatically based on the current SQL syntax position.",
     sqlSemanticDiagnosticsEnabled: "SQL semantic diagnostics",
-    sqlSemanticDiagnosticsEnabledDescription: "When enabled, the editor reports semantic issues such as unknown tables and columns. Disable it to reduce parsing and metadata checks for large SQL.",
+    sqlSemanticDiagnosticsEnabledDescription: "By default, the editor checks only for duplicate result column names locally. Turn this off and back on to also check for unknown tables and columns. Reset to defaults to return to local checks only.",
     confirmDangerousSqlExecution: "Confirm before dangerous operations",
     confirmDangerousSqlExecutionDescription: "When disabled, dangerous SQL and table row or document deletions run without the warning dialog.",
     blockDdlExecution: "Block interactive DDL execution (mistake guard)",

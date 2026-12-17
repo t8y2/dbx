@@ -2119,6 +2119,7 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
 
 const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnostics, setSemanticDiagnostics, clearScheduledSemanticDiagnostics, invalidateSemanticDiagnosticsForDocumentChange, shouldSkipSqlSemanticDiagnostics, scheduleSemanticDiagnostics, loadSqlUnknownObjectSpans } =
   useQueryEditorDiagnostics({
+    duplicateColumnMessage: (name) => t("grid.duplicateColumnHint", { name }),
     props,
     view,
     settingsStore,
@@ -3368,15 +3369,12 @@ watch(
 );
 
 watch(
-  () => settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled,
-  (enabled) => {
+  () => settingsStore.editorSettings.sqlSemanticDiagnosticsMode,
+  () => {
     if (props.databaseType === "redis" || props.databaseType === "mongodb" || props.databaseType === "victoriametrics") return;
-    if (!shouldSkipSqlSemanticDiagnostics() && enabled) {
-      scheduleSemanticDiagnostics(0);
-      return;
-    }
     clearScheduledSemanticDiagnostics();
     setSemanticDiagnostics([]);
+    if (!shouldSkipSqlSemanticDiagnostics()) scheduleSemanticDiagnostics(0);
   },
 );
 

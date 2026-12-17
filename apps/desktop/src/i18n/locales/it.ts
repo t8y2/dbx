@@ -2851,6 +2851,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {
+    duplicateColumnTitle: "Nomi di colonna duplicati",
+    duplicateColumnDisplay: "Sono cambiate solo le intestazioni",
+    duplicateColumnHint: "Il nome di colonna «{name}» è duplicato. Usa AS per assegnare un alias univoco.",
     savingBulkChanges: "Salvataggio di {count} modifiche",
     setTablePageSizeDefault: "Imposta come predefinito per questa tabella",
     resetTablePageSizeDefault: "Usa il valore predefinito globale",
@@ -10349,7 +10352,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Posizione intelligente",
     completionTriggerModePositionalDescription: "Mostra automaticamente i suggerimenti in base alla posizione sintattica SQL corrente.",
     sqlSemanticDiagnosticsEnabled: "Diagnostica semantica SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Se abilitata, l'editor segnala problemi semantici come tabelle e colonne sconosciute. Disabilitala per ridurre l'analisi e i controlli dei metadati per file SQL di grandi dimensioni.",
+    sqlSemanticDiagnosticsEnabledDescription: "Per impostazione predefinita si controllano solo i nomi di colonna duplicati in locale. Disattiva e riattiva per verificare anche tabelle e colonne sconosciute. Ripristina i valori predefiniti per tornare ai soli controlli locali.",
     confirmDangerousSqlExecution: "Conferma prima delle operazioni pericolose",
     confirmDangerousSqlExecutionDescription: "Se disattivato, SQL pericoloso ed eliminazioni di righe o documenti vengono eseguiti senza la finestra di avviso.",
     blockDdlExecution: "Blocca esecuzione DDL interattiva (protezione errori)",

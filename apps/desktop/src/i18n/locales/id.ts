@@ -2284,6 +2284,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    duplicateColumnTitle: "Nama kolom duplikat",
+    duplicateColumnDisplay: "Hanya judul kolom yang berubah",
+    duplicateColumnHint: "Nama kolom “{name}” berulang. Gunakan AS untuk memberikan alias yang unik.",
     savingBulkChanges: "Menyimpan {count} perubahan",
     showStatusSql: "Tampilkan SQL di Bagian Bawah",
     showStatusSqlHint: "Tampilkan SQL di bagian bawah semua hasil kueri dan data tabel.",
@@ -9665,7 +9668,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Posisi cerdas",
     completionTriggerModePositionalDescription: "Tampilkan kandidat secara otomatis berdasarkan posisi sintaks SQL saat ini.",
     sqlSemanticDiagnosticsEnabled: "Diagnostik semantik SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Jika diaktifkan, editor melaporkan masalah semantik seperti tabel dan kolom yang tidak dikenal. Nonaktifkan untuk mengurangi pemeriksaan parsing dan metadata pada SQL besar.",
+    sqlSemanticDiagnosticsEnabledDescription: "Secara default, hanya nama kolom hasil yang duplikat yang diperiksa secara lokal. Matikan lalu aktifkan kembali untuk memeriksa tabel dan kolom yang tidak dikenal. Pulihkan pengaturan default untuk kembali ke pemeriksaan lokal saja.",
     confirmDangerousSqlExecution: "Konfirmasi sebelum operasi berbahaya",
     confirmDangerousSqlExecutionDescription: "Jika dinonaktifkan, SQL berbahaya serta penghapusan baris tabel atau dokumen dijalankan tanpa dialog peringatan.",
     blockDdlExecution: "Blokir eksekusi DDL interaktif (cegah salah klik)",

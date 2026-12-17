@@ -2358,7 +2358,7 @@ class SqlCompletionProvider {
 
     if (!context.exclusiveTableSuggestions && context.suggestColumns) {
       this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
-      this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.matchMode));
+      this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode));
       this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.input.keywordCase, this.matchMode));
       if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context)) {
         const profileObjects = driverProfileCompletionObjects(this.input.driverProfile, context);
@@ -2443,6 +2443,7 @@ class SqlCompletionProvider {
       const starItem = buildStarExpansionItem(context, this.columnsByTable, this.t, this.dialect, this.databaseType, {
         autoAliasTables: this.input.autoAliasTables,
         qualifyColumnCompletions: this.input.qualifyColumnCompletions,
+        quoteIdentifiers: this.input.quoteIdentifiers,
       });
       if (starItem) this.items.push(starItem);
     }
@@ -6501,7 +6502,14 @@ function quoteCompletionRoutineName(applyName: string, dialect?: SqlCompletionAp
   return parts.map((part) => (isQuotedIdentifier(part) ? part : quoteCompletionRoutineIdentifier(part, dialect))).join(".");
 }
 
-function quoteSelectStarColumnIdentifier(identifier: string, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType): string {
+function quoteSelectStarColumnIdentifier(identifier: string, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean): string {
+  // "Quote identifiers in generated SQL" off: the single-column path emits bare
+  // names for Oracle-like / upper-folding dialects (#9775); star expansions must
+  // follow the same setting instead of forcing quotes for mixed-case names.
+  if (quoteIdentifiers === false) {
+    const applyDialect = databaseType ? sqlCompletionApplyDialect(databaseType, undefined) : dialect;
+    if (applyDialect === "oracle" || applyDialect === "upper") return identifier;
+  }
   if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || (databaseType === undefined && dialect === "oracle")) return quoteTableIdentifierIfNeeded("oracle", identifier);
   if (databaseType === "clickhouse" || (databaseType === undefined && dialect === "clickhouse")) {
     return quoteTableIdentifierIfNeeded("clickhouse", identifier);
@@ -7190,6 +7198,8 @@ function selectStarExpansionColumns(context: SqlCompletionContext, columnsByTabl
 export interface SqlSelectStarExpansionOptions {
   autoAliasTables?: boolean;
   qualifyColumnCompletions?: boolean;
+  /** "Quote identifiers in generated SQL" setting; false keeps Oracle-like / upper-folding columns bare. */
+  quoteIdentifiers?: boolean;
 }
 
 export function selectStarResultColumnsMatch(options: { currentSql: string; targetFrom: number; targetTo: number; statementSql: string; sourceStatement?: string; sourceFrom?: number; sourceTo?: number }): boolean {
@@ -7208,7 +7218,7 @@ export function buildSelectStarExpansion(context: SqlCompletionContext, columnsB
   const columns = selectStarExpansionColumns(context, columnsByTable);
   if (columns.length === 0) return null;
   // `alias.*` replaces only the `*`, so the first column must continue the already typed `alias.`.
-  if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType);
+  if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType, options?.quoteIdentifiers);
 
   const references = referencedTablesForSelectAllColumns(context);
   if (references.length <= 1) {
@@ -7216,15 +7226,15 @@ export function buildSelectStarExpansion(context: SqlCompletionContext, columnsB
     const shouldQualifySingleAlias = !!singleReference?.alias && !!options?.autoAliasTables && options?.qualifyColumnCompletions !== false;
     if (shouldQualifySingleAlias) {
       const qualifier = referencedTableQualifierApplySql(singleReference, dialect);
-      return columns.map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`).join(", ");
+      return columns.map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, options?.quoteIdentifiers)}`).join(", ");
     }
-    return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)).join(", ");
+    return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, options?.quoteIdentifiers)).join(", ");
   }
 
   return references
     .flatMap((reference) => {
       const qualifier = referencedTableQualifierApplySql(reference, dialect);
-      return uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)).map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`);
+      return uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)).map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, options?.quoteIdentifiers)}`);
     })
     .join(", ");
 }
@@ -7242,7 +7252,15 @@ function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: M
   };
 }
 
-function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
+function buildSelectAllColumnItems(
+  context: SqlCompletionContext,
+  columnsByTable: Map<string, SqlCompletionColumn[]>,
+  t?: SqlCompletionTranslations,
+  dialect?: SqlCompletionApplyDialect,
+  databaseType?: DatabaseType,
+  quoteIdentifiers?: boolean,
+  matchMode: SqlCompletionMatchMode = "fuzzy",
+): SqlCompletionItem[] {
   if (!context.selectListColumnContext || context.statementKind !== "select" || context.onStar || context.referencedTables.length === 0) {
     return [];
   }
@@ -7265,7 +7283,7 @@ function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable
     if (!selectAllColumnItemMatchesPrefix(label, ref, columns, context.prefix, matchMode)) continue;
 
     const qualifier = context.qualifier ? (completionBatchSelectionQualifier(context, dialect) ?? context.qualifier) : ref.alias || shouldQualify ? referencedTableQualifierApplySql(ref, dialect) : undefined;
-    const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType);
+    const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType, quoteIdentifiers);
     const countText = (t?.starExpansionColumns ?? "{count} columns").replace("{count}", String(columns.length));
     items.push({
       label,
@@ -7314,10 +7332,10 @@ function referencedTablesForSelectAllColumns(context: SqlCompletionContext): Sql
   return context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, qualifier, qualifierLower, qualifiedTarget));
 }
 
-function buildSelectAllColumnExpansion(columns: SqlCompletionColumn[], qualifier: string | undefined, qualifierAlreadyTyped: boolean, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType): string {
+function buildSelectAllColumnExpansion(columns: SqlCompletionColumn[], qualifier: string | undefined, qualifierAlreadyTyped: boolean, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean): string {
   return columns
     .map((column, index) => {
-      const columnName = quoteSelectStarColumnIdentifier(column.name, dialect, databaseType);
+      const columnName = quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, quoteIdentifiers);
       if (!qualifier || (qualifierAlreadyTyped && index === 0)) return columnName;
       return `${qualifier}.${columnName}`;
     })

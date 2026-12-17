@@ -1028,10 +1028,6 @@ async function openDirectNavigationNode(node: TreeNode, requestId: number) {
     queryStore.createTab(node.connectionId, "", `${connectionName}:access-control`, "nacos-access-control");
   } else if (node.type === "meilisearch-system") {
     queryStore.createTab(node.connectionId, "default", t("meilisearch.systemManagement"), "meilisearch-system");
-  } else if (node.type === "dameng-job-admin") {
-    queryStore.openDamengJobAdmin(node.connectionId);
-  } else if (node.type === "database-job-admin") {
-    queryStore.openDatabaseJobAdmin(node.connectionId);
   } else if (node.type === "postgres-aggregate-functions") {
     await openPostgresAggregateFunctions(node, requestId);
   }
@@ -1319,6 +1315,14 @@ async function toggle(requestId = beginNavigationRequest()) {
     } else if (node.type === "dameng-roles" && node.connectionId) {
       await connectionStore.ensureConnected(node.connectionId);
       queryStore.openDamengRoles(node.connectionId);
+    } else if (node.type === "dameng-job-admin" && node.connectionId) {
+      await connectionStore.ensureConnected(node.connectionId);
+      if (!isCurrentNavigationRequest(requestId)) return;
+      queryStore.openDamengJobAdmin(node.connectionId);
+    } else if (node.type === "database-job-admin" && node.connectionId) {
+      await connectionStore.ensureConnected(node.connectionId);
+      if (!isCurrentNavigationRequest(requestId)) return;
+      queryStore.openDatabaseJobAdmin(node.connectionId);
     } else if (node.type === "mongo-db" && node.connectionId && node.database) {
       await connectionStore.loadMongoCollections(node.connectionId, node.database);
     } else if (node.type === "vector-database" && node.connectionId && node.database) {

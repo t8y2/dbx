@@ -7441,6 +7441,15 @@ export const useQueryStore = defineStore("query", () => {
     const connection = effectiveConnectionId ? useConnectionStore().getConfig(effectiveConnectionId) : undefined;
     const fallbackDb = connection ? targetDefaultDatabase(connection) || connection.database : undefined;
     const target = file.isDefaultQuery ? savedSqlExecutionTargetFromFile(file) : resolveSavedSqlExecutionTarget(file, targetMode, resolvedCurrent ?? currentTarget, fallbackDb);
+    // Opening a saved query is also a request to edit it against its bound
+    // connection. Ensure that connection is active so editor completion can load
+    // table/column metadata; failures surface through the normal connection flow.
+    const ensureSavedSqlConnection = () => {
+      const connectionStore = useConnectionStore();
+      if (target.connectionId && connectionStore.getConfig(target.connectionId)) {
+        void connectionStore.ensureConnected(target.connectionId).catch(() => undefined);
+      }
+    };
     const existing = tabs.value.find((tab) => tab.savedSqlId === file.id);
     if (existing) {
       existing.isDefaultQuery = file.isDefaultQuery === true;
@@ -7453,6 +7462,7 @@ export const useQueryStore = defineStore("query", () => {
         existing.editorRevealRequest = { id: ++contentRevealSeq, line: options.reveal.line, column: options.reveal.column };
       }
       switchTab(existing.id);
+      ensureSavedSqlConnection();
       return existing.id;
     }
 
@@ -7483,6 +7493,7 @@ export const useQueryStore = defineStore("query", () => {
     };
     registerOpenTab(tab);
     restoreDocumentBookmarks(id);
+    ensureSavedSqlConnection();
     return id;
   }
 

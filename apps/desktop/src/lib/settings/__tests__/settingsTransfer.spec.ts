@@ -24,18 +24,22 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
-  it.each([{ names: null }, { names: [] }, { names: ["created_at"] }])("round-trips common column visibility with $names", ({ names }) => {
-    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
-    expect(result).toMatchObject({ ok: true, value: { editorSettings: { hideCommonColumns: true, hiddenCommonColumnNames: names } } });
+  it("round-trips common column visibility with $names", () => {
+    for (const { names } of [{ names: null }, { names: [] }, { names: ["created_at"] }]) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
+      expect(result).toMatchObject({ ok: true, value: { editorSettings: { hideCommonColumns: true, hiddenCommonColumnNames: names } } });
+    }
   });
 
-  it.each([false, true])("round-trips database activation auto-expansion %s as a navigation preference", (enabled) => {
-    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarAutoExpandOnDatabaseActivation: enabled }));
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.value.editorSettings.sidebarAutoExpandOnDatabaseActivation).toBe(enabled);
-    expect(transferCategoryForKey("sidebarAutoExpandOnDatabaseActivation")).toBe("navigation");
-    for (const invalid of ["false", 0, null]) {
-      expect(parseSettingsTransferFile(fileWith({ sidebarAutoExpandOnDatabaseActivation: invalid })).ok).toBe(false);
+  it("round-trips database activation auto-expansion %s as a navigation preference", () => {
+    for (const enabled of [false, true]) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarAutoExpandOnDatabaseActivation: enabled }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.sidebarAutoExpandOnDatabaseActivation).toBe(enabled);
+      expect(transferCategoryForKey("sidebarAutoExpandOnDatabaseActivation")).toBe("navigation");
+      for (const invalid of ["false", 0, null]) {
+        expect(parseSettingsTransferFile(fileWith({ sidebarAutoExpandOnDatabaseActivation: invalid })).ok).toBe(false);
+      }
     }
   });
 
@@ -203,6 +207,15 @@ describe("settingsTransfer", () => {
     if (result.ok) return;
     expect(result.error.code).toBe("invalid-fields");
     expect(result.error.detail).toContain("updateDownloadSource");
+  });
+
+  it("imports the single-line snippet preference only as a boolean editor setting", () => {
+    const result = parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: true }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.editorSettings.snippetCompletionSingleLine).toBe(true);
+    expect(result.value.categories).toEqual(["editor"]);
+    expect(parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: "true" })).ok).toBe(false);
   });
 
   it("round-trips table completion schema qualification as an editor setting", () => {

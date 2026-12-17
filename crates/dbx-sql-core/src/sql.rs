@@ -1889,10 +1889,25 @@ fn sql_word_opens_assignment(sql: &str, from: usize, options: SqlParsingOptions)
     if sql[from..].chars().find(|ch| !ch.is_whitespace()).is_some_and(|ch| matches!(ch, '(' | '"' | '`' | '[')) {
         return true;
     }
-    let Some((_, token_end)) = next_executable_sql_token_with_options(sql, from, options) else {
+    let Some(target_end) = assignment_target_word_end(sql, from, options) else {
         return false;
     };
-    sql[token_end..].trim_start().starts_with('=')
+    sql[target_end..].trim_start().starts_with('=')
+}
+
+/// End offset of the assignment target word at `from`, using the frontend's word
+/// shape (`[A-Za-z_][\w$]*`). The shared keyword token scan keep its own
+/// semantics — it stops at digits and `$` — so the word it found is extended with
+/// the remaining word characters instead of re-reading the trivia (whitespace and
+/// comments) here, which keeps both sides on one rule (`SET col1 =`, `SET total$ =`).
+fn assignment_target_word_end(sql: &str, from: usize, options: SqlParsingOptions) -> Option<usize> {
+    let (_, token_end) = next_executable_sql_token_with_options(sql, from, options)?;
+    let bytes = sql.as_bytes();
+    let mut end = token_end;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$') {
+        end += 1;
+    }
+    Some(end)
 }
 
 fn top_level_sql_words(sql: &str, options: SqlParsingOptions) -> Vec<(String, usize)> {
@@ -5670,10 +5685,10 @@ mod tests {
         fuzzy_filter_enabled, fuzzy_like_pattern_with_escape, fuzzy_subsequence_match,
         optimize_sql_file_import_statements, prepare_sql_file_statement, split_oversized_insert_statement,
         split_sql_script, split_sql_statement_ranges_with_options, split_sql_statements_for_database,
-        starts_with_executable_sql_keyword, starts_with_executable_sql_keyword_for_database,
-        starts_with_executable_sql_keyword_sequence, starts_with_oracle_style_routine_body,
-        statement_ranges_for_database, SqlDialectProfile, SqlFileRequest, SqlFileStatementAction, SqlParsingOptions,
-        SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
+        split_statement_range_at_blank_lines, starts_with_executable_sql_keyword,
+        starts_with_executable_sql_keyword_for_database, starts_with_executable_sql_keyword_sequence,
+        starts_with_oracle_style_routine_body, statement_ranges_for_database, SqlDialectProfile, SqlFileRequest,
+        SqlFileStatementAction, SqlParsingOptions, SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
     };
 
     #[test]
@@ -9370,6 +9385,45 @@ CREATE OR REPLACE VIEW v_users AS SELECT id, name FROM users;";
         let cursor = split[..split.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
         assert_eq!(
             find_statement_at_cursor_for_database(split, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+    }
+
+    #[test]
+    fn statement_split_counts_match_the_shared_frontend_parity_fixture() {
+        // `apps/desktop/src/lib/__tests__/sql/sqlStatementRanges.spec.ts` asserts
+        // `executableStatementRanges(...).length` for the same fixture, so a change on
+        // either side cannot drift apart silently. The cases are PostgreSQL-shaped.
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/sql_split_parity.json")).unwrap();
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Postgres);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let sql = case["sql"].as_str().unwrap();
+            let expected = case["statements"].as_u64().unwrap() as usize;
+            let count: usize = split_sql_statement_ranges_with_options(sql, options)
+                .iter()
+                .map(|statement| split_statement_range_at_blank_lines(sql, statement, options).len())
+                .sum();
+            assert_eq!(count, expected, "{name}: {sql}");
+        }
+    }
+
+    #[test]
+    fn splits_the_next_set_statement_after_a_numeric_or_dollar_assignment_target() {
+        // The keyword token scan stops at digits and `$`, while the frontend word scan
+        // accepts `[\w$]*`; `SET col1 = ...` must still open the clause (#17212).
+        let numeric = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET col1 = excluded.col1\n\n\nSET statement_timeout = 0;";
+        let cursor = numeric[..numeric.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(numeric, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+
+        let dollar = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET total$ = excluded.total$\n\n\nSET statement_timeout = 0;";
+        let cursor = dollar[..dollar.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(dollar, cursor, DatabaseType::Postgres),
             "SET statement_timeout = 0"
         );
     }

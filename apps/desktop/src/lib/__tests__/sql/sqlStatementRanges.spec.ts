@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { executionCandidateForMode } from "@/lib/sql/sqlExecutionTarget";
 import {
@@ -1405,6 +1407,21 @@ SET statement_timeout = 0;`,
         expect(statements).toHaveLength(2);
         expect(statements[1]).toBe("SET statement_timeout = 0");
       }
+    }
+  });
+
+  it("splits the shared backend parity fixture into the recorded statement counts", () => {
+    // `crates/dbx-sql-core/src/sql.rs` asserts the same counts through
+    // `split_statement_range_at_blank_lines`, so the two splitters cannot drift
+    // apart silently. The fixture cases are PostgreSQL-shaped.
+    const cases = JSON.parse(readFileSync(resolve(process.cwd(), "crates/dbx-sql-core/tests/fixtures/sql_split_parity.json"), "utf8")) as Array<{
+      name: string;
+      sql: string;
+      statements: number;
+    }>;
+    expect(cases.length).toBeGreaterThan(0);
+    for (const { name, sql, statements } of cases) {
+      expect(rangeSqlTexts(executableStatementRanges(sql, "postgres")), name).toHaveLength(statements);
     }
   });
 

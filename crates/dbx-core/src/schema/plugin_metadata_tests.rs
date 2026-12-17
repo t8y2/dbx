@@ -247,6 +247,37 @@ async fn existing_pool_releases_permits_on_success_error_and_cancellation_withou
 }
 
 #[tokio::test]
+async fn mysql_metadata_budget_resets_only_when_the_shared_pool_closes() {
+    let (_dir, state) = state(DatabaseType::Mysql).await;
+    let mut held = Vec::new();
+    for _ in 0..crate::connection::METADATA_POOL_DEFAULT_LIMIT {
+        held.push(state.acquire_metadata_permit("conn", Some("app"), DatabaseType::Mysql, None).await.unwrap());
+    }
+
+    let next = || state.acquire_metadata_permit("conn", Some("other"), DatabaseType::Mysql, None);
+    // A workload pool for the default database can exist without a browser pool.
+    state
+        .update_connection_pools(|pools| {
+            pools.insert("conn:app".into(), PoolKind::agent(AgentDriverClient::test_stub()));
+        })
+        .await;
+    assert!(state.close_database_pool("conn", Some("app")).await.unwrap());
+    assert!(futures::poll!(Box::pin(next())).is_pending());
+
+    state
+        .update_connection_pools(|pools| {
+            for key in ["conn", "conn:other"] {
+                pools.insert(key.to_string(), PoolKind::agent(AgentDriverClient::test_stub()));
+            }
+        })
+        .await;
+    assert!(state.close_database_pool("conn", Some("other")).await.unwrap());
+    assert!(futures::poll!(Box::pin(next())).is_pending());
+    assert!(state.close_database_pool("conn", Some("app")).await.unwrap());
+    assert!(matches!(futures::poll!(Box::pin(next())), std::task::Poll::Ready(Ok(_))));
+}
+
+#[tokio::test]
 async fn mysql_metadata_lookup_reuses_only_the_host_or_target_database_pool() {
     let (_dir, state) = state(DatabaseType::Mysql).await;
     assert_eq!(state.connection_identifier_quote("conn", Some("app")).await.unwrap(), None);

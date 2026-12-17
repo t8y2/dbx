@@ -7246,6 +7246,14 @@ impl AppState {
         drop(conns);
         let closed = !removed.is_empty();
         self.clear_metadata_gate_for_database(connection_id, database).await;
+        // Closing the default database can also remove the pool used to browse
+        // every database. Other database closes must leave its budget intact.
+        if database.is_some()
+            && config.as_ref().is_some_and(crate::schema::is_native_mysql_browser_config)
+            && removed.iter().any(|(key, _)| key == connection_id)
+        {
+            self.clear_metadata_gate_for_database(connection_id, None).await;
+        }
         for (key, pool) in removed {
             self.pool_routing_control().close_pool_with_timeout(key, pool).await;
         }

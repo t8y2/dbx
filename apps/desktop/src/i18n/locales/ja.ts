@@ -3125,6 +3125,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名を横軸に表示",
   },
   grid: {
+    duplicateColumnTitle: "列名の重複",
+    duplicateColumnDisplay: "列見出しの表示のみ変更",
+    duplicateColumnHint: "結果の列名「{name}」が重複しています。AS で別の名前を指定してください。",
     savingBulkChanges: "{count} 件の変更を保存中",
     setTablePageSizeDefault: "このテーブルの既定値に設定",
     resetTablePageSizeDefault: "全体の既定値を使用",

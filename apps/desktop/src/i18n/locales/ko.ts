@@ -2856,6 +2856,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "열 이름을 X축에 표시",
   },
   grid: {
+    duplicateColumnTitle: "중복된 열 이름",
+    duplicateColumnDisplay: "열 머리글만 변경됨",
+    duplicateColumnHint: "결과 열 이름 ‘{name}’이 중복됩니다. AS로 다른 별칭을 지정하세요.",
     savingBulkChanges: "변경 사항 {count}개 저장 중",
     setTablePageSizeDefault: "이 테이블의 기본값으로 설정",
     resetTablePageSizeDefault: "전역 기본값 사용",

@@ -3095,6 +3095,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",
+    duplicateColumnDisplay: "ปรับเฉพาะหัวคอลัมน์",
+    duplicateColumnHint: "ชื่อคอลัมน์ “{name}” ซ้ำกัน ใช้ AS เพื่อตั้งชื่อแทนที่ไม่ซ้ำ",
     savingBulkChanges: "กำลังบันทึกการเปลี่ยนแปลง {count} รายการ",
     setTablePageSizeDefault: "ตั้งค่าเริ่มต้นสำหรับตารางนี้",
     resetTablePageSizeDefault: "ใช้ค่าเริ่มต้นส่วนกลาง",

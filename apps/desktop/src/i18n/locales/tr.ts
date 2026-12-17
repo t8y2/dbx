@@ -2020,6 +2020,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    duplicateColumnTitle: "Yinelenen sütun adları",
+    duplicateColumnDisplay: "Yalnızca başlıklar değişti",
+    duplicateColumnHint: "“{name}” sütun adı yineleniyor. AS ile benzersiz bir takma ad verin.",
     savingBulkChanges: "{count} değişiklik kaydediliyor",
     setTablePageSizeDefault: "Bu tablo için varsayılan yap",
     resetTablePageSizeDefault: "Genel varsayılanı kullan",

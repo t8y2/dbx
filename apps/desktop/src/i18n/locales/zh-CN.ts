@@ -3172,6 +3172,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
+    duplicateColumnTitle: "结果列重名",
+    duplicateColumnDisplay: "仅调整表头显示",
+    duplicateColumnHint: "结果列名“{name}”重复，建议用 AS 指定不同的别名。",
     savingBulkChanges: "正在保存 {count} 项更改",
     setTablePageSizeDefault: "设为此表的默认值",
     resetTablePageSizeDefault: "使用全局默认值",

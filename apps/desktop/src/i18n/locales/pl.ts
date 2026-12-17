@@ -2352,6 +2352,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    duplicateColumnTitle: "Powtarzające się nazwy kolumn",
+    duplicateColumnDisplay: "Zmieniono tylko nagłówki",
+    duplicateColumnHint: "Nazwa kolumny „{name}” się powtarza. Użyj AS, aby nadać jej unikatowy alias.",
     savingBulkChanges: "Zapisywanie {count} zmian",
     rows: "Wiersze: {count}",
     totalRows: "Łącznie {count} wierszy",

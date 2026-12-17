@@ -2950,6 +2950,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {
+    duplicateColumnTitle: "Nombres de columna duplicados",
+    duplicateColumnDisplay: "Solo se ajustaron los encabezados",
+    duplicateColumnHint: "El nombre de columna «{name}» está repetido. Usa AS para asignarle un alias único.",
     savingBulkChanges: "Guardando {count} cambios",
     setTablePageSizeDefault: "Fijar valor predeterminado para esta tabla",
     resetTablePageSizeDefault: "Usar el valor predeterminado global",

@@ -2022,6 +2022,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    duplicateColumnTitle: "Təkrarlanan sütun adları",
+    duplicateColumnDisplay: "Yalnız başlıqlar dəyişib",
+    duplicateColumnHint: "“{name}” sütun adı təkrarlanır. AS ilə fərqli ad verin.",
     savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",

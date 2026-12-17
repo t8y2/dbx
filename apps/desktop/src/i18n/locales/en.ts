@@ -3246,6 +3246,9 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    duplicateColumnTitle: "Duplicate column names",
+    duplicateColumnDisplay: "Only the grid headers changed",
+    duplicateColumnHint: "Duplicate result column “{name}”. Use AS to give it a unique alias.",
     savingBulkChanges: "Saving {count} changes",
     setTablePageSizeDefault: "Set default for this table",
     resetTablePageSizeDefault: "Use global default",

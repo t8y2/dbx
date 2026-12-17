@@ -2944,6 +2944,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    duplicateColumnTitle: "Повторяющиеся имена столбцов",
+    duplicateColumnDisplay: "Изменены только заголовки",
+    duplicateColumnHint: "Имя столбца «{name}» повторяется. Задайте уникальный псевдоним с помощью AS.",
     savingBulkChanges: "Сохранение изменений ({count})",
     setTablePageSizeDefault: "Сохранить значение для этой таблицы",
     resetTablePageSizeDefault: "Использовать глобальное значение",

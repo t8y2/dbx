@@ -2882,6 +2882,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    duplicateColumnTitle: "Noms de colonnes en double",
+    duplicateColumnDisplay: "Seuls les en-têtes ont changé",
+    duplicateColumnHint: "Le nom de colonne « {name} » est en double. Utilisez AS pour lui donner un alias unique.",
     showStatusSql: "Afficher le SQL dans le pied de page",
     showStatusSqlHint: "Affiche le SQL dans le pied de page de tous les résultats de requêtes et grilles de données de tables.",
     rows: "{count} lignes",

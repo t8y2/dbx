@@ -2833,6 +2833,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "欄名作為橫軸",
   },
   grid: {
+    duplicateColumnTitle: "結果欄位重名",
+    duplicateColumnDisplay: "僅調整欄位標題顯示",
+    duplicateColumnHint: "結果欄位名稱「{name}」重複，建議用 AS 指定不同的別名。",
     savingBulkChanges: "正在儲存 {count} 項變更",
     setTablePageSizeDefault: "設為此資料表的預設值",
     resetTablePageSizeDefault: "使用全域預設值",

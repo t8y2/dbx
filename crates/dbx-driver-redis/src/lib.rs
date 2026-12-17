@@ -10434,6 +10434,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn key_only_scan_keeps_dbsize_when_only_the_pipelined_scan_is_refused() {
+        let refused = redis::parse_redis_value(b"-ERR Server.Common.MaxItemsReturned(1000)\r\n").unwrap();
+        let mut con = FakeRedisConnection::new(vec![
+            RedisRawValue::Int(331_000),
+            refused,
+            scan_response("41", vec!["session:a"]),
+        ]);
+        let mut limit = super::RedisScanCountLimit::new();
+
+        let result =
+            super::scan_keys_batch_with_limit(&mut con, 0, "*session*", 10_000, 1, false, &mut limit).await.unwrap();
+
+        assert_eq!(result.total_keys, 331_000);
+        assert_eq!(result.cursor, 41);
+        assert_eq!(result.keys[0].key_display, "session:a");
+        assert_eq!(limit.max_count(), Some(1000));
+        assert_eq!(con.commands.len(), 2);
+        assert!(con.commands[0].contains("\r\nDBSIZE\r\n"));
+        assert!(con.commands[0].contains("\r\n10000\r\n"));
+        assert!(!con.commands[1].contains("\r\nDBSIZE\r\n"));
+        assert!(con.commands[1].contains("\r\n1000\r\n"));
+    }
+
+    #[tokio::test]
     async fn scan_keys_batch_starts_at_a_limit_learned_earlier() {
         let mut con = FakeRedisConnection::new(vec![RedisRawValue::Int(2), scan_response("0", vec!["session:a"])]);
         let mut limit = super::RedisScanCountLimit::with_max_count(Some(10000));

@@ -99,7 +99,10 @@ let droppedLogs = false;
 
 function desktopTask<T>(task: () => Promise<T>): Promise<T> {
   const result = desktopQueue.then(task);
-  desktopQueue = result.then(() => undefined, () => undefined);
+  desktopQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
   return result;
 }
 
@@ -334,7 +337,7 @@ export async function getDebugLogBundleText(): Promise<string> {
     }).catch((error) => `Failed to load frontend logs: ${formatValue(error)}`);
     if (logs) sections.push(logs);
   }
-  return sections.join("\n") + await debugLogFooter();
+  return sections.join("\n") + (await debugLogFooter());
 }
 
 async function debugLogFooter() {

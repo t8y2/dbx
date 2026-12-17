@@ -11,6 +11,8 @@ public enum CompletionAssistantCandidateKind {
     TABLE,
     @SerializedName("view")
     VIEW,
+    @SerializedName("materialized_view")
+    MATERIALIZED_VIEW,
     @SerializedName("procedure")
     PROCEDURE,
     @SerializedName("function")

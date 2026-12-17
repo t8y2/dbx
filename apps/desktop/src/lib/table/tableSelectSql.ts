@@ -127,6 +127,12 @@ export function quoteTableIdentifier(databaseType: DatabaseType | undefined, nam
   )
     return `\`${name.replace(/`/g, "``")}\``;
   if ((databaseType === "informix" || databaseType === "gbase8s") && /^[A-Za-z_][A-Za-z0-9_$]*$/.test(name)) return name;
+  // 瀚高在 Oracle 兼容模式下会把双引号标识符折叠为大写，导致小写对象"关系不存在"；
+  // 小写安全名字不加引号（不加引号按小写解析），其它名字仍加引号。
+  // Mirrors the Rust gate: is_simple_lower_identifier(name) && !is_postgres_reserved_identifier(name).
+  // requiresPostgresIdentifierQuote(name) is false exactly for simple-lowercase
+  // non-reserved names, so lowercase reserved words still get quotes.
+  if (databaseType === "highgo" && !requiresPostgresIdentifierQuote(name)) return name;
   if (databaseType === "neo4j") return quoteCypherIdentifier(name);
   if (databaseType === "sqlserver") return `[${name.replace(/\]/g, "]]")}]`;
   return `"${name.replace(/"/g, '""')}"`;

@@ -2,6 +2,7 @@ import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { hasUnparsedQuerySource } from "@/lib/sql/sqlAnalysis";
+import { quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import type { DatabaseType } from "@/types/database";
 
 const HIDDEN_PRIMARY_KEY_ALIAS_PREFIX = "__DBX_PK_";
@@ -32,7 +33,10 @@ export function buildQueryWithHiddenPrimaryKeys(options: { sql: string; database
     usedNames.add(alias.toLowerCase());
     return { sourceName, alias };
   });
-  const expressions = projections.map(({ sourceName, alias }) => `${options.sourceExpressions?.[sourceName] ?? dialect.quoteIdentifier(sourceName)} AS ${dialect.quoteIdentifier(alias)}`);
+  // 瀚高（Oracle 兼容）的列名元数据是小写，而双引号会让标识符区分大小写，
+  // 拼出来的 "stateflag" 匹配不到实际的大写列，故按需省略引号。
+  const quoteSource = (name: string) => (options.databaseType === "highgo" ? quoteTableIdentifier("highgo", name) : dialect.quoteIdentifier(name));
+  const expressions = projections.map(({ sourceName, alias }) => `${options.sourceExpressions?.[sourceName] ?? quoteSource(sourceName)} AS ${dialect.quoteIdentifier(alias)}`);
   const sql = appendSelectProjections(options.sql, expressions, options.databaseType);
   return sql ? { sql, projections } : undefined;
 }

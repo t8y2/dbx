@@ -1,6 +1,7 @@
 mod background_backup;
 mod commands;
 mod data_dir;
+mod frontend_logs;
 pub use background_backup::run_if_requested as run_backup_worker_if_requested;
 mod db;
 #[cfg(target_os = "linux")]
@@ -39,6 +40,8 @@ mod windows_appcompat;
 mod windows_appcompat_state;
 #[cfg(any(target_os = "windows", test))]
 mod windows_maximize_bounds;
+#[cfg(any(windows, test))]
+mod windows_uninstall;
 mod workspace_session;
 
 use commands::connection::AppState;
@@ -2403,9 +2406,9 @@ pub fn run() {
             let migration_gate = Arc::new(migration_gate::MigrationGate::new(migration_ready));
             app.manage(migration_gate.clone());
             let desktop_settings = tauri::async_runtime::block_on(storage.load_desktop_settings()).unwrap_or_default();
-            // The app menu — and with it the About panel metadata — is built
-            // before storage exists, so hand the stored marker over now.
-            #[cfg(target_os = "macos")]
+            // Restore the native About version or Windows uninstall entry
+            // even when the next update check is offline.
+            #[cfg(any(target_os = "macos", windows))]
             {
                 let stored_promotion = tauri::async_runtime::block_on(storage.load_promoted_build()).unwrap_or(None);
                 promoted_build::apply_stored_promotion(app.handle(), stored_promotion);
@@ -2811,6 +2814,10 @@ pub fn run() {
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
+            commands::app_settings::append_frontend_debug_logs,
+            commands::app_settings::export_frontend_debug_logs,
+            commands::app_settings::read_frontend_debug_logs,
+            commands::app_settings::clear_frontend_debug_logs,
             commands::app_settings::load_native_debug_logs,
             commands::diagnostics::get_process_memory_info,
             commands::support_info::get_app_support_info,

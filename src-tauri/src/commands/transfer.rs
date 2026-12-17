@@ -8,15 +8,21 @@ use dbx_core::models::connection::DatabaseType;
 use dbx_core::persistence::task_history::{TaskHistoryStorageError, TaskLifecycleOwner, TransferTaskJournal};
 pub use dbx_core::transfer::{get_db_type, TransferOwnershipPreview, TransferProgress, TransferRequest};
 
-fn emit_progress(app: &AppHandle, progress: TransferProgress) {
+fn emit_progress(app: &AppHandle, state: &AppState, progress: TransferProgress) {
+    crate::commands::observability::publish_transfer_progress(state, "transfer", &progress.transfer_id, &progress);
     let _ = app.emit("transfer-progress", progress);
 }
 
-async fn emit_terminal_progress(app: &AppHandle, history: Option<&TransferTaskJournal>, progress: TransferProgress) {
+async fn emit_terminal_progress(
+    app: &AppHandle,
+    state: &AppState,
+    history: Option<&TransferTaskJournal>,
+    progress: TransferProgress,
+) {
     if let Some(history) = history {
         history.finish(&progress).await;
     }
-    emit_progress(app, progress);
+    emit_progress(app, state, progress);
 }
 
 #[tauri::command]
@@ -25,12 +31,16 @@ pub async fn start_transfer(
     state: State<'_, Arc<AppState>>,
     request: TransferRequest,
     operation_timeout_secs: Option<u64>,
+    skip_target_foreign_key_checks: Option<bool>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
+    let skip_target_foreign_key_checks = skip_target_foreign_key_checks.unwrap_or_default();
     dbx_core::transfer::check_data_charset_transfer(&state, &request).await?;
     dbx_core::transfer::validate_transfer_operation_timeout(operation_timeout_secs)?;
     // Reject transfer early if the target connection is read-only — writing to it is inherently required
     ensure_connection_writable(&state, &request.target_connection_id, "Transfer").await?;
+    dbx_core::transfer::validate_transfer_target_foreign_key_checks(&state, &request, skip_target_foreign_key_checks)
+        .await?;
 
     // Validate connections exist
     let source_db_type = get_db_type(&state, &request.source_connection_id).await?;
@@ -89,19 +99,26 @@ pub async fn start_transfer(
     };
 
     tokio::spawn(async move {
-        let terminal = dbx_core::transfer_runner::run_transfer(
-            state,
-            request,
-            source_db_type,
-            target_db_type,
-            source_pool_key,
-            target_pool_key,
-            history.clone(),
-            operation_timeout_secs,
-            |progress| emit_progress(&app, progress),
+        // The runner takes ownership of `state`; keep a clone for the
+        // observation tap inside the progress callback.
+        let observation_state = state.clone();
+        let checks_disabled_pool = skip_target_foreign_key_checks.then(|| target_pool_key.clone());
+        let terminal = dbx_core::transfer::with_transfer_target_foreign_key_checks_disabled(
+            checks_disabled_pool,
+            dbx_core::transfer_runner::run_transfer(
+                state,
+                request,
+                source_db_type,
+                target_db_type,
+                source_pool_key,
+                target_pool_key,
+                history.clone(),
+                operation_timeout_secs,
+                |progress| emit_progress(&app, &observation_state, progress),
+            ),
         )
         .await;
-        emit_terminal_progress(&app, history.as_ref(), terminal).await;
+        emit_terminal_progress(&app, &observation_state, history.as_ref(), terminal).await;
     });
 
     Ok(())

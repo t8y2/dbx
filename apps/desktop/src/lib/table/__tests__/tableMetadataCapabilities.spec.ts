@@ -16,6 +16,7 @@ describe("tableMetadataCapabilities", () => {
       constraints: false,
       triggers: false,
       partitions: false,
+      layout: false,
       ddl: false,
     });
   });
@@ -31,6 +32,7 @@ describe("tableMetadataCapabilities", () => {
       constraints: false,
       triggers: false,
       partitions: false,
+      layout: false,
       ddl: false,
     });
   });
@@ -48,16 +50,28 @@ describe("tableMetadataCapabilities", () => {
     expect(getTableMetadataCapabilities(undefined).constraints).toBe(false);
   });
 
-  it("exposes partitions only for dialects with declarative partitioning metadata", () => {
+  it("exposes partitions for dialects with declarative or GaussDB catalog metadata", () => {
     expect(getTableMetadataCapabilities("postgres").partitions).toBe(true);
     expect(getTableMetadataCapabilities("kingbase").partitions).toBe(true);
+    expect(getTableMetadataCapabilities("goldendb").partitions).toBe(true);
+    // GaussDB/openGauss are read from pg_partition by the driver.
+    expect(getTableMetadataCapabilities("opengauss").partitions).toBe(true);
+    expect(getTableMetadataCapabilities("gaussdb").partitions).toBe(true);
     expect(getTableMetadataCapabilities("mysql").partitions).toBe(false);
     expect(getTableMetadataCapabilities("oracle").partitions).toBe(false);
-    // openGauss-based engines use a different partition catalog and stay off.
-    expect(getTableMetadataCapabilities("opengauss").partitions).toBe(false);
     expect(getTableMetadataCapabilities("vastbase").partitions).toBe(false);
-    expect(getTableMetadataCapabilities("gaussdb").partitions).toBe(false);
     expect(getTableMetadataCapabilities(undefined).partitions).toBe(false);
+  });
+
+  it("exposes the Doris partition/bucket layout tab without enabling PG partitions", () => {
+    const doris = getTableMetadataCapabilities("doris");
+    expect(doris.layout).toBe(true);
+    expect(doris.partitions).toBe(false);
+    expect(isStructureMetadataTabSupported("layout", doris, false)).toBe(true);
+    expect(isStructureMetadataTabSupported("layout", doris, true)).toBe(false);
+    expect(getTableMetadataCapabilities("doris", { connectionType: "jdbc", exactIdentity: true }).layout).toBe(false);
+    expect(isStructureMetadataTabSupported("layout", getTableMetadataCapabilities("mysql"), false)).toBe(false);
+    expect(isStructureMetadataTabSupported("layout", getTableMetadataCapabilities("starrocks"), false)).toBe(false);
   });
 
   it("shows the Partitions tab for PostgreSQL in both edit and create mode only", () => {

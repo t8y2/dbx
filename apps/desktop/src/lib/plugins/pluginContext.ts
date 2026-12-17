@@ -1,7 +1,8 @@
-import type { ConnectionConfig, PluginContextMenuContribution, PluginTableContext, TreeNode } from "@/types/database";
+import type { ConnectionConfig, PluginContextMenuContribution, PluginRoutineContext, PluginTableContext, TreeNode } from "@/types/database";
 import type { PluginWorkbenchContext } from "./pluginHostBridge";
 
 export type PluginTableContextNode = Pick<TreeNode, "type" | "connectionId" | "database" | "schema" | "tableName">;
+export type PluginRoutineContextNode = Pick<TreeNode, "type" | "connectionId" | "database" | "schema" | "objectName" | "parentType" | "parentName">;
 
 interface PluginContextMenuConnectionContext {
   id: string;
@@ -10,7 +11,7 @@ interface PluginContextMenuConnectionContext {
   database: string;
 }
 
-type PluginContextMenuBackendParams = { connection: PluginContextMenuConnectionContext } | { table: PluginTableContext };
+type PluginContextMenuBackendParams = { connection: PluginContextMenuConnectionContext } | { table: PluginTableContext } | { routine: PluginRoutineContext };
 
 export interface PluginContextMenuInvocation {
   method: string;
@@ -62,6 +63,47 @@ export function buildPluginTableContextMenuInvocation(contributionId: string, no
     params: { table },
     context,
     connectionId: table.connectionId,
+  };
+}
+
+/**
+ * Builds the public routine identity from the sidebar node's canonical metadata.
+ * Display labels (which may include parameter signatures) are deliberately not
+ * part of this input or its fallback path.
+ */
+export function buildPluginRoutineContext(node: PluginRoutineContextNode, dbType?: string): PluginRoutineContext | null {
+  if (node.type !== "procedure" && node.type !== "function") return null;
+
+  const connectionId = nonEmptyContextValue(node.connectionId);
+  const routine = nonEmptyContextValue(node.objectName);
+  if (!connectionId || !routine) return null;
+
+  const context: PluginRoutineContext = {
+    connectionId,
+    routine,
+    routineType: node.type === "procedure" ? "PROCEDURE" : "FUNCTION",
+  };
+  const database = nonEmptyContextValue(node.database);
+  const schema = nonEmptyContextValue(node.schema);
+  const packageName = node.parentType === "package" ? nonEmptyContextValue(node.parentName) : undefined;
+  const normalizedDbType = nonEmptyContextValue(dbType);
+  if (database !== undefined) context.database = database;
+  if (schema !== undefined) context.schema = schema;
+  if (packageName !== undefined) context.packageName = packageName;
+  if (normalizedDbType !== undefined) context.dbType = normalizedDbType;
+  return context;
+}
+
+export function buildPluginRoutineContextMenuInvocation(contributionId: string, node: PluginRoutineContextNode, dbType?: string): PluginContextMenuInvocation | null {
+  if (!contributionId.trim()) return null;
+  const routine = buildPluginRoutineContext(node, dbType);
+  if (!routine) return null;
+  const context = { ...routine } satisfies PluginWorkbenchContext;
+  return {
+    method: `contextMenu/${contributionId}`,
+    params: { routine },
+    context,
+    connectionId: routine.connectionId,
   };
 }
 

@@ -106,6 +106,72 @@ pub fn format_markdown(data: &QueryResultTextExportData) -> String {
     [header, separator, body].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n") + "\n"
 }
 
+/// Write the selected records as value columns without allocating a transposed
+/// matrix or padding every field to the longest value in a record.
+pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label: &str, data_label: &str) -> String {
+    format_transposed_markdown_with_comments(data, field_label, data_label, None)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MarkdownColumnComments {
+    pub label: String,
+    pub values: Vec<Option<String>>,
+}
+
+pub fn format_transposed_markdown_with_comments(
+    data: &QueryResultTextExportData,
+    field_label: &str,
+    data_label: &str,
+    comments: Option<&MarkdownColumnComments>,
+) -> String {
+    use std::fmt::Write;
+    let mut output = format!("| {}", compact_markdown_cell(field_label));
+    if let Some(comments) = comments {
+        output.push_str(" | ");
+        output.push_str(&compact_markdown_cell(&comments.label));
+    }
+    let data_label = compact_markdown_cell(data_label);
+    for i in 0..data.rows.len() {
+        output.push_str(" | ");
+        output.push_str(&data_label);
+        if data.rows.len() > 1 {
+            write!(output, " {}", i + 1).expect("writing to a String cannot fail");
+        }
+    }
+    output.push_str(" |\n| ---");
+    if comments.is_some() {
+        output.push_str(" | ---");
+    }
+    for _ in &data.rows {
+        output.push_str(" | ---");
+    }
+    output.push_str(" |\n");
+    for (index, column) in data.columns.iter().enumerate() {
+        output.push_str("| ");
+        output.push_str(&compact_markdown_cell(column));
+        if let Some(comments) = comments {
+            output.push_str(" | ");
+            if let Some(Some(comment)) = comments.values.get(index) {
+                output.push_str(&compact_markdown_cell(comment));
+            }
+        }
+        for row in &data.rows {
+            output.push_str(" | ");
+            match row.get(index) {
+                Some(Value::String(text)) => output.push_str(&compact_markdown_cell(text)),
+                Some(value) => output.push_str(&compact_markdown_cell(&display_cell(value))),
+                None => output.push_str("NULL"),
+            }
+        }
+        output.push_str(" |\n");
+    }
+    output
+}
+
+fn compact_markdown_cell(value: &str) -> String {
+    markdown_cell(&value.replace('\\', "\\\\")).replace('\r', "<br>")
+}
+
 fn display_cell(value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
@@ -211,6 +277,8 @@ pub fn format_html(data: &QueryResultTextExportData) -> String {
     .tbl-scroll::-webkit-scrollbar-thumb:hover { background: var(--text-2); }
     .tbl-scroll::-webkit-scrollbar-track { background: transparent; }
     table { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 13px; }
+    table.col-widths-fixed { table-layout: fixed; }
+    table.col-widths-fixed thead th { overflow: hidden; }
     thead th {
       position: sticky; top: 0; z-index: 1;
       padding: 8px 12px;
@@ -226,12 +294,33 @@ pub fn format_html(data: &QueryResultTextExportData) -> String {
     }
     thead th .sort-button:hover { color: var(--text-2); }
     .sort-indicator { color: var(--muted); font-size: 12px; line-height: 1; opacity: .8; }
+    thead th .column-resizer {
+      display: none;
+      position: absolute; top: 0; right: 0; bottom: 0; width: 8px;
+      /* A real <button> so keyboard and assistive-technology users can resize too,
+         so strip the browser chrome and keep only the grab strip. */
+      border: 0; padding: 0; appearance: none; background: transparent;
+      cursor: col-resize; touch-action: none; z-index: 2;
+    }
+    /* The handles are dead without the embedded script, so a script-free page keeps
+       exactly the previous look instead of advertising a resize it cannot do. */
+    body.col-resizable thead th .column-resizer { display: block; }
+    thead th .column-resizer:hover,
+    thead th .column-resizer.active { background: var(--muted); opacity: .5; }
+    thead th .column-resizer:focus-visible {
+      background: var(--muted); opacity: .5;
+      outline: 2px solid var(--text-2); outline-offset: -2px;
+    }
+    body.resizing { cursor: col-resize; user-select: none; }
     tbody td {
       padding: 6px 12px;
       border-bottom: 1px solid var(--border-2);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px;
       color: var(--text); vertical-align: middle;
     }
+    /* Once a column is resized its width is explicit, so the compact cap must not
+       clamp a column the reader widened. */
+    table.col-widths-fixed tbody td { max-width: none; }
     tbody tr:last-child td { border-bottom: none; }
     tbody tr:nth-child(even) td { background: var(--stripe); }
     tbody tr:hover td { background: var(--hover); }
@@ -248,6 +337,14 @@ pub fn format_html(data: &QueryResultTextExportData) -> String {
       .tbl-scroll { max-height: none; overflow: visible; }
       thead th { position: static; }
       .tools { display: none; }
+      /* Outranks the body.col-resizable rule that reveals the handles on screen. */
+      body.col-resizable thead th .column-resizer { display: none; }
+      /* Printing must keep the full-width, non-clipping layout even when the reader
+         resized columns before printing. */
+      table.col-widths-fixed { table-layout: auto; width: 100% !important; }
+      table.col-widths-fixed col { width: auto !important; }
+      table.col-widths-fixed thead th { overflow: visible; }
+      table.col-widths-fixed tbody td { max-width: 380px; }
     }
   </style>
 </head>
@@ -282,13 +379,20 @@ pub fn format_html(data: &QueryResultTextExportData) -> String {
     // Table card
     html.push_str("    <div class=\"tbl-wrap\">\n");
     html.push_str("      <div class=\"tbl-scroll\">\n");
-    html.push_str("        <table>\n          <thead>\n            <tr>\n");
+    html.push_str("        <table>\n          <colgroup>\n            ");
+    // The body emits every cell of a row, so ragged rows must stay inside the column
+    // model once the page switches to fixed layout.
+    let table_column_count = col_count.max(data.rows.iter().map(Vec::len).max().unwrap_or(0));
+    for _ in 0..table_column_count {
+        html.push_str("<col>");
+    }
+    html.push_str("\n          </colgroup>\n          <thead>\n            <tr>\n");
     for (index, col) in data.columns.iter().enumerate() {
         html.push_str(&format!(
-            "              <th{}><button class=\"sort-button\" type=\"button\" data-sort-column=\"{}\" aria-sort=\"none\">{}<span class=\"sort-indicator\" aria-hidden=\"true\">↕</span></button></th>\n",
-            html_formula_guard_attribute(col),
-            index,
-            html_escape(col)
+            "              <th{guard}><button class=\"sort-button\" type=\"button\" data-sort-column=\"{index}\" aria-sort=\"none\">{text}<span class=\"sort-indicator\" aria-hidden=\"true\">↕</span></button><button class=\"column-resizer\" type=\"button\" aria-label=\"Resize column: {text}\" title=\"Drag, or use arrow keys; Home fits content\" data-resize-column=\"{index}\"></button></th>\n",
+            guard = html_formula_guard_attribute(col),
+            index = index,
+            text = html_escape(col),
         ));
     }
     html.push_str("            </tr>\n          </thead>\n          <tbody>\n");
@@ -392,6 +496,168 @@ pub fn format_html(data: &QueryResultTextExportData) -> String {
           search.focus();
         });
         apply();
+        const table = tbody.closest('table');
+        const headers = table ? Array.from(table.querySelectorAll('thead th')) : [];
+        const cols = table ? Array.from(table.querySelectorAll('colgroup col')) : [];
+        const handles = Array.from(document.querySelectorAll('[data-resize-column]'));
+        const scroller = table ? table.closest('.tbl-scroll') : null;
+        // The handles only become visible (and take hover hits) once this script can
+        // actually drive them; the CSS keeps them display:none otherwise.
+        if (handles.length) document.body.classList.add('col-resizable');
+        const MIN_WIDTH = 60;
+        const FALLBACK_WIDTH = 120;
+        let widths = null;
+        const measureCellWidth = (index) => {
+          for (const row of tbody.rows) {
+            const cell = row.cells[index];
+            if (!cell) continue;
+            // Rows hidden by the search/filter boxes have no layout width.
+            const width = cell.getBoundingClientRect().width;
+            if (width > 0) return width;
+          }
+          return FALLBACK_WIDTH;
+        };
+        const ensureWidths = () => {
+          // Reuse the snapshot only once the table actually renders at fixed px widths.
+          // A click without a drag leaves it in auto layout, and the window may be
+          // resized before the next drag, so that stale snapshot must be discarded.
+          if (widths && table.classList.contains('col-widths-fixed')) return;
+          // Snapshot the rendered widths verbatim: the 60px minimum applies to the
+          // column the reader drags, never to unrelated columns, or a table full of
+          // narrow columns would jump wider the moment any handle is dragged.
+          // Fractional widths are kept so a wide table does not drift wider as the
+          // per-column rounding adds up.
+          widths = headers.map((header) => header.getBoundingClientRect().width);
+          while (widths.length < cols.length) widths.push(measureCellWidth(widths.length));
+          // Until the first resize the table is width:100%; scale the captured widths up to
+          // the scroll pane so switching to fixed px widths does not shrink it.
+          const available = scroller ? scroller.clientWidth : 0;
+          const total = widths.reduce((sum, width) => sum + width, 0);
+          if (available > 0 && total > 0 && total < available) {
+            const scale = available / total;
+            widths = widths.map((width) => width * scale);
+          }
+        };
+        const applyWidths = () => {
+          cols.forEach((col, index) => {
+            col.style.width = `${widths[index]}px`;
+          });
+          table.style.width = `${widths.reduce((sum, width) => sum + width, 0)}px`;
+          // Fixed layout makes the dragged widths exact; the class lifts the 380px cell cap.
+          table.classList.add('col-widths-fixed');
+        };
+        // scrollWidth is the box width once the box is wider than its content, so it can
+        // only grow a column. A Range over the contents reports the intrinsic text width
+        // (the widest line for <br> cells) and lets double-click auto-fit shrink too.
+        // One Range and one padding lookup are reused so a column is measured in a single
+        // layout pass per cell instead of one per style query.
+        const range = document.createRange();
+        const contentWidth = (cell, padding) => {
+          const target = cell.tagName === 'TH' ? (cell.querySelector('.sort-button') || cell) : cell;
+          range.selectNodeContents(target);
+          return range.getBoundingClientRect().width + padding;
+        };
+        const columnPadding = (index) => {
+          const style = getComputedStyle(headers[index] || tbody.rows[0]?.cells[index] || document.body);
+          return (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+        };
+        // Double-click and the Home key share this so the two auto-fit paths cannot drift.
+        const autoFitColumn = (index) => {
+          ensureWidths();
+          const padding = columnPadding(index);
+          let desired = 0;
+          for (const row of tbody.rows) {
+            const cell = row.cells[index];
+            // Hidden rows have no layout, so their range collapses to zero.
+            if (cell && cell.getClientRects().length) desired = Math.max(desired, contentWidth(cell, padding));
+          }
+          if (headers[index]) desired = Math.max(desired, contentWidth(headers[index], padding));
+          if (!desired) return;
+          // + 1 covers fractional text widths that a whole-pixel width would clip.
+          widths[index] = Math.max(MIN_WIDTH, Math.ceil(desired) + 1);
+          applyWidths();
+        };
+        // The same step as one pointer drag of 16 CSS pixels; Shift jumps a whole block.
+        const KEYBOARD_STEP = 16;
+        const KEYBOARD_STEP_LARGE = 64;
+        handles.forEach((handle) => {
+          const index = Number(handle.dataset.resizeColumn);
+          handle.addEventListener('pointerdown', (event) => {
+            if (event.button !== 0 || !event.isPrimary || !Number.isInteger(index)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            ensureWidths();
+            const startX = event.clientX;
+            const startWidth = widths[index];
+            handle.setPointerCapture(event.pointerId);
+            handle.classList.add('active');
+            document.body.classList.add('resizing');
+            const move = (moveEvent) => {
+              widths[index] = Math.max(MIN_WIDTH, Math.round(startWidth + moveEvent.clientX - startX));
+              applyWidths();
+            };
+            const end = () => {
+              handle.classList.remove('active');
+              document.body.classList.remove('resizing');
+              handle.removeEventListener('pointermove', move);
+              handle.removeEventListener('pointerup', end);
+              handle.removeEventListener('pointercancel', end);
+              handle.removeEventListener('lostpointercapture', end);
+            };
+            handle.addEventListener('pointermove', move);
+            handle.addEventListener('pointerup', end);
+            handle.addEventListener('pointercancel', end);
+            handle.addEventListener('lostpointercapture', end);
+          });
+          handle.addEventListener('dblclick', (event) => {
+            if (!Number.isInteger(index)) return;
+            event.preventDefault();
+            autoFitColumn(index);
+          });
+          // Keyboard users focus this button and resize with the arrow keys. The handle
+          // is a sibling of the sort button, so arrows never reach the sort handler.
+          handle.addEventListener('keydown', (event) => {
+            if (!Number.isInteger(index)) return;
+            if (event.key === 'Home') {
+              event.preventDefault();
+              autoFitColumn(index);
+              return;
+            }
+            let delta = 0;
+            if (event.key === 'ArrowLeft') delta = -1;
+            else if (event.key === 'ArrowRight') delta = 1;
+            if (!delta) return;
+            event.preventDefault();
+            event.stopPropagation();
+            ensureWidths();
+            const step = event.shiftKey ? KEYBOARD_STEP_LARGE : KEYBOARD_STEP;
+            widths[index] = Math.max(MIN_WIDTH, Math.round(widths[index] + delta * step));
+            applyWidths();
+          });
+        });
+        if (table) {
+          // Reveal a clipped value on hover without adding a title attribute to every cell.
+          table.addEventListener('pointerover', (event) => {
+            const cell = event.target instanceof Element ? event.target.closest('td, th') : null;
+            if (!cell) return;
+            // Measured first: unclipped cells stay cheap, and a column widened after its
+            // tooltip was set must not keep showing a stale title.
+            if (cell.scrollWidth <= cell.clientWidth + 1) {
+              if (cell.title) cell.title = '';
+              return;
+            }
+            if (cell.title) return;
+            // innerText keeps the line breaks the export writes as <br>. The header holds
+            // the sort glyph too, so strip its text instead of leaking it into the tooltip.
+            const target = cell.tagName === 'TH' ? (cell.querySelector('.sort-button') || cell) : cell;
+            const indicator = target.querySelector('.sort-indicator');
+            let value = target.innerText || '';
+            const glyph = indicator ? (indicator.textContent || '') : '';
+            if (glyph && value.endsWith(glyph)) value = value.slice(0, -glyph.length);
+            value = value.trim();
+            if (value) cell.title = value;
+          });
+        }
       })();
     </script>
 "#,
@@ -459,8 +725,9 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        format_html, format_json, format_markdown, normalize_nebula_export_rows, normalize_neo4j_export_rows,
-        QueryResultTextExportData,
+        format_html, format_json, format_markdown, format_transposed_markdown,
+        format_transposed_markdown_with_comments, normalize_nebula_export_rows, normalize_neo4j_export_rows,
+        MarkdownColumnComments, QueryResultTextExportData,
     };
 
     #[test]
@@ -611,6 +878,62 @@ mod tests {
     }
 
     #[test]
+    fn transposed_markdown_numbers_records_and_keeps_typed_values_in_field_order() {
+        let data = QueryResultTextExportData {
+            title: None,
+            columns: vec!["id|key".into(), "flag".into(), "value".into(), "blank".into()],
+            rows: vec![
+                vec![json!(42), json!(false), json!({"a": 1}), json!("")],
+                vec![json!(7), Value::Null, json!("end")],
+            ],
+        };
+        assert_eq!(
+            format_transposed_markdown(&data, "列|名", "数据"),
+            concat!(
+                "| 列\\|名 | 数据 1 | 数据 2 |\n| --- | --- | --- |\n",
+                "| id\\|key | 42 | 7 |\n| flag | false | NULL |\n",
+                "| value | {\"a\":1} | end |\n| blank |  | NULL |\n",
+            )
+        );
+    }
+
+    #[test]
+    fn transposed_markdown_does_not_pad_other_fields_to_a_large_value() {
+        let long_value = "x".repeat(4096);
+        let data = QueryResultTextExportData {
+            title: None,
+            columns: (0..32).map(|i| format!("f{i:04}")).collect(),
+            rows: vec![(0..32).map(|i| json!(if i == 0 { long_value.as_str() } else { "x" })).collect()],
+        };
+        let content = format_transposed_markdown(&data, "Field", "Data");
+        assert!(content.len() < 5_000);
+        assert_eq!(content.lines().count(), 34);
+        assert!(content.contains(&format!("| f0000 | {long_value} |\n")));
+        assert!(content.ends_with("| f0031 | x |\n"));
+    }
+
+    #[test]
+    fn transposed_markdown_escapes_labels_and_values_without_numbering_a_single_record() {
+        let data = QueryResultTextExportData {
+            title: None,
+            columns: vec!["pipe".into(), "carriage".into(), "newline".into(), "path".into()],
+            rows: vec![vec![json!(r"A\|B"), json!("A\rB"), json!("A\r\nB\nC"), json!(r"C:\tmp\file")]],
+        };
+        assert_eq!(
+            format_transposed_markdown(&data, "Field", "Data|value"),
+            concat!(
+                "| Field | Data\\|value |\n| --- | --- |\n",
+                r"| pipe | A\\\|B |",
+                "\n",
+                "| carriage | A<br>B |\n",
+                "| newline | A<br>B<br>C |\n",
+                r"| path | C:\\tmp\\file |",
+                "\n",
+            )
+        );
+    }
+
+    #[test]
     fn formats_html_document_structure() {
         let out = format_html(&QueryResultTextExportData {
             title: None,
@@ -683,6 +1006,12 @@ mod tests {
         });
 
         assert!(out.contains(">col&lt;a&gt;<span class=\"sort-indicator\""), "header must be escaped");
+        // The resize button repeats the column name in an attribute, so it needs the
+        // same escaping or a quote in a column name would break the markup.
+        assert!(
+            out.contains("aria-label=\"Resize column: col&lt;a&gt;\""),
+            "the resize label must escape the column name"
+        );
         assert!(!out.contains("<script>alert"), "raw script tag must never appear");
         assert!(out.contains("&lt;script&gt;"));
         assert!(out.contains("&amp; &quot;quoted&quot;"));
@@ -744,6 +1073,126 @@ mod tests {
     }
 
     #[test]
+    fn formats_html_renders_resizable_column_scaffold() {
+        let out = format_html(&QueryResultTextExportData {
+            title: None,
+            columns: vec!["id".to_string(), "name".to_string()],
+            rows: vec![vec![json!(1), json!("Ada")]],
+        });
+
+        assert!(out.contains("<colgroup>\n            <col><col>\n          </colgroup>"), "one <col> per column");
+        assert!(out.contains("data-resize-column=\"0\""), "first header must carry a resize handle");
+        assert!(out.contains("data-resize-column=\"1\""), "second header must carry a resize handle");
+        // Dragging the handle must never trigger sorting, so it lives beside the button.
+        assert!(
+            out.contains(
+                "<span class=\"sort-indicator\" aria-hidden=\"true\">↕</span></button><button class=\"column-resizer\" type=\"button\" aria-label=\"Resize column: id\""
+            ),
+            "resize handle must be a sibling of the sort button, not inside it"
+        );
+        // A native, focusable button is what makes the handle reachable by keyboard.
+        assert!(
+            out.contains("<button class=\"column-resizer\" type=\"button\" aria-label=\"Resize column: id\""),
+            "resize handle must be a labelled button"
+        );
+        assert!(
+            out.contains("title=\"Drag, or use arrow keys; Home fits content\""),
+            "the handle must advertise its keyboard support"
+        );
+        assert!(!out.contains("aria-hidden=\"true\" data-resize-column"), "the handle must stay in the a11y tree");
+        assert!(out.contains("table.col-widths-fixed { table-layout: fixed; }"));
+        assert!(
+            out.contains("white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px;"),
+            "the compact default cap must stay for the no-JS fallback"
+        );
+        assert!(out.contains("handle.setPointerCapture(event.pointerId)"), "drag must use pointer capture");
+        assert!(out.contains("document.body.classList.add('col-resizable')"), "handles need the script to show");
+        assert!(
+            out.contains("body.col-resizable thead th .column-resizer { display: block; }"),
+            "the no-JS page must not advertise a resize it cannot do"
+        );
+        assert!(out.contains("widths[index] = Math.max(MIN_WIDTH"), "drag must honor the minimum width");
+        assert!(out.contains("handle.addEventListener('dblclick'"), "double-click auto-fit must be embedded");
+        assert!(
+            out.contains("if (cell.scrollWidth <= cell.clientWidth + 1) {"),
+            "clipped values must be revealable on hover"
+        );
+        assert!(out.contains("if (cell.title) cell.title = '';"), "a widened column must drop its stale tooltip");
+        assert!(
+            out.contains("if (widths && table.classList.contains('col-widths-fixed')) return;"),
+            "a click without a drag must not freeze a stale width snapshot"
+        );
+        assert!(
+            !out.contains("widths = headers.map((header) => Math.max(MIN_WIDTH"),
+            "only the dragged column may be clamped to the minimum width"
+        );
+    }
+
+    #[test]
+    fn formats_html_resizer_supports_keyboard_resize() {
+        let out = format_html(&QueryResultTextExportData {
+            title: None,
+            columns: vec!["id".to_string()],
+            rows: vec![vec![json!(1)]],
+        });
+
+        // Keyboard path: arrows step the same width path as the pointer drag.
+        assert!(out.contains("handle.addEventListener('keydown'"), "the handle must handle arrow keys");
+        assert!(out.contains("const KEYBOARD_STEP = 16;"), "arrow keys must move 16px");
+        assert!(out.contains("const KEYBOARD_STEP_LARGE = 64;"), "Shift+arrow must move 64px");
+        assert!(
+            out.contains("const step = event.shiftKey ? KEYBOARD_STEP_LARGE : KEYBOARD_STEP;"),
+            "Shift must select the larger step"
+        );
+        assert!(
+            out.contains("widths[index] = Math.max(MIN_WIDTH, Math.round(widths[index] + delta * step));"),
+            "keyboard resize must clamp to the same minimum width"
+        );
+        assert!(out.contains("if (event.key === 'ArrowLeft') delta = -1;"), "ArrowLeft must shrink the column");
+        assert!(out.contains("else if (event.key === 'ArrowRight') delta = 1;"), "ArrowRight must grow the column");
+        // Home must call the shared auto-fit, not a second copy of the measurement.
+        assert!(out.contains("const autoFitColumn = (index) => {"), "auto-fit must be shared with double-click");
+        assert!(out.contains("autoFitColumn(index);"), "Home and double-click must both use autoFitColumn");
+        assert!(
+            out.contains("if (event.key === 'Home') {\n              event.preventDefault();\n              autoFitColumn(index);"),
+            "Home must auto-fit the column"
+        );
+        // The button must not inherit browser chrome and must show keyboard focus.
+        assert!(
+            out.contains("border: 0; padding: 0; appearance: none; background: transparent;"),
+            "the handle must be stripped of button chrome"
+        );
+        assert!(
+            out.contains("thead th .column-resizer:focus-visible {"),
+            "keyboard focus must be visible on the handle"
+        );
+        assert!(out.contains("outline: 2px solid var(--text-2); outline-offset: -2px;"));
+    }
+
+    #[test]
+    fn formats_html_colgroup_covers_cells_of_ragged_rows() {
+        // The body renders every cell of a row; fixed layout must not drop the ones
+        // that have no matching header.
+        let out = format_html(&QueryResultTextExportData {
+            title: None,
+            columns: vec!["id".to_string()],
+            rows: vec![vec![json!(1), json!("extra")]],
+        });
+
+        assert!(out.contains("<colgroup>\n            <col><col>\n          </colgroup>"));
+        assert!(out.contains("data-resize-column=\"0\""));
+        assert!(!out.contains("data-resize-column=\"1\""), "no header exists for the extra cell");
+    }
+
+    #[test]
+    fn formats_html_without_columns_has_no_resize_handles() {
+        let out = format_html(&QueryResultTextExportData { title: None, columns: vec![], rows: vec![] });
+
+        assert!(!out.contains("class=\"column-resizer\""), "no headers means no handles");
+        assert!(out.contains("<colgroup>\n            \n          </colgroup>"), "empty colgroup stays valid markup");
+    }
+
+    #[test]
     fn local_now_matches_expected_format() {
         let stamp = super::chrono_local_now();
         // e.g. 2026-09-17 14:30:59
@@ -756,5 +1205,29 @@ mod tests {
         assert!((2020..=2100).contains(&year), "year out of range: {year}");
         assert!((1..=12).contains(&month), "month out of range: {month}");
         assert!((1..=31).contains(&day), "day out of range: {day}");
+    }
+
+    #[test]
+    fn transposed_markdown_with_comments_appends_comment_column() {
+        let data = QueryResultTextExportData {
+            title: None,
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Bob")]],
+        };
+        let comments =
+            MarkdownColumnComments { label: "Comment".into(), values: vec![Some("primary key".into()), None] };
+        let md = format_transposed_markdown_with_comments(&data, "Field", "Record", Some(&comments));
+        assert!(md.contains("| Field | Comment | Record 1 | Record 2 |"), "{md}");
+        assert!(md.contains("| id | primary key | 1 | 2 |"), "{md}");
+        assert!(md.contains("| name |  | Ada | Bob |"), "{md}");
+    }
+
+    #[test]
+    fn transposed_markdown_without_comments_keeps_two_columns() {
+        let data = QueryResultTextExportData { title: None, columns: vec!["id".into()], rows: vec![vec![json!(1)]] };
+        let md = format_transposed_markdown_with_comments(&data, "Field", "Record", None);
+        assert!(md.contains("| Field | Record |"), "{md}");
+        assert!(md.contains("| id | 1 |"), "{md}");
+        assert!(!md.contains("| Comment |"), "{md}");
     }
 }

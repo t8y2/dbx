@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { emptyAnnotations } from "@/docs/annotationEdits";
 import type { SchemaSnapshot, SnapshotWarning, TableKind } from "@/docs/types";
 import * as api from "@/lib/backend/api";
@@ -18,12 +19,15 @@ import {
   isDictionaryProfile,
   objectKey,
   orderDictionaryTables,
+  displayDictionaryTables,
   resolveDictionaryExportPath,
   tableKindFrom,
   warningsForSelection,
   toggleOrderedKey,
   moveOrderedKey,
-  type DataDictionaryLabels,
+  DICTIONARY_EXPORT_FORMATS,
+  withDictionaryFileFormat,
+  type DictionaryExportFormat,
   type DictionaryLayout,
   type DictionaryObjectRef,
   type DictionaryProfile,
@@ -31,6 +35,7 @@ import {
   type DictionaryTemplateId,
 } from "@/lib/docs/dataDictionary";
 import { buildDataDictionaryPdf } from "@/lib/docs/dataDictionaryPdf";
+import type { DictionaryTabularLabels } from "@/lib/docs/renderDataDictionaryTabular";
 import { DictionaryFileExistsError, chooseDataDictionaryPath } from "@/lib/docs/saveDataDictionaryFile";
 import { hasActiveDictionaryExport, startDataDictionaryExport } from "@/lib/docs/dataDictionaryExportTask";
 import { useToast } from "@/composables/useToast";
@@ -66,6 +71,7 @@ const appendTimestamp = ref(false);
 const overwrite = ref(true);
 const continueOnError = ref(true);
 const outputPath = ref("");
+const outputFormat = ref<DictionaryExportFormat>("pdf");
 const previewUrl = ref("");
 let generation = 0;
 
@@ -73,6 +79,7 @@ const steps = computed(() => [t("dataDictionary.stepDatabases"), t("dataDictiona
 const dbType = computed(() => connectionStore.getConfig(props.prefillConnectionId || "")?.db_type);
 const schemaAware = computed(() => isSchemaAware(dbType.value));
 const checkedDatabases = computed(() => databases.value.filter((item) => item.checked).map((item) => item.name));
+const outputFileName = computed(() => withDictionaryFileFormat(dataDictionaryFileName(checkedDatabases.value[0] || "DataDictionary", false), outputFormat.value));
 const checkedSchemas = computed(() => schemas.value.filter((item) => item.checked && checkedDatabases.value.includes(item.database)));
 const filteredObjects = computed(() => {
   const query = objectSearch.value.trim().toLowerCase();
@@ -90,8 +97,10 @@ function blankLayout(): DictionaryLayout {
   return applyTemplate("standard", { title: "", introduction: "", detailedIntroduction: "", leftFooter: "" });
 }
 
-function labels(): DataDictionaryLabels {
+function labels(): DictionaryTabularLabels {
   return {
+    object: t("dataDictionary.exportObjectHeading"),
+    warnings: t("dataDictionary.exportWarningsHeading"),
     column: t("dataDictionary.column"),
     type: t("dataDictionary.type"),
     length: t("dataDictionary.length"),
@@ -284,7 +293,7 @@ async function refreshPreview(): Promise<void> {
   previewUrl.value = "";
   try {
     const document = await collectSelection();
-    const bytes = buildDataDictionaryPdf(document.tables, labels(), layout.value, document.warnings);
+    const bytes = buildDataDictionaryPdf(displayDictionaryTables(document.tables, dbType.value), labels(), layout.value, document.warnings);
     previewUrl.value = URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: "application/pdf" }));
   } catch (error) {
     exportError.value = t("dataDictionary.previewFailed", { error: error instanceof Error ? error.message : String(error) });
@@ -306,8 +315,7 @@ async function goNext(): Promise<void> {
 
 async function browse(): Promise<void> {
   if (!isTauriRuntime()) return;
-  const { save } = await import("@tauri-apps/plugin-dialog");
-  const path = await save({ defaultPath: dataDictionaryFileName(checkedDatabases.value[0] || "DataDictionary", appendTimestamp.value), filters: [{ name: "PDF", extensions: ["pdf"] }] });
+  const path = await chooseDataDictionaryPath(resolveDictionaryExportPath("", outputFileName.value, appendTimestamp.value), outputFormat.value);
   if (path) outputPath.value = path;
 }
 
@@ -321,10 +329,15 @@ async function exportDictionary(): Promise<void> {
   exporting.value = true;
   exportError.value = null;
   try {
-    const fallback = dataDictionaryFileName(checkedDatabases.value[0] || "DataDictionary", false);
-    const suggested = resolveDictionaryExportPath(outputPath.value, fallback, appendTimestamp.value);
-    const path = await chooseDataDictionaryPath(suggested);
+    const format = outputFormat.value;
+    const suggested = resolveDictionaryExportPath(withDictionaryFileFormat(outputPath.value, format), outputFileName.value, appendTimestamp.value);
+    const path = await chooseDataDictionaryPath(suggested, format);
     if (!path) return;
+    // The native dialog grants only the exact path selected by the user.
+    if (!path.toLowerCase().endsWith(`.${format}`)) {
+      exportError.value = t("dataDictionary.fileExtensionRequired", { extension: format });
+      return;
+    }
     const started = startDataDictionaryExport({
       connectionId,
       databases: [...checkedDatabases.value],
@@ -333,7 +346,9 @@ async function exportDictionary(): Promise<void> {
       snapshot: props.snapshot,
       layout: { ...layout.value },
       labels: labels(),
+      databaseType: dbType.value,
       outputPath: path,
+      format,
       overwrite: overwrite.value,
       continueOnError: continueOnError.value,
       warningText: (warning) => warningText(warning),
@@ -363,6 +378,7 @@ function profilePayload(): DictionaryProfile {
     overwrite: overwrite.value,
     continueOnError: continueOnError.value,
     fileName: outputPath.value,
+    format: outputFormat.value,
   };
 }
 
@@ -394,6 +410,7 @@ async function loadProfile(): Promise<void> {
     overwrite.value = parsed.overwrite;
     continueOnError.value = parsed.continueOnError;
     outputPath.value = parsed.fileName;
+    outputFormat.value = parsed.format ?? "pdf";
     databases.value = databases.value.map((item) => ({ ...item, checked: parsed.databases.includes(item.name) }));
     await loadSchemas();
     schemas.value = schemas.value.map((item) => ({ ...item, checked: parsed.schemas.some((schema) => schema.database === item.database && schema.name === item.name) }));
@@ -430,6 +447,11 @@ function setFontSize(size: "small" | "medium" | "large"): void {
   layout.value = { ...layout.value, headingSize: Math.round(16 * scale), bodySize: Math.round(9 * scale) };
 }
 
+const fontSize = computed({
+  get: (): "small" | "medium" | "large" => (layout.value.bodySize < 9 ? "small" : layout.value.bodySize > 9 ? "large" : "medium"),
+  set: setFontSize,
+});
+
 watch(
   open,
   (isOpen) => {
@@ -442,6 +464,7 @@ watch(
     step.value = 0;
     exportError.value = null;
     outputPath.value = "";
+    outputFormat.value = "pdf";
     appendTimestamp.value = false;
     overwrite.value = true;
     continueOnError.value = true;
@@ -572,25 +595,34 @@ onBeforeUnmount(() => {
               ><input v-model="layout.includeIndexesAndForeignKeys" type="checkbox"
             /></label>
             <Label>{{ t("dataDictionary.paper") }}</Label>
-            <select v-model="layout.paper" class="rounded border bg-transparent px-2 py-1 text-sm">
-              <option value="A4">A4</option>
-              <option value="A3">A3</option>
-              <option value="Letter">Letter</option>
-              <option value="Legal">Legal</option>
-            </select>
+            <Select v-model="layout.paper">
+              <SelectTrigger class="w-full" :aria-label="t('dataDictionary.paper')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="A4">A4</SelectItem>
+                <SelectItem value="A3">A3</SelectItem>
+                <SelectItem value="Letter">Letter</SelectItem>
+                <SelectItem value="Legal">Legal</SelectItem>
+              </SelectContent>
+            </Select>
             <Label>{{ t("dataDictionary.orientation") }}</Label>
-            <select v-model="layout.orientation" class="rounded border bg-transparent px-2 py-1 text-sm">
-              <option value="portrait">{{ t("dataDictionary.portrait") }}</option>
-              <option value="landscape">{{ t("dataDictionary.landscape") }}</option>
-            </select>
+            <Select v-model="layout.orientation">
+              <SelectTrigger class="w-full" :aria-label="t('dataDictionary.orientation')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="portrait">{{ t("dataDictionary.portrait") }}</SelectItem>
+                <SelectItem value="landscape">{{ t("dataDictionary.landscape") }}</SelectItem>
+              </SelectContent>
+            </Select>
             <Label>{{ t("dataDictionary.margin") }}</Label>
             <Input v-model.number="layout.marginCm" type="number" min="0.5" max="4" step="0.1" />
             <Label>{{ t("dataDictionary.fontSize") }}</Label>
-            <select class="rounded border bg-transparent px-2 py-1 text-sm" @change="setFontSize(($event.target as HTMLSelectElement).value as 'small' | 'medium' | 'large')">
-              <option value="medium">{{ t("dataDictionary.fontMedium") }}</option>
-              <option value="small">{{ t("dataDictionary.fontSmall") }}</option>
-              <option value="large">{{ t("dataDictionary.fontLarge") }}</option>
-            </select>
+            <Select v-model="fontSize">
+              <SelectTrigger class="w-full" :aria-label="t('dataDictionary.fontSize')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="medium">{{ t("dataDictionary.fontMedium") }}</SelectItem>
+                <SelectItem value="small">{{ t("dataDictionary.fontSmall") }}</SelectItem>
+                <SelectItem value="large">{{ t("dataDictionary.fontLarge") }}</SelectItem>
+              </SelectContent>
+            </Select>
             <Button type="button" variant="outline" @click="refreshPreview()">{{ t("dataDictionary.preview") }}</Button>
           </div>
           <iframe v-if="previewUrl" :src="previewUrl" class="h-full min-h-80 w-full rounded border" :title="t('dataDictionary.preview')" />
@@ -598,9 +630,18 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else class="flex max-w-xl flex-col gap-3">
+          <label class="grid gap-1 text-sm">
+            {{ t("grid.exportFormat") }}
+            <Select v-model="outputFormat" @update:model-value="outputPath = withDictionaryFileFormat(outputPath, outputFormat)">
+              <SelectTrigger :aria-label="t('grid.exportFormat')"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="(format, extension) in DICTIONARY_EXPORT_FORMATS" :key="extension" :value="extension">{{ format.label }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
           <Label>{{ t("dataDictionary.exportToFile") }}</Label>
           <div class="flex gap-2">
-            <Input v-model="outputPath" :placeholder="dataDictionaryFileName(checkedDatabases[0] || 'DataDictionary', appendTimestamp)" />
+            <Input v-model="outputPath" :placeholder="resolveDictionaryExportPath('', outputFileName, appendTimestamp)" />
             <Button v-if="isTauriRuntime()" type="button" variant="outline" @click="browse()">{{ t("dataDictionary.browse") }}</Button>
           </div>
           <label class="flex items-center justify-between gap-2 text-sm"

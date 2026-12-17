@@ -13,6 +13,7 @@ import {
   dataTypeLengthUnitValue,
   DATA_TYPE_OPTIONS,
   defaultNewColumnDataType,
+  displayColumnNameWithInvisibleCharacters,
   draftColumnNameForSql,
   getDataTypeLengthUnitOptions,
   getDefaultLengthForType,
@@ -111,72 +112,74 @@ describe("tableStructureEditorState", () => {
   });
 
   describe("DuckDB type parameters", () => {
-    it.each([
-      "TINYINT",
-      "INT1",
-      "SMALLINT",
-      "INT2",
-      "SHORT",
-      "INT16",
-      "INTEGER",
-      "INT",
-      "INT4",
-      "SIGNED",
-      "INTEGRAL",
-      "INT32",
-      "BIGINT",
-      "INT8",
-      "LONG",
-      "OID",
-      "INT64",
-      "HUGEINT",
-      "INT128",
-      "UTINYINT",
-      "UINT8",
-      "USMALLINT",
-      "UINT16",
-      "UINTEGER",
-      "UINT32",
-      "UBIGINT",
-      "UINT64",
-      "UHUGEINT",
-      "UINT128",
-      "REAL",
-      "FLOAT4",
-      "DOUBLE",
-      "DOUBLE PRECISION",
-      "FLOAT8",
-      "BOOLEAN",
-      "BOOL",
-      "LOGICAL",
-      "BLOB",
-      "BYTEA",
-      "BINARY",
-      "VARBINARY",
-      "BIT",
-      "BITSTRING",
-      "VARINT",
-      "BIGNUM",
-      "DATE",
-      "TIME",
-      "TIME WITHOUT TIME ZONE",
-      "TIME WITH TIME ZONE",
-      "TIMETZ",
-      "TIMESTAMPTZ",
-      "TIMESTAMP WITH TIME ZONE",
-      "TIMESTAMP_S",
-      "TIMESTAMP_MS",
-      "TIMESTAMP_NS",
-      "UUID",
-      "GUID",
-      "JSON",
-      "INTERVAL",
-    ])("does not populate, expose, or save modifiers for %s", (baseType) => {
-      expect(getDefaultLengthForType("duckdb", baseType)).toBe("");
-      expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(true);
-      expect(dataTypeLengthInputValue("duckdb", `${baseType}(11)`)).toBe("");
-      expect(combineDataTypeForDatabase("duckdb", baseType, "11")).toBe(baseType);
-      expect(combineDataTypeForDatabase("duckdb", baseType.toLowerCase(), "10,2")).toBe(baseType.toLowerCase());
+    it("does not populate, expose, or save modifiers for %s", () => {
+      for (const baseType of [
+        "TINYINT",
+        "INT1",
+        "SMALLINT",
+        "INT2",
+        "SHORT",
+        "INT16",
+        "INTEGER",
+        "INT",
+        "INT4",
+        "SIGNED",
+        "INTEGRAL",
+        "INT32",
+        "BIGINT",
+        "INT8",
+        "LONG",
+        "OID",
+        "INT64",
+        "HUGEINT",
+        "INT128",
+        "UTINYINT",
+        "UINT8",
+        "USMALLINT",
+        "UINT16",
+        "UINTEGER",
+        "UINT32",
+        "UBIGINT",
+        "UINT64",
+        "UHUGEINT",
+        "UINT128",
+        "REAL",
+        "FLOAT4",
+        "DOUBLE",
+        "DOUBLE PRECISION",
+        "FLOAT8",
+        "BOOLEAN",
+        "BOOL",
+        "LOGICAL",
+        "BLOB",
+        "BYTEA",
+        "BINARY",
+        "VARBINARY",
+        "BIT",
+        "BITSTRING",
+        "VARINT",
+        "BIGNUM",
+        "DATE",
+        "TIME",
+        "TIME WITHOUT TIME ZONE",
+        "TIME WITH TIME ZONE",
+        "TIMETZ",
+        "TIMESTAMPTZ",
+        "TIMESTAMP WITH TIME ZONE",
+        "TIMESTAMP_S",
+        "TIMESTAMP_MS",
+        "TIMESTAMP_NS",
+        "UUID",
+        "GUID",
+        "JSON",
+        "INTERVAL",
+      ]) {
+        expect(getDefaultLengthForType("duckdb", baseType)).toBe("");
+        expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(true);
+        expect(dataTypeLengthInputValue("duckdb", `${baseType}(11)`)).toBe("");
+        expect(combineDataTypeForDatabase("duckdb", baseType, "11")).toBe(baseType);
+        expect(combineDataTypeForDatabase("duckdb", baseType.toLowerCase(), "10,2")).toBe(baseType.toLowerCase());
+      }
     });
 
     it("uses FLOAT mantissa precision instead of MySQL precision and scale", () => {
@@ -192,25 +195,27 @@ describe("tableStructureEditorState", () => {
       }
     });
 
-    it.each([
-      ["DECIMAL", "10,2"],
-      ["NUMERIC", "38,0"],
-      ["DEC", "12,3"],
-      ["VARCHAR", "255"],
-      ["CHAR", "1"],
-      ["CHARACTER", "20"],
-      ["CHARACTER VARYING", "20"],
-      ["BPCHAR", "20"],
-      ["STRING", "20"],
-      ["TEXT", "20"],
-      ["NVARCHAR", "20"],
-      ["TIMESTAMP", "9"],
-      ["DATETIME", "3"],
-      ["TIMESTAMP_US", "3"],
-    ])("preserves supported %s parameters", (baseType, params) => {
-      expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(false);
-      expect(combineDataTypeForDatabase("duckdb", baseType, params)).toBe(`${baseType}(${params})`);
-      expect(dataTypeLengthInputValue("duckdb", `${baseType}(${params})`)).toBe(params);
+    it("preserves supported %s parameters", () => {
+      for (const [baseType, params] of [
+        ["DECIMAL", "10,2"],
+        ["NUMERIC", "38,0"],
+        ["DEC", "12,3"],
+        ["VARCHAR", "255"],
+        ["CHAR", "1"],
+        ["CHARACTER", "20"],
+        ["CHARACTER VARYING", "20"],
+        ["BPCHAR", "20"],
+        ["STRING", "20"],
+        ["TEXT", "20"],
+        ["NVARCHAR", "20"],
+        ["TIMESTAMP", "9"],
+        ["DATETIME", "3"],
+        ["TIMESTAMP_US", "3"],
+      ]) {
+        expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(false);
+        expect(combineDataTypeForDatabase("duckdb", baseType, params)).toBe(`${baseType}(${params})`);
+        expect(dataTypeLengthInputValue("duckdb", `${baseType}(${params})`)).toBe(params);
+      }
     });
 
     it("normalizes stale scalar metadata without rewriting compound or user-defined types", () => {
@@ -728,11 +733,13 @@ describe("tableStructureEditorState", () => {
     expect(combineDataTypeForDatabaseWithLengthUnit("dameng", "varchar2", "255", "")).toBe("varchar2(255)");
   });
 
-  it.each(["oracle", "oceanbase-oracle"] as const)("separates and reconstructs %s character length units", (databaseType) => {
-    expect(dataTypeLengthInputValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("255");
-    expect(dataTypeLengthUnitValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("CHAR");
-    expect(combineDataTypeForDatabaseWithLengthUnit(databaseType, "VARCHAR2", "64", "BYTE")).toBe("VARCHAR2(64 BYTE)");
-    expect(getDataTypeLengthUnitOptions(databaseType, "NVARCHAR2(10)")).toEqual([]);
+  it("separates and reconstructs %s character length units", () => {
+    for (const databaseType of ["oracle", "oceanbase-oracle"] as const) {
+      expect(dataTypeLengthInputValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("255");
+      expect(dataTypeLengthUnitValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("CHAR");
+      expect(combineDataTypeForDatabaseWithLengthUnit(databaseType, "VARCHAR2", "64", "BYTE")).toBe("VARCHAR2(64 BYTE)");
+      expect(getDataTypeLengthUnitOptions(databaseType, "NVARCHAR2(10)")).toEqual([]);
+    }
   });
 
   it("does not reinterpret unsupported length parameters or dialects", () => {
@@ -784,13 +791,15 @@ describe("tableStructureEditorState", () => {
     expect(restored?.original?.data_type).toBe("VARCHAR2(255 BYTE)");
   });
 
-  it.each(["oracle", "oceanbase-oracle"] as const)("keeps a saved %s length unit when refreshed metadata omits it", (databaseType) => {
-    const [legacyAgentDraft] = createColumnDrafts([{ name: "DISPLAY_NAME", data_type: "VARCHAR2(255)", is_nullable: true, column_default: null, is_primary_key: false, extra: null }], databaseType);
+  it("keeps a saved %s length unit when refreshed metadata omits it", () => {
+    for (const databaseType of ["oracle", "oceanbase-oracle"] as const) {
+      const [legacyAgentDraft] = createColumnDrafts([{ name: "DISPLAY_NAME", data_type: "VARCHAR2(255)", is_nullable: true, column_default: null, is_primary_key: false, extra: null }], databaseType);
 
-    const [restored] = restoreCharacterLengthUnitsAfterSave(databaseType, [legacyAgentDraft!], new Map([["display_name", "VARCHAR2(255 CHAR)"]]));
+      const [restored] = restoreCharacterLengthUnitsAfterSave(databaseType, [legacyAgentDraft!], new Map([["display_name", "VARCHAR2(255 CHAR)"]]));
 
-    expect(restored?.dataType).toBe("VARCHAR2(255 CHAR)");
-    expect(restored?.original?.data_type).toBe("VARCHAR2(255 CHAR)");
+      expect(restored?.dataType).toBe("VARCHAR2(255 CHAR)");
+      expect(restored?.original?.data_type).toBe("VARCHAR2(255 CHAR)");
+    }
   });
 
   it("does not add MySQL display lengths when choosing SQLite-family types", () => {
@@ -1220,5 +1229,26 @@ describe("draftColumnNameForSql", () => {
     expect(draftColumnNameForSql("  content1", "  content1")).toBe("  content1");
     expect(draftColumnNameForSql("content1 ", "content1 ")).toBe("content1 ");
     expect(draftColumnNameForSql("plain", "plain")).toBe("plain");
+  });
+});
+
+describe("displayColumnNameWithInvisibleCharacters", () => {
+  it("leaves ordinary names untouched", () => {
+    expect(displayColumnNameWithInvisibleCharacters("order_id")).toBe("order_id");
+    expect(displayColumnNameWithInvisibleCharacters("金额 amount")).toBe("金额 amount");
+  });
+
+  it("spells out control, format and non-ASCII space characters", () => {
+    expect(displayColumnNameWithInvisibleCharacters("id\u200B")).toBe("id\\u200B");
+    expect(displayColumnNameWithInvisibleCharacters("a\u00A0b")).toBe("a\\u00A0b");
+    expect(displayColumnNameWithInvisibleCharacters("a\u3000b")).toBe("a\\u3000b");
+    expect(displayColumnNameWithInvisibleCharacters("a\tb")).toBe("a\\u0009b");
+    expect(displayColumnNameWithInvisibleCharacters("a\uFEFFb")).toBe("a\\uFEFFb");
+  });
+
+  it("reveals leading and trailing ASCII spaces but keeps inner spaces", () => {
+    expect(displayColumnNameWithInvisibleCharacters("currency ")).toBe("currency\\u0020");
+    expect(displayColumnNameWithInvisibleCharacters(" currency")).toBe("\\u0020currency");
+    expect(displayColumnNameWithInvisibleCharacters("first name")).toBe("first name");
   });
 });

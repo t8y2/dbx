@@ -33,8 +33,8 @@ export interface BuildTableSelectSqlOptions {
   offset?: number;
   useDriverRowOffset?: boolean;
   whereInput?: string;
-  /** Time-series quick-open: inject a rolling `time` window when no WHERE is supplied. */
-  injectDefaultTimeSeriesWhere?: boolean;
+  /** Table-data view: let engines refuse an unbounded scan when no WHERE is supplied. */
+  guardUnboundedScan?: boolean;
   includeRowId?: boolean;
   catalog?: string;
   database?: string;

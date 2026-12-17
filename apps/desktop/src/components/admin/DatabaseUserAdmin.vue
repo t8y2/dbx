@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, Check, Globe2, KeyRound, Lock, Loader2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Unlock, UserRound } from "@lucide/vue";
+import { AlertTriangle, Check, Gauge, Globe2, KeyRound, Lock, Loader2, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Unlock, UserRound } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
+import { generateDatabaseUserPassword } from "@/lib/security/databaseUserPassword";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import AuthorizationScopeEditor from "@/components/admin/AuthorizationScopeEditor.vue";
 import OracleSecurityDetails from "@/components/admin/OracleSecurityDetails.vue";
@@ -19,7 +20,25 @@ import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import type { ConnectionConfig } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
-import { grantsFromQueryResult, normalizeStarrocksCatalog, resolveDatabaseUserAdminProviderForConnection, type DatabaseTablePrivilegeGrant, type DatabaseUserIdentity, type PrivilegeScope } from "@/lib/database/databaseUserAdmin";
+import MysqlResourceLimitsEditor from "./MysqlResourceLimits.vue";
+import {
+  mysqlUserAccount,
+  mysqlLimitKeys,
+  validMysqlLimit,
+  mysqlLimitsClause,
+  mysqlLimitsFromResult,
+  mysqlReadLimitsSql,
+  nativeMysqlUserAdminProvider,
+  type MysqlResourceLimits,
+  grantsFromQueryResult,
+  mysqlListUsersWithStatusSql,
+  normalizeStarrocksCatalog,
+  resolveDatabaseUserAdminProviderForConnection,
+  type DatabaseTablePrivilegeGrant,
+  type DatabaseUserIdentity,
+  type PrivilegeScope,
+} from "@/lib/database/databaseUserAdmin";
+import { formatError } from "@/lib/backend/errorUtils";
 import {
   authorizationPlanSql,
   authorizationPlanStatus,
@@ -66,6 +85,7 @@ const selectedUserKey = ref(restoredUiState.selectedUserKey ?? "");
 const grants = ref<string[]>([]);
 const grantsLoaded = ref(false);
 const search = ref(restoredUiState.search ?? "");
+const accountStatusFilter = ref("all");
 const loadingUsers = ref(false);
 const loadingGrants = ref(false);
 const applying = ref(false);
@@ -180,10 +200,12 @@ const canRevokePrivileges = computed(() => !!actions.value?.revokePrivilegesSql)
 const canEditPrivileges = computed(() => canGrantPrivileges.value || canRevokePrivileges.value);
 const supportsEditTableGrants = computed(() => provider.value?.supportsTableGrantsOnEdit ?? !!provider.value?.supportsTableGrantsOnCreate);
 const selectedUser = computed(() => users.value.find((user) => userKey(user) === selectedUserKey.value));
+const supportsAccountStatus = computed(() => !!mysqlListUsersWithStatusSql(props.connection));
+const hasLockStatus = computed(() => supportsAccountStatus.value && users.value.some((user) => user.accountLocked !== undefined));
 const filteredUsers = computed(() => {
   const query = search.value.trim().toLowerCase();
-  if (!query) return users.value;
-  return users.value.filter((user) => userLabel(user).toLowerCase().includes(query));
+  const status = hasLockStatus.value ? accountStatusFilter.value : "all";
+  return users.value.filter((user) => (!query || userLabel(user).toLowerCase().includes(query)) && (status === "all" || user.accountLocked === (status === "locked")));
 });
 const selectedPrivilegeSet = computed(() => new Set(selectedPrivileges.value));
 const availablePrivileges = computed(() => (isOracle.value ? oraclePrivilegesForScope(privilegeScope.value) : (provider.value?.privilegesForScope?.(privilegeScope.value) ?? [])));
@@ -287,9 +309,15 @@ async function loadUsers() {
     if (!userProvider) return;
     let nextUsers: DatabaseUserIdentity[] = [];
     try {
-      const result = await api.executeQuery(connection.id, "", userProvider.listUsersSql(), undefined, undefined, {
-        maxRows: 5000,
-      });
+      const queryUsers = (sql: string) => api.executeQuery(connection.id, "", sql, undefined, undefined, { maxRows: 5000 });
+      const statusSql = mysqlListUsersWithStatusSql(connection);
+      const result = statusSql
+        ? await queryUsers(statusSql).catch(async (error: unknown) => {
+            // Legacy servers and column-level grants can allow listing users but not reading status.
+            if (!current() || !/\b(?:1054|1142|1143|42S22)\b|unknown column|column .*access denied|SELECT command denied/i.test(formatError(error))) throw error;
+            return queryUsers(userProvider.listUsersSql());
+          })
+        : await queryUsers(userProvider.listUsersSql());
       if (!current()) return;
       nextUsers = userProvider.parseUsers(result);
     } catch (error) {
@@ -425,6 +453,56 @@ function selectUser(user: DatabaseUserIdentity) {
   selectedUserKey.value = userKey(user);
 }
 
+const supportsLimits = computed(() => provider.value === nativeMysqlUserAdminProvider);
+const defaultLimits = { max_user_connections: "0", max_connections: "0", max_questions: "0", max_updates: "0" };
+const createLimits = ref({ ...defaultLimits });
+const createLimitsValid = computed(() => !supportsLimits.value || mysqlLimitKeys.every((key) => validMysqlLimit(createLimits.value[key])));
+const limitsOpen = ref(false);
+const loadingLimits = ref(false);
+const originalLimits = ref<MysqlResourceLimits>();
+const editLimits = ref({ ...defaultLimits });
+const limitsClause = computed(() => {
+  if (!originalLimits.value || !mysqlLimitKeys.every((key) => validMysqlLimit(editLimits.value[key]))) return "";
+  return mysqlLimitsClause(editLimits.value, originalLimits.value);
+});
+
+let limitsRequest = 0;
+watch([connectionIdentity, selectedUserKey], () => {
+  limitsRequest++;
+  loadingLimits.value = false;
+  limitsOpen.value = false;
+  originalLimits.value = undefined;
+});
+
+async function openLimits() {
+  const user = selectedUser.value;
+  if (!user || !supportsLimits.value || loadingLimits.value) return;
+  const request = ++limitsRequest;
+  loadingLimits.value = true;
+  try {
+    const result = await api.executeQuery(props.connection.id, "", mysqlReadLimitsSql(user));
+    if (request !== limitsRequest) return;
+    const limits = mysqlLimitsFromResult(result);
+    if (!limits) throw new Error(t("userAdmin.limitsUnavailable"));
+    originalLimits.value = limits;
+    editLimits.value = { ...limits };
+    limitsOpen.value = true;
+  } catch (error) {
+    if (request === limitsRequest) toast(formatError(error), 5000);
+  } finally {
+    if (request === limitsRequest) loadingLimits.value = false;
+  }
+}
+
+function previewLimits() {
+  if (!selectedUser.value || !limitsClause.value) return;
+  previewSql(`ALTER USER ${mysqlUserAccount(selectedUser.value)}${limitsClause.value};`, {
+    afterApply: async () => {
+      limitsOpen.value = false;
+    },
+  });
+}
+
 function openHostDialog() {
   const user = selectedUser.value;
   if (!user || !provider.value?.renameUserSql) return;
@@ -486,6 +564,7 @@ function loadDatabases(): Promise<void> {
 }
 
 async function openCreateUserDialog() {
+  createLimits.value = { ...defaultLimits };
   createDialogOpen.value = true;
   createAccountType.value = "standard";
   createCanLogin.value = true;
@@ -801,7 +880,7 @@ async function reconnectAfterPasswordChange() {
 async function previewCreateUser() {
   const userProvider = provider.value;
   if (!userProvider?.createUserSql || preparingCreatePlan.value) return;
-  if (!createUser.value.trim() || !createPassword.value || !createDatabaseAuthorizationsValid.value) return;
+  if (!createUser.value.trim() || !createPassword.value || !createDatabaseAuthorizationsValid.value || !createLimitsValid.value) return;
   const requestId = ++createPlanRequestId;
   const identity = connectionIdentity.value;
   preparingCreatePlan.value = true;
@@ -811,6 +890,7 @@ async function previewCreateUser() {
       host: createHost.value.trim() || "%",
       password: createPassword.value,
       canLogin: createCanLogin.value,
+      resourceLimits: supportsLimits.value ? { ...createLimits.value } : undefined,
     };
     const databases =
       createAccountType.value === "standard" && userProvider.dialect === "postgres"
@@ -1130,6 +1210,7 @@ watch(
     currentTableGrantsLoading.value = false;
     tableGrantLoadError.value = "";
     selectedUserKey.value = "";
+    accountStatusFilter.value = "all";
     grants.value = [];
     grantsLoaded.value = false;
     privilegeScope.value = isOracle.value ? "table" : (provider.value?.defaultScope ?? "mysql");
@@ -1221,11 +1302,19 @@ onBeforeUnmount(() => {
 
     <div v-else class="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)]">
       <aside class="flex min-h-0 flex-col border-r bg-muted/10">
-        <div class="flex h-12 items-center border-b px-2">
-          <div class="flex h-8 items-center gap-2 rounded-md border bg-background px-2">
+        <div class="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-2 py-1.5">
+          <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2">
             <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <input v-model="search" class="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground" :placeholder="t(isOracle ? 'oracleSecurity.filter' : 'userAdmin.searchUser')" />
           </div>
+          <Select v-if="hasLockStatus" v-model="accountStatusFilter">
+            <SelectTrigger class="h-8 max-w-full shrink-0 text-xs" :aria-label="t('userAdmin.accountStatus')"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{{ t("userAdmin.accountAll") }}</SelectItem>
+              <SelectItem value="unlocked">{{ t("userAdmin.accountUnlocked") }}</SelectItem>
+              <SelectItem value="locked">{{ t("userAdmin.accountLocked") }}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div class="min-h-0 flex-1 overflow-auto">
           <div v-if="loadingUsers" class="flex items-center gap-2 px-3 py-4 text-xs text-muted-foreground">
@@ -1247,6 +1336,9 @@ onBeforeUnmount(() => {
               <span v-if="userDetail(user)" class="mt-1 inline-flex max-w-full rounded-full border bg-muted/40 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
                 <span class="truncate">{{ userDetail(user) }}</span>
               </span>
+              <span v-if="user.accountLocked === true" class="ms-1 mt-1 inline-flex items-center gap-1 rounded-full border border-destructive/30 bg-destructive/10 px-1.5 py-0.5 text-[10px] leading-none text-destructive">
+                <Lock class="h-2.5 w-2.5" aria-hidden="true" />{{ t("userAdmin.accountLocked") }}
+              </span>
             </span>
           </button>
           <div v-if="!loadingUsers && !loadError && filteredUsers.length === 0" class="px-3 py-8 text-center text-xs text-muted-foreground">
@@ -1267,6 +1359,10 @@ onBeforeUnmount(() => {
             </Badge>
           </div>
           <div class="ml-auto flex items-center gap-1.5">
+            <Button v-if="supportsLimits" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loadingLimits" @click="openLimits">
+              <Gauge class="h-3.5 w-3.5" aria-hidden="true" />
+              {{ t("userAdmin.resourceLimits") }}
+            </Button>
             <Button v-if="canRenameUser" variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" @click="openHostDialog">
               <Globe2 class="h-3.5 w-3.5" />
               {{ t("userAdmin.changeHost") }}
@@ -1289,6 +1385,21 @@ onBeforeUnmount(() => {
             </Button>
           </div>
         </div>
+
+        <dl v-if="selectedUser && supportsAccountStatus" class="flex shrink-0 flex-wrap gap-x-5 gap-y-1 border-b px-4 py-2 text-xs">
+          <div class="flex flex-wrap items-baseline gap-1.5">
+            <dt class="text-muted-foreground">{{ t("userAdmin.accountStatus") }}</dt>
+            <dd>{{ t(selectedUser.accountLocked === undefined ? "userAdmin.accountUnknown" : selectedUser.accountLocked ? "userAdmin.accountLocked" : "userAdmin.accountUnlocked") }}</dd>
+          </div>
+          <div v-if="selectedUser.passwordExpired !== undefined" class="flex flex-wrap items-baseline gap-1.5">
+            <dt class="text-muted-foreground">{{ t("userAdmin.passwordExpirationFlag") }}</dt>
+            <dd>{{ t(selectedUser.passwordExpired ? "userAdmin.passwordMarkedExpired" : "userAdmin.passwordNotMarkedExpired") }}</dd>
+          </div>
+          <div v-if="selectedUser.passwordLastChanged" class="flex flex-wrap items-baseline gap-1.5">
+            <dt class="text-muted-foreground">{{ t("userAdmin.passwordLastChanged") }}</dt>
+            <dd>{{ selectedUser.passwordLastChanged }}</dd>
+          </div>
+        </dl>
 
         <div v-if="selectedUser" class="grid min-h-0 flex-1" :class="canEditPrivileges ? 'grid-cols-[minmax(0,1fr)_320px]' : 'grid-cols-1'">
           <section class="flex min-h-0 flex-col" :class="{ 'border-r': canEditPrivileges }">
@@ -1423,8 +1534,16 @@ onBeforeUnmount(() => {
             <input v-model="createCanLogin" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
             {{ t("userAdmin.allowLogin") }}
           </label>
-          <label class="block text-xs font-medium">{{ t("connection.password") }}</label>
-          <PasswordInput v-model="createPassword" />
+          <label for="new-database-user-password" class="block text-xs font-medium">{{ t("connection.password") }}</label>
+          <div class="flex flex-wrap items-center gap-2">
+            <PasswordInput id="new-database-user-password" v-model="createPassword" autocomplete="new-password" class="min-w-32 flex-1" />
+            <Button type="button" variant="outline" @click="createPassword = generateDatabaseUserPassword()">{{ t("userAdmin.generatePassword") }}</Button>
+          </div>
+
+          <details v-if="supportsLimits" class="rounded-md border p-3">
+            <summary class="cursor-pointer text-sm font-medium">{{ t("userAdmin.resourceLimits") }}</summary>
+            <MysqlResourceLimitsEditor v-model="createLimits" class="mt-3" />
+          </details>
 
           <div v-if="createAccountType === 'admin'" class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
             {{ t("userAdmin.adminUserWarning") }}
@@ -1434,7 +1553,7 @@ onBeforeUnmount(() => {
         </div>
         <DialogFooter>
           <Button variant="outline" @click="createDialogOpen = false">{{ t("dangerDialog.cancel") }}</Button>
-          <Button :disabled="!createUser.trim() || !createPassword || !createDatabaseAuthorizationsValid || preparingCreatePlan" @click="previewCreateUser">
+          <Button :disabled="!createUser.trim() || !createPassword || !createDatabaseAuthorizationsValid || !createLimitsValid || preparingCreatePlan" @click="previewCreateUser">
             <Loader2 v-if="preparingCreatePlan" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
             {{ t("userAdmin.previewSql") }}
           </Button>
@@ -1455,6 +1574,19 @@ onBeforeUnmount(() => {
         <DialogFooter>
           <Button variant="outline" @click="passwordDialogOpen = false">{{ t("dangerDialog.cancel") }}</Button>
           <Button :disabled="!newPassword" @click="previewPasswordChange">{{ t("userAdmin.previewSql") }}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="limitsOpen">
+      <DialogContent class="max-w-md">
+        <DialogHeader>
+          <DialogTitle class="break-all">{{ t("userAdmin.resourceLimits") }} · {{ selectedUser && userLabel(selectedUser) }}</DialogTitle>
+        </DialogHeader>
+        <MysqlResourceLimitsEditor v-model="editLimits" />
+        <DialogFooter>
+          <Button variant="outline" @click="limitsOpen = false">{{ t("dangerDialog.cancel") }}</Button>
+          <Button :disabled="!limitsClause" @click="previewLimits">{{ t("userAdmin.previewSql") }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

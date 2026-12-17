@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { goAgents, integrationCases, rustGroups } from "./ci-config.mjs";
+import { goAgents, integrationCases, rustAgents, rustGroups } from "./ci-config.mjs";
 import { cargoMetadata, changedPaths, planCi } from "./ci-plan.mjs";
 import { rustCommand } from "./ci-rust.mjs";
 import { gateFailures } from "./ci-gate.mjs";
@@ -261,7 +261,7 @@ for (const file of [
     assert.deepEqual(groups(result), ["workspace"]);
     assert.equal(result.rust_full, true);
     assert.equal(result.agent_go.include.length, goAgents.length);
-    assert.equal(result.agent_rust.include.length, 2);
+    assert.equal(result.agent_rust.include.length, rustAgents.length);
     assert.equal(result.agent_integration.include.length, 16);
     assert.equal(result.agent_java, true);
     assert.equal(result.duckdb_windows, true);
@@ -288,7 +288,7 @@ test("unrelated docs skip Rust and Agents without inventing a matrix row", () =>
   assert.deepEqual(result.rust_matrix, { include: [] });
 });
 
-for (const driver of ["duckdb", "tdengine", ...goAgents.map((entry) => entry.driver)]) {
+for (const driver of [...rustAgents, ...goAgents.map((entry) => entry.driver)]) {
   test(`native ${driver} changes only select their Agent tests and live cases`, () => {
     const result = plan([`agents/drivers/${driver}/source`], { agentsChanged: true });
     assert.equal(result.rust, false);

@@ -42,6 +42,27 @@ description: Frequently asked questions about DBX, including where connection da
   <p>See the [Data Security Upgrade and Migration guide](/en/docs/data-security-migration) before upgrading an existing installation.</p>
 </Accordions>
 
+## NVIDIA acceleration and startup recovery on Linux
+
+On native Wayland, DBX tries GPU acceleration with a usable NVIDIA render device, driver 555 or later and WebKitGTK 2.52.6 or later. AppImages, known affected distribution builds and NVIDIA setups with an unknown device or version keep compatibility mode. Existing protections for Nouveau, software rendering and affected AMD devices still apply.
+
+On hybrid laptops, NVIDIA can drive the display while Intel or AMD renders the page. DBX handles NVIDIA explicit sync separately. WebKitGTK normally chooses between DMA-BUF and shared memory (SHM) for buffer transport. GPU rendering can work with SHM, though forcing SHM can change which GPU renders the page.
+
+If GTK falls back to X11 during an automatic NVIDIA acceleration attempt, DBX restarts in compatibility mode. If that restart fails, DBX starts directly in compatibility mode the next time it uses the same display connection. DBX reassesses acceleration when the Wayland connection returns.
+
+On Wayland, an automatic acceleration attempt can fail if DBX exits abnormally before the main window stabilizes. DBX then uses compatibility mode on the next launch with the same configuration. DBX reassesses the setup when the render device, GPU driving the display, desktop environment, driver or WebKitGTK build changes. Switching ports on the same GPU alone does not trigger a retry.
+
+Quit DBX completely, including its tray process, then choose one of these commands. A retry applies only to this launch. If GTK falls back to X11, DBX keeps any previous crash record. Run the retry command again on Wayland.
+
+| Goal | Command |
+| --- | --- |
+| Retry automatic acceleration and clear the fallback after a stable start | `DBX_LINUX_GPU_RETRY=1 dbx` |
+| Use compatibility mode for a black or blank window | `WEBKIT_DISABLE_DMABUF_RENDERER=1 dbx` |
+| Allow acceleration with the NVIDIA explicit sync workaround | `WEBKIT_DISABLE_DMABUF_RENDERER=0 __NV_DISABLE_EXPLICIT_SYNC=1 dbx` |
+| Allow acceleration with SHM transport only | `WEBKIT_DISABLE_DMABUF_RENDERER=0 WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 dbx` |
+
+DBX respects WebKitGTK and NVIDIA environment variables set by you or your package launcher. Setting `WEBKIT_DISABLE_DMABUF_RENDERER` bypasses automatic recovery for that launch. With `0`, your distribution may still select SHM. Include the terminal's `[GPU]` and `[WINDOW]` lines in bug reports.
+
 ## Linux Window Flickering or Missing Content
 
 The Linux main window draws a rounded, shadowed floating frame on GNOME in a Wayland session when a compositing manager is running. GNOME on X11 ("GNOME on Xorg") and other desktops (KDE, XFCE, Cinnamon, ...) use an opaque background by default to avoid transparent-window compositing problems with some graphics driver and WebKitGTK combinations. Neither mode disables GPU acceleration or changes the Wayland/X11 backend.
@@ -54,7 +75,9 @@ Environment overrides take priority over the setting. To force the floating fram
 DBX_LINUX_FLOATING_FRAME=1 dbx
 ```
 
-To force the opaque window on GNOME Wayland, for example if you see flickering, missing content or redraws only after resizing, quit DBX completely, including its tray process, and restart with `DBX_LINUX_FLOATING_FRAME=0 dbx`. The frame is never used without a compositing manager. For AppImage installations, replace `dbx` with the actual AppImage path.
+To force the opaque window on GNOME Wayland, for example if you see flickering, missing content or redraws only after resizing, quit DBX completely, including its tray process, and restart with `DBX_LINUX_FLOATING_FRAME=0 dbx`. The frame is never used without a compositing manager, and never when WebKitGTK runs without its DMABuf renderer (`WEBKIT_DISABLE_DMABUF_RENDERER` set to anything other than `0`, whether by you, by a package wrapper such as the FlatPark Flatpak, or by DBX's own NVIDIA, Nouveau, virtual-GPU and AppImage workarounds): on that rendering path a transparent window only repaints damaged regions, so the UI flickers or collapses to a strip. For AppImage installations, replace `dbx` with the actual AppImage path. For the Flatpak, use `flatpak override --user --env=DBX_LINUX_FLOATING_FRAME=0 com.dbxio.dbx` instead of a shell variable.
+
+DBX prints how it built the window to the terminal at startup: `[WINDOW] Linux main window compositing=…; native_wayland=…; dmabuf_renderer_disabled=…; floating_frame=…`. Include that line in bug reports.
 
 If the default opaque window still has problems, include the DBX version, installation format, KDE/Plasma version, Wayland/X11 session type, graphics hardware and driver details, and system WebKitGTK version in your report.
 

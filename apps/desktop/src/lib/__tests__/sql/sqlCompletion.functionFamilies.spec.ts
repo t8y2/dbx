@@ -101,21 +101,208 @@ describe("SQL function completion across dialects", () => {
     expect(mysqlFunctions).not.toContain("TO_CHAR");
     expect(mysqlFunctions).not.toContain("DATE_TRUNC");
     expect(mysqlFunctions).not.toContain("GET_JSON_OBJECT");
+    expect(mysqlFunctions).not.toContain("SUBSTRING_REGEXPR");
+    expect(mysqlFunctions).not.toContain("DAYS_BETWEEN");
 
     const oracleFunctions = functionLabels("oracle");
     expect(oracleFunctions).not.toContain("IFNULL");
     expect(oracleFunctions).not.toContain("DATE_FORMAT");
     expect(oracleFunctions).not.toContain("GROUP_CONCAT");
     expect(oracleFunctions).not.toContain("STRFTIME");
+    expect(oracleFunctions).not.toContain("SUBSTRING_REGEXPR");
 
     const postgresFunctions = functionLabels("postgres");
     expect(postgresFunctions).not.toContain("NVL");
     expect(postgresFunctions).not.toContain("IFNULL");
     expect(postgresFunctions).not.toContain("GET_JSON_OBJECT");
+    expect(postgresFunctions).not.toContain("SUBSTRING_REGEXPR");
 
     const trinoFunctions = functionLabels("trino");
     expect(trinoFunctions).not.toContain("NVL");
     expect(trinoFunctions).not.toContain("GET_JSON_OBJECT");
+
+    const saphanaFunctions = functionLabels("saphana");
+    expect(saphanaFunctions).not.toContain("NVL");
+    expect(saphanaFunctions).not.toContain("DATE_FORMAT");
+    expect(saphanaFunctions).not.toContain("GROUP_CONCAT");
+    expect(saphanaFunctions).not.toContain("GET_JSON_OBJECT");
+  });
+
+  it("offers SAP HANA built-in functions and regex/SQL templates (#16951)", () => {
+    expect(functionItem("SUBSTRING_REGEXPR", "saphana")).toMatchObject({
+      type: "function",
+      apply: "SUBSTRING_REGEXPR(${pattern} IN ${string})",
+    });
+    expect(functionItem("LOCATE_REGEXPR", "saphana")).toMatchObject({
+      type: "function",
+      apply: "LOCATE_REGEXPR(${pattern} IN ${string})",
+    });
+    expect(functionItem("OCCURRENCES_REGEXPR", "saphana")).toMatchObject({
+      type: "function",
+      apply: "OCCURRENCES_REGEXPR(${pattern} IN ${string})",
+    });
+    expect(functionItem("REPLACE_REGEXPR", "saphana")).toMatchObject({
+      type: "function",
+      apply: "REPLACE_REGEXPR(${pattern} IN ${string} WITH ${replacement})",
+    });
+    expect(functionItem("EXTRACT", "saphana")?.apply).toBe("EXTRACT(${datetime_part} FROM ${datetime})");
+    expect(functionItem("PERCENTILE_CONT", "saphana")?.apply).toBe("PERCENTILE_CONT(${fraction}) WITHIN GROUP (ORDER BY ${expression})");
+
+    for (const name of ["ADD_DAYS", "DAYS_BETWEEN", "WORKDAYS_BETWEEN", "SUBSTR_AFTER", "SUBSTR_BEFORE", "CONCAT_NAZ", "MAP", "NDIV0", "TO_NVARCHAR", "TO_SECONDDATE", "STRING_AGG", "HASH_SHA256", "UTCTOLOCAL", "JSON_VALUE"]) {
+      expect(functionItem(name, "saphana"), name).toMatchObject({ type: "function", apply: expect.stringContaining(`${name}(`) });
+    }
+
+    const lowerItems = buildSqlCompletionItems("SELECT substring_reg", "SELECT substring_reg".length, {
+      databaseType: "saphana",
+      tables: [],
+      columnsByTable: new Map(),
+      keywordCase: "lower",
+      functionCase: "lower",
+    });
+    expect(lowerItems.find((item) => item.label === "substring_regexpr")?.apply).toBe("substring_regexpr(${pattern} in ${string})");
+
+    const noParamsItems = buildSqlCompletionItems("SELECT SUBSTRING_REG", "SELECT SUBSTRING_REG".length, {
+      databaseType: "saphana",
+      tables: [],
+      columnsByTable: new Map(),
+      functionCompletionIncludeParams: false,
+    });
+    expect(noParamsItems.find((item) => item.label === "SUBSTRING_REGEXPR")?.apply).toBe("SUBSTRING_REGEXPR(${})");
+
+    const callSql = "SELECT SUBSTRING_REGEXPR(";
+    expect(getSqlFunctionSignatureHelp(callSql, callSql.length, "saphana")?.parameters).toEqual(["pattern IN string"]);
+    expect(getSqlFunctionSignatureHelp(callSql, callSql.length, "mysql")).toBeNull();
+
+    const sysValueItems = buildSqlCompletionItems("SELECT CURRENT_UTC", "SELECT CURRENT_UTC".length, {
+      databaseType: "saphana",
+      tables: [],
+      columnsByTable: new Map(),
+    });
+    const utcTs = sysValueItems.find((item) => item.label === "CURRENT_UTCTIMESTAMP");
+    expect(utcTs).toMatchObject({ type: "keyword" });
+    expect((utcTs?.apply ?? utcTs?.label ?? "").includes("(")).toBe(false);
+  });
+
+  it("offers MySQL 8 window, JSON, and common functions (#16951)", () => {
+    const cumeItems = completionItems("CUME_D", "mysql");
+    expect(cumeItems.find((item) => item.label === "CUME_DIST")).toMatchObject({
+      type: "function",
+      detail: "window function",
+      apply: "CUME_DIST() OVER (PARTITION BY ${col} ORDER BY ${col})",
+    });
+    expect(completionItems("PERCENT_R", "mysql").find((item) => item.label === "PERCENT_RANK")).toMatchObject({
+      type: "function",
+      detail: "window function",
+      apply: "PERCENT_RANK() OVER (PARTITION BY ${col} ORDER BY ${col})",
+    });
+    expect(completionItems("NTH_V", "mysql").find((item) => item.label === "NTH_VALUE")).toMatchObject({
+      type: "function",
+      detail: "window function",
+      apply: "NTH_VALUE(${expr}, ${n}) OVER (PARTITION BY ${col} ORDER BY ${col})",
+    });
+    expect(completionItems("CUME_D", "saphana").find((item) => item.label === "CUME_DIST")?.apply).toBe("CUME_DIST() OVER (PARTITION BY ${col} ORDER BY ${col})");
+
+    const nthCall = "SELECT NTH_VALUE(salary, ";
+    expect(getSqlFunctionSignatureHelp(nthCall, nthCall.length, "mysql")).toMatchObject({
+      name: "NTH_VALUE",
+      parameters: ["expr", "n"],
+      activeParameter: 1,
+    });
+
+    for (const name of [
+      "JSON_VALUE",
+      "JSON_ARRAYAGG",
+      "JSON_OBJECTAGG",
+      "JSON_MERGE_PATCH",
+      "JSON_OVERLAPS",
+      "JSON_PRETTY",
+      "JSON_SCHEMA_VALID",
+      "JSON_SEARCH",
+      "JSON_VALID",
+      "ANY_VALUE",
+      "GROUPING",
+      "UUID_TO_BIN",
+      "BIN_TO_UUID",
+      "TO_BASE64",
+      "FROM_BASE64",
+      "ORD",
+      "CRC32",
+      "STDDEV_SAMP",
+      "FORMAT",
+      "SPACE",
+    ]) {
+      expect(functionItem(name, "mysql"), name).toMatchObject({ type: "function", apply: expect.stringContaining(`${name}(`) });
+    }
+  });
+
+  it.each(["saphana", "mysql"] as const)("offers table-valued JSON_TABLE template in FROM/JOIN contexts for %s (#16951)", (databaseType) => {
+    for (const sql of ["SELECT * FROM json_t", "SELECT * FROM users JOIN json_t", "SELECT * FROM users, json_t"]) {
+      const items = buildSqlCompletionItems(sql, sql.length, { databaseType, tables: [], columnsByTable: new Map() });
+      expect(
+        items.find((item) => item.label === "JSON_TABLE"),
+        sql,
+      ).toMatchObject({
+        type: "function",
+        detail: "JSON to relational rows",
+        apply: "JSON_TABLE(${expr}, ${path} COLUMNS (${column} ${type} PATH ${column_path}))",
+      });
+    }
+
+    const lowerItems = buildSqlCompletionItems("SELECT * FROM json_t", "SELECT * FROM json_t".length, {
+      databaseType,
+      tables: [],
+      columnsByTable: new Map(),
+      keywordCase: "lower",
+      functionCase: "lower",
+    });
+    expect(lowerItems.find((item) => item.label === "json_table")?.apply).toBe("json_table(${expr}, ${path} columns (${column} ${type} path ${column_path}))");
+
+    const noParamsItems = buildSqlCompletionItems("SELECT * FROM json_t", "SELECT * FROM json_t".length, {
+      databaseType,
+      tables: [],
+      columnsByTable: new Map(),
+      functionCompletionIncludeParams: false,
+    });
+    expect(noParamsItems.find((item) => item.label === "JSON_TABLE")?.apply).toBe("JSON_TABLE(${})");
+
+    const beforeParen = "SELECT * FROM json_t()";
+    const beforeParenItems = buildSqlCompletionItems(beforeParen, "SELECT * FROM json_t".length, {
+      databaseType,
+      tables: [],
+      columnsByTable: new Map(),
+    });
+    expect(beforeParenItems.find((item) => item.label === "JSON_TABLE")?.apply).toBe("JSON_TABLE");
+
+    const emptyFromItems = buildSqlCompletionItems("SELECT * FROM ", "SELECT * FROM ".length, {
+      databaseType,
+      tables: [{ name: "orders", type: "table" }],
+      columnsByTable: new Map(),
+    });
+    expect(emptyFromItems.findIndex((item) => item.label === "orders")).toBeLessThan(emptyFromItems.findIndex((item) => item.label === "JSON_TABLE"));
+
+    // Only offered in unqualified SELECT FROM/JOIN row-source slots
+    for (const nonFromSql of ["SELECT json_t", "SELECT * FROM mydb.json_t", "UPDATE json_t", "DELETE FROM json_t"]) {
+      const items = buildSqlCompletionItems(nonFromSql, nonFromSql.length, { databaseType, tables: [], columnsByTable: new Map() });
+      expect(
+        items.some((item) => item.label === "JSON_TABLE"),
+        nonFromSql,
+      ).toBe(false);
+    }
+
+    const sigSql = "SELECT * FROM JSON_TABLE(doc, ";
+    expect(getSqlFunctionSignatureHelp(sigSql, sigSql.length, databaseType)).toMatchObject({
+      name: "JSON_TABLE",
+      activeParameter: 1,
+    });
+  });
+
+  it("does not expose MySQL/HANA JSON_TABLE in FROM for PostgreSQL", () => {
+    const items = buildSqlCompletionItems("SELECT * FROM json_t", "SELECT * FROM json_t".length, {
+      databaseType: "postgres",
+      tables: [],
+      columnsByTable: new Map(),
+    });
+    expect(items.some((item) => item.label === "JSON_TABLE")).toBe(false);
   });
 });
 

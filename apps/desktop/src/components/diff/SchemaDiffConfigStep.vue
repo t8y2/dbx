@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Label } from "@/components/ui/label";
@@ -51,6 +52,7 @@ const props = defineProps<{
   options: SchemaDiffCompareOptions;
   selectedTables?: string[];
   selectedRoutines?: string[];
+  additionalSchemas?: string[];
   tableListLoader: SchemaDiffTableListLoader;
   loading: boolean;
   recentConfigs: SchemaDiffConfig[];
@@ -79,6 +81,7 @@ const emit = defineEmits<{
   (e: "update:selectedRoutines", value?: string[]): void;
   (e: "update:routineSelection", value: { objectKinds: OracleRoutineKind[]; selectedObjects?: Pick<OracleRoutineIdentity, "name" | "kind">[] }): void;
   (e: "update:compareScope", value: { tables?: boolean; views?: boolean; functions?: boolean }): void;
+  (e: "update:additionalSchemas", value: string[]): void;
 }>();
 
 const sourceDatabases = ref<string[]>([]);
@@ -301,6 +304,34 @@ const sourceRoutineList = ref<string[]>([]);
 const targetRoutineList = ref<string[]>([]);
 const targetRoutineListLoaded = ref(false);
 const restrictRoutines = ref(false);
+
+// Pairs are matched by name, and object selections and mappings belong to the
+// chosen schema, so applying them to another schema would pair the wrong objects.
+const additionalSchemaOptions = computed(() => {
+  if (!isSchemaAware(sourceConfig.value?.db_type) || !isSchemaAware(targetConfig.value?.db_type)) return [];
+  if (restrictTables.value || restrictRoutines.value || props.selectedTables !== undefined || props.selectedRoutines !== undefined || props.options.selectedRoutineObjects !== undefined) return [];
+  if (props.options.tableMappings?.length || props.options.routineMappings?.length || props.options.fieldMappings?.length) return [];
+  const targetNames = new Set(targetSchemas.value);
+  return sourceSchemas.value.filter((schema) => targetNames.has(schema) && schema !== props.sourceSchema && schema !== props.targetSchema);
+});
+
+function pruneAdditionalSchemas() {
+  const selected = props.additionalSchemas ?? [];
+  const kept = selected.filter((schema) => additionalSchemaOptions.value.includes(schema));
+  if (kept.length !== selected.length) emit("update:additionalSchemas", kept);
+}
+
+watch(additionalSchemaOptions, () => {
+  // An empty list on a schema-aware endpoint usually means it is reloading, so keep the selection for now.
+  const reloading = (isSchemaAware(sourceConfig.value?.db_type) && !sourceSchemas.value.length) || (isSchemaAware(targetConfig.value?.db_type) && !targetSchemas.value.length);
+  if (!reloading) pruneAdditionalSchemas();
+});
+
+// Comparing must never include a schema the picker no longer offers.
+function handleCompareClick() {
+  pruneAdditionalSchemas();
+  emit("compare");
+}
 const localSelectedRoutines = ref<string[]>([]);
 const loadingRoutines = ref(false);
 type ProgramSelection = Pick<OracleRoutineIdentity, "name" | "kind">;
@@ -815,6 +846,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.database") }}</Label>
           <SearchableSelect
+            object-kind="DATABASE"
             :model-value="sourceDatabase"
             @update:model-value="(v: string) => $emit('update:sourceDatabase', v)"
             :options="sourceDatabases"
@@ -831,6 +863,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div v-if="isSchemaAware(sourceConfig?.db_type)" class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.schema") }}</Label>
           <SearchableSelect
+            object-kind="SCHEMA"
             :model-value="sourceSchema"
             @update:model-value="(v: string) => $emit('update:sourceSchema', v)"
             :options="sourceSchemas"
@@ -881,6 +914,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.database") }}</Label>
           <SearchableSelect
+            object-kind="DATABASE"
             :model-value="targetDatabase"
             @update:model-value="(v: string) => $emit('update:targetDatabase', v)"
             :options="targetDatabases"
@@ -897,6 +931,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div v-if="isSchemaAware(targetConfig?.db_type)" class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.schema") }}</Label>
           <SearchableSelect
+            object-kind="SCHEMA"
             :model-value="targetSchema"
             @update:model-value="(v: string) => $emit('update:targetSchema', v)"
             :options="targetSchemas"
@@ -927,6 +962,12 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Additional Schemas -->
+    <div v-if="additionalSchemaOptions.length" class="space-y-1.5 rounded-lg border bg-muted/20 p-3">
+      <TableMultiSelect object-kind="SCHEMA" :tables="additionalSchemaOptions" :model-value="additionalSchemas ?? []" :title="t('diff.additionalSchemas')" @update:model-value="$emit('update:additionalSchemas', $event)" />
+      <p class="text-[11px] text-muted-foreground">{{ t("diff.additionalSchemasHint") }}</p>
     </div>
 
     <!-- Comparison Scope -->
@@ -981,9 +1022,10 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
             </thead>
             <tbody>
               <tr v-for="match in tableMatches" :key="match.sourceTable" class="border-b last:border-b-0">
-                <td class="max-w-[220px] truncate px-2 py-1.5 font-mono" :title="match.sourceTable">{{ match.sourceTable }}</td>
+                <td class="max-w-[220px] truncate px-2 py-1.5 font-mono" :title="match.sourceTable"><ObjectIcon kind="TABLE" class="mr-1.5 inline-block" />{{ match.sourceTable }}</td>
                 <td class="px-2 py-1.5">
                   <SearchableSelect
+                    object-kind="TABLE"
                     :model-value="match.targetTable ?? ''"
                     @update:model-value="(value: string) => handleTableMappingUpdate(match.sourceTable, value)"
                     :options="targetTableOptions(match.sourceTable)"
@@ -1058,6 +1100,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
             :model-value="localSelectedRoutines"
             @update:model-value="handleUpdateSelectedRoutines"
             :tables="sourceRoutineList"
+            :kind-for-item="(key) => routineIdentities.source.value[key]?.kind ?? 'PROCEDURE'"
             :disabled="loadingRoutines"
             :labels="typedRoutines ? routineLabels : undefined"
             :title="t('diff.sourceRoutines')"
@@ -1176,7 +1219,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
           <span v-if="activeFieldMappings.length > 0" class="ml-1 inline-flex items-center justify-center rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">{{ activeFieldMappings.length }}</span>
         </Button>
       </div>
-      <Button size="sm" :disabled="!canCompare || loading" @click="$emit('compare')">
+      <Button size="sm" :disabled="!canCompare || loading" @click="handleCompareClick">
         <GitCompareArrows class="w-3.5 h-3.5 mr-1" />
         {{ loading ? t("common.loading") : t("diff.compare") }}
       </Button>

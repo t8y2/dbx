@@ -493,15 +493,15 @@ export function findNodePathForActiveTab(tab: QueryTab | undefined | null, treeN
 }
 
 export function findNodePathForTarget(target: ActiveTabSidebarTarget, treeNodes: readonly TreeNode[]): TreeNode[] | null {
-  return findPath(treeNodes, (node) => matchesTarget(node, target));
+  return findSidebarNodePath(treeNodes, (node) => matchesTarget(node, target));
 }
 
-function findPath(nodes: readonly TreeNode[], predicate: (node: TreeNode) => boolean, path: TreeNode[] = []): TreeNode[] | null {
+export function findSidebarNodePath(nodes: readonly TreeNode[], predicate: (node: TreeNode) => boolean, path: TreeNode[] = []): TreeNode[] | null {
   for (const node of nodes) {
     const currentPath = [...path, node];
     if (predicate(node)) return currentPath;
     if (node.children) {
-      const result = findPath(node.children, predicate, currentPath);
+      const result = findSidebarNodePath(node.children, predicate, currentPath);
       if (result) return result;
     }
   }

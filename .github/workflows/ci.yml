@@ -53,6 +53,17 @@ jobs:
       - name: Rebuild the docs export bundle
         run: pnpm build:docs-export
 
+      # The manifest records only source hashes and dependency versions, so it is
+      # byte-identical on every platform. Its sources all live under apps/desktop,
+      # which the Rust-gated `docs_export_bundle_is_current` test never sees on a
+      # frontend-only PR; gate here so such a PR cannot leave main stale.
+      - name: Check the docs export manifest is current
+        run: |
+          if ! git diff --exit-code -- crates/dbx-core/assets/docs-export.manifest.json; then
+            echo "::error file=crates/dbx-core/assets/docs-export.manifest.json::The docs export bundle is stale. Run 'pnpm build:docs-export' and commit crates/dbx-core/assets/."
+            exit 1
+          fi
+
       # continue-on-error for one cycle: every reproducibility observation
       # so far was same-platform, and this job is ubuntu-24.04 x86_64 like
       # every contributor's toolchain is lockfile-pinned to expect. If a
@@ -102,8 +113,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: frontend-test (${{ matrix.shard }}/2)
+        shard: [1, 2, 3, 4]
+    name: frontend-test (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@v7
 
@@ -123,10 +134,10 @@ jobs:
 
       - name: Run frontend test shard
         env:
-          VITEST_SHARD: ${{ matrix.shard }}/2
+          VITEST_SHARD: ${{ matrix.shard }}/4
         run: >-
           pnpm exec vitest run
-          --shard=${{ matrix.shard }}/2
+          --shard=${{ matrix.shard }}/4
           --reporter=default
           --reporter=github-actions
           --reporter=./.github/scripts/ci-vitest-file-timing-reporter.mjs
@@ -238,7 +249,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.97.1
 
       - name: Install nextest
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.137
 
@@ -675,7 +686,12 @@ jobs:
 
       - name: Build DBX for Windows 7
         shell: pwsh
+        env:
+          # Keep LLVM code generation within the hosted runner's memory budget.
+          CARGO_BUILD_JOBS: "1"
         run: |
+          # Limit memory within the rustc process as well as across Cargo jobs.
+          $env:RUSTFLAGS += " -C debuginfo=0 -Z unstable-options --jobs-backend=1"
           $env:TAURI_CONFIG = Get-Content src-tauri/tauri.webview2-win7-fixed.conf.json -Raw
           cargo -Z host-config -Z target-applies-to-host -Z build-std=std,panic_abort `
             --config .github/fixtures/win7-host-repro-config.toml `
@@ -1013,10 +1029,11 @@ jobs:
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
       CARGO_INCREMENTAL: "0"
-      # Test binaries default to full debug info; the workspace-wide test build
-      # then fills the runner disk during linking (mold: failed to write).
-      # Backtraces stay usable via the minimal line tables.
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+      # Nextest links every workspace test binary before running any tests.
+      # Omit line tables and strip native dependency debug sections for this group.
+      RUSTFLAGS: ${{ matrix.group == 'workspace' && '-C debuginfo=0' || '-C debuginfo=line-tables-only' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.group == 'workspace' && '0' || 'line-tables-only' }}
+      CARGO_PROFILE_TEST_STRIP: ${{ matrix.group == 'workspace' && 'debuginfo' || 'none' }}
       # Deep async export tests exceed the Rust test harness's default thread stack on Linux.
       RUST_MIN_STACK: 8388608
       RUSTC_WRAPPER: sccache
@@ -1110,7 +1127,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install nextest
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.137
 
@@ -1118,6 +1135,17 @@ jobs:
       # test-binary linking dominates this job and sccache cannot cache links.
       - name: Nextest
         run: |-
+          if [[ "$RUST_TEST_GROUP" == "workspace" ]]; then
+            export CARGO_BUILD_JOBS=2
+          elif [[ "$RUST_TEST_GROUP" == "application" ]]; then
+            export CARGO_BUILD_JOBS=3
+          fi
+          if [[ "$RUST_TEST_GROUP" == "workspace" || "$RUST_TEST_GROUP" == "application" ]]; then
+            echo "Cargo build jobs: $CARGO_BUILD_JOBS"
+            python3 -u .github/scripts/ci-runner-resources.py "$$" &
+            monitor_pid=$!
+            trap 'kill "$monitor_pid" 2>/dev/null || true; wait "$monitor_pid" 2>/dev/null || true' EXIT
+          fi
           mold -run node .github/scripts/ci-rust.mjs test "$RUST_TEST_GROUP" "$RUST_FEATURE_MODE"
 
       - name: Rust doc tests
@@ -1187,7 +1215,7 @@ jobs:
         run: python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh
 
       - name: JDBC response recovery tests
-        run: bash ./plugins/jdbc/gradlew -p plugins/jdbc --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
+        run: python3 .github/scripts/ci-gradle.py jdbc-test -- ./gradlew --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
 
   offline-jdbc-release:
     needs: changes
@@ -1303,6 +1331,7 @@ jobs:
               - 'packages/**'
               - 'pnpm-lock.yaml'
               - 'package.json'
+              - 'patches/**'
               - '.oxfmtrc.json'
               - 'scripts/run-check.mjs'
               - 'crates/dbx-core/src/**'
@@ -1372,6 +1401,7 @@ jobs:
               - 'packages/**/package.json'
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
+              - 'patches/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'crates/**/Cargo.toml'
@@ -1382,14 +1412,15 @@ jobs:
               - '.github/workflows/update-nix-pnpm-hash.yml'
             github_scripts:
               - '.github/scripts/**'
+              # i18n-autofill.test.mjs checks its target locales against supportedLocales.
+              - 'apps/desktop/src/i18n/index.ts'
               - 'docs/scripts/contributor-snapshot.mjs'
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'
               - '.github/workflows/contributors.yml'
-              - '.github/workflows/issue-claim.yml'
+              - '.github/workflows/issue-automation.yml'
               - '.github/workflows/notify.yml'
               - '.github/workflows/plugin-dev-host.yml'
-              - '.github/workflows/spam-comment-guard.yml'
               - '.github/workflows/mcp-release.yml'
               - '.github/workflows/publish-packages.yml'
               - '.github/workflows/plugin-release-reusable.yml'
@@ -1580,7 +1611,7 @@ jobs:
           cache-on-failure: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install nextest
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.137
       # mold -run wraps the whole process tree (see the packages job note);
@@ -1594,6 +1625,9 @@ jobs:
       - name: TDengine native agent build
         if: matrix.driver == 'tdengine'
         run: mold -run cargo build --manifest-path drivers/tdengine/Cargo.toml --locked --release --bin dbx-tdengine-driver
+      - name: CnosDB native agent build
+        if: matrix.driver == 'cnosdb'
+        run: mold -run cargo build --manifest-path drivers/cnosdb/Cargo.toml --locked --release --bin dbx-cnosdb-driver
       - name: Upload Rust Cargo timings
         if: always() && !cancelled()
         uses: actions/upload-artifact@v6
@@ -1640,6 +1674,38 @@ jobs:
       - name: Test Neo4j Windows-compatible build
         if: matrix.driver == 'neo4j-go'
         run: bash drivers/neo4j-go/build-windows-legacy.sh "$RUNNER_TEMP/dbx-agent-neo4j-windows-x64.exe"
+      - name: Setup Oracle Windows-compatible Go
+        if: matrix.driver == 'oracle-go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.20.14"
+          cache-dependency-path: agents/drivers/oracle-go/go.sum
+      - name: Test Oracle Windows-compatible thin build
+        if: matrix.driver == 'oracle-go'
+        run: |
+          cd drivers/oracle-go
+          export GOTOOLCHAIN=local
+          go test -mod=readonly ./...
+          output="$RUNNER_TEMP/dbx-agent-oracle-windows-x64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
+          go version -m "$output" | tee "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
+          grep -q ': go1\.20\.14$' "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
+      - name: Setup Hive Windows-compatible Go
+        if: matrix.driver == 'hive-go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.20.14"
+          cache-dependency-path: agents/drivers/hive-go/go.sum
+      - name: Test Hive Windows-compatible native build
+        if: matrix.driver == 'hive-go'
+        run: |
+          cd drivers/hive-go
+          export GOTOOLCHAIN=local
+          go test -mod=readonly ./...
+          output="$RUNNER_TEMP/dbx-agent-hive-windows-x64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
+          go version -m "$output" | tee "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
+          grep -q ': go1\.20\.14$' "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -1689,7 +1755,7 @@ jobs:
         if: matrix.driver == 'tdengine'
       - name: Install nextest
         if: matrix.driver == 'tdengine'
-        uses: taiki-e/install-action@1e29709c0ec63babbe8f266397a465f29a825f91 # v2.87.31
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.137
       - name: TDengine Rust cache

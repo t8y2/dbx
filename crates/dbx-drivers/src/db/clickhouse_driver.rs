@@ -209,10 +209,15 @@ fn append_extra_params(url: &mut String, extra_params: Option<&str>) {
     }
 }
 
+/// The connection test sends `SELECT 1` in a POST body, as every query does. Some proxies in
+/// front of ClickHouse reset a GET query while passing the same POST (#15642).
+const CONNECTION_TEST_SQL: &str = "SELECT 1";
+
 fn build_connection_test_url(base_url: &str, extra_params: Option<&str>) -> String {
-    let mut url = format!("{}/?query=SELECT%201", base_url);
-    append_extra_params(&mut url, extra_params);
-    url
+    match extra_params.filter(|params| !params.is_empty()) {
+        Some(params) => format!("{base_url}/?{params}"),
+        None => format!("{base_url}/"),
+    }
 }
 
 #[derive(Default)]
@@ -654,7 +659,7 @@ fn request_error_detail(error: &reqwest::Error) -> String {
 
 pub async fn test_connection(client: &ChClient, timeout: Duration) -> Result<(), String> {
     let url = build_connection_test_url(&client.base_url, client.extra_params.as_deref());
-    let req = build_request(client, client.http.get(&url));
+    let req = build_request(client, client.http.post(&url).body(CONNECTION_TEST_SQL));
     let resp = with_connection_timeout("ClickHouse", timeout, async {
         req.send().await.map_err(|e| format!("ClickHouse connection failed: {}", request_error_detail(&e)))
     })
@@ -880,11 +885,19 @@ pub async fn execute_query_with_max_rows(
     let start = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
 
-    // WITH can prefix INSERT as well as SELECT; successful writes return no JSON result set.
-    let is_cte_write = starts_with_executable_sql_keyword(sql, &["WITH"])
-        && classify_sql_risk_for_database(sql, DatabaseType::ClickHouse).is_ok_and(|risk| risk != SqlRisk::ReadOnly);
-    if !is_cte_write && starts_with_executable_sql_keyword(sql, &["SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "WITH"]) {
-        let result = ch_query_with_limit(client, sql, Some(database), QueryResultLimit::Limited(row_limit + 1)).await?;
+    if starts_with_executable_sql_keyword(sql, &["SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "WITH"]) {
+        // WITH can prefix INSERT, which returns an empty response. The risk
+        // fallback can also flag valid ClickHouse SELECTs (e.g. merge() with a
+        // scalar WITH alias). Stream ambiguous statements once: an empty body
+        // is valid, and result sets still get a client-side row limit.
+        let ambiguous_with = starts_with_executable_sql_keyword(sql, &["WITH"])
+            && classify_sql_risk_for_database(sql, DatabaseType::ClickHouse)
+                .is_ok_and(|risk| risk != SqlRisk::ReadOnly);
+        let result = if ambiguous_with {
+            ch_query_with_client_limit(client, sql, Some(database), row_limit + 1).await?
+        } else {
+            ch_query_with_limit(client, sql, Some(database), QueryResultLimit::Limited(row_limit + 1)).await?
+        };
         Ok(limited_query_result(result, start.elapsed().as_millis(), Some(row_limit)))
     } else {
         let url = build_query_url(
@@ -941,6 +954,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn connection_test_sends_select_1_as_a_post_body() {
+        // The reporter's proxy reset a GET query while it passed the same query as POST (#15642).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            // Like that proxy, close a GET without an answer.
+            if request.starts_with("POST ") {
+                write_http_response(&mut socket, "200 OK", "1\n").await;
+            }
+            request
+        });
+        let client =
+            ChClient::new_with_ca_cert(&format!("http://{address}"), None, None, None, None, Duration::from_secs(2))
+                .unwrap();
+        let result = test_connection(&client, Duration::from_secs(2)).await;
+        let request = server.await.unwrap();
+        assert!(request.starts_with("POST / HTTP/1.1\r\n"), "got: {request}");
+        assert!(request.ends_with("\r\n\r\nSELECT 1"), "got: {request}");
+        result.expect("a POST connection test passes where GET is reset");
+    }
 
     async fn read_http_request<Stream: tokio::io::AsyncRead + Unpin>(socket: &mut Stream) -> String {
         use tokio::io::AsyncReadExt;
@@ -1259,6 +1296,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn scalar_with_merge_table_function_preserves_streamed_results() {
+        let sql = "WITH 'default' AS db_name, arrayDistinct([610, 611, 612]) AS target_dc_ids \
+                   SELECT target_dc_id AS eid, counts[target_dc_id] AS total \
+                   FROM (SELECT sumMap(map(toUInt64(number), toUInt64(1))) AS counts \
+                   FROM merge(db_name, '^test_table$')) ARRAY JOIN target_dc_ids AS target_dc_id";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            write_http_response(
+                &mut socket,
+                "200 OK",
+                "[\"eid\",\"total\"]\n[\"UInt16\",\"UInt64\"]\n[610,17]\n[611,2]\n[612,0]\n",
+            )
+            .await;
+            request
+        });
+        let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+        let result = execute_query_with_max_rows(&client, "default", sql, Some(1)).await.unwrap();
+        let request = server.await.unwrap();
+
+        assert_eq!(result.columns, ["eid", "total"]);
+        assert_eq!(result.column_types, ["UInt16", "UInt64"]);
+        assert_eq!(result.rows, [vec![serde_json::json!(610), serde_json::json!(17)]]);
+        assert!(result.truncated);
+        let target = request.lines().next().unwrap();
+        assert!(target.contains("default_format=JSONCompactEachRowWithNamesAndTypes"));
+        assert!(!target.contains("max_result_rows"));
+        assert!(request.ends_with(sql));
+    }
+
     #[test]
     fn query_url_for_result_sets_adds_row_limit_break_settings() {
         let url = build_query_url(
@@ -1392,7 +1462,7 @@ mod tests {
         );
         assert_eq!(
             build_connection_test_url(&client.base_url, client.extra_params.as_deref()),
-            "http://localhost:8123/?query=SELECT%201&dialect_type=ANSI&unknown_setting=1"
+            "http://localhost:8123/?dialect_type=ANSI&unknown_setting=1"
         );
         assert_eq!(
             build_query_url_with_format(

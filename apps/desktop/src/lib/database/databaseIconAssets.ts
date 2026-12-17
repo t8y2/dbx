@@ -11,6 +11,7 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   turso: "turso.png",
   cloudflare_d1: "cloudflare-d1",
   redis: "redis",
+  valkey: "valkey",
   mongodb: "mongodb",
   mongodb_legacy: "mongodb",
   dynamodb: "dynamodb",

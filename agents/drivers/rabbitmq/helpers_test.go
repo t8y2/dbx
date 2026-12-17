@@ -336,6 +336,9 @@ func TestAMQPErrorMapping(t *testing.T) {
 		{406, "PRECONDITION_FAILED - inequivalent arg 'durable' for queue 'q1' in vhost '/'", "Queue 'q1' already exists"},
 		{406, "PRECONDITION_FAILED - inequivalent arg 'type' for exchange 'events' in vhost '/'", "Exchange 'events' already exists"},
 		{403, "ACCESS_REFUSED - access to queue 'q1' refused", "Access to 'q1' was refused"},
+		{540, "NOT_IMPLEMENTED - basic.get is not supported on stream queues", "Unsupported queue type: The queue is a RabbitMQ stream queue"},
+		{540, "NOT_IMPLEMENTED - queue 'events-stream' in vhost '/' does not support basic.get (stream)", "Unsupported queue type: Queue 'events-stream' is a RabbitMQ stream queue"},
+		{540, "NOT_IMPLEMENTED - unsupported method", "Operation not supported by RabbitMQ: NOT_IMPLEMENTED - unsupported method"},
 	}
 	for _, test := range tests {
 		if got := mapAMQPError(test.code, test.text); !strings.Contains(got, test.want) {

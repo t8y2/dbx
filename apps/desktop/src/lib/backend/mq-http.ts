@@ -3,6 +3,7 @@ import { apiUrl } from "@/lib/common/webPath";
 import type {
   MqClusterInfo,
   ClusterInfo,
+  KafkaBrokerConfig,
   TenantInfo,
   TenantConfig,
   NamespaceRef,
@@ -220,6 +221,10 @@ export async function mqGetTopicStats(connectionId: string, topic: TopicRef): Pr
   return post("/api/mq/topics/stats", { connectionId, topic });
 }
 
+export async function mqGetTopicMessageCounts(connectionId: string, topicNames: string[]): Promise<Record<string, number>> {
+  return post("/api/mq/topics/message-counts", { connectionId, topicNames });
+}
+
 export async function mqGetTopicInternalStats(connectionId: string, topic: TopicRef): Promise<unknown> {
   return post("/api/mq/topics/internal-stats", { connectionId, topic });
 }
@@ -334,6 +339,10 @@ export async function mqAlterConsumerGroupConfig(connectionId: string, groupId: 
 
 export async function mqGetClusterInfo(connectionId: string): Promise<ClusterInfo> {
   return post("/api/mq/monitoring/cluster-info", { connectionId });
+}
+
+export async function mqGetBrokerConfig(connectionId: string, brokerId: number): Promise<KafkaBrokerConfig> {
+  return post("/api/mq/monitoring/broker-config", { connectionId, brokerId });
 }
 
 export async function mqGetTopicRoute(connectionId: string, topic: TopicRef): Promise<unknown> {

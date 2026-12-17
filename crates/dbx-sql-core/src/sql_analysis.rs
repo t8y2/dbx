@@ -266,7 +266,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
                 unknown_qualifiers: vec![],
             });
         }
-        Err(error) => match oracle_admin_ddl_gap_statements(dialect, &parser_sql) {
+        Err(error) => match oracle_ddl_gap_statements(normalized_dialect.id, &parser_sql) {
             Some(statements) => statements,
             None => return Err(error.to_string()),
         },
@@ -304,9 +304,8 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
     Ok(analysis)
 }
 
-/// sqlparser 0.62 does not implement MySQL's ALTER TABLE COMMENT table option.
-/// Validate only that complete statement form, then leave all other statements
-/// to the normal parser. Original token spans (including later statements) survive.
+/// Recover MySQL syntax gaps after normal parsing fails. Keep original token
+/// spans so diagnostics still point into the user's unchanged SQL.
 fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
     let dialect = MySqlDialect {};
     match Parser::parse_sql(&dialect, sql) {
@@ -326,6 +325,13 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
                     changed = true;
                 } else if is_mysql_table_comment(statement) {
                     changed = true;
+                } else if let Some(comma) = mysql_update_table_list_separator(statement) {
+                    remaining.extend_from_slice(&statement[..comma]);
+                    // The parser's UPDATE ... FROM ... SET grammar can validate a
+                    // comma-separated table list. This token is for diagnostics only.
+                    remaining.push(TokenWithSpan::new(Token::make_keyword("FROM"), statement[comma].span));
+                    remaining.extend_from_slice(&statement[comma + 1..]);
+                    changed = true;
                 } else {
                     remaining.extend_from_slice(statement);
                 }
@@ -340,6 +346,49 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
             Parser::new(&dialect).with_tokens_with_locations(remaining).parse_statements()
         }
     }
+}
+
+fn mysql_update_table_list_separator(tokens: &[TokenWithSpan]) -> Option<usize> {
+    let first = next_significant_token_index(tokens, 0)?;
+    if !matches!(unquoted_token_keyword(&tokens[first]), Some(Keyword::UPDATE | Keyword::WITH)) {
+        return None;
+    }
+
+    let mut parser = Parser::new(&MySqlDialect {}).with_tokens_with_locations(tokens.to_vec());
+    if parser.parse_keyword(Keyword::WITH) {
+        let _ = parser.parse_keyword(Keyword::RECURSIVE);
+        parser.parse_comma_separated(Parser::parse_cte).ok()?;
+    }
+    if !parser.parse_keyword(Keyword::UPDATE) {
+        return None;
+    }
+    parser.parse_table_and_joins().ok()?;
+    let separator = parser.peek_token_ref();
+    if separator.token != Token::Comma {
+        return None;
+    }
+    let comma_index = tokens.iter().position(|token| token.span == separator.span)?;
+    // Only a real table-list separator is rewritten. A stray comma before SET,
+    // FROM or WHERE stays a syntax error instead of becoming a valid statement.
+    let next = next_significant_token_index(tokens, comma_index + 1)?;
+    if matches!(
+        unquoted_token_keyword(&tokens[next]),
+        Some(
+            Keyword::SET
+                | Keyword::FROM
+                | Keyword::WHERE
+                | Keyword::JOIN
+                | Keyword::INNER
+                | Keyword::LEFT
+                | Keyword::RIGHT
+                | Keyword::CROSS
+                | Keyword::STRAIGHT_JOIN
+        )
+    ) || tokens[next].token == Token::Comma
+    {
+        return None;
+    }
+    Some(comma_index)
 }
 
 fn strip_mysql_table_comment_if_parseable(tokens: &[TokenWithSpan]) -> Option<Vec<TokenWithSpan>> {
@@ -1184,51 +1233,45 @@ fn starts_with_duckdb_parser_gap_sql(sql: &str) -> bool {
         && starts_with_executable_sql_keyword(sql, &["FROM", "SUMMARIZE", "SUMMARISE", "PIVOT", "UNPIVOT"])
 }
 
-/// Oracle-compatible dialects whose statements the analyzer parses with sqlparser's
-/// generic dialect. Oracle connections report the PL/SQL formatter id (`oracle`) as
-/// their analysis dialect, and Dameng follows the same Oracle-compatible grammar.
-fn is_oracle_compatible_analysis_dialect(dialect: Option<&str>) -> bool {
-    let Some(name) = dialect else {
+/// Generic ALTER TABLE expects an identifier directly after ADD. Reuse the
+/// column-list grammar for Oracle's ADD (...) and require the whole clause to parse.
+fn is_oracle_add_columns(sql: &str) -> bool {
+    if !starts_with_executable_sql_keyword(sql, &["ALTER"]) {
         return false;
-    };
-    let name = name.trim().to_ascii_lowercase();
-    matches!(name.as_str(), "oracle" | "dameng")
+    }
+    let dialect = GenericDialect {};
+    let Ok(mut parser) = Parser::new(&dialect).try_with_sql(sql) else { return false };
+    if !parser.parse_keywords(&[Keyword::ALTER, Keyword::TABLE])
+        || parser.parse_object_name(false).is_err()
+        || !parser.parse_keyword(Keyword::ADD)
+    {
+        return false;
+    }
+    let Ok((columns, constraints)) = parser.parse_columns() else { return false };
+    !columns.is_empty() && constraints.is_empty() && matches!(parser.next_token().token, Token::EOF)
 }
 
-/// Re-parses `sql` with every Oracle administrative DDL statement blanked out, so the
-/// statements around it keep their diagnostics instead of the whole script failing on a
-/// false syntax error. Returns `None` when nothing matched or when the rest of the script
-/// still does not parse, in which case the caller keeps the original parser error.
-fn oracle_admin_ddl_gap_statements(dialect: Option<&str>, sql: &str) -> Option<Vec<Statement>> {
-    if !is_oracle_compatible_analysis_dialect(dialect) {
+/// Mask only recognized Oracle DDL gaps, leaving the surrounding statements for
+/// reference analysis. Preserve character positions even for non-ASCII identifiers.
+fn oracle_ddl_gap_statements(dialect: &str, sql: &str) -> Option<Vec<Statement>> {
+    if !matches!(dialect, "oracle" | "dameng") {
         return None;
     }
-    let mut masked: Option<String> = None;
+    let mut masked = String::new();
+    let mut start = 0;
     for range in statement_ranges_for_database(sql, DatabaseType::Oracle) {
-        if !ORACLE_ADMIN_DDL_RE.is_match(&range.text) {
+        if !ORACLE_ADMIN_DDL_RE.is_match(&range.text) && !is_oracle_add_columns(&range.text) {
             continue;
         }
-        let target = masked.get_or_insert_with(|| sql.to_string());
-        let blanked = blank_out_statement_text(target.get(range.start..range.end)?);
-        target.replace_range(range.start..range.end, &blanked);
+        masked.push_str(&sql[start..range.start]);
+        masked.extend(range.text.chars().map(|ch| if matches!(ch, '\n' | '\r') { ch } else { ' ' }));
+        start = range.end;
     }
-    Parser::parse_sql(&GenericDialect {}, masked.as_deref()?).ok()
-}
-
-/// Replaces every character of a statement with a space while keeping line breaks and the
-/// original byte length, so token positions of the statements that follow stay exact.
-fn blank_out_statement_text(statement: &str) -> String {
-    let mut blanked = String::with_capacity(statement.len());
-    for character in statement.chars() {
-        if character == '\n' || character == '\r' {
-            blanked.push(character);
-        } else {
-            for _ in 0..character.len_utf8() {
-                blanked.push(' ');
-            }
-        }
+    if start == 0 {
+        return None;
     }
-    blanked
+    masked.push_str(&sql[start..]);
+    Parser::parse_sql(&GenericDialect {}, &masked).ok()
 }
 
 fn starts_with_postgres_parser_gap_sql(sql: &str) -> bool {
@@ -1449,8 +1492,8 @@ fn normalize_clickhouse_join_order_for_parser(sql: &str) -> String {
 /// Both properties live together on purpose: adding a dialect to
 /// `normalize_dialect` forces a decision here instead of silently leaving the
 /// check off for it.
-struct NormalizedDialect {
-    id: &'static str,
+pub(crate) struct NormalizedDialect {
+    pub(crate) id: &'static str,
     scopes_qualifiers: bool,
 }
 
@@ -1468,8 +1511,10 @@ impl NormalizedDialect {
     }
 }
 
-fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
-    match dialect.unwrap_or("generic").to_ascii_lowercase().as_str() {
+pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
+    match dialect.unwrap_or("generic").trim().to_ascii_lowercase().as_str() {
+        "oracle" | "oceanbase-oracle" => NormalizedDialect::opaque("oracle"),
+        "dameng" => NormalizedDialect::opaque("dameng"),
         "postgres" | "postgresql" | "redshift" | "opengauss" | "gaussdb" | "highgo" | "uxdb" | "questdb" => {
             NormalizedDialect::scoped("postgres")
         }
@@ -2549,6 +2594,47 @@ mod mysql_table_comment_tests {
     }
 
     #[test]
+    fn accepts_mysql_multi_table_update() {
+        for sql in [
+            "UPDATE t1, t2 SET t1.a = t2.b",
+            "UPDATE t1 a, t2 b SET a.x = b.y WHERE a.id = b.id",
+            "UPDATE t1 JOIN t2 ON t1.id = t2.id, t3 SET t1.a = 1",
+            "WITH c AS (SELECT id FROM t) UPDATE t1, c SET t1.a = c.id",
+            "UPDATE t1, (SELECT id FROM t2) AS d SET t1.a = d.id",
+            "UPDATE db.t1, db.t2 SET db.t1.a = 1",
+        ] {
+            assert!(analyze_sql_references(sql, Some("mysql")).is_ok(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn keeps_invalid_mysql_multi_table_update_errors() {
+        for sql in [
+            "UPDATE t1, SET a = 1",
+            "UPDATE t1, FROM t2 SET t1.a = 1",
+            "UPDATE t1, SET SET a = 1",
+            "UPDATE t1,, t2 SET t1.a = 1",
+            "UPDATE t1, WHERE a = 1",
+        ] {
+            assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+        }
+        assert!(analyze_sql_references("UPDATE t1, t2 SET t1.a = t2.b", Some("postgres")).is_err());
+    }
+
+    #[test]
+    fn preserves_spans_after_mysql_multi_table_update() {
+        let sql = "UPDATE t1, t2 SET t1.a = t2.b;\nSELECT u.id FROM users u";
+        let analysis = analyze_sql_references(sql, Some("mysql")).unwrap();
+        let users = analysis
+            .tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case("users"))
+            .expect("users must be reported");
+        assert_eq!(users.span.start_line, 2);
+        assert_eq!(analysis.columns[0].span.start_line, 2);
+    }
+
+    #[test]
     fn preserves_reference_spans_after_mysql_comment() {
         let sql = "ALTER TABLE t COMMENT '注释';\nSELECT u.id FROM users u";
         let analysis = analyze_sql_references(sql, Some("mysql")).unwrap();
@@ -2744,6 +2830,52 @@ mod unknown_qualifier_tests {
         // Narrowing that list would otherwise keep this suite green.
         for dialect in ["mysql", "postgres", "sqlite", "sqlserver", "clickhouse", "duckdb", "spark"] {
             assert_eq!(qualifiers("SELECT b.id FROM t a", Some(dialect)), vec!["b".to_string()], "{dialect}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod oracle_add_columns_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_parenthesized_add_and_preserves_following_references() {
+        let sql = r#"ALTER TABLE DEMO_1 ADD (TYPE_SOURCE VARCHAR2 (1));
+ALTER TABLE DEMO_2 ADD (TYPE_SOURCE VARCHAR2 (1));
+ALTER TABLE DEMO_3 ADD (TYPE_SOURCE VARCHAR2 (1));
+alter table "APP"."T" add /* columns */ ("Source" VARCHAR2(1) DEFAULT 'A' NOT NULL, amount NUMBER(10, 2));
+SELECT t.id FROM items t;"#;
+        for dialect in ["oracle", "oceanbase-oracle", "dameng"] {
+            let analysis = analyze_sql_references(sql, Some(dialect)).unwrap();
+            assert_eq!(analysis.tables.len(), 1);
+            assert_eq!(analysis.tables[0].name, "items");
+            assert_eq!(analysis.tables[0].span.start_line, 5);
+            assert_eq!(analysis.tables[0].span.start_column, 18);
+        }
+    }
+
+    #[test]
+    fn keeps_same_line_offsets_after_quoted_identifiers() {
+        let sql = r#"ALTER TABLE t ADD ("来源" VARCHAR2(1)); SELECT * FROM items;"#;
+        let analysis = analyze_sql_references(sql, Some("oracle")).unwrap();
+        let prefix = sql.split_once("items").unwrap().0;
+        assert_eq!(analysis.tables[0].span.start_column, prefix.chars().count() + 1);
+    }
+
+    #[test]
+    fn rejects_malformed_add_and_keeps_other_dialects_unchanged() {
+        for sql in [
+            "ALTER TABLE t ADD ();",
+            "ALTER TABLE t ADD (c);",
+            "ALTER TABLE t ADD (VARCHAR2(1));",
+            "ALTER TABLE t ADD (c NUMBER,);",
+            "ALTER TABLE t ADD (c VARCHAR2(1);",
+            "ALTER TABLE t ADD (c NUMBER) nonsense;",
+        ] {
+            assert!(analyze_sql_references(sql, Some("oracle")).is_err(), "{sql}");
+        }
+        for dialect in ["generic", "postgres", "sqlite"] {
+            assert!(analyze_sql_references("ALTER TABLE t ADD (c NUMBER);", Some(dialect)).is_err(), "{dialect}");
         }
     }
 }

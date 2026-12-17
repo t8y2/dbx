@@ -2,25 +2,37 @@
 import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
+import type { DatabaseType } from "@/types/database";
 
-const props = defineProps<{ dialect: string; view?: boolean; disabled?: boolean }>();
+const props = defineProps<{ databaseType?: DatabaseType; level?: string | null; view?: boolean; disabled?: boolean }>();
 const timing = defineModel<string>("timing", { required: true });
 const event = defineModel<string>("event", { required: true });
 const { t } = useI18n();
 const id = useId();
 
 const events = ["INSERT", "UPDATE", "DELETE"];
-const oracle = computed(() => props.dialect === "oracle" || props.dialect === "dameng");
-const sqlServer = computed(() => props.dialect === "sqlserver");
-const mysql = computed(() => props.dialect === "mysql");
+const dameng = computed(() => props.databaseType === "dameng");
+const oracle = computed(() => props.databaseType === "oracle" || props.databaseType === "oceanbase-oracle" || dameng.value);
+const sqlServer = computed(() => props.databaseType === "sqlserver");
+const mysql = computed(() => props.databaseType === "mysql" || props.databaseType === "goldendb");
 const timings = computed(() => {
   if (sqlServer.value) return props.view ? ["INSTEAD OF"] : ["AFTER", "INSTEAD OF"];
   if (oracle.value) return props.view ? ["INSTEAD OF"] : ["BEFORE", "AFTER"];
   return mysql.value ? ["BEFORE", "AFTER"] : [];
 });
 const normalizedTiming = computed(() => timing.value.trim().toUpperCase().replace(/\s+/g, " "));
-const phase = computed(() => timings.value.find((value) => normalizedTiming.value === value || (oracle.value && ["EACH ROW", "ROW", "STATEMENT"].some((scope) => normalizedTiming.value === `${value} ${scope}`))));
-const rowLevel = computed(() => mysql.value || (oracle.value && !normalizedTiming.value.endsWith(" STATEMENT") && !(props.dialect === "dameng" && normalizedTiming.value === phase.value)));
+const phase = computed(() =>
+  timings.value.find((value) => {
+    if (normalizedTiming.value === value) return true;
+    if (!oracle.value) return false;
+    if (value === "INSTEAD OF") return normalizedTiming.value === "INSTEAD OF EACH ROW";
+    return [`${value} EACH ROW`, `${value} STATEMENT`].includes(normalizedTiming.value) || (dameng.value && normalizedTiming.value === `${value} ROW`);
+  }),
+);
+const rowLevel = computed(() => {
+  if (phase.value === "INSTEAD OF") return oracle.value;
+  return !normalizedTiming.value.endsWith(" STATEMENT") && !(dameng.value && normalizedTiming.value === phase.value);
+});
 const selectedEvents = computed(() => {
   const values = event.value
     .trim()
@@ -30,7 +42,8 @@ const selectedEvents = computed(() => {
 });
 
 function changeTiming(value: string, row: boolean) {
-  timing.value = oracle.value ? `${value} ${row ? "EACH ROW" : "STATEMENT"}` : value;
+  if (phase.value === value && rowLevel.value === row) return;
+  timing.value = oracle.value && value !== "INSTEAD OF" ? `${value} ${row ? "EACH ROW" : "STATEMENT"}` : value;
 }
 
 function toggleEvent(value: string) {
@@ -60,6 +73,7 @@ function toggleEvent(value: string) {
       </div>
       <span v-else class="mt-[1.2em] block font-mono text-muted-foreground">{{ mysql ? "FOR EACH ROW" : "FOR EACH STATEMENT" }}</span>
     </fieldset>
+    <span v-else-if="level" class="mt-[1.2em] block font-mono text-muted-foreground">{{ level }}</span>
     <fieldset class="min-w-0 space-y-1" :disabled="disabled">
       <legend class="text-muted-foreground">{{ t("objects.triggerEvent") }}</legend>
       <div v-if="selectedEvents && (oracle || mysql || sqlServer)" class="flex flex-wrap gap-x-2 gap-y-1">

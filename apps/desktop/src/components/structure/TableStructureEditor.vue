@@ -6767,6 +6767,12 @@ const canEditForeignKeys = computed(() => (isOracleForeignKeyEditor.value ? true
 const canEditTriggers = computed(() => structureDialect.value === "mysql" || structureDialect.value === "oracle" || structureDialect.value === "sqlserver");
 const isOracleTriggerEditor = computed(() => structureDialect.value === "oracle");
 const isSqlServerTriggerEditor = computed(() => structureDialect.value === "sqlserver");
+const isOracleTriggerView = computed(() => databaseType.value === "oracle" && props.tableType === "view");
+const isEditioningTriggerView = computed(
+  () => isOracleTriggerView.value && (triggers.value.some((trigger) => /^(?:BEFORE|AFTER)(?:\s+(?:EACH\s+ROW|STATEMENT))?$/i.test(trigger.original?.timing.trim() ?? "")) || /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NO\s*)?FORCE\s+)?(?:EDITIONABLE\s+)?EDITIONING\s+VIEW\b/i.test(rawDdlContent.value)),
+);
+const insteadOfTriggerView = computed(() => props.tableType === "view" && !isEditioningTriggerView.value);
+const canAddTrigger = computed(() => canEditTriggers.value && !triggersLoading.value && !(isOracleTriggerView.value && ddlLoading.value));
 const supportsTriggerEnableToggle = computed(() => isOracleTriggerEditor.value || isSqlServerTriggerEditor.value);
 
 function generatedForeignKeyName(column = ""): string {
@@ -6923,13 +6929,21 @@ function setOracleForeignKeyState(foreignKey: EditableStructureForeignKey, key: 
   if (foreignKey.oracleState.validated) foreignKey.oracleState.rely = false;
 }
 
-function addTrigger() {
-  if (!canEditTriggers.value || triggersLoading.value) return;
+async function addTrigger() {
+  if (!canAddTrigger.value) return;
+  // An existing BEFORE/AFTER trigger identifies an Oracle editioning view. Read the view DDL
+  // when creating its first trigger so it also gets the table-style timing options.
+  if (isOracleTriggerView.value && !isEditioningTriggerView.value && !ddlFetched.value && !triggers.value.some((trigger) => /^INSTEAD OF\b/i.test(trigger.original?.timing.trim() ?? ""))) {
+    const target = triggerStructureKey();
+    await fetchDdl();
+    if (primaryKeyUnmounted || target !== triggerStructureKey() || activeTab.value !== "triggers" || !canAddTrigger.value) return;
+  }
   activeTab.value = "triggers";
+  const useInsteadOf = insteadOfTriggerView.value && (isSqlServerTriggerEditor.value || databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle" || databaseType.value === "dameng");
   const draft: EditableStructureTrigger = {
     id: `new:${uuid()}`,
     name: "",
-    timing: isOracleTriggerEditor.value ? "BEFORE EACH ROW" : isSqlServerTriggerEditor.value ? "AFTER" : "BEFORE",
+    timing: useInsteadOf ? "INSTEAD OF" : isOracleTriggerEditor.value ? "BEFORE EACH ROW" : isSqlServerTriggerEditor.value ? "AFTER" : "BEFORE",
     event: "INSERT",
     statement: isOracleTriggerEditor.value ? "BEGIN\n  NULL;\nEND" : isSqlServerTriggerEditor.value ? "BEGIN\n  SET NOCOUNT ON;\nEND" : "BEGIN\n  \nEND",
     enabled: true,
@@ -8261,8 +8275,8 @@ function addItemForActiveTab(): boolean {
     addForeignKey();
     return true;
   }
-  if (activeTab.value === "triggers" && canEditTriggers.value && !triggersLoading.value) {
-    addTrigger();
+  if (activeTab.value === "triggers" && canAddTrigger.value) {
+    void addTrigger();
     return true;
   }
   return false;
@@ -9511,7 +9525,7 @@ watch(
                   ><Plus :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("structureEditor.addUniqueConstraint") }}</span></Button
                 >
               </template>
-              <Button v-if="activeTab === 'triggers'" size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canEditTriggers || triggersLoading" :title="t('structureEditor.addTrigger')" :aria-label="t('structureEditor.addTrigger')" @click="addTrigger">
+              <Button v-if="activeTab === 'triggers'" size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddTrigger" :title="t('structureEditor.addTrigger')" :aria-label="t('structureEditor.addTrigger')" @click="addTrigger">
                 <Plus :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("structureEditor.addTrigger") }}</span>
               </Button>
@@ -10721,8 +10735,9 @@ watch(
                   :key="selectedTrigger.id"
                   v-model:timing="selectedTrigger.timing"
                   v-model:event="selectedTrigger.event"
-                  :dialect="databaseType === 'dameng' ? 'dameng' : structureDialect"
-                  :view="tableType === 'view'"
+                  :database-type="databaseType"
+                  :level="selectedTrigger.original?.level"
+                  :view="insteadOfTriggerView"
                   :disabled="!canEditTriggerDraft(selectedTrigger)"
                   class="mt-2"
                 />

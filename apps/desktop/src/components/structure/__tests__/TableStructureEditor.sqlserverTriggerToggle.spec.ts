@@ -236,8 +236,8 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-describe("TableStructureEditor SQL Server trigger enable/disable toggle", () => {
-  it("renders trigger enabled toggle button for SQL Server and toggles state on click", async () => {
+describe("TableStructureEditor SQL Server triggers", () => {
+  it.each(["table", "view"] as const)("edits triggers on a SQL Server %s", async (tableType) => {
     const root = document.createElement("div");
     document.body.append(root);
 
@@ -253,6 +253,7 @@ describe("TableStructureEditor SQL Server trigger enable/disable toggle", () => 
                 database: "testdb",
                 schema: "dbo",
                 tableName: "orders",
+                tableType,
                 initialTab: "triggers",
               }),
           },
@@ -266,6 +267,20 @@ describe("TableStructureEditor SQL Server trigger enable/disable toggle", () => 
     await vi.waitFor(() => {
       expect(root.textContent).toContain("trg_orders_audit");
     });
+
+    if (tableType === "view") {
+      const add = root.querySelector<HTMLButtonElement>('button[aria-label="structureEditor.addTrigger"]');
+      expect(add?.disabled).toBe(false);
+      add!.click();
+      await vi.waitFor(() => {
+        const fields = root.querySelector("[data-trigger-parameters]");
+        const radios = Array.from(fields?.querySelectorAll<HTMLInputElement>('input[type="radio"]') ?? []);
+        expect(radios).toHaveLength(1);
+        expect(radios[0]!.parentElement?.textContent?.trim()).toBe("INSTEAD OF");
+        expect(radios[0]!.checked).toBe(true);
+      });
+      return;
+    }
 
     // The trigger row should contain a Button for enabled state (not a static Badge)
     const toggleButton = await vi.waitFor(() => {

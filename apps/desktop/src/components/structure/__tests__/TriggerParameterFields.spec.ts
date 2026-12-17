@@ -3,6 +3,7 @@ import { createApp, h, nextTick, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, describe, expect, it } from "vitest";
 import TriggerParameterFields from "../TriggerParameterFields.vue";
+import type { DatabaseType } from "@/types/database";
 
 const mounted: Array<{ app: App; host: HTMLElement }> = [];
 afterEach(() => {
@@ -12,12 +13,12 @@ afterEach(() => {
   }
 });
 
-function mountFields(dialect: string, initialTiming: string, initialEvent: string, disabled = false) {
+function mountFields(databaseType: DatabaseType, initialTiming: string, initialEvent: string, props: { disabled?: boolean; level?: string; view?: boolean } = {}) {
   const timing = ref(initialTiming);
   const event = ref(initialEvent);
   const host = document.createElement("div");
   document.body.append(host);
-  const app = createApp({ render: () => h(TriggerParameterFields, { dialect, disabled, timing: timing.value, event: event.value, "onUpdate:timing": (value) => (timing.value = value), "onUpdate:event": (value) => (event.value = value) }) });
+  const app = createApp({ render: () => h(TriggerParameterFields, { databaseType, ...props, timing: timing.value, event: event.value, "onUpdate:timing": (value) => (timing.value = value), "onUpdate:event": (value) => (event.value = value) }) });
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false }));
   app.mount(host);
   mounted.push({ app, host });
@@ -40,7 +41,7 @@ describe("trigger parameters", () => {
   it.each([
     ["oracle", "BEFORE EACH ROW", "INSERT OR UPDATE", "INSERT OR UPDATE OR DELETE"],
     ["sqlserver", "AFTER", "INSERT, UPDATE", "INSERT, UPDATE, DELETE"],
-  ])("serializes multi-event selections for %s", async (dialect, initialTiming, initialEvent, expected) => {
+  ] as const)("serializes multi-event selections for %s", async (dialect, initialTiming, initialEvent, expected) => {
     const { input, timing, event } = mountFields(dialect, initialTiming, initialEvent);
     expect(input("INSERT")?.type).toBe("checkbox");
     input("DELETE")!.click();
@@ -56,8 +57,34 @@ describe("trigger parameters", () => {
     }
   });
 
+  it("keeps a bare Dameng INSTEAD OF trigger row-level without changing the draft", async () => {
+    const { input, timing } = mountFields("dameng", "INSTEAD OF", "INSERT", { view: true });
+    expect(input("INSTEAD OF")?.checked).toBe(true);
+    expect(input("FOR EACH ROW")?.checked).toBe(true);
+    expect(input("FOR EACH STATEMENT")).toBeUndefined();
+    input("FOR EACH ROW")!.dispatchEvent(new Event("change"));
+    await nextTick();
+    expect(timing.value).toBe("INSTEAD OF");
+  });
+
+  it("keeps bare Dameng BEFORE and AFTER timings statement-level", async () => {
+    const { input, timing } = mountFields("dameng", "BEFORE", "INSERT");
+    expect(input("FOR EACH STATEMENT")?.checked).toBe(true);
+    input("AFTER")!.click();
+    await nextTick();
+    expect(timing.value).toBe("AFTER STATEMENT");
+  });
+
+  it.each(["BEFORE", "INSTEAD"])("shows the Xugu timing %s and its separately reported level", (rawTiming) => {
+    const { host, timing } = mountFields("xugu", rawTiming, "INSERT OR UPDATE", { level: "FOR STATEMENT" });
+    expect(host.querySelectorAll('input[type="radio"], input[type="checkbox"]')).toHaveLength(0);
+    expect(host.textContent).toContain("FOR STATEMENT");
+    expect(host.textContent).not.toContain("FOR EACH ROW");
+    expect(timing.value).toBe(rawTiming);
+  });
+
   it("preserves column-qualified events and shows read-only metadata without changing it", () => {
-    const { input, host, timing, event } = mountFields("oracle", "COMPOUND", 'UPDATE OF "Status"', true);
+    const { input, host, timing, event } = mountFields("oracle", "COMPOUND", 'UPDATE OF "Status"', { disabled: true });
     expect(input("UPDATE")).toBeUndefined();
     expect([...host.querySelectorAll("input")].map((field) => field.value)).toEqual(["COMPOUND", 'UPDATE OF "Status"']);
     expect([...host.querySelectorAll("fieldset")].every((field) => field.disabled)).toBe(true);

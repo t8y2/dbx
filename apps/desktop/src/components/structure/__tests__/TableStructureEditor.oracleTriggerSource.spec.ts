@@ -12,7 +12,7 @@ import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
 import type { ConnectionConfig, ObjectSource, TableStructureEditorDraft, TriggerInfo } from "@/types/database";
 import type { BuildTableStructureChangeSqlOptions, TableStructureChangeSql } from "@/lib/table/tableStructureEditorSql";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
-import { invalidateObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { createColumnDrafts, createTriggerDrafts } from "@/lib/table/tableStructureEditorState";
 
 const rpc = vi.hoisted(() => ({
@@ -33,6 +33,8 @@ const rpc = vi.hoisted(() => ({
   buildTableStructureChangeSql: vi.fn(async (_options: BuildTableStructureChangeSqlOptions): Promise<TableStructureChangeSql> => ({ statements: [], warnings: [] })),
   listTriggers: vi.fn(),
   getObjectSource: vi.fn(),
+  getTableDdl: vi.fn(),
+  getTableDisplayDdl: vi.fn(),
   prepareOracleTriggerSql: vi.fn(),
   executeQuery: vi.fn(),
   executeBatch: vi.fn(),
@@ -76,7 +78,7 @@ beforeEach(async () => {
     vi.fn(() => true),
   );
   await invalidateObjectMetadataCache({ connectionId: "trigger-structure-source" });
-  await invalidateObjectDdl({ connectionId: "trigger-structure-source" });
+  await invalidateObjectDdlCache({ connectionId: "trigger-structure-source" });
   rpc.buildTableStructureChangeSql.mockReset().mockResolvedValue({ statements: [], warnings: [] });
   rpc.getColumns.mockReset().mockResolvedValue([{ name: "ID", data_type: "NUMBER", is_nullable: true, is_primary_key: false, column_default: null }]);
   drafts.length = 0;
@@ -126,7 +128,7 @@ function button(label: string) {
   return [...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === label);
 }
 
-async function mountStructure(draft?: TableStructureEditorDraft, catalog?: string, databaseType: "oracle" | "oceanbase-oracle" = "oceanbase-oracle") {
+async function mountStructure(draft?: TableStructureEditorDraft, catalog?: string, databaseType: "oracle" | "oceanbase-oracle" = "oceanbase-oracle", tableType?: "view") {
   let structure: InstanceType<typeof TableStructureEditor> | null = null;
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -151,6 +153,7 @@ async function mountStructure(draft?: TableStructureEditorDraft, catalog?: strin
               catalog,
               schema: parent,
               tableName: "T",
+              tableType,
               initialTab: "columns",
               draft,
               "onUpdate:draft": (draft?: TableStructureEditorDraft) => {
@@ -167,6 +170,34 @@ async function mountStructure(draft?: TableStructureEditorDraft, catalog?: strin
   await vi.waitFor(() => expect(host.querySelector("[data-column-name-input]")).not.toBeNull());
   return { host, structure: structure! };
 }
+
+it.each([
+  ['CREATE OR REPLACE FORCE EDITIONABLE EDITIONING VIEW "Parent.Owner"."T" AS SELECT "ID" FROM "BASE"', ["BEFORE", "AFTER"], "BEFORE EACH ROW"],
+  ['CREATE OR REPLACE FORCE EDITIONABLE VIEW "Parent.Owner"."T" AS SELECT "ID" FROM "BASE"', ["INSTEAD OF"], "INSTEAD OF"],
+] as const)("selects valid timing for the first trigger on an Oracle view with DDL %s", async (ddl, timings, defaultTiming) => {
+  rpc.listTriggers.mockResolvedValue([]);
+  rpc.getTableDdl.mockResolvedValue(ddl);
+  rpc.getTableDisplayDdl.mockResolvedValue(ddl);
+  const { host } = await mountStructure(undefined, undefined, "oracle", "view");
+  const triggersTab = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("structureEditor.triggers"));
+  triggersTab!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+  const add = await vi.waitFor(() => {
+    const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("structureEditor.addTrigger")}"]`);
+    expect(button?.disabled).toBe(false);
+    return button!;
+  });
+  add.click();
+
+  await vi.waitFor(
+    () => {
+      expect(drafts.at(-1)?.triggers[0]?.timing).toBe(defaultTiming);
+      const radios = [...host.querySelectorAll<HTMLInputElement>('[data-trigger-parameters] fieldset:first-child input[type="radio"]')];
+      expect(radios.map((input) => input.parentElement?.textContent?.trim())).toEqual(timings);
+      expect(radios[0]?.checked).toBe(true);
+    },
+    { timeout: 6000 },
+  );
+});
 
 it("distinguishes and selects same-name triggers from different owners in the actual structure panel", async () => {
   const second = structuredClone(raw);

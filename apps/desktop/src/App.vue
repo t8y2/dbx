@@ -13,6 +13,7 @@ import { useI18n } from "vue-i18n";
 import { FileText, FolderPlus } from "@lucide/vue";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import AppToolbar from "@/components/layout/AppToolbar.vue";
+import RedisSafetyRulesDialog from "@/components/redis/RedisSafetyRulesDialog.vue";
 import LinuxResizeHandles from "@/components/layout/LinuxResizeHandles.vue";
 import AppTabBar from "@/components/layout/AppTabBar.vue";
 import { createGroupTabBarPortal, GROUP_TAB_BAR_PORTAL } from "@/components/layout/groupTabBarPortal";
@@ -1307,6 +1308,22 @@ const blockDangerousRedisCommands = computed({
   get: () => settingsStore.editorSettings.blockDangerousRedisCommands,
   set: (value: boolean) => settingsStore.updateEditorSettings({ blockDangerousRedisCommands: value }),
 });
+// Redis 危险命令管理弹窗（issue #16761）：查看/修改四档分类与自定义规则。
+const redisSafetyRulesDialogOpen = ref(false);
+const redisSafetyRulesSaving = ref(false);
+const redisSafetyRulesError = ref("");
+async function saveRedisSafetyRules(overrides: Record<string, string>) {
+  redisSafetyRulesSaving.value = true;
+  redisSafetyRulesError.value = "";
+  try {
+    await settingsStore.updateRedisSafetyOverrides(overrides);
+    redisSafetyRulesDialogOpen.value = false;
+  } catch (error) {
+    redisSafetyRulesError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    redisSafetyRulesSaving.value = false;
+  }
+}
 const databaseRequiredSignal = ref(0);
 const databaseRequiredTabId = ref<string | null>(null);
 const connectionRequiredSignal = ref(0);
@@ -1484,6 +1501,7 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   },
   explainMode,
   blockDangerousRedisCommands,
+  openRedisSafetyRules: () => (redisSafetyRulesDialogOpen.value = true),
   databaseRequiredSignalFor: (tabId: string) => (databaseRequiredTabId.value === tabId ? databaseRequiredSignal.value : 0),
   connectionRequiredSignalFor: (tabId: string) => (connectionRequiredTabId.value === tabId ? connectionRequiredSignal.value : 0),
   captureExecutionSnapshot: captureActiveEditorExecutionSnapshot,
@@ -6650,6 +6668,9 @@ onUnmounted(() => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+
+        <!-- Redis 危险命令管理弹窗（issue #16761） -->
+        <RedisSafetyRulesDialog :open="redisSafetyRulesDialogOpen" :saving="redisSafetyRulesSaving" :error="redisSafetyRulesError" :overrides="settingsStore.editorSettings.redisSafetyOverrides" @update:open="redisSafetyRulesDialogOpen = $event" @save="saveRedisSafetyRules" />
 
         <AppDialogs
           :show-connection-dialog="showConnectionDialog"

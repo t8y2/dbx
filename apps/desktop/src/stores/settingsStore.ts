@@ -36,6 +36,7 @@ import { DATA_GRID_TEXT_FILTER_PANEL_HEIGHT_DEFAULT, normalizeDataGridTextFilter
 import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, type DataGridTypeColorScheme, normalizeActiveDataGridTypeColorSchemeId, normalizeDataGridTypeColorSchemes } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { DEFAULT_QUERY_RESULT_MAX_ROWS, normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
+import { getRedisSafetyOverrides, normalizeRedisSafetyCommandName, setRedisSafetyOverrides, type RedisCommandSafety, REDIS_OVERRIDE_SAFETY_LEVELS } from "@/lib/redis/redisCommandSafety";
 import { normalizeExternalSqlEditorMaxMb } from "@/lib/sql/sqlFileOpen";
 import { DEFAULT_KEEPALIVE_INTERVAL_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_TIMEOUT_SECS, normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeQueryTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { needsTabNavigationHistoryShortcutMigration, normalizeShortcutSettings, isReservedShortcut, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
@@ -1082,6 +1083,8 @@ export interface EditorSettings {
   executeAllOnBlankLine: boolean;
   /** Whether DBX blocks Redis commands classified as high risk. */
   blockDangerousRedisCommands: boolean;
+  /** User-defined Redis command safety overrides (command name → safety level), issue #16761. */
+  redisSafetyOverrides: Record<string, string>;
   globalConnectTimeoutSecs: number;
   connectTimeoutInheritConnectionIds: string[];
   globalQueryTimeoutSecs: number;
@@ -1577,6 +1580,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
   executeAllOnBlankLine: false,
   blockDangerousRedisCommands: true,
+  redisSafetyOverrides: {},
   globalConnectTimeoutSecs: 10,
   connectTimeoutInheritConnectionIds: [],
   globalQueryTimeoutSecs: DEFAULT_QUERY_TIMEOUT_SECS,
@@ -2430,6 +2434,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     executeModeDefaultVersion,
     executeAllOnBlankLine: settings.executeAllOnBlankLine === true,
     blockDangerousRedisCommands: typeof settings.blockDangerousRedisCommands === "boolean" ? settings.blockDangerousRedisCommands : DEFAULT_EDITOR_SETTINGS.blockDangerousRedisCommands,
+    redisSafetyOverrides: normalizeRedisSafetyOverridesRecord(settings.redisSafetyOverrides),
     globalConnectTimeoutSecs: normalizeGlobalConnectTimeoutSecs(settings.globalConnectTimeoutSecs),
     connectTimeoutInheritConnectionIds: normalizeInheritConnectionIds(settings.connectTimeoutInheritConnectionIds),
     globalQueryTimeoutSecs: normalizeGlobalQueryTimeoutSecs(settings.globalQueryTimeoutSecs ?? legacyTimeoutSettings.queryTimeoutSecs),
@@ -2862,6 +2867,34 @@ function normalizeTemplateIdsByDbType(value?: Record<string, string[]>): Record<
   return out;
 }
 
+/**
+ * Keep only well-formed Redis safety overrides: string command names mapped to
+ * known safety levels. Command names are normalized (trimmed, upper-cased,
+ * whitespace collapsed) so persisted entries match the classifier's lookup
+ * keys; names may target a subcommand as `MAIN SUB` (e.g. `CONFIG GET`).
+ */
+function normalizeRedisSafetyOverridesRecord(value?: Record<string, string>): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [rawName, rawLevel] of Object.entries(value)) {
+    if (typeof rawName !== "string" || typeof rawLevel !== "string") continue;
+    const name = normalizeRedisSafetyCommandName(rawName);
+    if (!name || name.length > 64 || !REDIS_OVERRIDE_SAFETY_LEVELS.includes(rawLevel as RedisCommandSafety)) continue;
+    out[name] = rawLevel;
+  }
+  return out;
+}
+
+/**
+ * Apply the persisted overrides to the safety classifier module and return the
+ * effective record. Called on settings load and after every patch so execution
+ * gating, diagnostics and the console all see the same customized rules.
+ */
+function syncRedisSafetyOverrides(overrides: Record<string, string>): Record<string, string> {
+  setRedisSafetyOverrides(overrides);
+  return getRedisSafetyOverrides();
+}
+
 export interface SettingsNavigationRequest {
   id: number;
   tab: string;
@@ -3020,6 +3053,10 @@ export const useSettingsStore = defineStore("settings", () => {
             normalized.sidebarBrowseObjectsOnDatabaseActivationMigrationVersion = SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION;
           }
           editorSettings.value = normalized;
+          // Push persisted overrides into the classifier module before anything
+          // can execute a Redis command (same reason blockDangerousRedisCommands
+          // is restored before the first execution).
+          syncRedisSafetyOverrides(normalized.redisSafetyOverrides);
           persistedAlwaysOnTopToolbarVisibility = normalized.toolbarItems.alwaysOnTop;
           persistedGlobalTimeoutScopes.value = {
             connect: typeof savedSettings.globalConnectTimeoutSecs === "number",
@@ -3065,6 +3102,7 @@ export const useSettingsStore = defineStore("settings", () => {
         const legacy = loadLegacyEditorSettings();
         if (legacy) {
           editorSettings.value = legacy;
+          syncRedisSafetyOverrides(legacy.redisSafetyOverrides);
           persistedAlwaysOnTopToolbarVisibility = legacy.toolbarItems.alwaysOnTop;
           try {
             await enqueueEditorSettingsSave();
@@ -3097,6 +3135,7 @@ export const useSettingsStore = defineStore("settings", () => {
       (next as unknown as Record<string, unknown>)[key] = editorSettings.value[key];
     }
     editorSettings.value = next;
+    syncRedisSafetyOverrides(next.redisSafetyOverrides);
     persistedAlwaysOnTopToolbarVisibility = next.toolbarItems.alwaysOnTop;
   }
 
@@ -3493,6 +3532,9 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.executeMode !== undefined) editorSettings.value.executeMode = partial.executeMode;
     if (partial.executeAllOnBlankLine !== undefined) editorSettings.value.executeAllOnBlankLine = partial.executeAllOnBlankLine === true;
     if (partial.blockDangerousRedisCommands !== undefined) editorSettings.value.blockDangerousRedisCommands = partial.blockDangerousRedisCommands === true;
+    if (partial.redisSafetyOverrides !== undefined) {
+      editorSettings.value.redisSafetyOverrides = syncRedisSafetyOverrides(normalizeRedisSafetyOverridesRecord(partial.redisSafetyOverrides));
+    }
     if (partial.globalConnectTimeoutSecs !== undefined) editorSettings.value.globalConnectTimeoutSecs = normalizeGlobalConnectTimeoutSecs(partial.globalConnectTimeoutSecs);
     if (partial.connectTimeoutInheritConnectionIds !== undefined) {
       editorSettings.value.connectTimeoutInheritConnectionIds = normalizeInheritConnectionIds(partial.connectTimeoutInheritConnectionIds);
@@ -3877,6 +3919,15 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   /**
+   * Atomically replace the Redis safety override table and persist it
+   * (issue #16761). `null` clears every override (reset to built-in rules).
+   */
+  async function updateRedisSafetyOverrides(overrides: Record<string, string> | null): Promise<void> {
+    const next = overrides ?? {};
+    await updateEditorSettingsAndPersist({ redisSafetyOverrides: next });
+  }
+
+  /**
    * 批量记住「连接名 → 数据库名 + 类型」；数据库名或类型为空表示清除该条目。
    * 删除连接时写入，新建同名同类型连接时回填。整体只触发一次设置落盘。
    */
@@ -4069,6 +4120,7 @@ export const useSettingsStore = defineStore("settings", () => {
     syncAlwaysOnTopToolbarVisibility,
     updateEditorSettings,
     updateEditorSettingsAndPersist,
+    updateRedisSafetyOverrides,
     persistEditorSettings,
     initDesktopSettings,
     updateDesktopSettings,

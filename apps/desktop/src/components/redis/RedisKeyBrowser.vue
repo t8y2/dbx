@@ -2,7 +2,7 @@
 import { computed, getCurrentInstance, markRaw, nextTick, ref, shallowRef, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
-import { Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus } from "@lucide/vue";
+import { Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, SlidersHorizontal, Check, Minus } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { Splitpanes, Pane } from "splitpanes";
@@ -56,7 +56,8 @@ import {
   type RedisKeyTreeRow,
   type RedisKeyTypeFilter,
 } from "@/lib/redis/redisKeyTree";
-import { classifyRedisCommandSafety } from "@/lib/redis/redisCommandSafety";
+import { classifyRedisCommandSafety, shouldSkipRedisSafetyCheck } from "@/lib/redis/redisCommandSafety";
+import RedisSafetyRulesDialog from "@/components/redis/RedisSafetyRulesDialog.vue";
 import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
 import { isRedisClearScreenCommand, nextRedisCommandDb, redisKeyTextToRaw } from "@/lib/redis/redisCommandSession";
 import { buildRedisCompletionItemsFromContext, getRedisCompletionContext, takesKeyArgument, type RedisCompletionItem } from "@/lib/redis/redisCompletion";
@@ -119,6 +120,23 @@ async function saveGrouping(config: RedisKeyGrouping) {
 }
 const settingsStore = useSettingsStore();
 const editorFontFamilyStyle = useEditorFontFamilyStyle();
+
+// 危险命令管理弹窗状态（issue #16761）：与 SQL 编辑器工具栏共用同一份 settingsStore 规则。
+const redisSafetyRulesOpen = ref(false);
+const redisSafetyRulesSaving = ref(false);
+const redisSafetyRulesError = ref("");
+async function saveRedisSafetyRules(overrides: Record<string, string>) {
+  redisSafetyRulesSaving.value = true;
+  redisSafetyRulesError.value = "";
+  try {
+    await settingsStore.updateRedisSafetyOverrides(overrides);
+    redisSafetyRulesOpen.value = false;
+  } catch (error) {
+    redisSafetyRulesError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    redisSafetyRulesSaving.value = false;
+  }
+}
 
 type RedisSearchMode = "key" | "value" | "all";
 type RedisCreateKeyType = "string" | "hash" | "list" | "set" | "zset" | "stream" | "json";
@@ -2884,7 +2902,9 @@ async function runRedisCommand(command: string) {
   // in on the same entry once the response (or error) arrives.
   const entryId = appendCommandHistory({ prompt, command, output: "", error: false });
   try {
-    const result = await api.redisExecuteCommand(props.connectionId, commandDb.value, command, !props.blockDangerousRedisCommands);
+    // 拦截开关关闭时整体放行；开启时若用户通过「危险命令管理」将该命令降级
+    // （issue #16761），则仅对此命令跳过后端拦截。只读连接的服务端保护不受影响。
+    const result = await api.redisExecuteCommand(props.connectionId, commandDb.value, command, !props.blockDangerousRedisCommands || shouldSkipRedisSafetyCheck(command));
     updateCommandHistory(entryId, { output: formatRedisConsoleValue(result.value, command), error: false });
     // The db this command ran on — capture before nextRedisCommandDb() advances it.
     const executedDb = commandDb.value;
@@ -4164,6 +4184,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
 <template>
   <div ref="rootRef" class="h-full" :style="editorFontFamilyStyle">
     <RedisKeyGroupingDialog v-model:open="groupingDialogOpen" :config="customGrouping" :saving="groupingSaving" :error="groupingError" @save="saveGrouping" />
+    <RedisSafetyRulesDialog :open="redisSafetyRulesOpen" :saving="redisSafetyRulesSaving" :error="redisSafetyRulesError" :overrides="settingsStore.editorSettings.redisSafetyOverrides" @update:open="redisSafetyRulesOpen = $event" @save="saveRedisSafetyRules" />
     <Splitpanes class="redis-workspace-splitpanes h-full">
       <!-- Key tree (left) -->
       <Pane :size="36" :min-size="24">
@@ -4633,6 +4654,10 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   @click="settingsStore.updateEditorSettings({ blockDangerousRedisCommands: !props.blockDangerousRedisCommands })"
                 >
                   <Shield class="size-3.5" />
+                </Button>
+                <!-- 危险命令管理入口（issue #16761）：与 SQL 编辑器工具栏一致 -->
+                <Button variant="ghost" size="icon" class="h-6 w-6 text-muted-foreground" :title="t('toolbar.redisSafetyRules')" :aria-label="t('toolbar.redisSafetyRules')" @click="redisSafetyRulesOpen = true">
+                  <SlidersHorizontal class="size-3.5" />
                 </Button>
                 <Button variant="ghost" size="icon" class="h-6 w-6" :title="t('redis.clearHistory')" @click="clearInMemoryHistory">
                   <Trash2 class="size-3.5" />

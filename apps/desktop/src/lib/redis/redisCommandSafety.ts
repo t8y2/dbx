@@ -1,4 +1,5 @@
 import { isRedisMonitorCommand } from "./redisMonitor";
+import { isRedisCommentLine, tokenizeRedisLine } from "./redisCommandTokenizer";
 
 export type RedisCommandSafety = "allowed" | "write" | "confirm" | "blocked";
 
@@ -275,12 +276,135 @@ export function firstRedisCommandToken(command: string): string {
 
 export function classifyRedisCommandSafety(command: string): RedisCommandSafety {
   if (isRedisMonitorCommand(command)) return "allowed";
-  const token = firstRedisCommandToken(command);
+  return classifyRedisCommandTokensSafety(tokenizeRedisLine(command).argv.map((token) => token.value.toUpperCase()));
+}
+
+/**
+ * Classify a command by its upper-cased argv tokens. A user override may target
+ * either the whole command (`KEYS`) or a two-token subcommand (`CONFIG GET`);
+ * the specific `MAIN SUB` key wins over the bare `MAIN` key. Without an
+ * override the built-in order applies: blocked → confirm → write → allowed,
+ * with unknown commands failing closed to "blocked" (matching the backend
+ * classification which rejects unrecognized commands).
+ */
+export function classifyRedisCommandTokensSafety(argvUpper: readonly string[]): RedisCommandSafety {
+  if (argvUpper.length === 0) return "blocked";
+  const override = lookupRedisSafetyOverrideLevel(argvUpper);
+  if (override) return override;
+  return classifyRedisCommandTokenSafetyBuiltin(argvUpper[0]);
+}
+
+/** Built-in classification of a single token, ignoring user overrides. */
+function classifyRedisCommandTokenSafetyBuiltin(token: string): RedisCommandSafety {
   if (BLOCKED_COMMANDS.has(token)) return "blocked";
   if (CONFIRM_COMMANDS.has(token)) return "confirm";
   if (WRITE_COMMANDS.has(token)) return "write";
   if (ALLOWED_COMMANDS.has(token)) return "allowed";
-  // Unknown commands are treated as blocked (fail-closed) to match the
-  // backend classification which rejects unrecognized commands.
   return "blocked";
+}
+
+/**
+ * Classify a single (upper-cased) command token with user overrides applied.
+ * Kept for single-token consumers (tests, dialogs); execution paths use the
+ * argv-aware `classifyRedisCommandTokensSafety`.
+ */
+export function classifyRedisCommandTokenSafety(token: string): RedisCommandSafety {
+  const normalized = normalizeRedisSafetyCommandName(token);
+  const override = REDIS_SAFETY_OVERRIDES.get(normalized);
+  if (override) return override;
+  return classifyRedisCommandTokenSafetyBuiltin(normalized);
+}
+
+/**
+ * Normalize a user-entered command name the same way the classifier upper-cases
+ * the first token: trim, drop trailing semicolons and collapse inner whitespace
+ * (so `config  get` and `CONFIG GET` resolve to the same override entry).
+ */
+export function normalizeRedisSafetyCommandName(name: string): string {
+  return name
+    .trim()
+    .replace(/;+\s*$/, "")
+    .toUpperCase()
+    .replace(/\s+/g, " ");
+}
+
+// ---------------------------------------------------------------------------
+// User-defined safety overrides (issue #16761: view/modify dangerous commands)
+// ---------------------------------------------------------------------------
+// Overrides are stored as plain records (`command name → safety level`) in the
+// editor settings and registered here so every consumer of the classifier —
+// execution gating, editor diagnostics, the console and read-only write
+// detection — sees the same customized rules. The map is module state because
+// the safety sets above are module constants too; the settings store pushes
+// updates through `setRedisSafetyOverrides` on load and on every change.
+
+let REDIS_SAFETY_OVERRIDES: Map<string, RedisCommandSafety> = new Map();
+
+/** Safety levels a user override may assign. */
+export const REDIS_OVERRIDE_SAFETY_LEVELS: readonly RedisCommandSafety[] = ["allowed", "write", "confirm", "blocked"];
+
+function isRedisSafetyOverrideValue(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+/**
+ * Replace the active override map. Accepts the raw persisted record shape;
+ * malformed entries are dropped individually instead of throwing so a
+ * corrupted settings file can never break command execution.
+ */
+export function setRedisSafetyOverrides(overrides: unknown): void {
+  const next = new Map<string, RedisCommandSafety>();
+  if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
+    for (const [rawName, rawLevel] of Object.entries(overrides as Record<string, unknown>)) {
+      if (!isRedisSafetyOverrideValue(rawLevel)) continue;
+      const name = normalizeRedisSafetyCommandName(rawName);
+      const level = rawLevel as RedisCommandSafety;
+      if (!name || name.length > 64 || !REDIS_OVERRIDE_SAFETY_LEVELS.includes(level)) continue;
+      next.set(name, level);
+    }
+  }
+  REDIS_SAFETY_OVERRIDES = next;
+}
+
+/** Current overrides as a plain record (for persisting back to settings). */
+export function getRedisSafetyOverrides(): Record<string, RedisCommandSafety> {
+  return Object.fromEntries(REDIS_SAFETY_OVERRIDES);
+}
+
+/** True when the given (upper-cased) command has a user override (main or `MAIN SUB`). */
+export function hasRedisSafetyOverride(commandOrTokens: string | readonly string[]): boolean {
+  return lookupRedisSafetyOverrideLevel(typeof commandOrTokens === "string" ? tokenizeRedisLine(commandOrTokens).argv.map((token) => token.value.toUpperCase()) : commandOrTokens) !== undefined;
+}
+
+/**
+ * Resolve the effective override for an upper-cased argv: try the exact
+ * `MAIN SUB ...` prefix key (two tokens) first, then the bare `MAIN` key.
+ * Exported for the editor diagnostics which combine it with the resolved
+ * command-table spec (`override ?? spec.safety`).
+ */
+export function lookupRedisSafetyOverrideLevel(argvUpper: readonly string[]): RedisCommandSafety | undefined {
+  if (argvUpper.length >= 2) {
+    const subKey = normalizeRedisSafetyCommandName(`${argvUpper[0]} ${argvUpper[1]}`);
+    const subOverride = REDIS_SAFETY_OVERRIDES.get(subKey);
+    if (subOverride) return subOverride;
+  }
+  return REDIS_SAFETY_OVERRIDES.get(argvUpper[0]);
+}
+
+/**
+ * Whether executing this command may skip the backend safety check. Returns
+ * true only when the user explicitly re-leveled a command that the backend
+ * would block (built-in blocked or unrecognized): the backend still applies
+ * its own classification and the skip flag is per-command, so read-only
+ * connections and MCP policies keep blocking it server-side. Overriding a
+ * command the backend already allows or merely confirms needs no skip.
+ */
+export function shouldSkipRedisSafetyCheck(command: string): boolean {
+  if (isRedisMonitorCommand(command) || isRedisCommentLine(command)) return false;
+  const argvUpper = tokenizeRedisLine(command).argv.map((token) => token.value.toUpperCase());
+  if (argvUpper.length === 0) return false;
+  if (!hasRedisSafetyOverride(argvUpper)) return false;
+  const backendBlocks = classifyRedisCommandTokenSafetyBuiltin(argvUpper[0]) === "blocked";
+  if (!backendBlocks) return false;
+  return lookupRedisSafetyOverrideLevel(argvUpper) !== "blocked";
 }

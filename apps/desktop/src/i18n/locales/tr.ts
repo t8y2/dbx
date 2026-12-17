@@ -621,7 +621,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL Kitaplığı",
-    storageHelp: "SQL Kitaplığı içeriği, diskte bağımsız .sql dosyaları olarak değil, DBX uygulama verisinde saklanır.\nDosya sisteminde dosya kullanmak için SQL Kitaplığını dışa aktarın.",
+    storageAppData: "uygulama verisinde",
+    storageHelp: "SQL Kitaplığı içeriği, diskte bağımsız .sql dosyaları olarak değil, DBX {appData} saklanır.\nDosya sisteminde dosya kullanmak için SQL Kitaplığını dışa aktarın.",
     unassociated: "İlişkilendirilmemiş",
     deletedConnection: "Bağlantı silindi",
     openInCurrentDatabase: "Geçerli Veritabanında Aç",

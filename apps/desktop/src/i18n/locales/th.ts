@@ -1401,7 +1401,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "ไลบรารี SQL",
-    storageHelp: "เนื้อหาไลบรารี SQL จัดเก็บในข้อมูลแอป DBX ไม่ใช่ไฟล์ .sql แยกบนดิสก์\nหากต้องการใช้ไฟล์ในระบบไฟล์ ให้ส่งออกไลบรารี SQL",
+    storageAppData: "ข้อมูลแอป",
+    storageHelp: "เนื้อหาไลบรารี SQL จัดเก็บใน{appData} DBX ไม่ใช่ไฟล์ .sql แยกบนดิสก์\nหากต้องการใช้ไฟล์ในระบบไฟล์ ให้ส่งออกไลบรารี SQL",
     unassociated: "ไม่มีการเชื่อมโยง",
     deletedConnection: "ลบการเชื่อมต่อแล้ว",
     openInCurrentDatabase: "เปิดในฐานข้อมูลปัจจุบัน",

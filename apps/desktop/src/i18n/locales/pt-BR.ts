@@ -1327,7 +1327,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Biblioteca SQL",
-    storageHelp: "O conteúdo da Biblioteca SQL é salvo nos dados do aplicativo DBX, não como arquivos .sql independentes no disco.\nPara usá-lo no sistema de arquivos, exporte a Biblioteca SQL.",
+    storageAppData: "dados do aplicativo",
+    storageHelp: "O conteúdo da Biblioteca SQL é salvo nos {appData} DBX, não como arquivos .sql independentes no disco.\nPara usá-lo no sistema de arquivos, exporte a Biblioteca SQL.",
     unassociated: "Sem associação",
     deletedConnection: "Conexão excluída",
     openInCurrentDatabase: "Abrir no banco de dados atual",

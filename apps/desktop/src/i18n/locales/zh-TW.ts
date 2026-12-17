@@ -1304,7 +1304,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL 庫",
-    storageHelp: "SQL 庫內容儲存在 DBX 應用程式資料中，並非磁碟上的獨立 .sql 檔案。\n如需在檔案系統中使用，請匯出 SQL 庫。",
+    storageAppData: "應用程式資料",
+    storageHelp: "SQL 庫內容儲存在 DBX {appData}中，並非磁碟上的獨立 .sql 檔案。\n如需在檔案系統中使用，請匯出 SQL 庫。",
     unassociated: "未關聯",
     deletedConnection: "連線已刪除",
     openInCurrentDatabase: "在目前資料庫中開啟",

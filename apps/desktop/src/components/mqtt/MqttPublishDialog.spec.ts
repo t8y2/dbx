@@ -43,6 +43,7 @@ afterEach(() => {
   app = undefined;
   document.body.innerHTML = "";
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("MQTT publish history", () => {
@@ -117,8 +118,11 @@ describe("MQTT publish history", () => {
   it("keeps publishing usable when history storage cannot be written", async () => {
     mount();
     await setTopic("allowed");
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("quota exceeded");
+    vi.stubGlobal("localStorage", {
+      getItem: localStorage.getItem.bind(localStorage),
+      setItem() {
+        throw new Error("quota exceeded");
+      },
     });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     await publish();
@@ -131,8 +135,11 @@ describe("MQTT publish history", () => {
   it("keeps existing history visible when deleting it cannot be persisted", () => {
     const entry = { topic: "keep", qos: 1 as const, retain: false };
     rememberPublish("broker-a", entry);
-    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-      throw new Error("quota exceeded");
+    vi.stubGlobal("localStorage", {
+      getItem: localStorage.getItem.bind(localStorage),
+      setItem() {
+        throw new Error("quota exceeded");
+      },
     });
     vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(removePublishHistory("broker-a", entry)).toEqual([entry]);

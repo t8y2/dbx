@@ -36,6 +36,14 @@ const MAX_PORTABLE_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_PORTABLE_SIGNATURE_BYTES: usize = 64 * 1024;
 const IS_WINDOWS_7_TARGET: bool = cfg!(target_vendor = "win7");
 
+fn release_page_url(source: &UpdateDownloadSource, release_tag: &str) -> String {
+    let base = match source {
+        UpdateDownloadSource::Cnb => "https://cnb.cool/dbxio.com/dbx/-/releases/tag/",
+        UpdateDownloadSource::Official => "https://github.com/t8y2/dbx/releases/tag/",
+    };
+    format!("{base}{release_tag}")
+}
+
 fn dbx_updater_builder(app: &AppHandle) -> UpdaterBuilder {
     let cleanup_app = app.clone();
     app.updater_builder().on_before_exit(move || crate::cleanup_before_updater_forced_exit(&cleanup_app))
@@ -815,7 +823,7 @@ pub async fn download_update(
             let notes = update.body.clone().unwrap_or_default();
             (ReadyUpdate::Installer { update: Box::new(update), bytes }, manifest, None, notes)
         };
-        let release_url = format!("https://github.com/t8y2/dbx/releases/tag/{release_tag}");
+        let release_url = release_page_url(&source, &release_tag);
         let info = DownloadedUpdate {
             cache_id: uuid::Uuid::new_v4().to_string(),
             version: version.to_string(),
@@ -1515,6 +1523,18 @@ mod tests {
     fn normalizes_update_tag_versions() {
         assert_eq!(tag_version("0.5.39"), "v0.5.39");
         assert_eq!(tag_version("v0.5.39"), "v0.5.39");
+    }
+
+    #[test]
+    fn release_page_follows_selected_download_source() {
+        assert_eq!(
+            super::release_page_url(&UpdateDownloadSource::Cnb, "v0.6.81"),
+            "https://cnb.cool/dbxio.com/dbx/-/releases/tag/v0.6.81"
+        );
+        assert_eq!(
+            super::release_page_url(&UpdateDownloadSource::Official, "v0.6.81"),
+            "https://github.com/t8y2/dbx/releases/tag/v0.6.81"
+        );
     }
 
     #[test]

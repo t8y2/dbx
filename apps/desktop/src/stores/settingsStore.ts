@@ -1,3 +1,4 @@
+import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
@@ -184,7 +185,6 @@ export const DEFAULT_SIDEBAR_TABLE_PAGE_SIZE = 1000;
 export const DUCKDB_WORKER_MAX_PROCESSES_MIN = 1;
 export const DUCKDB_WORKER_MAX_PROCESSES_MAX = 16;
 export const DUCKDB_WORKER_MAX_PROCESSES_DEFAULT = 4;
-const SQL_SEMANTIC_DIAGNOSTICS_AUTO_ENABLED = false;
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   show_tray_icon: true,
@@ -1626,7 +1626,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   autoCloseBrackets: true,
   restoreSqlFromSourcePasteEnabled: true,
   sqlSemanticDiagnosticsMode: "auto",
-  sqlSemanticDiagnosticsEnabled: SQL_SEMANTIC_DIAGNOSTICS_AUTO_ENABLED,
+  sqlSemanticDiagnosticsEnabled: sqlDiagnosticsPolicy("auto").active,
   confirmDangerousSqlExecution: true,
   blockDdlExecution: false,
   confirmUnsavedSqlClose: true,
@@ -2097,14 +2097,8 @@ function normalizeUpdateChannel(value: unknown): UpdateChannel {
 
 function normalizeSqlSemanticDiagnosticsMode(value: unknown, legacyEnabled?: unknown): SqlSemanticDiagnosticsMode {
   if (value === "auto" || value === "enabled" || value === "disabled") return value;
-  if (typeof legacyEnabled === "boolean") return legacyEnabled ? "enabled" : "disabled";
+  if (typeof legacyEnabled === "boolean") return sqlDiagnosticsModeForSwitch(legacyEnabled);
   return DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
-}
-
-function sqlSemanticDiagnosticsEnabledForMode(mode: SqlSemanticDiagnosticsMode): boolean {
-  if (mode === "enabled") return true;
-  if (mode === "disabled") return false;
-  return SQL_SEMANTIC_DIAGNOSTICS_AUTO_ENABLED;
 }
 
 function normalizeDisconnectTabHandlingMode(value: unknown, legacyCloseTabsOnDisconnect?: unknown): DisconnectTabHandlingMode {
@@ -2485,7 +2479,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     autoCloseBrackets: typeof settings.autoCloseBrackets === "boolean" ? settings.autoCloseBrackets : DEFAULT_EDITOR_SETTINGS.autoCloseBrackets,
     restoreSqlFromSourcePasteEnabled: typeof settings.restoreSqlFromSourcePasteEnabled === "boolean" ? settings.restoreSqlFromSourcePasteEnabled : DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled,
     sqlSemanticDiagnosticsMode,
-    sqlSemanticDiagnosticsEnabled: sqlSemanticDiagnosticsEnabledForMode(sqlSemanticDiagnosticsMode),
+    sqlSemanticDiagnosticsEnabled: sqlDiagnosticsPolicy(sqlSemanticDiagnosticsMode).active,
     confirmDangerousSqlExecution: settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution,
     blockDdlExecution: (settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution) && (typeof settings.blockDdlExecution === "boolean" ? settings.blockDdlExecution : DEFAULT_EDITOR_SETTINGS.blockDdlExecution),
     confirmUnsavedSqlClose: settings.confirmUnsavedSqlClose ?? DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose,
@@ -3558,7 +3552,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.sqlSemanticDiagnosticsMode !== undefined || partial.sqlSemanticDiagnosticsEnabled !== undefined) {
       const nextMode = normalizeSqlSemanticDiagnosticsMode(partial.sqlSemanticDiagnosticsMode, partial.sqlSemanticDiagnosticsEnabled);
       editorSettings.value.sqlSemanticDiagnosticsMode = nextMode;
-      editorSettings.value.sqlSemanticDiagnosticsEnabled = sqlSemanticDiagnosticsEnabledForMode(nextMode);
+      editorSettings.value.sqlSemanticDiagnosticsEnabled = sqlDiagnosticsPolicy(nextMode).active;
     }
     if (partial.confirmDangerousSqlExecution !== undefined) {
       editorSettings.value.confirmDangerousSqlExecution = partial.confirmDangerousSqlExecution;

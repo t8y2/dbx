@@ -878,7 +878,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Biblioteka SQL",
-    storageHelp: "Zawartość biblioteki SQL jest przechowywana w danych aplikacji DBX, a nie jako osobne pliki .sql na dysku.\nAby korzystać z plików w systemie, wyeksportuj bibliotekę SQL.",
+    storageAppData: "danych aplikacji",
+    storageHelp: "Zawartość biblioteki SQL jest przechowywana w {appData} DBX, a nie jako osobne pliki .sql na dysku.\nAby korzystać z plików w systemie, wyeksportuj bibliotekę SQL.",
     unassociated: "Nieprzypisane",
     deletedConnection: "Usunięto połączenie",
     openInCurrentDatabase: "Otwórz w bieżącej bazie danych",
@@ -1886,6 +1887,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    agentStartupTrustDirHint:
+      "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -2352,6 +2355,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    duplicateColumnTitle: "Powtarzające się nazwy kolumn",
+    duplicateColumnDisplay: "Zmieniono tylko nagłówki",
+    duplicateColumnHint: "Nazwa kolumny „{name}” się powtarza. Użyj AS, aby nadać jej unikatowy alias.",
     savingBulkChanges: "Zapisywanie {count} zmian",
     rows: "Wiersze: {count}",
     totalRows: "Łącznie {count} wierszy",
@@ -10061,7 +10067,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Inteligentna pozycja",
     completionTriggerModePositionalDescription: "Pokazuj podpowiedzi automatycznie na podstawie bieżącej pozycji składniowej SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostyka semantyczna SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Gdy włączone, edytor zgłasza problemy semantyczne, takie jak nieznane tabele i kolumny. Wyłącz, aby ograniczyć parsowanie i sprawdzanie metadanych dla dużych plików SQL.",
+    sqlSemanticDiagnosticsEnabledDescription: "Domyślnie lokalnie sprawdzane są tylko powtarzające się nazwy kolumn wynikowych. Wyłącz i włącz ponownie, aby wykrywać także nieznane tabele i kolumny. Przywróć ustawienia domyślne, aby wrócić do kontroli lokalnej.",
     confirmDangerousSqlExecution: "Potwierdzaj przed niebezpiecznymi operacjami",
     confirmDangerousSqlExecutionDescription: "Gdy wyłączone, niebezpieczny kod SQL oraz usuwanie wierszy tabeli lub dokumentów uruchamiają się bez okna ostrzegawczego.",
     blockDdlExecution: "Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)",

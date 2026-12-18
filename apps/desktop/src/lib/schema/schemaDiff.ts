@@ -398,6 +398,8 @@ export interface GenerateSchemaSyncPlanOptions {
     target?: { connectionId: string; database: string; schema: string };
     tableMappings?: SchemaDiffTableMapping[];
   };
+  /** Honor "Include database name in generated SQL" for MySQL-like deploy scripts. */
+  includeDatabaseName?: boolean;
 }
 
 const MYSQL_LIKE_SCHEMA_DIFF_TARGET_TYPES = new Set<DatabaseType>(["mysql", "doris", "starrocks", "goldendb", "sundb", "databend", "gbase"]);

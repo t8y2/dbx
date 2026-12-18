@@ -413,6 +413,14 @@ const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.va
 // Ticking the box rewrites the script through the plan generator, so the header
 // and trailer come from the same backend implementation the copy, export and
 // deploy paths all read from, and unticking restores the plain script.
+watch(
+  () => settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+  () => {
+    void regenerateSelectedDeploySql();
+    void regenerateFocusedDeploySql();
+  },
+);
+
 watch(ignoreForeignKeyChecks, () => {
   if (step.value !== "deploy-review" || !lastDiffResult.value) return;
   void regenerateSelectedDeploySql();
@@ -1189,6 +1197,7 @@ function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
     fieldMappings: options.fieldMappings,
     enableRollback: options.enableRollback,
     ignoreForeignKeyChecks: effectiveIgnoreForeignKeyChecks.value,
+    includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     ...(ddlPreferences.value.separateDdlIndexes && (engineDbType === "oracle" || engineDbType === "oceanbase-oracle")
       ? {
           oracleDdl: {

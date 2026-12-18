@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 组装麒麟/UOS 兼容包：便携 tar.gz + 自解压安装器 + 可选 DEB + SHA256。
+# 组装麒麟/UOS 兼容包：系统级 DEB 和 SHA256 校验文件。
 #
 # 用法：
 #   compat/kylin/package.sh \
-#     --version 0.6.16 --arch amd64 \
+#     --version "$(bash compat/kylin/version.sh)" --arch amd64 \
 #     --shell out/dbx-desktop --web-bin out/dbx-web-bin \
 #     --dist dist-kylin --icon src-tauri/icons/128x128.png \
-#     --out out/kylin --deb
+#     --out out/kylin
 #
 # 硬门禁（任一项失败即中止，绝不产出可疑包）：
 #   1. 外壳 ELF 的最高 GLIBC 符号版本 <= 2.28（可用 --glibc-floor 覆盖）
@@ -24,12 +24,11 @@ DIST_DIR=""
 ICON=""
 OUT_DIR="out/kylin"
 GLIBC_FLOOR="2.28"
-with_deb=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION="${2:?}"; shift 2 ;;
-    --deb) with_deb=1; shift ;;
+    --deb) shift ;; # 兼容旧的本地调用，默认只构建 DEB
     --arch) ARCH="${2:?}"; shift 2 ;;
     --shell) SHELL_BIN="${2:?}"; shift 2 ;;
     --web-bin) WEB_BIN="${2:?}"; shift 2 ;;
@@ -42,7 +41,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for required in VERSION ARCH SHELL_BIN WEB_BIN DIST_DIR; do
+for required in VERSION ARCH SHELL_BIN WEB_BIN DIST_DIR ICON; do
   if [ -z "${!required}" ]; then
     echo "missing --$(echo "$required" | tr '[:upper:]_' '[:lower:]-')" >&2
     exit 2
@@ -102,38 +101,13 @@ cp "$SHELL_BIN" "$pkg/bin/dbx-desktop"
 cp "$WEB_BIN" "$pkg/libexec/dbx-web-bin"
 chmod +x "$pkg/bin/dbx-desktop" "$pkg/libexec/dbx-web-bin"
 cp -a "$DIST_DIR" "$pkg/share/dbx/dist"
-if [ -n "$ICON" ] && [ -f "$ICON" ]; then
-  cp "$ICON" "$pkg/share/icons/dbx.png"
-else
-  # 没有图标不阻断：窗口会用系统默认图标。
-  echo "  警告：未提供图标，跳过" >&2
-fi
+cp "$ICON" "$pkg/share/icons/dbx.png"
 
 mkdir -p "$OUT_DIR"
-portable="$OUT_DIR/DBX-${VERSION}-linux-${ARCH}-kylin.tar.gz"
-if [ "$with_deb" = 1 ]; then
-  deb_file=$(bash "$(dirname "$0")/package-deb.sh" "$pkg" "$VERSION" "$ARCH" "$OUT_DIR")
-fi
-tar -czf "$portable" -C "$work" DBX
-
-installer="$(dirname "$0")/installer.sh"
-[ -f "$installer" ] || { echo "missing installer template: $installer" >&2; exit 1; }
-staged="$work/installer"
-sed "s|__APP_VERSION__|${VERSION}|g" "$installer" > "$staged"
-chmod +x "$staged"
-installer_out="$OUT_DIR/DBX-${VERSION}-linux-${ARCH}-installer"
-cat "$staged" > "$installer_out"
-cat "$portable" >> "$installer_out"
-chmod +x "$installer_out"
-
-echo "== 产物 =="
+deb_file=$(bash "$(dirname "$0")/package-deb.sh" "$pkg" "$VERSION" "$ARCH" "$OUT_DIR")
 (
   cd "$OUT_DIR"
-  files=("$(basename "$portable")" "$(basename "$installer_out")")
-  if [ "$with_deb" = 1 ]; then
-    files+=("$deb_file")
-  fi
-  sha256sum "${files[@]}" > "SHA256SUMS-${ARCH}.txt"
+  sha256sum "$deb_file" > "SHA256SUMS-${ARCH}.txt"
+  sha256sum -c "SHA256SUMS-${ARCH}.txt"
 )
-(cd "$OUT_DIR" && sha256sum -c "SHA256SUMS-${ARCH}.txt")
-echo "完成：$OUT_DIR"
+echo "完成：$OUT_DIR/$deb_file"

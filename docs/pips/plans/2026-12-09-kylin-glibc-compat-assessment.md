@@ -12,7 +12,7 @@
 1. **可行，且推荐把「静态 musl `dbx-web` + 系统 WebKitGTK 4.0 原生外壳」作为第一路线（下文路线 A）**。这条路线不需要重新编译 WebKit，也不需要把 Tauri 的 webkit 绑定降级，构建时间从小时级压到分钟级；外部仓库已用同一路线实际交付过 DBX 兼容包。
 2. **不建议第一步就做「Tauri 2 原生构建 + webkit2gtk-4.0 降级」（路线 B）**。至少要同时 vendor `webkit2gtk-sys`（pkg-config 名固定为 `webkit2gtk-4.1`）、`webkit2gtk`（soup3 类型）、`wry`（cookie 桥接代码），并把 `tauri` 的 `v2_40` 特性降到 `v2_38`，每次上游升级都要 rebase 三到四个 crate。
 3. **不建议自建 WebKitGTK 2.44 镜像（路线 C）**：可行但单架构镜像 2–3 小时，且需要把 `libsoup3`/`libwebkit2gtk-4.1` 一起塞进包里，安装体积和维护成本都不可控。
-4. 工时估算：POC 2–3 人日（含麒麟虚机装机和首轮实机联调），生产化（CI + 安装器 + 门禁 + 文档）约 1–1.5 人周。
+4. 工时估算：POC 2–3 人日（含麒麟虚机装机和首轮实机联调），生产化（CI + DEB 打包 + 门禁 + 文档）约 1–1.5 人周。
 
 ## 2. 目标环境基线（已核实）
 
@@ -121,9 +121,9 @@ rand = "0.8"
 1. `build-web`：Node 22 + pnpm 10.27（仓库当前 `engines.node >= 22.13`、`packageManager pnpm@10.27.0`），用 `vite.kylin.config.ts` 构建 → `patch-web-assets.py` → `verify-web-compat.py --dir dist` → 上传 artifact。
 2. `build-web-static`：复用 release 的 `browser-static` 矩阵（`cargo zigbuild --target *-unknown-linux-musl`，已经在跑），只取 `dbx-web-bin`。
 3. `build-shell`：容器 `debian:bullseye`（glibc 2.31），`apt install libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev pkg-config`，`readelf` 校验 soname 只有 `libwebkit2gtk-4.0.so.37`/`libsoup-2.4.so.1` 一类系统库，**不得**出现 `libwebkit2gtk-4.1.so.0`、`libsoup-3.0.so.0`。
-4. `verify`：`objdump -T bin/dbx-desktop | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1` ≤ `GLIBC_2.31`；`dbx-web-bin` 无 interpreter 段、无 `Shared library` 依赖；`xvfb-run + dbus-run-session` 下 `--ui-smoke` 真渲染截图 + 断言 `elementCount >= 10`、`passwordInputCount == 0`、零 JS 异常。
-5. `package`：先出便携包 `DBX-<ver>-linux-<arch>-kylin.tar.gz`，再拼自解压安装器（`awk '/^__PAYLOAD_BELOW__$/'` 定位 + `tail | tar -xzf`），落 `$XDG_DATA_HOME/com.dbx.desktop/app`，生成 `uninstall` 与 `DBX.desktop`，输出 `SHA256SUMS-<arch>.txt`。
-6. `publish`：手动 `workflow_dispatch` 或随 tag 触发，产物名走 `DBX_<ver>_<arch>-kylin.tar.gz` / `-installer.tar.gz`。
+4. `verify`：`objdump -T bin/dbx-desktop | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1` ≤ `GLIBC_2.28`；`dbx-web-bin` 无 interpreter 段、无 `Shared library` 依赖；`xvfb-run + dbus-run-session` 下 `--ui-smoke` 验证渲染报告 `elementCount >= 10`、`passwordInputCount == 0`、零 JS 异常。
+5. `package` 按架构生成系统级 DEB 和 SHA256 校验文件，在干净容器安装后验证启动与界面。
+6. `publish` 将两个架构的 DEB 和校验文件上传到对应版本的 Release，再更新 `kylin-stable` 中的签名清单。
 
 架构矩阵：`amd64`（runner `ubuntu-22.04`，容器 `debian:bullseye`）与 `aarch64`（runner `ubuntu-24.04-arm`，容器 `debian:bullseye` 原生 arm64）各自原生编译，不交叉、不走 QEMU。
 
@@ -139,10 +139,10 @@ rand = "0.8"
 ## 6. 验收标准（硬性）
 
 1. `readelf -d bin/dbx-desktop` 与 `libexec/dbx-web-bin` 都不含 `libwebkit2gtk-4.1`/`libsoup-3.0`。
-2. `GLIBC_*` 最高符号 ≤ 2.31；`dbx-web-bin` 完全静态。
+2. `GLIBC_*` 最高符号 ≤ 2.28；`dbx-web-bin` 完全静态。
 3. 前端产物扫描：无 `(?<=`/`(?<!`、无 `class ... { static {`、无裸 `color-mix(`/`oklch(`（`@supports` 内除外）、无 MQ4 范围语法。
-4. Xvfb + WebKitGTK 4.0 真渲染：无 JS error、DOM 挂载 ≥10 元素、截图 ≥1KB 且 PNG 魔数正确、无密码输入框。
-5. 安装器闭环：安装 → 四路径存在 → `--smoke-test` 通过 → `--uninstall` → 三处（app 目录、desktop 文件、bin 链接）清理干净。
+4. Xvfb + WebKitGTK 4.0 真渲染：无 JS error、DOM 挂载 ≥10 元素、冒烟报告通过、无密码输入框。
+5. 安装 DEB，验证 `--smoke-test`、覆盖升级及用户数据保留，再验证卸载。
 6. 麒麟实机：输入法（fcitx/ibus）可输入中文、托盘图标可见、文件另存对话框中文正常、SQL 里 SELECT 结果表格滚动不花屏。
 
 ## 7. 麒麟 V10 虚机准备与验证
@@ -154,7 +154,7 @@ rand = "0.8"
 - 安装时打开「开发者模式」，`sudo apt install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.0-dev xvfb dbus-x11 fonts-noto-cjk fcitx5-frontend-gtk3`（若源里没有 `libwebkit2gtk-4.0-dev`，只装运行时 `libwebkit2gtk-4.0-37` 即可，外壳在 CI 里编译）。
 - 校验命令：`ldd --version | head -1`、`pkg-config --modversion webkit2gtk-4.0`、`dpkg -l | grep -E 'libwebkit2gtk|libsoup'`、`sysctl kernel.unprivileged_userns_clone`、`findmnt -no OPTIONS /tmp`。
 
-**实机验收顺序**：便携包直接跑（`./DBX/bin/dbx-desktop`）→ 观察白屏/花屏/输入法 → 连一个 MySQL/PostgreSQL → 导出 CSV/Excel、导入 SQL 文件、下载对话框 → 托盘与单实例 → 安装器往返。
+**实机验收顺序**：安装 DEB 并启动 `dbx-kylin` → 观察白屏/花屏/输入法 → 连一个 MySQL/PostgreSQL → 导出 CSV/Excel、导入 SQL 文件、下载对话框 → 托盘与单实例 → 覆盖升级与卸载。
 
 ## 8. 风险登记
 
@@ -177,8 +177,8 @@ rand = "0.8"
 | --- | --- | --- | --- |
 | P0 | 麒麟虚机装机 + `kylin-baseline-check.sh` 基线留档；用现有 `browser-static` 包 + 系统浏览器验证后端与前端降级是否可用 | 基线报告 + 首批已知问题 | 0.5 人日 |
 | P1 | `dbx-kylin-shell` crate（窗口/子进程/登录/虚拟源）+ 本地 bullseye 容器构建 | 可运行的外壳，虚机上跑通主流程 | 1.5–2 人日 |
-| P2 | 前端降级配置 + 产物改写 + 语法门禁脚本 + xvfb 冒烟 | `kylin-compat.yml` 全绿，可下载便携包 | 2–3 人日 |
-| P3 | 安装器/卸载/SHA256/文档/发布接入 | 可发布产物 | 1–2 人日 |
+| P2 | 前端降级配置 + 产物改写 + 语法门禁脚本 + xvfb 冒烟 | `kylin-compat.yml` 全绿，可下载 DEB | 2–3 人日 |
+| P3 | DEB 打包/卸载/SHA256/文档/发布接入 | 可发布产物 | 1–2 人日 |
 | P4（可选） | 托盘、外部链接、自更新、`.sql` 关联；评估路线 B | 体验对齐 | 按需 |
 
 ## 10. 待决策

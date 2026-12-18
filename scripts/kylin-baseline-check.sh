@@ -3,16 +3,17 @@
 #
 # 用法：
 #   ./scripts/kylin-baseline-check.sh
-#   ./scripts/kylin-baseline-check.sh --tarball DBX-0.6.80-linux-amd64-kylin.tar.gz
+#   ./scripts/kylin-baseline-check.sh --deb ./dbx-kylin_<版本>_amd64.deb
 #
 # 退出码：0 全部通过；1 存在阻断项（FAIL）；2 参数错误。
 set -uo pipefail
 
-TARBALL=""
+DEB=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --tarball)
-      TARBALL="${2:-}"
+    --deb)
+      [ -n "${2:-}" ] || { echo "missing --deb path" >&2; exit 2; }
+      DEB="$2"
       shift 2
       ;;
     -h | --help)
@@ -87,14 +88,14 @@ else
   warn "无 webkit2gtk-4.0 开发包；仅运行时不影响（外壳在 CI 的 bullseye 容器编译）"
 fi
 for soname in libwebkit2gtk-4.0.so.37 libsoup-2.4.so.1 libgtk-3.so.0; do
-  if ldconfig -p 2>/dev/null | grep -q "$soname"; then
+  if ldconfig -p 2>/dev/null | grep -F "$soname" >/dev/null; then
     pass "运行时存在 $soname"
   else
     fail "运行时缺少 $soname"
   fi
 done
 for soname in libwebkit2gtk-4.1.so.0 libsoup-3.0.so.0; do
-  if ldconfig -p 2>/dev/null | grep -q "$soname"; then
+  if ldconfig -p 2>/dev/null | grep -F "$soname" >/dev/null; then
     warn "本机存在 $soname —— 产物绝不能链接它（4.1/soup3 在其他信创机器上不存在）"
   fi
 done
@@ -140,7 +141,7 @@ elif pgrep -x ibus-daemon >/dev/null 2>&1; then
 else
   warn "未检测到输入法进程：请手动确认能输入中文（GTK3 IM module）"
 fi
-if fc-list 2>/dev/null | grep -qE 'Noto Sans CJK|WenQuanYi|Source Han'; then
+if fc-list 2>/dev/null | grep -E 'Noto Sans CJK|WenQuanYi|Source Han' >/dev/null; then
   pass "存在中文字体"
 else
   warn "未找到常见中文字体，界面可能方框（装 fonts-noto-cjk）"
@@ -165,45 +166,38 @@ else
   warn "缺少 dbus-run-session：无头冒烟需装 dbus-x11"
 fi
 
-if [ -n "$TARBALL" ]; then
+if [ -n "$DEB" ]; then
   echo
-  echo "== 兼容包冒烟：$TARBALL =="
-  if [ ! -f "$TARBALL" ]; then
-    fail "找不到 $TARBALL"
+  echo "== 兼容包冒烟：$DEB =="
+  if [ ! -f "$DEB" ]; then
+    fail "找不到 $DEB"
   else
-    work="$(mktemp -d)"
-    if tar -xzf "$TARBALL" -C "$work"; then
-      launcher="$(find "$work" -maxdepth 3 -type f -name dbx-desktop | head -n1)"
-      if [ -z "$launcher" ]; then
-        for candidate in "$work"/DBX/bin/dbx-desktop "$work"/*/bin/dbx-desktop; do
-          [ -x "$candidate" ] && launcher="$candidate" && break
-        done
-      fi
-      if [ -n "$launcher" ]; then
-        max_glibc="$(objdump -T "$launcher" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)"
-        printf '  最高 GLIBC 符号: %s\n' "${max_glibc:-未知}"
-        if [ -n "$max_glibc" ] && version_ge "2.31" "${max_glibc#GLIBC_}"; then
-          pass "外壳 GLIBC 符号 <= 2.31"
-        else
-          fail "外壳 GLIBC 符号超出 2.31（$max_glibc）"
-        fi
-        if readelf -d "$launcher" 2>/dev/null | grep -qE 'libwebkit2gtk-4\.1|libsoup-3\.0'; then
-          fail "外壳错误链接 4.1/soup3"
-        else
-          pass "外壳未链接 4.1/soup3"
-        fi
-        if "$launcher" --smoke-test; then
-          pass "--smoke-test 通过"
-        else
-          fail "--smoke-test 失败（后端启动/登录链路异常）"
-        fi
-      else
-        fail "包内未找到 bin/dbx-desktop"
-      fi
+    work="$(mktemp -d)" || exit 1
+    trap 'rm -rf "$work"' EXIT
+    launcher="$work/usr/bin/dbx-kylin"
+    if [ "$(dpkg-deb -f "$DEB" Package)" != dbx-kylin ] ||
+       [ "$(dpkg-deb -f "$DEB" Architecture)" != "$(dpkg --print-architecture)" ]; then
+      fail "DEB 包名或架构与本机不匹配"
+    elif ! dpkg-deb -x "$DEB" "$work" || [ ! -x "$launcher" ]; then
+      fail "无法解包或缺少 /usr/bin/dbx-kylin"
     else
-      fail "解包失败：$TARBALL"
+      max_glibc="$(objdump -T "$launcher" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -V | tail -1)"
+      if [ -n "$max_glibc" ] && version_ge "2.28" "${max_glibc#GLIBC_}"; then
+        pass "外壳最高 GLIBC 符号为 $max_glibc"
+      else
+        fail "无法核验 GLIBC 符号或超出 2.28（$max_glibc）"
+      fi
+      if readelf -d "$launcher" 2>/dev/null | grep -E 'libwebkit2gtk-4\.1|libsoup-3\.0' >/dev/null; then
+        fail "外壳错误链接 4.1/soup3"
+      else
+        pass "外壳未链接 4.1/soup3"
+      fi
+      if DBX_DATA_DIR="$work/test-data" DBX_PORT=0 "$launcher" --smoke-test; then
+        pass "--smoke-test 通过"
+      else
+        fail "--smoke-test 失败（后端启动/登录链路异常）"
+      fi
     fi
-    rm -rf "$work"
   fi
 fi
 

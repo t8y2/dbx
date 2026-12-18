@@ -7,9 +7,8 @@
 #   WEB_BIN=/path/dbx-web-bin DIST=/path/dist \
 #     compat/kylin/build-on-target.sh --package      # 顺带组包
 #
-# 前置：机器已能访问 rustup 与系统软件源；`dbx-web-bin` 建议直接取官方
-# `DBX_<ver>_<arch>-browser-static.tar.gz` 里的静态产物（零 glibc 依赖），
-# 再用本脚本产出 glibc 2.31 基线的外壳，二者合成一个包。
+# 前置：系统构建依赖、Rust 工具链。组包需要与当前代码匹配的静态
+# dbx-web-bin、信创前端 dist-kylin 和 dpkg-deb，详见 README.md。
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"

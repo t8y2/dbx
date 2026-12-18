@@ -3,7 +3,7 @@
 把 dbx 装进国产信创桌面（银河麒麟 V10 SP1、统信 UOS 20）的运行方案：
 
 ```
-DBX/
+/usr/lib/dbx-kylin/
 ├── bin/dbx-desktop      GTK3 + WebKitGTK 4.0 外壳（最低 glibc 2.28、GTK 3.24、WebKitGTK 4.0 ≥ 2.36）
 ├── libexec/dbx-web-bin  静态 musl 的 dbx-web 后端（零 glibc 依赖）
 ├── share/dbx/dist/      WebKit 2.38 降级后的前端产物
@@ -23,9 +23,8 @@ Tauri 2 在 Linux 上绑定 `webkit2gtk-4.1` + `libsoup3`，部分麒麟 V10 / U
 | --- | --- |
 | `shell/` | 独立 workspace 的 Rust 外壳（不能进根 workspace：`webkit2gtk-sys` 与 vendored wry 的 `links` 冲突） |
 | `build-shell.sh` | 在 `debian:bullseye` 容器里编译外壳 + ELF 门禁 |
-| `package.sh` | 组装便携包、自解压安装器、可选 DEB 和 SHA256，执行 ELF 门禁 |
+| `package.sh` | 执行 ELF 检查，生成系统级 DEB 和 SHA256 校验文件 |
 | `package-deb.sh` | 将同一套已检查的程序文件打成系统级 DEB |
-| `installer.sh` | 自解压安装器模板（XDG 用户态安装、`.desktop`、`uninstall`） |
 | `../../scripts/kylin/` | 前端降级构建链（`vite.kylin.config.ts` + 产物改写 + JSC 门禁） |
 
 ## 构建环境要点（踩过的坑）
@@ -36,42 +35,30 @@ Tauri 2 在 Linux 上绑定 `webkit2gtk-4.1` + `libsoup3`，部分麒麟 V10 / U
 
 ## 本地出包
 
+在独立的源码副本里运行以下命令。`pnpm kylin:build` 会直接改写该副本中的前端文件。请勿在同一副本中接着构建标准客户端或 Web 版。
+
+以下为 Linux amd64 示例。构建机需要 Docker、pnpm、Rust、cargo-zigbuild、binutils 和 dpkg-deb。ARM64 使用同架构构建机，将 `amd64` 改为 `aarch64`，使用 `aarch64-unknown-linux-musl` 目标和 CI 中的 ARM64 链接参数。
+
 ```bash
-# 1) 前端（WebKit 2.38 目标 + color-mix/MQ4 降级 + 解析期门禁）
-pnpm kylin:build                     # = vite.kylin.config.ts + patch + verify
-
-# 2) 外壳（需要 docker；容器内已完成 glibc/链接门禁）
-bash compat/kylin/build-shell.sh amd64  out/dbx-desktop.amd64
-bash compat/kylin/build-shell.sh aarch64 out/dbx-desktop.aarch64
-
-# 3) 后端：直接取官方静态 musl 产物（与仓库版本对齐）
-gh release download v0.6.16 --repo t8y2/dbx \
-  --pattern "DBX_0.6.16_x64-browser-static.tar.gz" --dir /tmp/dbx-static
-tar -xzf /tmp/dbx-static/DBX_0.6.16_x64-browser-static.tar.gz -C /tmp/dbx-static/x64
-WEB_BIN=$(find /tmp/dbx-static/x64 -name dbx-web-bin | head -1)
-
-# 4) 组装（ELf 门禁在容器内跑，宿主没有 readelf）
-docker run --rm -v "$PWD:/w" -w /w debian:bullseye bash -lc '
-  apt-get update && apt-get install -y --no-install-recommends binutils file >/dev/null
-  bash compat/kylin/package.sh --version 0.6.16 --arch amd64 --deb \
-    --shell out/dbx-desktop.amd64 --web-bin '$WEB_BIN' \
-    --dist dist-kylin --icon src-tauri/icons/128x128.png --out out/kylin'
+pnpm install --frozen-lockfile
+pnpm kylin:build
+bash compat/kylin/build-shell.sh amd64 out/dbx-desktop.amd64
+RUSTFLAGS="-C target-feature=+crt-static" cargo zigbuild --release -p dbx-web \
+  --target x86_64-unknown-linux-musl --no-default-features \
+  --features "duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled"
+bash compat/kylin/package.sh --version "$(bash compat/kylin/version.sh)" --arch amd64 \
+  --shell out/dbx-desktop.amd64 --web-bin target/x86_64-unknown-linux-musl/release/dbx-web \
+  --dist dist-kylin --icon src-tauri/icons/128x128.png --out out/kylin
 ```
 
-产物：
-
-- `DBX-<ver>-linux-<arch>-kylin.tar.gz`：解压即用，`./DBX/bin/dbx-desktop`
-- `DBX-<ver>-linux-<arch>-installer`：自解压安装器，落到 `$XDG_DATA_HOME/com.dbx.desktop/app`，写 `.desktop`，生成 `uninstall`
-- `SHA256SUMS-<arch>.txt`
+每个架构仅生成一个 `dbx-kylin_<版本>_<架构>.deb` 安装包和一个对应的 SHA256 校验文件。DEB 架构为 `amd64` 和 `arm64`。正式版本跟随根目录 `package.json`，同一版本的独立修订使用 `kylin-vX.Y.Z-N`。发布时另行生成签名更新清单。
 
 ## DEB 安装与升级
 
-构建机需要 `dpkg-deb` 和 `readelf`。给 `package.sh` 传入 `--deb` 后，目录中会增加 `dbx-kylin_<版本>_<架构>.deb`，架构为 `arm64` 或 `amd64`。正式版跟随根目录 `package.json`。例如 `kylin-v0.6.81` 生成 `0.6.81`，同一上游版本的独立修订使用 `kylin-v0.6.81-1`。每次发布应使用递增的版本号。
-
-用普通用户正常退出 DBX，先处理未提交事务和未保存文件。在下载目录校验来自可信渠道的安装包后，用系统安装器打开，或执行以下命令（示例为 ARM64 版）。
+先处理未提交事务和未保存文件，正常退出 DBX。在下载目录校验来自可信渠道的安装包后，用系统安装器打开，或在仅存有一个匹配版本的目录执行以下命令。
 
 ```bash
-sudo apt install ./dbx-kylin_0.6.81_arm64.deb
+sudo apt install ./dbx-kylin_*_"$(dpkg --print-architecture)".deb
 dpkg-query -W dbx-kylin
 dbx-kylin
 ```
@@ -84,13 +71,13 @@ dbx-kylin
 
 Linux 用户可从首页下载按钮下方或下载菜单进入 DEB 选择页。标准版使用主线稳定版目录，信创版按架构读取 `kylin-stable` 清单。官网 Worker 只从固定仓库读取包名、架构和版本，拼出对应版本的下载地址。清单尚未发布或暂时无法获取时，该架构显示暂不可用，标准版和浏览器版仍可下载。
 
-下图使用 0.6.81 示例清单展示两个架构均可用时的界面。
+下图使用示例清单展示两个架构均可用时的界面。
 
 ![标准版和信创版 DEB 的依赖与下载入口](./linux-deb.png)
 
 ## 应用内更新
 
-通过系统 DEB 安装且存在 `/usr/bin/pkexec` 时，更新中心提供稳定版下载、取消和「重启并更新」。启用自动更新时可在后台下载，安装由用户确认并通过系统授权。便携版和旧的用户目录安装方式提供手动下载。旧客户端没有这个更新器，首次切换需手动安装 DEB。
+通过系统 DEB 安装且存在 `/usr/bin/pkexec` 时，更新中心提供稳定版下载、取消和「重启并更新」。启用自动更新时可在后台下载，安装由用户确认并通过系统授权。旧的用户目录安装方式提供手动下载。旧客户端没有这个更新器，首次切换需手动安装 DEB。
 
 更新源为 GitHub 的 `t8y2/dbx`，客户端从 `kylin-stable` Release 获取适合本机的 `latest-arm64.json` 或 `latest-amd64.json`。只有在对应 `kylin-v<版本>` Release 的安装包上传成功后才更新清单。正式发布使用主仓库的 `TAURI_SIGNING_PRIVATE_KEY_BASE64` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，公钥来自 `src-tauri/tauri.conf.json`。未发布清单时检查会失败。仅运行构建不会发布更新。
 
@@ -106,10 +93,8 @@ Linux 用户可从首页下载按钮下方或下载菜单进入 DEB 选择页。
 ## 实机验收
 
 ```bash
-# 装包
-./DBX-0.6.16-linux-amd64-installer
-# 基线（glibc / webkit4.0 / bwrap / 输入法 / 字体 / 产物 ELF 门禁）
-./scripts/kylin-baseline-check.sh --tarball DBX-0.6.16-linux-amd64-kylin.tar.gz
+# 在安装前对本机架构的可信 DEB 解包自检，使用临时数据目录。
+./scripts/kylin-baseline-check.sh --deb ./out/kylin/dbx-kylin_*_"$(dpkg --print-architecture)".deb
 ```
 
 要点：麒麟上 `bubblewrap` 常缺非特权 userns，外壳冒烟会带 `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1`；显卡驱动异常时加 `WEBKIT_DISABLE_DMABUF_RENDERER=1`（与 `src-tauri` 既有 workaround 一致）。

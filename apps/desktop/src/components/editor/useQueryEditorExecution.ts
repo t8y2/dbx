@@ -4,12 +4,11 @@ import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import { isAutomaticSearchSelection, type createQueryEditorExecutionViewportOwnership } from "@/lib/editor/queryEditorExecutionViewport";
-import { executionCandidateForMode, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
+import { executionCandidateForMode, resolveSelectionExecutionSql, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import { buildExecutionCandidates, hasMultipleExecutionTargets, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
 import type { QueryEditorProps } from "./queryEditorTypes";
 
 interface RequestExecuteOptions {
-  ignoreSelection?: boolean;
   bypassPicker?: boolean;
   openInNewResultTab?: boolean;
   forceExecuteAll?: boolean;
@@ -71,11 +70,13 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
 
   function requestExecuteAll(options: Omit<RequestExecuteOptions, "forceExecuteAll"> = {}) {
     if (props.isExecuting) return false;
-    return requestExecute({ ...options, ignoreSelection: true, forceExecuteAll: true, bypassPicker: true });
+    return requestExecute({ ...options, forceExecuteAll: true, bypassPicker: true });
   }
 
   function requestExecuteFromView(currentView: EditorViewType, options: RequestExecuteOptions) {
-    if (!options.ignoreSelection && !options.forceExecuteAll && hasManualExecutionSelection(currentView)) {
+    // A manual selection wins for every entry, "execute all" included: that
+    // entry means the whole document only when nothing is selected (#17415).
+    if (hasManualExecutionSelection(currentView)) {
       // Capture every range before focus can resync the native selection.
       const snapshot = sqlExecutionSnapshotFromView(currentView);
       currentView.focus();
@@ -193,17 +194,11 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
 
   function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
     const { selection } = currentView.state;
-    const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges.filter((range) => !range.empty) : [];
-    if (ranges.length === 0) ranges.push(selection.main);
-    // CodeMirror sorts ranges by document position. Submit their text as one
-    // script so statements can share session state (for example, MySQL SET @var).
+    const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges : [selection.main];
+    const resolved = resolveSelectionExecutionSql(currentView.state.doc.toString(), ranges);
     return {
-      ...sqlExecutionSnapshotForRange(currentView, {
-        sql: ranges.map(({ from, to }) => currentView.state.sliceDoc(from, to)).join("\n"),
-        from: ranges[0]!.from,
-        to: ranges[ranges.length - 1]!.to,
-      }),
-      ...(ranges.length > 1 ? { disjointSelection: true } : {}),
+      ...sqlExecutionSnapshotForRange(currentView, resolved ?? { sql: "", from: selection.main.from, to: selection.main.to }),
+      ...(resolved?.disjointSelection ? { disjointSelection: true as const } : {}),
     };
   }
 

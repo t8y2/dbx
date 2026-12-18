@@ -34,7 +34,7 @@ pub struct SqlEditorAnalysis {
 /// Analyzes one editor statement with a single reference-parser invocation.
 /// The original parser error remains available for the existing keyword-recovery fallback.
 pub fn analyze_sql_editor(sql: &str, dialect: Option<&str>) -> SqlEditorAnalysis {
-    analyze_statement(sql, normalize_dialect(dialect).id)
+    analyze_statement(sql, dialect)
 }
 
 /// Analyzes each statement independently so one parser failure cannot hide later
@@ -48,7 +48,7 @@ pub fn analyze_sql_syntax(sql: &str, dialect: Option<&str>) -> Vec<SqlSyntaxDiag
         if range.text.trim().is_empty() {
             continue;
         }
-        let analysis = analyze_statement(&range.text, normalized.id);
+        let analysis = analyze_statement(&range.text, dialect);
         for diagnostic in analysis.syntax {
             let diagnostic = offset_diagnostic(diagnostic, sql, range.start);
             if !diagnostics.contains(&diagnostic) {
@@ -59,8 +59,9 @@ pub fn analyze_sql_syntax(sql: &str, dialect: Option<&str>) -> Vec<SqlSyntaxDiag
     diagnostics
 }
 
-fn analyze_statement(sql: &str, dialect: &str) -> SqlEditorAnalysis {
-    let analysis = analyze_sql_references(sql, Some(dialect));
+fn analyze_statement(sql: &str, dialect: Option<&str>) -> SqlEditorAnalysis {
+    let analysis = analyze_sql_references(sql, dialect);
+    let dialect = normalize_dialect(dialect).id;
     let diagnostic = missing_expression_diagnostic(sql, dialect)
         .or_else(|| analysis.as_ref().err().map(|error| diagnostic_for_error(sql, dialect, error)));
     match analysis {
@@ -299,6 +300,20 @@ mod tests {
             assert_eq!(diagnostics.len(), 1, "{dialect}: {diagnostics:?}");
             assert_eq!(diagnostics[0].span.start_line, 2);
         }
+    }
+
+    #[test]
+    fn grouping_sets_with_grand_total() {
+        let sql = "select a.code from tmp.tmp_yp_kk a group by grouping sets((a.code), ())";
+        for dialect in ["sqlserver", "mssql", "doris", "starrocks"] {
+            let editor = analyze_sql_editor(sql, Some(dialect));
+            assert!(editor.syntax.is_empty(), "{dialect}: {:?}", editor.syntax);
+            assert_eq!(editor.references.unwrap().tables.len(), 1);
+            assert!(analyze_sql_syntax(sql, Some(dialect)).is_empty());
+            let broken = "SELECT a FROM t GROUP BY GROUPING SETS ((a), (";
+            assert!(!analyze_sql_syntax(broken, Some(dialect)).is_empty());
+        }
+        assert!(!analyze_sql_syntax(sql, Some("mysql")).is_empty());
     }
 
     #[test]

@@ -9,8 +9,8 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 use sqlparser::dialect::{
-    ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
-    SparkSqlDialect,
+    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
+    SQLiteDialect, SparkSqlDialect,
 };
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
@@ -248,6 +248,33 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
         "spark" => parse_spark_sql(&parser_sql),
         _ => Parser::parse_sql(&GenericDialect {}, &parser_sql),
     };
+    // sqlparser's MySQL and MSSQL grammars stop at SETS. Keep the native
+    // tokenizer (including bracket/backtick identifiers) and require a full parse.
+    let parsed_statements = parsed_statements.or_else(|error| {
+        let lexer: &dyn Dialect = match normalized_dialect.id {
+            "sqlserver" => &MsSqlDialect {},
+            "mysql"
+                if dialect
+                    .is_some_and(|id| matches!(id.trim().to_ascii_lowercase().as_str(), "doris" | "starrocks")) =>
+            {
+                &MySqlDialect {}
+            }
+            _ => return Err(error),
+        };
+        if !error.to_string().to_ascii_lowercase().contains("found: sets ") {
+            return Err(error);
+        }
+        let tokens = Tokenizer::new(lexer, &parser_sql).tokenize_with_location()?;
+        let grouping_sets = tokens.iter().enumerate().any(|(i, token)| {
+            unquoted_token_keyword(token) == Some(Keyword::GROUPING)
+                && next_significant_token_index(&tokens, i + 1)
+                    .is_some_and(|j| unquoted_token_keyword(&tokens[j]) == Some(Keyword::SETS))
+        });
+        if !grouping_sets {
+            return Err(error);
+        }
+        Parser::new(&GenericDialect {}).with_tokens_with_locations(tokens).parse_statements()
+    });
     let statements = match parsed_statements {
         Ok(statements) => {
             if normalized_dialect.id == "postgres" && postgres_create_procedure_is_missing_body(&parser_sql) {
@@ -1913,6 +1940,11 @@ impl Analyzer {
 
     fn visit_expr(&mut self, expr: &Expr) {
         match expr {
+            Expr::GroupingSets(sets) => {
+                for expr in sets.iter().flatten() {
+                    self.visit_expr(expr);
+                }
+            }
             Expr::Identifier(ident) => self.push_column(None, ident),
             Expr::CompoundIdentifier(idents) => {
                 if idents.len() >= 2 {

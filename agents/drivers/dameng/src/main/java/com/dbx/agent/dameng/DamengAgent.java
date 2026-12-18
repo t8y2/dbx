@@ -1944,12 +1944,12 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             permissionError.addSuppressed(e);
         }
-        // The schema browser requests exact identity for any triggers it discovers. A restricted
-        // owner can still browse JDBC tables/views, but JDBC cannot answer a dedicated trigger read.
-        if (exactOwner && !(constraints.includesTableLikeTypes()
-                && constraints.objectTypeAllowed("TRIGGER")
-                && !constraints.objectTypeAllowed("INDEX")
-                && isDamengMetadataPermissionError(permissionError))) {
+        // Only missing or inaccessible dictionary views reach here. JDBC can still list tables
+        // for mixed trigger discovery, but cannot satisfy a dedicated exact read.
+        boolean mixedTriggerDiscovery = constraints.includesTableLikeTypes()
+            && constraints.objectTypeAllowed("TRIGGER")
+            && !constraints.objectTypeAllowed("INDEX");
+        if (exactOwner && !mixedTriggerDiscovery) {
             throw permissionError;
         }
         try {

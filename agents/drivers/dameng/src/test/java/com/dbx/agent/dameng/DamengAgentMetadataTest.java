@@ -1054,6 +1054,15 @@ class DamengAgentMetadataTest {
 
     @Test
     void restrictedSchemaBrowserFallsBackToTablesForExactTriggerDiscovery() {
+        assertSchemaBrowserFallback(new SQLException("没有[SYS.ALL_OBJECTS]对象的查询权限", "28000", -5504));
+    }
+
+    @Test
+    void schemaBrowserFallsBackToTablesWhenAllObjectsViewIsMissing() {
+        assertSchemaBrowserFallback(missingCatalogViewError("ALL_OBJECTS"));
+    }
+
+    private static void assertSchemaBrowserFallback(SQLException catalogError) {
         DamengAgent agent = new DamengAgent();
         List<String> calls = new ArrayList<>();
         TestSupport.setPrivateConnection(agent, restrictedTableConnection(
@@ -1063,7 +1072,7 @@ class DamengAgentMetadataTest {
                 List.of("B", "TABLE", "APP_DATA", "visible"),
                 List.of("C", "TRIGGER", "APP_DATA", "not a JDBC table")
             ),
-            null, new SQLException("没有[SYS.ALL_OBJECTS]对象的查询权限", "28000", -5504)
+            null, catalogError
         ));
         String request = """
             {"id":1,"method":"list_objects","params":{"schema":"APP_DATA","identity_mode":"exact",
@@ -1112,6 +1121,18 @@ class DamengAgentMetadataTest {
             Assertions.assertThrows(RuntimeException.class, () -> agent.listObjects("APP",
                 new MetadataListConstraints(null, null, null, types), MetadataReadOptions.EXACT));
         }
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotFallbackForMissingUserTable() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        SQLException missingTable = missingCatalogViewError("APP.ORDERS");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, missingTable));
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        Assertions.assertSame(missingTable, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
         Assertions.assertTrue(calls.isEmpty());
     }
 

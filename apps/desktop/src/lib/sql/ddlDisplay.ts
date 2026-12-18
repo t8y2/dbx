@@ -7,6 +7,7 @@ import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { compactDdlSql } from "@/lib/sql/ddlCompact";
 import { formatStarRocksDdlForDisplay, formatStarRocksViewForDisplay } from "@/lib/sql/starrocksDdlDisplay";
 import { dropsSchemaQualifier, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
+import { kingbaseSqlDatabaseType, quoteFoldingDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import type { DatabaseType } from "@/types/database";
 
 const SIMPLE_SQLSERVER_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -65,6 +66,23 @@ export function ddlFormatDialectFor(options: { formatDialect?: SqlFormatDialect;
   const fromDatabaseType = options.databaseType ? sqlFormatDialectForDbType(options.databaseType) : undefined;
   if (fromDatabaseType && fromDatabaseType !== "generic") return fromDatabaseType;
   return options.highlightDialect ?? fromDatabaseType ?? "generic";
+}
+
+/**
+ * Resolve the identifier-folding dialect used when removing optional identifier
+ * quotes (#17260). A Kingbase compatibility mode decides how bare names fold,
+ * so it must win over a caller-supplied formatter dialect computed from the
+ * physical connection type (`kingbase` → `postgres`); every other connection
+ * keeps the formatter dialect it was given.
+ */
+export function ddlQuoteFoldingDialectFor(options: { connection?: JdbcDialectConnection; formatDialect?: SqlFormatDialect; databaseType?: DatabaseType; highlightDialect?: SqlFormatDialect }): SqlFormatDialect {
+  const kingbaseType = kingbaseSqlDatabaseType(options.connection);
+  if (kingbaseType) return sqlFormatDialectForDbType(kingbaseType);
+  return ddlFormatDialectFor({
+    formatDialect: options.formatDialect,
+    databaseType: quoteFoldingDatabaseTypeForConnection(options.connection) ?? options.databaseType,
+    highlightDialect: options.highlightDialect,
+  });
 }
 
 /** Removes dialect identifier quotes from safe names while preserving strings, comments, and unsafe names. */
@@ -581,6 +599,12 @@ export interface DdlDisplayFormatOptions {
   includeDatabaseName: boolean;
   quoteIdentifiers: boolean;
   /**
+   * Identifier-folding dialect for removing optional quotes when
+   * `quoteIdentifiers` is false (e.g. Kingbase Oracle compatibility mode folds
+   * bare names to uppercase, #17260). Defaults to `dialect`.
+   */
+  quoteFoldingDialect?: SqlFormatDialect;
+  /**
    * Storage-clause filtering for surfaces that bake the text once (DDL viewer
    * tabs store plain SQL). The dialog and the structure editor keep it off and
    * re-filter on read instead, so toggling the preference updates them without
@@ -598,7 +622,7 @@ export interface DdlDisplayFormatOptions {
  */
 export function applyDdlDisplayPreferences(sql: string, options: DdlDisplayFormatOptions): string {
   const qualified = applyDdlDatabaseQualifier(sql, options.dialect, options.databaseType, options.includeDatabaseName, options.database, options.catalog);
-  const quoted = options.quoteIdentifiers ? qualified : omitDdlIdentifierQuotes(qualified, options.dialect);
+  const quoted = options.quoteIdentifiers ? qualified : omitDdlIdentifierQuotes(qualified, options.quoteFoldingDialect ?? options.dialect);
   const aligned = options.databaseType === "starrocks" ? formatStarRocksDdlForDisplay(quoted) : alignDdlColumnDefinitions(uppercaseDdlColumnTypes(quoted, options.dialect), options.dialect);
   const filtered = options.excludeDdlStorage ? applyDdlStoragePreference(aligned, options.databaseType) : aligned;
   return options.compactDdlSql ? compactDdlSql(filtered, options.databaseType) : filtered;

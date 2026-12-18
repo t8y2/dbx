@@ -115,6 +115,7 @@ import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
+import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { findOraclePackageMember } from "@/lib/sql/oraclePackageMembers";
 import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -130,6 +131,7 @@ import {
   gaussdbCountQueryDopHint,
   jdbcConnectionUsesDriverRowOffset,
   metadataSchemaForConnection,
+  quoteFoldingDatabaseTypeForConnection,
   sqlServerQualifiesSqlWithTabSchema,
 } from "@/lib/database/jdbcDialect";
 import { frontendDeadlineForConnection, frontendQueryTimeoutDelayMs, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
@@ -4115,6 +4117,9 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>) {
+    // Kingbase compatibility modes fold identifiers like their mode dialect;
+    // removing optional quotes must follow that folding (#17260).
+    const quoteFoldingDatabaseType = quoteFoldingDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)) ?? databaseType;
     return {
       dialect: ddlViewer.formatDialect ?? ("generic" as const),
       databaseType,
@@ -4122,6 +4127,7 @@ export const useQueryStore = defineStore("query", () => {
       catalog: tab.catalog,
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDialect: sqlFormatDialectForDbType(quoteFoldingDatabaseType),
     };
   }
 

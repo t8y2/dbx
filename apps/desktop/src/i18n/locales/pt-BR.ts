@@ -1397,6 +1397,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Histórico de publicação (últimas 50)",
+    mqttDeletePublishHistory: "Excluir do histórico: {topic}",
     defaultSqlSaveDirectory: "Pasta padrão para salvar SQL",
     chooseSqlSaveDirectory: "Escolher pasta para salvar SQL",
     clearSqlSaveDirectory: "Remover pasta para salvar SQL",

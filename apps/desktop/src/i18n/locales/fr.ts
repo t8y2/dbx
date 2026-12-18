@@ -1269,6 +1269,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Historique des publications (50 dernières)",
+    mqttDeletePublishHistory: "Supprimer de l’historique : {topic}",
     title: "Nouvelle connexion",
     name: "Nom",
     namePlaceholder: "Nom de la connexion, généré automatiquement si vide",

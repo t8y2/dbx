@@ -944,6 +944,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Historia publikacji (ostatnie 50)",
+    mqttDeletePublishHistory: "Usuń z historii publikacji: {topic}",
     defaultSqlSaveDirectory: "Domyślny folder zapisu SQL",
     chooseSqlSaveDirectory: "Wybierz folder zapisu SQL",
     clearSqlSaveDirectory: "Wyczyść folder zapisu SQL",

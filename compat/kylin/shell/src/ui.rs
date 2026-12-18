@@ -2,7 +2,7 @@
 //!
 //! 只做四件事：预置会话 cookie、加载回环地址、把外链交给系统浏览器、把下载
 //! 交给 GTK 文件对话框。`--ui-smoke` 的真渲染探针结果通过 `document.title`
-//! 回传（不依赖 javascriptcore 绑定），截图由 CI 侧的 X11 抓屏完成。
+//! 回传（不依赖 javascriptcore 绑定），由 CI 检查 JSON 报告。
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -86,10 +86,11 @@ fn is_local_blob_uri(uri: &str, port: u16) -> bool {
 
 /// 注入到每个文档最前面的外壳桥：窗口按钮与拖拽转成 WebKit 消息，由 GTK 执行。
 /// 官方 Tauri 版在 Linux 上就是「无系统标题栏 + 前端自绘按钮」，这里等价实现。
-const SHELL_BRIDGE_JS: &str = r#"(function () {
+const SHELL_BRIDGE_JS: &str = r#"(function (origin, token) {
+  if (location.origin !== origin || location.protocol !== "http:" || window !== window.top) return;
   if (window.__DBX_SHELL__) { return; }
   function post(message) {
-    try { window.webkit.messageHandlers.dbxShell.postMessage(message); } catch (ignored) {}
+    try { window.webkit.messageHandlers.dbxShell.postMessage(token + "|" + message); } catch (ignored) {}
   }
   var dragOrigin = null;
   window.__DBX_SHELL__ = {
@@ -97,6 +98,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     minimize: function () { post("minimize"); },
     toggleMaximize: function () { post("maximize"); },
     close: function () { post("close"); },
+    closeUnavailable: function () { post("close-unavailable"); },
     finishClose: function (action) { post("finish-close|" + action); },
     setZoom: function (scale) { post("zoom|" + scale); },
     // JSON keeps clipboard contents intact when either value contains pipes,
@@ -188,7 +190,7 @@ const SHELL_BRIDGE_JS: &str = r#"(function () {
     },
     true,
   );
-})();"#;
+})"#;
 
 const TITLEBAR_CSS: &str = "#dbx-titlebar { background-color: #12161f; }
 #dbx-titlebar button {
@@ -398,8 +400,19 @@ pub fn run(
     }
 }
 
-fn add_shell_scripts(manager: &webkit2gtk::UserContentManager) {
-    for source in [include_str!("terminal_compat.js"), SHELL_BRIDGE_JS] {
+pub(crate) fn bridge_token() -> String {
+    use std::io::Read;
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).expect("无法初始化桌面通道");
+    format!("{:032x}", u128::from_le_bytes(bytes))
+}
+
+// WebKitGTK exposes registered handlers to subframes too. Only the trusted
+// top document receives this per-view capability in its script closure.
+fn add_shell_scripts(manager: &webkit2gtk::UserContentManager, port: u16) -> String {
+    let token = bridge_token();
+    let bridge = format!("{SHELL_BRIDGE_JS}('http://127.0.0.1:{port}', '{token}');");
+    for source in [include_str!("terminal_compat.js"), bridge.as_str()] {
         manager.add_script(&UserScript::new(
             source,
             UserContentInjectedFrames::TopFrame,
@@ -408,6 +421,39 @@ fn add_shell_scripts(manager: &webkit2gtk::UserContentManager) {
             &[],
         ));
     }
+    format!("{token}|")
+}
+
+fn restrict_navigation(webview: &WebView, bridge_port: u16) {
+    webview.connect_decide_policy(move |_, decision, decision_type| {
+        if decision_type != PolicyDecisionType::NavigationAction {
+            return false;
+        }
+        let Some(navigation) = decision.downcast_ref::<NavigationPolicyDecision>() else {
+            return false;
+        };
+        let Some(action) = navigation.navigation_action() else {
+            return false;
+        };
+        let Some(uri) = action.request().and_then(|request| request.uri()) else {
+            return false;
+        };
+        // DBX exports use same-origin object URLs. WebKit owns the bytes
+        // and must handle the anchor's download attribute in this view.
+        if is_local_uri(&uri, bridge_port)
+            || is_local_blob_uri(&uri, bridge_port)
+            || matches!(uri.as_str(), "about:blank" | "about:srcdoc")
+        {
+            return false;
+        }
+        if uri.starts_with("http://") || uri.starts_with("https://") {
+            if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
+                eprintln!("[dbx-shell] 无法用系统浏览器打开 {uri}: {error}");
+            }
+        }
+        decision.ignore();
+        true
+    });
 }
 
 fn build_window(
@@ -458,7 +504,7 @@ fn build_window(
                 &[],
             ));
         }
-        add_shell_scripts(&ucm);
+        let prefix = add_shell_scripts(&ucm, launch.port);
         let info_js = format!("window.__DBX_SHELL_INFO__ = {info};");
         ucm.add_script(&UserScript::new(
             &info_js,
@@ -482,14 +528,15 @@ fn build_window(
             }
             // JSC 的 Value 用 Display 取字符串（to_str 在 ValueExt trait 里，且未被 re-export）
             let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
+            let Some(message) = message.strip_prefix(&prefix) else { return };
             let kind = message.split([':', '|']).next().unwrap_or("").to_string();
             if !kind.is_empty() {
                 eprintln!("[dbx-shell] 桥消息: {kind}");
             }
-            match message.as_str() {
+            match message {
                 "minimize" => window_for_bridge.iconify(),
                 other if other.starts_with("pty-create|") => {
-                    let parts: Vec<&str> = other.trim_start_matches("pty-create|").split('|').collect();
+                    let parts: Vec<&str> = other["pty-create|".len()..].splitn(4, '|').collect();
                     let id = parts.first().copied().unwrap_or_default().to_string();
                     let cols = parts.get(1).and_then(|v| v.parse::<u16>().ok()).unwrap_or(80);
                     let rows = parts.get(2).and_then(|v| v.parse::<u16>().ok()).unwrap_or(24);
@@ -499,10 +546,13 @@ fn build_window(
                     glib::timeout_add_local(std::time::Duration::from_millis(40), move || loop {
                         match rx.try_recv() {
                             Ok((session, data)) => {
+                                if !view_for_pty.uri().is_some_and(|uri| is_local_uri(&uri, bridge_port)) {
+                                    continue;
+                                }
                                 let script = format!(
-                                    "window.__DBX_PTY_DATA__ && window.__DBX_PTY_DATA__(\"{}\", \"{}\");",
-                                    session.replace('"', ""),
-                                    data.replace('"', "")
+                                    "window.__DBX_PTY_DATA__?.({}, {});",
+                                    serde_json::json!(session),
+                                    serde_json::json!(data)
                                 );
                                 view_for_pty.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
                             }
@@ -571,6 +621,7 @@ fn build_window(
                     open_secondary_window(
                         app_for_bridge.upcast_ref(),
                         &context_for_bridge,
+                        bridge_port,
                         label,
                         url,
                         registry_for_bridge.clone(),
@@ -656,6 +707,7 @@ fn build_window(
                     open_secondary_window(
                         &app_for_new,
                         &context_for_new,
+                        bridge_port,
                         &format!("popup-{uri}"),
                         &uri,
                         windows_for_new.clone(),
@@ -685,34 +737,7 @@ fn build_window(
     }
 
     let bridge_port = launch.port;
-    {
-        webview.connect_decide_policy(move |_, decision, decision_type| {
-            if decision_type != PolicyDecisionType::NavigationAction {
-                return false;
-            }
-            let Some(navigation) = decision.downcast_ref::<NavigationPolicyDecision>() else {
-                return false;
-            };
-            let Some(action) = navigation.navigation_action() else {
-                return false;
-            };
-            let Some(uri) = action.request().and_then(|request| request.uri()) else {
-                return false;
-            };
-            // DBX exports use same-origin object URLs. WebKit owns the bytes
-            // and must handle the anchor's download attribute in this view.
-            if is_local_uri(&uri, bridge_port) || is_local_blob_uri(&uri, bridge_port) {
-                return false;
-            }
-            if uri.starts_with("http://") || uri.starts_with("https://") {
-                if let Err(error) = gtk::show_uri_on_window(None::<&gtk::Window>, &uri, gtk::current_event_time()) {
-                    eprintln!("[dbx-shell] 无法用系统浏览器打开 {uri}: {error}");
-                }
-            }
-            decision.ignore();
-            true
-        });
-    }
+    restrict_navigation(&webview, bridge_port);
 
     let main_window = window.downgrade();
     context.connect_download_started(move |_, download| {
@@ -825,7 +850,14 @@ fn build_window(
         let context_for_window = context.clone();
         let windows_for_window = windows.clone();
         glib::timeout_add_seconds_local_once(2, move || {
-            open_secondary_window(&app_for_window, &context_for_window, "secondary-cli", &url, windows_for_window);
+            open_secondary_window(
+                &app_for_window,
+                &context_for_window,
+                bridge_port,
+                "secondary-cli",
+                &url,
+                windows_for_window,
+            );
         });
     }
 
@@ -1037,7 +1069,7 @@ fn watch_login_redirect(webview: &WebView, cookie_manager: CookieManager, launch
             return;
         }
         let uri = view.uri().map(|value| value.to_string()).unwrap_or_default();
-        if !uri.contains("/login") {
+        if !is_local_uri(&uri, port) || !uri.contains("/login") {
             return;
         }
         if *attempts.borrow() >= 3 {
@@ -1241,11 +1273,12 @@ fn attach_ui_smoke(
 fn open_secondary_window(
     app: &gtk::Application,
     context: &WebContext,
+    bridge_port: u16,
     label: &str,
     url: &str,
     windows: Rc<RefCell<std::collections::HashMap<String, gtk::ApplicationWindow>>>,
 ) {
-    if crate::update_bridge::installing() {
+    if !is_local_uri(url, bridge_port) || crate::update_bridge::installing() {
         return;
     }
     if let Some(existing) = windows.borrow().get(label) {
@@ -1265,15 +1298,16 @@ fn open_secondary_window(
         let app_for_bridge = app.clone();
         let registry_for_bridge = windows.clone();
         let view_for_bridge = webview.clone();
-        let bridge_port = local_port(url);
+        restrict_navigation(&webview, bridge_port);
         if let Some(ucm) = webview.user_content_manager() {
             ucm.register_script_message_handler("dbxShell");
-            add_shell_scripts(&ucm);
+            let prefix = add_shell_scripts(&ucm, bridge_port);
             ucm.connect_script_message_received(Some("dbxShell"), move |_, result| {
-                if bridge_port.is_none_or(|port| !view_for_bridge.uri().is_some_and(|uri| is_local_uri(&uri, port))) {
+                if !view_for_bridge.uri().is_some_and(|uri| is_local_uri(&uri, bridge_port)) {
                     return;
                 }
                 let message = result.js_value().map(|value| format!("{value}")).unwrap_or_default();
+                let Some(message) = message.strip_prefix(&prefix) else { return };
                 if message == "close" {
                     // 二级窗口的关闭按钮：只关这个窗口
                     window_for_bridge.close();

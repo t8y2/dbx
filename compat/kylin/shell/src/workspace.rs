@@ -16,7 +16,7 @@ pub fn request_close(window: &gtk::ApplicationWindow, view: &WebView, quit: bool
     // into an implicit approval. Only finishClose can complete the request.
     let target = if quit { "quit" } else { "settings" };
     let script = format!(
-        "if(window.dispatchEvent(new CustomEvent('dbx-shell-request-close',{{cancelable:true,detail:'{target}'}}))) window.webkit.messageHandlers.dbxShell.postMessage('close-unavailable')"
+        "if(window.dispatchEvent(new CustomEvent('dbx-shell-request-close',{{cancelable:true,detail:'{target}'}}))) window.__DBX_SHELL__?.closeUnavailable()"
     );
     view.run_javascript(&script, None::<&gio::Cancellable>, |_| {});
 }

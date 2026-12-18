@@ -89,7 +89,11 @@ pub fn install(
     pty: crate::pty::Registry,
 ) {
     let origin = format!("http://127.0.0.1:{port}/");
-    let source = format!("if(location.origin==='http://127.0.0.1:{port}'){{ {} }}", include_str!("update_bridge.js"));
+    let token = crate::ui::bridge_token();
+    let source = format!(
+        "if(location.protocol==='http:' && location.origin==='http://127.0.0.1:{port}'){{ {}('{token}'); }}",
+        include_str!("update_bridge.js")
+    );
     manager.register_script_message_handler("dbxUpdate");
     manager.add_script(&UserScript::new(
         &source,
@@ -151,7 +155,7 @@ pub fn install(
         let Some(msg) = result.js_value() else { return };
         let Ok(req) = serde_json::from_str::<Value>(&msg.to_string()) else { return };
         let Some(id) = req["id"].as_str() else { return };
-        if id.len() > 64 || !id.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
+        if req["token"] != token || id.len() > 64 || !id.bytes().all(|c| c.is_ascii_digit() || c == b'-') {
             return;
         }
         let respond = |error: Value| {

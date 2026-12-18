@@ -199,7 +199,7 @@ jobs:
                   WEBKIT_DISABLE_DMABUF_RENDERER=1 \
                   /usr/bin/dbx-kylin --ui-smoke "$tmp/ui"
             test -s "$tmp/ui/ui-smoke-report.json"
-            grep -q '"ok": true' "$tmp/ui/ui-smoke-report.json"
+            grep -q "^  \"ok\": true" "$tmp/ui/ui-smoke-report.json"
             ls -l "$tmp/ui"
           '
 

@@ -25,9 +25,10 @@ test("stable releases follow main and accept only matching numeric revisions", (
 test("update bridge correlates overlapping requests and rejects authorization failures", async () => {
   const sent = [];
   const window = { webkit: { messageHandlers: { dbxUpdate: { postMessage: (data) => sent.push(JSON.parse(data)) } } } };
-  vm.runInNewContext(readFileSync(new URL("shell/src/update_bridge.js", shell), "utf8"), { window, crypto: webcrypto });
+  vm.runInNewContext(readFileSync(new URL("shell/src/update_bridge.js", shell), "utf8"), { window, crypto: webcrypto })("test-token");
   const first = window.__DBX_DEB_UPDATE__("check");
   const second = window.__DBX_DEB_UPDATE__("install", { version: base, cache: "sample" });
+  assert.equal(sent[0].token, "test-token");
   assert.notEqual(sent[0].id, sent[1].id);
   window.__dbxUpdateReply(sent[1].id, null, "cancelled");
   await assert.rejects(second, /cancelled/);

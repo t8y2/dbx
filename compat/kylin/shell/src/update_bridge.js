@@ -1,4 +1,4 @@
-(() => {
+((token) => {
   const pending = new Map();
   window.__dbxUpdateReply = (id, value, error) => {
     const request = pending.get(id);
@@ -11,10 +11,10 @@
     const id = crypto.getRandomValues(new Uint32Array(4)).join("-");
     pending.set(id, { resolve, reject });
     try {
-      window.webkit.messageHandlers.dbxUpdate.postMessage(JSON.stringify({ ...args, op, id }));
+      window.webkit.messageHandlers.dbxUpdate.postMessage(JSON.stringify({ ...args, op, id, token }));
     } catch (error) {
       pending.delete(id);
       reject(error);
     }
   });
-})();
+})

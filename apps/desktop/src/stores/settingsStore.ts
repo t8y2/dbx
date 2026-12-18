@@ -2731,7 +2731,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     ),
     sidebarShowConnectionNotes: settings.sidebarShowConnectionNotes === true,
     sidebarShowConnectionEndpoints: settings.sidebarShowConnectionEndpoints === true,
-    sidebarShowGroupConnectionCounts: settings.sidebarShowGroupConnectionCounts === true,
+    sidebarShowGroupConnectionCounts: typeof settings.sidebarShowGroupConnectionCounts === "boolean" ? settings.sidebarShowGroupConnectionCounts : DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts,
     sidebarShowPinnedObjects: typeof settings.sidebarShowPinnedObjects === "boolean" ? settings.sidebarShowPinnedObjects : DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects,
     sidebarHoverEnabled: typeof settings.sidebarHoverEnabled === "boolean" ? settings.sidebarHoverEnabled : DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled,
     sidebarHoverDelay: normalizeSidebarHoverDelay(settings.sidebarHoverDelay),

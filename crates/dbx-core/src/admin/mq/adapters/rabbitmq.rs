@@ -12,6 +12,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use tokio::sync::Mutex;
+use tokio::time::{timeout_at, Duration, Instant};
 
 use crate::db::agent_driver::{AgentDriverClient, AgentLaunchSpec};
 use crate::mq::auth::MqAuth;
@@ -87,10 +88,10 @@ impl RabbitMqAdmin {
 
     /// Test the two endpoints without first requiring a successful AMQP connect.
     pub(crate) async fn test_endpoints(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<MqClusterInfo, String> {
-        let adapter = tokio::time::timeout(cfg.connect_timeout(), Self::spawn(cfg, launch))
+        let deadline = Instant::now() + cfg.connect_timeout();
+        timeout_at(deadline, async { Self::spawn(cfg, launch).await?.probe(Some(deadline)).await })
             .await
-            .map_err(|_| "RabbitMQ agent handshake timed out".to_string())??;
-        adapter.probe("mq_test_endpoints").await
+            .map_err(|_| "RabbitMQ connection test timed out".to_string())?
     }
 
     /// Send a JSON-RPC call to the RabbitMQ agent and deserialize the result.
@@ -109,8 +110,8 @@ impl RabbitMqAdmin {
         Ok(())
     }
 
-    async fn probe(&self, method: &str) -> Result<MqClusterInfo, String> {
-        let conn_params = build_connection_params(&self.config)?;
+    async fn probe(&self, deadline: Option<Instant>) -> Result<MqClusterInfo, String> {
+        let (method, conn_params) = build_probe_request(&self.config, deadline)?;
         let result: serde_json::Value = self.call(method, serde_json::json!({ "connection": conn_params })).await?;
 
         let server_version = result.get("serverVersion").and_then(|v| v.as_str()).map(String::from);
@@ -147,7 +148,7 @@ impl MessageQueueAdmin for RabbitMqAdmin {
     }
 
     async fn test_connection(&self) -> Result<MqClusterInfo, String> {
-        self.probe("test_connection").await
+        self.probe(None).await
     }
 
     // ---- Tenants (not supported by RabbitMQ) ----
@@ -1149,6 +1150,23 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
     Ok(params)
 }
 
+fn build_probe_request(
+    cfg: &MqAdminConfig,
+    deadline: Option<Instant>,
+) -> Result<(&'static str, serde_json::Value), String> {
+    let mut params = build_connection_params(cfg)?;
+    if cfg.management_auth.is_none() {
+        return Ok(("test_connection", params));
+    }
+    if let Some(deadline) = deadline {
+        // Reserve time to receive both endpoint statuses before the outer deadline.
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let budget = remaining.saturating_sub(Duration::from_millis(50));
+        params["connect_timeout_ms"] = serde_json::json!(budget.as_millis().max(1));
+    }
+    Ok(("mq_test_endpoints", params))
+}
+
 /// Map one agent peek message JSON to a `PeekedMessage`.
 fn peeked_message_from_json(idx: usize, m: &serde_json::Value) -> PeekedMessage {
     peeked_message_from_json_with_options(idx, m, false)
@@ -1611,6 +1629,32 @@ for line in sys.stdin:
             connect_timeout_secs: crate::mq::config::DEFAULT_MQ_CONNECT_TIMEOUT_SECS,
             extra,
         }
+    }
+
+    #[test]
+    fn saved_connections_probe_both_endpoints_only_with_separate_credentials() {
+        let mut cfg = rabbitmq_config(serde_json::json!({}), MqAuth::None, false);
+        assert_eq!(build_probe_request(&cfg, None).unwrap().0, "test_connection");
+        cfg.management_auth =
+            Some(crate::mq::config::RabbitMqManagementAuth { username: "viewer".into(), password: "mgmt-pass".into() });
+        let (method, params) = build_probe_request(&cfg, None).unwrap();
+        assert_eq!(method, "mq_test_endpoints");
+        assert_eq!(params["connect_timeout_ms"], cfg.connect_timeout_ms());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_probe_deducts_handshake_time_from_the_agent_budget() {
+        let mut cfg = rabbitmq_config(serde_json::json!({}), MqAuth::None, false);
+        cfg.management_auth =
+            Some(crate::mq::config::RabbitMqManagementAuth { username: "viewer".into(), password: "mgmt-pass".into() });
+        let deadline = Instant::now() + cfg.connect_timeout();
+        let (method, initial) = build_probe_request(&cfg, Some(deadline)).unwrap();
+        assert_eq!(method, "mq_test_endpoints");
+        let budget = initial["connect_timeout_ms"].as_u64().unwrap();
+        assert!(budget < cfg.connect_timeout_ms());
+        tokio::time::advance(Duration::from_millis(200)).await;
+        let (_, params) = build_probe_request(&cfg, Some(deadline)).unwrap();
+        assert_eq!(params["connect_timeout_ms"], budget - 200);
     }
 
     #[test]

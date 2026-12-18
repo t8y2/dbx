@@ -65,22 +65,32 @@ pub struct RabbitMqAdmin {
 }
 
 impl RabbitMqAdmin {
-    /// Spawn the RabbitMQ native agent, perform handshake, and connect.
-    pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
+    async fn spawn(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
         let mut client = AgentDriverClient::spawn(launch).await?;
-
-        // Handshake
-        let _: serde_json::Value =
+        let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
-
-        // Build the connection params from MqAdminConfig
-        let conn_params = build_connection_params(&cfg)?;
-        let connect_params = serde_json::json!({ "connection": conn_params });
-        let _: serde_json::Value = client.call_with_timeout("connect", connect_params, cfg.rpc_timeout()).await?;
-
-        log::info!("RabbitMQ admin connected via agent (addresses: {})", addresses(&cfg));
-
+        // An older agent silently ignores unknown fields and would send AMQP
+        // credentials to the management endpoint. Check before passing secrets.
+        if cfg.management_auth.is_some() {
+            require_management_auth_support(&handshake)?;
+        }
         Ok(Self { client: Arc::new(Mutex::new(client)), config: cfg })
+    }
+
+    pub async fn new(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<Self, String> {
+        let adapter = Self::spawn(cfg, launch).await?;
+        let conn_params = build_connection_params(&adapter.config)?;
+        adapter.call_ok("connect", serde_json::json!({ "connection": conn_params })).await?;
+        log::info!("RabbitMQ admin connected via agent (addresses: {})", addresses(&adapter.config));
+        Ok(adapter)
+    }
+
+    /// Test the two endpoints without first requiring a successful AMQP connect.
+    pub(crate) async fn test_endpoints(cfg: MqAdminConfig, launch: AgentLaunchSpec) -> Result<MqClusterInfo, String> {
+        let adapter = tokio::time::timeout(cfg.connect_timeout(), Self::spawn(cfg, launch))
+            .await
+            .map_err(|_| "RabbitMQ agent handshake timed out".to_string())??;
+        adapter.probe("mq_test_endpoints").await
     }
 
     /// Send a JSON-RPC call to the RabbitMQ agent and deserialize the result.
@@ -98,22 +108,10 @@ impl RabbitMqAdmin {
         let _: serde_json::Value = self.call(method, params).await?;
         Ok(())
     }
-}
 
-#[async_trait]
-impl MessageQueueAdmin for RabbitMqAdmin {
-    fn capabilities(&self) -> MqCapabilities {
-        RABBITMQ_CAPABILITIES
-    }
-
-    fn system_kind(&self) -> MqSystemKind {
-        MqSystemKind::RabbitMq
-    }
-
-    async fn test_connection(&self) -> Result<MqClusterInfo, String> {
+    async fn probe(&self, method: &str) -> Result<MqClusterInfo, String> {
         let conn_params = build_connection_params(&self.config)?;
-        let result: serde_json::Value =
-            self.call("test_connection", serde_json::json!({ "connection": conn_params })).await?;
+        let result: serde_json::Value = self.call(method, serde_json::json!({ "connection": conn_params })).await?;
 
         let server_version = result.get("serverVersion").and_then(|v| v.as_str()).map(String::from);
         let cluster_name = result.get("clusterName").and_then(|v| v.as_str()).map(String::from);
@@ -128,6 +126,28 @@ impl MessageQueueAdmin for RabbitMqAdmin {
                 "clusterName": cluster_name,
             }),
         })
+    }
+}
+
+fn require_management_auth_support(handshake: &serde_json::Value) -> Result<(), String> {
+    if !handshake["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|cap| cap == "mq_management_auth")) {
+        return Err("Update the RabbitMQ agent driver to use separate Management API credentials.".to_string());
+    }
+    Ok(())
+}
+
+#[async_trait]
+impl MessageQueueAdmin for RabbitMqAdmin {
+    fn capabilities(&self) -> MqCapabilities {
+        RABBITMQ_CAPABILITIES
+    }
+
+    fn system_kind(&self) -> MqSystemKind {
+        MqSystemKind::RabbitMq
+    }
+
+    async fn test_connection(&self) -> Result<MqClusterInfo, String> {
+        self.probe("test_connection").await
     }
 
     // ---- Tenants (not supported by RabbitMQ) ----
@@ -1106,6 +1126,14 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
     if !cfg.admin_url.trim().is_empty() {
         params["management_url"] = serde_json::json!(cfg.admin_url);
     }
+    if let Some(auth) = &cfg.management_auth {
+        //前置校验
+        if auth.username.trim().is_empty() || auth.password.is_empty() {
+            return Err("RabbitMQ Management API username and password are required".to_string());
+        }
+        params["management_auth"] = serde_json::json!(auth);
+        params["connect_timeout_ms"] = serde_json::json!(cfg.connect_timeout_ms());
+    }
     if let Some(connect_override) = &cfg.connect_override {
         params["connect_override"] = serde_json::json!({
             "host": connect_override.host,
@@ -1571,6 +1599,7 @@ for line in sys.stdin:
             system_kind: MqSystemKind::RabbitMq,
             admin_url: String::new(),
             auth,
+            management_auth: None,
             tls_skip_verify,
             tls: None,
             pinned_version: None,
@@ -1582,6 +1611,29 @@ for line in sys.stdin:
             connect_timeout_secs: crate::mq::config::DEFAULT_MQ_CONNECT_TIMEOUT_SECS,
             extra,
         }
+    }
+
+    #[test]
+    fn rabbitmq_management_auth_is_optional_and_requires_an_upgraded_agent() {
+        let mut cfg = rabbitmq_config(
+            serde_json::json!({ "addresses": "broker:5672" }),
+            MqAuth::Basic { username: "sender".into(), password: "app-pass".into() },
+            false,
+        );
+        assert!(build_connection_params(&cfg).unwrap().get("management_auth").is_none());
+        cfg.management_auth = Some(crate::mq::config::RabbitMqManagementAuth {
+            username: "viewer".into(),
+            password: " mgmt-pass ".into(),
+        });
+        let params = build_connection_params(&cfg).unwrap();
+        assert_eq!(params["username"], "sender");
+        assert_eq!(params["password"], "app-pass");
+        assert_eq!(params["management_auth"]["username"], "viewer");
+        assert_eq!(params["management_auth"]["password"], " mgmt-pass ");
+        assert!(require_management_auth_support(&serde_json::json!({"capabilities": ["mq_connect"]})).is_err());
+        require_management_auth_support(&serde_json::json!({"capabilities": ["mq_management_auth"]})).unwrap();
+        cfg.management_auth.as_mut().unwrap().password.clear();
+        assert!(build_connection_params(&cfg).is_err());
     }
 
     #[test]

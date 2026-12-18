@@ -151,13 +151,13 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
-      <a href="WA" target="_blank">
+      <a href="https://sass.huamiangan.ai/" target="_blank">
         <img src="docs/public/sponsors/workaider-card.png" alt="WorkAider" width="175" />
       </a>
     </td>
     <td>
       WorkAider AI API 中转站，模型绝不掺水、倍率明明白白，国内直连无需翻墙。一个 API 入口轻松调用 GPT、Claude、Gemini、Grok 四大主流模型系列：GPT 计费倍率低至 0.08×，Claude 缓存命中率高达 99.9%，首次充值额外赠送 5 元额度。
-      <a href="WA" target="_blank">访问 WorkAider</a>
+      <a href="https://sass.huamiangan.ai/" target="_blank">访问 WorkAider</a>
     </td>
   </tr>
   <tr>

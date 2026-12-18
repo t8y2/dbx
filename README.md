@@ -151,13 +151,13 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
-      <a href="WA" target="_blank">
+      <a href="https://sass.huamiangan.ai/" target="_blank">
         <img src="docs/public/sponsors/workaider-card.png" alt="WorkAider" width="175" />
       </a>
     </td>
     <td>
       WorkAider is an AI API relay with genuine, undiluted models and transparent billing multipliers, directly reachable from mainland China without a VPN. One API entry point covers the GPT, Claude, Gemini and Grok families, with GPT billing multipliers as low as 0.08x and Claude cache hit rates up to 99.9%. Get an extra ¥5 credit on your first top-up.
-      <a href="WA" target="_blank">Visit WorkAider</a>
+      <a href="https://sass.huamiangan.ai/" target="_blank">Visit WorkAider</a>
     </td>
   </tr>
   <tr>

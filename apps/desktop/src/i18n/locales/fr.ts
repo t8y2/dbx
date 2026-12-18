@@ -15543,4 +15543,16 @@ export default withEnglishFallback({
     unavailable: "Les détails de partition ne sont pas disponibles.",
     searchPlaceholder: "Rechercher des partitions…",
   },
+  console: {
+    title: "Interface de ligne de commande",
+    welcome: "Connecté à {name}. Saisissez une commande SQL ou client, appuyez sur Enter pour exécuter ; les instructions inachevées se poursuivent avec -> ; EXIT pour quitter. ↑/↓ pour parcourir l'historique, Ctrl+C pour annuler ou effacer.",
+    noPreviousStatement: "Aucune instruction précédente à réexécuter.",
+    exitAcknowledged: "EXIT confirmé, fermeture de l'interface de ligne de commande en cours.",
+    paste: "Coller",
+    copy: "Copier",
+    clipboardFailed: "Échec de l'opération du presse-papiers : {message}",
+    executionNotSent: "Exécution annulée ou bloquée par une politique de sécurité, aucune instruction n'a été envoyée à la base de données.",
+    running: "Exécution en cours…",
+    unsupportedType: "Ce type de connexion ne prend pas en charge l'interface de ligne de commande SQL",
+  },
 });

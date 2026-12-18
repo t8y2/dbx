@@ -13140,4 +13140,16 @@ export default withEnglishFallback({
     unavailable: "Szczegóły partycji są niedostępne.",
     searchPlaceholder: "Szukaj partycji…",
   },
+  console: {
+    title: "Interfejs wiersza poleceń",
+    welcome: "Połączono z {name}. Wpisz SQL lub polecenie klienta, Enter wykonuje; nieukończone instrukcje kontynuuj wierszem ->; EXIT kończy. ↑/↓ przeglądanie historii, Ctrl+C anuluje lub czyści.",
+    noPreviousStatement: "Brak poprzedniej instrukcji do ponownego wykonania.",
+    exitAcknowledged: "EXIT potwierdzone, zamykanie interfejsu wiersza poleceń.",
+    paste: "Wklej",
+    copy: "Kopiuj",
+    clipboardFailed: "Operacja schowka nie powiodła się: {message}",
+    executionNotSent: "Wykonanie zostało anulowane lub zablokowane przez zasady bezpieczeństwa; instrukcja nie została wysłana do bazy danych.",
+    running: "Wykonywanie…",
+    unsupportedType: "Ten typ połączenia nie obsługuje interfejsu wiersza poleceń SQL",
+  },
 });

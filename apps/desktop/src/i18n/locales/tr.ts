@@ -12085,4 +12085,16 @@ export default withEnglishFallback({
     unavailable: "Bölüm ayrıntıları kullanılamıyor.",
     searchPlaceholder: "Bölümlerde ara…",
   },
+  console: {
+    title: "Komut satırı arayüzü",
+    welcome: "Bağlanıldı: {name}. SQL veya istemci komutlarını girin, Enter ile çalıştırın; tamamlanmamış ifadeler -> ile devam ettirilir; EXIT ile çıkın. ↑/↓ geçmişi tarar, Ctrl+C iptal eder veya temizler.",
+    noPreviousStatement: "Yeniden çalıştırılabilecek önceki bir ifade yok.",
+    exitAcknowledged: "EXIT onaylandı, komut satırı arayüzü kapatılıyor.",
+    paste: "Yapıştır",
+    copy: "Kopyala",
+    clipboardFailed: "Pano işlemi başarısız: {message}",
+    executionNotSent: "Yürütme iptal edildi veya güvenlik ilkesi tarafından engellendi; veritabanına ifade gönderilmedi.",
+    running: "Çalışıyor…",
+    unsupportedType: "Bu bağlantı türü SQL komut satırı arayüzünü desteklemiyor",
+  },
 });

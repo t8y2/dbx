@@ -35,12 +35,10 @@ export function loadPublishHistory(connectionId: string): MqttPublishHistoryEntr
 export function rememberPublish(connectionId: string, entry: MqttPublishHistoryEntry): MqttPublishHistoryEntry[] {
   const key = historyEntryKey(entry);
   const entries = [...loadPublishHistory(connectionId).filter((item) => historyEntryKey(item) !== key), entry].slice(-MAX_HISTORY);
-  safeLocalStorageSet(storageKey(connectionId), JSON.stringify(entries));
-  return entries;
+  return safeLocalStorageSet(storageKey(connectionId), JSON.stringify(entries)) ? entries : loadPublishHistory(connectionId);
 }
 
 export function removePublishHistory(connectionId: string, entry: MqttPublishHistoryEntry): MqttPublishHistoryEntry[] {
   const entries = loadPublishHistory(connectionId).filter((item) => historyEntryKey(item) !== historyEntryKey(entry));
-  safeLocalStorageSet(storageKey(connectionId), JSON.stringify(entries));
-  return entries;
+  return safeLocalStorageSet(storageKey(connectionId), JSON.stringify(entries)) ? entries : loadPublishHistory(connectionId);
 }

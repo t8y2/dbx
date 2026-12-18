@@ -125,5 +125,18 @@ describe("MQTT publish history", () => {
     expect(mqttPublish).toHaveBeenCalledTimes(1);
     expect(host.querySelector(".publish-success")).not.toBeNull();
     expect(host.querySelector(".publish-error")).toBeNull();
+    expect(loadPublishHistory("broker-a")).toEqual([]);
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Publish history (last 50)"]')!.disabled).toBe(true);
+  });
+  it("keeps existing history visible when deleting it cannot be persisted", () => {
+    const entry = { topic: "keep", qos: 1 as const, retain: false };
+    rememberPublish("broker-a", entry);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota exceeded");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(removePublishHistory("broker-a", entry)).toEqual([entry]);
+    expect(rememberPublish("broker-a", { topic: "unsaved", qos: 0, retain: false })).toEqual([entry]);
+    expect(loadPublishHistory("broker-a")).toEqual([entry]);
   });
 });

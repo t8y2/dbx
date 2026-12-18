@@ -189,7 +189,11 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   function hasManualExecutionSelection(currentView: EditorViewType) {
     const { selection } = currentView.state;
     if (isAutomaticSearchSelection(currentView)) return false;
-    return supportsMultiRangeExecution() ? selection.ranges.some((range) => !range.empty) : !selection.main.empty;
+    const ranges = supportsMultiRangeExecution() ? selection.ranges : [selection.main];
+    // A whitespace-only selection is not a scope: downstream resolution trims
+    // it away anyway, so the entry must keep its own target instead of
+    // submitting SQL that trims to nothing.
+    return ranges.some((range) => currentView.state.sliceDoc(range.from, range.to).trim() !== "");
   }
 
   function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {

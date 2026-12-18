@@ -62,6 +62,17 @@ describe("execute-all entry and manual selections (#17415)", () => {
     });
   });
 
+  // Downstream resolution trims the selection, so a whitespace-only selection
+  // must not narrow the run to the statement at the cursor.
+  it("ignores a whitespace-only selection", () => {
+    const { execution, emitExecutionRequest } = mountExecution(EditorSelection.single(firstStatement.length, secondFrom));
+
+    expect(doc.slice(firstStatement.length, secondFrom)).toBe("\n\n");
+    expect(execution.captureExecutionSnapshot()).toBeUndefined();
+    expect(execution.requestExecuteAll()).toBe(true);
+    expect(emitExecutionRequest.mock.calls[0]![0]).toMatchObject({ selectedSql: doc, selectionFrom: 0, selectionTo: doc.length });
+  });
+
   // #16633 semantics: a multi-range selection runs in document order as one script.
   it("submits disjoint selections as one script in document order", () => {
     const { execution, emitExecutionRequest } = mountExecution(EditorSelection.create([EditorSelection.range(0, firstStatement.length), EditorSelection.range(secondFrom, doc.length)], 0));

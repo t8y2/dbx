@@ -89,6 +89,24 @@ describe("web data-transfer submission", () => {
     expect(body.request.operationTimeoutSecs).toBeUndefined();
   });
 
+  it("forwards stripNotNull inside the core transfer request payload", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    class FakeEventSource {
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      close = vi.fn();
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const transferRequest = { ...request(), stripNotNull: true };
+
+    void startTransfer(transferRequest, vi.fn());
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.request.stripNotNull).toBe(true);
+  });
+
   it("suppresses acknowledgement when task creation fails", async () => {
     vi.stubGlobal(
       "fetch",

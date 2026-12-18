@@ -2330,6 +2330,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "비밀번호 업데이트 후 연결",
     expiredPasswordSubmitting: "비밀번호 업데이트 중...",
     agentStartupTrustDirHint: "Agent 시작에 실패한 것은 보안 소프트웨어가 DBX의 Agent 파일을 검사하거나 차단하고 있기 때문일 수 있습니다. 아래 디렉터리를 보안 소프트웨어의 신뢰 영역(화이트리스트)에 추가한 후 다시 시도하세요: {dir}",
+    disconnectSelectedPartialFailures: "연결 {succeeded}개를 해제했고 {failed}개가 실패했습니다: {failures}",
+    disconnectAllFailed: "연결 해제 실패: {failures}",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",
@@ -4430,6 +4432,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "선택한 그룹과 하위 그룹의 모든 연결도 삭제",
     selectGroup: "그룹 선택",
     deselectGroup: "그룹 선택 해제",
+    connectionCount: "연결됨 {connected} / 전체 {total}",
   },
   databaseSearch: {
     chooseObjects: "테이블 또는 뷰 선택",

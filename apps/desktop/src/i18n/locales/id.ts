@@ -1857,6 +1857,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "Perbarui kata sandi dan sambungkan",
     expiredPasswordSubmitting: "Memperbarui kata sandi...",
     agentStartupTrustDirHint: "Agent gagal dimulai mungkin karena perangkat lunak keamanan sedang memindai atau memblokir file Agent DBX. Tambahkan direktori berikut ke daftar tepercaya (whitelist) perangkat lunak keamanan, lalu coba lagi: {dir}",
+    disconnectSelectedPartialFailures: "Berhasil memutus {succeeded} koneksi, {failed} gagal: {failures}",
+    disconnectAllFailed: "Gagal memutus: {failures}",
   },
   editor: {
     duckdbDraining: "Kueri DuckDB sebelumnya masih dalam proses penghentian. Silakan coba lagi sebentar lagi.",
@@ -3768,6 +3770,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Hapus juga semua koneksi dalam grup terpilih dan subgrupnya",
     selectGroup: "Pilih grup",
     deselectGroup: "Batalkan pilihan grup",
+    connectionCount: "Terhubung {connected} / total {total}",
   },
   databaseSearch: {
     title: "Cari Database",

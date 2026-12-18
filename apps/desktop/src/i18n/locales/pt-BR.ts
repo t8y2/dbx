@@ -2490,6 +2490,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "Atualizar senha e conectar",
     expiredPasswordSubmitting: "Atualizando a senha...",
     agentStartupTrustDirHint: "A falha na inicialização do Agent pode ocorrer porque o software de segurança está verificando ou bloqueando os arquivos do Agent do DBX. Adicione o diretório a seguir à zona de confiança (lista de permissões) do software de segurança e tente novamente: {dir}",
+    disconnectSelectedPartialFailures: "{succeeded} conexões desconectadas, {failed} falharam: {failures}",
+    disconnectAllFailed: "Falha ao desconectar: {failures}",
   },
   editor: {
     duckdbDraining: "A consulta anterior do DuckDB ainda está sendo interrompida. Tente novamente em breve.",
@@ -4635,6 +4637,7 @@ export default withEnglishFallback({
     deselectAllConnections: "Desmarcar todas as conexões",
     selectedConnections: "{count} selecionadas",
     exitMultiSelect: "Sair da seleção múltipla",
+    connectionCount: "Conectado {connected} / total {total}",
   },
   databaseSearch: {
     chooseObjects: "Escolher tabelas ou visões",

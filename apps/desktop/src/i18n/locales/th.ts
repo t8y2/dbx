@@ -2554,6 +2554,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "อัปเดตรหัสผ่านและเชื่อมต่อ",
     expiredPasswordSubmitting: "กำลังอัปเดตรหัสผ่าน...",
     agentStartupTrustDirHint: "Agent อาจเริ่มทำงานไม่สำเร็จ เนื่องจากซอฟต์แวร์ความปลอดภัยกำลังสแกนหรือบล็อกไฟล์ Agent ของ DBX โปรดเพิ่มไดเรกทอรีต่อไปนี้ในพื้นที่ที่เชื่อถือได้ (รายการขาว) ของซอฟต์แวร์ความปลอดภัย แล้วลองอีกครั้ง: {dir}",
+    disconnectSelectedPartialFailures: "ตัดการเชื่อมต่อแล้ว {succeeded} รายการ ล้มเหลว {failed} รายการ: {failures}",
+    disconnectAllFailed: "ตัดการเชื่อมต่อล้มเหลว: {failures}",
   },
   editor: {
     duckdbDraining: "Query DuckDB ก่อนหน้ายังหยุดไม่เสร็จ โปรดลองอีกครั้งในไม่ช้า",
@@ -4763,6 +4765,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "ลบการเชื่อมต่อทั้งหมดภายในกลุ่มที่เลือกและกลุ่มย่อยด้วย",
     selectGroup: "เลือกกลุ่ม",
     deselectGroup: "ยกเลิกการเลือกกลุ่ม",
+    connectionCount: "เชื่อมต่อแล้ว {connected} / ทั้งหมด {total}",
   },
   databaseSearch: {
     chooseObjects: "เลือกตารางหรือมุมมอง",

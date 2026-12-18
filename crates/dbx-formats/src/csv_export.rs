@@ -15,10 +15,17 @@ pub enum CsvQuoteMode {
 }
 
 impl CsvQuoteMode {
+    pub fn excel_integer_text(self) -> bool {
+        matches!(self, Self::AllExcel | Self::NecessaryExcel)
+    }
+
     pub fn quotes_all(self) -> bool {
         matches!(self, Self::All | Self::AllExcel)
     }
 }
+
+/// Maximum length of a single text literal in an Excel formula.
+pub const EXCEL_TEXT_LITERAL_LIMIT: usize = 255;
 
 /// CSV 里 NULL 的默认字面量（`\N`，MySQL `SELECT ... INTO OUTFILE` 惯例）。
 ///
@@ -223,7 +230,7 @@ fn push_csv_value_with_quote_mode(
     quote_null: bool,
     null_literal: Option<&str>,
 ) {
-    if matches!(quote_mode, CsvQuoteMode::AllExcel | CsvQuoteMode::NecessaryExcel) {
+    if quote_mode.excel_integer_text() {
         let text = match value {
             Value::String(text) => text.as_str(),
             Value::Number(number) => number.as_str(),
@@ -232,7 +239,7 @@ fn push_csv_value_with_quote_mode(
         // Only generate a constant text formula for ASCII integers. Never interpolate
         // arbitrary input. Excel limits each formula string literal to 255 characters.
         let digits = text.strip_prefix('-').unwrap_or(text);
-        if digits.len() >= 12 && text.len() <= 255 && digits.bytes().all(|b| b.is_ascii_digit()) {
+        if digits.len() >= 12 && text.len() <= EXCEL_TEXT_LITERAL_LIMIT && digits.bytes().all(|b| b.is_ascii_digit()) {
             out.push_str("\"=\"\"");
             out.push_str(text);
             out.push_str("\"\"\"");

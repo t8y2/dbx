@@ -12,6 +12,7 @@ mod existing_primary_key;
 mod foreign_keys;
 mod indexes;
 mod mysql_engine;
+pub mod mysql_partition;
 mod mysql_table_charset;
 mod oracle_constraints;
 mod oracle_foreign_keys;

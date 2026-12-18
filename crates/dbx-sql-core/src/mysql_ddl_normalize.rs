@@ -57,6 +57,16 @@ const ROW_FORMAT: &str = "ROW_FORMAT";
 /// Entry point. Returns the (possibly edited) DDL. On any structural surprise
 /// the input is returned unchanged.
 pub fn normalize_mysql_export_ddl(ddl: &str, opts: DdlNormalizeOptions) -> String {
+    normalize_options(ddl, opts.omit_auto_increment, true)
+}
+
+/// Compare live structure without the insert cursor. Unlike export, physical
+/// options (including ROW_FORMAT) are significant and must not be rewritten.
+pub fn mysql_structure_without_counter(ddl: &str) -> String {
+    normalize_options(ddl, true, false)
+}
+
+fn normalize_options(ddl: &str, omit_auto_increment: bool, upgrade_row_format: bool) -> String {
     // One winnow pass over the whole DDL (wrapped in `LocatingSlice`), so every
     // option carries an absolute byte span into `ddl` — no offset math.
     let Some(options) = parse_create_table_options(ddl) else {
@@ -69,11 +79,11 @@ pub fn normalize_mysql_export_ddl(ddl: &str, opts: DdlNormalizeOptions) -> Strin
     let mut edits: Vec<(Range<usize>, &'static str)> = Vec::new();
     for opt in &options {
         let Range { start, end } = opt.span;
-        if opts.omit_auto_increment && opt.key == AUTO_INCREMENT {
+        if omit_auto_increment && opt.key == AUTO_INCREMENT {
             // Preserve line endings because they may terminate a preceding line comment.
             let start = if start > 0 && matches!(bytes[start - 1], b' ' | b'\t') { start - 1 } else { start };
             edits.push((start..end, ""));
-        } else if opt.key == ROW_FORMAT {
+        } else if upgrade_row_format && opt.key == ROW_FORMAT {
             if let Some(value) = opt.value.as_deref() {
                 let value = value.to_ascii_uppercase();
                 if value == "COMPACT" || value == "REDUNDANT" {
@@ -241,6 +251,13 @@ mod tests {
         let ddl = "CREATE TABLE `t` (`id` bigint NOT NULL AUTO_INCREMENT) ENGINE=InnoDB AUTO_INCREMENT=121 DEFAULT CHARSET=utf8mb4";
         let out = normalize_mysql_export_ddl(ddl, opts(true));
         assert_eq!(out, "CREATE TABLE `t` (`id` bigint NOT NULL AUTO_INCREMENT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+    }
+
+    #[test]
+    fn structure_comparison_keeps_row_format_and_quoted_counters() {
+        let ddl = "CREATE TABLE `t` (`id` int AUTO_INCREMENT) ENGINE=InnoDB AUTO_INCREMENT=5 ROW_FORMAT=COMPACT COMMENT='AUTO_INCREMENT=6' /*!50100 PARTITION BY HASH (`id`) PARTITIONS 4 */";
+        assert_eq!(mysql_structure_without_counter(ddl), ddl.replace(" AUTO_INCREMENT=5", ""));
+        assert!(normalize_mysql_export_ddl(ddl, opts(true)).contains("ROW_FORMAT=DYNAMIC"));
     }
 
     #[test]

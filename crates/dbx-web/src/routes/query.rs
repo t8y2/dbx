@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 use crate::error::AppError;
 use crate::state::WebState;
 use dbx_core::query_cancel::RunningTaskMetadata;
+use dbx_core::schema::mysql_partition_editor as partitions;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -791,6 +792,35 @@ fn execute_multi_response(
         HeaderValue::from_str(&serialize_ms.to_string()).map_err(|error| AppError::internal(error.to_string()))?,
     );
     Ok(response)
+}
+
+pub async fn preview_mysql_partition_change(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(draft): Json<partitions::Draft>,
+) -> Result<Json<partitions::Preview>, AppError> {
+    super::schema::mysql_partition_target(&state, &headers, &draft.target).await?;
+    Ok(Json(partitions::preview(&state.app, &draft).await?))
+}
+
+pub async fn apply_mysql_partition_change(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(request): Json<partitions::Confirmation>,
+) -> Result<Json<partitions::Outcome>, AppError> {
+    let target = &request.draft.target;
+    super::schema::mysql_partition_target(&state, &headers, target).await?;
+    let web = &state;
+    partitions::apply(&state.app, &request, |sql| async move {
+        let resolved =
+            super::mcp_policy::ensure_sql(web, &headers, &target.connection_id, &target.database, &sql, false).await?;
+        if resolved != target.database {
+            return Err(AppError::forbidden("MySQL partition database changed"));
+        }
+        Ok(())
+    })
+    .await
+    .map(Json)
 }
 
 pub async fn execute_batch(

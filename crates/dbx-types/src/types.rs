@@ -44,6 +44,7 @@ pub fn validate_blob_bound_statements(previews: &[String], bound: &[BlobBoundSta
 }
 
 pub use crate::mysql_event::MysqlEventInfo;
+pub mod mysql_partition;
 pub use crate::oracle_trigger::{
     MetadataIdentityMode, MetadataReadOptions, OracleTriggerDefinition, OracleTriggerError, OracleTriggerMetadata,
     OracleTriggerParent, OracleTriggerReadState,

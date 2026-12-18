@@ -71,7 +71,7 @@ import QueryEditorContextMenu, { type QueryEditorContextMenuState, type QueryEdi
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
-import { resolveContextMenuExportSql } from "@/lib/sql/contextMenuExportSql";
+import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "@/lib/sql/contextMenuExportSql";
 import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { statementNavigationTarget, type StatementNavigationDirection } from "@/lib/sql/statementNavigation";
@@ -106,7 +106,7 @@ import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { isSqlRoutineCallNavigationCandidate, sqlObjectNavigationSourceKind, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 
 import { resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
-import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, editorDiagnosticColors, editorThemeAppearanceFor, loadEditorTheme, editorFontTheme, sqlCompletionTheme } from "@/lib/editor/editorThemes";
+import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, editorDiagnosticColors, editorThemeAppearanceFor, loadSqlEditorTheme, editorFontTheme, sqlCompletionTheme } from "@/lib/editor/editorThemes";
 import { shouldShowStatementGutter } from "@/lib/editor/codemirrorStatementGutter";
 
 import { createQueryEditorSqlShortcutDomHandler, isCharacterProducingShortcut } from "@/lib/editor/queryEditorSqlShortcut";
@@ -234,7 +234,7 @@ const emit = defineEmits<{
   execute: [source: SqlExecutionOverride];
   executeInNewResultTab: [source: SqlExecutionOverride];
   explain: [];
-  exportQuery: [payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }];
+  exportQuery: [payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }];
   save: [];
   clickTable: [target: SqlObjectNavigationTarget];
   viewTableData: [target: SqlObjectNavigationTarget];
@@ -1212,7 +1212,9 @@ async function contextMenuExportSql(): Promise<string> {
 async function exportQueryFromContextMenu(format: "csv" | "xlsx" | "txt") {
   const sql = await contextMenuExportSql();
   if (!sql.trim()) return;
-  emit("exportQuery", { sql, format, columnComments: undefined });
+  // A selection holding several statements exports each one to its own file.
+  const statements = splitContextMenuExportStatements(selectedSql.value, statementDatabaseType(), sqlStatementParameterOptions());
+  emit("exportQuery", { sql, format, columnComments: undefined, statements: statements.length ? statements : undefined });
 }
 
 // 与「执行」使用同一套候选解析：选区优先，否则取 position（右键点击处）/ 光标处的单条语句。
@@ -2117,6 +2119,7 @@ async function expandSelectStar(target = selectStarExpansionTarget.value) {
 
 const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnostics, setSemanticDiagnostics, clearScheduledSemanticDiagnostics, invalidateSemanticDiagnosticsForDocumentChange, shouldSkipSqlSemanticDiagnostics, scheduleSemanticDiagnostics, loadSqlUnknownObjectSpans } =
   useQueryEditorDiagnostics({
+    duplicateColumnMessage: (name) => t("grid.duplicateColumnHint", { name }),
     props,
     view,
     settingsStore,
@@ -2512,7 +2515,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
     });
     lastEditLocations = lastEditLocationRuntime;
     const initialSettings = settingsStore.editorSettings;
-    const theme = await loadEditorTheme(initialSettings.theme, editorThemeAppearance(), resolveEditorThemeColors(initialSettings), themePalette.value);
+    const theme = await loadSqlEditorTheme(initialSettings.theme, editorThemeAppearance(), resolveEditorThemeColors(initialSettings), themePalette.value);
     if (initialSettings.vimModeEnabled) {
       await ensureCodeMirrorVim();
     }
@@ -2750,9 +2753,10 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                   insertedText += inserted.toString();
                   removedText += update.startState.doc.sliceString(fromA, toA);
                 });
-                // Recasing a keyword replaces the whole word, but the user only typed a space.
+                // The recase transaction replaces a word even though the user typed only Space.
                 const recasedOnSpace = update.transactions.every((tr) => !tr.docChanged || tr.annotation(keywordRecasedOnSpace));
-                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
+                const confirmedSqlServerKeyword = recasedOnSpace && props.databaseType === "sqlserver" && settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion;
+                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText, confirmedSqlServerKeyword);
               }
             }
             if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
@@ -2932,7 +2936,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           if (!view.value || !initializedRuntime.codeMirrorTheme) return;
           const settings = settingsStore.editorSettings;
           const themeColors = resolveEditorThemeColors(settings);
-          const themeExt = await loadEditorTheme(settings.theme, editorThemeAppearance(), themeColors, themePalette.value);
+          const themeExt = await loadSqlEditorTheme(settings.theme, editorThemeAppearance(), themeColors, themePalette.value);
           view.value.dispatch({
             effects: [initializedRuntime.codeMirrorTheme.reconfigure(themeExt)],
           });
@@ -3264,7 +3268,7 @@ async function applyEditorAppearance() {
   syncEditorFontCssVars(liveFontSize.value, ss.fontFamily);
   syncEditorDiagnosticCssVars();
   const themeColors = resolveEditorThemeColors(ss);
-  const [themeExt, , vimCommands] = await Promise.all([loadEditorTheme(ss.theme, editorThemeAppearance(), themeColors, themePalette.value), ss.vimModeEnabled ? ensureCodeMirrorVim() : Promise.resolve(false), ss.vimModeEnabled ? loadVimConfig() : Promise.resolve([])]);
+  const [themeExt, , vimCommands] = await Promise.all([loadSqlEditorTheme(ss.theme, editorThemeAppearance(), themeColors, themePalette.value), ss.vimModeEnabled ? ensureCodeMirrorVim() : Promise.resolve(false), ss.vimModeEnabled ? loadVimConfig() : Promise.resolve([])]);
   if (
     !view.value ||
     !codeMirrorRuntime.codeMirrorTheme ||
@@ -3365,15 +3369,12 @@ watch(
 );
 
 watch(
-  () => settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled,
-  (enabled) => {
+  () => settingsStore.editorSettings.sqlSemanticDiagnosticsMode,
+  () => {
     if (props.databaseType === "redis" || props.databaseType === "mongodb" || props.databaseType === "victoriametrics") return;
-    if (!shouldSkipSqlSemanticDiagnostics() && enabled) {
-      scheduleSemanticDiagnostics(0);
-      return;
-    }
     clearScheduledSemanticDiagnostics();
     setSemanticDiagnostics([]);
+    if (!shouldSkipSqlSemanticDiagnostics()) scheduleSemanticDiagnostics(0);
   },
 );
 

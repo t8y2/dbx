@@ -41,7 +41,7 @@ class AcquisitionTests(unittest.TestCase):
         self.calls = []
         self.sleeps = []
 
-    def execute(self, responses):
+    def execute(self, responses, scope="agents"):
         responses = iter(responses)
 
         def run(command, cwd, env, budget, capture=True):
@@ -55,7 +55,7 @@ class AcquisitionTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"GRADLE_USER_HOME": str(self.home)}):
             try:
-                return gradle.acquire_and_run(self.project, "agents", ["original", "test", "shadowJar", "--continue"],
+                return gradle.acquire_and_run(self.project, scope, ["original", "test", "shadowJar", "--continue"],
                                               runner=run, sleep=self.sleeps.append)
             finally:
                 self.assertFalse(list((self.home / "init.d").glob("dbx-ci-acquire-*.gradle")))
@@ -76,11 +76,56 @@ class AcquisitionTests(unittest.TestCase):
                          ["primary", "primary", "backup", "backup"])
         self.assertEqual(self.sleeps, [])
 
+    def test_cnb_jdbc_remembers_only_the_current_build_mirror_choice(self):
+        marker = self.project / "build" / "dbx-ci-mirror-build"
+        with patch.dict(os.environ, {"CNB_BUILD_ID": "fixture-build"}):
+            self.assertEqual(self.execute([OK, failure(), OK, OK], scope="jdbc"), 0)
+            self.assertEqual(marker.read_text(), "fixture-build")
+            self.assertEqual(self.execute([OK, OK, OK], scope="jdbc"), 0)
+            self.assertEqual(marker.read_text(), "")
+
+    def test_jdbc_tests_use_the_plugin_directory_and_preserve_the_test_exit_code(self):
+        command = ["./gradlew", "--no-daemon", "test", "--tests", "app.dbx.jdbc.StatementCancelTest"]
+        with patch.object(sys, "argv", ["ci-gradle.py", "jdbc-test", "--", *command]), \
+                patch.object(gradle.signal, "signal"), \
+                patch.object(gradle, "acquire_and_run", return_value=1) as run:
+            self.assertEqual(gradle.main(), 1)
+        run.assert_called_once_with(gradle.ROOT / "plugins/jdbc", "jdbc-test", command)
+
     def test_transient_retries_once_before_backup(self):
         self.assertEqual(self.execute([OK, failure(503), failure(503), OK, OK]), 0)
         self.assertEqual(self.sleeps, [2])
         self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls[1:]],
                          ["primary", "primary", "backup", "backup"])
+
+    def test_public_parent_pom_and_jar_rate_limits(self):
+        url = "https://repo.maven.apache.org/maven2/example/a.pom"
+        for detail in [f"Could not parse POM {url}", "Could not download a.jar (example:a:1)"]:
+            with self.subTest(detail=detail):
+                output = failure(429)[1].replace("> Could not resolve example:a:1.", f"> {detail}")
+                self.assertEqual(gradle.acquisition_failure(output), "transient")
+                private = output.replace(url, "https://private.test/a.pom", 1)
+                self.assertIsNone(gradle.acquisition_failure(private))
+        self.assertIsNone(gradle.acquisition_failure(f"> Could not parse POM {url}"))
+
+    def test_plugin_repository_disabled_after_central_rate_limit_uses_backup(self):
+        output = """* What went wrong:
+A problem occurred configuring root project 'dbx-agents'.
+> Could not resolve all artifacts for configuration 'classpath'.
+   > Could not resolve org.apache.logging.log4j:log4j-core:2.26.1.
+      > Repository Gradle Central Plugin Repository is disabled due to earlier error below:
+         > Could not resolve org.apache.ant:ant:1.10.17.
+            > Could not get resource 'https://plugins.gradle.org/m2/org/apache/ant/ant/1.10.17/ant-1.10.17.pom'.
+               > Could not GET 'https://repo.maven.apache.org/maven2/org/apache/ant/ant/1.10.17/ant-1.10.17.pom'.
+                  > Received status code 429 from server: Too Many Requests
+"""
+        self.assertEqual(gradle.acquisition_failure(output.replace("Gradle Central Plugin Repository", "MavenRepo")), "transient")
+        self.assertIsNone(gradle.acquisition_failure(output.replace("Gradle Central Plugin Repository", "privateRepo")))
+        limited = (1, output, False)
+        self.assertEqual(self.execute([OK, limited, limited, OK, OK]), 0)
+        self.assertEqual([call[1]["DBX_CI_GRADLE_SOURCE"] for call in self.calls[1:]],
+                         ["primary", "primary", "backup", "backup"])
+        self.assertEqual(self.calls[-1][1]["DBX_CI_GRADLE_PHASE"], "execute")
 
     def test_backup_failure_and_execution_failure_are_terminal(self):
         for responses, count in [([OK, failure(), failure(), failure()], 4),

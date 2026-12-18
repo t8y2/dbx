@@ -1028,10 +1028,6 @@ async function openDirectNavigationNode(node: TreeNode, requestId: number) {
     queryStore.createTab(node.connectionId, "", `${connectionName}:access-control`, "nacos-access-control");
   } else if (node.type === "meilisearch-system") {
     queryStore.createTab(node.connectionId, "default", t("meilisearch.systemManagement"), "meilisearch-system");
-  } else if (node.type === "dameng-job-admin") {
-    queryStore.openDamengJobAdmin(node.connectionId);
-  } else if (node.type === "database-job-admin") {
-    queryStore.openDatabaseJobAdmin(node.connectionId);
   } else if (node.type === "postgres-aggregate-functions") {
     await openPostgresAggregateFunctions(node, requestId);
   }
@@ -1319,6 +1315,14 @@ async function toggle(requestId = beginNavigationRequest()) {
     } else if (node.type === "dameng-roles" && node.connectionId) {
       await connectionStore.ensureConnected(node.connectionId);
       queryStore.openDamengRoles(node.connectionId);
+    } else if (node.type === "dameng-job-admin" && node.connectionId) {
+      await connectionStore.ensureConnected(node.connectionId);
+      if (!isCurrentNavigationRequest(requestId)) return;
+      queryStore.openDamengJobAdmin(node.connectionId);
+    } else if (node.type === "database-job-admin" && node.connectionId) {
+      await connectionStore.ensureConnected(node.connectionId);
+      if (!isCurrentNavigationRequest(requestId)) return;
+      queryStore.openDatabaseJobAdmin(node.connectionId);
     } else if (node.type === "mongo-db" && node.connectionId && node.database) {
       await connectionStore.loadMongoCollections(node.connectionId, node.database);
     } else if (node.type === "vector-database" && node.connectionId && node.database) {
@@ -1463,6 +1467,8 @@ function runRowClickAction(clickDetail: number) {
   }
   if (action === "open-data") {
     scheduleOpenData(node);
+  } else if (action === "open-mongo-field") {
+    openMongoField(node);
   } else if (action === "locate-column") {
     locateColumnInDataGrid(node);
   } else if (action === "open-object-browser") {
@@ -1982,7 +1988,7 @@ function onDoubleClick(event: MouseEvent) {
     }
     return;
   }
-  if (activeNode.value.type === "column" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
+  if (activeNode.value.type === "column" && currentDatabaseType() !== "mongodb" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
     void newColumnQuery(beginNavigationRequest());
     return;
   }
@@ -2034,6 +2040,8 @@ function onDoubleClick(event: MouseEvent) {
     openDataImmediately(activeNode.value);
   } else if (action === "activate-data") {
     activateDataTableFromDoubleClick();
+  } else if (action === "open-mongo-field") {
+    openMongoField(activeNode.value);
   } else if (action === "locate-column") {
     locateColumnInDataGrid(activeNode.value);
   } else if (action === "open-structure-editor") {
@@ -2106,11 +2114,11 @@ function extractColumnNameFromTreeNode(node: TreeNode): string {
   return node.label.replace(/\s+\(.+\)$/, "").trim();
 }
 
-function findTableNodeForColumn(columnNode: TreeNode): TreeNode | undefined {
+function findTableNodeForColumn(columnNode: TreeNode, mongo = false): TreeNode | undefined {
   if (!columnNode.tableName) return undefined;
   const match = (n: TreeNode): boolean => {
     return (
-      (n.type === "table" || n.type === "view" || n.type === "materialized_view") &&
+      (mongo ? n.type === "mongo-collection" : n.type === "table" || n.type === "view" || n.type === "materialized_view") &&
       n.connectionId === columnNode.connectionId &&
       n.database === columnNode.database &&
       (n.schema || "") === (columnNode.schema || "") &&
@@ -2150,7 +2158,19 @@ function locateColumnInDataGrid(columnNode: TreeNode) {
   emit("open-data", tableNode, false, "default", (target, request) => openData(target, request, "default", { revealColumn: columnName }));
 }
 
-function openMongoTreeData(node: TreeNode) {
+function openMongoField(node: TreeNode) {
+  if (!node.tableName || !node.database || !node.connectionId) return;
+  const collection = findTableNodeForColumn(node, true) ?? {
+    id: `${node.connectionId}:${node.database}:${node.tableName}`,
+    type: "mongo-collection" as const,
+    connectionId: node.connectionId,
+    database: node.database,
+    label: node.tableName,
+  };
+  openMongoTreeData(collection, extractColumnNameFromTreeNode(node));
+}
+
+function openMongoTreeData(node: TreeNode, fieldName?: string) {
   if (!node.connectionId || !node.database) return;
   if (node.type === "mongo-gridfs") {
     queryStore.openMongoGridFs(node.connectionId, node.database);
@@ -2177,6 +2197,7 @@ function openMongoTreeData(node: TreeNode) {
   const existing = queryStore.tabs.find((tab) => tab.mode === "mongo" && tab.connectionId === node.connectionId && tab.database === node.database && tab.tableMeta?.tableName === node.label);
   if (existing) {
     queryStore.switchTab(existing.id);
+    if (fieldName) queryStore.requestGridRevealColumn(existing.id, fieldName);
     return;
   }
   const tab = queryStore.createTab(node.connectionId, node.database, tabTitle, "mongo");
@@ -2188,6 +2209,7 @@ function openMongoTreeData(node: TreeNode) {
     columns: [],
     primaryKeys: [],
   });
+  if (fieldName) queryStore.requestGridRevealColumn(tab, fieldName);
 }
 
 async function openSavedSqlFile() {

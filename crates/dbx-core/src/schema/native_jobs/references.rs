@@ -5,10 +5,11 @@ use dbx_types::native_jobs::{
     NativeJobCatalogSource, NativeJobReferenceCatalog, NativeJobReferenceKind, NativeJobReferenceListRequest,
 };
 
-pub(super) async fn read_references_with<Q, F>(
+pub(super) async fn read_references_with_hints<Q, F>(
     engine: NativeJobCatalogDialect,
     request: &NativeJobReferenceListRequest,
     session_user: Option<&str>,
+    unavailable_sources: &mut HashSet<&'static str>,
     query: &mut Q,
 ) -> Result<NativeJobReferenceCatalog, &'static str>
 where
@@ -20,8 +21,9 @@ where
         // A USER view cannot establish another owner's inventory, including a genuinely empty one.
         queries.retain(|query| query.coverage != NativeJobCatalogCoverage::CurrentUser);
     }
-    let section = read_catalog_candidates_with(
+    let section = read_catalog_candidates_with_hints(
         queries,
+        unavailable_sources,
         |raw, limit| {
             let mut rows = rows_from_result(decode_query_result(engine, raw)?, limit, |row| {
                 let owner = row.get("DBX_OWNER").and_then(Value::as_str).filter(|value| !value.is_empty());
@@ -106,12 +108,14 @@ where
 {
     request.scope.validate()?;
     let bound = state.native_jobs.context(state, &request.scope)?;
+    let mut unavailable_sources = state.native_jobs.unavailable_sources(&request.scope);
     let result = tokio::select! {
         biased;
         _=bound.lifecycle.cancellation().cancelled()=>return Err("native_job_context_changed"),
-        result=read_references_with(bound.context.engine,request,Some(&bound.context.session_user),&mut query)=>result?,
+        result=read_references_with_hints(bound.context.engine,request,Some(&bound.context.session_user),&mut unavailable_sources,&mut query)=>result?,
     };
     state.native_jobs.context(state, &request.scope)?;
+    state.native_jobs.record_unavailable_sources(&request.scope, &unavailable_sources);
     Ok(result)
 }
 
@@ -123,16 +127,11 @@ pub async fn native_job_references_core(
     scope.validate().map_err(str::to_string)?;
     let bound = state.native_jobs.context(state, scope).map_err(str::to_string)?;
     let timeout = super::super::agent_metadata_timeout(state.configs.read().await.get(&scope.connection_id));
-    let (session, pool) = super::service::open_pool(state, scope).await.map_err(str::to_string)?;
-    let result = async {
-        super::service::validate_runtime_context(state, &bound, &pool).await?;
-        native_job_references_with(state, request, |query| {
-            execute_catalog_query(bound.context.engine, &pool, &scope.database, query, timeout)
-        })
-        .await
-    }
+    let (pool_key, pool) = super::service::open_shared_read_pool(state, scope).await.map_err(str::to_string)?;
+    super::service::ensure_verified_read_pool(state, &bound, &pool_key, &pool).await.map_err(str::to_string)?;
+    native_job_references_with(state, request, |query| {
+        execute_catalog_query(bound.context.engine, &pool, &scope.database, query, timeout)
+    })
     .await
-    .map_err(str::to_string);
-    session.finish(state, &scope.connection_id, (!scope.database.is_empty()).then_some(scope.database.as_str())).await;
-    result
+    .map_err(str::to_string)
 }

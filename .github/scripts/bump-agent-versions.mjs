@@ -44,6 +44,7 @@ function fileContainsCommonDependency(path, moduleExists, readModuleFile) {
 const nativeDriverDirectories = {
   cassandra: "cassandra-go",
   duckdb: "duckdb",
+  "duckdb-2": "duckdb-2",
   hive: "hive-go",
   argo: "argo-go",
   oracle: "oracle-go",
@@ -64,8 +65,11 @@ const nativeDriverDirectories = {
 const crateNativeDriverDirectories = {
   "sqlite-worker": "crates/dbx-sqlite-worker",
 };
-const nativeDriverModules = new Set(["cassandra", "duckdb", "hive", "argo", "oracle", "oracle-oci", "xugu", "kingbase", "iotdb", "neo4j", "nebula", "vastbase", "rabbitmq", "rocketmq", "zookeeper", "tdengine", "cnosdb", "etcd", "etcd2", "sqlite-worker"]);
+const nativeDriverModules = new Set(["cassandra", "duckdb", "duckdb-2", "hive", "argo", "oracle", "oracle-oci", "xugu", "kingbase", "iotdb", "neo4j", "nebula", "vastbase", "rabbitmq", "rocketmq", "zookeeper", "tdengine", "cnosdb", "etcd", "etcd2", "sqlite-worker"]);
 const nativeDriverSharedPaths = {
+  // duckdb-2 compiles the same source tree from ../duckdb, so any driver change
+  // must publish both engines.
+  "duckdb-2": ["agents/drivers/duckdb"],
   hive: ["agents/go-common/go-gssapi", "agents/go-common/gohive", "agents/go-common/gosasl"],
   argo: ["agents/go-common/go-gssapi", "agents/go-common/gohive", "agents/go-common/gosasl"],
   zookeeper: ["agents/go-common/go-gssapi", "agents/go-common/gosasl"],

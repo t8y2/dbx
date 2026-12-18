@@ -91,18 +91,7 @@ pub async fn redis_scan_keys_batch_core(
     let result = match &pool {
         PoolKind::Redis(redis) => match redis.as_ref() {
             RedisConnection::Direct(con) => {
-                let mut con = con.lock().await;
-                redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::scan_keys_batch_with_limit(
-                    &mut *con,
-                    cursor,
-                    pattern,
-                    count,
-                    max_iterations,
-                    include_types,
-                    &mut limit,
-                )
-                .await
+                con.scan_keys_in_db(db, cursor, pattern, count, max_iterations, include_types, &mut limit).await
             }
             RedisConnection::Cluster(cluster) => {
                 redis_driver::ensure_cluster_database(cluster, db).await?;

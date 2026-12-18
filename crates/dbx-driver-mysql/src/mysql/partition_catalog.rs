@@ -267,6 +267,38 @@ fn rank_query(charset: &str, collation: &str) -> Result<String, String> {
     ))
 }
 
+// MySQL 8.0.29 changed the charset spelling in INFORMATION_SCHEMA from
+// utf8 to utf8mb3. Collation names can use either prefix independently.
+fn is_utf8mb3(name: &str) -> bool {
+    name.eq_ignore_ascii_case("utf8") || name.eq_ignore_ascii_case("utf8mb3")
+}
+
+fn charset_matches(requested: &str, actual: &str) -> bool {
+    requested.eq_ignore_ascii_case(actual) || (is_utf8mb3(requested) && is_utf8mb3(actual))
+}
+
+fn collation_filter(database: &str, charset: Option<&str>, collation: Option<&str>) -> (&'static str, Vec<String>) {
+    if let Some(name) = collation {
+        if let Some((_, suffix)) = name.split_once('_').filter(|(prefix, _)| is_utf8mb3(prefix)) {
+            return ("COLLATION_NAME IN (?, ?)", vec![format!("utf8_{suffix}"), format!("utf8mb3_{suffix}")]);
+        }
+        return ("COLLATION_NAME = ?", vec![name.into()]);
+    }
+    match charset {
+        Some(name) if is_utf8mb3(name) => {
+            ("CHARACTER_SET_NAME IN (?, ?) AND IS_DEFAULT = 'Yes'", vec!["utf8".into(), "utf8mb3".into()])
+        }
+        Some(name) if name.eq_ignore_ascii_case("utf8mb4") => {
+            ("CHARACTER_SET_NAME = ? AND COLLATION_NAME = @@session.default_collation_for_utf8mb4", vec![name.into()])
+        }
+        Some(name) => ("CHARACTER_SET_NAME = ? AND IS_DEFAULT = 'Yes'", vec![name.into()]),
+        None => (
+            "COLLATION_NAME = (SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?)",
+            vec![database.into()],
+        ),
+    }
+}
+
 /// Resolve explicit overrides or the same defaults used by CREATE. Values are
 /// bound as one JSON array per column; no table rows or temporary DDL are needed.
 pub async fn text_ranks(
@@ -276,26 +308,15 @@ pub async fn text_ranks(
     collation: Option<&str>,
     values: &[String],
 ) -> Result<(String, Vec<u64>), String> {
-    let charset = charset.map(|s| if s.eq_ignore_ascii_case("utf8") { "utf8mb3" } else { s });
-    let (predicate, param) = match (collation, charset) {
-        (Some(name), _) => ("COLLATION_NAME = ?", name),
-        (None, Some(name)) if name.eq_ignore_ascii_case("utf8mb4") => {
-            ("CHARACTER_SET_NAME = ? AND COLLATION_NAME = @@session.default_collation_for_utf8mb4", name)
-        }
-        (None, Some(name)) => ("CHARACTER_SET_NAME = ? AND IS_DEFAULT = 'Yes'", name),
-        (None, None) => (
-            "COLLATION_NAME = (SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?)",
-            database,
-        ),
-    };
+    let (predicate, params) = collation_filter(database, charset, collation);
     let sql = format!("SELECT CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLLATIONS WHERE {predicate}");
-    let found: Vec<Row> = conn.exec(sql, (param,)).await.map_err(|e| e.to_string())?;
+    let found: Vec<Row> = conn.exec(sql, params).await.map_err(|e| e.to_string())?;
     let [row] = found.as_slice() else {
         return Err("Cannot resolve MySQL partition column collation".into());
     };
     let encoding: String = field(row, 0)?;
     let name: String = field(row, 1)?;
-    if charset.is_some_and(|s| !s.eq_ignore_ascii_case(&encoding)) || encoding == "binary" {
+    if charset.is_some_and(|s| !charset_matches(s, &encoding)) || encoding == "binary" {
         return Err("Incompatible MySQL partition character set and collation".into());
     }
     let sql = rank_query(&encoding, &name)?;
@@ -342,6 +363,38 @@ mod tests {
     use super::super::tests::mysql_test_row;
     use super::*;
     use mysql_async::Value;
+
+    #[test]
+    fn utf8_defaults_match_both_catalog_spellings_without_including_utf8mb4() {
+        for requested in ["utf8", "UTF8MB3"] {
+            let (predicate, params) = collation_filter("app", Some(requested), None);
+            assert_eq!(predicate, "CHARACTER_SET_NAME IN (?, ?) AND IS_DEFAULT = 'Yes'");
+            assert_eq!(params, ["utf8", "utf8mb3"]);
+            for actual in ["utf8", "utf8mb3"] {
+                assert!(charset_matches(requested, actual));
+            }
+            assert!(!charset_matches(requested, "utf8mb4"));
+            assert!(!charset_matches("latin1", requested));
+        }
+        let (predicate, params) = collation_filter("app", Some("utf8mb4"), None);
+        assert!(predicate.contains("@@session.default_collation_for_utf8mb4"));
+        assert_eq!(params, ["utf8mb4"]);
+    }
+
+    #[test]
+    fn explicit_collation_aliases_keep_the_exact_suffix_and_remain_bound() {
+        for name in ["UTF8_general_ci", "utf8mb3_general_ci"] {
+            let (predicate, params) = collation_filter("app", Some("utf8"), Some(name));
+            assert_eq!(predicate, "COLLATION_NAME IN (?, ?)");
+            assert_eq!(params, ["utf8_general_ci", "utf8mb3_general_ci"]);
+        }
+        let (predicate, params) = collation_filter("app", None, Some("utf8mb4_bin"));
+        assert_eq!(predicate, "COLLATION_NAME = ?");
+        assert_eq!(params, ["utf8mb4_bin"]);
+        let (predicate, params) = collation_filter("app", None, Some("utf8_x' OR 1=1"));
+        assert!(!predicate.contains("OR"));
+        assert_eq!(params, ["utf8_x' OR 1=1", "utf8mb3_x' OR 1=1"]);
+    }
 
     #[test]
     fn rank_query_only_interpolates_valid_catalog_names() {

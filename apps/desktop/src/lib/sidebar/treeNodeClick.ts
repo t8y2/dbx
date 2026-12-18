@@ -3,8 +3,21 @@ import { customTypeCapabilities, supportsTypeObjectSource } from "@/lib/database
 import { supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
 
-export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "locate-column" | "toggle" | "none";
-export type TreeNodeRowDoubleClickAction = "open-data" | "activate-data" | "open-object-browser" | "open-object-browser-and-expand" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "locate-column" | "open-structure-editor" | "toggle" | "none";
+export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "open-mongo-field" | "locate-column" | "toggle" | "none";
+export type TreeNodeRowDoubleClickAction =
+  | "open-data"
+  | "activate-data"
+  | "open-object-browser"
+  | "open-object-browser-and-expand"
+  | "open-source"
+  | "open-extension-details"
+  | "open-event-trigger-details"
+  | "open-saved-sql"
+  | "open-mongo-field"
+  | "locate-column"
+  | "open-structure-editor"
+  | "toggle"
+  | "none";
 export type SidebarSelectionCopyAction = "copy-name" | "none";
 export type SidebarActivation = "single" | "double";
 
@@ -237,7 +250,7 @@ export function treeNodeRowAction(type: TreeNodeType, canExpand: boolean, activa
   if (type === "event-trigger") return "open-event-trigger-details";
   if (savedSqlNodeTypes.has(type)) return "open-saved-sql";
   if (dataNodeTypes.has(type)) return "open-data";
-  if (type === "column") return "locate-column";
+  if (type === "column") return dbType === "mongodb" ? "open-mongo-field" : "locate-column";
   // PostgreSQL-family custom types: open read-only details (toggle when expandable).
   if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : supportsTypeObjectSource(dbType) ? "open-source" : "none";
   // Xugu and other databases: expandable package/type nodes toggle their members.
@@ -273,6 +286,7 @@ export function treeNodeRowDoubleClickAction(
   if (type === "table") return activation === "double" ? "activate-data" : "none";
   // 连接节点不再由双击打开数据库浏览器：该入口改由行内按钮/行尾 Enter 触发，
   // 双击只保留通用的展开/折叠行为。
+  if (type === "column" && dbType === "mongodb") return activation === "double" ? "open-mongo-field" : "none";
   // Field and index rows have an explicit double-click action regardless of
   // the sidebar activation preference. Single-click field navigation remains
   // responsible for locating a column in the data grid.

@@ -1,3 +1,4 @@
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
 import { createQueryRequestTiming } from "@/lib/queryRequestTiming";
@@ -12866,7 +12867,7 @@ export const useQueryStore = defineStore("query", () => {
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
         csvWithoutBom: settings.csvWithoutBom,
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         clientSessionId,
         ...(sourceClientSessionId ? { sourceClientSessionId, sourceClientSessionToken: sourceResult.mysql_source_session_token } : {}),
         txnSessionId,
@@ -12917,7 +12918,7 @@ export const useQueryStore = defineStore("query", () => {
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
       csvWithoutBom: settings.csvWithoutBom,
-      csvQuoteMode: settings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
       nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),

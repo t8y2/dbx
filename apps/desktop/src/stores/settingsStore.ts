@@ -571,6 +571,22 @@ export function aiProviderLabel(provider: AiProvider, t: (key: string) => string
 
 export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
   {
+    id: "modelflare",
+    label: "Modelflare",
+    iconPath: "/icons/ai/modelflare.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://modelflare.dev/v1",
+    model: "",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx",
+    apiKeyUrl: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx",
+    descriptionKey: "ai.modelflareDescription",
+    badgeKey: "ai.modelflareSponsored",
+  },
+  {
     id: "apinebula",
     label: "APINebula",
     iconPath: "/icons/ai/apinebula.png",
@@ -1386,6 +1402,7 @@ export interface EditorSettings {
   autoOpenExportFolder: boolean;
   applyColumnFormattersOnExport: boolean;
   csvWithoutBom: boolean;
+  csvLongIntegerAsText: boolean;
   csvQuoteMode: CsvQuoteMode;
   csvNullMode: CsvNullMode;
   queryResultExportFileNameSource: QueryResultExportFileNameSource;
@@ -1835,6 +1852,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   autoOpenExportFolder: false,
   applyColumnFormattersOnExport: true,
   csvWithoutBom: false,
+  csvLongIntegerAsText: false,
   csvQuoteMode: DEFAULT_CSV_QUOTE_MODE,
   csvNullMode: DEFAULT_CSV_NULL_MODE,
   queryResultExportFileNameSource: DEFAULT_QUERY_RESULT_EXPORT_FILE_NAME_SOURCE,
@@ -2741,6 +2759,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     autoOpenExportFolder: typeof settings.autoOpenExportFolder === "boolean" ? settings.autoOpenExportFolder : DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder,
     applyColumnFormattersOnExport: typeof settings.applyColumnFormattersOnExport === "boolean" ? settings.applyColumnFormattersOnExport : DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport,
     csvWithoutBom: settings.csvWithoutBom === true,
+    csvLongIntegerAsText: settings.csvLongIntegerAsText === true,
     csvQuoteMode: normalizeCsvQuoteMode(settings.csvQuoteMode),
     csvNullMode: normalizeCsvNullMode(settings.csvNullMode),
     queryResultExportFileNameSource: normalizeQueryResultExportFileNameSource(settings.queryResultExportFileNameSource),
@@ -3796,6 +3815,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.autoOpenExportFolder !== undefined) editorSettings.value.autoOpenExportFolder = partial.autoOpenExportFolder === true;
     if (partial.applyColumnFormattersOnExport !== undefined) editorSettings.value.applyColumnFormattersOnExport = partial.applyColumnFormattersOnExport === true;
     if (partial.csvWithoutBom !== undefined) editorSettings.value.csvWithoutBom = partial.csvWithoutBom === true;
+    if (partial.csvLongIntegerAsText !== undefined) editorSettings.value.csvLongIntegerAsText = partial.csvLongIntegerAsText === true;
     if (partial.csvQuoteMode !== undefined) editorSettings.value.csvQuoteMode = normalizeCsvQuoteMode(partial.csvQuoteMode);
     if (partial.csvNullMode !== undefined) editorSettings.value.csvNullMode = normalizeCsvNullMode(partial.csvNullMode);
     if (partial.queryResultExportFileNameSource !== undefined) editorSettings.value.queryResultExportFileNameSource = normalizeQueryResultExportFileNameSource(partial.queryResultExportFileNameSource);

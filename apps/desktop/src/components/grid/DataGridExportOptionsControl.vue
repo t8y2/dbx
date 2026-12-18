@@ -9,6 +9,7 @@ defineProps<{ queryResult?: boolean }>();
 const settingsStore = useSettingsStore();
 const options = [
   { key: "csvWithoutBom", label: "settings.csvWithoutBom" },
+  { key: "csvLongIntegerAsText", label: "settings.csvLongIntegerAsText" },
   { key: "dataGridExportInToolbar", label: "grid.exportInToolbar" },
   { key: "dataGridLoadAllInToolbar", label: "grid.loadAllInToolbar" },
   { key: "showSaveResult", label: "grid.showSaveResult" },
@@ -39,7 +40,7 @@ const options = [
   </div>
   <template v-for="option in options" :key="option.key">
     <div v-if="queryResult || option.key !== 'showSaveResult'" class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
-      <span class="font-medium">{{ t(option.label) }}</span>
+      <span class="font-medium" :title="option.key === 'csvLongIntegerAsText' ? t('settings.csvLongIntegerAsTextDescription') : undefined">{{ t(option.label) }}</span>
       <Switch size="sm" :model-value="settingsStore.editorSettings[option.key]" :aria-label="t(option.label)" @update:model-value="settingsStore.updateEditorSettings({ [option.key]: $event })" />
     </div>
   </template>

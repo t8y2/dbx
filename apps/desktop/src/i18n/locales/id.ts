@@ -3851,6 +3851,9 @@ export default withEnglishFallback({
     partnerProviders: "Sponsor premium",
     hualongSponsored: "Kredit gratis $2",
     hualongDescription: "🐉 Relay model sumber resmi untuk developer AI berat! Seri Codex dan Claude 100% asli dengan penagihan berbasis token yang dapat diverifikasi, kontrak enterprise, dan invoicing.\n🎉Daftar dengan kode promo DBX&HUALONG untuk kredit gratis $2!",
+    modelflareSponsored: "Kredit $0.25 saat mendaftar",
+    modelflareDescription:
+      "Modelflare adalah platform API model berkapasitas penuh yang dioperasikan oleh Havenbyte LLC (perusahaan AS): GPT, Claude, Gemini, Grok, dan 80+ model lainnya termasuk gambar dan video melalui satu gateway yang stabil dan murah, dengan kemitraan korporat dan faktur tersedia.\n🎁 Sebagian grup harga OpenAI menjamin tingkat hit cache harian 65%/75%/85% dengan kompensasi selisih bila target tidak tercapai; top up sekali US$20 membuka grup GPT 0,015x dan US$50 membuka grup Claude 0,03x. Daftar melalui tautan ini untuk mendapat bonus $0.25.",
     apinebulaSponsored: "Diskon 10% untuk top-up",
     apinebulaDescription:
       "APINebula adalah platform agregasi AI tingkat perusahaan dari Galaxy Recording Bureau: Claude, GPT, Gemini, dan model berkapasitas penuh lainnya lewat satu API yang stabil dan hemat, mulai dari 60% harga resmi, dengan konkurensi tinggi, kontrak formal, pembayaran korporat, dan faktur.\n🎁 Daftar lewat tautan ini dan masukkan kode promo DBX saat top-up untuk diskon 10%.",
@@ -9814,6 +9817,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Buka folder otomatis setelah ekspor",
     autoOpenExportFolderDescription: "Buka dan tampilkan folder yang berisi berkas hasil ekspor secara otomatis di pengelola berkas setelah ekspor data berhasil.",
     exportSection: "Ekspor",
+    csvLongIntegerAsText: "Ekspor bilangan bulat panjang sebagai teks di CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Tulis bilangan bulat dengan minimal 12 digit sebagai rumus teks untuk menghindari notasi ilmiah dan pembulatan. Nonaktifkan untuk impor ke basis data.",
     csvWithoutBom: "CSV UTF-8 tanpa BOM",
     csvQuoteMode: "Tanda kutip bidang CSV",
     csvQuoteModeDescription: "Pilih bagaimana bidang CSV menggunakan tanda kutip ganda.",

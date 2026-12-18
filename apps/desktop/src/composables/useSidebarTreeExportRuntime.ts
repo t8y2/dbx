@@ -37,7 +37,7 @@ import {
   structurePreviewTitle,
   structurePreviewDdlStorageType,
 } from "@/components/sidebar/sidebarTreeDialogState";
-import type { CsvQuoteMode } from "@/lib/export/csvQuoteMode";
+import { csvExportMode, type CsvExportMode } from "@/lib/export/csvQuoteMode";
 import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { sanitizeExportBaseName } from "@/lib/export/saveTextFile";
 import { showSqlInsertModeDialog, type SqlInsertDialect, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
@@ -75,7 +75,7 @@ interface SidebarTableExportTarget {
   batchSize: number;
   rowLimit: number | null;
   csvWithoutBom: boolean;
-  csvQuoteMode: CsvQuoteMode;
+  csvQuoteMode: CsvExportMode;
   /** 导出 CSV 时 NULL 的字面量；空串表示关闭（旧行为）。 */
   nullLiteral: string;
   primaryKeyMode: api.TableExportRequest["primaryKeyMode"];
@@ -521,7 +521,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       batchSize: editorSettings.exportBatchSize,
       rowLimit: editorSettings.exportRowLimitEnabled ? editorSettings.exportRowLimit : null,
       csvWithoutBom: editorSettings.csvWithoutBom,
-      csvQuoteMode: editorSettings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(editorSettings),
       nullLiteral: csvNullLiteralForMode(editorSettings.csvNullMode),
       primaryKeyMode: editorSettings.dataGridExtractorOptions.sql.primaryKeyMode,
       omitDatabaseQualifier: dropsSchemaQualifier(effectiveDatabaseTypeForConnection(config), editorSettings.generateSqlIncludeDatabaseName, node.catalog),

@@ -87,6 +87,15 @@ test("resolves release page URL from update download source", () => {
   assert.equal(resolveUpdateReleaseUrl(null, "cnb", fallbackUrl), "https://cnb.cool/dbxio.com/dbx/-/releases");
 });
 
+test("opening a cached release follows the current source in both directions", () => {
+  const tag = "v0.6.60-beta.20261028.1";
+  const official = `https://github.com/t8y2/dbx/releases/tag/${tag}`;
+  const cnb = `https://cnb.cool/dbxio.com/dbx/-/releases/tag/${tag}`;
+  const cached = updateInfo({ latest_version: "0.6.60", release_tag: tag, release_url: cnb });
+  assert.equal(resolveUpdateReleaseUrl(cached, "official", ""), official);
+  assert.equal(resolveUpdateReleaseUrl({ ...cached, release_url: official }, "cnb", ""), cnb);
+});
+
 test("counts background and query tasks that must finish before updating", () => {
   assert.equal(countActiveUpdateBlockingTasks(2, [{ isExecuting: true }, { explainExecutionId: "explain-1" }, { isExecuting: true, explainExecutionId: "explain-2" }, { isExecuting: false, explainExecutionId: "" }]), 5);
   assert.equal(countActiveUpdateBlockingTasks(-1, []), 0);

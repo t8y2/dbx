@@ -1388,7 +1388,7 @@ watch(
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="sm:max-w-[960px] max-h-[85vh] flex flex-col overflow-hidden" @interact-outside.prevent>
+    <DialogContent class="flex max-h-[85vh] w-full max-w-[min(960px,calc(100vw-2rem))] flex-col overflow-hidden" @interact-outside.prevent>
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <Download class="w-4 h-4" />
@@ -1401,7 +1401,7 @@ watch(
         <!-- Connection / Database / Schema Selection -->
         <div v-if="!isExporting && !exportDone && !exportError && !exportCancelled" class="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
           <div class="min-w-0 space-y-4">
-            <div class="space-y-1.5">
+            <div class="min-w-0 space-y-1.5">
               <Label class="text-xs">{{ t("transfer.sourceConnection") }}</Label>
               <ConnectionTreeSelect
                 v-model="connectionId"
@@ -1418,7 +1418,7 @@ watch(
             </div>
 
             <div v-if="exportAllDatabases && databases.length" class="space-y-2">
-              <div class="flex items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
                 <Label class="text-xs">{{ t("databaseExport.databaseSelection") }}</Label>
                 <div class="text-px-11 text-muted-foreground">
                   {{ t("databaseExport.selectedDatabases", { selected: selectedDatabases.length, total: databases.length }) }}
@@ -1429,7 +1429,7 @@ watch(
                   <Search class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                   <Input v-model="databaseFilter" class="h-7 pl-7 text-xs" :placeholder="t('databaseExport.filterDatabases')" />
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="selectAllDatabases">
                     {{ t("databaseExport.selectAllDatabases") }}
                   </Button>
@@ -1445,23 +1445,25 @@ watch(
               </div>
             </div>
 
-            <div v-else-if="databases.length && !isSingleDb" class="space-y-1.5">
-              <Label class="text-xs">{{ t("transfer.sourceDatabase") }}</Label>
-              <SearchableSelect v-model="database" :options="databases" :placeholder="t('diff.selectDatabase')" :search-placeholder="t('transfer.searchDatabase')" :empty-text="t('common.noResults')" trigger-variant="outline" trigger-class="h-8 w-full justify-between text-xs" />
-            </div>
+            <div v-else-if="(databases.length && !isSingleDb) || schemas.length" class="grid grid-cols-1 gap-3" :class="databases.length && !isSingleDb && schemas.length ? 'sm:grid-cols-2' : ''">
+              <div v-if="databases.length && !isSingleDb" class="min-w-0 space-y-1.5">
+                <Label class="text-xs">{{ t("transfer.sourceDatabase") }}</Label>
+                <SearchableSelect v-model="database" :options="databases" :placeholder="t('diff.selectDatabase')" :search-placeholder="t('transfer.searchDatabase')" :empty-text="t('common.noResults')" trigger-variant="outline" trigger-class="h-8 w-full justify-between text-xs" />
+              </div>
 
-            <div v-if="!exportAllDatabases && schemas.length" class="space-y-1.5">
-              <Label class="text-xs">{{ t("diff.selectSchema") }}</Label>
-              <SearchableSelect
-                v-model="schema"
-                :options="store.getConfig(connectionId)?.db_type === 'postgres' ? [POSTGRES_ALL_SCHEMAS, ...schemas] : schemas"
-                :display-name="(value) => (value === POSTGRES_ALL_SCHEMAS ? t('databaseExport.allSchemas') : value)"
-                :placeholder="t('diff.selectSchema')"
-                :search-placeholder="t('diff.selectSchema')"
-                :empty-text="t('common.noResults')"
-                trigger-variant="outline"
-                trigger-class="h-8 w-full justify-between text-xs"
-              />
+              <div v-if="schemas.length" class="min-w-0 space-y-1.5">
+                <Label class="text-xs">{{ t("diff.selectSchema") }}</Label>
+                <SearchableSelect
+                  v-model="schema"
+                  :options="store.getConfig(connectionId)?.db_type === 'postgres' ? [POSTGRES_ALL_SCHEMAS, ...schemas] : schemas"
+                  :display-name="(value) => (value === POSTGRES_ALL_SCHEMAS ? t('databaseExport.allSchemas') : value)"
+                  :placeholder="t('diff.selectSchema')"
+                  :search-placeholder="t('diff.selectSchema')"
+                  :empty-text="t('common.noResults')"
+                  trigger-variant="outline"
+                  trigger-class="h-8 w-full justify-between text-xs"
+                />
+              </div>
             </div>
 
             <fieldset class="space-y-2">
@@ -1527,7 +1529,14 @@ watch(
               <legend class="text-sm font-medium">{{ t("databaseExport.outputHeading") }}</legend>
               <div class="divide-y divide-border overflow-hidden rounded-md border border-border">
                 <label v-for="organization in ['single', 'objects', 'split', 'table'] as const" :key="organization" class="flex items-center gap-2 px-3 py-2 text-xs" :class="effectiveOutputOrganization === organization ? 'bg-muted' : 'hover:bg-muted/50'">
-                  <input type="radio" name="database-export-output" :checked="effectiveOutputOrganization === organization" :disabled="(organization === 'table' && !canSplitSqlByTable) || (organization === 'objects' && !canOutputObjectFiles)" @change="outputOrganization = organization" />
+                  <input
+                    type="radio"
+                    name="database-export-output"
+                    :value="organization"
+                    :checked="effectiveOutputOrganization === organization"
+                    :disabled="(organization === 'table' && !canSplitSqlByTable) || (organization === 'objects' && !canOutputObjectFiles)"
+                    @change="outputOrganization = organization"
+                  />
                   <span>{{ organization === "table" ? t("databaseExport.splitSqlByTable") : t(`databaseExport.outputModes.${organization}`) }}</span>
                 </label>
               </div>
@@ -1540,7 +1549,7 @@ watch(
               </div>
               <label v-if="splitSqlOutput" class="flex flex-wrap items-center gap-2 text-xs">
                 {{ t("databaseExport.splitSqlPartMaxMb") }}
-                <Input v-model.number="splitSqlPartMaxMb" type="number" inputmode="numeric" :min="MIN_SPLIT_SQL_PART_MB" :max="MAX_SPLIT_SQL_PART_MB" class="h-7 w-24 text-xs" @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()" />
+                <Input v-model.number="splitSqlPartMaxMb" type="number" inputmode="numeric" :min="MIN_SPLIT_SQL_PART_MB" :max="MAX_SPLIT_SQL_PART_MB" class="h-7 w-24 text-xs" :aria-label="t('databaseExport.splitSqlPartMaxMb')" @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()" />
               </label>
               <p v-if="splitSqlOutput" class="text-xs text-muted-foreground">{{ t("databaseExport.splitSqlOutputDescription", { min: MIN_SPLIT_SQL_PART_MB, max: MAX_SPLIT_SQL_PART_MB }) }}</p>
             </fieldset>
@@ -1560,10 +1569,10 @@ watch(
               <DatabaseExportCheckbox v-model="activeDrop" :disabled="!canAddDrop" :class="canAddDrop && activeDrop ? 'text-destructive' : undefined">
                 {{ t("databaseExport.dropTableIfExists") }}
               </DatabaseExportCheckbox>
-              <p v-if="isPostgresFamily && includeStructure && activeDrop && effectiveOutputOrganization === 'objects'" class="pl-5 text-[11px] text-muted-foreground">
+              <p v-if="isPostgresFamily && includeStructure && activeDrop && effectiveOutputOrganization === 'objects'" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
                 {{ t("databaseExport.independentObjectDrop") }}
               </p>
-              <p v-else-if="isPostgresFamily && includeStructure && activeDrop && !includeObjects" class="pl-5 text-[11px] text-muted-foreground">
+              <p v-else-if="isPostgresFamily && includeStructure && activeDrop && !includeObjects" class="pl-5 text-[11px] leading-relaxed text-muted-foreground">
                 {{ t("databaseExport.dropTableIfExistsWithoutObjects") }}
               </p>
               <DatabaseExportCheckbox v-model="activeOmitSourceSchema" :disabled="!canOutputObjectFiles">
@@ -1594,17 +1603,19 @@ watch(
                 <div class="flex items-center gap-2 text-xs font-medium">
                   {{ t("grid.sqlInsertModeTitle") }}<HelpTooltip :label="t('grid.sqlInsertModeTitle')">{{ insertMode === "single" ? t("grid.sqlInsertModeSingleDescription") : t("grid.sqlInsertModeBatchDescription") }}</HelpTooltip>
                 </div>
-                <label class="flex cursor-pointer items-center gap-2 text-xs">
-                  <input v-model="insertMode" type="radio" value="batch" class="h-3.5 w-3.5" />
-                  <span>{{ t("grid.sqlInsertModeBatch") }}</span>
-                </label>
-                <label class="flex cursor-pointer items-center gap-2 text-xs">
-                  <input v-model="insertMode" type="radio" value="single" class="h-3.5 w-3.5" />
-                  <span>{{ t("grid.sqlInsertModeSingle") }}</span>
-                </label>
+                <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+                  <label class="flex cursor-pointer items-center gap-2 text-xs">
+                    <input v-model="insertMode" type="radio" value="batch" class="h-3.5 w-3.5" />
+                    <span>{{ t("grid.sqlInsertModeBatch") }}</span>
+                  </label>
+                  <label class="flex cursor-pointer items-center gap-2 text-xs">
+                    <input v-model="insertMode" type="radio" value="single" class="h-3.5 w-3.5" />
+                    <span>{{ t("grid.sqlInsertModeSingle") }}</span>
+                  </label>
+                </div>
               </div>
               <div v-if="includeData" class="space-y-1.5">
-                <div class="flex items-center gap-2 text-xs">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
                   <DatabaseExportCheckbox v-model="limitRowsPerTable">
                     {{ t("databaseExport.limitRowsPerTable") }}
                   </DatabaseExportCheckbox>
@@ -1622,7 +1633,7 @@ watch(
                   />
                 </div>
                 <template v-if="limitRowsPerTable">
-                  <div class="flex items-center gap-2 text-xs">
+                  <div class="flex flex-wrap items-center gap-2 text-xs">
                     <Label for="database-export-row-limit-sort-column">{{ t("databaseExport.rowLimitSortColumn") }}</Label>
                     <Input id="database-export-row-limit-sort-column" v-model="rowLimitSortColumnInput" class="h-7 w-44 text-xs" :placeholder="t('databaseExport.rowLimitSortColumnPlaceholder')" />
                     <HelpTooltip :label="t('databaseExport.rowLimitSortColumn')">{{ t("databaseExport.rowLimitSortDescription") }}</HelpTooltip>

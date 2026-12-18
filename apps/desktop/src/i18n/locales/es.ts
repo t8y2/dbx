@@ -4730,6 +4730,9 @@ export default withEnglishFallback({
     partnerProviders: "Patrocinadores destacados",
     hualongSponsored: "2 USD de crédito gratis",
     hualongDescription: "🐉 ¡Relay de modelos con fuente oficial para desarrolladores de IA intensivos! Serie Codex/Claude 100% oficial, facturación por token verificable, contratos y facturas. \n🎉¡Regístrate con el código promocional DBX&HUALONG y obtén 2 $ de crédito!",
+    modelflareSponsored: "Crédito de $0.25 al registrarte",
+    modelflareDescription:
+      "Modelflare es una plataforma de API de modelos a plena capacidad operada por Havenbyte LLC (una empresa de EE. UU.): GPT, Claude, Gemini, Grok y más de 80 modelos, incluidos imagen y vídeo, a través de una pasarela única estable y de bajo costo, con alianzas corporativas y facturación disponibles.\n🎁 Algunos grupos de precios de OpenAI incluyen garantías diarias de tasa de acierto de caché del 65 %/75 %/85 %, con compensación de la diferencia si no se alcanza; una recarga única de US$20 desbloquea el grupo GPT de 0,015x y US$50 el grupo Claude de 0,03x. Regístrate a través de este enlace para recibir un bono de $0.25.",
     apinebulaSponsored: "10 % de descuento en recargas",
     apinebulaDescription:
       "APINebula es una plataforma empresarial de agregación de IA de Galaxy Recording Bureau: Claude, GPT, Gemini y otros modelos a plena capacidad con una sola API, estable y económica, desde el 60 % del precio de lista, con alta concurrencia, contrato formal, pago corporativo y facturación.\n🎁 Regístrate con este enlace e introduce el código promocional DBX al recargar para obtener un 10 % de descuento.",
@@ -10766,6 +10769,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Abrir carpeta automáticamente después de exportar",
     autoOpenExportFolderDescription: "Abre y muestra automáticamente la carpeta que contiene el archivo exportado en el administrador de archivos tras completarse la exportación.",
     exportSection: "Exportar",
+    csvLongIntegerAsText: "Enteros largos como texto en CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Guarda enteros de 12 o más dígitos como fórmulas de texto para evitar la notación científica y el redondeo. Desactiva esta opción para importar en bases de datos.",
     csvWithoutBom: "CSV UTF-8 sin BOM",
     csvQuoteMode: "Comillas de campos CSV",
     csvQuoteModeDescription: "Elige cómo usar comillas dobles en los campos CSV.",

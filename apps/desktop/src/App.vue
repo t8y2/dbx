@@ -251,7 +251,7 @@ import { aiTargetFromTab, type AiConversationBinding } from "@/lib/ai/aiConversa
 import { queryErrorSelection, type AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import { isSchemaAware, isSingleDatabase, supportsConnectionQueryActions, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { editorTableImportFailureMessage, runQueryTabTableImport, type SqlImportTableOriginContext } from "@/lib/import/verifyEditorTableImportTarget";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeNodeSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType, quoteFoldingDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { canFormatSqlForDatabaseType, formatSqlForEditing, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -3873,6 +3873,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     identifierQuote: connectionStore.connectionIdentifierQuote?.(target.connectionId),
     includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(conn),
     keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
   });
   const tabId = queryStore.createTab(conn.id, target.database, undefined, "query", target.schema, initialSql, target.catalog, { schemaQualifiesSql: target.schemaQualifiesSql === true });

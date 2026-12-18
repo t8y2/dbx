@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDdlDatabaseQualifier, ddlFormatDialectFor, formatGeneratedDdlIdentifierQuotes, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, applyDdlDisplayPreferences, ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatGeneratedDdlIdentifierQuotes, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 
 describe("applyDdlDatabaseQualifier", () => {
   it("drops the schema qualifier from Oracle table DDL without touching tablespace references", () => {
@@ -191,5 +191,55 @@ describe("ddlFormatDialectFor", () => {
     const resolved = ddlFormatDialectFor({ databaseType: "oracle", highlightDialect });
     expect(omitDdlIdentifierQuotes(ddl, highlightDialect)).toBe("CREATE TABLE MYDB.TEST (id VARCHAR2(32), cName VARCHAR2(100))");
     expect(omitDdlIdentifierQuotes(ddl, resolved)).toBe('CREATE TABLE MYDB.TEST ("id" VARCHAR2(32), "cName" VARCHAR2(100))');
+  });
+});
+
+describe("ddlQuoteFoldingDialectFor (#17260)", () => {
+  const kingbaseOracle = { db_type: "kingbase" as const, database_info: { compatibilityMode: "oracle" } };
+  const kingbasePg = { db_type: "kingbase" as const, database_info: { compatibilityMode: "pg" } };
+
+  it("prefers the Kingbase compatibility-mode folding over a physical formatDialect", () => {
+    // Sidebar/object-source callers pass sqlFormatDialectForDbType("kingbase") = "postgres";
+    // the Oracle compatibility mode still folds bare names to uppercase.
+    expect(ddlQuoteFoldingDialectFor({ connection: kingbaseOracle, formatDialect: "postgres", databaseType: "kingbase", highlightDialect: "postgres" })).toBe("oracle");
+    expect(ddlQuoteFoldingDialectFor({ connection: kingbaseOracle, databaseType: "kingbase" })).toBe("oracle");
+    expect(ddlQuoteFoldingDialectFor({ connection: kingbasePg, formatDialect: "postgres", databaseType: "kingbase" })).toBe("postgres");
+  });
+
+  it("keeps an explicit formatDialect for non-Kingbase connections", () => {
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "oracle" }, formatDialect: "sqlserver", databaseType: "oracle" })).toBe("sqlserver");
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "postgres" }, databaseType: "postgres" })).toBe("postgres");
+    expect(ddlQuoteFoldingDialectFor({ databaseType: "oracle", highlightDialect: "mysql" })).toBe("oracle");
+  });
+
+  it("falls back to the formatter dialect for Kingbase connections without a known mode", () => {
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "kingbase" }, formatDialect: "postgres", databaseType: "kingbase" })).toBe("postgres");
+    expect(ddlQuoteFoldingDialectFor({ connection: { db_type: "kingbase" }, highlightDialect: "mysql" })).toBe("postgres");
+  });
+
+  it("removes optional quotes in Kingbase Oracle mode even when formatDialect is postgres", () => {
+    const ddl = 'CREATE TABLE "T_USER" ("ID" integer);';
+    for (const formatDialect of [undefined, "postgres" as const]) {
+      const resolved = ddlQuoteFoldingDialectFor({ connection: kingbaseOracle, formatDialect, databaseType: "kingbase", highlightDialect: "postgres" });
+      expect(
+        applyDdlDisplayPreferences(ddl, {
+          dialect: formatDialect ?? "postgres",
+          databaseType: "kingbase",
+          includeDatabaseName: true,
+          quoteIdentifiers: false,
+          quoteFoldingDialect: resolved,
+        }),
+      ).toContain("CREATE TABLE T_USER (ID integer);");
+    }
+    const pgResolved = ddlQuoteFoldingDialectFor({ connection: kingbasePg, formatDialect: "postgres", databaseType: "kingbase" });
+    expect(
+      applyDdlDisplayPreferences(ddl, {
+        dialect: "postgres",
+        databaseType: "kingbase",
+        includeDatabaseName: true,
+        quoteIdentifiers: false,
+        quoteFoldingDialect: pgResolved,
+      }),
+    ).toContain('CREATE TABLE "T_USER" ("ID" integer);');
   });
 });

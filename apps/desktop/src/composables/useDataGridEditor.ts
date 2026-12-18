@@ -949,13 +949,15 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   // --- Cell value coercion ---
   interface ApplyCellValueOptions {
+    binaryFileImport?: boolean;
     preserveEmptyString?: boolean;
     emptyStringAsNull?: boolean;
   }
 
   function coerceCellValue(value: string, oldValue: CellValue | undefined, columnIndex: number, options: ApplyCellValueOptions = {}): CellValue {
     return coerceDataGridCellValue({
-      value: normalizeEditorInput?.(value, columnIndex) ?? value,
+      binaryFileImport: options.binaryFileImport,
+      value: options.binaryFileImport ? value : (normalizeEditorInput?.(value, columnIndex) ?? value),
       oldValue,
       databaseType: resolvedDatabaseType.value,
       columnInfo: tableColumnForGridColumn(columnIndex),

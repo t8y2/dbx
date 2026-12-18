@@ -4563,6 +4563,9 @@ export default withEnglishFallback({
     partnerProviders: "Sponsor selezionati",
     hualongSponsored: "$2 di credito gratuito",
     hualongDescription: "🐉 Relay di modelli con fonte ufficiale per sviluppatori AI intensivi! Serie Codex/Claude 100% ufficiale, fatturazione a token verificabile, contratti e fatture. \n🎉Registrati con il codice promo DBX&HUALONG e ottieni 2 $ di credito!",
+    modelflareSponsored: "Credito di $0,25 alla registrazione",
+    modelflareDescription:
+      "Modelflare è una piattaforma API di modelli a piena capacità gestita da Havenbyte LLC (società statunitense): GPT, Claude, Gemini, Grok e oltre 80 modelli, immagini e video inclusi, tramite un unico gateway stabile ed economico, con partnership aziendali e fatturazione disponibili.\n🎁 Alcuni gruppi di prezzi OpenAI offrono garanzie giornaliere di tasso di hit della cache del 65%/75%/85%, con accredito della differenza in caso di mancato raggiungimento; un singolo versamento di 20 US$ sblocca il gruppo GPT a 0,015x e 50 US$ il gruppo Claude a 0,03x. Registrati tramite questo link per ottenere un bonus di $0,25.",
     apinebulaSponsored: "10% di sconto sulle ricariche",
     apinebulaDescription:
       "APINebula è una piattaforma aziendale di aggregazione IA di Galaxy Recording Bureau: Claude, GPT, Gemini e altri modelli a piena capacità tramite una sola API, stabile e conveniente, fino al 60% del prezzo di listino, con alta concorrenza, contratto formale, pagamento aziendale e fatturazione.\n🎁 Registrati tramite questo link e inserisci il codice promozionale DBX alla ricarica per il 10% di sconto.",
@@ -10550,6 +10553,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Apri cartella automaticamente dopo l'esportazione",
     autoOpenExportFolderDescription: "Apre e mostra automaticamente la cartella contenente il file esportato nel file manager dopo il completamento dell'esportazione.",
     exportSection: "Esportazione",
+    csvLongIntegerAsText: "Interi lunghi come testo in CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Salva gli interi di almeno 12 cifre come formule di testo per evitare la notazione scientifica e gli arrotondamenti. Disattiva per importare nel database.",
     csvWithoutBom: "CSV UTF-8 senza BOM",
     csvQuoteMode: "Virgolette campi CSV",
     csvQuoteModeDescription: "Scegli come usare le virgolette doppie nei campi CSV.",

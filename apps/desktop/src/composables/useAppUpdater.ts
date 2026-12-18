@@ -183,9 +183,11 @@ export function tagVersion(version: string): string {
 
 export function resolveUpdateReleaseUrl(info: api.UpdateInfo | null, source: unknown, fallbackUrl: string): string {
   const normalizedSource = normalizeUpdateDownloadSource(source);
-  if (normalizedSource === "cnb" && (info?.release_tag || info?.latest_version)) {
-    const tag = info.release_tag ?? tagVersion(info.latest_version);
-    return `https://cnb.cool/dbxio.com/dbx/-/releases/tag/${encodeURIComponent(tag)}`;
+  // The user can switch sources while an update is cached.
+  if (info?.release_tag || info?.latest_version) {
+    if (normalizedSource === "cnb" || info.release_url?.startsWith("https://cnb.cool/dbxio.com/dbx/-/releases/")) {
+      return resolveReleaseTagUrl(info.release_tag || info.latest_version, normalizedSource);
+    }
   }
   if (normalizedSource === "cnb") return "https://cnb.cool/dbxio.com/dbx/-/releases";
   return info?.release_url || fallbackUrl;

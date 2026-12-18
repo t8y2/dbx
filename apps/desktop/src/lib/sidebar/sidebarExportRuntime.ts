@@ -38,20 +38,29 @@ export function sidebarStructureTargetSchemaContext(node: TreeNode): string {
   return `${node.connectionId}\0${node.database}\0${node.catalog ?? ""}\0${node.schema ?? ""}`;
 }
 
-export function sidebarStructureExportTargets(activeNode: TreeNode, treeNodes: readonly TreeNode[], selectedNodeIds: readonly string[]): SidebarStructureExportTarget[] {
-  if (!canStructureExport(activeNode)) return [];
+function selectedExportTargets<T extends TreeNode>(activeNode: TreeNode, treeNodes: readonly TreeNode[], selectedNodeIds: readonly string[], canExport: (node: TreeNode) => node is T): T[] {
+  if (!canExport(activeNode)) return [];
+  if (selectedNodeIds.length < 2 || !selectedNodeIds.includes(activeNode.id)) return [activeNode];
 
   const selected = new Set(selectedNodeIds);
-  const targets: SidebarStructureExportTarget[] = [];
+  const targets: T[] = [];
   const visit = (nodes: readonly TreeNode[]) => {
     for (const node of nodes) {
-      if (selected.has(node.id) && canStructureExport(node)) targets.push(node);
+      if (selected.has(node.id) && canExport(node)) targets.push(node);
       if (node.children) visit(node.children);
       if (node.hiddenChildren) visit(node.hiddenChildren);
     }
   };
   visit(treeNodes);
   return targets.length > 1 && targets.some((node) => node.id === activeNode.id) ? targets : [activeNode];
+}
+
+export function sidebarStructureExportTargets(activeNode: TreeNode, treeNodes: readonly TreeNode[], selectedNodeIds: readonly string[]): SidebarStructureExportTarget[] {
+  return selectedExportTargets(activeNode, treeNodes, selectedNodeIds, canStructureExport);
+}
+
+export function sidebarMongoCollectionExportTargets(activeNode: TreeNode, treeNodes: readonly TreeNode[], selectedNodeIds: readonly string[]): SidebarStructureExportTarget[] {
+  return selectedExportTargets(activeNode, treeNodes, selectedNodeIds, (node): node is SidebarStructureExportTarget => node.type === "mongo-collection" && !!node.connectionId && !!node.database && node.connectionId === activeNode.connectionId && node.database === activeNode.database);
 }
 
 /** Keeps multi-select only when every target shares the active node's schema context. */

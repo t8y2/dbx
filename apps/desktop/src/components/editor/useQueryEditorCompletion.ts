@@ -341,6 +341,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   let activeCompletionOrigin: SqlCompletionTriggerOrigin | null = null;
   let whitespaceOnlyInputDoc: Text | null = null;
+  let confirmedKeywordDoc: Text | null = null;
 
   function markTypedCompletionActivation() {
     typedCompletionActivationUntil = Date.now() + 500;
@@ -634,6 +635,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             selection: { anchor: from + insert.length },
           });
         }
+        // Picking a table can insert both an alias and a trailing space. The
+        // normal acceptance guard suppresses that edit's typing notification.
+        if (item.type === "table" && insert.endsWith(" ") && settingsStore.editorSettings.completionTriggerMode === "positional") {
+          const slot = sqlWhitespaceCompletionContext(view.state.doc.toString(), view.state.selection.main.head, sqlCompletionDialectOptions());
+          if (slot === "join-condition" || slot === "update-target") scheduleDeferredCompletionTrigger(view, " ");
+        }
       },
     });
   }
@@ -921,7 +928,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       activeCompletionOrigin = originForSqlCompletionProvider(activeCompletionOrigin, context.explicit);
       const origin = activeCompletionOrigin;
       const whitespaceOnlyInput = whitespaceOnlyInputDoc === currentState.doc;
-      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || isSqlIndentation(currentState.doc, position))) return null;
+      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || confirmedKeywordDoc === currentState.doc || isSqlIndentation(currentState.doc, position))) return null;
       if (origin !== "explicit" && whitespaceOnlyInput && settingsStore.editorSettings.completionTriggerMode === "require-prefix") return null;
       if (origin !== "explicit" && whitespaceOnlyInput && !sqlWhitespaceCompletionContext(fullDoc, position, sqlCompletionDialectOptions())) return null;
       const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentState);
@@ -1144,7 +1151,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         // instant local path, hence the tableNameCompletion exclusion.
         qualifierDot: !tableNameCompletion && !!completionContext.qualifier && !completionContext.prefix,
       });
-      const shouldResolveAsyncCompletion = tableNameCompletion || shouldResolveColumnCompletion;
+      const onDemandJoin = !!completionContext.joinContinuation && usesOnDemandOnlyCompletionColumns();
+      const shouldResolveAsyncCompletion = tableNameCompletion || shouldResolveColumnCompletion || onDemandJoin;
       const localResult = buildLocalSqlCompletionResult(completionContext, fullDoc, position, completionScope, localSchema);
       if (localResult) {
         scheduleCompletionMetadataRefresh(completionContext, fullDoc, position, completionScope, localSchema);
@@ -1154,7 +1162,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         // metadata cache, so short-circuiting here would suppress column suggestions
         // for as long as the typed prefix keeps matching the snippet prefix.
         const hasLocalSnippetResult = !usesOnDemandOnlyCompletionColumns() && localResult.options.some((option) => option.type === "snippet");
-        if ((!explicit || typedActivation) && (!shouldResolveColumnCompletion || hasLocalColumnResult || hasLocalSnippetResult)) return localResult;
+        if ((!explicit || typedActivation) && ((!shouldResolveColumnCompletion && !onDemandJoin) || hasLocalColumnResult || hasLocalSnippetResult)) return localResult;
       }
       if ((!explicit || typedActivation) && !shouldResolveAsyncCompletion) {
         scheduleCompletionMetadataRefresh(completionContext, fullDoc, position, completionScope, localSchema);
@@ -1216,10 +1224,13 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     deferredCompletionTriggerTimer = null;
   }
 
-  function scheduleDeferredCompletionTrigger(currentView: EditorViewType, insertedText?: string, removedText = "") {
+  function scheduleDeferredCompletionTrigger(currentView: EditorViewType, insertedText?: string, removedText = "", confirmedKeyword = false) {
     clearDeferredCompletionTrigger();
     const version = deferredCompletionTriggerVersion;
     const expectedDoc = currentView.state.doc;
+    // Recasing uses an input.type transaction, which also invokes CodeMirror's implicit provider.
+    confirmedKeywordDoc = confirmedKeyword ? expectedDoc : null;
+    if (confirmedKeyword) return;
     const expectedSelection = currentView.state.selection;
     const delay = settingsStore.editorSettings.completionAutoActivationDelayMs;
     const mode = settingsStore.editorSettings.completionTriggerMode;
@@ -1697,7 +1708,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
     }
     if (!tableNameCompletion && completionContext.suggestJoinConditions && completionContext.referencedTables.length > 0) {
-      void ensureForeignKeysForTables(completionContext.referencedTables);
+      const refs = completionContext.referencedTables;
+      const missing = refs.filter((ref) => !cachedForeignKeysByTable.has(completionCacheKey(ref, scope)));
+      void ensureForeignKeysForTables(refs).then(() => {
+        if (missing.some((ref) => cachedForeignKeysByTable.get(completionCacheKey(ref, scope))?.length)) void refreshActiveSqlCompletion(fullDoc, position, completionContext);
+      });
     }
   }
 
@@ -2046,7 +2061,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     }
 
     const tableNameCompletion = isTableNameCompletionContext(completionContext);
-    const shouldFetchColumnsForCompletion = !tableNameCompletion && (!onDemandOnlyColumns || completionContext.suggestColumns || completionContext.exclusiveColumnSuggestions || !!completionContext.insertTable);
+    const shouldFetchColumnsForCompletion = !tableNameCompletion && (!onDemandOnlyColumns || completionContext.joinContinuation || completionContext.suggestColumns || completionContext.exclusiveColumnSuggestions || !!completionContext.insertTable);
     const hasQualifiedColumnPrefix = (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext);
     const columnRefs = hasQualifiedColumnPrefix
       ? refs.filter((refTable) => refTable.alias?.toLowerCase() === completionContext.qualifier!.toLowerCase() || refTable.name.toLowerCase() === completionContext.qualifier!.toLowerCase() || (!!qualifiedColumnTarget && completionTablesMatch(refTable, qualifiedColumnTarget)))
@@ -2212,6 +2227,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     invalidateRequests() {
       clearDeferredCompletionTrigger();
       whitespaceOnlyInputDoc = null;
+      confirmedKeywordDoc = null;
       completionEpoch++;
       cancelEditorSqlCompletionAnalysis();
     },

@@ -1297,7 +1297,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Библиотека SQL",
-    storageHelp: "Содержимое библиотеки SQL хранится в данных приложения DBX, а не в виде отдельных .sql-файлов на диске.\nЧтобы использовать файлы в файловой системе, экспортируйте библиотеку SQL.",
+    storageAppData: "данных приложения",
+    storageHelp: "Содержимое библиотеки SQL хранится в {appData} DBX, а не в виде отдельных .sql-файлов на диске.\nЧтобы использовать файлы в файловой системе, экспортируйте библиотеку SQL.",
     unassociated: "Без связи",
     deletedConnection: "Подключение удалено",
     openInCurrentDatabase: "Открыть в текущей базе данных",
@@ -1402,6 +1403,8 @@ export default withEnglishFallback({
     createDuckDbFile: "Создать файл DuckDB",
     createSqliteFile: "Создать базу данных SQLite",
     memoryDatabasePathHint: "Используйте :memory:, чтобы создать базу данных SQLite или DuckDB в памяти.",
+    duckdbEngine: "Версия движка",
+    duckdbEnginePreviewHint: "Базы, созданные DuckDB 2.0.1, используют формат хранения 2.0, который не откроет версия 1.x; часть синтаксиса и значений по умолчанию SQL отличается от 1.5.5. Существующие файлы по-прежнему читаются.",
     sqliteCipherKey: "Ключ шифрования SQLite",
     sqliteCipherKeyPlaceholder: "Оставьте пустым для незашифрованного SQLite",
     sqliteExtensions: "Расширения SQLite",
@@ -2398,6 +2401,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Введенные пароли не совпадают.",
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
+    agentStartupTrustDirHint: "Сбой запуска агента может быть вызван тем, что программа безопасности сканирует или блокирует файлы агента DBX. Добавьте следующий каталог в доверенную зону (белый список) программы безопасности и повторите попытку: {dir}",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",
@@ -2942,6 +2946,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    duplicateColumnTitle: "Повторяющиеся имена столбцов",
+    duplicateColumnDisplay: "Изменены только заголовки",
+    duplicateColumnHint: "Имя столбца «{name}» повторяется. Задайте уникальный псевдоним с помощью AS.",
     savingBulkChanges: "Сохранение изменений ({count})",
     setTablePageSizeDefault: "Сохранить значение для этой таблицы",
     resetTablePageSizeDefault: "Использовать глобальное значение",
@@ -4662,6 +4669,9 @@ export default withEnglishFallback({
     hualongSponsored: "$2 бесплатного кредита",
     hualongDescription:
       "🐉 Официальный ретранслятор моделей для активных ИИ-разработчиков! 100% подлинные модели серий Codex и Claude с проверяемой токен-биллинговой детализацией, корпоративными контрактами и выставлением счетов.\n🎉Зарегистрируйтесь с промокодом DBX&HUALONG и получите $2 бесплатного кредита!",
+    modelflareSponsored: "$0,25 за регистрацию",
+    modelflareDescription:
+      "Modelflare — платформа API моделей полной мощности от Havenbyte LLC (компании из США): GPT, Claude, Gemini, Grok и ещё 80+ моделей, включая генерацию изображений и видео, через один стабильный и недорогой шлюз; доступны корпоративное сотрудничество и выставление счетов.\n🎁 Для ряда тарифных групп OpenAI действует ежедневная гарантия попадания в кэш 65%/75%/85% с компенсацией разницы при недостижении цели; разовое пополнение на 20 US$ открывает льготную группу GPT с коэффициентом 0,015x, а на 50 US$ — группу Claude с коэффициентом 0,03x. Зарегистрируйтесь по этой ссылке и получите бонус $0,25.",
     apinebulaSponsored: "Скидка 10% на пополнение",
     apinebulaDescription:
       "APINebula — корпоративная платформа-агрегатор ИИ от Galaxy Recording Bureau: Claude, GPT, Gemini и другие модели в полной мощности через один API, стабильно и выгодно, от 60% прайсовой цены, с высокой параллельностью, официальным договором, безналичной оплатой и закрывающими документами.\n🎁 Зарегистрируйтесь по этой ссылке и введите промокод DBX при пополнении — скидка 10%.",
@@ -11980,7 +11990,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Умная позиция",
     completionTriggerModePositionalDescription: "Показывать кандидатов автоматически в зависимости от текущей синтаксической позиции SQL.",
     sqlSemanticDiagnosticsEnabled: "Семантическая диагностика SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Если включено, редактор сообщает о семантических проблемах, таких как неизвестные таблицы и столбцы. Отключите, чтобы уменьшить разбор и проверки метаданных для больших SQL.",
+    sqlSemanticDiagnosticsEnabledDescription: "По умолчанию локально проверяются только повторы имён столбцов результата. Выключите и снова включите проверку, чтобы также выявлять неизвестные таблицы и столбцы. Сбросьте настройки, чтобы вернуться к локальной проверке.",
     confirmDangerousSqlExecution: "Подтверждать перед опасными операциями",
     confirmDangerousSqlExecutionDescription: "Если отключено, опасный SQL и удаление строк таблиц или документов выполняются без предупреждающего диалога.",
     blockDdlExecution: "Блокировать интерактивное выполнение DDL (защита от ошибок)",
@@ -12125,6 +12135,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Автоматически открывать папку после экспорта",
     autoOpenExportFolderDescription: "Автоматически открывать папку с экспортированным файлом в файловом менеджере после завершения экспорта данных.",
     exportSection: "Экспорт",
+    csvLongIntegerAsText: "Длинные целые числа как текст в CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Записывает целые числа от 12 цифр как текстовые формулы, чтобы избежать экспоненциальной записи и округления. Отключите для импорта в базу данных.",
     csvWithoutBom: "CSV UTF-8 без BOM",
     csvQuoteMode: "Кавычки в полях CSV",
     csvQuoteModeDescription: "Выберите, как поля CSV используют двойные кавычки.",

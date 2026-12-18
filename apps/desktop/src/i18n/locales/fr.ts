@@ -1199,7 +1199,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Bibliothèque SQL",
-    storageHelp: "Le contenu de la bibliothèque SQL est stocké dans les données de l'application DBX, et non sous forme de fichiers .sql autonomes sur le disque.\nPour utiliser des fichiers dans le système de fichiers, exportez la bibliothèque SQL.",
+    storageAppData: "données de l'application",
+    storageHelp: "Le contenu de la bibliothèque SQL est stocké dans les {appData} DBX, et non sous forme de fichiers .sql autonomes sur le disque.\nPour utiliser des fichiers dans le système de fichiers, exportez la bibliothèque SQL.",
     unassociated: "Non associé",
     deletedConnection: "Connexion supprimée",
     openInCurrentDatabase: "Ouvrir dans la base de données actuelle",
@@ -1285,6 +1286,8 @@ export default withEnglishFallback({
     createDuckDbFile: "Créer un fichier DuckDB",
     createSqliteFile: "Créer une base de données SQLite",
     memoryDatabasePathHint: "Utilisez :memory: pour créer une base de données SQLite ou DuckDB en mémoire.",
+    duckdbEngine: "Version du moteur",
+    duckdbEnginePreviewHint: "Les bases créées par DuckDB 2.0.1 utilisent le format de stockage 2.0, que la version 1.x ne peut pas ouvrir, et une partie de la syntaxe et des valeurs par défaut SQL diffère de 1.5.5. Les fichiers existants restent lisibles.",
     sqliteCipherKey: "Clé de chiffrement SQLite",
     sqliteCipherKeyPlaceholder: "Laisser vide pour SQLite non chiffré",
     sqliteExtensions: "Extensions SQLite",
@@ -2357,6 +2360,7 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Les mots de passe saisis ne correspondent pas.",
     expiredPasswordSubmit: "Mettre à jour le mot de passe et se connecter",
     expiredPasswordSubmitting: "Mise à jour du mot de passe...",
+    agentStartupTrustDirHint: "L'échec du démarrage de l'Agent peut être dû à un logiciel de sécurité qui analyse ou bloque les fichiers Agent de DBX. Veuillez ajouter le répertoire suivant à la zone de confiance (liste blanche) de votre logiciel de sécurité, puis réessayez : {dir}",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",
@@ -2880,6 +2884,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    duplicateColumnTitle: "Noms de colonnes en double",
+    duplicateColumnDisplay: "Seuls les en-têtes ont changé",
+    duplicateColumnHint: "Le nom de colonne « {name} » est en double. Utilisez AS pour lui donner un alias unique.",
     showStatusSql: "Afficher le SQL dans le pied de page",
     showStatusSqlHint: "Affiche le SQL dans le pied de page de tous les résultats de requêtes et grilles de données de tables.",
     rows: "{count} lignes",
@@ -4638,8 +4645,8 @@ export default withEnglishFallback({
     hualongSponsored: "1 $ de crédit offert",
     hualongDescription:
       "🐉 Relais de modèles de source officielle pour les développeurs intensifs d'IA ! Séries Codex et Claude 100 % authentiques, avec facturation vérifiable au niveau du jeton, contrats entreprise et factures.\n🎉Inscrivez-vous avec le code promo DBX&HUALONG pour obtenir 1 $ de crédit offert !",
-    astraflowDescription: "AstraFlow par UCloud donne accès à plus de 200 modèles d'IA courants avec une seule clé d'API, compatible avec l'API OpenAI.\n🎁 50 ¥ de crédit offert — [obtenez-le maintenant](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx) !",
-    astraflowSponsored: "50 ¥ de crédit offert",
+    astraflowDescription: "AstraFlow par UCloud donne accès à plus de 200 modèles d'IA courants avec une seule clé d'API, compatible avec l'API OpenAI.\n🎁 25 ¥ de crédit offert — [obtenez-le maintenant](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx) !",
+    astraflowSponsored: "25 ¥ de crédit offert",
     packyapiSponsored: "1 $ de crédit offert",
     packyapiDescription:
       "⚡ PackyCode est un relais d'API stable pour les principaux modèles d'IA : un seul point d'accès, une seule clé, un basculement automatique et des routes rapides dédiées pour Codex et Claude Code.\n🎁 Les nouveaux utilisateurs reçoivent 1 $ de crédit offert et une remise sur la première recharge ; paiement en RMB à 1:1 sans majoration de conversion, avec des remises de groupe jusqu'à 80 %.",
@@ -5228,6 +5235,9 @@ export default withEnglishFallback({
     unpinConversation: "Désépingler la conversation",
     x6aiDescription:
       "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %. Envoyez \"dbx\" en message privé au service client pour obtenir 1 $.",
+    modelflareSponsored: "0,25 $ de crédit offert",
+    modelflareDescription:
+      "Modelflare est une plateforme d'API de modèles pleine capacité exploitée par Havenbyte LLC (société américaine) : GPT, Claude, Gemini, Grok et plus de 80 modèles, dont l'image et la vidéo, via une passerelle unique stable et économique, avec partenariats d'entreprise et facturation disponibles.\n🎁 Certains groupes tarifaires OpenAI offrent des garanties quotidiennes de taux de réussite du cache de 65 %/75 %/85 %, avec crédit compensatoire en cas de sous-performance ; une recharge unique de 20 US$ débloque le groupe GPT à 0,015x et 50 US$ le groupe Claude à 0,03x. Inscrivez-vous via ce lien pour recevoir 0,25 $ de crédit.",
     apinebulaSponsored: "10 % de remise sur la recharge",
     apinebulaDescription:
       "APINebula est une plateforme d'agrégation d'IA d'entreprise de Galaxy Recording Bureau : Claude, GPT, Gemini et d'autres modèles à pleine capacité via une seule API, stable et économique, jusqu'à 60 % du tarif public, avec forte concurrence, contrat formel, paiement entreprise et facturation.\n🎁 Inscrivez-vous via ce lien et saisissez le code promo DBX lors de la recharge pour 10 % de remise.",
@@ -10925,7 +10935,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Position intelligente",
     completionTriggerModePositionalDescription: "Afficher automatiquement les candidats selon la position courante dans la syntaxe SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostics sémantiques SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Si activé, l’éditeur signale les problèmes sémantiques tels que les tables et colonnes inconnues. Désactivez pour réduire l’analyse et les vérifications de métadonnées sur du SQL volumineux.",
+    sqlSemanticDiagnosticsEnabledDescription: "Par défaut, seuls les doublons de noms de colonnes sont vérifiés en local. Désactivez puis réactivez cette option pour détecter aussi les tables et colonnes inconnues. Rétablissez les valeurs par défaut pour revenir aux contrôles locaux.",
     confirmDangerousSqlExecution: "Confirmer avant les opérations dangereuses",
     confirmDangerousSqlExecutionDescription: "Si désactivé, le SQL dangereux et les suppressions de lignes de table ou de documents s’exécutent sans boîte de dialogue d’avertissement.",
     blockDdlExecution: "Bloquer l’exécution DDL interactive (anti-erreur)",
@@ -11692,6 +11702,8 @@ export default withEnglishFallback({
     completionMatchModeFuzzyDescription: "Permet aux caractères de correspondre sur des positions non contiguës pour les recherches d’abréviations floues.",
     crossWindowTabDragPreview: "Aperçu du glisser-déposer d’onglets entre fenêtres",
     crossWindowTabDragPreviewDescription: "Si activé, les onglets peuvent être glissés vers une autre fenêtre DBX ou vers une nouvelle fenêtre. Désactivez cette option pour désactiver cette fonctionnalité expérimentale.",
+    csvLongIntegerAsText: "Entiers longs en texte dans le CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Écrit les entiers de 12 chiffres ou plus sous forme de formules texte pour éviter la notation scientifique et les arrondis. Désactiver pour réimporter en base.",
     csvWithoutBom: "CSV UTF-8 sans BOM",
     dataGridOrderByVisible: "Afficher la saisie rapide ORDER BY",
     dataGridOrderByVisibleDescription: "Affiche la saisie rapide ORDER BY et le bouton de construction du tri dans la barre de requête de la grille de données. Si désactivé, le volet de tri est masqué et WHERE occupe toute la largeur.",

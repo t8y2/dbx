@@ -621,7 +621,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL kitabxanası",
-    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX tətbiq verilənlərində saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
+    storageAppData: "tətbiq verilənlərində",
+    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX {appData} saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
     unassociated: "Əlaqələndirilməyib",
     deletedConnection: "Əlaqə silinib",
     openInCurrentDatabase: "Cari verilənlər bazasında aç",
@@ -723,6 +724,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDB faylı yarat",
     createSqliteFile: "SQLite verilənlər bazası yarat",
     memoryDatabasePathHint: "Operativ yaddaşda SQLite və ya DuckDB verilənlər bazası yaratmaq üçün :memory: dəyərindən istifadə edin.",
+    duckdbEngine: "Mühərrik versiyası",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 ilə yaradılan verilənlər bazaları 1.x versiyasının aça bilmədiyi 2.0 saxlama formatından istifadə edir; bəzi SQL sintaksisi və standart dəyərlər 1.5.5-dən fərqlidir. Mövcud fayllar oxuna bilər.",
     sqliteCipherKey: "SQLite şifrələmə açarı",
     sqliteCipherKeyPlaceholder: "Şifrələnməmiş SQLite üçün boş saxlayın",
     sqliteExtensions: "SQLite genişlənmələri",
@@ -1592,6 +1595,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    agentStartupTrustDirHint:
+      "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",
@@ -2020,6 +2025,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    duplicateColumnTitle: "Təkrarlanan sütun adları",
+    duplicateColumnDisplay: "Yalnız başlıqlar dəyişib",
+    duplicateColumnHint: "“{name}” sütun adı təkrarlanır. AS ilə fərqli ad verin.",
     savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",
@@ -3519,6 +3527,9 @@ export default withEnglishFallback({
     hualongSponsored: "$2 pulsuz kredit",
     hualongDescription:
       "🐉 AI ilə intensiv işləyən tərtibatçılar üçün rəsmi mənbəli model vasitəçisi! Yoxlanıla bilən token səviyyəli hesablaşma, müəssisə müqavilələri və hesab-fakturalarla 100% orijinal Codex və Claude seriyaları.\n🎉$2 pulsuz kredit üçün DBX&HUALONG promo kodu ilə qeydiyyatdan keçin!",
+    modelflareSponsored: "Qeydiyyat üçün $0.25 kredit",
+    modelflareDescription:
+      "Modelflare, Havenbyte LLC (ABŞ şirkəti) tərəfindən idarə olunan tam gücdə model API platformasıdır: GPT, Claude, Gemini, Grok və o cümlədən şəkil/video olmaqla 80+ qlobal SOTA modelə bir Key ilə sabit və ucuz şəkildə çıxış imkanı verir; korporativ əməkdaşlıq və hesab-faktura dəstəklənir.\n🎁 Bəzi OpenAI qiymət qrupları 65%/75%/85% gündəlik keş hit zəmanəti verir, hədəfə çatılmadıqda fərq platforma tərəfindən kompensasiya olunur; bir dəfə US$20 yükləmə 0.015x GPT üstünlük qrupunu, US$50 isə 0.03x Claude qrupunu açır. Bu keçidlə qeydiyyatdan keçərək $0.25 bonus əldə edin.",
     apinebulaSponsored: "Balans artımında 10% endirim",
     apinebulaDescription:
       "APINebula, Galaxy Recording Bureau-nun korporativ AI birləşdirmə platformasıdır: Claude, GPT, Gemini və digər tam gücdə modellərə tək API ilə sabit və sərfəli qiymətə (siyahı qiymətinin 60%-dən başlayaraq) çıxış verir; yüksək paralellik, rəsmi müqavilə, korporativ ödəniş və qaimə-faktura dəstəklənir.\n🎁 Bu keçidlə qeydiyyatdan keçin və balansı artırarkən DBX promo kodunu daxil edib 10% endirim qazanın.",
@@ -8843,7 +8854,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Ağıllı mövqe",
     completionTriggerModePositionalDescription: "Cari SQL sintaksisi mövqeyinə əsasən namizədləri avtomatik göstər.",
     sqlSemanticDiagnosticsEnabled: "SQL semantik diaqnostikası",
-    sqlSemanticDiagnosticsEnabledDescription: "Aktiv olduqda redaktor naməlum cədvəl və sütunlar kimi semantik problemləri bildirir. Böyük SQL üçün təhlili və metaverilən yoxlamalarını azaltmaq məqsədilə deaktiv edin.",
+    sqlSemanticDiagnosticsEnabledDescription: "Standart olaraq yalnız təkrarlanan nəticə sütunu adları yerli yoxlanır. Naməlum cədvəl və sütunları da yoxlamaq üçün söndürüb yenidən yandırın. Yalnız yerli yoxlamalara qayıtmaq üçün standart parametrləri bərpa edin.",
     confirmDangerousSqlExecution: "Təhlükəli əməliyyatlardan əvvəl təsdiq et",
     confirmDangerousSqlExecutionDescription: "Deaktiv olduqda təhlükəli SQL əmrləri, cədvəl sətirlərinin və ya sənədlərin silinməsi xəbərdarlıq dialoqu olmadan icra olunur.",
     blockDdlExecution: "İnteraktiv DDL icrasını blokla (səhv qoruması)",
@@ -8981,6 +8992,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "İxracdan sonra qovluğu avtomatik aç",
     autoOpenExportFolderDescription: "Məlumat ixracı uğurla başa çatdıqda fayl menecerində ixrac edilən faylın qovluğunu avtomatik açır.",
     exportSection: "İxrac",
+    csvLongIntegerAsText: "CSV-də uzun tam ədədləri mətn kimi ixrac et (Excel)",
+    csvLongIntegerAsTextDescription: "Elmi yazılışın və yuvarlaqlaşdırmanın qarşısını almaq üçün 12 və daha çox rəqəmli tam ədədləri mətn düsturu kimi yazır. Verilənlər bazasına idxal zamanı söndürün.",
     csvWithoutBom: "BOM olmadan CSV UTF-8",
     csvQuoteMode: "CSV sahələrinin dırnaqları",
     csvQuoteModeDescription: "CSV sahələrində qoşa dırnaqların necə istifadə olunacağını seçin.",

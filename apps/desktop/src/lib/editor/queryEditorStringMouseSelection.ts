@@ -1,6 +1,8 @@
 import { EditorSelection, findClusterBreak, type EditorState, type SelectionRange } from "@codemirror/state";
 import type { EditorView, MouseSelectionStyle, ViewUpdate } from "@codemirror/view";
 import { analyzeSqlSemanticSelectionRanges, sqlStringContentRangeAt, trimSqlStringWildcardBoundaries, type SqlSemanticSelectionAnalysis, type SqlSemanticSelectionOptions } from "@/lib/editor/sqlSemanticSelectionRanges";
+import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export interface QueryEditorStringMouseSelectionOptions extends SqlSemanticSelectionOptions {
   language?: "sql" | "text";
@@ -52,10 +54,31 @@ function semanticOrDefaultRange(state: EditorState, position: PointerPosition, o
   return EditorSelection.range(trimmed.from, trimmed.to);
 }
 
+/**
+ * True when the pointer is on or inside a single-line string literal.
+ *
+ * Double-clicking any word asks every registered mouse selection style for a
+ * style, so the full-document string analysis must not run for an ordinary
+ * table name. Tokenizing just the clicked line is enough: a string literal
+ * that could be selected is always closed on one line (`stringContentRange`
+ * rejects literals containing a newline). A line-local false positive only
+ * costs the full analysis that would have run anyway.
+ */
+function lineMayContainStringAt(view: EditorView, position: number, assoc: -1 | 1, options: SqlSemanticSelectionOptions): boolean {
+  const line = view.state.doc.lineAt(Math.min(position, view.state.doc.length));
+  if (!line.text.includes("'") && !line.text.includes('"') && !line.text.includes("$")) return false;
+  const dialect = sqlSemanticDialectFor(options);
+  const bracketQuotedIdentifiers = dialect.identifierQuotes.some((quote) => quote.open === "[" && quote.close === "]");
+  const tokens = tokenizeSqlSemantic(line.text, dialect.id, { squareBracketsAsDelimiters: !bracketQuotedIdentifiers });
+  const character = position - line.from + (assoc < 0 ? -1 : 0);
+  return tokens.some((token) => token.kind === "string" && token.closed !== false && token.span.start <= character && character < token.span.end);
+}
+
 export function createQueryEditorStringMouseSelection(view: EditorView, event: MouseEvent, options: QueryEditorStringMouseSelectionOptions = {}): MouseSelectionStyle | null {
   if (options.selectStringContent === false) return null;
   if (event.button !== 0 || event.detail !== 2 || event.altKey || options.composing || options.language === "text") return null;
   let start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false);
+  if (!lineMayContainStringAt(view, start.pos, start.assoc, options)) return null;
   let analysis = analyzeSqlSemanticSelectionRanges(view.state.doc.toString(), options);
   const semantic = sqlStringContentRangeAt(view.state.doc.toString(), start.pos, start.assoc, options, analysis);
   if (!semantic) return null;

@@ -878,7 +878,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "Biblioteka SQL",
-    storageHelp: "Zawartość biblioteki SQL jest przechowywana w danych aplikacji DBX, a nie jako osobne pliki .sql na dysku.\nAby korzystać z plików w systemie, wyeksportuj bibliotekę SQL.",
+    storageAppData: "danych aplikacji",
+    storageHelp: "Zawartość biblioteki SQL jest przechowywana w {appData} DBX, a nie jako osobne pliki .sql na dysku.\nAby korzystać z plików w systemie, wyeksportuj bibliotekę SQL.",
     unassociated: "Nieprzypisane",
     deletedConnection: "Usunięto połączenie",
     openInCurrentDatabase: "Otwórz w bieżącej bazie danych",
@@ -971,6 +972,8 @@ export default withEnglishFallback({
     createDuckDbFile: "Utwórz plik DuckDB",
     createSqliteFile: "Utwórz bazę danych SQLite",
     memoryDatabasePathHint: "Użyj :memory:, aby utworzyć bazę SQLite lub DuckDB w pamięci operacyjnej.",
+    duckdbEngine: "Wersja silnika",
+    duckdbEnginePreviewHint: "Bazy utworzone przez DuckDB 2.0.1 używają formatu 2.0, którego wersja 1.x nie otworzy, a część składni i domyślnych zachowań SQL różni się od 1.5.5. Istniejące pliki nadal są czytelne.",
     sqliteCipherKey: "Klucz szyfrowania SQLite",
     sqliteCipherKeyPlaceholder: "Pozostaw puste dla nieszyfrowanej bazy SQLite",
     sqliteExtensions: "Rozszerzenia SQLite",
@@ -1884,6 +1887,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Wprowadzone hasła nie są zgodne.",
     expiredPasswordSubmit: "Zaktualizuj hasło i połącz",
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
+    agentStartupTrustDirHint:
+      "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -2350,6 +2355,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    duplicateColumnTitle: "Powtarzające się nazwy kolumn",
+    duplicateColumnDisplay: "Zmieniono tylko nagłówki",
+    duplicateColumnHint: "Nazwa kolumny „{name}” się powtarza. Użyj AS, aby nadać jej unikatowy alias.",
     savingBulkChanges: "Zapisywanie {count} zmian",
     rows: "Wiersze: {count}",
     totalRows: "Łącznie {count} wierszy",
@@ -3892,6 +3900,9 @@ export default withEnglishFallback({
     hualongSponsored: "2 $ darmowego kredytu",
     hualongDescription:
       "    Oficjalny przekaźnik modeli dla zaawansowanych programistów AI! W 100% autentyczne serie Codex i Claude z weryfikowalnym rozliczaniem na poziomie tokenów, umowami korporacyjnymi i fakturami.\n Zarejestruj się z kodem promocyjnym DBX&HUALONG, aby otrzymać 2 $ darmowego kredytu!",
+    modelflareSponsored: "0,25 USD przy rejestracji",
+    modelflareDescription:
+      "Modelflare to platforma API modeli o pełnej mocy prowadzona przez Havenbyte LLC (firmę z USA): GPT, Claude, Gemini, Grok i ponad 80 modeli, w tym obraz i wideo, przez jeden stabilny i tani gateway, z dostępnością współpracy korporacyjnej i fakturowania.\n🎁 Część grup cenowych OpenAI oferuje dzienne gwarancje skuteczności cache 65%/75%/85% z rekompensatą różnicy, gdy cel nie zostanie osiągnięty; jednorazowa wpłata 20 US$ odblokowuje grupę GPT o współczynniku 0,015x, a 50 US$ grupę Claude o współczynniku 0,03x. Zarejestruj się przez ten link, aby otrzymać bonus 0,25 USD.",
     apinebulaSponsored: "10% zniżki na doładowanie",
     apinebulaDescription:
       "APINebula to korporacyjna platforma agregująca AI od Galaxy Recording Bureau: Claude, GPT, Gemini i inne modele w pełnej mocy przez jedno API, stabilnie i korzystnie cenowo, od 60% ceny katalogowej, z wysoką współbieżnością, formalną umową, płatnością firmową i fakturami.\n🎁 Zarejestruj się przez ten link i wpisz kod promocyjny DBX przy doładowaniu, aby uzyskać 10% zniżki.",
@@ -10059,7 +10070,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Inteligentna pozycja",
     completionTriggerModePositionalDescription: "Pokazuj podpowiedzi automatycznie na podstawie bieżącej pozycji składniowej SQL.",
     sqlSemanticDiagnosticsEnabled: "Diagnostyka semantyczna SQL",
-    sqlSemanticDiagnosticsEnabledDescription: "Gdy włączone, edytor zgłasza problemy semantyczne, takie jak nieznane tabele i kolumny. Wyłącz, aby ograniczyć parsowanie i sprawdzanie metadanych dla dużych plików SQL.",
+    sqlSemanticDiagnosticsEnabledDescription: "Domyślnie lokalnie sprawdzane są tylko powtarzające się nazwy kolumn wynikowych. Wyłącz i włącz ponownie, aby wykrywać także nieznane tabele i kolumny. Przywróć ustawienia domyślne, aby wrócić do kontroli lokalnej.",
     confirmDangerousSqlExecution: "Potwierdzaj przed niebezpiecznymi operacjami",
     confirmDangerousSqlExecutionDescription: "Gdy wyłączone, niebezpieczny kod SQL oraz usuwanie wierszy tabeli lub dokumentów uruchamiają się bez okna ostrzegawczego.",
     blockDdlExecution: "Blokuj interaktywne wykonywanie DDL (ochrona przed pomyłką)",
@@ -10186,6 +10197,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Automatycznie otwieraj folder po eksporcie",
     autoOpenExportFolderDescription: "Automatycznie pokazuj i otwieraj folder docelowy w menedżerze plików po udanym eksporcie danych.",
     exportSection: "Eksportuj",
+    csvLongIntegerAsText: "Długie liczby całkowite jako tekst w CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Zapisuje liczby całkowite o co najmniej 12 cyfrach jako formuły tekstowe, aby uniknąć notacji naukowej i zaokrągleń. Wyłącz przy imporcie do bazy.",
     csvWithoutBom: "CSV UTF-8 bez BOM",
     csvQuoteMode: "Cudzysłowy pól CSV",
     csvQuoteModeDescription: "Wybierz sposób stosowania podwójnych cudzysłowów w polach CSV.",

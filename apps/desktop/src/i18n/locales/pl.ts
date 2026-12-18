@@ -3900,6 +3900,9 @@ export default withEnglishFallback({
     hualongSponsored: "2 $ darmowego kredytu",
     hualongDescription:
       "    Oficjalny przekaźnik modeli dla zaawansowanych programistów AI! W 100% autentyczne serie Codex i Claude z weryfikowalnym rozliczaniem na poziomie tokenów, umowami korporacyjnymi i fakturami.\n Zarejestruj się z kodem promocyjnym DBX&HUALONG, aby otrzymać 2 $ darmowego kredytu!",
+    modelflareSponsored: "0,25 USD przy rejestracji",
+    modelflareDescription:
+      "Modelflare to platforma API modeli o pełnej mocy prowadzona przez Havenbyte LLC (firmę z USA): GPT, Claude, Gemini, Grok i ponad 80 modeli, w tym obraz i wideo, przez jeden stabilny i tani gateway, z dostępnością współpracy korporacyjnej i fakturowania.\n🎁 Część grup cenowych OpenAI oferuje dzienne gwarancje skuteczności cache 65%/75%/85% z rekompensatą różnicy, gdy cel nie zostanie osiągnięty; jednorazowa wpłata 20 US$ odblokowuje grupę GPT o współczynniku 0,015x, a 50 US$ grupę Claude o współczynniku 0,03x. Zarejestruj się przez ten link, aby otrzymać bonus 0,25 USD.",
     apinebulaSponsored: "10% zniżki na doładowanie",
     apinebulaDescription:
       "APINebula to korporacyjna platforma agregująca AI od Galaxy Recording Bureau: Claude, GPT, Gemini i inne modele w pełnej mocy przez jedno API, stabilnie i korzystnie cenowo, od 60% ceny katalogowej, z wysoką współbieżnością, formalną umową, płatnością firmową i fakturami.\n🎁 Zarejestruj się przez ten link i wpisz kod promocyjny DBX przy doładowaniu, aby uzyskać 10% zniżki.",

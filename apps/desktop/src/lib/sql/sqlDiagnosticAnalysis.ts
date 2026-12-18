@@ -1,4 +1,5 @@
 import type { DatabaseType, SqlReferenceAnalysis } from "@/types/database";
+import { duplicateResultColumns } from "./duplicateResultColumns";
 import { buildOracleSyntaxDiagnostics } from "./oracleSyntaxDiagnostics";
 import { analyzeMysqlRoutineSyntax, supportsMysqlRoutineSyntaxDiagnostics } from "./mysqlRoutineSyntaxDiagnostics";
 import { buildSqlServerRoutineSyntaxDiagnostics } from "./sqlServerRoutineSyntaxDiagnostics";
@@ -17,22 +18,25 @@ export interface SqlDiagnosticAnalysisRequest {
   driverProfile?: string;
   parameterOptions?: SqlParameterOptions;
   visibleRanges: readonly { from: number; to: number }[];
+  duplicateColumnsOnly?: boolean;
   referenceAnalysis?: SqlReferenceAnalysis;
 }
 
 export function analyzeSqlDiagnosticDocument(request: SqlDiagnosticAnalysisRequest) {
   const { sql, cursor, databaseType, visibleRanges, parameterOptions } = request;
-  const shouldRun = shouldRunSqlSemanticDiagnostics(sql, cursor, { databaseType });
+  const fullAnalysis = !request.duplicateColumnsOnly && shouldRunSqlSemanticDiagnostics(sql, cursor, { databaseType });
+  const shouldRun = !!request.duplicateColumnsOnly || fullAnalysis;
   const cachedStatements = shouldRun && databaseType !== "sqlserver" ? executableStatementRanges(sql, databaseType, parameterOptions) : undefined;
   const diagnosticRanges = shouldRun ? sqlSemanticDiagnosticRangesForViewport(sql, visibleRanges, databaseType, cachedStatements, parameterOptions) : [];
-  const sqlServerRoutineRanges = shouldRun && databaseType === "sqlserver" ? sqlServerRoutineDefinitionRangesForViewport(sql, visibleRanges) : [];
+  const sqlServerRoutineRanges = fullAnalysis && databaseType === "sqlserver" ? sqlServerRoutineDefinitionRangesForViewport(sql, visibleRanges) : [];
   return {
     shouldRun,
-    inputContext: shouldRun && isSqlSemanticDiagnosticInputContext(sql, cursor, { databaseType }),
+    inputContext: fullAnalysis && isSqlSemanticDiagnosticInputContext(sql, cursor, { databaseType }),
     diagnosticRanges,
+    duplicateColumns: duplicateResultColumns(diagnosticRanges, request),
     sqlServerRoutineRanges,
-    oracleSyntaxDiagnostics: shouldRun ? buildOracleSyntaxDiagnostics(sql, databaseType) : [],
-    mysqlRoutineAnalysis: shouldRun && databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(request.driverProfile) ? analyzeMysqlRoutineSyntax(sql, cachedStatements) : null,
+    oracleSyntaxDiagnostics: fullAnalysis ? buildOracleSyntaxDiagnostics(sql, databaseType) : [],
+    mysqlRoutineAnalysis: fullAnalysis && databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(request.driverProfile) ? analyzeMysqlRoutineSyntax(sql, cachedStatements) : null,
     sqlServerRoutineDiagnostics: sqlServerRoutineRanges.map((range) => buildSqlServerRoutineSyntaxDiagnostics(range.sql, databaseType)),
   };
 }

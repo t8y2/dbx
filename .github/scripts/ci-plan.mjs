@@ -123,7 +123,10 @@ export function planCi({ files, metadata, root, eventName = "pull_request", rust
   if (allAgents) {
     for (const driver of nativeDrivers) nativeChanges.add(driver);
   }
-  if (affected.has("dbx-core")) nativeChanges.add("duckdb");
+  if (affected.has("dbx-core")) {
+    nativeChanges.add("duckdb");
+    nativeChanges.add("duckdb-2");
+  }
   const goMatrix = goAgents.filter((agent) => nativeChanges.has(agent.driver));
   const nativeRustMatrix = rustAgents.filter((driver) => nativeChanges.has(driver)).map((driver) => ({ driver }));
   const liveMatrix = integrationCases.filter((entry) => nativeChanges.has(entry.driver));

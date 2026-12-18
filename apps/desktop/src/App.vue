@@ -1500,7 +1500,7 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
     ? {
         saveSqlAsLocalFile: (tabId: string) => {
           const tab = queryStore.tabs.find((item) => item.id === tabId);
-          if (tab?.savedSqlId) void saveExternalSqlTabAs(tab);
+          if (tab?.savedSqlId) void saveExternalSqlTabAs(tab, tab.title);
         },
       }
     : {}),

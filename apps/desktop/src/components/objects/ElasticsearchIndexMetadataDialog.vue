@@ -55,10 +55,34 @@ const canPrepareField = computed(() => {
   const config = connectionStore.getConfig(props.connectionId);
   return config?.db_type === "elasticsearch" && !connectionIsEffectivelyReadOnly(config);
 });
-const validField = computed(() => /^[\p{L}\p{N}][\p{L}\p{N}_-]*$/u.test(name.value) && !duplicate.value);
+const validField = computed(() => /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_-]*$/u.test(name.value) && !duplicate.value);
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isTypelessMappingOption(key: string, value: unknown): boolean {
+  switch (key) {
+    case "dynamic":
+    case "subobjects":
+      return typeof value === "boolean" || typeof value === "string";
+    case "date_detection":
+    case "enabled":
+    case "numeric_detection":
+      return typeof value === "boolean";
+    case "dynamic_date_formats":
+    case "dynamic_templates":
+      return Array.isArray(value);
+    case "_data_stream_timestamp":
+    case "_field_names":
+    case "_meta":
+    case "_routing":
+    case "_size":
+    case "_source":
+      return isObject(value);
+    default:
+      return false;
+  }
 }
 
 function mappedFields(metadata: Record<string, unknown>, index: string): Set<string> | null {
@@ -66,8 +90,11 @@ function mappedFields(metadata: Record<string, unknown>, index: string): Set<str
   if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]*$/u.test(index) || Object.keys(metadata).length !== 1) return null;
   const entry = metadata[index];
   if (!isObject(entry) || !isObject(entry.mappings)) return null;
-  const { properties, runtime } = entry.mappings;
-  if (!isObject(properties) && !isObject(runtime) && Object.keys(entry.mappings).length) return null;
+  const { properties, runtime, ...options } = entry.mappings;
+  if ((properties !== undefined && !isObject(properties)) || (runtime !== undefined && !isObject(runtime))) return null;
+  // An index with no fields can still have root options and metadata.
+  // Check their shapes so a legacy type such as "dynamic" is still rejected.
+  if (!properties && !runtime && Object.entries(options).some(([key, value]) => !isTypelessMappingOption(key, value))) return null;
   return new Set([...Object.keys(properties ?? {}), ...Object.keys(runtime ?? {})]);
 }
 

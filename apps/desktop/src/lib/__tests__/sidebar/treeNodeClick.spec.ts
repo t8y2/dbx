@@ -306,6 +306,13 @@ describe("treeNodeClick", () => {
     });
   });
 
+  it("opens MongoDB fields in the collection browser once per activation", () => {
+    expect(treeNodeRowAction("column", false, "single", "mongodb")).toBe("open-mongo-field");
+    expect(treeNodeRowDoubleClickAction("column", false, "single", false, "mongodb")).toBe("none");
+    expect(treeNodeRowAction("column", false, "double", "mongodb")).toBe("none");
+    expect(treeNodeRowDoubleClickAction("column", false, "double", false, "mongodb")).toBe("open-mongo-field");
+  });
+
   it("keeps column single-click navigation and opens structure editor on double click", () => {
     expect(treeNodeRowAction("column", false, "single")).toBe("locate-column");
     expect(treeNodeRowAction("column", false, "double")).toBe("none");

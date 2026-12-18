@@ -3,7 +3,7 @@ import { customTypeCapabilities, supportsTypeObjectSource } from "@/lib/database
 import { supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
 
-export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "locate-column" | "toggle" | "none";
+export type TreeNodeRowAction = "open-data" | "open-source" | "open-extension-details" | "open-event-trigger-details" | "open-saved-sql" | "open-object-browser" | "open-object-browser-and-expand" | "open-mongo-field" | "locate-column" | "toggle" | "none";
 export type TreeNodeRowDoubleClickAction =
   | "open-data"
   | "activate-data"
@@ -14,6 +14,7 @@ export type TreeNodeRowDoubleClickAction =
   | "open-extension-details"
   | "open-event-trigger-details"
   | "open-saved-sql"
+  | "open-mongo-field"
   | "locate-column"
   | "open-structure-editor"
   | "toggle"
@@ -247,7 +248,7 @@ export function treeNodeRowAction(type: TreeNodeType, canExpand: boolean, activa
   if (type === "event-trigger") return "open-event-trigger-details";
   if (savedSqlNodeTypes.has(type)) return "open-saved-sql";
   if (dataNodeTypes.has(type)) return "open-data";
-  if (type === "column") return "locate-column";
+  if (type === "column") return dbType === "mongodb" ? "open-mongo-field" : "locate-column";
   // PostgreSQL-family custom types: open read-only details (toggle when expandable).
   if (type === "type" && customTypeCapabilities(dbType).details) return canExpand ? "toggle" : supportsTypeObjectSource(dbType) ? "open-source" : "none";
   // Xugu and other databases: expandable package/type nodes toggle their members.
@@ -282,6 +283,7 @@ export function treeNodeRowDoubleClickAction(
   // 双击激活模式下，双击连接节点应当展开树（与单击模式下单击展开一致），
   // “打开数据库浏览”只保留给单击激活模式下的双击手势。
   if (type === "connection" && canOpenDatabaseBrowser && activation !== "double") return "open-database-browser";
+  if (type === "column" && dbType === "mongodb") return activation === "double" ? "open-mongo-field" : "none";
   // Field and index rows have an explicit double-click action regardless of
   // the sidebar activation preference. Single-click field navigation remains
   // responsible for locating a column in the data grid.

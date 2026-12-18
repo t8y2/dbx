@@ -1,6 +1,7 @@
 mod background_backup;
 mod commands;
 mod data_dir;
+mod frontend_logs;
 pub use background_backup::run_if_requested as run_backup_worker_if_requested;
 mod db;
 #[cfg(target_os = "linux")]
@@ -2813,6 +2814,10 @@ pub fn run() {
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
+            commands::app_settings::append_frontend_debug_logs,
+            commands::app_settings::export_frontend_debug_logs,
+            commands::app_settings::read_frontend_debug_logs,
+            commands::app_settings::clear_frontend_debug_logs,
             commands::app_settings::load_native_debug_logs,
             commands::diagnostics::get_process_memory_info,
             commands::support_info::get_app_support_info,

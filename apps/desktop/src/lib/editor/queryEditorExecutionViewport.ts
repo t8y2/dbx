@@ -1,3 +1,4 @@
+import { StateField, Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
 export interface QueryEditorViewportRange {
@@ -74,6 +75,16 @@ export function createQueryEditorExecutionViewportOwnership() {
   };
 }
 
+// Find selects its match for navigation. Only an explicit selection should
+// override the statement chosen by the gutter button.
+export const searchMatchSelection = StateField.define<boolean>({
+  create: () => false,
+  update(active, tr) {
+    if (tr.selection) return tr.annotation(Transaction.userEvent) === "select.search";
+    return active && !tr.docChanged;
+  },
+});
+
 export interface GutterExecutionCursorResult {
   selectionOverlapsStatement: boolean;
   cursorRelocated: boolean;
@@ -81,7 +92,7 @@ export interface GutterExecutionCursorResult {
 
 export function locateCursorForGutterExecution(view: EditorView, statementRange: { from: number; to: number }, locateCursorOnGutterExecute: boolean): GutterExecutionCursorResult {
   const selection = view.state.selection.main;
-  const hasSelectedSql = !selection.empty && view.state.sliceDoc(selection.from, selection.to).trim().length > 0;
+  const hasSelectedSql = !selection.empty && !view.state.field(searchMatchSelection, false) && view.state.sliceDoc(selection.from, selection.to).trim().length > 0;
   const selectionOverlapsStatement = hasSelectedSql && selection.from < statementRange.to && statementRange.from < selection.to;
 
   // When an overlapping selection already exists within the statement, preserve the

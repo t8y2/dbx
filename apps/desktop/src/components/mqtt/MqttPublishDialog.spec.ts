@@ -51,7 +51,7 @@ describe("MQTT publish history", () => {
     expect(loadPublishHistory("a")).toHaveLength(50);
     expect(loadPublishHistory("a")[0].topic).toBe("topic/2");
     rememberPublish("a", { topic: "topic/2", qos: 0, retain: false });
-    expect(loadPublishHistory("a").at(-1)?.topic).toBe("topic/2");
+    expect(loadPublishHistory("a").slice(-1)[0]?.topic).toBe("topic/2");
     expect(loadPublishHistory("a")[0].topic).toBe("topic/3");
     rememberPublish("a", { topic: "topic/2", qos: 1, retain: true });
     expect(loadPublishHistory("a").slice(-2)).toEqual([
@@ -60,7 +60,7 @@ describe("MQTT publish history", () => {
     ]);
     expect(loadPublishHistory("b")).toEqual([]);
     removePublishHistory("a", { topic: "topic/2", qos: 0, retain: false });
-    expect(loadPublishHistory("a").at(-1)).toEqual({ topic: "topic/2", qos: 1, retain: true });
+    expect(loadPublishHistory("a").slice(-1)[0]).toEqual({ topic: "topic/2", qos: 1, retain: true });
   });
 
   it("ignores corrupt storage and invalid entries", () => {

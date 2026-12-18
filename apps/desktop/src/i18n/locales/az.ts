@@ -8989,6 +8989,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "İxracdan sonra qovluğu avtomatik aç",
     autoOpenExportFolderDescription: "Məlumat ixracı uğurla başa çatdıqda fayl menecerində ixrac edilən faylın qovluğunu avtomatik açır.",
     exportSection: "İxrac",
+    csvLongIntegerAsText: "CSV-də uzun tam ədədləri mətn kimi ixrac et (Excel)",
+    csvLongIntegerAsTextDescription: "Elmi yazılışın və yuvarlaqlaşdırmanın qarşısını almaq üçün 12 və daha çox rəqəmli tam ədədləri mətn düsturu kimi yazır. Verilənlər bazasına idxal zamanı söndürün.",
     csvWithoutBom: "BOM olmadan CSV UTF-8",
     csvQuoteMode: "CSV sahələrinin dırnaqları",
     csvQuoteModeDescription: "CSV sahələrində qoşa dırnaqların necə istifadə olunacağını seçin.",

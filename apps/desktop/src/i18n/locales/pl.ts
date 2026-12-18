@@ -10194,6 +10194,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Automatycznie otwieraj folder po eksporcie",
     autoOpenExportFolderDescription: "Automatycznie pokazuj i otwieraj folder docelowy w menedżerze plików po udanym eksporcie danych.",
     exportSection: "Eksportuj",
+    csvLongIntegerAsText: "Długie liczby całkowite jako tekst w CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Zapisuje liczby całkowite o co najmniej 12 cyfrach jako formuły tekstowe, aby uniknąć notacji naukowej i zaokrągleń. Wyłącz przy imporcie do bazy.",
     csvWithoutBom: "CSV UTF-8 bez BOM",
     csvQuoteMode: "Cudzysłowy pól CSV",
     csvQuoteModeDescription: "Wybierz sposób stosowania podwójnych cudzysłowów w polach CSV.",

@@ -10763,6 +10763,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Abrir carpeta automáticamente después de exportar",
     autoOpenExportFolderDescription: "Abre y muestra automáticamente la carpeta que contiene el archivo exportado en el administrador de archivos tras completarse la exportación.",
     exportSection: "Exportar",
+    csvLongIntegerAsText: "Enteros largos como texto en CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Guarda enteros de 12 o más dígitos como fórmulas de texto para evitar la notación científica y el redondeo. Desactiva esta opción para importar en bases de datos.",
     csvWithoutBom: "CSV UTF-8 sin BOM",
     csvQuoteMode: "Comillas de campos CSV",
     csvQuoteModeDescription: "Elige cómo usar comillas dobles en los campos CSV.",

@@ -11699,6 +11699,8 @@ export default withEnglishFallback({
     completionMatchModeFuzzyDescription: "Permet aux caractères de correspondre sur des positions non contiguës pour les recherches d’abréviations floues.",
     crossWindowTabDragPreview: "Aperçu du glisser-déposer d’onglets entre fenêtres",
     crossWindowTabDragPreviewDescription: "Si activé, les onglets peuvent être glissés vers une autre fenêtre DBX ou vers une nouvelle fenêtre. Désactivez cette option pour désactiver cette fonctionnalité expérimentale.",
+    csvLongIntegerAsText: "Entiers longs en texte dans le CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Écrit les entiers de 12 chiffres ou plus sous forme de formules texte pour éviter la notation scientifique et les arrondis. Désactiver pour réimporter en base.",
     csvWithoutBom: "CSV UTF-8 sans BOM",
     dataGridOrderByVisible: "Afficher la saisie rapide ORDER BY",
     dataGridOrderByVisibleDescription: "Affiche la saisie rapide ORDER BY et le bouton de construction du tri dans la barre de requête de la grille de données. Si désactivé, le volet de tri est masqué et WHERE occupe toute la largeur.",

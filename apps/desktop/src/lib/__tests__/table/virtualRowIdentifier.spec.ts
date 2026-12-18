@@ -90,7 +90,7 @@ describe("virtualRowIdentifier", () => {
 
     expect(canonicalVirtualRowIdentifierScope({ db_type: "postgres" }, unqualified, "sales")).toEqual({ ...unqualified, schema: "sales" });
     expect(canonicalVirtualRowIdentifierScope({ db_type: "postgres" }, { ...unqualified, schema: "explicit" }, "sales")).toEqual({ ...unqualified, schema: "explicit" });
-    expect(canonicalVirtualRowIdentifierScope({ db_type: "sqlserver" }, unqualified)).toEqual({ ...unqualified, schema: "dbo" });
+    expect(canonicalVirtualRowIdentifierScope({ db_type: "sqlserver" }, { ...unqualified, schema: "dbo" })).toEqual({ ...unqualified, schema: "dbo" });
     expect(canonicalVirtualRowIdentifierScope({ db_type: "sqlserver" }, unqualified, "sales")).toEqual({ ...unqualified, schema: "sales" });
     expect(canonicalVirtualRowIdentifierScope({ db_type: "mysql" }, unqualified)).toEqual({ ...unqualified, schema: "app" });
     // Without connection metadata and without an explicit/resolved schema the
@@ -109,6 +109,15 @@ describe("virtualRowIdentifier", () => {
     expect(confirmedVirtualRowIdentifierScopeForColumns({ db_type: "postgres" }, unqualified, [{ resolved_schema: "sales" }])).toEqual({ ...unqualified, schema: "sales" });
     expect(confirmedVirtualRowIdentifierScopeForColumns({ db_type: "postgres" }, unqualified, [{ resolved_schema: undefined }])).toBeUndefined();
     expect(virtualRowIdentifierScopeResolutionForColumns({ db_type: "kwdb" }, unqualified, [{ resolved_schema: undefined }]).confirmed).toBe(false);
+    // Schema-aware non-tree engines resolve unqualified relations in their own
+    // session namespace; the metadata fallback (service/database name, dbo) is
+    // not proof of the relation's owner schema.
+    for (const connection of [{ db_type: "oracle" }, { db_type: "dameng" }, { db_type: "sqlserver" }, { db_type: "sqlserver", driver_profile: "sqlserver-legacy" }] as const) {
+      expect(resolveVirtualRowIdentifierScope(connection, unqualified)).toEqual({
+        scope: { ...unqualified, schema: "" },
+        confirmed: false,
+      });
+    }
     // Spanner's default GoogleSQL schema is legitimately empty.
     expect(resolveVirtualRowIdentifierScope({ db_type: "spanner" }, unqualified)).toEqual({
       scope: { ...unqualified, schema: "" },
@@ -117,6 +126,24 @@ describe("virtualRowIdentifier", () => {
     expect(resolveVirtualRowIdentifierScope({ db_type: "mysql" }, unqualified)).toEqual({
       scope: { ...unqualified, schema: "app" },
       confirmed: true,
+    });
+  });
+
+  it("treats unresolved schema-aware empty schemas as unconfirmed but keeps legitimate empty schemas and explicit owner schemas", () => {
+    const unqualified = { connectionId: "resolved-1", database: "app", tableName: "orders" };
+    const columns = [column("id"), column("email")];
+    saveVirtualRowIdentifier({ ...unqualified, schema: "SCOTT" }, ["email"], columns);
+
+    const oracleResolution = resolveVirtualRowIdentifierScope({ db_type: "oracle" }, unqualified);
+    expect(oracleResolution).toEqual({ scope: { ...unqualified, schema: "" }, confirmed: false });
+    expect(hasVirtualRowIdentifierCanonicalCandidate(oracleResolution.scope)).toBe(true);
+    expect(resolveVirtualRowIdentifierScope({ db_type: "oracle" }, { ...unqualified, schema: "SCOTT" })).toEqual({
+      scope: { ...unqualified, schema: "SCOTT" },
+      confirmed: true,
+    });
+    expect(virtualRowIdentifierScopeForColumns({ db_type: "sqlserver", driver_profile: "sqlserver-legacy" }, unqualified, [{ resolved_schema: "sales" }])).toEqual({
+      ...unqualified,
+      schema: "sales",
     });
   });
 
@@ -151,6 +178,18 @@ describe("virtualRowIdentifier", () => {
     expect(hasVirtualRowIdentifierCanonicalCandidate(unresolvedOrders)).toBe(false);
     removeVirtualRowIdentifier({ ...unresolved, schema: "sales" });
     expect(hasVirtualRowIdentifierCanonicalCandidate(unresolved)).toBe(false);
+  });
+
+  it("matches case-variant canonical candidates for SQL Server unresolved relations", () => {
+    const columns = [column("id"), column("tenant_id")];
+    const queryScope = { connectionId: "mssql-1", database: "app", schema: "", tableName: "users" };
+    saveVirtualRowIdentifier({ ...queryScope, schema: "sales", tableName: "Users" }, ["tenant_id"], columns);
+
+    // Case-sensitive engines keep distinct relations apart; SQL Server
+    // identifiers may resolve case-insensitively (collation-dependent), so the
+    // guard must still fail closed.
+    expect(hasVirtualRowIdentifierCanonicalCandidate(queryScope)).toBe(false);
+    expect(hasVirtualRowIdentifierCanonicalCandidate(queryScope, { caseInsensitiveTableName: true })).toBe(true);
   });
 
   it("limits virtual key configuration to keyless tables and supported additional predicates", () => {

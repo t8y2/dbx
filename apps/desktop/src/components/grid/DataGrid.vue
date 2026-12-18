@@ -5817,7 +5817,7 @@ function inspectVirtualRowIdentifierForTable(tableMeta: NonNullable<DataGridProp
   return inspectVirtualRowIdentifier(resolution.scope, tableMeta.columns ?? [], virtualRowIdentifierLegacyScopesForTable(tableMeta), { canonicalConfirmed: resolution.confirmed });
 }
 function virtualRowIdentifierHasUnresolvedCandidate(tableMeta: NonNullable<DataGridProps["tableMeta"]>, resolution = virtualRowIdentifierScopeResolutionForTable(tableMeta)): boolean {
-  return !!resolution && !resolution.confirmed && hasVirtualRowIdentifierCanonicalCandidate(resolution.scope);
+  return !!resolution && !resolution.confirmed && hasVirtualRowIdentifierCanonicalCandidate(resolution.scope, { caseInsensitiveTableName: resolvedDatabaseType.value === "sqlserver" });
 }
 function virtualRowIdentifierBlocksEditingForTable(tableMeta: NonNullable<DataGridProps["tableMeta"]>): boolean {
   const resolution = virtualRowIdentifierScopeResolutionForTable(tableMeta);

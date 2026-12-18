@@ -518,7 +518,7 @@ describe("tableMetadataCache columns facet request counts", () => {
     expect(readStoredVirtualRowIdentifier(legacyRequest)).toEqual(["email"]);
   });
 
-  it("applies stored virtual keys saved under SQL Server's default dbo schema", async () => {
+  it("does not apply a SQL Server dbo key while the relation's schema is unresolved", async () => {
     const columns = [column("id"), column("email", false)];
     const request = { connectionId: "c1", database: "db", schema: "", tableName: "users", databaseType: "sqlserver" } as const;
     saveVirtualRowIdentifier({ ...request, schema: "dbo" }, ["email"], columns);
@@ -527,11 +527,11 @@ describe("tableMetadataCache columns facet request counts", () => {
 
     const result = await loadTableMetadata(request);
 
-    expect(result.metadata).toMatchObject({
-      primaryKeys: ["id", "email"],
-      automaticRowIdentifier: ["id"],
-      virtualPrimaryKeys: ["email"],
-    });
+    // Without a column-reported owner schema, dbo is only the legacy agent's
+    // guess; the key must stay unapplied for the grid's fail-closed guard.
+    expect(result.metadata.primaryKeys).toEqual(["id"]);
+    expect(result.metadata.virtualPrimaryKeys).toBeUndefined();
+    expect(readStoredVirtualRowIdentifier({ ...request, schema: "dbo" })).toEqual(["email"]);
   });
 
   it("uses the SQL Server relation's resolved schema and keeps legacy empty-schema keys pending", async () => {

@@ -83,6 +83,7 @@ function mountGrid(
     withJoinedTargets?: boolean;
     paperLegacy?: boolean;
     rootStorageSchema?: string;
+    rootStorageTableName?: string;
     rootLegacy?: boolean;
     omitRootVirtual?: boolean;
     rootAutomaticKeys?: string[];
@@ -101,6 +102,7 @@ function mountGrid(
   const rootScope = { connectionId: "connection-1", database: "app", ...(options.scopeSchema ? { schema: options.scopeSchema } : {}), tableName: "users" };
   const paperScope = { connectionId: "connection-1", database: "app", ...(options.scopeSchema ? { schema: options.scopeSchema } : {}), tableName: "papers" };
   const rootStorageScope = options.rootLegacy ? { ...rootScope, schema: "" } : options.rootStorageSchema !== undefined ? { ...rootScope, schema: options.rootStorageSchema } : rootScope;
+  if (options.rootStorageTableName !== undefined) rootStorageScope.tableName = options.rootStorageTableName;
   const rootAutomaticKeys = options.rootAutomaticKeys ?? ["id"];
   const rootHasVirtual = options.omitRootVirtual !== true;
   if (!options.skipRootConfig) saveVirtualRowIdentifier(rootStorageScope, ["name"], rootColumns);
@@ -232,6 +234,53 @@ describe("DataGrid virtual row identifier stale guard", () => {
       connection: { id: "connection-1", db_type: "postgres" },
       databaseType: "postgres",
       withJoinedTargets: false,
+    });
+    await settle();
+
+    editor.startEdit(0, 1);
+    expect(editor.editingCell.value).toBeNull();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(grid).toBeDefined();
+  });
+
+  it("blocks an unqualified Oracle query result when a canonical key exists under its owner schema", async () => {
+    const grid = mountGrid({
+      connection: { id: "connection-1", db_type: "oracle" },
+      databaseType: "oracle",
+      withJoinedTargets: false,
+      rootStorageSchema: "SCOTT",
+      omitRootVirtual: true,
+    });
+    await settle();
+
+    editor.startEdit(0, 1);
+    expect(editor.editingCell.value).toBeNull();
+    expect(editor.hasPendingChanges.value).toBe(false);
+    expect(mocks.prepare).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
+
+    const trigger = grid.host.querySelector<HTMLButtonElement>('[data-toolbar-action="virtual-row-identifier"]');
+    expect(trigger).not.toBeNull();
+    trigger!.click();
+    await settle();
+    const applyButton = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("grid.virtualRowIdentifierApply"));
+    expect(applyButton).toBeDefined();
+    expect(applyButton!.disabled).toBe(true);
+    // The fallback service-name scope must not receive a duplicate key.
+    expect(readStoredVirtualRowIdentifier({ ...grid.rootScope, schema: "app" })).toEqual([]);
+    expect(readStoredVirtualRowIdentifier({ ...grid.rootScope, schema: "SCOTT" })).toEqual(["name"]);
+  });
+
+  it("blocks an unqualified SQL Server query result whose table casing differs from the stored key", async () => {
+    const grid = mountGrid({
+      connection: { id: "connection-1", db_type: "sqlserver" },
+      databaseType: "sqlserver",
+      withJoinedTargets: false,
+      rootStorageSchema: "sales",
+      rootStorageTableName: "Users",
+      omitRootVirtual: true,
     });
     await settle();
 

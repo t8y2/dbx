@@ -36,12 +36,16 @@ export function virtualRowIdentifierScopeKey(scope: VirtualRowIdentifierScope): 
  * Canonical storage scope shared by every surface that reads or writes a
  * virtual key (table-data tabs, query results, joined write targets).
  *
- * Stored keys are addressed by the schema the metadata request actually uses:
- * database-only engines (MySQL) fall back to the database name, SQL Server to
- * dbo, and PostgreSQL-family unqualified requests resolve the relation's real
- * namespace (`resolvedSchema`). Query-result metadata requests deliberately send
- * an empty schema, so reading with the raw request scope would miss a key saved
- * by the table-data tab for the same table.
+ * Stored keys are addressed by the relation's real namespace: an explicit tab
+ * or SQL schema, or the schema the columns report (`resolvedSchema`).
+ * Database-only engines (MySQL) fall back to the database name because that is
+ * what their metadata requests use. Schema-aware engines resolve unqualified
+ * relations in the session's own namespace (PostgreSQL search_path,
+ * Oracle/Dameng current owner, SQL Server login default), so the metadata
+ * fallback (service/database name, dbo, or blank) is not the relation's owner
+ * schema. Query-result metadata requests deliberately send an empty schema, so
+ * reading with the raw request scope would miss a key saved by the table-data
+ * tab; applying a guessed fallback would silently drop the key instead.
  *
  * A caller with neither a connection config nor a schema (unit tests, pseudo
  * scopes) keeps the plain scope untouched.
@@ -50,9 +54,10 @@ export interface VirtualRowIdentifierScopeResolution {
   scope: VirtualRowIdentifierScope;
   /**
    * False when an unqualified relation from a schema-aware engine (for example
-   * PostgreSQL search_path) has no resolved_schema yet. Its canonical scope is
-   * the ambiguous empty schema older versions stored legacy keys under, so it
-   * must not be read, applied, saved or pruned as a confirmed key.
+   * PostgreSQL search_path, Oracle/Dameng current owner, or SQL Server's login
+   * default) has no explicit or resolved_schema yet. Its canonical scope is the
+   * ambiguous empty schema older versions stored legacy keys under, so it must
+   * not be read, applied, saved or pruned as a confirmed key.
    */
   confirmed: boolean;
 }
@@ -60,11 +65,17 @@ export interface VirtualRowIdentifierScopeResolution {
 export function resolveVirtualRowIdentifierScope(connection: JdbcDialectConnection | undefined, scope: VirtualRowIdentifierScope, resolvedSchema?: string): VirtualRowIdentifierScopeResolution {
   const schema = scope.schema || resolvedSchema || undefined;
   if (!connection && !schema) return { scope: { ...scope }, confirmed: true };
+  const type = effectiveDatabaseTypeForConnection(connection);
+  // Schema-aware engines resolve an unqualified relation in the session's own
+  // namespace, so metadataSchemaForConnection's fallback (service/database name
+  // for Oracle/Dameng, dbo for SQL Server, blank for PostgreSQL relatives) is
+  // not proof of the relation's owner schema. Keep the ambiguous empty schema
+  // unconfirmed until the tab or the columns report the real namespace.
+  if (!schema && isSchemaAware(type) && type !== "spanner") return { scope: { ...scope, schema: "" }, confirmed: false };
   const canonical = { ...scope, schema: metadataSchemaForConnection(connection, scope.database, schema) };
   if (!connection || canonical.schema) return { scope: canonical, confirmed: true };
   // Cloud Spanner's default GoogleSQL schema is legitimately empty; other
   // schema-aware engines with an empty canonical schema have not resolved one.
-  const type = effectiveDatabaseTypeForConnection(connection);
   return { scope: canonical, confirmed: !isSchemaAware(type) || type === "spanner" };
 }
 
@@ -336,15 +347,26 @@ export function snapshotStoredVirtualRowIdentifierFrom(snapshot: VirtualRowIdent
   return snapshot.get(virtualRowIdentifierStorageKey(scope)) ?? null;
 }
 
+export interface VirtualRowIdentifierCandidateOptions {
+  /**
+   * SQL Server identifier comparison depends on the database collation (default
+   * collations are case-insensitive), while the stored key keeps the catalog's
+   * physical spelling. Compare case-insensitively so an unresolved scope still
+   * fails closed.
+   */
+  caseInsensitiveTableName?: boolean;
+}
+
 /**
  * Whether any confirmed canonical configuration exists for the same relation
  * under another schema. Used when a schema-aware unqualified relation cannot
  * resolve its namespace: the candidate must not be applied across schemas, but
  * editing/saving without it could silently drop confirmed extra predicates.
  */
-export function hasVirtualRowIdentifierCanonicalCandidate(scope: VirtualRowIdentifierScope): boolean {
+export function hasVirtualRowIdentifierCanonicalCandidate(scope: VirtualRowIdentifierScope, options: VirtualRowIdentifierCandidateOptions = {}): boolean {
   const scopeCatalog = scope.catalog ?? "";
   const scopeSchema = scope.schema ?? "";
+  const scopeTableName = options.caseInsensitiveTableName ? scope.tableName.toLowerCase() : scope.tableName;
   for (const storageKey of safeLocalStorageKeys()) {
     if (!storageKey.startsWith(STORAGE_PREFIX) || storageKey.startsWith(CLEARED_PREFIX)) continue;
     let parts: unknown;
@@ -355,7 +377,8 @@ export function hasVirtualRowIdentifierCanonicalCandidate(scope: VirtualRowIdent
     }
     if (!Array.isArray(parts) || parts.length !== 5) continue;
     const [connectionId, database, catalog, schema, tableName] = parts as unknown[];
-    if (connectionId !== scope.connectionId || database !== scope.database || (catalog ?? "") !== scopeCatalog || tableName !== scope.tableName) continue;
+    if (connectionId !== scope.connectionId || database !== scope.database || (catalog ?? "") !== scopeCatalog) continue;
+    if (typeof tableName !== "string" || (options.caseInsensitiveTableName ? tableName.toLowerCase() : tableName) !== scopeTableName) continue;
     if (typeof schema !== "string" || schema === "" || schema === scopeSchema) continue;
     const raw = safeLocalStorageGet(storageKey);
     if (!raw) continue;

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "dbx",
+  "description": "Agent skills for the DBX database client, CLI, and MCP server.",
+  "owner": {
+    "name": "t8y2",
+    "url": "https://github.com/t8y2"
+  },
+  "plugins": [
+    {
+      "name": "dbx",
+      "source": "./.agents/plugins/dbx",
+      "description": "Use DBX-managed database connections from coding agents via the DBX CLI and MCP server.",
+      "category": "development",
+      "keywords": ["dbx", "database", "sql", "mcp", "cli"]
+    }
+  ]
+}

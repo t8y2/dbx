@@ -377,7 +377,15 @@ pub fn run(
     }
 
     let state_for_shutdown = backend_state.clone();
-    app.connect_shutdown(move |_| {
+    app.connect_shutdown(move |app| {
+        // The close guards and draft flush have finished. Unmap every
+        // window before waiting for the private backend to release resources.
+        for window in app.windows() {
+            window.hide();
+        }
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.flush();
+        }
         if let Ok(mut guard) = state_for_shutdown.try_borrow_mut() {
             if let Some(mut backend) = guard.take() {
                 backend.shutdown();

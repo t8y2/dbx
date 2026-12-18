@@ -317,6 +317,27 @@ mod tests {
     }
 
     #[test]
+    fn grouping_sets_preserve_native_dialect_syntax() {
+        let sql = "SELECT CONVERT(varchar(10), [a]) FROM db..t GROUP BY GROUPING /* note */ SETS (([a]), ()) OPTION (RECOMPILE)";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        assert!(analysis.columns.iter().any(|column| column.name == "a"));
+        for dialect in ["doris", "starrocks"] {
+            let sql = "SELECT `key` FROM `t` GROUP BY GROUPING /* note */ SETS ((`key`), ()) LIMIT 1, 2";
+            assert!(analyze_sql_syntax(sql, Some(dialect)).is_empty());
+        }
+        let invalid = "SELECT a FROM t GROUP BY GROUPING SETS ((a), ()) LIMIT 1, 2";
+        assert!(!analyze_sql_syntax(invalid, Some("sqlserver")).is_empty());
+    }
+
+    #[test]
+    fn grouping_expressions_collect_all_column_references() {
+        let sql = "SELECT COUNT(*) FROM t GROUP BY GROUPING SETS ((a), ()), CUBE(b), ROLLUP(c)";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        let names: Vec<_> = analysis.columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
+    }
+
+    #[test]
     fn leaves_valid_dialect_specific_sql_untouched() {
         for (dialect, sql) in [
             ("postgres", "DELETE FROM orders WHERE total < 0 RETURNING id, user_id;"),

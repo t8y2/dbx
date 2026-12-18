@@ -16,6 +16,9 @@ use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
 
+mod grouping_dialect;
+use grouping_dialect::GroupingDialect;
+
 use crate::models::connection::DatabaseType;
 use crate::sql::{
     starts_with_duckdb_result_sql_keyword, starts_with_executable_sql_keyword, statement_ranges_for_database,
@@ -240,7 +243,10 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
 
     let parsed_statements = match normalized_dialect.id {
         "postgres" => Parser::parse_sql(&PostgreSqlDialect {}, &parser_sql),
-        "mysql" => parse_mysql(&parser_sql),
+        "mysql" if normalized_dialect.mysql_grouping_sets => {
+            parse_mysql(&parser_sql, &GroupingDialect(MySqlDialect {}))
+        }
+        "mysql" => parse_mysql(&parser_sql, &MySqlDialect {}),
         "sqlite" => Parser::parse_sql(&SQLiteDialect {}, &parser_sql),
         "sqlserver" => parse_sqlserver(&parser_sql),
         "clickhouse" => Parser::parse_sql(&ClickHouseDialect {}, &parser_sql),
@@ -248,33 +254,6 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
         "spark" => parse_spark_sql(&parser_sql),
         _ => Parser::parse_sql(&GenericDialect {}, &parser_sql),
     };
-    // sqlparser's MySQL and MSSQL grammars stop at SETS. Keep the native
-    // tokenizer (including bracket/backtick identifiers) and require a full parse.
-    let parsed_statements = parsed_statements.or_else(|error| {
-        let lexer: &dyn Dialect = match normalized_dialect.id {
-            "sqlserver" => &MsSqlDialect {},
-            "mysql"
-                if dialect
-                    .is_some_and(|id| matches!(id.trim().to_ascii_lowercase().as_str(), "doris" | "starrocks")) =>
-            {
-                &MySqlDialect {}
-            }
-            _ => return Err(error),
-        };
-        if !error.to_string().to_ascii_lowercase().contains("found: sets ") {
-            return Err(error);
-        }
-        let tokens = Tokenizer::new(lexer, &parser_sql).tokenize_with_location()?;
-        let grouping_sets = tokens.iter().enumerate().any(|(i, token)| {
-            unquoted_token_keyword(token) == Some(Keyword::GROUPING)
-                && next_significant_token_index(&tokens, i + 1)
-                    .is_some_and(|j| unquoted_token_keyword(&tokens[j]) == Some(Keyword::SETS))
-        });
-        if !grouping_sets {
-            return Err(error);
-        }
-        Parser::new(&GenericDialect {}).with_tokens_with_locations(tokens).parse_statements()
-    });
     let statements = match parsed_statements {
         Ok(statements) => {
             if normalized_dialect.id == "postgres" && postgres_create_procedure_is_missing_body(&parser_sql) {
@@ -333,12 +312,11 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
 
 /// Recover MySQL syntax gaps after normal parsing fails. Keep original token
 /// spans so diagnostics still point into the user's unchanged SQL.
-fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
-    let dialect = MySqlDialect {};
-    match Parser::parse_sql(&dialect, sql) {
+fn parse_mysql(sql: &str, dialect: &dyn Dialect) -> Result<Vec<Statement>, ParserError> {
+    match Parser::parse_sql(dialect, sql) {
         Ok(statements) => Ok(statements),
         Err(original_error) => {
-            let tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+            let tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
             let mut remaining = Vec::with_capacity(tokens.len());
             let mut start = 0;
             let mut changed = false;
@@ -370,7 +348,7 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
             if !changed {
                 return Err(original_error);
             }
-            Parser::new(&dialect).with_tokens_with_locations(remaining).parse_statements()
+            Parser::new(dialect).with_tokens_with_locations(remaining).parse_statements()
         }
     }
 }
@@ -606,7 +584,7 @@ fn is_mysql_table_comment(tokens: &[TokenWithSpan]) -> bool {
 }
 
 fn parse_sqlserver(sql: &str) -> Result<Vec<Statement>, ParserError> {
-    let dialect = MsSqlDialect {};
+    let dialect = GroupingDialect(MsSqlDialect {});
     let mut tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
     normalize_sqlserver_create_proc_tokens(&mut tokens);
     match Parser::new(&dialect).with_tokens_with_locations(tokens).parse_statements() {
@@ -1113,7 +1091,7 @@ fn sqlserver_query_hint_removal_parses_statement(tokens: &[TokenWithSpan], range
 }
 
 fn parse_sqlserver_tokens(tokens: Vec<TokenWithSpan>) -> Result<Vec<Statement>, ParserError> {
-    Parser::new(&MsSqlDialect {}).with_tokens_with_locations(tokens).parse_statements()
+    Parser::new(&GroupingDialect(MsSqlDialect {})).with_tokens_with_locations(tokens).parse_statements()
 }
 
 fn sqlserver_query_hint_range(tokens: &[TokenWithSpan], option_index: usize) -> Option<(usize, usize)> {
@@ -1522,19 +1500,20 @@ fn normalize_clickhouse_join_order_for_parser(sql: &str) -> String {
 pub(crate) struct NormalizedDialect {
     pub(crate) id: &'static str,
     scopes_qualifiers: bool,
+    mysql_grouping_sets: bool,
 }
 
 impl NormalizedDialect {
     /// The FROM scope owns the qualifier: `alias.column` has to resolve to a
     /// table or an alias of the statement's scope.
     const fn scoped(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: true }
+        Self { id, scopes_qualifiers: true, mysql_grouping_sets: false }
     }
 
     /// The qualifier may name something outside the scope (a schema), so the
     /// unknown-alias check does not apply.
     const fn opaque(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: false }
+        Self { id, scopes_qualifiers: false, mysql_grouping_sets: false }
     }
 }
 
@@ -1545,9 +1524,8 @@ pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
         "postgres" | "postgresql" | "redshift" | "opengauss" | "gaussdb" | "highgo" | "uxdb" | "questdb" => {
             NormalizedDialect::scoped("postgres")
         }
-        "mysql" | "mariadb" | "doris" | "starrocks" | "manticoresearch" | "oceanbase" => {
-            NormalizedDialect::scoped("mysql")
-        }
+        "doris" | "starrocks" => NormalizedDialect { mysql_grouping_sets: true, ..NormalizedDialect::scoped("mysql") },
+        "mysql" | "mariadb" | "manticoresearch" | "oceanbase" => NormalizedDialect::scoped("mysql"),
         "sqlite" => NormalizedDialect::scoped("sqlite"),
         "sqlserver" | "mssql" => NormalizedDialect::scoped("sqlserver"),
         "clickhouse" => NormalizedDialect::scoped("clickhouse"),
@@ -1940,7 +1918,7 @@ impl Analyzer {
 
     fn visit_expr(&mut self, expr: &Expr) {
         match expr {
-            Expr::GroupingSets(sets) => {
+            Expr::GroupingSets(sets) | Expr::Cube(sets) | Expr::Rollup(sets) => {
                 for expr in sets.iter().flatten() {
                     self.visit_expr(expr);
                 }

@@ -2365,6 +2365,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "Mettre à jour le mot de passe et se connecter",
     expiredPasswordSubmitting: "Mise à jour du mot de passe...",
     agentStartupTrustDirHint: "L'échec du démarrage de l'Agent peut être dû à un logiciel de sécurité qui analyse ou bloque les fichiers Agent de DBX. Veuillez ajouter le répertoire suivant à la zone de confiance (liste blanche) de votre logiciel de sécurité, puis réessayez : {dir}",
+    disconnectSelectedPartialFailures: "Déconnecté {succeeded} connexions, {failed} échecs : {failures}",
+    disconnectAllFailed: "Échec de la déconnexion : {failures}",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",
@@ -4557,6 +4559,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Supprimer aussi toutes les connexions des groupes sélectionnés et de leurs sous-groupes",
     selectGroup: "Sélectionner le groupe",
     deselectGroup: "Désélectionner le groupe",
+    connectionCount: "Connecté {connected} / {total} au total",
   },
   databaseSearch: {
     title: "Rechercher dans la base de données",

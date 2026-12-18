@@ -1601,6 +1601,8 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "Parol yenilənir...",
     agentStartupTrustDirHint:
       "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
+    disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",
+    disconnectAllFailed: "Bağlantıların ayrılması uğursuz oldu: {failures}",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",
@@ -3450,6 +3452,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Seçilmiş qrupların və onların alt qruplarının daxilindəki bütün əlaqələri də sil",
     selectGroup: "Qrup seç",
     deselectGroup: "Qrupun seçimini ləğv et",
+    connectionCount: "Bağlı: {connected} / Cəmi: {total}",
   },
   databaseSearch: {
     title: "Verilənlər bazasında axtar",

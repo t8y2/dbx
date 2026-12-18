@@ -2668,6 +2668,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "パスワードを更新して接続",
     expiredPasswordSubmitting: "パスワードを更新しています...",
     agentStartupTrustDirHint: "Agent の起動に失敗した場合、セキュリティソフトが DBX の Agent ファイルをスキャンまたはブロックしている可能性があります。次のディレクトリをセキュリティソフトの信頼ゾーン（ホワイトリスト）に追加してから、再試行してください：{dir}",
+    disconnectSelectedPartialFailures: "{succeeded} 個の接続を切断しました。{failed} 個が失敗しました：{failures}",
+    disconnectAllFailed: "切断に失敗しました：{failures}",
   },
   editor: {
     duckdbDraining: "前回の DuckDB クエリはまだ停止処理中です。しばらくしてから再試行してください。",
@@ -4809,6 +4811,7 @@ export default withEnglishFallback({
     deselectAllConnections: "すべての接続の選択を解除",
     selectedConnections: "{count}件選択",
     exitMultiSelect: "複数選択を終了",
+    connectionCount: "接続済み {connected} / 合計 {total}",
   },
   databaseSearch: {
     chooseObjects: "テーブルまたはビューを選択",

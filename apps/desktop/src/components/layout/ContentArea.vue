@@ -4198,8 +4198,8 @@ defineExpose({
           :collection="activeTab.sql"
           :database-type="activeEffectiveDatabaseType"
           :table-meta="activeTab.tableMeta"
-          :state-key="activeTab.id"
           :reveal-column-request="activeTab.gridRevealColumnRequest"
+          :state-key="activeTab.id"
           @dismiss-column-reveal="
             (requestId) => {
               if (activeTab?.gridRevealColumnRequest?.id === requestId) activeTab.gridRevealColumnRequest = undefined;

@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 use crate::agent_manager::{AgentManager, DEFAULT_JRE_KEY};
 use crate::agent_recovery::{RecoveryPolicy, RecoveryScope};
 use crate::database_capabilities;
-use crate::db::agent_driver::{AgentCallError, AgentDriverClient, AgentLaunchSpec, AgentMethod, AgentRuntimeClient};
+use crate::db::agent_driver::{
+    with_agent_startup_trust_hint, AgentCallError, AgentDriverClient, AgentLaunchSpec, AgentMethod, AgentRuntimeClient,
+};
 use crate::models::connection::DatabaseType;
 pub use crate::pl_debug_channel::PlDebugAgentChannel;
 use crate::startup_cleanup::StartupReservationCleanup;
@@ -574,7 +576,9 @@ async fn spawn_client_for_key(
     let launch = manager
         .resolve_agent_launch_spec_with_extra_args(&state, key, jre_key, extra_java_args)?
         .with_env(env.iter().cloned());
-    let mut client = AgentDriverClient::spawn(launch).await?;
+    let mut client = AgentDriverClient::spawn(launch.clone())
+        .await
+        .map_err(|error| with_agent_startup_trust_hint(error, &launch))?;
     client.try_optional_handshake(manager.agent_app_version()).await;
     Ok(client)
 }

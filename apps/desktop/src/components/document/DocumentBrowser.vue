@@ -27,11 +27,13 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 import * as api from "@/lib/backend/api";
+import { appendDebugLog } from "@/lib/backend/debugLog";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { getDataGridConditionSuggestionPosition, type DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
+import { documentQueryMenuPosition } from "@/lib/mongo/documentQueryMenu";
+import type { DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { clampSearchSplitWidth } from "@/lib/dataGrid/dataGridSearchSplit";
 import { documentViewerFontStyle } from "@/lib/document/documentViewerFontStyle";
@@ -146,9 +148,9 @@ const props = defineProps<{
   collection: string;
   databaseType?: DatabaseType;
   tableMeta?: NonNullable<QueryTab["tableMeta"]>;
+  revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
   /** Tab id; query conditions are cached per tab and restored on remount. */
   stateKey?: string;
-  revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
 }>();
 
 const emit = defineEmits<{ "dismiss-column-reveal": [requestId: number] }>();
@@ -208,12 +210,18 @@ const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize)
 const numericColumnRightAlign = computed(() => settingsStore.editorSettings.numericColumnRightAlign ?? true);
 const colorizeDataGridCellTypes = computed(() => settingsStore.editorSettings.colorizeDataGridCellTypes);
 const showTableForColumnReveal = ref(false);
+
+function finishColumnReveal(requestId: number, outcome: "handled" | "dismissed") {
+  appendDebugLog("debug", "[DBX][mongo-column-reveal:finish]", { requestId, outcome });
+  emit("dismiss-column-reveal", requestId);
+}
+
 const viewMode = computed<ViewMode>({
   get: () => (showTableForColumnReveal.value ? "table" : settingsStore.editorSettings.mongoViewMode),
   set: (value) => {
     showTableForColumnReveal.value = false;
     if (value === "document" && props.revealColumnRequest) {
-      emit("dismiss-column-reveal", props.revealColumnRequest.id);
+      finishColumnReveal(props.revealColumnRequest.id, "dismissed");
     }
     settingsStore.updateEditorSettings({ mongoViewMode: value });
   },
@@ -221,7 +229,10 @@ const viewMode = computed<ViewMode>({
 watch(
   () => props.revealColumnRequest?.id,
   (id) => {
-    if (id !== undefined && viewMode.value === "document") showTableForColumnReveal.value = true;
+    if (id === undefined || documentStoreProviderFor(props.databaseType).kind !== "mongodb") return;
+    const switchToTable = viewMode.value === "document";
+    if (switchToTable) showTableForColumnReveal.value = true;
+    appendDebugLog("debug", "[DBX][mongo-column-reveal:start]", { requestId: id, switchToTable });
   },
   { immediate: true },
 );
@@ -1368,11 +1379,7 @@ async function refreshDocumentQueryCompletions(target: DocumentQueryCompletionTa
 function updateDocumentQueryCompletionPosition(target: DocumentQueryCompletionTarget) {
   const input = documentQueryCompletionInputEl(target);
   if (!input) return;
-  documentQueryCompletionPosition.value = getDataGridConditionSuggestionPosition(input.getBoundingClientRect(), {
-    viewportWidth: window.innerWidth,
-    minWidth: 240,
-    maxWidth: 460,
-  });
+  documentQueryCompletionPosition.value = documentQueryMenuPosition(input.getBoundingClientRect(), window.innerWidth, documentQueryCompletionItems.value);
 }
 
 // Teleported out of the input's box, the menu cannot follow it on its own: the
@@ -3278,11 +3285,11 @@ defineExpose({ focusSearch });
       ref="dataGridRef"
       class="flex-1 min-h-0"
       :result="gridResult"
+      :reveal-column-request="props.revealColumnRequest"
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"
-      :reveal-column-request="props.revealColumnRequest"
-      @column-reveal-handled="(requestId) => emit('dismiss-column-reveal', requestId)"
+      @column-reveal-handled="(requestId) => finishColumnReveal(requestId, 'handled')"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"

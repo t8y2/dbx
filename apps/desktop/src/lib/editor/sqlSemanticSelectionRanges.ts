@@ -465,10 +465,22 @@ export function analyzeSqlSemanticSelectionRanges(doc: string, options: SqlSeman
   const rawTokens = tokenizeSqlSemantic(doc, dialect.id, { squareBracketsAsDelimiters: !bracketQuotedIdentifiers });
   const validationTokens = rawTokens.map((token) => ({ kind: token.kind, text: token.text, normalized: token.normalized, from: token.span.start, to: token.span.end, depth: token.depth, quote: token.quote, closed: token.closed }));
   const tokens = normalizeTokens(doc, rawTokens);
-  const statements: PreparedStatementWindow[] = statementWindows(doc, tokens).filter((statement) => {
-    const statementValidationTokens = validationTokens.filter((token) => token.from >= statement.start && token.to <= statement.end);
-    return validateTokens(doc.slice(statement.start, statement.end), statementValidationTokens);
-  });
+  // Statement windows and raw tokens are both in document order. Walk them
+  // together instead of rescanning every token for every statement, which
+  // made a double-click in a long SQL file take seconds.
+  const statements: PreparedStatementWindow[] = [];
+  let validationStart = 0;
+  for (const statement of statementWindows(doc, tokens)) {
+    while (validationStart < validationTokens.length && validationTokens[validationStart]!.to <= statement.start) {
+      validationStart += 1;
+    }
+    let validationEnd = validationStart;
+    while (validationEnd < validationTokens.length && validationTokens[validationEnd]!.from < statement.end) {
+      validationEnd += 1;
+    }
+    const statementValidationTokens = validationTokens.slice(validationStart, validationEnd).filter((token) => token.from >= statement.start && token.to <= statement.end);
+    if (validateTokens(doc.slice(statement.start, statement.end), statementValidationTokens)) statements.push(statement);
+  }
   const stringContents = statements.flatMap((statement) => statement.tokens.map((token) => stringContentRange(token, statement)).filter((range): range is SemanticSelectionRange => range != null));
   return { doc, statements, stringContents };
 }

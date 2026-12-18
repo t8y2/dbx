@@ -621,7 +621,8 @@ export default withEnglishFallback({
   },
   sqlLibrary: {
     title: "SQL kitabxanası",
-    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX tətbiq verilənlərində saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
+    storageAppData: "tətbiq verilənlərində",
+    storageHelp: "SQL kitabxanasının məzmunu diskdə ayrıca .sql faylları kimi deyil, DBX {appData} saxlanılır.\nFayl sistemində fayllardan istifadə etmək üçün SQL kitabxanasını ixrac edin.",
     unassociated: "Əlaqələndirilməyib",
     deletedConnection: "Əlaqə silinib",
     openInCurrentDatabase: "Cari verilənlər bazasında aç",
@@ -723,6 +724,8 @@ export default withEnglishFallback({
     createDuckDbFile: "DuckDB faylı yarat",
     createSqliteFile: "SQLite verilənlər bazası yarat",
     memoryDatabasePathHint: "Operativ yaddaşda SQLite və ya DuckDB verilənlər bazası yaratmaq üçün :memory: dəyərindən istifadə edin.",
+    duckdbEngine: "Mühərrik versiyası",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 ilə yaradılan verilənlər bazaları 1.x versiyasının aça bilmədiyi 2.0 saxlama formatından istifadə edir; bəzi SQL sintaksisi və standart dəyərlər 1.5.5-dən fərqlidir. Mövcud fayllar oxuna bilər.",
     sqliteCipherKey: "SQLite şifrələmə açarı",
     sqliteCipherKeyPlaceholder: "Şifrələnməmiş SQLite üçün boş saxlayın",
     sqliteExtensions: "SQLite genişlənmələri",
@@ -1592,6 +1595,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "Daxil edilən parollar uyğun gəlmir.",
     expiredPasswordSubmit: "Parolu yenilə və qoşul",
     expiredPasswordSubmitting: "Parol yenilənir...",
+    agentStartupTrustDirHint:
+      "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",
@@ -2020,6 +2025,9 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    duplicateColumnTitle: "Təkrarlanan sütun adları",
+    duplicateColumnDisplay: "Yalnız başlıqlar dəyişib",
+    duplicateColumnHint: "“{name}” sütun adı təkrarlanır. AS ilə fərqli ad verin.",
     savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",
@@ -8843,7 +8851,7 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Ağıllı mövqe",
     completionTriggerModePositionalDescription: "Cari SQL sintaksisi mövqeyinə əsasən namizədləri avtomatik göstər.",
     sqlSemanticDiagnosticsEnabled: "SQL semantik diaqnostikası",
-    sqlSemanticDiagnosticsEnabledDescription: "Aktiv olduqda redaktor naməlum cədvəl və sütunlar kimi semantik problemləri bildirir. Böyük SQL üçün təhlili və metaverilən yoxlamalarını azaltmaq məqsədilə deaktiv edin.",
+    sqlSemanticDiagnosticsEnabledDescription: "Standart olaraq yalnız təkrarlanan nəticə sütunu adları yerli yoxlanır. Naməlum cədvəl və sütunları da yoxlamaq üçün söndürüb yenidən yandırın. Yalnız yerli yoxlamalara qayıtmaq üçün standart parametrləri bərpa edin.",
     confirmDangerousSqlExecution: "Təhlükəli əməliyyatlardan əvvəl təsdiq et",
     confirmDangerousSqlExecutionDescription: "Deaktiv olduqda təhlükəli SQL əmrləri, cədvəl sətirlərinin və ya sənədlərin silinməsi xəbərdarlıq dialoqu olmadan icra olunur.",
     blockDdlExecution: "İnteraktiv DDL icrasını blokla (səhv qoruması)",

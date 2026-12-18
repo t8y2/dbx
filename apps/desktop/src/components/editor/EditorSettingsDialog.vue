@@ -85,6 +85,7 @@ import {
   normalizeDuckDbWorkerMaxProcesses,
   normalizeAiEnv,
   normalizeAiHeaders,
+  aiConfigRequiresApiKey,
   getAiProviderPreset,
   getAiProviderPresetId,
   getAiProviderPresetDefaultEndpoint,
@@ -4677,8 +4678,7 @@ async function refreshAppSupportInfo() {
       ...new Set(
         settingsStore.aiConfigs
           .filter((config) => {
-            const preset = getAiProviderPreset(config.provider, config.endpoint);
-            return config.endpoint.trim() && config.model.trim() && (!preset.requiresApiKey || config.apiKey.trim());
+            return config.endpoint.trim() && config.model.trim() && (!aiConfigRequiresApiKey(config.provider, config.endpoint) || config.apiKey.trim());
           })
           .map((config) => getAiProviderPreset(config.provider, config.endpoint).label),
       ),
@@ -7817,7 +7817,7 @@ const aiEditCliEnvRows = computed(() => {
 watch(aiIsCliProvider, (isCliProvider) => {
   if (isCliProvider) void ensureCliMcpStatus();
 });
-const aiRequiresApiKey = computed(() => selectedAiProviderPreset.value.requiresApiKey);
+const aiRequiresApiKey = computed(() => aiConfigRequiresApiKey(aiEditProvider.value, aiEditEndpoint.value));
 const aiUsesConfigurableAnthropicAuth = computed(() => aiEditProvider.value === "claude" || aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiUsesCompatibleAnthropicApi = computed(() => aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiSupportsAuthMethod = computed(() => aiUsesConfigurableAnthropicAuth.value);
@@ -8191,6 +8191,20 @@ async function aiSaveConfig() {
     toast(aiHeadersValidationError.value, 3000);
     return;
   }
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) {
+    const raw = "[network] Endpoint is required";
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText(raw);
+    toast(aiTestErrorPresentationOf(raw, (key) => t(key)).summary || "Endpoint is required", 4000);
+    return;
+  }
+  if (!aiIsCliProvider.value && aiRequiresApiKey.value && !aiEditApiKey.value.trim()) {
+    const raw = "[auth] API key is required";
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText(raw);
+    toast(aiTestErrorPresentationOf(raw, (key) => t(key)).summary || "API key is required", 4000);
+    return;
+  }
 
   const editConfig = currentAiEditConfig();
   const config: AiConfigItem = {
@@ -8411,7 +8425,14 @@ async function aiImportMagpieConfigs() {
 }
 
 async function aiTestConn() {
-  if ((aiRequiresApiKey.value && !aiEditApiKey.value.trim()) || (!aiIsCliProvider.value && !aiEditEndpoint.value.trim())) return;
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) return;
+  if (!aiIsCliProvider.value && aiRequiresApiKey.value && !aiEditApiKey.value.trim()) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText("[auth] API key is required");
+    return;
+  }
   if (aiHeadersValidationError.value) {
     aiTestResult.value = "error";
     aiTestError.value = aiHeadersValidationError.value;
@@ -15364,7 +15385,7 @@ LIMIT 100;</pre>
           </template>
           <template v-else>
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (aiRequiresApiKey && !aiEditApiKey?.trim()) || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
+              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
                 <Loader2 v-if="aiTesting" class="h-3 w-3 animate-spin mr-1" />
                 {{ t("connection.test") }}
               </Button>

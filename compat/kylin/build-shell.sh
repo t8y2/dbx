@@ -22,7 +22,7 @@ case "$target_arch" in
   *) echo "unsupported arch: $target_arch (expected amd64 or aarch64)" >&2; exit 2 ;;
 esac
 
-mkdir -p "$(dirname "$output")"
+mkdir -p "$repo_root/out" "$(dirname "$output")"
 
 docker run --rm \
   -v "$repo_root:/w" \
@@ -49,6 +49,7 @@ docker run --rm \
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.88.0 >/dev/null
     . "$HOME/.cargo/env"
     cd compat/kylin/shell
+    cargo test --release --locked
     cargo build --release --locked
     cp target/release/dbx-desktop "/w/out/dbx-desktop.$TARGET_ARCH"
 
@@ -70,7 +71,8 @@ docker run --rm \
     fi
   '
 
-if [ "$(cd "$(dirname "$repo_root/out/dbx-desktop.$target_arch")" && pwd)/$(basename "$repo_root/out/dbx-desktop.$target_arch")" != "$(cd "$(dirname "$output")" && pwd)/$(basename "$output")" ]; then
-  mv -f "$repo_root/out/dbx-desktop.$target_arch" "$output"
+built="$repo_root/out/dbx-desktop.$target_arch"
+if [[ ! "$built" -ef "$output" ]]; then
+  mv -f "$built" "$output"
 fi
 echo "外壳已生成：$output"

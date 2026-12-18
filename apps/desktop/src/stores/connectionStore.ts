@@ -1,3 +1,4 @@
+import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
 import type { SqlFilePreview } from "@/lib/backend/api";
@@ -12739,44 +12740,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return path.replace(/[^\\/]+$/, credentialsFile);
   }
 
-  // WebKitGTK can collect a detached file input while the native picker is
-  // still open. Keep it mounted until change/cancel. Older WebKit versions
-  // can omit cancel, so retire any abandoned picker on the next attempt.
-  let cancelImportPicker: (() => void) | undefined;
-
-  function pickImportFiles(accept: string, multiple = false): Promise<File[]> {
-    cancelImportPicker?.();
-    return new Promise((resolve, reject) => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.hidden = true;
-      input.accept = accept;
-      input.multiple = multiple;
-      const cleanup = () => {
-        input.remove();
-        if (cancelImportPicker === cancel) cancelImportPicker = undefined;
-      };
-      const cancel = () => {
-        cleanup();
-        resolve([]);
-      };
-      input.addEventListener("cancel", cancel, { once: true });
-      input.onchange = () => {
-        const files = Array.from(input.files ?? []);
-        cleanup();
-        resolve(files);
-      };
-      cancelImportPicker = cancel;
-      document.body.appendChild(input);
-      try {
-        // Stay in the original user gesture, before any asynchronous imports.
-        input.click();
-      } catch (error) {
-        cleanup();
-        reject(error);
-      }
-    });
-  }
+  const { pick: pickImportFiles } = createBrowserFilePicker();
 
   async function readDbeaverImportFile(): Promise<{ content: string; encrypted: boolean } | null> {
     let dataSources: string;

@@ -102,6 +102,7 @@ import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as o
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { applyConnectionMultiSelection, applyTreeNodeSelection, connectionMultiSelectionAfterToggle } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupConnectionCounts, connectionGroupCountLabel } from "@/lib/sidebar/connectionGroupCounts";
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
@@ -818,6 +819,8 @@ const groupConnectionIds = computed(() => {
   const projectedConnectionIds = sidebarTreeContext?.getProjectedConnectionIds?.();
   return projectedConnectionIds ? ids.filter((id) => projectedConnectionIds.has(id)) : ids;
 });
+
+const groupConnectionCounts = computed(() => connectionGroupConnectionCounts(groupConnectionIds.value, connectionStore.connectedIds));
 
 const connectionGroupSelectionState = computed<"none" | "partial" | "all">(() => {
   const ids = groupConnectionIds.value;
@@ -1859,8 +1862,13 @@ function onKeydown(event: KeyboardEvent) {
                 ><template v-if="node.valid === false"> · INVALID</template></template
               ><template v-else>{{ visibleLabel(node) }}</template></span
             >
-            <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
-              {{ groupConnectionIds.length }}
+            <span
+              v-if="showGroupConnectionCount && !isRenamingGroup"
+              data-sidebar-group-connection-count
+              class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums"
+              :title="t('connectionGroup.connectionCount', { connected: groupConnectionCounts.connected, total: groupConnectionCounts.total })"
+            >
+              {{ connectionGroupCountLabel(groupConnectionCounts) }}
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span

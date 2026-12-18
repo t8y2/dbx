@@ -146,7 +146,7 @@ import { formatSidebarObjectStorage, sidebarTableStorageScopes, supportsSidebarT
 import { sidebarScrollbarGeometry as calculateSidebarScrollbarGeometry } from "@/lib/sidebar/sidebarScrollbar";
 import { captureSidebarTreeScrollSnapshot, isSidebarVirtualScrollerReady, resolveSidebarTreeRestoredScrollTop, type SidebarTreeScrollSnapshot } from "@/lib/sidebar/sidebarTreeScrollAnchor";
 import { createSidebarLayoutMonitor, type SidebarExpandedConnectionInfo } from "@/lib/sidebar/sidebarLayoutMonitor";
-import { disconnectSidebarConnections } from "@/lib/sidebar/sidebarConnectionDisconnect";
+import { disconnectSidebarConnections, sidebarDisconnectToast } from "@/lib/sidebar/sidebarConnectionDisconnect";
 import { compileSearchRegex } from "@/lib/common/searchPattern";
 import type { ObjectDependencyTarget, ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
@@ -337,14 +337,8 @@ async function disconnectAllActiveConnections() {
   isDisconnectingAllActiveConnections.value = true;
   try {
     const result = await disconnectSidebarConnections(connectionIds, (connectionId) => store.disconnect(connectionId));
-    if (!result.failed) {
-      toast(t("connection.disconnectedSelected", { count: connectionIds.length }), 2000);
-    } else if (result.succeeded > 0) {
-      toast(t("connection.disconnectSelectedPartial", { succeeded: result.succeeded, failed: result.failed }), 5000);
-    } else {
-      const message = result.firstError instanceof Error ? result.firstError.message : String(result.firstError);
-      toast(t("connection.saveFailed", { message }), 5000);
-    }
+    const message = sidebarDisconnectToast(result, connectionIds.length, (connectionId) => store.getConfig(connectionId)?.name || connectionId);
+    toast(t(message.key, message.values), message.timeout);
   } finally {
     isDisconnectingAllActiveConnections.value = false;
     if (store.connectedIds.size === 0) showConnectedConnectionsOnly.value = false;
@@ -3372,11 +3366,8 @@ function requestSelectedConnectionDisconnect(): boolean {
   if (connectedTargets.length > 0) {
     const connectionIds = connectedTargets.map((target) => target.connectionId);
     void disconnectSidebarConnections(connectionIds, (connectionId) => store.disconnect(connectionId)).then((result) => {
-      if (result.succeeded > 0 && result.failed === 0) {
-        toast(connectionIds.length > 1 ? t("connection.disconnectedSelected", { count: connectionIds.length }) : t("connection.disconnected"), 2000);
-      } else if (result.failed > 0) {
-        toast(t("connection.disconnectSelectedPartial", { succeeded: result.succeeded, failed: result.failed }), 5000);
-      }
+      const message = sidebarDisconnectToast(result, connectionIds.length, (connectionId) => store.getConfig(connectionId)?.name || connectionId);
+      toast(t(message.key, message.values), message.timeout);
     });
     return true;
   }

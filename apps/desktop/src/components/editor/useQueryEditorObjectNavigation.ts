@@ -147,7 +147,7 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
         const completionOptions = completionMetadata.sqlCompletionDialectOptions?.();
         const statement = resolveSqlStatementWindow(doc, pos, currentView.state, dialectId, completionOptions?.parameterOptions);
         if (statement.to - statement.from <= MAX_ALIAS_HIGHLIGHT_SQL_LENGTH) {
-          const groups = sqlAliasHighlightGroups(doc.slice(statement.from, statement.to), { databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect });
+          const groups = sqlAliasHighlightGroups(doc.slice(statement.from, statement.to), { databaseType: props.databaseType, dialect: props.databaseType ? undefined : props.dialect, parameterOptions: completionOptions?.parameterOptions });
           const offset = pos - statement.from;
           const alias = groups.find((group) => group.qualifiers.some((qualifier) => qualifier.start <= offset && offset <= qualifier.end));
           if (alias) {

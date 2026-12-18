@@ -10,6 +10,15 @@ function groupByDeclaration(sql: string, groups: SqlAliasHighlightGroup[]): Map<
 }
 
 describe("sqlAliasHighlightGroups", () => {
+  it("keeps alias references after enabled MyBatis parameters distinct from MySQL hash comments", () => {
+    const sql = "SELECT u.id FROM users u WHERE u.id = #{工厂编号} AND u.active = 1 # u.ignored\nLIMIT 100";
+    const enabled = sqlAliasHighlightGroups(sql, { databaseType: "mysql", parameterOptions: { enabledSyntaxes: ["mybatis"] } });
+    const disabled = sqlAliasHighlightGroups(sql, { databaseType: "mysql", parameterOptions: { enabledSyntaxes: [] } });
+
+    expect(spanTexts(sql, enabled[0].references)).toEqual(["u.id", "u.id", "u.active"]);
+    expect(spanTexts(sql, disabled[0].references)).toEqual(["u.id", "u.id"]);
+  });
+
   it("highlights an alias declaration, qualifiers, and qualified references", () => {
     const sql = "SELECT u.id, o.amount FROM users u JOIN orders o ON o.user_id = u.id";
     const groups = groupByDeclaration(sql, sqlAliasHighlightGroups(sql));

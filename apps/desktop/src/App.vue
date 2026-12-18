@@ -400,6 +400,7 @@ const {
   showUpdateDialog,
   isDownloadingUpdate,
   downloadProgress,
+  downloadRoute,
   downloadVersion,
   updateDownloaded,
   updateDownloadedVersion,
@@ -6234,7 +6235,7 @@ onUnmounted(() => {
                 @mousedown="rememberSidebarSearchSurface"
                 @focusin="rememberSidebarSearchSurface"
               />
-              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 overflow-hidden border-t bg-background" />
+              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 [contain:inline-size] overflow-hidden border-t bg-background" />
             </div>
           </SidebarReveal>
 
@@ -6726,6 +6727,7 @@ onUnmounted(() => {
           :update-download-source="settingsStore.editorSettings.updateDownloadSource"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
+          :download-route="downloadRoute"
           :download-version="downloadVersion"
           :update-downloaded="updateDownloaded"
           :update-downloaded-version="updateDownloadedVersion"

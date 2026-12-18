@@ -48,6 +48,7 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { catalogDatabaseOptionsKey, databaseAfterCatalogChange, normalizedQueryTabCatalog, queryCatalogSelectorVisible, selectedQueryCatalogName, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
@@ -230,10 +231,12 @@ watch(toolbarTier, () => {
   void nextTick(scheduleToolbarMeasurement);
 });
 
-// The visible control set also changes with connection type and transaction
-// state; re-measure when those do.
+// The visible control set also changes with the active tab (query/data/object
+// pages, renamed/titled tabs and different transaction contexts), connection
+// type and transaction state; re-measure when those do. Switching tabs with the
+// same connection previously left the expanded tier in place until a resize.
 watch(
-  () => [props.activeConnection?.id, props.activeConnection?.db_type, props.txnSessionId, props.activeTab.isExecuting, props.activeTab.isExplaining] as const,
+  () => [props.activeTab.id, props.activeTab.mode, props.activeConnection?.id, props.activeConnection?.db_type, props.txnSessionId, props.activeTab.isExecuting, props.activeTab.isExplaining] as const,
   () => {
     void nextTick(scheduleToolbarMeasurement);
   },
@@ -422,7 +425,7 @@ const supportsSqlSemanticDiagnosticsToggle = computed(() => {
 });
 function toggleSqlSemanticDiagnostics() {
   settingsStore.updateEditorSettings({
-    sqlSemanticDiagnosticsMode: sqlSemanticDiagnosticsEnabled.value ? "disabled" : "enabled",
+    sqlSemanticDiagnosticsMode: sqlDiagnosticsModeForSwitch(!sqlSemanticDiagnosticsEnabled.value),
   });
 }
 const insertValueHintsEnabled = computed(() => settingsStore.editorSettings.showInsertValueHints);

@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "dbx"
-version = "0.6.81"
+version = "0.6.83"
 dependencies = [
  "anyhow",
  "axum",
@@ -2232,6 +2232,7 @@ dependencies = [
  "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-sys 0.61.2",
+ "winreg",
  "wl-clipboard-rs",
  "wry",
  "x11rb",
@@ -2258,7 +2259,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-cli"
-version = "0.4.152"
+version = "0.4.154"
 dependencies = [
  "async-trait",
  "dbx-core",
@@ -2612,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-mcp"
-version = "0.4.152"
+version = "0.4.154"
 dependencies = [
  "async-trait",
  "axum",
@@ -2799,7 +2800,7 @@ dependencies = [
 
 [[package]]
 name = "dbx-web"
-version = "0.6.81"
+version = "0.6.83"
 dependencies = [
  "aes-gcm 0.10.3",
  "argon2",
@@ -5963,7 +5964,7 @@ dependencies = [
 [[package]]
 name = "mysql-common-derive"
 version = "0.32.2"
-source = "git+https://github.com/t8y2/rust_mysql_common.git?rev=47740d85a8277167a5717afac785d37b46a36296#47740d85a8277167a5717afac785d37b46a36296"
+source = "git+https://github.com/zipg/rust_mysql_common.git?rev=1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990#1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990"
 dependencies = [
  "darling 0.23.0",
  "heck 0.5.0",
@@ -6009,7 +6010,7 @@ dependencies = [
 [[package]]
 name = "mysql_common"
 version = "0.38.0"
-source = "git+https://github.com/t8y2/rust_mysql_common.git?rev=47740d85a8277167a5717afac785d37b46a36296#47740d85a8277167a5717afac785d37b46a36296"
+source = "git+https://github.com/zipg/rust_mysql_common.git?rev=1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990#1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990"
 dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.1",

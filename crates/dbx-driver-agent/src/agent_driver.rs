@@ -107,8 +107,12 @@ impl AgentRuntimeClient {
         startup: Option<&StartupCleanupGuard>,
     ) -> Result<Arc<Self>, String> {
         let ReadyAgentProcess { child, stdin, stdout, stderr_tail, startup_exit } = match deadline {
-            Some(deadline) => spawn_ready_agent_process_before(&launch, deadline, startup).await?,
-            None => spawn_ready_agent_process(&launch).await?,
+            Some(deadline) => spawn_ready_agent_process_before(&launch, deadline, startup)
+                .await
+                .map_err(|error| with_agent_startup_trust_hint(error, &launch))?,
+            None => spawn_ready_agent_process(&launch)
+                .await
+                .map_err(|error| with_agent_startup_trust_hint(error, &launch))?,
         };
 
         let runtime = Arc::new(Self {
@@ -1140,6 +1144,9 @@ fn fail_pending_requests(pending: &Arc<Mutex<HashMap<u64, PendingAgentResponse>>
 }
 
 pub const AGENT_PROTOCOL_VERSION: u32 = 2;
+/// Internal marker appended to startup failures that security software may cause.
+/// Desktop clients strip it and render a localized hint with the directory path.
+pub const AGENT_STARTUP_TRUST_DIR_MARKER: &str = "DBX_AGENT_STARTUP_TRUST_DIR:";
 const RPC_TIMEOUT_SECS: u64 = 30;
 const STARTUP_TIMEOUT_SECS: u64 = 15;
 const STDERR_TAIL_LINES: usize = 20;
@@ -4483,6 +4490,39 @@ fn format_agent_startup_error(base: &str, child: &mut Child, stderr_tail: &Arc<M
     format_agent_process_error(base, child_exit_status_after_short_wait(child), &stderr_tail_snapshot(stderr_tail))
 }
 
+/// Startup failures that can be caused by security software scanning, blocking,
+/// or quarantining the agent runtime/driver files while the process is launched.
+fn is_agent_startup_interference_error(error: &str) -> bool {
+    // Errors that already carry stderr have concrete JVM/driver diagnostics and keep their own hint.
+    if error.contains("recent stderr:") {
+        return false;
+    }
+    if error.contains("Agent startup timed out") || error.contains("Failed to spawn agent process") {
+        return true;
+    }
+    // A silent exit before the ready line has no JVM/driver diagnostics to show.
+    error.contains("Failed to read startup line from agent: end of stream")
+}
+
+/// Launch specs resolved from AgentManager keep their files under `<agents_dir>/drivers/<key>`.
+fn agent_store_dir_for_launch(launch: &AgentLaunchSpec) -> Option<PathBuf> {
+    let drivers_dir = launch.working_dir.as_deref()?.parent()?;
+    if drivers_dir.file_name()? != "drivers" {
+        return None;
+    }
+    drivers_dir.parent().map(Path::to_path_buf)
+}
+
+pub(crate) fn with_agent_startup_trust_hint(error: String, launch: &AgentLaunchSpec) -> String {
+    if error.contains(AGENT_STARTUP_TRUST_DIR_MARKER) || !is_agent_startup_interference_error(&error) {
+        return error;
+    }
+    let Some(agent_dir) = agent_store_dir_for_launch(launch) else {
+        return error;
+    };
+    format!("{error}\n{AGENT_STARTUP_TRUST_DIR_MARKER}{}", agent_dir.display())
+}
+
 impl AgentDriverClient {
     #[cfg(any(test, feature = "test-support"))]
     pub fn test_stub() -> Self {
@@ -4541,12 +4581,13 @@ mod tests {
         format_agent_startup_error, is_agent_rpc_response_error, is_retryable_agent_startup_error,
         is_unsupported_handshake_error, legacy_agent_call_error, mongo_collection_params, mongo_database_params,
         mongo_document_id_params, parse_agent_java_opts, read_agent_json_response, read_agent_line,
-        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties, AgentCallError,
-        AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext, AgentErrorStage, AgentHandshake,
-        AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome, AgentRuntimeClient,
-        AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams, AgentTableReadStartParams,
-        MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
-        AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties,
+        with_agent_startup_trust_hint, AgentCallError, AgentCapability, AgentDriverClient, AgentErrorCategory,
+        AgentErrorContext, AgentErrorStage, AgentHandshake, AgentKvMethod, AgentLaunchSpec, AgentMethod,
+        AgentOperationOutcome, AgentRuntimeClient, AgentSessionDisposition, AgentTableReadCloseParams,
+        AgentTableReadPageParams, AgentTableReadStartParams, MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE,
+        AGENT_PROTOCOL_VERSION, AGENT_STARTUP_TRUST_DIR_MARKER, AGENT_STDOUT_NOISE_SAMPLE_CHARS,
+        MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
     };
     use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
     use std::io::Cursor;
@@ -5452,6 +5493,51 @@ for line in sys.stdin:
         assert!(message.contains("Agent requires Java 21"));
         assert!(message.contains("details: Failed to read startup line from agent: end of stream"));
         assert!(message.contains("UnsupportedClassVersionError"));
+    }
+
+    #[test]
+    fn startup_interference_errors_carry_the_agent_store_dir_for_trust_hints() {
+        let store = std::env::temp_dir().join("dbx-startup-trust-hint-test").join("agents");
+        let launch = AgentLaunchSpec::java_jar(
+            store.join("jre-21").join("bin").join("java"),
+            store.join("drivers").join("mongodb").join("agent.jar"),
+        );
+        let expected_marker = format!("{AGENT_STARTUP_TRUST_DIR_MARKER}{}", store.display());
+
+        let timeout = with_agent_startup_trust_hint("Agent startup timed out (15s)".to_string(), &launch);
+        assert!(timeout.starts_with("Agent startup timed out (15s)\n"));
+        assert!(timeout.ends_with(&expected_marker), "unexpected message: {timeout}");
+
+        let spawn_failure =
+            with_agent_startup_trust_hint("Failed to spawn agent process java: Access is denied".to_string(), &launch);
+        assert!(spawn_failure.ends_with(&expected_marker), "unexpected message: {spawn_failure}");
+
+        let silent_exit =
+            with_agent_startup_trust_hint("Failed to read startup line from agent: end of stream".to_string(), &launch);
+        assert!(silent_exit.ends_with(&expected_marker), "unexpected message: {silent_exit}");
+
+        // Adding the hint twice must stay idempotent.
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &launch), timeout);
+    }
+
+    #[test]
+    fn startup_trust_hint_skips_diagnosed_and_non_agent_store_launches() {
+        let store = std::env::temp_dir().join("dbx-startup-trust-hint-skipped").join("agents");
+        let launch = AgentLaunchSpec::java_jar(
+            store.join("jre-21").join("bin").join("java"),
+            store.join("drivers").join("mongodb").join("agent.jar"),
+        );
+        let diagnosed = "Agent requires Java 21, but DBX started it with an older Java runtime.";
+        assert_eq!(with_agent_startup_trust_hint(diagnosed.to_string(), &launch), diagnosed);
+
+        let with_stderr = "Agent startup timed out (15s). recent stderr:\njava.lang.OutOfMemoryError";
+        assert_eq!(with_agent_startup_trust_hint(with_stderr.to_string(), &launch), with_stderr);
+
+        let timeout = "Agent startup timed out (15s)".to_string();
+        let arbitrary = AgentLaunchSpec::new("python").with_working_dir(store.join("scripts"));
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &arbitrary), timeout);
+        let no_working_dir = AgentLaunchSpec::new("python");
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &no_working_dir), timeout);
     }
 
     #[test]

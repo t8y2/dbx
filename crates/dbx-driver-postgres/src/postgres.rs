@@ -9091,34 +9091,53 @@ pub async fn get_custom_type_details(pool: &Pool, schema: &str, name: &str) -> R
     })
 }
 
-/// Row/size estimates for the object browser, per schema.
-///
-/// `pg_class.reltuples` only moves when ANALYZE (or autovacuum) rewrites it, so a
-/// table that was written to — or never analyzed at all — keeps reporting its
-/// last known count, often `0` (#10461). `pg_stat_user_tables.n_live_tup` is the
-/// statistics collector's live estimate: it tracks DML within seconds and still
-/// avoids a `COUNT(*)` scan, which is what the UI promises in its column hint.
-///
-/// A zero `n_live_tup` only carries information when the collector has actually
-/// observed DML on the table (`n_tup_ins/upd/del`): after `pg_stat_reset()`, an
-/// import that bypasses the collector, or `pg_upgrade`, the entry reports zeros
-/// while a recent ANALYZE left a perfectly good `reltuples` behind — trusting the
-/// zero masked that count and showed a populated table as `0` rows (#11072).
-/// When no DML was observed, fall back to `reltuples` instead.
-const POSTGRES_OBJECT_STATISTICS_SQL: &str = "SELECT c.relname, \
-        GREATEST(CASE WHEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) > 0 \
-        THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END, 0)::pg_catalog.int8 AS estimated_rows, \
-        pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes \
- FROM pg_catalog.pg_class c \
- JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
- LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid \
- WHERE n.nspname = $1 AND c.relkind IN ('r','m','f','p') \
+/// Only leaf partitions receive DML. Follow their OIDs across schemas and sum
+/// each leaf once per ancestor, even when an intermediate parent was analyzed.
+/// Prefer live counts (#10461), but an UPDATE after a stats reset leaves the
+/// live count at zero (#11072). Only trust a zero after deletes when ANALYZE
+/// established a baseline since the last reset. Neither the old reltuples nor
+/// post-reset insert/delete counters bound the number of pre-reset rows.
+const POSTGRES_OBJECT_STATISTICS_SQL: &str = "
+ WITH RECURSIVE targets AS (
+     SELECT c.oid, c.relname, c.relkind, c.reltuples
+     FROM pg_catalog.pg_class c
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $1 AND c.relkind IN ('r','m','f','p')
+ ), tree AS (
+     SELECT oid AS root, oid, relkind, reltuples FROM targets
+     UNION ALL
+     SELECT t.root, c.oid, c.relkind, c.reltuples
+     FROM tree t
+     JOIN pg_catalog.pg_inherits i ON i.inhparent = t.oid
+     JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+     WHERE t.relkind = 'p'
+ ), leaves AS (
+     SELECT t.root, CASE
+         WHEN s.n_live_tup > 0 THEN s.n_live_tup
+         WHEN s.n_tup_del > 0 AND (s.last_analyze IS NOT NULL OR s.last_autoanalyze IS NOT NULL) THEN 0
+         WHEN t.reltuples > 0 THEN t.reltuples::pg_catalog.int8
+         WHEN t.relkind <> 'f' AND pg_catalog.pg_relation_size(t.oid) = 0 THEN 0
+     END AS estimate
+     FROM tree t
+     LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = t.oid
+     WHERE t.relkind <> 'p'
+ ), totals AS (
+     SELECT root, CASE WHEN bool_and(estimate IS NOT NULL) THEN sum(estimate)::pg_catalog.int8 END AS estimate
+     FROM leaves GROUP BY root
+ )
+ SELECT c.relname, CASE
+            WHEN t.root IS NULL THEN 0
+            WHEN t.estimate IS NULL AND c.reltuples > 0 THEN c.reltuples::pg_catalog.int8
+            ELSE t.estimate
+        END AS estimated_rows,
+        pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes
+ FROM targets c LEFT JOIN totals t ON t.root = c.oid
  ORDER BY c.relname";
 
 /// Some Postgres-compatible engines do not expose `pg_stat_user_tables`; fall
 /// back to the ANALYZE-time estimate rather than dropping the columns entirely.
 const POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL: &str = "SELECT c.relname, \
-        GREATEST(c.reltuples, 0)::pg_catalog.int8 AS estimated_rows, \
+        CASE WHEN c.reltuples >= 0 THEN c.reltuples::pg_catalog.int8 END AS estimated_rows, \
         pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes \
  FROM pg_catalog.pg_class c \
  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -14686,19 +14705,18 @@ cat >&3"#,
             .unwrap_or(false)
     }
 
-    async fn start_docker_postgres() -> Option<DockerPostgres> {
+    async fn start_docker_postgres() -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image("postgres:16-alpine", &[]).await
     }
 
     #[tokio::test]
     async fn postgres_temporal_values_follow_server_timezone_and_preserve_grid_write_text() {
-        let Some(container) =
+        let Some((container, pool)) =
             start_docker_postgres_image_with_postgres_args("postgres:16-alpine", &[], &["-c", "timezone=Etc/GMT-12"])
                 .await
         else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let client = pool.get().await.expect("checkout postgres");
 
         let timezone: String = client.query_one("SHOW timezone", &[]).await.unwrap().get(0);
@@ -14734,11 +14752,11 @@ cat >&3"#,
 
     // PostgreSQL 9.3 (pre-pg_sequence/pg_sequence_last_value) only ships an
     // amd64 image, so Apple Silicon hosts need explicit emulation.
-    async fn start_docker_postgres_9_3() -> Option<DockerPostgres> {
+    async fn start_docker_postgres_9_3() -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image("postgres:9.3", &["--platform", "linux/amd64"]).await
     }
 
-    async fn start_docker_postgres_image(image: &str, extra_args: &[&str]) -> Option<DockerPostgres> {
+    async fn start_docker_postgres_image(image: &str, extra_args: &[&str]) -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image_with_postgres_args(image, extra_args, &[]).await
     }
 
@@ -14746,7 +14764,7 @@ cat >&3"#,
         image: &str,
         extra_args: &[&str],
         postgres_args: &[&str],
-    ) -> Option<DockerPostgres> {
+    ) -> Option<(DockerPostgres, Pool)> {
         if !docker_ready() {
             eprintln!("skipping docker-backed postgres test because Docker is unavailable");
             return None;
@@ -14812,11 +14830,10 @@ cat >&3"#,
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
-            match connect(&container.url(), Duration::from_secs(2)).await {
-                Ok(pool) => {
-                    drop(pool);
-                    return Some(container);
-                }
+            // Hand the verified connection to the test. Dropping a disposable
+            // probe and immediately reopening the Docker relay can hit 57P03.
+            match connect(&container.url(), Duration::from_secs(5)).await {
+                Ok(pool) => return Some((container, pool)),
                 Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(500)).await,
                 Err(error) => {
                     let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
@@ -14833,10 +14850,9 @@ cat >&3"#,
         // the grid used to write `"etl"."t_df_batch"` and fail with 42P01 (#14330).
         // The lookup must recover the stored spelling and report it, because the
         // frontend then targets it for every generated UPDATE/DELETE.
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         execute_query(&pool, "CREATE SCHEMA \"ETL\"").await.expect("create schema");
         execute_query(
             &pool,
@@ -14856,10 +14872,9 @@ cat >&3"#,
 
     #[tokio::test]
     async fn postgres_dml_returning_preserves_result_rows() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
 
         execute_query(&pool, "CREATE TABLE dml_returning (id integer PRIMARY KEY, name text NOT NULL)")
             .await
@@ -17736,11 +17751,10 @@ cat >&3"#,
 
     #[tokio::test]
     async fn list_sequences_falls_back_on_postgres_9_without_pg_sequence_catalog() {
-        let Some(container) = start_docker_postgres_9_3().await else {
+        let Some((_container, pool)) = start_docker_postgres_9_3().await else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.3");
         execute_query(&pool, "CREATE SEQUENCE demo_seq START 5").await.expect("create sequence");
         execute_query(&pool, "SELECT nextval('demo_seq')").await.expect("advance sequence");
 
@@ -17758,11 +17772,12 @@ cat >&3"#,
     /// object list must still load instead of returning a catalog error (#15965).
     #[tokio::test]
     async fn list_objects_works_on_postgres_9_4_without_timestamp_catalog_helpers() {
-        let Some(container) = start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await else {
+        let Some((_container, pool)) =
+            start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await
+        else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.4");
         execute_query(&pool, "CREATE TABLE legacy_objects (id integer PRIMARY KEY)").await.expect("create table");
         execute_query(&pool, "CREATE FUNCTION legacy_double(integer) RETURNS integer AS 'SELECT $1 * 2' LANGUAGE sql")
             .await
@@ -17791,10 +17806,9 @@ cat >&3"#,
     /// quoted schema names, and empty-schema `search_path` lookups (#16819).
     #[tokio::test]
     async fn concat_free_object_and_relation_metadata_queries_work_against_real_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let client = checkout_postgres_client(&pool, None, Duration::from_secs(5)).await.expect("checkout client");
         client
             .batch_execute(
@@ -17861,10 +17875,9 @@ cat >&3"#,
     /// on a modern server.
     #[tokio::test]
     async fn list_objects_reads_timestamps_on_modern_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         execute_query(&pool, "CREATE TABLE timestamped_objects (id integer)").await.expect("create table");
 
         let objects = list_objects(&pool, "public", true, false, false).await.expect("list_objects");
@@ -17887,10 +17900,9 @@ cat >&3"#,
 
     #[tokio::test]
     async fn compat_column_fallback_preserves_visible_comments_with_restricted_catalogs() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((container, admin)) = start_docker_postgres().await else {
             return;
         };
-        let admin = connect(&container.url(), Duration::from_secs(5)).await.unwrap();
         let client = admin.get().await.unwrap();
         client
             .batch_execute(
@@ -17925,11 +17937,10 @@ cat >&3"#,
 
     #[tokio::test]
     async fn postgres_column_metadata_query_returns_enum_values_against_real_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let schema = format!("dbx_enum_meta_{}", std::process::id());
         let schema_ident = format!("\"{}\"", schema.replace('\"', "\"\""));
         let table = format!("{schema_ident}.orders");
@@ -18266,10 +18277,9 @@ cat >&3"#,
     async fn postgres_schema_context_keeps_builtin_types_over_selected_schema() {
         // #16810: a table named `date` in the selected schema must not shadow
         // the built-in type once DBX switches the search_path.
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
     }
 
@@ -20301,21 +20311,79 @@ cat >&3"#,
         assert_eq!(parse_pg_partition_bound("FOR VALUES INTO (1)"), None);
     }
 
+    #[tokio::test]
+    #[ignore = "requires writable PostgreSQL 15+ with pg_stat_reset_single_table_counters privileges"]
+    async fn object_statistics_distinguishes_missing_counts_and_sums_partition_leaves() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect(&url, Duration::from_secs(5)).await.unwrap();
+        let client = pool.get().await.unwrap();
+        let schema = format!("dbx_stats_{}", std::process::id());
+        client
+            .batch_execute(&format!(
+                "CREATE SCHEMA {schema};
+                 CREATE TABLE {schema}.orders (id int) PARTITION BY RANGE (id);
+                 CREATE TABLE {schema}.recent PARTITION OF {schema}.orders FOR VALUES FROM (1) TO (100)
+                     PARTITION BY LIST (id);
+                 CREATE TABLE {schema}.leaf PARTITION OF {schema}.recent DEFAULT;
+                 CREATE TABLE {schema}.archive PARTITION OF {schema}.orders DEFAULT;
+                 INSERT INTO {schema}.orders SELECT generate_series(1,391);
+                 CREATE TABLE {schema}.updated AS SELECT generate_series(1,42) AS id;
+                 CREATE TABLE {schema}.unknown AS SELECT generate_series(1,2) AS id;
+                 CREATE TABLE {schema}.grown AS SELECT generate_series(1,100) AS id;
+                 CREATE TABLE {schema}.emptied AS SELECT 1 AS id;
+                 CREATE TABLE {schema}.empty (id int PRIMARY KEY);
+                 SELECT pg_catalog.pg_stat_force_next_flush();"
+            ))
+            .await
+            .unwrap();
+        client
+            .batch_execute(&format!(
+                "ANALYZE {schema}.updated;
+                 ANALYZE {schema}.emptied;
+                 ANALYZE {schema}.grown;
+                 INSERT INTO {schema}.grown SELECT generate_series(101,1100);
+                 SELECT pg_catalog.pg_stat_force_next_flush();"
+            ))
+            .await
+            .unwrap();
+        client
+            .batch_execute(&format!(
+                "SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.updated'::regclass);
+                 SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.unknown'::regclass);
+                 SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.grown'::regclass);
+                 DELETE FROM {schema}.grown WHERE id <= 150;
+                 UPDATE {schema}.updated SET id = 43 WHERE id = 1;
+                 INSERT INTO {schema}.unknown VALUES (3);
+                 DELETE FROM {schema}.unknown WHERE id = 1;
+                 DELETE FROM {schema}.emptied;
+                 SELECT pg_catalog.pg_stat_force_next_flush();"
+            ))
+            .await
+            .unwrap();
+        let stats = list_object_statistics(&pool, &schema).await;
+        client.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
+        let stats = stats.unwrap();
+        let rows = |name: &str| stats.iter().find(|stat| stat.name == name).unwrap().estimated_rows;
+        assert_eq!(rows("orders"), Some(391));
+        assert_eq!(rows("recent"), Some(99));
+        assert_eq!(rows("leaf"), Some(99));
+        assert_eq!(rows("archive"), Some(292));
+        assert_eq!(rows("updated"), Some(42));
+        // 950 rows remain, but only the older ANALYZE estimate survived the reset.
+        assert_eq!(rows("grown"), Some(100));
+        assert_eq!(rows("unknown"), None);
+        assert_eq!(rows("empty"), Some(0));
+        assert_eq!(rows("emptied"), Some(0));
+    }
+
     #[test]
     fn object_statistics_prefers_live_tuples_and_keeps_a_reltuples_fallback() {
-        // #10461: `reltuples` lags behind DML, so the live estimate must win when
-        // the collector has observed DML on the table...
         assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("pg_catalog.pg_stat_user_tables"));
-        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("THEN COALESCE(s.n_live_tup, 0)"));
-        // ...while a zeroed collector entry (pg_stat_reset / pg_upgrade / an
-        // import that bypassed the collector, #11072) carries no information and
-        // must not mask a recent ANALYZE's `reltuples`.
-        assert!(POSTGRES_OBJECT_STATISTICS_SQL
-            .contains("WHEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) > 0",));
-        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("ELSE c.reltuples END"));
-        // ...while an engine without that view still reports counts.
+        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("WHEN s.n_live_tup > 0 THEN s.n_live_tup"));
+        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("WHEN t.reltuples > 0 THEN t.reltuples::pg_catalog.int8"));
+        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("pg_catalog.pg_inherits"));
         assert!(!POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.contains("pg_stat_user_tables"));
-        assert!(POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.contains("GREATEST(c.reltuples, 0)"));
+        assert!(POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.contains("WHEN c.reltuples >= 0"));
         for sql in [POSTGRES_OBJECT_STATISTICS_SQL, POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL] {
             // Both queries must keep the same projection so the row mapping stays valid.
             assert!(sql.contains("AS estimated_rows"));

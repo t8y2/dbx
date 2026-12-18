@@ -2171,6 +2171,7 @@ export interface SqlCompletionProviderInput {
   quoteIdentifiers?: boolean;
   functionCompletionIncludeParams?: boolean;
   sequenceCompletionEnabled?: boolean;
+  snippetSingleLine?: boolean;
   completionMatchMode?: SqlCompletionMatchMode;
 }
 
@@ -2199,6 +2200,7 @@ export function buildSqlCompletionItems(
     quoteIdentifiers?: boolean;
     functionCompletionIncludeParams?: boolean;
     sequenceCompletionEnabled?: boolean;
+    snippetSingleLine?: boolean;
     completionMatchMode?: SqlCompletionMatchMode;
     parameterOptions?: SqlBracedParameterOptions;
   },
@@ -2296,7 +2298,7 @@ class SqlCompletionProvider {
     this.items.push(...buildLocalVariableItems(context, this.matchMode));
     if (!pendingJoinKeyword && !context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions && !context.exclusiveRoutineSuggestions) {
       if (!preferReferencedColumns && !context.dataTypeContext) {
-        this.items.push(...buildSnippetItems(context.prefix, snippets.filter(shouldFormatBuiltinSnippet), this.input.keywordCase, this.databaseType, this.matchMode));
+        this.items.push(...buildSnippetItems(context.prefix, snippets.filter(shouldFormatBuiltinSnippet), this.input.keywordCase, this.databaseType, this.matchMode, this.input.snippetSingleLine));
       }
       if ((!preferReferencedColumns && !context.dataTypeContext) || context.suggestRoutines) {
         const functionItems = context.dataTypeContext
@@ -2501,16 +2503,10 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
 const WHITESPACE_PROJECTION_BOUNDARIES = new Set(["from", "where", "group", "order", "having", "limit", "union", "intersect", "except", "join", "on", "set", "values", "returning", "into", "window"]);
 
 /**
- * Whether a whitespace-only edit landed where the old editor auto-opened column
- * completion: directly after `SELECT`/`DISTINCT`/`ALL` or a projection comma,
- * and directly after `SET` or an assignment comma in an UPDATE statement.
- *
- * #15925 treats whitespace as layout, but a blanket rule also swallowed these
- * positions (#16676). This is deliberately token-based and cheap: callers run it
- * before the full semantic analysis so ordinary `WHERE `/indentation spaces stay
- * free of schema work.
+ * SQL positions where a whitespace-only edit requests completion. Keep the
+ * check token-based so ordinary formatting spaces stay free of schema work.
  */
-export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | "show-create-table" | null {
+export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | "show-create-table" | "from" | "where" | null {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
   if (!/\s/.test(sql[safeCursor - 1] ?? "")) return null;
   if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
@@ -2534,18 +2530,20 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
     kind: "root" | "paren" | "case";
     update: boolean;
     select: boolean;
+    delete: boolean;
+    from: boolean;
     set: boolean;
     boundary: boolean;
     last: SqlSemanticToken | null;
   }
-  const scopes: WhitespaceScope[] = [{ kind: "root", update: false, select: false, set: false, boundary: false, last: null }];
+  const scopes: WhitespaceScope[] = [{ kind: "root", update: false, select: false, delete: false, from: false, set: false, boundary: false, last: null }];
   let active = scopes[0]!;
 
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index]!;
     const normalized = token.normalized;
     if (token.text === "(" || token.text === "\uFF08") {
-      scopes.push({ kind: "paren", update: false, select: false, set: false, boundary: false, last: null });
+      scopes.push({ kind: "paren", update: false, select: false, delete: false, from: false, set: false, boundary: false, last: null });
       active = scopes[scopes.length - 1]!;
       continue;
     }
@@ -2556,7 +2554,7 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
       continue;
     }
     if (normalized === "case") {
-      scopes.push({ kind: "case", update: false, select: false, set: false, boundary: false, last: token });
+      scopes.push({ kind: "case", update: false, select: false, delete: false, from: false, set: false, boundary: false, last: token });
       active = scopes[scopes.length - 1]!;
       continue;
     }
@@ -2570,7 +2568,13 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
       active.last = token;
       continue;
     }
-    if (normalized === "update") {
+    const clauseWord = token.kind === "word";
+    if (clauseWord && normalized === "from" && active.last?.normalized !== "distinct") {
+      active.from = true;
+      active.boundary = true;
+    } else if (clauseWord && normalized === "delete") {
+      active.delete = true;
+    } else if (normalized === "update") {
       active.update = true;
       active.boundary = false;
     } else if (normalized === "select") {
@@ -2587,15 +2591,26 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
     active.last = token;
   }
 
-  if (active.boundary) return null;
   const last = active.last;
   if (!last) return null;
+
+  const lastWord = last.kind === "word" ? last.normalized : "";
+  const previousWord = tokens[tokens.length - 2]?.normalized;
+  const afterFrom = lastWord === "from" && active.from && (active.select || active.delete || active.update) && previousWord !== "distinct";
+  const afterWhere = lastWord === "where" && ((active.from && (active.select || active.delete)) || active.update);
+  if (afterFrom || afterWhere) {
+    // A space inserted inside a gap before an existing token is a layout edit.
+    let next = safeCursor;
+    while (sql[next] === " " || sql[next] === "\t") next++;
+    if (isSqlIdentifierStart(sql[next]) || /[`"[]/.test(sql[next] ?? "")) return null;
+    return afterFrom ? "from" : "where";
+  }
+  if (active.boundary) return null;
 
   if (active.update && active.set) {
     if (last.normalized === "set" || last.text === ",") return "update-set";
   }
   if (active.select) {
-    const lastWord = last.kind === "word" ? last.normalized : "";
     if (lastWord === "select" || lastWord === "distinct" || lastWord === "all" || last.text === ",") return "select-list";
   }
   return null;
@@ -8392,7 +8407,7 @@ export function buildSnippetItemsForTest(prefix: string, snippets: SqlSnippet[],
 /** Match scores at or above this are prefix-tier or better; pinyin substring and subsequence matches stay below it (see computeMatchScore). */
 const SNIPPET_BASE_BOOST_MIN_MATCH_SCORE = 1900;
 
-function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
+function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy", singleLine = false): SqlCompletionItem[] {
   if (!prefix) return [];
   return snippets
     .filter((snippet) => {
@@ -8416,7 +8431,7 @@ function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?:
       const baseBoost = matchesByPrefix && boostByPrefix >= SNIPPET_BASE_BOOST_MIN_MATCH_SCORE ? 4000 : 0;
       // Placeholder replacement runs on the original (UPPER-case) body first,
       // then keyword casing is applied to both variants uniformly.
-      const resolvedBody = resolveSqlSnippetBodyForDatabase(snippet, databaseType);
+      const resolvedBody = resolveSqlSnippetBodyForDatabase(snippet, databaseType, singleLine);
       const body = applyBuiltinSnippetKeywordCase(snippet, resolvedBody, keywordCase);
       const apply = finalizeSnippetCursor(applyBuiltinSnippetKeywordCase(snippet, applyBuiltinSnippetPlaceholders(snippet, resolvedBody), keywordCase));
       return {

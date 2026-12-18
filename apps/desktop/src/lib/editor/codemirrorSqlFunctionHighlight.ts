@@ -163,7 +163,27 @@ const NON_FUNCTION_PAREN_WORDS = new Set([
 const TABLE_POSITION_PRECEDING_WORDS = new Set(["alter", "apply", "create", "exists", "from", "function", "index", "insert", "into", "join", "key", "merge", "package", "procedure", "recursive", "references", "sequence", "synonym", "table", "trigger", "truncate", "type", "update", "view", "with"]);
 
 /** What may sit between a name and the word that introduces it. */
-const ADJACENT_NAME_SEPARATION = /^(?:\s+|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*$/;
+function isNameSeparator(text: string): boolean {
+  // Scan once. Repeated whitespace groups backtrack exponentially when a
+  // deeply indented line starts with punctuation before a function call.
+  let pos = 0;
+  while (pos < text.length) {
+    if (/\s/.test(text[pos])) {
+      pos++;
+    } else if (text.startsWith("--", pos)) {
+      const end = text.indexOf("\n", pos + 2);
+      if (end < 0) return true;
+      pos = end + 1;
+    } else if (text.startsWith("/*", pos)) {
+      const end = text.indexOf("*/", pos + 2);
+      if (end < 0) return false;
+      pos = end + 2;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
 
 /** What may sit between two segments of a dotted name. */
 const DOTTED_NAME_SEPARATION = /^\s*\.\s*$/;
@@ -181,7 +201,7 @@ function introducingWord(doc: Text, tokens: SqlNameToken[], index: number): stri
   while (head > 0 && DOTTED_NAME_SEPARATION.test(doc.sliceString(tokens[head - 1].to, tokens[head].from))) head -= 1;
   if (head === 0) return undefined;
   const before = tokens[head - 1];
-  return ADJACENT_NAME_SEPARATION.test(doc.sliceString(before.to, tokens[head].from)) ? before.text : undefined;
+  return isNameSeparator(doc.sliceString(before.to, tokens[head].from)) ? before.text : undefined;
 }
 
 /** How far past a name to look for the opening parenthesis. */
@@ -268,7 +288,7 @@ export function createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree 
         this.decorations = buildDecorations(view);
       }
       update(update: import("@codemirror/view").ViewUpdate) {
-        if (!update.docChanged && !update.viewportChanged) return;
+        if (!update.docChanged && !update.viewportChanged && syntaxTree(update.startState) === syntaxTree(update.state)) return;
         this.decorations = buildDecorations(update.view);
       }
     },

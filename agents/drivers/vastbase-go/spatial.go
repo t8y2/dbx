@@ -18,6 +18,7 @@ type spatialColumn struct {
 type spatialDecoder struct {
 	indices      []int
 	spatial      []bool
+	columnTypes  []string
 	observed     bool
 	sridByColumn map[int]uint32
 }
@@ -36,7 +37,7 @@ func newSpatialDecoder(columnTypes []string) *spatialDecoder {
 	for _, index := range indices {
 		spatial[index] = true
 	}
-	return &spatialDecoder{indices: indices, spatial: spatial, sridByColumn: map[int]uint32{}}
+	return &spatialDecoder{indices: indices, spatial: spatial, columnTypes: columnTypes, sridByColumn: map[int]uint32{}}
 }
 
 func isSpatialColumnType(columnType string) bool {
@@ -68,7 +69,11 @@ func (decoder *spatialDecoder) normalizeRow(values []any) ([]any, []*uint32, err
 	}
 	for index, value := range values {
 		if index >= len(decoder.spatial) || !decoder.spatial[index] {
-			values[index] = normalizeValue(value)
+			columnTypeName := ""
+			if index < len(decoder.columnTypes) {
+				columnTypeName = decoder.columnTypes[index]
+			}
+			values[index] = normalizeValue(value, columnTypeName)
 		}
 	}
 	return values, rowSRIDs, nil

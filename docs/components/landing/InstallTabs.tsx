@@ -106,7 +106,7 @@ const debText = {
     eyebrow: "Linux 桌面版",
     intro: "检查 glibc 和架构。x86_64 选 x64，aarch64 选 ARM64。",
     standard: "标准版 DEB",
-    standardHint: "部分银河麒麟 V11 桌面系统可直接安装。DBX 0.6.81 主程序至少需要 glibc 2.34，还需 WebKitGTK 4.1 等依赖。",
+    standardHint: "系统具备 glibc 2.34 及以上、WebKitGTK 4.1 等依赖时，优先选标准版。部分银河麒麟 V11 桌面系统可直接安装。",
     compat: "信创版 DEB",
     compatHint: "适合部分麒麟 V10、统信 UOS 桌面系统。至少需要 glibc 2.28、GTK 3.24 和 WebKitGTK 4.0（2.36 及以上）。",
     fallback: "部分麒麟服务器版的 glibc 低于 2.28，无法运行信创版。版本过低或缺少桌面依赖时，可使用",
@@ -118,7 +118,7 @@ const debText = {
     eyebrow: "Linux desktop",
     intro: "Check glibc and CPU architecture. Choose x64 for x86_64 or ARM64 for aarch64.",
     standard: "Standard DEB",
-    standardHint: "Some Kylin V11 desktops can use this build directly. DBX 0.6.81 requires glibc ≥ 2.34, WebKitGTK 4.1 and the other package dependencies.",
+    standardHint: "Choose this build if glibc ≥ 2.34, WebKitGTK 4.1 and other dependencies are available. This includes some Kylin V11 desktops.",
     compat: "Compatibility DEB",
     compatHint: "For Kylin V10 and UnionTech UOS desktops with glibc ≥ 2.28, GTK ≥ 3.24 and WebKitGTK 4.0 (version 2.36 or later).",
     fallback: "Some Kylin Server editions ship glibc older than 2.28. If glibc is too old or desktop libraries are missing, use the ",
@@ -128,7 +128,7 @@ const debText = {
   },
 };
 
-function DebGuide({ lang, option, onBrowser }: { lang: DocsLang; option: InstallOption; onBrowser: () => void }) {
+function DebGuide({ lang, option, version, onBrowser }: { lang: DocsLang; option: InstallOption; version: string; onBrowser: () => void }) {
   const [versions, setVersions] = useState<KylinVersions | null>(null);
   const text = debText[lang];
   useEffect(() => {
@@ -152,7 +152,7 @@ function DebGuide({ lang, option, onBrowser }: { lang: DocsLang; option: Install
         <h3 className="font-semibold">{text.standard}</h3>
         <p className="my-2 text-sm leading-relaxed text-white/70">{text.standardHint}</p>
         <div className="flex flex-wrap gap-2">
-          {option.linuxDownloads?.map(({ arch, href }) => link(href, arch === "x64" ? "x64" : "ARM64"))}
+          {option.linuxDownloads?.map(({ arch, href }) => link(href, `${arch === "x64" ? "x64" : "ARM64"} · ${version}`))}
         </div>
       </section>
       <section className="border-t border-white/10 pt-4">
@@ -263,7 +263,7 @@ function LinuxDialog({ lang, option, version, onClose, onBrowser }: { onBrowser:
         {isDeb ? (
           <div className="grid gap-4 px-5 py-4">
             {commandBlock("getconf GNU_LIBC_VERSION\nuname -m")}
-            <DebGuide lang={lang} option={option} onBrowser={onBrowser} />
+            <DebGuide lang={lang} option={option} version={version} onBrowser={onBrowser} />
           </div>
         ) : (
           <>

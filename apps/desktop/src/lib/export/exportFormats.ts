@@ -17,12 +17,18 @@ export function formatCsv(columns: string[], rows: ExportCellValue[][], mode: Cs
   // 整数列直接报错），ClickHouse 的 CSV 读取在引号内遇到 `\N` 会解析失败；只有裸 `\N` 是
   // 它们与 MySQL 共同识别的 NULL。字面量自身含分隔符/引号/换行时才加引号。
   const nullField = nullLiteral ? escapeCsvField(nullLiteral, "necessary") : "";
-  const body = rows.map((row) => row.map((cell) => {
-    if (cell === null) return nullField;
-    const text = String(cell);
-    if (excel && text.length <= 255 && /^-?[0-9]{12,}$/.test(text)) return `"=""${text}"""`;
-    return escapeCsvField(text, quoteMode);
-  }).join(",")).join("\n");
+  const body = rows
+    .map((row) =>
+      row
+        .map((cell) => {
+          if (cell === null) return nullField;
+          const text = String(cell);
+          if (excel && text.length <= 255 && /^-?[0-9]{12,}$/.test(text)) return `"=""${text}"""`;
+          return escapeCsvField(text, quoteMode);
+        })
+        .join(","),
+    )
+    .join("\n");
   return `${header}\n${body}`;
 }
 

@@ -96,9 +96,7 @@ describe("CSV long integers for Excel", () => {
   });
 
   it("only wraps integer cells, keeping headers, decimals and NULL unchanged", () => {
-    expect(formatCsv(["123456789012", "b", "c", "d"], [["001234567890", -123456789012, "123456789012.0", null]], "necessaryExcel", "")).toBe(
-      '123456789012,b,c,d\n"=""001234567890""","=""-123456789012""",123456789012.0,',
-    );
+    expect(formatCsv(["123456789012", "b", "c", "d"], [["001234567890", -123456789012, "123456789012.0", null]], "necessaryExcel", "")).toBe('123456789012,b,c,d\n"=""001234567890""","=""-123456789012""",123456789012.0,');
     expect(formatCsv(["id"], [["1234567890123456789"]], "allExcel")).toBe('"id"\n"=""1234567890123456789"""');
     expect(formatCsv(["id"], [["1234567890123456789"]])).toBe('"id"\n"1234567890123456789"');
   });

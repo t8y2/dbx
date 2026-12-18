@@ -10836,6 +10836,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "エクスポート後に保存先フォルダーを開く",
     autoOpenExportFolderDescription: "データエクスポート完了後、ファイルマネージャーで保存先フォルダーを自動的に開きます。",
     exportSection: "エクスポート",
+    csvLongIntegerAsText: "CSV の長い整数をテキストとして出力（Excel）",
+    csvLongIntegerAsTextDescription: "12 桁以上の整数を文字列の数式にし、指数表記や精度の低下を防ぎます。データベースへの再取込時はオフにしてください。",
     csvWithoutBom: "CSV UTF-8（BOM なし）",
     csvQuoteMode: "CSV フィールドの引用符",
     csvQuoteModeDescription: "CSV フィールドを二重引用符で囲む方法を選択します。",

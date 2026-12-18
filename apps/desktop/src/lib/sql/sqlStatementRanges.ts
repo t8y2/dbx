@@ -531,6 +531,8 @@ function startsConsoleCommandLine(sql: string, index: number, databaseType?: Dat
   if (!CONSOLE_COMMAND_VERBS.has(word.toUpperCase())) return false;
   const after = line[word.length];
   if (after !== undefined && after !== ";" && !/\s/.test(after)) return false;
+  // `prompt;` is ordinary SQL, matching the Oracle-mode PROMPT directive rule.
+  if (word.toUpperCase() === "PROMPT" && after === ";") return false;
   if (word.toUpperCase() === "SET") {
     const follower = /^[^\s(;]+/.exec(line.slice(word.length).trimStart())?.[0]?.toUpperCase() ?? "";
     if (CONSOLE_SET_SERVER_SQL_FOLLOWERS.has(follower)) return false;
@@ -863,17 +865,22 @@ function scanSqlStatementRanges(sql: string, databaseType?: DatabaseType, parame
     // pending statement (a console verb never continues an unterminated SQL
     // statement).
     if (isConsoleCommandDatabaseType(databaseType) && statementStart === -1 && isAtLineStart(sql, i) && startsConsoleCommandLine(sql, i, databaseType)) {
-      const lineEnd = findLineEnd(sql, i);
-      let consoleFrom = i;
-      while (consoleFrom < lineEnd && isWhitespace(sql[consoleFrom])) consoleFrom += 1;
-      let consoleTo = lineEnd;
-      while (consoleTo > consoleFrom && isWhitespace(sql[consoleTo - 1])) consoleTo -= 1;
-      if (consoleTo > consoleFrom) {
-        statements.push({ hitFrom: consoleFrom, from: consoleFrom, to: consoleTo, sql: sql.slice(consoleFrom, consoleTo) });
+      // Non-console input treats SQL*Plus PROMPT lines as script display
+      // directives (skipped below); the command console executes them as
+      // client commands that produce output.
+      if (parameterOptions?.consoleCommands || !isOraclePromptDirectiveLine(sql, i)) {
+        const lineEnd = findLineEnd(sql, i);
+        let consoleFrom = i;
+        while (consoleFrom < lineEnd && isWhitespace(sql[consoleFrom])) consoleFrom += 1;
+        let consoleTo = lineEnd;
+        while (consoleTo > consoleFrom && isWhitespace(sql[consoleTo - 1])) consoleTo -= 1;
+        if (consoleTo > consoleFrom) {
+          statements.push({ hitFrom: consoleFrom, from: consoleFrom, to: consoleTo, sql: sql.slice(consoleFrom, consoleTo) });
+        }
+        i = nextLineStart(sql, lineEnd);
+        statementHitStart = i;
+        continue;
       }
-      i = nextLineStart(sql, lineEnd);
-      statementHitStart = i;
-      continue;
     }
     // Ignorable psql control lines are blanked by the backend preprocessor;
     // skip them here so the pending statement does not absorb them.
@@ -3502,6 +3509,10 @@ function isOraclePromptCommandLine(sql: string, pos: number): boolean {
   if (sql.slice(pos, pos + 6).toLowerCase() !== "prompt") return false;
   const next = sql[pos + 6];
   return next === undefined || /\s/.test(next);
+}
+
+function isOraclePromptDirectiveLine(sql: string, pos: number): boolean {
+  return /^prompt(?:\s|$)/i.test(sql.slice(pos, findLineEnd(sql, pos)).trim());
 }
 
 function supportsSqlServerGoCommands(databaseType?: DatabaseType): boolean {

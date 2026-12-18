@@ -68,12 +68,12 @@ export function consoleStatementComplete(buffer: string, dbType?: DatabaseType, 
   if (!text) return false;
   if (/^(?:EXIT|QUIT)\s*;?$/i.test(text)) return true;
   if (text === "/" && isOracleLikeDatabase(dbType, parameterOptions)) return true;
-  return isSqlInputComplete(text, dbType, parameterOptions);
+  return isSqlInputComplete(text, dbType, { ...parameterOptions, consoleCommands: true });
 }
 
 /** Separate line commands before classification: a DESC/PROMPT must not hide a later write. */
 export function consoleSqlForSafety(sql: string, dbType?: DatabaseType, parameterOptions?: SqlParameterOptions): string {
-  const ranges = splitSqlStatementRanges(sql, dbType, parameterOptions);
+  const ranges = splitSqlStatementRanges(sql, dbType, { ...parameterOptions, consoleCommands: true });
   // Keep ordinary SQL verbatim, including MySQL executable comments the editor ranges may omit.
   if (!ranges.some(({ sql }) => isConsoleCommandLine(sql, dbType))) return sql;
   const statements = ranges.filter(({ sql }) => !isConsoleCommandLine(sql, dbType) || /^(?:EXEC(?:UTE)?|RUN)\b/i.test(sql.trimStart())).map(({ sql }) => sql);

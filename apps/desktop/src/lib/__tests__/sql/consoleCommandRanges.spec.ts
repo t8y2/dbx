@@ -10,7 +10,9 @@ describe("SQL*Plus console command statement ranges", () => {
     const sql = ["SET TIMING ON", "SELECT 1;", "DESC emp", "exec dbms_stats.gather_table_stats('S','T')", "show user", "PROMPT step 1; load", "SPOOL out.txt"].join("\n");
 
     for (const databaseType of ["oracle", "yashandb", "dameng"] as const) {
-      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual(["SET TIMING ON", "SELECT 1", "DESC emp", "exec dbms_stats.gather_table_stats('S','T')", "show user", "PROMPT step 1; load", "SPOOL out.txt"]);
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType, { consoleCommands: true }))).toEqual(["SET TIMING ON", "SELECT 1", "DESC emp", "exec dbms_stats.gather_table_stats('S','T')", "show user", "PROMPT step 1; load", "SPOOL out.txt"]);
+      // Outside the command console, PROMPT is a script display directive and is skipped.
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual(["SET TIMING ON", "SELECT 1", "DESC emp", "exec dbms_stats.gather_table_stats('S','T')", "show user", "SPOOL out.txt"]);
     }
   });
 
@@ -46,11 +48,19 @@ describe("SQL*Plus console command statement ranges", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges("SET TIME ON; SELECT 1;", "dameng"))).toEqual(["SET TIME ON", "SELECT 1"]);
   });
 
-  it.each(["EXIT", "RUN", "PROMPT", "DESC", "SET"])("isolates argumentless %s before SQL", (command) => {
+  it.each(["EXIT", "RUN", "DESC", "SET"])("isolates argumentless %s before SQL", (command) => {
     const sql = `${command}\nSELECT 1;\nSELECT 2;`;
     for (const databaseType of ["oracle", "yashandb"] as const) {
       expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([command, "SELECT 1", "SELECT 2"]);
       expect(statementRangeAtCursor(sql, sql.indexOf("SELECT 1"), databaseType)?.sql).toBe("SELECT 1");
+    }
+  });
+
+  it("isolates argumentless PROMPT in the command console", () => {
+    const sql = "PROMPT\nSELECT 1;\nSELECT 2;";
+    for (const databaseType of ["oracle", "yashandb"] as const) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType, { consoleCommands: true }))).toEqual(["PROMPT", "SELECT 1", "SELECT 2"]);
+      expect(statementRangeAtCursor(sql, sql.indexOf("SELECT 1"), databaseType, { consoleCommands: true })?.sql).toBe("SELECT 1");
     }
   });
 

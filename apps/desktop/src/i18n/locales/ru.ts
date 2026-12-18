@@ -12132,6 +12132,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Автоматически открывать папку после экспорта",
     autoOpenExportFolderDescription: "Автоматически открывать папку с экспортированным файлом в файловом менеджере после завершения экспорта данных.",
     exportSection: "Экспорт",
+    csvLongIntegerAsText: "Длинные целые числа как текст в CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Записывает целые числа от 12 цифр как текстовые формулы, чтобы избежать экспоненциальной записи и округления. Отключите для импорта в базу данных.",
     csvWithoutBom: "CSV UTF-8 без BOM",
     csvQuoteMode: "Кавычки в полях CSV",
     csvQuoteModeDescription: "Выберите, как поля CSV используют двойные кавычки.",

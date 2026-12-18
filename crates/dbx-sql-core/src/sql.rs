@@ -511,11 +511,19 @@ pub fn console_command_family_for_database(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SqlParsingOptions {
     profile: SqlDialectProfile,
+    /// Command-console submissions keep SQL*Plus/DM8 `PROMPT` lines as client
+    /// commands that yield output instead of skipping them as script directives.
+    console_commands: bool,
 }
 
 impl SqlParsingOptions {
     pub fn for_database_type(db_type: DatabaseType) -> Self {
         Self::from_profile(SqlDialectProfile::for_database_type(db_type))
+    }
+
+    pub fn with_console_commands(mut self) -> Self {
+        self.console_commands = true;
+        self
     }
 
     pub fn for_database_type_and_syntax_dialect(db_type: DatabaseType, syntax_dialect: Option<&str>) -> Self {
@@ -571,7 +579,7 @@ impl SqlParsingOptions {
     }
 
     fn from_profile(profile: SqlDialectProfile) -> Self {
-        Self { profile }
+        Self { profile, console_commands: false }
     }
 }
 
@@ -894,6 +902,7 @@ impl SqlStatementSplitter {
             // quotes, semicolons, or comment markers inside display text never corrupt
             // the SQL scanner state.
             if self.options.profile.supports_oracle_prompt_directive
+                && !self.options.console_commands
                 && !self.line_has_content
                 && self.custom_delimiter.is_none()
                 && matches!(chars[i], 'p' | 'P')
@@ -1433,6 +1442,9 @@ impl SqlStatementSplitter {
         }
         let line_start = self.buffer.rfind('\n').map_or(0, |pos| pos + 1);
         let line = self.buffer[line_start..].trim_start();
+        if line.eq_ignore_ascii_case("prompt") && ch == ';' {
+            return false;
+        }
         if !crate::console_command::is_console_command_word(line) {
             return false;
         }
@@ -1721,10 +1733,20 @@ pub fn sql_execution_plan_for_database_with_compatibility(
     db_type: DatabaseType,
     compatibility_mode: Option<&str>,
 ) -> SqlExecutionPlan {
-    sql_execution_plan_with_options(
-        sql,
-        SqlParsingOptions::for_database_type_and_compatibility(db_type, compatibility_mode),
-    )
+    sql_execution_plan_for_database_with_compatibility_and_console(sql, db_type, compatibility_mode, false)
+}
+
+pub fn sql_execution_plan_for_database_with_compatibility_and_console(
+    sql: &str,
+    db_type: DatabaseType,
+    compatibility_mode: Option<&str>,
+    console_commands: bool,
+) -> SqlExecutionPlan {
+    let mut options = SqlParsingOptions::for_database_type_and_compatibility(db_type, compatibility_mode);
+    if console_commands {
+        options = options.with_console_commands();
+    }
+    sql_execution_plan_with_options(sql, options)
 }
 
 fn sql_execution_plan_with_options(sql: &str, options: SqlParsingOptions) -> SqlExecutionPlan {
@@ -2040,6 +2062,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
 
         if !in_single_quote && !in_double_quote && !in_backtick {
             if options.profile.supports_oracle_prompt_directive
+                && !options.console_commands
                 && custom_delimiter.is_none()
                 && matches!(ch, 'p' | 'P')
                 && starts_with_oracle_prompt_command(&sql[i..])
@@ -2176,7 +2199,9 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
         {
             let line_start = sql[..i].rfind('\n').map_or(0, |pos| pos + 1);
             let line = sql[line_start..i].trim_start();
-            if crate::console_command::is_console_command_word(line) {
+            if !(line.eq_ignore_ascii_case("prompt") && ch == ';')
+                && crate::console_command::is_console_command_word(line)
+            {
                 let word_start = i - line.len();
                 if !has_executable_sql_with_options(&sql[start..word_start.max(start)], options) {
                     console_capture = Some(word_start);
@@ -5747,10 +5772,10 @@ mod tests {
     use super::{
         contains_or_fuzzy_match, dash_dash_starts_line_comment, decode_sql_file_bytes,
         find_statement_at_cursor_for_database, find_statement_at_cursor_for_database_with_syntax_dialect,
-        fuzzy_filter_enabled, fuzzy_like_pattern_with_escape, fuzzy_subsequence_match,
-        optimize_sql_file_import_statements, prepare_sql_file_statement, split_oversized_insert_statement,
-        split_sql_batches, split_sql_script, split_sql_statement_ranges_with_options,
-        split_sql_statements_for_database, starts_with_executable_sql_keyword,
+        find_statement_at_cursor_with_options, fuzzy_filter_enabled, fuzzy_like_pattern_with_escape,
+        fuzzy_subsequence_match, optimize_sql_file_import_statements, prepare_sql_file_statement,
+        split_oversized_insert_statement, split_sql_batches, split_sql_script, split_sql_statement_ranges_with_options,
+        split_sql_statements_for_database, split_sql_statements_with_options, starts_with_executable_sql_keyword,
         starts_with_executable_sql_keyword_for_database, starts_with_executable_sql_keyword_sequence,
         starts_with_oracle_style_routine_body, statement_ranges_for_database, SqlDialectProfile, SqlFileRequest,
         SqlFileStatementAction, SqlParsingOptions, SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
@@ -8853,7 +8878,7 @@ SELECT 1;";
     fn argumentless_console_lines_finish_before_the_next_statement_at_cursor() {
         for database in [DatabaseType::Oracle, DatabaseType::Yashandb] {
             for newline in ["\n", "\r\n"] {
-                for command in ["EXIT", "RUN", "PROMPT", "DESC", "SET"] {
+                for command in ["EXIT", "RUN", "DESC", "SET"] {
                     let sql = format!("{command}{newline}SELECT 1 FROM DUAL;{newline}SELECT 2 FROM DUAL;");
                     assert_eq!(
                         split_sql_statements_for_database(&sql, database),
@@ -8867,6 +8892,13 @@ SELECT 1;";
                         );
                     }
                 }
+                let options = SqlParsingOptions::for_database_type(database).with_console_commands();
+                let sql = format!("PROMPT{newline}SELECT 1 FROM DUAL;{newline}SELECT 2 FROM DUAL;");
+                assert_eq!(
+                    split_sql_statements_with_options(&sql, options),
+                    vec!["PROMPT", "SELECT 1 FROM DUAL", "SELECT 2 FROM DUAL"]
+                );
+                assert_eq!(find_statement_at_cursor_with_options(&sql, 0, options), "PROMPT");
             }
         }
     }
@@ -8906,16 +8938,17 @@ SELECT 1;";
             "SELECT 1 FROM DUAL",
         ];
         for database in [DatabaseType::Oracle, DatabaseType::Yashandb, DatabaseType::Dameng] {
-            assert_eq!(split_sql_statements_for_database(sql, database), expected, "{database:?}");
+            let options = SqlParsingOptions::for_database_type(database).with_console_commands();
+            assert_eq!(split_sql_statements_with_options(sql, options), expected, "{database:?}");
             for statement in &expected {
                 assert_eq!(
-                    find_statement_at_cursor_for_database(sql, sql.find(statement).unwrap(), database),
+                    find_statement_at_cursor_with_options(sql, sql.find(statement).unwrap(), options),
                     *statement,
                     "{database:?}: {statement}"
                 );
             }
             for size in 1..=sql.len() {
-                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(database));
+                let mut splitter = SqlStatementSplitter::with_options(options);
                 let mut statements = Vec::new();
                 for chunk in sql.as_bytes().chunks(size) {
                     statements.extend(splitter.push_chunk(std::str::from_utf8(chunk).unwrap()));
@@ -8938,16 +8971,13 @@ SELECT 1;";
             "PROMPT done; literally",
             "SELECT 1",
         ];
-        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::Dameng), expected);
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Dameng).with_console_commands();
+        assert_eq!(split_sql_statements_with_options(sql, options), expected);
         for statement in &expected {
-            assert_eq!(
-                find_statement_at_cursor_for_database(sql, sql.find(statement).unwrap(), DatabaseType::Dameng),
-                *statement
-            );
+            assert_eq!(find_statement_at_cursor_with_options(sql, sql.find(statement).unwrap(), options), *statement);
         }
         for size in 1..=sql.len() {
-            let mut splitter =
-                SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Dameng));
+            let mut splitter = SqlStatementSplitter::with_options(options);
             let mut statements = Vec::new();
             for chunk in sql.as_bytes().chunks(size) {
                 statements.extend(splitter.push_chunk(std::str::from_utf8(chunk).unwrap()));

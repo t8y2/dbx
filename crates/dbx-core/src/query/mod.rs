@@ -1382,6 +1382,9 @@ pub struct QueryExecutionOptions {
     /// INVALID. Imports and transfers leave this off, because forward references
     /// legitimately stay invalid until their dependencies exist.
     pub report_compilation_errors: bool,
+    /// Command-console submissions keep SQL*Plus/DM8 `PROMPT` lines as client
+    /// commands with output instead of skipping them as script directives.
+    pub console_commands: bool,
     /// Marks a statement DBX issues on its own (never SQL a user typed) whose DBMS_OUTPUT
     /// nobody reads. The Oracle agent honours it for two shapes only:
     /// - plain SELECT/WITH dictionary reads: no DBMS_OUTPUT capture, and the session's
@@ -4749,8 +4752,13 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     let complete_sqlserver_agent_batch =
         is_sqlserver_agent && sqlserver_agent_batch::requires_complete_results(sql, &options);
     let split_db_type = connection_statement_split_database_type(state, connection_id).await;
-    let execution_plan =
-        query_execution_plan_with_compatibility(sql, split_db_type, is_sqlserver_agent, compatibility_mode.as_deref());
+    let execution_plan = query_execution_plan_with_compatibility_and_console(
+        sql,
+        split_db_type,
+        is_sqlserver_agent,
+        compatibility_mode.as_deref(),
+        options.console_commands,
+    );
     let continue_on_error = options.continue_on_error && !execution_plan.stop_on_error;
     let statements = execution_plan.statements;
     if statements.is_empty() {
@@ -5196,13 +5204,36 @@ pub fn query_execution_plan_with_compatibility(
     preserve_sqlserver_batches: bool,
     compatibility_mode: Option<&str>,
 ) -> crate::sql::SqlExecutionPlan {
+    query_execution_plan_with_compatibility_and_console(
+        sql,
+        db_type,
+        preserve_sqlserver_batches,
+        compatibility_mode,
+        false,
+    )
+}
+
+pub fn query_execution_plan_with_compatibility_and_console(
+    sql: &str,
+    db_type: Option<DatabaseType>,
+    preserve_sqlserver_batches: bool,
+    compatibility_mode: Option<&str>,
+    console_commands: bool,
+) -> crate::sql::SqlExecutionPlan {
     if preserve_sqlserver_batches && db_type == Some(DatabaseType::SqlServer) {
         return crate::sql::SqlExecutionPlan { statements: split_sql_batches(sql), stop_on_error: false };
     }
 
     db_type.map_or_else(
         || crate::sql::SqlExecutionPlan { statements: split_sql_statements(sql), stop_on_error: false },
-        |db_type| crate::sql::sql_execution_plan_for_database_with_compatibility(sql, db_type, compatibility_mode),
+        |db_type| {
+            crate::sql::sql_execution_plan_for_database_with_compatibility_and_console(
+                sql,
+                db_type,
+                compatibility_mode,
+                console_commands,
+            )
+        },
     )
 }
 
@@ -17309,7 +17340,7 @@ for line in sys.stdin:
                 "PROMPT step 1\nSET TIMING ON\nSPOOL out.txt\nRUN\nEXIT\nSELECT 1;",
                 None,
                 None,
-                QueryExecutionOptions::default(),
+                QueryExecutionOptions { console_commands: true, ..Default::default() },
                 None,
             )
             .await
@@ -17344,7 +17375,7 @@ for line in sys.stdin:
                 "PROMPT DM8\nSET TIMING ON\nSET SCHEMA DBX_TEST;\nEXEC p(1); -- note\nRUN\nSHOW USER\nEXIT\nSELECT 99;",
                 None,
                 None,
-                QueryExecutionOptions::default(),
+                QueryExecutionOptions { console_commands: true, ..Default::default() },
                 None,
             )
             .await
@@ -17371,7 +17402,7 @@ for line in sys.stdin:
                 "PROMPT DM8\nSELECT 1;",
                 None,
                 None,
-                QueryExecutionOptions { use_transaction: Some(true), ..Default::default() },
+                QueryExecutionOptions { use_transaction: Some(true), console_commands: true, ..Default::default() },
                 None,
             )
             .await
@@ -17410,6 +17441,137 @@ for line in sys.stdin:
             .unwrap_err();
             assert!(error.into_legacy_string().contains("RUN"), "unexpected error");
         }
+    }
+}
+
+#[cfg(test)]
+mod batch_observation_tests {
+    use super::*;
+
+    fn observing_bus() -> crate::observability::HostObservationBus {
+        let bus = crate::observability::HostObservationBus::new();
+        bus.interest().acquire("test", &[dbx_types::models::observability::OBSERVE_QUERIES_PERMISSION.to_string()]);
+        bus
+    }
+
+    fn progress(statement_index: usize, total: usize) -> ExecuteMultiProgress {
+        ExecuteMultiProgress {
+            statement_index,
+            completed: statement_index + 1,
+            total,
+            success: true,
+            execution_time_ms: 5,
+            affected_rows: 0,
+            error: None,
+        }
+    }
+
+    /// A batch that fails before the driver reports anything (read-only
+    /// rejection, pool start failure, cancel) must still close its execution,
+    /// otherwise observers keep a `query.started` open forever.
+    #[tokio::test]
+    async fn batch_terminal_is_published_when_no_statement_reported() {
+        let bus = observing_bus();
+        let mut receiver = bus.subscribe();
+        let observation = BatchObservation::start(
+            &bus,
+            "conn-1",
+            "db",
+            "insert into t values (1); delete from t",
+            Some("public"),
+            2,
+            Some("exec-1".into()),
+        );
+        observation.finish("error", 0, Some("read-only connection".into()));
+
+        let started = receiver.recv().await.expect("query.started");
+        assert_eq!(started.kind, KIND_QUERY_STARTED);
+        assert_eq!(started.payload["batch"], true);
+        assert_eq!(started.payload["scope"], "batch");
+        assert_eq!(started.payload["statementCount"], 2);
+        assert_eq!(started.payload["sql"], "insert into t values (1); delete from t");
+
+        let terminal = receiver.recv().await.expect("batch terminal");
+        assert_eq!(terminal.kind, KIND_QUERY_FINISHED);
+        assert_eq!(terminal.payload["batchComplete"], true);
+        assert_eq!(terminal.payload["scope"], "batch");
+        assert_eq!(terminal.payload["status"], "error");
+        assert_eq!(terminal.payload["completedStatements"], 0);
+        assert_eq!(terminal.payload["error"], "read-only connection");
+    }
+
+    #[tokio::test]
+    async fn batch_terminal_counts_reported_statements() {
+        let bus = observing_bus();
+        let mut receiver = bus.subscribe();
+        let observation = BatchObservation::start(&bus, "conn-1", "db", "select 1; select 2", None, 2, None);
+        let callback = observation.progress_callback(vec!["select 1".into(), "select 2".into()], None);
+        callback(progress(0, 2));
+        callback(progress(1, 2));
+        observation.finish("ok", 0, None);
+
+        let _started = receiver.recv().await.expect("query.started");
+        for index in 0..2 {
+            let statement = receiver.recv().await.expect("statement finished");
+            assert_eq!(statement.kind, KIND_QUERY_FINISHED);
+            assert_eq!(statement.payload["batch"], true);
+            assert_eq!(statement.payload["scope"], "statement");
+            assert_eq!(statement.payload["statementIndex"], index);
+            assert_eq!(statement.payload["status"], "ok");
+        }
+        let terminal = receiver.recv().await.expect("batch terminal");
+        assert_eq!(terminal.payload["batchComplete"], true);
+        assert_eq!(terminal.payload["status"], "ok");
+        assert_eq!(terminal.payload["completedStatements"], 2);
+        assert_eq!(terminal.payload["failedStatements"], 0);
+        assert!(terminal.payload.get("error").is_none());
+    }
+
+    /// MySQL connection acquisition returns `Ok` with one `execution_error`
+    /// result and never reaches the progress callback, so the outer `Result`
+    /// alone would report a failed batch as successful.
+    #[test]
+    fn batch_status_treats_execution_error_results_as_failure() {
+        let outcome = Ok(vec![ExecuteMultiResult::execution_error(error_query_result("connect failed".into()))]);
+        let (status, failed, error) = batch_terminal_status(&outcome, false);
+        assert_eq!(status, "error");
+        assert_eq!(failed, 1);
+        assert!(error.is_some());
+    }
+
+    /// A cancel delivered as an error (for example during the MySQL catalog
+    /// switch) must report `cancelled`; a plain error stays an error.
+    #[test]
+    fn batch_status_reports_cancelled_for_error_outcomes() {
+        let canceled: Result<Vec<ExecuteMultiResult>, QueryExecutionError> = Err(canceled_query_execution_error());
+        assert_eq!(batch_terminal_status(&canceled, false).0, "cancelled");
+
+        let failed: Result<Vec<ExecuteMultiResult>, QueryExecutionError> = Err("boom".to_string().into());
+        assert_eq!(batch_terminal_status(&failed, false).0, "error");
+
+        // A string-converted cancel is only visible through the token.
+        assert_eq!(batch_terminal_status(&failed, true).0, "cancelled");
+    }
+
+    #[test]
+    fn batch_status_reports_partial_failures_and_cancellation() {
+        let outcome = Ok(vec![
+            ExecuteMultiResult::success_with_index(error_query_result("ok".into()), 0),
+            ExecuteMultiResult::execution_error_with_index(error_query_result("syntax error".into()), 1),
+        ]);
+        let (status, failed, error) = batch_terminal_status(&outcome, false);
+        assert_eq!(status, "error");
+        assert_eq!(failed, 1);
+        assert!(error.is_some());
+
+        // Cancellation wins over statement errors, but the failed count is kept
+        // so consumers can still see that a statement had failed.
+        let (status, failed, _) = batch_terminal_status(&outcome, true);
+        assert_eq!(status, "cancelled");
+        assert_eq!(failed, 1);
+
+        let all_ok = Ok(vec![ExecuteMultiResult::success_with_index(error_query_result("ok".into()), 0)]);
+        assert_eq!(batch_terminal_status(&all_ok, false).0, "ok");
     }
 }
 

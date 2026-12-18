@@ -12021,6 +12021,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "导出后自动打开所在文件夹",
     autoOpenExportFolderDescription: "数据导出成功后，自动在系统文件管理器中打开并定位导出文件所在的文件夹。",
     exportSection: "导出",
+    csvLongIntegerAsText: "CSV 长整数按文本导出（Excel）",
+    csvLongIntegerAsTextDescription: "将 12 位及以上的整数写成文本公式，避免科学计数法和精度丢失。用于数据库回导时请关闭。",
     csvWithoutBom: "CSV UTF-8 无 BOM",
     csvQuoteMode: "CSV 字段引号",
     csvQuoteModeDescription: "选择 CSV 导出时字段使用双引号的方式。",

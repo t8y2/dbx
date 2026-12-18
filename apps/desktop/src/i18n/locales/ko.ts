@@ -11555,6 +11555,8 @@ export default withEnglishFallback({
     shortcutToggleFold: "접기/펼치기",
     shortcutFoldAll: "모두 접기",
     shortcutUnfoldAll: "모두 펼치기",
+    csvLongIntegerAsText: "CSV 긴 정수를 텍스트로 내보내기(Excel)",
+    csvLongIntegerAsTextDescription: "12자리 이상 정수를 텍스트 수식으로 저장해 지수 표기와 정밀도 손실을 방지합니다. 데이터베이스로 다시 가져올 때는 끄세요.",
     csvWithoutBom: "BOM 없는 UTF-8 CSV",
     csvQuoteMode: "CSV 필드 따옴표",
     csvQuoteModeDescription: "CSV 내보내기 시 필드에 큰따옴표를 사용하는 방식을 선택합니다.",

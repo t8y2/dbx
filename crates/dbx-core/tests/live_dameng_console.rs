@@ -65,6 +65,7 @@ async fn run(
             timeout_secs: Some(15),
             max_rows: Some(32),
             preserve_explicit_transaction: true,
+            console_commands: true,
             ..Default::default()
         },
     )

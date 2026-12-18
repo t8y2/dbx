@@ -1,3 +1,4 @@
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
 import { createQueryRequestTiming } from "@/lib/queryRequestTiming";
@@ -9234,7 +9235,7 @@ export const useQueryStore = defineStore("query", () => {
     const conn = connStore.getConfig(tab.connectionId);
     const dbType = effectiveDatabaseTypeForConnection(conn);
     if (!conn || !dbType || !supportsSqlConsole(dbType)) return;
-    const parameterOptions = sqlStatementParameterOptionsForCompatibility(dbType, dbType === "opengauss" ? connStore.databaseCompatibilityMode(tab.connectionId, tab.database || conn?.database) : conn?.database_info?.compatibilityMode);
+    const parameterOptions = { ...sqlStatementParameterOptionsForCompatibility(dbType, dbType === "opengauss" ? connStore.databaseCompatibilityMode(tab.connectionId, tab.database || conn?.database) : conn?.database_info?.compatibilityMode), consoleCommands: true };
     const trimmedLine = line.trim();
     if (!trimmedLine && !session.buffer) return;
     session.buffer = session.buffer ? `${session.buffer}\n${line}` : line;
@@ -9327,6 +9328,7 @@ export const useQueryStore = defineStore("query", () => {
             preserveExplicitTransaction: true,
             timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
             ...(catalog ? { catalog } : {}),
+            consoleMode: true,
           });
         },
       });
@@ -13066,7 +13068,7 @@ export const useQueryStore = defineStore("query", () => {
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
         csvWithoutBom: settings.csvWithoutBom,
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         clientSessionId,
         ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
@@ -13117,7 +13119,7 @@ export const useQueryStore = defineStore("query", () => {
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
       csvWithoutBom: settings.csvWithoutBom,
-      csvQuoteMode: settings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
       nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),

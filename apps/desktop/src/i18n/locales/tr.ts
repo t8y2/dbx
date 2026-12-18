@@ -8912,6 +8912,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Dışa aktardıktan sonra klasörü otomatik aç",
     autoOpenExportFolderDescription: "Veri dışa aktarımı başarılı olduğunda dosya yöneticisinde dışa aktarılan dosyanın klasörünü otomatik olarak açar.",
     exportSection: "Dışa Aktar",
+    csvLongIntegerAsText: "CSV’de uzun tam sayıları metin olarak aktar (Excel)",
+    csvLongIntegerAsTextDescription: "Bilimsel gösterimi ve yuvarlamayı önlemek için en az 12 basamaklı tam sayıları metin formülü olarak yazar. Veritabanına aktarırken kapatın.",
     csvWithoutBom: "BOM olmadan CSV UTF-8",
     csvQuoteMode: "CSV alan tırnakları",
     csvQuoteModeDescription: "CSV alanlarının çift tırnağı nasıl kullanacağını seçin.",

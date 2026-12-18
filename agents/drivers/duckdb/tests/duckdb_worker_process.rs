@@ -178,15 +178,17 @@ async fn worker_process_recovers_after_registered_cancel_interrupt() {
     let execution_id = "duckdb-worker-cancel-test";
     let registered = running_queries
         .register_task(execution_id.to_string(), RunningTaskMetadata::query("duckdb-conn", "main", None));
-    let cancel_token = registered.token();
-    let interrupt_token = cancel_token.clone();
+    // Query dispatch signals the operation token from the registry callback.
+    // A detached worker kill can arrive after the next query reconnects.
+    let operation_cancel = CancellationToken::new();
+    let interrupt_token = operation_cancel.clone();
     running_queries.register_interrupt(execution_id, move || interrupt_token.cancel());
 
     let long_query = client.execute(
         None,
         "SELECT sum(sin(i::DOUBLE) * cos(i::DOUBLE / 3.0)) FROM range(100000000000) AS t(i)".to_string(),
         Some(10),
-        Some(cancel_token),
+        Some(operation_cancel),
         Some(Duration::from_secs(30)),
     );
     tokio::pin!(long_query);

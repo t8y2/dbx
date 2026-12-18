@@ -2426,8 +2426,7 @@ async fn test_connection_with_info_impl(
                     // a live cached MQ agent for this connection id (same pattern as Nacos).
                     let mqc = state.mq_admin_config_for_connection(connection_id, &config).await?;
                     let agent_launch = dbx_core::mq::service::resolve_mq_agent_launch_spec(&mqc, state);
-                    let adapter = state.mq_registry.build_transient_config(mqc, agent_launch).await?;
-                    let info = adapter.test_connection().await?;
+                    let info = state.mq_registry.test_transient_config(mqc, agent_launch).await?;
                     database_info = Some(DatabaseConnectionInfo {
                         product_name: Some(
                             match info.system_kind {

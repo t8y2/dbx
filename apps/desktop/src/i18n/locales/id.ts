@@ -4369,6 +4369,8 @@ export default withEnglishFallback({
     setDatabaseTarget: "Jadikan target",
     searchDatabases: "Cari database…",
     noDatabasesFound: "Tidak ada database yang ditemukan",
+    sqlCommentGenerating: "Sedang membuat SQL berdasarkan komentar…",
+    sqlCommentEmpty: "Komentar tidak menghasilkan SQL.",
     schemaRefreshFailed: "Gagal menyegarkan schema, hasil sebelumnya telah ditampilkan.",
   },
   contextMenu: {

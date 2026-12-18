@@ -82,6 +82,7 @@ function createHarness(options: {
   selectFirstCompletionOnOpen?: boolean;
   sqlServerSpaceConfirmsCompletion?: boolean;
   imeComposing?: (view: MockView) => boolean;
+  onAiCommentEnter?: (view: MockView) => boolean | undefined;
 }): TabHarness {
   const source = [
     extractDeclaration(/const COMPLETION_REMOTE_LATENCY_BUDGET_MS = \d+;/, "remote completion latency budget"),
@@ -136,6 +137,7 @@ function createHarness(options: {
     "shortcutToCodeMirrorKey",
     "props",
     "isEditorComposing",
+    "onAiCommentEnter",
     `${javascript}\nreturn { handleTab, handleEnter, insertNewlineWithoutCompletion, acceptCompletionOrNextSnippetField, acceptSqlServerCompletionOnSpace, clearPendingCompletionTab, consumeSqlCompletionAutoStartSuppression };`,
   );
   return factory(
@@ -166,6 +168,7 @@ function createHarness(options: {
     shortcutToCodeMirrorKey,
     { databaseType: options.databaseType ?? "mysql" },
     options.imeComposing ?? ((view: MockView) => (view as MockView & { composing?: boolean }).composing === true || (view as MockView & { compositionStarted?: boolean }).compositionStarted === true),
+    options.onAiCommentEnter ?? (() => false),
   ) as TabHarness;
 }
 

@@ -27,15 +27,15 @@ function resizeExpandedTextarea() {
   const lineHeight = Number.parseFloat(style.lineHeight) || 18;
   const chrome = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0) + (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
   const naturalHeight = Math.ceil(Math.max(1, textarea.value.split(/\r\n|\r|\n/).length) * lineHeight + chrome);
-  const preferredHeight = Math.max(64, naturalHeight);
+  const preferredHeight = Math.min(Math.ceil(lineHeight * 9.5 + chrome), Math.max(64, naturalHeight));
   const below = Math.max(0, Math.floor(visibleBottom - anchor.top - 10));
   const above = Math.max(0, Math.floor(anchor.bottom - visibleTop - 10));
   const placeAbove = below < preferredHeight && above > below;
   const maxHeight = Math.max(36, placeAbove ? above : below);
-  const height = Math.max(Math.min(64, maxHeight), Math.min(naturalHeight, maxHeight));
+  const height = Math.min(preferredHeight, maxHeight);
   const width = Math.min(anchor.width - 14, window.innerWidth - 14);
   const left = Math.min(Math.max(7, anchor.left + 7), Math.max(7, window.innerWidth - width - 7));
-  const top = placeAbove ? Math.max(visibleTop, anchor.top - height) : anchor.top;
+  const top = placeAbove ? Math.max(visibleTop, anchor.bottom - height) : anchor.top;
   textarea.style.left = `${left}px`;
   textarea.style.width = `${width}px`;
   textarea.style.height = `${height}px`;
@@ -50,8 +50,11 @@ function resizeExpandedTextarea() {
 onMounted(() => {
   inputRef.value?.focus({ preventScroll: true });
   inputRef.value?.select();
+  if (!props.expanded) return;
   nextTick(() => {
+    if (!inputRef.value) return;
     resizeExpandedTextarea();
+    if (typeof ResizeObserver === "undefined") return;
     resizeObserver = new ResizeObserver(resizeExpandedTextarea);
     const textarea = inputRef.value;
     const root = textarea?.closest("[data-grid-root]");
@@ -79,7 +82,7 @@ function onKeydown(event: KeyboardEvent) {
     data-readonly-cell-selection="true"
     rows="1"
     spellcheck="false"
-    class="cell-readonly-input cell-readonly-input--expanded fixed left-0 top-0 z-10 min-h-full px-2.5 py-1 leading-[18px] outline-none"
+    class="cell-readonly-input cell-readonly-input--expanded fixed left-0 top-0 z-10 px-2.5 py-1 leading-[18px] outline-none"
     @blur="emit('close')"
     @mousedown.stop
     @click.stop
@@ -119,8 +122,7 @@ function onKeydown(event: KeyboardEvent) {
 .cell-readonly-input--expanded {
   left: 7px;
   width: calc(100% - 14px);
-  min-height: var(--cell-edit-min-height, 54px);
-  max-height: var(--cell-edit-max-height, calc(9.5lh + 10px));
+  min-height: 36px;
   overflow: auto;
   resize: none;
   white-space: pre-wrap;

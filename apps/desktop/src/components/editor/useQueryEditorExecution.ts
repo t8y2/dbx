@@ -91,7 +91,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
             from: 0,
             to: currentView.state.doc.length,
           })
-        : sqlExecutionSnapshotFromView(currentView);
+        : sqlExecutionSnapshotForRange(currentView, { sql: "", from: cursorPos, to: cursorPos });
       emitExecutionRequest(snapshot, options.openInNewResultTab, options.noClientTimeout);
       return true;
     }

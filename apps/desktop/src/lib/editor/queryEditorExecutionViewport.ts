@@ -76,9 +76,9 @@ export function createQueryEditorExecutionViewportOwnership() {
 }
 
 // Find selects its match for navigation. Only an explicit selection should
-// override the statement chosen by the gutter button.
+// override the configured execution target.
 export function isAutomaticSearchSelection(view: EditorView): boolean {
-  return view.state.field(searchMatchSelection, false);
+  return view.state.field(searchMatchSelection, false) ?? false;
 }
 
 export const searchMatchSelection = StateField.define<boolean>({

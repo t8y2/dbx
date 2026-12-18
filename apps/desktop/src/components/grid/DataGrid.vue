@@ -569,9 +569,6 @@ const columnHeaderLabels = computed(() => ({
   primaryIndex: t("grid.columnPrimaryIndex"),
   uniqueIndex: t("grid.columnUniqueIndex"),
   regularIndex: t("grid.columnRegularIndex"),
-  primaryIndexHint: t("grid.columnPrimaryIndexHint"),
-  uniqueIndexHint: t("grid.columnUniqueIndexHint"),
-  regularIndexHint: t("grid.columnRegularIndexHint"),
   formatterActive: t("grid.columnFormatterActive"),
   highlightActive: t("grid.highlightActive"),
   filterActive: t("grid.filterActive"),
@@ -3083,6 +3080,22 @@ const visibleColumns = computed(() => visibleColumnIndexes.value.map((index) => 
 // result columns so duplicate-label handling (#12214) and INSERT targets stay
 // correct. Duplicate labels are disambiguated for display only (#12452).
 const displayColumnNames = computed(() => dedupeResultColumnNames(props.result.columns));
+const duplicateColumnMappings = computed(() => {
+  if (props.context !== "results") return "";
+  const mappings: string[] = [];
+  displayColumnNames.value.forEach((display, index) => {
+    const original = props.result.columns[index];
+    if (display !== original) mappings.push(`${original} → ${display}`);
+  });
+  return mappings.join(" · ");
+});
+const duplicateWarningDismissed = ref(false);
+watch(
+  () => props.result,
+  () => {
+    duplicateWarningDismissed.value = false;
+  },
+);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -13649,9 +13662,9 @@ async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
   if (!detail || !canImportDetailBinaryValue(detail)) return;
   try {
     const bytes = await openBinaryCellFile();
-    if (!bytes) return;
+    if (!bytes || !(await hydrateLargeValueCell(detail.rowId, detail.colIndex))) return;
     const value = binaryCellBytesToHexValue(bytes);
-    applyCellValue(detail.rowId, detail.colIndex, value);
+    applyCellValue(detail.rowId, detail.colIndex, value, { binaryFileImport: true });
     if (activeCellDetail.value?.rowId === detail.rowId && activeCellDetail.value.colIndex === detail.colIndex) {
       detailEditValue.value = value;
       detailEditOriginalValue.value = value;
@@ -14135,21 +14148,11 @@ function transposeColumnIndexKind(column: string): ColumnIndexKind | undefined {
   return kind && kind !== "none" ? kind : undefined;
 }
 
-function transposeColumnIndexHint(kind: ColumnIndexKind): string {
-  if (kind === "primary") return t("grid.columnPrimaryIndexHint");
-  if (kind === "unique") return t("grid.columnUniqueIndexHint");
-  if (kind === "index") return t("grid.columnRegularIndexHint");
+function transposeColumnIndexText(kind: ColumnIndexKind): string {
+  if (kind === "primary") return t("grid.columnPrimaryIndex");
+  if (kind === "unique") return t("grid.columnUniqueIndex");
+  if (kind === "index") return t("grid.columnRegularIndex");
   return "";
-}
-
-const transposeIndexIconHoveredColumn = ref<number | null>(null);
-
-function onTransposeIndexIconEnter(columnIndex: number) {
-  transposeIndexIconHoveredColumn.value = columnIndex;
-}
-
-function onTransposeIndexIconLeave(columnIndex: number) {
-  if (transposeIndexIconHoveredColumn.value === columnIndex) transposeIndexIconHoveredColumn.value = null;
 }
 
 function updateTransposeViewport() {
@@ -17704,6 +17707,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+            <X class="size-3.5" />
+          </button>
+        </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
           <span>{{ t(truncationHintKey, { count: result.rows.length }) }}</span>
@@ -17863,7 +17875,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         width: `${transposeTotalWidth}px`,
                       }"
                     >
-                      <LightTooltip :text="transposeFieldTitle(item)" side="right" :side-offset="6" :delay="250" :open-on-focus="false" surface="popover" :disabled="transposeIndexIconHoveredColumn === item.columnIndex">
+                      <LightTooltip :text="transposeFieldTitle(item)" side="right" :side-offset="6" :delay="250" :open-on-focus="false" surface="popover">
                         <div
                           data-native-clipboard
                           :data-grid-transpose-column-index="item.columnIndex"
@@ -17876,19 +17888,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :style="{ width: `${transposePinnedWidth}px` }"
                         >
                           <span class="flex w-full min-w-0 items-center gap-1 overflow-hidden pr-5">
-                            <LightTooltip v-if="transposeColumnIndexKind(item.column)" :text="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)" side="bottom" :side-offset="4" :delay="150" :disabled="columnHeaderTooltipsDisabled || !showColumnHeaderTooltips">
-                              <span class="inline-flex shrink-0 cursor-help items-center justify-center" @mouseenter="onTransposeIndexIconEnter(item.columnIndex)" @mouseleave="onTransposeIndexIconLeave(item.columnIndex)">
-                                <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator data-index-kind="primary" class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :aria-label="transposeColumnIndexHint('primary')" />
-                                <Hash
-                                  v-else
-                                  data-grid-transpose-index-indicator
-                                  :data-index-kind="transposeColumnIndexKind(item.column)"
-                                  class="h-3 w-3 shrink-0"
-                                  :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)"
-                                  :aria-label="transposeColumnIndexHint(transposeColumnIndexKind(item.column)!)"
-                                />
-                              </span>
-                            </LightTooltip>
+                            <KeyRound v-if="transposeColumnIndexKind(item.column) === 'primary'" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass('primary')" :title="transposeColumnIndexText('primary')" />
+                            <Hash v-else-if="transposeColumnIndexKind(item.column)" data-grid-transpose-index-indicator class="h-3 w-3 shrink-0" :class="columnIndexColorClass(transposeColumnIndexKind(item.column)!)" :title="transposeColumnIndexText(transposeColumnIndexKind(item.column)!)" />
                             <span data-grid-transpose-field-name class="min-w-0 flex-1 truncate font-medium leading-4">{{ item.column }}</span>
                           </span>
                           <template v-if="showTransposeFieldMetadata && showColumnTypesInHeader && item.type">
@@ -18142,9 +18143,6 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :column-primary-index-label="columnHeaderLabels.primaryIndex"
                     :column-unique-index-label="columnHeaderLabels.uniqueIndex"
                     :column-regular-index-label="columnHeaderLabels.regularIndex"
-                    :column-primary-index-hint="columnHeaderLabels.primaryIndexHint"
-                    :column-unique-index-hint="columnHeaderLabels.uniqueIndexHint"
-                    :column-regular-index-hint="columnHeaderLabels.regularIndexHint"
                     :column-index-kind="showIndexIndicatorsInHeader ? columnIndexMap.get(columnIndexNameKey(col.name)) : undefined"
                     :formatter-active="columnHasFormatter(col.actualColIdx)"
                     :formatter-label="columnHeaderLabels.formatterActive"

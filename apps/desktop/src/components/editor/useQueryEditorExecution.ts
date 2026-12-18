@@ -3,7 +3,7 @@ import { useI18n } from "vue-i18n";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
-import type { createQueryEditorExecutionViewportOwnership } from "@/lib/editor/queryEditorExecutionViewport";
+import { isAutomaticSearchSelection, type createQueryEditorExecutionViewportOwnership } from "@/lib/editor/queryEditorExecutionViewport";
 import { executionCandidateForMode, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import { buildExecutionCandidates, hasMultipleExecutionTargets, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -91,7 +91,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
             from: 0,
             to: currentView.state.doc.length,
           })
-        : sqlExecutionSnapshotFromView(currentView);
+        : sqlExecutionSnapshotForRange(currentView, { sql: "", from: cursorPos, to: cursorPos });
       emitExecutionRequest(snapshot, options.openInNewResultTab, options.noClientTimeout);
       return true;
     }
@@ -187,6 +187,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
 
   function hasManualExecutionSelection(currentView: EditorViewType) {
     const { selection } = currentView.state;
+    if (isAutomaticSearchSelection(currentView)) return false;
     return supportsMultiRangeExecution() ? selection.ranges.some((range) => !range.empty) : !selection.main.empty;
   }
 

@@ -160,10 +160,17 @@ fn histories_are_ordered_newest_first_and_do_not_use_a_different_dialects_error_
         [NativeJobCatalogDialect::Oracle, NativeJobCatalogDialect::OceanbaseOracle, NativeJobCatalogDialect::Dameng]
     {
         let queries = native_job_catalog_queries(dialect, &target, NativeJobCatalogPart::History).unwrap();
-        assert!(queries[0].sql.ends_with("ORDER BY J.LOG_DATE DESC, J.LOG_ID DESC"));
+        assert!(queries[0].sql.contains("ORDER BY J.LOG_DATE DESC, J.LOG_ID DESC"));
+        assert!(queries[0].sql.ends_with(") WHERE ROWNUM <= 201"));
         assert_eq!(queries[0].limit, 200);
         assert!(!queries[0].sql.contains("ERROR#"));
     }
+    let dm_native =
+        NativeJobRef::DamengNative { scope: target.scope().clone(), job_id: "41".into(), name: "Job".into() };
+    let dm_history =
+        native_job_catalog_queries(NativeJobCatalogDialect::Dameng, &dm_native, NativeJobCatalogPart::History).unwrap();
+    assert!(dm_history[0].sql.contains("ORDER BY J.EXEC_ID DESC"));
+    assert!(dm_history[0].sql.ends_with(") WHERE ROWNUM <= 201"));
 }
 
 #[test]
@@ -219,4 +226,42 @@ fn dameng_search_preserves_name_owner_and_description_matching_across_all_pages(
         assert!(query.sql.contains("DBX_ROW_NUM > 100 AND DBX_ROW_NUM <= 201"));
         assert!(!query.sql.contains("COMMAND"));
     }
+}
+
+#[test]
+fn gaussdb_jobs_use_the_pg_job_catalog() {
+    let legacy = NativeJobRef::Legacy { scope: scheduler("Owner", "Job").scope().clone(), job_id: "42".into() };
+    let list = native_job_list_queries(
+        NativeJobCatalogDialect::Gaussdb,
+        NativeJobKind::Legacy,
+        Some("public"),
+        "nightly",
+        0,
+        100,
+    )
+    .unwrap();
+    assert_eq!(list[0].source, "pg_catalog.pg_job");
+    assert!(list[0].sql.contains("AS \"DBX_JOB_ID\""));
+    assert!(list[0].sql.contains("AS \"BROKEN\""));
+    assert!(list[0].sql.contains("J.nspname = 'public'"));
+    assert!(list[0].sql.contains("UPPER(J.job_id::text)"));
+    assert!(
+        native_job_list_queries(NativeJobCatalogDialect::Gaussdb, NativeJobKind::Scheduler, None, "", 0, 100,).is_err()
+    );
+
+    let definition = native_job_definition_queries(NativeJobCatalogDialect::Gaussdb, &legacy).unwrap();
+    assert_eq!(definition[0].source, "pg_catalog.pg_job");
+    assert!(definition[0].sql.contains("LEFT JOIN pg_catalog.pg_job_proc P"));
+    assert!(definition[0].sql.contains("J.job_id = 42"));
+
+    let running =
+        native_job_catalog_queries(NativeJobCatalogDialect::Gaussdb, &legacy, NativeJobCatalogPart::Running).unwrap();
+    assert!(running[0].sql.contains("current_postgres_pid IS NOT NULL"));
+
+    let history =
+        native_job_catalog_queries(NativeJobCatalogDialect::Gaussdb, &legacy, NativeJobCatalogPart::History).unwrap();
+    assert!(history.is_empty());
+
+    let invalid = NativeJobRef::Legacy { scope: legacy.scope().clone(), job_id: "1 OR 1=1".into() };
+    assert!(native_job_definition_queries(NativeJobCatalogDialect::Gaussdb, &invalid).is_err());
 }

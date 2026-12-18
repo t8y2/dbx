@@ -5691,10 +5691,11 @@ for (const pageSize of [1_000, 25_000, 100_000]) {
     globalThis.fetch = withConnectionHealthMock(async (input, init) => {
       const url = String(input);
       if (url === "/api/query/prepare-pagination-plan") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
         return new Response(
           JSON.stringify({
             sqlToExecute: "SELECT * FROM LARGE_TABLE",
-            pageLimit: pageSize,
+            pageLimit: body.options?.pagination?.limit ?? pageSize,
             pageOffset: 0,
             useAgentResultSession: true,
           }),
@@ -5738,6 +5739,91 @@ for (const pageSize of [1_000, 25_000, 100_000]) {
     }
   });
 }
+
+test("oracle agent pagination respects a lower user queryResultMaxRows when pageSize is larger and honors explicit override or unlimited mode (#16273)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const settingsStore = useSettingsStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  let prepareBody: any;
+  let executeBody: any;
+
+  connectionStore.addEphemeralConnection(oracleConn("oracle-1"));
+  const tabId = store.createTab("oracle-1", "ORCL", "Query", "query", "APP");
+  store.setAutoCommit(tabId, true);
+
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/query/prepare-pagination-plan") {
+      prepareBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify({
+          sqlToExecute: "SELECT * FROM LARGE_TABLE",
+          pageLimit: prepareBody.options.pagination.limit,
+          pageOffset: 0,
+          useAgentResultSession: true,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/query/execute-multi") {
+      executeBody = JSON.parse(String(init?.body ?? "{}"));
+      return new Response(
+        JSON.stringify([
+          {
+            columns: ["ID"],
+            rows: [],
+            affected_rows: 0,
+            execution_time_ms: 1,
+            truncated: false,
+            has_more: false,
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === "/api/query/analyze-editability") {
+      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+
+  try {
+    // User sets lower row cap (500) with larger pageSize (1000): regular query must stay capped at 500.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 500, pageSize: 1_000 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE");
+    assert.equal(prepareBody.options.pagination.limit, 500);
+    assert.equal(executeBody.pageSize, 500);
+    assert.equal(executeBody.fetchSize, 500);
+    assert.equal(executeBody.maxRows, 500);
+
+    // Explicit per-query override raises cap for this query only without changing persisted settings.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000, pageSize: 100 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE", {
+      pagination: { limit: 200_000, offset: 0 },
+      queryResultMaxRowsOverride: 200_000,
+    });
+    assert.equal(executeBody.pageSize, 200_000);
+    assert.equal(executeBody.fetchSize, 200_000);
+    assert.equal(executeBody.maxRows, 200_000);
+    assert.equal(settingsStore.editorSettings.queryResultMaxRows, 100_000);
+
+    // Unlimited mode (queryResultMaxRowsEnabled: false) honors 200,000 rows directly.
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: false, queryResultMaxRows: 100_000, pageSize: 200_000 });
+    await store.executeTabSql(tabId, "SELECT * FROM LARGE_TABLE");
+    assert.equal(executeBody.pageSize, 200_000);
+    assert.equal(executeBody.fetchSize, 200_000);
+    assert.equal(executeBody.maxRows, 2_147_483_647);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
 
 test("mongo aggregate execution uses editor page size when pagination plan has no limit", async () => {
   const restoreStorage = installMemoryStorage();
@@ -7734,53 +7820,55 @@ test("Spark query execution applies the selected database as schema context", as
   }
 });
 
-test.each([
-  { label: "PostgreSQL", connection: conn("postgres-1"), connectionId: "postgres-1" },
-  { label: "GaussDB", connection: clearableQuerySchemaConn("gaussdb-1", "gaussdb"), connectionId: "gaussdb-1" },
-  { label: "Kingbase", connection: kingbaseConn("kingbase-1"), connectionId: "kingbase-1" },
-])("$label query execution sends the selected schema context", async ({ connection, connectionId }) => {
-  const restoreStorage = installMemoryStorage();
-  setActivePinia(createPinia());
-  const connectionStore = useConnectionStore();
-  const store = useQueryStore();
-  const originalFetch = globalThis.fetch;
+test("$label query execution sends the selected schema context", async () => {
+  for (const { connection, connectionId } of [
+    { label: "PostgreSQL", connection: conn("postgres-1"), connectionId: "postgres-1" },
+    { label: "GaussDB", connection: clearableQuerySchemaConn("gaussdb-1", "gaussdb"), connectionId: "gaussdb-1" },
+    { label: "Kingbase", connection: kingbaseConn("kingbase-1"), connectionId: "kingbase-1" },
+  ]) {
+    const restoreStorage = installMemoryStorage();
+    setActivePinia(createPinia());
+    const connectionStore = useConnectionStore();
+    const store = useQueryStore();
+    const originalFetch = globalThis.fetch;
 
-  connectionStore.addEphemeralConnection(connection);
-  const tabId = store.createTab(connectionId, "qinzhou", "Query", "query", "sdy_smartsite");
-  let executeBody: any;
+    connectionStore.addEphemeralConnection(connection);
+    const tabId = store.createTab(connectionId, "qinzhou", "Query", "query", "sdy_smartsite");
+    let executeBody: any;
 
-  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/query/prepare-pagination-plan") {
-      return new Response(JSON.stringify({ sqlToExecute: "select * from busi_sea_trip_records", useAgentResultSession: false }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+    globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/query/prepare-pagination-plan") {
+        return new Response(JSON.stringify({ sqlToExecute: "select * from busi_sea_trip_records", useAgentResultSession: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/query/execute-multi") {
+        executeBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(JSON.stringify([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url === "/api/query/analyze-editability") {
+        return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("unexpected request", { status: 500 });
+    });
+
+    try {
+      await store.executeTabSql(tabId, "select * from busi_sea_trip_records");
+
+      assert.equal(executeBody.database, "qinzhou");
+      assert.equal(executeBody.schema, "sdy_smartsite");
+    } finally {
+      globalThis.fetch = originalFetch;
+      restoreStorage();
     }
-    if (url === "/api/query/execute-multi") {
-      executeBody = JSON.parse(String(init?.body ?? "{}"));
-      return new Response(JSON.stringify([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    if (url === "/api/query/analyze-editability") {
-      return new Response(JSON.stringify({ editable: false, reason: "complex-source" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    return new Response("unexpected request", { status: 500 });
-  });
-
-  try {
-    await store.executeTabSql(tabId, "select * from busi_sea_trip_records");
-
-    assert.equal(executeBody.database, "qinzhou");
-    assert.equal(executeBody.schema, "sdy_smartsite");
-  } finally {
-    globalThis.fetch = originalFetch;
-    restoreStorage();
   }
 });
 
@@ -8490,19 +8578,31 @@ test("SQL Server keeps the requested page size when the final fetch is narrowed"
       queryResultMaxRowsEnabled: true,
       queryResultMaxRows: 9001,
     });
-    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    paginationPlan = { pageLimit: 1000, pageOffset: 9000 };
     await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
       pagination: { limit: 1000, offset: 9000 },
     });
-    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow the execution plan");
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1000, offset: 9000 }, "discrete server-side SQL pagination must not be narrowed by queryResultMaxRows (#16521)");
+    assert.equal(executeBody.maxRows, 1000);
+    assert.equal(executeBody.fetchSize, 1000);
+    assert.equal(tab.resultPageLimit, 1000);
+    assert.equal(tab.resultPageOffset, 9000);
+    assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
+
+    paginationPlan = { pageLimit: 1, pageOffset: 9000 };
+    await store.executeTabSql(tabId, "SELECT TOP 10000 1 AS [id]", {
+      pagination: { limit: 1000, offset: 9000 },
+      appendResult: { maxRows: 9001 },
+    });
+    assert.deepEqual(prepareBody.options.pagination, { limit: 1, offset: 9000 }, "the enabled row cap must still narrow cumulative append fetches");
     assert.equal(executeBody.maxRows, 1);
     assert.equal(executeBody.fetchSize, 1);
     assert.equal(tab.resultPageLimit, 1000, "the max-row cap must not replace the requested display size");
     assert.equal(tab.resultPageOffset, 9000);
     assert.equal(Math.floor(tab.resultPageOffset / tab.resultPageLimit) + 1, 10);
 
-    assert.equal(prepareRequests, 5);
-    assert.equal(executeRequests, 5);
+    assert.equal(prepareRequests, 6);
+    assert.equal(executeRequests, 6);
     assert.equal(countRequests, 0, "the state fix must not add a COUNT request");
   } finally {
     globalThis.fetch = originalFetch;

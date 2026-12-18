@@ -1028,6 +1028,7 @@ mod tests {
                 program: "/usr/local/bin/dbx-mcp-server".to_string(),
                 args: vec!["--stdio".to_string()],
             }),
+            plugin_enabled_tools: Vec::new(),
         };
         let mut process = tokio::process::Command::new("pi");
 

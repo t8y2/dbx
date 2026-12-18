@@ -1,6 +1,7 @@
 import type { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { uiTuning } from "@/lib/app/uiTuning";
 import { appendDebugLog } from "@/lib/backend/debugLog";
+import { normalizeMultilineImeText, toMultilineImeEditorText } from "./queryEditorMultilineIme";
 
 /**
  * macOS 26/27 asks the web view to serialize the browser selection into an
@@ -17,8 +18,8 @@ import { appendDebugLog } from "@/lib/backend/debugLog";
  * `drawSelection` keeps the native one transparent), it copies from its own
  * state, and it ignores a selection parked outside its content element. So the
  * browser selection is parked on the editor chrome while an overlay menu covers
- * the editor, for as long as a pointer gesture is dragging a long selection
- * out, and restored as soon as the menu closes or the pointer is released. On
+ * the editor, for as long as a pointer gesture is dragging a selection out, and
+ * restored as soon as the menu closes or the pointer is released. On
  * macOS desktop a view plugin also holds any long selection for as long as it
  * exists, focused or not: a parked selection that survives focus loss cannot be
  * published again by a focus repair or by CodeMirror's next write, which is what
@@ -46,9 +47,8 @@ import { appendDebugLog } from "@/lib/backend/debugLog";
 
 /**
  * Selections shorter than this are serialized cheaply enough that parking them
- * would only trade a measurable cost for an invisible one. Dragging a selection
- * out keeps the browser selection live until it crosses this length, so a drag
- * over a few lines behaves exactly as it did before.
+ * outside a gesture would only trade a measurable cost for an invisible one.
+ * A pointer drag is the exception — see `keepNativeSelectionParkedDuringDrag`.
  */
 export const NATIVE_SELECTION_PARK_MIN_CHARS = 1000;
 
@@ -102,6 +102,33 @@ export function editorRootSelection(currentView: EditorView): Selection | null {
 
 function isParkedEditorSelection(currentView: EditorView, selection: Selection): boolean {
   return (selection.anchorNode === currentView.dom || selection.anchorNode === currentView.contentDOM) && selection.focusNode === selection.anchorNode && selection.anchorOffset === 0 && selection.focusOffset === 0;
+}
+
+/**
+ * Whether the browser selection was left where a park put it, so that
+ * CodeMirror can no longer see it.
+ *
+ * CodeMirror copies, cuts and pastes only while the browser selection sits
+ * inside `contentDOM`. A park moves it onto the editor chrome, and the restore
+ * after the park is what brings it back, so the restore must recognise every
+ * way a parked selection can look rather than only the exact coordinates it was
+ * given: a platform may report the collapse at another offset or node than the
+ * one requested, and a restore that insists on the requested coordinates then
+ * leaves the selection stranded outside the content. CodeMirror's observer
+ * still considers it in sync, so nothing ever writes it again and Cmd+C/Cmd+V
+ * quietly do nothing until the user selects again.
+ *
+ * A selection inside a different field of the editor chrome (the search panel
+ * input) belongs to that field, not to a park, and is left alone.
+ */
+function isDisplacedEditorSelection(currentView: EditorView, selection: Selection): boolean {
+  const { anchorNode, focusNode } = selection;
+  if (!anchorNode || !focusNode) return false;
+  if (isParkedEditorSelection(currentView, selection)) return true;
+  if (!currentView.dom.contains(anchorNode) || !currentView.dom.contains(focusNode)) return false;
+  if (currentView.contentDOM.contains(anchorNode) && currentView.contentDOM.contains(focusNode)) return false;
+  const focused = (currentView.root as unknown as DocumentOrShadowRoot).activeElement;
+  return !focused || focused === currentView.contentDOM || !currentView.dom.contains(focused);
 }
 
 interface EditorViewSelectionInternals {
@@ -203,6 +230,9 @@ function restoreSelectionFromState(currentView: EditorView, selection: Selection
   } catch {
     // WebKit refuses `extend` when the target moved in the meantime; the next
     // selection change makes CodeMirror rewrite the browser selection anyway.
+    // Until then the selection stays outside the content, which is exactly the
+    // state that makes copy and paste do nothing, so leave a trace for reports.
+    appendDebugLog("info", "[DBX][QueryEditor:native-selection:restore-failed]", {});
   }
 }
 
@@ -287,7 +317,7 @@ interface NativeSelectionParkConfig {
   suppressWrites?: boolean;
   insideContent?: boolean;
   /**
-   * Restore the browser selection on the next frame instead of inside
+   * For long selections, restore on the next frame instead of inside
    * `release()`, and skip the restore when the browser selection is no longer
    * parked by then.
    *
@@ -382,10 +412,12 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
       const restore = () => {
         if (parks.active.size || generation !== parks.generation) return;
         const live = editorRootSelection(currentView);
-        if (live && isParkedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
+        if (live && isDisplacedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
       };
       if (restoreSelection) {
-        if (deferReleaseRestore) win.requestAnimationFrame(restore);
+        // WebKit can insert at the parked offset zero before the next frame.
+        // Only long selections need to avoid the cost of restoring on mouseup.
+        if (deferReleaseRestore && isLargeEditorSelection(currentView)) win.requestAnimationFrame(restore);
         else restore();
       }
       if (parkedOnce) {
@@ -515,18 +547,26 @@ export function keepNativeSelectionParkedWhileScrolling(currentView: EditorView,
  * Parks the browser selection for the length of a pointer gesture.
  *
  * Call this on pointer down and `release()` on pointer up: the browser
- * selection stays parked only while the editor's own selection is long enough
- * to be worth it (`isLargeEditorSelection`), so a gesture that never grows past
- * a few lines — or one that starts by shrinking a selection back down — keeps
- * behaving exactly as it did before. The editor keeps its own selection while
- * this runs, so the highlight, the selection that survives the release and the
- * text on the clipboard are unchanged.
+ * selection stays parked for as long as the gesture has selected anything. The
+ * length threshold the other windows use does not apply here: a drag pays the
+ * serialization once per pointer move rather than once, so even the few dozen
+ * highlighted lines of a typical drag (well under
+ * {@link NATIVE_SELECTION_PARK_MIN_CHARS}) were enough to stall it on macOS
+ * 26/27, and nothing about a drag needs the browser selection — the editor
+ * draws it, copies it from its own state, and gets it back on release. A click
+ * that never selects anything is left alone. The editor keeps its own selection
+ * while this runs, so the highlight, the selection that survives the release
+ * and the text on the clipboard are unchanged.
  */
 export function keepNativeSelectionParkedDuringDrag(currentView: EditorView, options: EditorNativeSelectionDragParkOptions = {}): EditorNativeSelectionPark {
   return createNativeSelectionPark(currentView, {
-    shouldKeepParked: () => isLargeEditorSelection(currentView) && (options.shouldKeepParked?.() ?? true),
+    shouldKeepParked: () => !currentView.state.selection.main.empty && (options.shouldKeepParked?.() ?? true),
     finalizeClipboardText: options.finalizeClipboardText ?? ((text: string) => text),
     suppressWrites: options.suppressEditorSelectionWrites ?? true,
+    // Keep the caret inside the editable during a drag. Chromium pulls a
+    // caret parked on the editor chrome back into the content and CodeMirror
+    // can mistake that move for a real selection change.
+    insideContent: true,
     // A gesture ends by dispatching a selection change, and that write is both
     // the correct one and the cheap one to land first. See `deferReleaseRestore`.
     deferReleaseRestore: true,
@@ -632,10 +672,11 @@ export function createQueryEditorNativeSelectionGuard(
           // WebKit snapshots the native target before beforeinput. Restoring
           // here is too late for dictation/emoji input without a keydown.
           const view = this.currentView;
-          const text = replacementText;
+          const text = normalizeMultilineImeText(replacementText);
+          const insertDoc = toMultilineImeEditorText(view.state, text);
           const selection = view.state.selection.main;
           const userEvent = event.inputType.startsWith("delete") ? "delete.selection" : "input.type";
-          const insert = () => view.state.update({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent });
+          const insert = () => view.state.update({ ...view.state.replaceSelection(insertDoc), scrollIntoView: true, userEvent });
           if (!view.state.facet(options.inputHandler).some((handler) => handler(view, selection.from, selection.to, text, insert))) view.dispatch(insert());
           return;
         }

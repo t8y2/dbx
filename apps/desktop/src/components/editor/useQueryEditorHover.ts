@@ -7,14 +7,14 @@ import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { findCteColumnResolution, resolveCteColumnOrigins, type CteColumnOrigin } from "@/lib/sql/semantic/cteNavigation";
 import type { SqlSemanticModel, SqlSemanticRowSource } from "@/lib/sql/semantic/types";
 import { resolveSqlSemanticNavigationTarget } from "@/lib/sql/semantic/references";
-import { extractQualifiedIdentifierAt, isSqlKeyword, splitQualifiedIdentifier, sqlObjectHoverDetail, sqlObjectNavigationSourceKind } from "@/lib/sql/sqlNavigation";
+import { extractQualifiedIdentifierAt, isSqlKeyword, splitQualifiedIdentifier, sqlObjectHoverDetail, sqlObjectNavigationSourceKind, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import { buildHoverTableSql, ddlForHoverPreview, hoverTableMatchesScope, quoteIdentifier, quoteQualifiedName, reformatHoverDdl, scopeHoverTables, type HoverTableScope } from "@/lib/editor/hoverTableSql";
 import { matchHoverTableCandidates, resolveHoverTableLookupTarget } from "@/lib/editor/hoverTableLookup";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import * as api from "@/lib/backend/api";
-import type { SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
+import { tableCompletionComment, type SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
 import type { ColumnInfo, IndexInfo } from "@/types/database";
 import type { Ref } from "vue";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -30,6 +30,7 @@ interface QueryEditorHoverOptions {
   connectionStore: ReturnType<typeof useConnectionStore>;
   metadata: ReturnType<typeof useQueryEditorCompletionMetadata>;
   createHoverDom: ReturnType<typeof createQueryEditorHoverContent>["createHoverDom"];
+  pinTablePreview?: (target: SqlObjectNavigationTarget, preview: { ddl: string; catalog?: string }) => void;
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
 }
@@ -231,6 +232,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           separateIndexes,
         };
         let sqlContent: string | undefined;
+        let tableComment = tableCompletionComment(table);
         const formatDialect = props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType);
         let metadataLoadFailed = false;
 
@@ -260,7 +262,6 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         if (!sqlContent && !separateIndexes) {
           let fullColumns: ColumnInfo[] = [];
           let fullIndexes: IndexInfo[] = [];
-          let tableComment: string | undefined;
           try {
             const [columnsResult, indexesResult] = await Promise.all([
               loadObjectMetadataFacet(objectMetadataRequest, "columns", () => api.getColumns(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)),
@@ -275,7 +276,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           if (!metadataLoadFailed) {
             try {
               const commentResult = await loadObjectMetadataFacet(objectMetadataRequest, "comment", () => api.getTableComment(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog));
-              if (commentResult.value) tableComment = commentResult.value;
+              tableComment = commentResult.value?.trim() || tableComment;
             } catch (error) {
               console.warn(`[DBX] Failed to load table comment for ${hoverDatabase}.${hoverSchema}.${table.name}:`, error);
             }
@@ -304,7 +305,14 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         return {
           pos: range.from,
           end: range.to,
-          create: () => createHoverDom(table.name, sqlObjectHoverDetail(table), sqlContent, metadataLoadFailed ? ["[DBX] Failed to load table structure — check connection"] : undefined),
+          create: () => {
+            const detail = [sqlObjectHoverDetail(table), tableComment].filter(Boolean).join("\n");
+            const rows = metadataLoadFailed ? ["[DBX] Failed to load table structure — check connection"] : undefined;
+            const ddl = sqlContent;
+            const pin = options.pinTablePreview;
+            if (!pin || !ddl) return createHoverDom(table.name, detail, ddl, rows);
+            return createHoverDom(table.name, detail, ddl, rows, () => pin({ ...table, database: hoverDatabase, schema: hoverSchema }, { ddl, catalog: hoverScope.catalog }));
+          },
         };
       }
 

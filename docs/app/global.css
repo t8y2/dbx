@@ -447,7 +447,7 @@ a {
   text-decoration: none;
 }
 
-/* Starfield —— 漫游星空装饰层：铺满深色背景，极缓慢漂移，刻意克制不抢焦点。 */
+/* Starfield —— 预渲染的深空图层：基准星图 + 分层闪烁，靠合成层做缓慢漂移。 */
 
 .landing-starfield {
   overflow: hidden;
@@ -455,18 +455,58 @@ a {
 }
 
 /* 固定铺满整个着陆页，沉到内容与 .landing::after 噪点层之下，仅在 .landing 背景之上。
-   fixed 层不随滚动，形成稳定的深空背景；上下淡出由 Starfield 按星点 alpha 实现，
-   避免整屏 mask 合成额外占用 GPU */
+   fixed 层不随滚动；动画只作用于合成层，不触发整屏重绘。 */
 .landing-starfield--page {
   position: fixed;
   inset: 0;
   z-index: -1;
 }
 
-.landing-starfield-canvas {
-  display: block;
+/* 200% 高的无缝星图轨道：向上平移一个视口高度后图案完全重合，循环无跳变。 */
+.landing-starfield-drift {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
-  height: 100%;
+  height: 200%;
+  animation: landing-starfield-flow 45s linear infinite;
+  will-change: transform;
+}
+
+.landing-starfield-layer {
+  position: absolute;
+  inset: 0;
+  background-position: 0 0;
+  background-repeat: repeat-y;
+  background-size: 100% 50%;
+}
+
+.landing-starfield-base {
+  background-image: url("/starfield-base-1920.webp");
+}
+
+.landing-starfield-twinkle--a {
+  background-image: url("/starfield-twinkle-a-1920.webp");
+  animation: landing-starfield-twinkle 4.6s ease-in-out infinite alternate;
+}
+
+.landing-starfield-twinkle--b {
+  background-image: url("/starfield-twinkle-b-1920.webp");
+  animation: landing-starfield-twinkle 6.8s ease-in-out 1.2s infinite alternate-reverse;
+}
+
+@media (min-resolution: 2dppx) {
+  .landing-starfield-base {
+    background-image: url("/starfield-base-3840.webp");
+  }
+
+  .landing-starfield-twinkle--a {
+    background-image: url("/starfield-twinkle-a-3840.webp");
+  }
+
+  .landing-starfield-twinkle--b {
+    background-image: url("/starfield-twinkle-b-3840.webp");
+  }
 }
 
 /* Reveal animation */
@@ -570,6 +610,45 @@ a {
 .landing-nav-link:hover {
   background: transparent;
   color: var(--color-landing-ink);
+}
+
+/* GitHub 星标胶囊：导航栏右侧，替代原来的纯图标链接 */
+.landing-star-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  margin-left: 6px;
+  padding: 0 12px;
+  border: 1px solid var(--color-landing-line);
+  border-radius: 999px;
+  background: var(--color-landing-soft);
+  color: var(--color-landing-muted);
+  font-size: 13px;
+  font-weight: 680;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+
+.landing-star-pill:hover {
+  color: var(--color-landing-ink);
+  border-color: color-mix(in srgb, var(--color-landing-blue) 48%, transparent);
+  background: color-mix(in srgb, var(--color-landing-blue) 10%, var(--color-landing-soft));
+}
+
+.landing-mobile-menu-stars {
+  padding: 1px 7px;
+  border: 1px solid var(--color-landing-line);
+  border-radius: 999px;
+  color: var(--color-landing-ink);
+  font-size: 10.5px;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
 }
 
 .landing-mobile-menu {
@@ -1619,8 +1698,7 @@ a {
     scrollbar-width: none;
   }
 
-  .landing-testimonial-marquee::-webkit-scrollbar,
-  .landing-sponsor-grid::-webkit-scrollbar {
+  .landing-testimonial-marquee::-webkit-scrollbar {
     display: none;
   }
 
@@ -1653,25 +1731,6 @@ a {
 
   .landing-contributor-tooltip {
     display: none;
-  }
-
-  .landing-sponsor-grid {
-    display: flex;
-    gap: 12px;
-    margin-right: -18px;
-    margin-left: -18px;
-    padding-right: 18px;
-    padding-left: 18px;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-    scroll-padding-inline: 18px;
-    scroll-snap-type: inline mandatory;
-    scrollbar-width: none;
-  }
-
-  .landing-sponsor-card {
-    flex: 0 0 min(84vw, 330px);
-    scroll-snap-align: center;
   }
 
   .landing-final-link {
@@ -2382,6 +2441,24 @@ a {
   }
 }
 
+@keyframes landing-starfield-flow {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(0, -50%, 0);
+  }
+}
+
+@keyframes landing-starfield-twinkle {
+  from {
+    opacity: 0.25;
+  }
+  to {
+    opacity: 0.9;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .landing *,
   .landing *::before,
@@ -2396,6 +2473,10 @@ a {
   .landing-reveal [data-stagger] {
     opacity: 1 !important;
     transform: none !important;
+  }
+
+  .landing-starfield-twinkle {
+    opacity: 0.5 !important;
   }
 
   .issue-page *,

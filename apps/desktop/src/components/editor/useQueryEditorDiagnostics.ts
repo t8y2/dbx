@@ -1,3 +1,4 @@
+import { sqlDiagnosticsPolicy } from "@/lib/settings/sqlSemanticDiagnostics";
 import { onBeforeUnmount, type ShallowRef, type ComputedRef } from "vue";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { useConnectionStore } from "@/stores/connectionStore";
@@ -17,6 +18,7 @@ import { sqlServerUseDatabaseBeforeCursor } from "@/lib/sql/sqlCompletionLookupT
 import { lineColumnToOffset, sqlErrorDecorationRange as resolveSqlErrorDecorationRange, sqlErrorSqlMatchesEditor } from "@/lib/sql/sqlDiagnostics";
 import { sqlErrorEditorRange } from "@/lib/sql/errorPosition";
 import { analyzeMysqlRoutineSyntax, supportsMysqlRoutineSyntaxDiagnostics } from "@/lib/sql/mysqlRoutineSyntaxDiagnostics";
+import { duplicateResultColumns } from "@/lib/sql/duplicateResultColumns";
 import { buildOracleSyntaxDiagnostics } from "@/lib/sql/oracleSyntaxDiagnostics";
 import { buildSqlServerRoutineSyntaxDiagnostics } from "@/lib/sql/sqlServerRoutineSyntaxDiagnostics";
 import { needsDiagnosticCaretReanchor } from "@/lib/editor/queryEditorDiagnosticCaretAnchor";
@@ -28,9 +30,11 @@ import {
   areSqlSemanticDiagnosticsEqual,
   buildSqlParserErrorDiagnostic,
   buildSqlSemanticDiagnostics,
+  appendUniqueSqlSemanticDiagnostics,
+  sqlSyntaxDiagnosticToSemantic,
   isSqlSemanticDiagnosticInputContext,
   isSqlVirtualTableReference,
-  oceanBaseDiagnosticTableReference,
+  oracleDiagnosticTableReference,
   shouldRunSqlSemanticDiagnostics,
   sqlSemanticDiagnosticRangesForViewport,
   sqlServerRoutineDefinitionRangesForViewport,
@@ -73,6 +77,7 @@ interface QueryEditorDiagnosticsOptions {
   sqlBehaviorDialect: () => QueryEditorProps["dialect"];
   sqlSyntaxDialect?: () => QueryEditorProps["syntaxDialect"];
   queryEditorSelectionLanguage: () => "sql" | "text";
+  duplicateColumnMessage: (name: string) => string;
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
   unknownObjectHighlightEnabled: boolean;
@@ -223,7 +228,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
   }
 
   function shouldSkipSqlSemanticDiagnostics() {
-    return isGraphQueryDatabase(props.databaseType) || props.databaseType === "victoriametrics" || props.databaseType === "salesforce" || (props.databaseType !== "redis" && props.databaseType !== "mongodb" && !settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled);
+    return isGraphQueryDatabase(props.databaseType) || props.databaseType === "victoriametrics" || props.databaseType === "salesforce" || (props.databaseType !== "redis" && props.databaseType !== "mongodb" && !sqlDiagnosticsPolicy(settingsStore.editorSettings.sqlSemanticDiagnosticsMode).active);
   }
 
   function rangesOverlap(left: { from: number; to: number }, right: { from: number; to: number }): boolean {
@@ -262,6 +267,15 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     }));
   }
 
+  function ensureVisibleSyntaxDiagnostic(diagnostic: SqlSemanticDiagnostic, fullSql: string): SqlSemanticDiagnostic {
+    if (sqlTextSpanToRange(fullSql, diagnostic.span)) return diagnostic;
+    const requested = lineColumnToOffset(fullSql, { line: diagnostic.span.start_line - 1, column: diagnostic.span.start_column - 1 }) ?? fullSql.length;
+    const from = Math.max(0, Math.min(requested, fullSql.length - 1));
+    const start = sqlLineColumnAtOffset(fullSql, from);
+    const end = sqlLineColumnAtOffset(fullSql, from + 1);
+    return { ...diagnostic, span: { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column } };
+  }
+
   function replaceSemanticDiagnosticsInRanges(next: SqlSemanticDiagnostic[], ranges: readonly { from: number; to: number }[], fullSql: string) {
     const doc = view.value?.state.doc;
     const retained = semanticDiagnostics.filter((diagnostic) => {
@@ -269,6 +283,35 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       return !diagnosticRange || !ranges.some((range) => rangesOverlap(diagnosticRange, range));
     });
     setSemanticDiagnostics([...retained, ...next].sort(compareSqlSemanticDiagnostics));
+  }
+
+  function createEditorReferenceAnalysis(range: SqlTextRange, fullSql: string, dialect: string) {
+    const supportsSyntax = dialect === "postgres" || dialect === "mysql" || dialect === "sqlite";
+    let syntaxDiagnostics: SqlSemanticDiagnostic[] = [];
+    let cached: { statement: string; result: Promise<SqlReferenceAnalysis> } | null = null;
+    const analyzeStatement = (statement: string): Promise<SqlReferenceAnalysis> =>
+      supportsSyntax
+        ? api.analyzeSqlEditor(statement, dialect).then((result) => {
+            if (statement === range.sql) {
+              syntaxDiagnostics = offsetSqlSemanticDiagnostics(
+                result.syntax.map((diagnostic) => sqlSyntaxDiagnosticToSemantic(diagnostic, range.sql)),
+                range,
+                fullSql,
+              ).map((diagnostic) => ensureVisibleSyntaxDiagnostic(diagnostic, fullSql));
+            }
+            if (result.references) return result.references;
+            throw result.parserError ?? new Error("Editor analysis returned neither references nor a parser error");
+          })
+        : api.analyzeSqlReferences(statement, dialect);
+    return {
+      // One backend request per statement; a replayed rejection still carries the
+      // syntax diagnostics captured from the same unified response.
+      analyze(statement: string): Promise<SqlReferenceAnalysis> {
+        if (!cached || cached.statement !== statement) cached = { statement, result: analyzeStatement(statement) };
+        return cached.result;
+      },
+      syntaxDiagnostics: () => syntaxDiagnostics,
+    };
   }
 
   function compareSqlSemanticDiagnostics(left: SqlSemanticDiagnostic, right: SqlSemanticDiagnostic): number {
@@ -287,7 +330,12 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
   }
 
   function semanticDiagnosticTablesForScope(tables: SqlTableReference[], scope: CompletionMetadataScope, sql: string): SqlTableReference[] {
-    if (props.databaseType === "oceanbase-oracle") return tables.map((table) => oceanBaseDiagnosticTableReference(table, sql));
+    if (props.databaseType === "oracle")
+      return tables.map((table) => {
+        const ref = oracleDiagnosticTableReference(table, sql);
+        return { ...ref, name: ref.nameQuoted ? ref.name : ref.name.toUpperCase(), schema: ref.schemaQuoted ? ref.schema : ref.schema?.toUpperCase() };
+      });
+    if (props.databaseType === "oceanbase-oracle") return tables.map((table) => oracleDiagnosticTableReference(table, sql));
     if (props.databaseType !== "sqlserver" || scope.database === props.database) return tables;
     return tables.map((table) => (table.database ? table : { ...table, database: scope.database, schema: table.schema ?? scope.schema }));
   }
@@ -309,7 +357,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       try {
         const match = await metadata.findExactSemanticDiagnosticTable(table, scope);
         if (!match) missingTables.add(tableReferenceKey(table));
-        enriched.push(match?.schema ? { ...table, schema: match.schema } : table);
+        enriched.push(match?.schema ? { ...table, schema: match.schema, ...(props.databaseType === "oracle" && !table.schema ? { schemaQuoted: true } : {}) } : table);
       } catch {
         enriched.push(table);
       }
@@ -328,8 +376,9 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       };
       if (tableWithInlineColumns.columns && tableWithInlineColumns.columns.length > 0) continue;
       const cacheKey = metadata.completionCacheKey(table, scope);
-      if (metadata.cachedColumnsByTable.has(cacheKey)) continue;
-      const normalizedKey = cacheKey.toLowerCase();
+      const cachedColumns = metadata.cachedColumnsByTable.get(cacheKey);
+      if (cachedColumns && cachedColumns.length > 0) continue;
+      const normalizedKey = props.databaseType === "oracle" ? cacheKey : cacheKey.toLowerCase();
       if (seen.has(normalizedKey)) continue;
       seen.add(normalizedKey);
       targets.push(table);
@@ -414,15 +463,19 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     }
     const visibleRanges = currentView.visibleRanges.length > 0 ? currentView.visibleRanges : [currentView.viewport];
     const backgroundAnalysis = options.boundedAnalysisEnabled?.() === true;
-    const prepared = backgroundAnalysis ? (await diagnosticAnalysisWorker.analyze({ sql, cursor: currentView.state.selection.main.head, databaseType: props.databaseType, driverProfile: sqlDriverProfile.value, parameterOptions: sqlStatementParameterOptions(), visibleRanges }))?.document : undefined;
+    const duplicateColumnsOnly = !sqlDiagnosticsPolicy(settingsStore.editorSettings.sqlSemanticDiagnosticsMode).full;
+    const prepared = backgroundAnalysis
+      ? (await diagnosticAnalysisWorker.analyze({ sql, duplicateColumnsOnly, dialect: sqlBehaviorDialect(), cursor: currentView.state.selection.main.head, databaseType: props.databaseType, driverProfile: sqlDriverProfile.value, parameterOptions: sqlStatementParameterOptions(), visibleRanges }))
+          ?.document
+      : undefined;
     if (runId !== semanticDiagnosticRunId || (backgroundAnalysis && !prepared)) return;
-    if (!(prepared?.shouldRun ?? shouldRunSqlSemanticDiagnostics(sql, currentView.state.selection.main.head, { databaseType: props.databaseType }))) {
+    if (!duplicateColumnsOnly && !(prepared?.shouldRun ?? shouldRunSqlSemanticDiagnostics(sql, currentView.state.selection.main.head, { databaseType: props.databaseType }))) {
       scheduleSemanticDiagnostics(1200, {
         preserveOutsideRanges: refreshOptions.preserveOutsideRanges,
       });
       return;
     }
-    if (runtime.codeMirrorCompletionStatus?.(currentView.state) && (prepared?.inputContext ?? isSqlSemanticDiagnosticInputContext(sql, currentView.state.selection.main.head, { databaseType: props.databaseType }))) {
+    if (!duplicateColumnsOnly && runtime.codeMirrorCompletionStatus?.(currentView.state) && (prepared?.inputContext ?? isSqlSemanticDiagnosticInputContext(sql, currentView.state.selection.main.head, { databaseType: props.databaseType }))) {
       scheduleSemanticDiagnostics(900, {
         preserveOutsideRanges: refreshOptions.preserveOutsideRanges,
       });
@@ -433,6 +486,22 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       runtime.executableStatementRangeCache = executableStatementRangeCacheForDoc(runtime.executableStatementRangeCache, currentView.state.doc, props.databaseType, sqlStatementParameterOptions());
     }
     const diagnosticRanges = prepared?.diagnosticRanges ?? sqlSemanticDiagnosticRangesForViewport(sql, visibleRanges, props.databaseType, props.databaseType === "sqlserver" ? undefined : runtime.executableStatementRangeCache?.ranges, sqlStatementParameterOptions());
+    const duplicates = prepared?.duplicateColumns ?? duplicateResultColumns(diagnosticRanges, { databaseType: props.databaseType, dialect: sqlBehaviorDialect(), parameterOptions: sqlStatementParameterOptions() });
+    const nextDiagnostics: SqlSemanticDiagnostic[] = duplicates.map(({ name, from, to }) => {
+      const start = currentView.state.doc.lineAt(from);
+      const end = currentView.state.doc.lineAt(to);
+      return {
+        severity: "warning",
+        message: options.duplicateColumnMessage(name),
+        span: { start_line: start.number, start_column: from - start.from + 1, end_line: end.number, end_column: to - end.from },
+      };
+    });
+    // Auto mode only checks visible SELECT labels. No parser IPC or schema lookups.
+    if (duplicateColumnsOnly) {
+      if (refreshOptions.preserveOutsideRanges) replaceSemanticDiagnosticsInRanges(nextDiagnostics, diagnosticRanges, sql);
+      else setSemanticDiagnostics(nextDiagnostics);
+      return;
+    }
     // SQL Server routine batches are excluded from `diagnosticRanges` (see
     // `sqlServerRoutineDefinitionRangesForViewport`), so they are recomputed here
     // and stay part of the replaced range set below.
@@ -442,7 +511,6 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       return;
     }
 
-    const nextDiagnostics: SqlSemanticDiagnostic[] = [];
     const oracleSyntaxDiagnostics = prepared?.oracleSyntaxDiagnostics ?? buildOracleSyntaxDiagnostics(sql, props.databaseType);
     nextDiagnostics.push(
       ...oracleSyntaxDiagnostics.filter((diagnostic) => {
@@ -456,7 +524,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     for (const [index, range] of sqlServerRoutineRanges.entries()) {
       nextDiagnostics.push(...offsetSqlSemanticDiagnostics(prepared?.sqlServerRoutineDiagnostics[index] ?? buildSqlServerRoutineSyntaxDiagnostics(range.sql, props.databaseType), range, sql));
     }
-    const mysqlRoutineAnalysis = prepared ? prepared.mysqlRoutineAnalysis : props.databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(sqlDriverProfile.value) ? analyzeMysqlRoutineSyntax(sql) : null;
+    const mysqlRoutineAnalysis = prepared ? prepared.mysqlRoutineAnalysis : props.databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(sqlDriverProfile.value) ? analyzeMysqlRoutineSyntax(sql, runtime.executableStatementRangeCache?.ranges) : null;
     if (mysqlRoutineAnalysis) {
       nextDiagnostics.push(
         ...mysqlRoutineAnalysis.diagnostics.filter((diagnostic) => {
@@ -466,6 +534,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       );
     }
     for (const range of diagnosticRanges) {
+      let hasSyntaxDiagnostics = false;
       if (mysqlRoutineAnalysis?.routineRanges.some((routineRange) => rangesOverlap(routineRange, range))) continue;
       try {
         const analysisSql = maskSqlParametersForAnalysis(range.sql, sqlStatementParameterOptions());
@@ -474,9 +543,21 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
           identifierQuote: connectionStore.connectionIdentifierQuote(props.connectionId),
           fallbackDialect: props.databaseType === "kingbase" ? (options.sqlSyntaxDialect?.() ?? sqlBehaviorDialect() ?? "postgres") : (props.formatDialect ?? props.dialect ?? "generic"),
         });
-        const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, (statement) => api.analyzeSqlReferences(statement, referenceDialect));
+        const editorAnalysis = createEditorReferenceAnalysis({ ...range, sql: analysisSql }, sql, referenceDialect);
+        // Structured syntax diagnostics must survive a failed reference analysis
+        // (EOF and friends), so capture them before the keyword-recovery replay.
+        await editorAnalysis.analyze(analysisSql).catch(() => undefined);
+        const syntaxDiagnostics = editorAnalysis.syntaxDiagnostics();
+        const syntaxStartCount = nextDiagnostics.length;
+        hasSyntaxDiagnostics = syntaxDiagnostics.length > 0;
+        appendUniqueSqlSemanticDiagnostics(nextDiagnostics, syntaxDiagnostics);
+        const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze);
         if (runId !== semanticDiagnosticRunId) return;
-        if (keywordDiagnostic) nextDiagnostics.push(...offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql));
+        if (keywordDiagnostic) {
+          nextDiagnostics.splice(syntaxStartCount);
+          appendUniqueSqlSemanticDiagnostics(nextDiagnostics, offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql));
+          hasSyntaxDiagnostics = true;
+        }
 
         const semanticCursor = Math.max(0, Math.min(currentView.state.selection.main.head - range.from, range.sql.length));
         const semanticModel =
@@ -525,7 +606,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       } catch (error) {
         if (runId !== semanticDiagnosticRunId) return;
         const diagnostic = buildSqlParserErrorDiagnostic(error, range.sql);
-        if (diagnostic) nextDiagnostics.push(...offsetSqlSemanticDiagnostics([diagnostic], range, sql));
+        if (diagnostic && !hasSyntaxDiagnostics) appendUniqueSqlSemanticDiagnostics(nextDiagnostics, offsetSqlSemanticDiagnostics([diagnostic], range, sql));
       }
     }
     if (refreshOptions.preserveOutsideRanges) {
@@ -579,7 +660,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     if (!SQL_UNKNOWN_OBJECT_HIGHLIGHT_ENABLED || !runtime.editorIsActive) return [];
     if (options.queryEditorSelectionLanguage() !== "sql") return [];
     if (props.databaseType === "mongodb") return [];
-    if (shouldSkipSqlSemanticDiagnostics()) return [];
+    if (!sqlDiagnosticsPolicy(settingsStore.editorSettings.sqlSemanticDiagnosticsMode).full || shouldSkipSqlSemanticDiagnostics()) return [];
     if (props.databaseType && NON_SQL_UNKNOWN_OBJECT_DATABASE_TYPES.has(props.databaseType)) return [];
     if (!props.connectionId || props.database == null) return [];
     const doc = currentView.state.doc;
@@ -610,6 +691,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
       if (currentView.state.doc !== doc) return [];
 
       const statementSpans: SqlUnknownObjectSpan[] = [];
+      let hasSyntaxDiagnostics = false;
       try {
         const analysisSql = maskSqlParametersForAnalysis(range.sql, sqlStatementParameterOptions());
         const referenceDialect = sqlReferenceAnalysisDialectFor({
@@ -617,12 +699,23 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
           identifierQuote: connectionStore.connectionIdentifierQuote(props.connectionId),
           fallbackDialect: props.databaseType === "kingbase" ? (options.sqlSyntaxDialect?.() ?? sqlBehaviorDialect() ?? "postgres") : (props.formatDialect ?? props.dialect ?? "generic"),
         });
-        const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, (statement) => api.analyzeSqlReferences(statement, referenceDialect));
+        const editorAnalysis = createEditorReferenceAnalysis({ ...range, sql: analysisSql }, sql, referenceDialect);
+        await editorAnalysis.analyze(analysisSql).catch(() => undefined);
+        const syntaxDiagnostics = editorAnalysis.syntaxDiagnostics();
+        const syntaxSpanStart = statementSpans.length;
+        hasSyntaxDiagnostics = syntaxDiagnostics.length > 0;
+        for (const diagnostic of syntaxDiagnostics) {
+          const offsetRange = sqlTextSpanToRange(sql, diagnostic.span);
+          if (offsetRange) statementSpans.push(offsetRange);
+        }
+        const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze);
         if (currentView.state.doc !== doc) return [];
         if (keywordDiagnostic) {
+          statementSpans.splice(syntaxSpanStart);
           const [diagnostic] = offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql);
           const offsetRange = sqlTextSpanToRange(sql, diagnostic.span);
           if (offsetRange) statementSpans.push(offsetRange);
+          hasSyntaxDiagnostics = true;
         }
 
         const semanticCursor = Math.max(0, Math.min(currentView.state.selection.main.head - range.from, range.sql.length));
@@ -670,7 +763,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         }
       } catch (error) {
         const diagnostic = buildSqlParserErrorDiagnostic(error, range.sql);
-        if (diagnostic) {
+        if (diagnostic && !hasSyntaxDiagnostics) {
           const [offsetDiagnostic] = offsetSqlSemanticDiagnostics([diagnostic], range, sql);
           const offsetRange = sqlTextSpanToRange(sql, offsetDiagnostic.span);
           if (offsetRange) statementSpans.push(offsetRange);

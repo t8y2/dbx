@@ -171,9 +171,14 @@ async fn build_adapter_with_connect_timeout(
         let probe_budget = (mqc.connect_timeout() / 2).max(std::time::Duration::from_millis(500));
         crate::mq::adapters::rocketmq::probe_before_connect(&mqc, probe_budget).await?;
     }
+    let kafka_target = (mqc.system_kind == MqSystemKindInternal::Kafka)
+        .then(|| crate::mq::adapters::kafka::configured_discovery_target(&mqc));
     match tokio::time::timeout(budget, build_adapter(mqc, agent_launch)).await {
         Ok(result) => result,
-        Err(_) => Err(format!("Message queue connect timed out after {}s", budget.as_secs())),
+        Err(_) => Err(match kafka_target {
+            Some(target) => format!("Kafka agent did not respond within {}s ({target})", budget.as_secs()),
+            None => format!("Message queue connect timed out after {}s", budget.as_secs()),
+        }),
     }
 }
 

@@ -750,7 +750,7 @@ test("normalizes table font size", () => {
   assert.equal(normalizeEditorSettings({ tableFontSize: 12 }).tableFontSize, 12);
   assert.equal(normalizeEditorSettings({ tableFontSize: 14.6 }).tableFontSize, 15);
   assert.equal(normalizeEditorSettings({ tableFontSize: 8 }).tableFontSize, 8);
-  assert.equal(normalizeEditorSettings({ tableFontSize: 20 }).tableFontSize, 16);
+  assert.equal(normalizeEditorSettings({ tableFontSize: 28 }).tableFontSize, 28);
   assert.equal(normalizeEditorSettings({ tableFontSize: "large" as any }).tableFontSize, 13);
 });
 
@@ -1351,4 +1351,39 @@ test("does not leak migrated SQL formatter mutations into defaults", async () =>
       DEFAULT_SQL_FORMATTER_SETTINGS.keywordCase = formatterDefaultKeywordCase;
     }
   });
+});
+
+test("normalizes tabMenuPreferences allowing closeAll promotion and reordering while keeping close fixed", () => {
+  const normalized = normalizeEditorSettings({
+    tabMenuPreferences: {
+      placements: {
+        close: "hidden",
+        closeAfter: "top",
+        closeAll: "top",
+      },
+      order: ["close", "closeAfter", "closeAll"],
+    },
+  });
+
+  assert.deepEqual(normalized.tabMenuPreferences, {
+    placements: {
+      closeAfter: "top",
+      closeAll: "top",
+    },
+    order: ["close", "closeAfter", "closeAll"],
+  });
+});
+
+test("normalizes and updates the default DDL display mode (#16751)", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode, "original");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "invalid" as any }).ddlDisplayMode, "formatted");
+
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ ddlDisplayMode: "original" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "original");
+  store.updateEditorSettings({ ddlDisplayMode: "formatted" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "formatted");
 });

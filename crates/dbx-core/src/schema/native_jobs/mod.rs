@@ -177,6 +177,18 @@ pub(super) async fn execute_catalog_query(
     execute_catalog_query_in_session(dialect, pool, database, query, timeout, None).await
 }
 
+/// Fetch size for a native-job catalog query.
+///
+/// The agent sets the JDBC statement's max rows to `limit + 2` (the requested
+/// `limit + 1` plus its overflow probe). DM JDBC rejects a fetch size larger
+/// than that statement max with DMException 6036 ("无效的参数值", SQLSTATE
+/// HY024), which surfaced as `native_job_runtime_identity_failed` when the
+/// identity probe asked for one row with the default 1000-row fetch (#15044).
+/// A catalog query never needs more than its row limit plus the overflow probe.
+fn native_job_fetch_size(limit: usize) -> usize {
+    (limit + 1).min(1_000)
+}
+
 pub(super) async fn execute_catalog_query_in_session(
     dialect: NativeJobCatalogDialect,
     pool: &PoolKind,
@@ -196,7 +208,7 @@ pub(super) async fn execute_catalog_query_in_session(
                 None,
                 QueryExecutionOptions {
                     max_rows: Some(query.limit + 1),
-                    fetch_size: Some(1_000),
+                    fetch_size: Some(native_job_fetch_size(query.limit)),
                     ..Default::default()
                 },
             );
@@ -208,9 +220,15 @@ pub(super) async fn execute_catalog_query_in_session(
                 .await
                 .map_err(|error| NativeJobCatalogFailure::from_agent(dialect, error))
         }
+        PoolKind::Postgres(pool) if dialect == NativeJobCatalogDialect::Gaussdb => {
+            let result = crate::db::postgres::execute_query_with_max_rows(pool, &query.sql, Some(query.limit + 1))
+                .await
+                .map_err(|_| NativeJobCatalogFailure::Query(None))?;
+            serde_json::to_value(result).map_err(|_| NativeJobCatalogFailure::InvalidResponse)
+        }
         PoolKind::ExternalDriver { config, session, .. } => {
             let mut params = serde_json::json!({ "connection": config.as_ref(), "database": database, "sql": query.sql,
-                "maxRows": query.limit + 1, "fetchSize": 1000, "deferLobs": false, "nativeDiagnostics": true });
+                "maxRows": query.limit + 1, "fetchSize": native_job_fetch_size(query.limit), "deferLobs": false, "nativeDiagnostics": true });
             if let Some(physical) = physical {
                 physical.bind(&mut params);
             }
@@ -235,11 +253,27 @@ where
     Q: FnMut(NativeJobCatalogQuery) -> F,
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
+    let mut unavailable_sources = HashSet::new();
+    read_native_job_catalog_part_with_hints(dialect, target, part, &mut unavailable_sources, &mut query).await
+}
+
+pub(super) async fn read_native_job_catalog_part_with_hints<Q, F>(
+    dialect: NativeJobCatalogDialect,
+    target: &NativeJobRef,
+    part: NativeJobCatalogPart,
+    unavailable_sources: &mut HashSet<&'static str>,
+    query: &mut Q,
+) -> Result<NativeJobCatalogSection, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+{
     let queries = native_job_catalog_queries(dialect, target, part)?;
-    read_catalog_candidates_with(
+    read_catalog_candidates_with_hints(
         queries,
+        unavailable_sources,
         |raw, limit| decode_catalog_rows(dialect, target, part, raw, limit),
-        &mut query,
+        query,
     )
     .await
 }
@@ -254,16 +288,46 @@ where
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
     D: Fn(Value, usize) -> Result<NativeJobMetadata<Vec<NativeJobCatalogRow>>, NativeJobCatalogFailure>,
 {
-    let mut failures = Vec::new();
+    let mut unavailable_sources = HashSet::new();
+    read_catalog_candidates_with_hints(queries, &mut unavailable_sources, decode, query).await
+}
+
+pub(super) async fn read_catalog_candidates_with_hints<Q, F, D>(
+    queries: Vec<NativeJobCatalogQuery>,
+    unavailable_sources: &mut HashSet<&'static str>,
+    decode: D,
+    query: &mut Q,
+) -> Result<NativeJobCatalogSection, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+    D: Fn(Value, usize) -> Result<NativeJobMetadata<Vec<NativeJobCatalogRow>>, NativeJobCatalogFailure>,
+{
+    // Skip sources already proven unavailable in this context only when at least one
+    // fallback candidate remains, so an all-denied catalog still reports its real error.
+    let candidates =
+        if queries.len() > 1 && queries.iter().any(|candidate| !unavailable_sources.contains(candidate.source)) {
+            queries.into_iter().filter(|candidate| !unavailable_sources.contains(candidate.source)).collect::<Vec<_>>()
+        } else {
+            queries
+        };
+    let mut failures: Vec<NativeJobCatalogAttemptFailure> = Vec::new();
     let mut source = None;
     let mut coverage = None;
-    for candidate in queries {
+    for candidate in candidates {
         source = Some(candidate.source);
         coverage = Some(candidate.coverage);
         let limit = candidate.limit;
         let read = query(candidate).await.and_then(|raw| decode(raw, limit));
         match read {
-            Ok(data) => return Ok(NativeJobCatalogSection { data, source, coverage, failures }),
+            Ok(data) => {
+                for attempt in &failures {
+                    if attempt.failure.permits_fallback() {
+                        unavailable_sources.insert(attempt.source);
+                    }
+                }
+                return Ok(NativeJobCatalogSection { data, source, coverage, failures });
+            }
             Err(failure) => {
                 let retry = failure.permits_fallback();
                 failures.push(NativeJobCatalogAttemptFailure { source: source.unwrap(), failure });
@@ -410,4 +474,20 @@ fn validate_catalog_identity(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::native_job_fetch_size;
+
+    #[test]
+    fn native_job_fetch_size_never_exceeds_the_statement_row_limit() {
+        // The agent sets the JDBC statement max to limit + 2; DM JDBC rejects
+        // fetchSize > statement max (DMException 6036, #15044).
+        assert_eq!(native_job_fetch_size(0), 1);
+        assert_eq!(native_job_fetch_size(1), 2);
+        assert_eq!(native_job_fetch_size(100), 101);
+        assert_eq!(native_job_fetch_size(1_000), 1_000);
+        assert_eq!(native_job_fetch_size(10_000), 1_000);
+    }
 }

@@ -7,21 +7,21 @@ use super::column_alter::{
     build_mysql_existing_column_clause, build_oracle_like_existing_column_sql, build_oscar_existing_column_sql,
     build_postgres_existing_column_sql, build_questdb_existing_column_sql, build_saphana_existing_column_sql,
     build_sqlite_existing_column_sql, build_sqlserver_drop_default_constraint_sql, build_sqlserver_existing_column_sql,
-    build_xugu_existing_column_sql, dameng_drops_identity, has_column_extra_change,
+    build_sundb_existing_column_sql, build_xugu_existing_column_sql, dameng_drops_identity, has_column_extra_change,
     has_existing_column_attribute_change, validate_dameng_existing_identity_change,
 };
 use super::column_format::{
-    column_definition, has_dameng_identity, is_dameng_identity_compatible_type, is_mysql_character_data_type,
-    normalize_mysql_generated_storage, original_is_mysql_generated_column, original_mysql_generated_clause,
-    original_mysql_generated_values,
+    column_definition, column_definition_with, has_dameng_identity, is_dameng_identity_compatible_type,
+    is_mysql_character_data_type, normalize_mysql_generated_storage, original_is_mysql_generated_column,
+    original_mysql_generated_clause, original_mysql_generated_values,
 };
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, is_oracle_like, supports_named_primary_key, StructureDialect};
 use super::indexes::has_existing_index_change;
 use super::types::{ColumnInfo, EditableStructureColumn, TableStructureSqlOptions};
 use super::util::{
-    clean, is_protected_manticore_id_column, normalize_default, original_comment, original_default, qualified_table,
-    quote_ident, quote_new_ident, quote_string,
+    clean, is_protected_manticore_id_column, normalize_default, original_comment, original_default,
+    qualified_table_with, quote_ident, quote_ident_with, quote_new_ident_with, quote_string,
 };
 use crate::models::connection::DatabaseType;
 use std::collections::HashSet;
@@ -29,7 +29,8 @@ use std::collections::HashSet;
 pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
     let capabilities = capabilities_for(options.database_type, options.driver_profile.as_deref());
     let dialect = capabilities.dialect;
-    let table = qualified_table(dialect, options.schema.as_deref(), &options.table_name);
+    let identifier_quote = options.identifier_quote.as_deref();
+    let table = qualified_table_with(dialect, options.schema.as_deref(), &options.table_name, identifier_quote);
     let database_label = database_label(options.database_type);
     let active_columns: Vec<_> = options.columns.iter().filter(|column| !column.marked_for_drop).collect();
     if dialect == StructureDialect::Mysql {
@@ -186,7 +187,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 warnings.push("Manticore Search id column cannot be dropped from this editor.".to_string());
                 continue;
             }
-            statements.extend(build_drop_column_sql(dialect, &table, original));
+            statements.extend(build_drop_column_sql(dialect, &table, original, identifier_quote));
             continue;
         }
 
@@ -246,6 +247,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                     options.schema.as_deref(),
                     &options.table_name,
                     options.driver_profile.as_deref(),
+                    identifier_quote,
                 ));
             }
             if has_original_column_positions
@@ -320,6 +322,9 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
         }
 
         match dialect {
+            StructureDialect::Spark => {
+                statements.extend(super::column_alter::build_spark_column_sql(&table, column, warnings))
+            }
             StructureDialect::Mysql => {
                 let rewritten;
                 let effective_column = if clears_orphaned_auto_increment {
@@ -342,8 +347,11 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                     statements.push(format!("ALTER TABLE {table} {clause};"));
                 }
             }
+            StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, column)),
             StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, column, "")),
-            StructureDialect::Postgres => statements.extend(build_postgres_existing_column_sql(&table, column)),
+            StructureDialect::Postgres => {
+                statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote))
+            }
             StructureDialect::Oracle => {
                 if options.database_type == Some(crate::models::connection::DatabaseType::Iris) {
                     statements.extend(build_iris_existing_column_sql(&table, column));
@@ -382,7 +390,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             #[cfg(feature = "duckdb-sidecar")]
             StructureDialect::DuckDb => statements.extend(build_duckdb_existing_column_sql(&table, column)),
             StructureDialect::Questdb => statements.extend(build_questdb_existing_column_sql(&table, column)),
-            StructureDialect::SapHana => statements.extend(build_saphana_existing_column_sql(&table, column)),
+            StructureDialect::SapHana => statements.extend(build_saphana_existing_column_sql(&table, column, true)),
             _ => warnings.push(format!("Editing existing columns is not supported for {database_label} yet.")),
         }
         if has_position_change {
@@ -606,7 +614,13 @@ pub(super) fn build_primary_key_sql(
     }
 
     if !change.new_names.is_empty() {
-        let pk_list = change.new_names.iter().map(|name| quote_ident(dialect, name)).collect::<Vec<_>>().join(", ");
+        let identifier_quote = options.identifier_quote.as_deref();
+        let pk_list = change
+            .new_names
+            .iter()
+            .map(|name| quote_ident_with(dialect, name, identifier_quote))
+            .collect::<Vec<_>>()
+            .join(", ");
         // DM8: ADD [CONSTRAINT name] PRIMARY KEY; anonymous form matches Navicat/DBeaver/MySQL editors.
         // A pure add (no previous key to replace) may carry a user-supplied name; a replacement
         // keeps the persisted name so Postgres/SqlServer DROP + ADD stays on the same constraint.
@@ -614,7 +628,7 @@ pub(super) fn build_primary_key_sql(
             new_primary_key_constraint_clause(options, dialect)
         } else {
             persisted_primary_key_name
-                .map(|name| format!("CONSTRAINT {} ", quote_ident(dialect, name)))
+                .map(|name| format!("CONSTRAINT {} ", quote_ident_with(dialect, name, identifier_quote)))
                 .unwrap_or_default()
         };
         statements.push(format!("ALTER TABLE {table} ADD {constraint}PRIMARY KEY ({pk_list});"));
@@ -635,7 +649,12 @@ pub(super) fn new_primary_key_constraint_clause(
         .map(clean)
         .filter(|name| !name.is_empty())
         .filter(|_| supports_named_primary_key(dialect))
-        .map(|name| format!("CONSTRAINT {} ", quote_new_ident(options.database_type, dialect, &name)))
+        .map(|name| {
+            format!(
+                "CONSTRAINT {} ",
+                quote_new_ident_with(options.database_type, dialect, &name, options.identifier_quote.as_deref())
+            )
+        })
         .unwrap_or_default()
 }
 
@@ -666,14 +685,17 @@ fn drop_primary_key_statement(
                 fallback_name = format!("{}_pkey", clean(raw_table));
                 &fallback_name
             };
-            Some(format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident(dialect, pk_name)))
+            Some(format!(
+                "ALTER TABLE {table} DROP CONSTRAINT {};",
+                quote_ident_with(dialect, pk_name, options.identifier_quote.as_deref())
+            ))
         }
         StructureDialect::SqlServer => {
             let pk_name = persisted_primary_key_name?;
             Some(format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident(dialect, pk_name)))
         }
         // 神通 Oscar 实测支持 `ALTER TABLE ... DROP PRIMARY KEY`（与 Dameng/MySQL 一致）。
-        StructureDialect::Mysql | StructureDialect::Dameng | StructureDialect::Oscar => {
+        StructureDialect::Mysql | StructureDialect::Sundb | StructureDialect::Dameng | StructureDialect::Oscar => {
             Some(format!("ALTER TABLE {table} DROP PRIMARY KEY;"))
         }
         _ => None,
@@ -722,9 +744,10 @@ pub(super) fn build_add_column_sql(
     schema: Option<&str>,
     table_name: &str,
     driver_profile: Option<&str>,
+    identifier_quote: Option<&str>,
 ) -> Vec<String> {
-    let definition = column_definition(dialect, column, database_type);
-    let mut statements = if database_type == Some(DatabaseType::Transwarp) {
+    let definition = column_definition_with(dialect, column, database_type, identifier_quote);
+    let mut statements = if matches!(database_type, Some(DatabaseType::Transwarp | DatabaseType::Spark)) {
         vec![format!("ALTER TABLE {table} ADD COLUMNS ({definition});")]
     } else if is_oracle_like(dialect) || matches!(dialect, StructureDialect::Informix | StructureDialect::SapHana) {
         vec![format!("ALTER TABLE {table} ADD ({definition});")]
@@ -742,6 +765,7 @@ pub(super) fn build_add_column_sql(
         && matches!(
             dialect,
             StructureDialect::Postgres
+                | StructureDialect::Sundb
                 | StructureDialect::Oracle
                 | StructureDialect::Dameng
                 | StructureDialect::Oscar
@@ -751,14 +775,14 @@ pub(super) fn build_add_column_sql(
     {
         statements.push(format!(
             "COMMENT ON COLUMN {table}.{} IS {};",
-            quote_ident(dialect, &column.name),
+            quote_ident_with(dialect, &column.name, identifier_quote),
             quote_string(&clean(&column.comment))
         ));
     }
     if dialect == StructureDialect::ClickHouse && !clean(&column.comment).is_empty() {
         statements.push(format!(
             "ALTER TABLE {table} COMMENT COLUMN {} {};",
-            quote_ident(dialect, &column.name),
+            quote_ident_with(dialect, &column.name, identifier_quote),
             quote_string(&clean(&column.comment))
         ));
     }
@@ -775,17 +799,32 @@ pub(super) fn build_add_column_sql(
     statements
 }
 
-pub(super) fn build_drop_column_sql(dialect: StructureDialect, table: &str, original: &ColumnInfo) -> Vec<String> {
+pub(super) fn build_drop_column_sql(
+    dialect: StructureDialect,
+    table: &str,
+    original: &ColumnInfo,
+    identifier_quote: Option<&str>,
+) -> Vec<String> {
     let column_name = &original.name;
+    if dialect == StructureDialect::Sundb {
+        return vec![format!(
+            "ALTER TABLE {table} SET UNUSED {};",
+            quote_ident_with(dialect, column_name, identifier_quote)
+        )];
+    }
     if matches!(dialect, StructureDialect::Informix | StructureDialect::SapHana) {
-        return vec![format!("ALTER TABLE {table} DROP ({});", quote_ident(dialect, column_name))];
+        return vec![format!(
+            "ALTER TABLE {table} DROP ({});",
+            quote_ident_with(dialect, column_name, identifier_quote)
+        )];
     }
     let mut statements = Vec::new();
     // SQL Server refuses to drop a column that a default constraint still depends on (error 5074).
     if dialect == StructureDialect::SqlServer && !normalize_default(original.column_default.as_ref()).is_empty() {
         statements.push(build_sqlserver_drop_default_constraint_sql(table, column_name));
     }
-    statements.push(format!("ALTER TABLE {table} DROP COLUMN {};", quote_ident(dialect, column_name)));
+    statements
+        .push(format!("ALTER TABLE {table} DROP COLUMN {};", quote_ident_with(dialect, column_name, identifier_quote)));
     statements
 }
 

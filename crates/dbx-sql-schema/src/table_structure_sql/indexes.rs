@@ -1,7 +1,7 @@
 use super::comments::build_sqlserver_index_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, database_type_for_dialect, dialect_label, StructureDialect};
 use super::types::{EditableStructureIndex, IndexInfo, TableStructureSqlOptions};
-use super::util::{clean, qualified_table, quote_ident, quote_new_ident, quote_string};
+use super::util::{clean, qualified_table_with, quote_ident, quote_ident_with, quote_new_ident_with, quote_string};
 use crate::models::connection::DatabaseType;
 
 pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
@@ -12,7 +12,8 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
         let caps = capabilities_for(options.database_type, options.driver_profile.as_deref());
         (caps, caps.dialect)
     };
-    let table = qualified_table(dialect, options.schema.as_deref(), &options.table_name);
+    let identifier_quote = options.identifier_quote.as_deref();
+    let table = qualified_table_with(dialect, options.schema.as_deref(), &options.table_name, identifier_quote);
     let database_label = database_label(options.database_type);
     let mut statements = Vec::new();
 
@@ -32,6 +33,16 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                 warnings.push(format!("Primary index \"{}\" cannot be dropped from this editor.", original.name));
                 continue;
             }
+            if options.database_type == Some(DatabaseType::Doris) && original.is_unique {
+                // Doris introspection surfaces the table model's `UNIQUE KEY (...)`
+                // clause as a unique index; dropping it is a table-schema change,
+                // not an index drop, so the server rejects `DROP INDEX`.
+                warnings.push(format!(
+                    "The Doris key index \"{}\" is part of the table's UNIQUE KEY and cannot be dropped from this editor.",
+                    original.name
+                ));
+                continue;
+            }
             if is_dameng_constraint_backed(options.database_type, original) {
                 statements.push(build_dameng_drop_constraint_sql(dialect, &table, &original.name));
                 continue;
@@ -46,6 +57,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                 &table,
                 options.schema.as_deref(),
                 &original.name,
+                identifier_quote,
             ));
             continue;
         }
@@ -110,6 +122,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                     capabilities.index_concurrent,
                     false,
                     options.driver_profile.as_deref(),
+                    identifier_quote,
                 );
                 if create_statements.is_empty() {
                     warnings.extend(create_warnings);
@@ -122,6 +135,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                         &table,
                         options.schema.as_deref(),
                         &original.name,
+                        identifier_quote,
                     ));
                 }
                 warnings.extend(create_warnings);
@@ -135,6 +149,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                     &table,
                     options.schema.as_deref(),
                     &original.name,
+                    identifier_quote,
                 ));
             }
             statements.extend(build_create_index_statements(
@@ -149,6 +164,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                 capabilities.index_concurrent,
                 false,
                 options.driver_profile.as_deref(),
+                identifier_quote,
             ));
             continue;
         }
@@ -169,6 +185,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
             capabilities.index_concurrent,
             false,
             options.driver_profile.as_deref(),
+            identifier_quote,
         ));
     }
 
@@ -234,6 +251,7 @@ fn build_dameng_constraint_index_edit(
             concurrently_supported,
             false,
             options.driver_profile.as_deref(),
+            options.identifier_quote.as_deref(),
         ));
         return statements;
     }
@@ -385,13 +403,21 @@ fn mysql_index_column_sql(column: &str) -> String {
     }
 }
 
-fn postgres_index_column_sql(column: &str, is_expression: bool, opclass: Option<&str>) -> String {
+fn postgres_index_column_sql(
+    column: &str,
+    is_expression: bool,
+    opclass: Option<&str>,
+    identifier_quote: Option<&str>,
+) -> String {
     // The base key text: a real column is quoted as an identifier; an expression/functional
     // key part arrives as raw expression text (from the per-column `pg_get_indexdef`, which
     // omits the opclass — see `list_indexes_with_sql`), so quoting the whole thing as an
     // identifier would turn it into a nonexistent column reference (#6295).
-    let base =
-        if is_expression { column.trim().to_string() } else { quote_ident(StructureDialect::Postgres, column.trim()) };
+    let base = if is_expression {
+        column.trim().to_string()
+    } else {
+        quote_ident_with(StructureDialect::Postgres, column.trim(), identifier_quote)
+    };
     // The opclass is read separately from `pg_index.indclass` for every key position
     // (including expression keys) and appended uniformly — it never lives inside the
     // expression text, so there is no duplication risk.
@@ -548,16 +574,18 @@ pub(super) fn build_drop_index_sql(
     table: &str,
     schema: Option<&str>,
     index_name: &str,
+    identifier_quote: Option<&str>,
 ) -> String {
     if database_type == Some(DatabaseType::Iris) {
-        return format!("DROP INDEX {} ON TABLE {table};", quote_ident(dialect, index_name));
+        return format!("DROP INDEX {} ON TABLE {table};", quote_ident_with(dialect, index_name, identifier_quote));
     }
-    if matches!(dialect, StructureDialect::Mysql | StructureDialect::SqlServer) {
-        return format!("DROP INDEX {} ON {table};", quote_ident(dialect, index_name));
+    if matches!(dialect, StructureDialect::Mysql | StructureDialect::Doris | StructureDialect::SqlServer) {
+        return format!("DROP INDEX {} ON {table};", quote_ident_with(dialect, index_name, identifier_quote));
     }
     if matches!(
         dialect,
         StructureDialect::Postgres
+            | StructureDialect::Sundb
             | StructureDialect::Oracle
             | StructureDialect::Dameng
             | StructureDialect::Oscar
@@ -565,9 +593,13 @@ pub(super) fn build_drop_index_sql(
             | StructureDialect::Sqlite
     ) && schema.is_some_and(|schema| !schema.trim().is_empty())
     {
-        return format!("DROP INDEX {}.{};", quote_ident(dialect, schema.unwrap()), quote_ident(dialect, index_name));
+        return format!(
+            "DROP INDEX {}.{};",
+            quote_ident_with(dialect, schema.unwrap(), identifier_quote),
+            quote_ident_with(dialect, index_name, identifier_quote)
+        );
     }
-    format!("DROP INDEX {};", quote_ident(dialect, index_name))
+    format!("DROP INDEX {};", quote_ident_with(dialect, index_name, identifier_quote))
 }
 
 #[expect(
@@ -586,6 +618,7 @@ pub(super) fn build_create_index_statements(
     concurrently_supported: bool,
     for_new_table: bool,
     driver_profile: Option<&str>,
+    identifier_quote: Option<&str>,
 ) -> Vec<String> {
     let capabilities = capabilities_for(database_type_for_dialect(dialect), None);
     let exact_keys =
@@ -599,6 +632,23 @@ pub(super) fn build_create_index_statements(
         .collect();
     if name.is_empty() || columns.is_empty() {
         return Vec::new();
+    }
+    if database_type == Some(DatabaseType::Doris) {
+        // Doris has no unique secondary index (uniqueness belongs to the table
+        // model's key columns) and `CREATE INDEX` accepts exactly one column, so
+        // both drafts would be rejected by the server. Refuse them here so every
+        // caller — the structure editor and CREATE TABLE — is covered.
+        if index.is_unique {
+            warnings.push(format!(
+                "Unique indexes are not supported for {} from this editor.",
+                database_label(database_type)
+            ));
+            return Vec::new();
+        }
+        if columns.len() > 1 {
+            warnings.push("Doris supports single-column indexes only from this editor.".to_string());
+            return Vec::new();
+        }
     }
     let oracle_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
         if index.original.as_ref().is_some_and(|_| columns.len() != index.columns.len()) {
@@ -634,13 +684,13 @@ pub(super) fn build_create_index_statements(
             } else if dialect == StructureDialect::GaussdbM {
                 gaussdbm_index_column_sql(column, key_is_expression[i])
             } else if dialect == StructureDialect::Postgres {
-                postgres_index_column_sql(column, key_is_expression[i], key_opclasses[i].as_deref())
+                postgres_index_column_sql(column, key_is_expression[i], key_opclasses[i].as_deref(), identifier_quote)
             } else if dialect == StructureDialect::Oracle && key_is_expression[i] {
                 column.trim().to_string()
             } else if for_new_table {
-                quote_new_ident(database_type, dialect, column)
+                quote_new_ident_with(database_type, dialect, column, identifier_quote)
             } else {
-                quote_ident(dialect, column)
+                quote_ident_with(dialect, column, identifier_quote)
             };
             if oracle_directions.is_empty() {
                 key
@@ -687,9 +737,9 @@ pub(super) fn build_create_index_statements(
                 .iter()
                 .map(|column| {
                     if for_new_table {
-                        quote_new_ident(database_type, dialect, column)
+                        quote_new_ident_with(database_type, dialect, column, identifier_quote)
                     } else {
-                        quote_ident(dialect, column)
+                        quote_ident_with(dialect, column, identifier_quote)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -718,10 +768,15 @@ pub(super) fn build_create_index_statements(
     let supports_where = capabilities.index_filter
         && matches!(dialect, StructureDialect::Postgres | StructureDialect::SqlServer | StructureDialect::Sqlite);
     let where_clause = if !filter.is_empty() && supports_where { format!(" WHERE {filter}") } else { String::new() };
-    let quoted_index_name =
-        if for_new_table { quote_new_ident(database_type, dialect, &name) } else { quote_ident(dialect, &name) };
-    let index_name = if dialect == StructureDialect::Sqlite && schema.is_some_and(|schema| !schema.trim().is_empty()) {
-        format!("{}.{}", quote_ident(dialect, schema.unwrap()), quoted_index_name)
+    let quoted_index_name = if for_new_table {
+        quote_new_ident_with(database_type, dialect, &name, identifier_quote)
+    } else {
+        quote_ident_with(dialect, &name, identifier_quote)
+    };
+    let index_name = if matches!(dialect, StructureDialect::Sqlite | StructureDialect::Sundb)
+        && schema.is_some_and(|schema| !schema.trim().is_empty())
+    {
+        format!("{}.{}", quote_ident_with(dialect, schema.unwrap(), identifier_quote), quoted_index_name)
     } else {
         quoted_index_name
     };
@@ -741,8 +796,14 @@ pub(super) fn build_create_index_statements(
     };
     let mut statements = vec![create_sql];
 
-    if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Postgres {
-        statements.push(format!("COMMENT ON INDEX {} IS {};", quote_ident(dialect, &name), quote_string(&comment)));
+    if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Sundb {
+        statements.push(format!("COMMENT ON INDEX {index_name} IS {};", quote_string(&comment)));
+    } else if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Postgres {
+        statements.push(format!(
+            "COMMENT ON INDEX {} IS {};",
+            quote_ident_with(dialect, &name, identifier_quote),
+            quote_string(&comment)
+        ));
     } else if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::SqlServer {
         statements.extend(build_sqlserver_index_comment_sql_for_profile(
             table,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { AlertTriangle, ChevronDown, Download, Upload } from "@lucide/vue";
+import { AlertTriangle, ChevronDown, Download } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import type { LightDropdownItem } from "@/components/ui/LightDropdown.vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -10,11 +10,12 @@ const props = defineProps<{
   label: string;
   onSelect: (value: string) => void;
   warning?: string;
+  allResultsHint?: string;
   compact?: boolean;
 }>();
 const { t } = useI18n();
 const open = ref(false);
-const formats = ["csv", "xlsx", "xlsx-with-sql", "json", "markdown", "html", "sql", "txt"];
+const formats = ["csv", "xlsx", "xlsx-with-sql", "json", "markdown", "html", "sql", "sql-updates", "txt"];
 
 // Every exportable scope is its own column. Each scope produces `<scope>-<format>`
 // items, so all of them belong in the same grid row as the format. Handling only
@@ -34,9 +35,10 @@ function scopeValue(scopeKey: string, format: string): string {
 const rows = computed(() =>
   formats.flatMap((format) => {
     const result = props.items.find((item) => item.value === format);
-    if (!result) return [];
     const scoped: Record<string, LightDropdownItem | undefined> = Object.fromEntries(scopes.map((scope) => [scope.key, props.items.find((item) => item.value === scopeValue(scope.key, format))]));
-    return [{ format, label: format === "xlsx-with-sql" ? t("grid.exportFormatXlsxWithSql") : format === "sql" ? "SQL INSERT" : format === "markdown" ? "Markdown" : format.toUpperCase(), scoped, result }];
+    if (!result && !Object.values(scoped).some(Boolean)) return [];
+    const formatLabels: Record<string, string> = { "xlsx-with-sql": t("grid.exportFormatXlsxWithSql"), sql: "SQL INSERT", "sql-updates": "SQL UPDATE", markdown: "Markdown" };
+    return [{ format, label: formatLabels[format] ?? format.toUpperCase(), scoped, result }];
   }),
 );
 const scopeColumns = computed(() => scopes.filter((scope) => rows.value.some((row) => row.scoped[scope.key])));
@@ -71,7 +73,7 @@ function onKeydown(event: KeyboardEvent) {
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
       <button type="button" :aria-label="label" :title="label" class="inline-flex h-6 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md text-xs leading-none text-foreground/80 hover:bg-accent hover:text-accent-foreground" :class="compact ? 'w-6' : 'px-2'">
-        <Upload class="h-3.5 w-3.5" /><span v-if="!compact">{{ label }}</span
+        <Download class="h-3.5 w-3.5" /><span v-if="!compact">{{ label }}</span
         ><ChevronDown v-if="!compact" class="h-3 w-3 opacity-50" />
       </button>
     </PopoverTrigger>
@@ -81,7 +83,7 @@ function onKeydown(event: KeyboardEvent) {
         <span v-for="scope in scopeColumns" :key="scope.key" class="flex items-center justify-center gap-1 text-center text-xs">
           {{ t(scope.labelKey) }}<AlertTriangle v-if="scope.key === 'page' && warning" class="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" :aria-label="warning" :title="warning" />
         </span>
-        <span class="text-center text-xs">{{ t(hasPageScope ? "grid.exportResultScope" : "grid.exportLoadedScope") }}</span>
+        <span class="text-center text-xs" :title="hasPageScope && allResultsHint ? allResultsHint : undefined">{{ t(hasPageScope ? "grid.exportResultScope" : "grid.exportLoadedScope") }}</span>
         <template v-for="row in rows" :key="row.format">
           <span class="py-2 text-foreground">{{ row.label }}</span>
           <template v-for="scope in scopeColumns" :key="scope.key">
@@ -99,6 +101,7 @@ function onKeydown(event: KeyboardEvent) {
             <span v-else />
           </template>
           <button
+            v-if="row.result"
             type="button"
             class="flex h-8 items-center justify-center gap-1 rounded-sm text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             :disabled="row.result.disabled"
@@ -108,9 +111,11 @@ function onKeydown(event: KeyboardEvent) {
           >
             <Download class="h-3.5 w-3.5" />
           </button>
+          <span v-else />
         </template>
       </div>
       <p v-if="warning" role="note" class="mx-2 mb-2 text-xs leading-relaxed text-amber-700 dark:text-amber-400">{{ warning }}</p>
+      <p v-if="hasPageScope && allResultsHint" data-export-all-results-hint role="note" class="mx-2 mb-2 text-xs leading-relaxed text-muted-foreground">{{ allResultsHint }}</p>
       <div v-if="extraItems.length" class="my-1 h-px bg-border" />
       <template v-for="(item, index) in extraItems" :key="item.value">
         <div v-if="index > 0 && item.separatorBefore" class="my-1 h-px bg-border" />

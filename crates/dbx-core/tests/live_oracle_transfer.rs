@@ -132,6 +132,7 @@ async fn live_oracle_transfer_creates_table_with_index_comment_and_trigger() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
         oracle_packages: None,
         content: TransferContent::StructureAndData,
         objects: Some(selections),
@@ -139,6 +140,8 @@ async fn live_oracle_transfer_creates_table_with_index_comment_and_trigger() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -257,6 +260,7 @@ async fn live_oracle_transfer_places_tables_in_target_default_tablespace() {
         create_table: true,
         drop_target_before_create: false,
         drop_target_confirmed: false,
+        target_table_names: Default::default(),
         oracle_packages: None,
         content: TransferContent::StructureAndData,
         objects: None,
@@ -264,6 +268,8 @@ async fn live_oracle_transfer_places_tables_in_target_default_tablespace() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };

@@ -63,7 +63,7 @@ import {
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, collapsedTabGroupIdsFrom, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
 import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
@@ -243,6 +243,8 @@ export interface EditorGroup {
   id: string;
   tabIds: string[];
   activeTabId: string | null;
+  /** Tab-bar group ids collapsed in this pane. Absent means every group is expanded. */
+  collapsedTabGroupIds?: string[];
 }
 
 export interface EditorWorkspacePersistState {
@@ -3045,11 +3047,15 @@ export const useQueryStore = defineStore("query", () => {
       if (Array.isArray(workspace.groups)) {
         groups.value = (workspace.groups as Array<Record<string, unknown>>)
           .filter((group) => group && typeof group.id === "string")
-          .map((group) => ({
-            id: group.id as string,
-            tabIds: Array.isArray(group.tabIds) ? (group.tabIds as unknown[]).map(String) : [],
-            activeTabId: typeof group.activeTabId === "string" ? group.activeTabId : null,
-          }));
+          .map((group) => {
+            const collapsedTabGroupIds = collapsedTabGroupIdsFrom(group.collapsedTabGroupIds);
+            return {
+              id: group.id as string,
+              tabIds: Array.isArray(group.tabIds) ? (group.tabIds as unknown[]).map(String) : [],
+              activeTabId: typeof group.activeTabId === "string" ? group.activeTabId : null,
+              ...(collapsedTabGroupIds.length > 0 ? { collapsedTabGroupIds } : {}),
+            };
+          });
       }
       if (typeof workspace.focusedGroupId === "string") {
         focusedGroupId.value = workspace.focusedGroupId;

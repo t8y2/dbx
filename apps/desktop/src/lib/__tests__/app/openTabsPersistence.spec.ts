@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PERSISTED_TAB_SQL_CHARS, planOpenTabSqlSpill, serializeOpenTabs, restoreOpenTabsPayload } from "@/lib/app/openTabsPersistence";
+import { MAX_PERSISTED_TAB_SQL_CHARS, collapsedTabGroupIdsFrom, planOpenTabSqlSpill, serializeOpenTabs, restoreOpenTabsPayload } from "@/lib/app/openTabsPersistence";
 import type { QueryTab } from "@/types/database";
 
 function queryTab(overrides: Partial<QueryTab>): QueryTab {
@@ -522,5 +522,13 @@ describe("openTabsPersistence oversized SQL", () => {
     expect(saved.resultBaseSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(saved.resultSortedSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(saved.resultRuns?.[0]?.sql.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+  });
+});
+
+describe("collapsedTabGroupIdsFrom", () => {
+  it("keeps group ids and drops anything else", () => {
+    expect(collapsedTabGroupIdsFrom(["regular:connection:c1", 1, null, "", "regular:database:db"])).toEqual(["regular:connection:c1", "regular:database:db"]);
+    expect(collapsedTabGroupIdsFrom(undefined)).toEqual([]);
+    expect(collapsedTabGroupIdsFrom({ id: "regular:connection:c1" })).toEqual([]);
   });
 });

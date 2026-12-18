@@ -1173,28 +1173,14 @@ func (s *server) peekMessages(params jsonObject) (any, error) {
 	if totalToFetch > maxPeekMessages {
 		totalToFetch = maxPeekMessages
 	}
-	var channel *amqp.Channel
-	var ownedConnection *amqp.Connection
-	if s.cachedConnection != nil {
-		channel, err = s.channelFor(params)
-	} else {
-		config := deepCopyObject(connectionObject(params))
-		if vhost := stringOrNull(params, "virtual_host"); vhost != nil && strings.TrimSpace(*vhost) != "" {
-			config["virtual_host"] = *vhost
-		}
-		ownedConnection, err = openConnection(config)
-		if err == nil {
-			channel, err = ownedConnection.Channel()
-		}
-	}
+	channel, ownedConnection, err := s.ephemeralChannelFor(params)
 	if err != nil {
-		closeConnection(ownedConnection)
 		return nil, err
 	}
 	if ownedConnection != nil {
 		defer closeConnection(ownedConnection)
-		defer closeChannel(channel)
 	}
+	defer closeChannel(channel)
 	fetched := make([]amqp.Delivery, 0, totalToFetch)
 	var lastDeliveryTag uint64
 	for index := int64(0); index < totalToFetch; index++ {

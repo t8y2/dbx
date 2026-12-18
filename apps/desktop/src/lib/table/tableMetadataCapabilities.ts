@@ -7,6 +7,8 @@ export interface TableMetadataCapabilities {
   constraints: boolean;
   triggers: boolean;
   partitions: boolean;
+  /** Doris (and later StarRocks) partition/bucket layout tab. */
+  layout: boolean;
   ddl: boolean;
 }
 
@@ -23,6 +25,7 @@ const defaultCapabilities: TableMetadataCapabilities = {
   // Declarative partitioning metadata (pg_partitioned_table / pg_get_partkeydef)
   // is PostgreSQL-only for now; other dialects leave the tab hidden.
   partitions: false,
+  layout: false,
   ddl: true,
 };
 
@@ -38,16 +41,30 @@ const capabilityByType: Partial<Record<DatabaseType, Partial<TableMetadataCapabi
     constraints: true,
     partitions: true,
   },
+  doris: {
+    layout: true,
+  },
   vastbase: {
     constraints: true,
   },
   opengauss: {
     constraints: true,
+    // openGauss keeps partitions in pg_partition, read by the GaussDB branch.
+    partitions: true,
+  },
+  gaussdb: {
+    // GaussDB/openGauss record partitioning in pg_partition instead of the
+    // PostgreSQL declarative catalogs; the driver maps it into the same tree.
+    partitions: true,
   },
   // PostgreSQL reports full pg_constraint metadata (PK/FK/UNIQUE/CHECK/
   // EXCLUDE/NOT NULL) through list_constraints.
   postgres: {
     constraints: true,
+    partitions: true,
+  },
+  // GoldenDB exposes MySQL-compatible information_schema.PARTITIONS metadata.
+  goldendb: {
     partitions: true,
   },
   // SQL Server reports PK/UNIQUE/FOREIGN KEY/CHECK/DEFAULT constraints from the
@@ -168,7 +185,7 @@ export function getTableMetadataCapabilities(dbType?: DatabaseType, context?: { 
   // Exact JDBC currently implements columns, indexes and DDL only. Do not offer
   // metadata tabs whose requests cannot preserve the selected raw identity.
   if (context?.exactIdentity && context.connectionType === "jdbc") {
-    return { ...capabilities, foreignKeys: false, constraints: false, triggers: false, partitions: false };
+    return { ...capabilities, foreignKeys: false, constraints: false, triggers: false, partitions: false, layout: false };
   }
   return capabilities;
 }
@@ -193,6 +210,7 @@ export function isStructureMetadataTabSupported(tab: TableInfoTab, capabilities:
     (tab === "constraints" && capabilities.constraints) ||
     (tab === "triggers" && capabilities.triggers) ||
     (tab === "partitions" && capabilities.partitions) ||
+    (tab === "layout" && capabilities.layout && !isCreateMode) ||
     (tab === "ddl" && capabilities.ddl && !isCreateMode)
   );
 }

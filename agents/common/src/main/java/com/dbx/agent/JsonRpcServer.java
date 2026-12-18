@@ -363,6 +363,10 @@ public final class JsonRpcServer {
             switchCatalog(params);
             return agent.getTableDdl(params.get("schema").getAsString(), params.get("table").getAsString(), exactIdentity);
         }
+        if (AgentProtocol.METHOD_GET_TABLE_COMMENT.equals(method)) {
+            switchCatalog(params);
+            return agent.getTableComment(params.get("schema").getAsString(), params.get("table").getAsString());
+        }
         if (AgentProtocol.METHOD_GET_COLUMNS.equals(method)) {
             switchCatalog(params);
             String currentSchema = params.has("current_schema") && !params.get("current_schema").isJsonNull()
@@ -875,7 +879,7 @@ public final class JsonRpcServer {
             if (AgentProtocol.METHOD_EXECUTE_QUERY.equals(method)
                 || AgentProtocol.METHOD_EXECUTE_QUERY_PAGE.equals(method)
                 || AgentProtocol.METHOD_START_TABLE_READ.equals(method)) {
-                return JdbcConnectionAffinity.requiresSessionAffinity(stringOrNull(params, "sql"));
+                return statementRequiresSessionAffinity(stringOrNull(params, "sql"));
             }
             if (AgentProtocol.METHOD_EXECUTE_TRANSACTION.equals(method)
                 || AgentProtocol.METHOD_EXECUTE_BATCH.equals(method)) {
@@ -884,8 +888,7 @@ public final class JsonRpcServer {
                     return false;
                 }
                 for (JsonElement statement : statements.getAsJsonArray()) {
-                    if (!statement.isJsonNull()
-                        && JdbcConnectionAffinity.requiresSessionAffinity(statement.getAsString())) {
+                    if (!statement.isJsonNull() && statementRequiresSessionAffinity(statement.getAsString())) {
                         return true;
                     }
                 }
@@ -894,6 +897,14 @@ public final class JsonRpcServer {
             return false;
         }
         return false;
+    }
+
+    private boolean statementRequiresSessionAffinity(String sql) {
+        if (JdbcConnectionAffinity.requiresSessionAffinity(sql)) {
+            return true;
+        }
+        return agent.usesSessionSchemaTemporaryTables()
+            && JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(sql);
     }
 
     private static boolean endsSessionAffinity(String method) {

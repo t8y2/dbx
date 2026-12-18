@@ -2,6 +2,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { clipboardLineEndings, copyRichTextToClipboard, copyToClipboard, type ClipboardEnvironment } from "@/lib/common/clipboard";
 
+const {
+  invoke,
+  writeText: nativeWriteText,
+  writeHtml: nativeWriteHtml,
+} = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  writeText: vi.fn(),
+  writeHtml: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/plugin-clipboard-manager", () => ({ writeText: nativeWriteText, writeHtml: nativeWriteHtml }));
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -27,6 +40,57 @@ function legacyClipboardEnvironment(activeDialog?: { appendChild: ReturnType<typ
   };
   return { body, env, textarea };
 }
+
+describe("Linux desktop clipboard limit", () => {
+  function linuxDesktopEnvironment() {
+    vi.resetModules();
+    invoke.mockReset();
+    nativeWriteText.mockReset();
+    nativeWriteHtml.mockReset();
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    const { env } = legacyClipboardEnvironment();
+    return { ...env, __TAURI_INTERNALS__: {} };
+  }
+
+  it("checks UTF-8 bytes before writing and skips clipboard fallbacks on overflow", async () => {
+    const env = linuxDesktopEnvironment();
+    const { copyToClipboard } = await import("@/lib/common/clipboard");
+    invoke.mockResolvedValue(6);
+
+    await copyToClipboard("数据", env);
+    await expect(copyToClipboard("数据1", env)).rejects.toThrow(/export.*file/i);
+
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("get_x11_clipboard_text_limit");
+    expect(nativeWriteText).toHaveBeenCalledExactlyOnceWith("数据");
+    expect(env.navigator?.clipboard?.writeText).not.toHaveBeenCalled();
+    expect(env.document?.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("checks the HTML flavor separately", async () => {
+    const env = linuxDesktopEnvironment();
+    const { copyRichTextToClipboard } = await import("@/lib/common/clipboard");
+    invoke.mockResolvedValue(8);
+
+    await copyRichTextToClipboard("<b>x</b>", "x", env);
+    await expect(copyRichTextToClipboard("<b>xy</b>", "xy", env)).rejects.toThrow(/export.*file/i);
+
+    expect(nativeWriteHtml).toHaveBeenCalledExactlyOnceWith("<b>x</b>", "x");
+    expect(env.navigator?.clipboard?.writeText).not.toHaveBeenCalled();
+    expect(env.document?.execCommand).not.toHaveBeenCalled();
+  });
+
+  it("lets a native Wayland copy exceed the X11 request limit", async () => {
+    const env = linuxDesktopEnvironment();
+    const { copyToClipboard } = await import("@/lib/common/clipboard");
+    invoke.mockResolvedValue(null);
+    const text = "x".repeat(16 * 1024 * 1024 + 1);
+
+    await copyToClipboard(text, env);
+
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("get_x11_clipboard_text_limit");
+    expect(nativeWriteText).toHaveBeenCalledExactlyOnceWith(text);
+  });
+});
 
 describe("copyToClipboard", () => {
   it("keeps the legacy copy target inside the active dialog", async () => {

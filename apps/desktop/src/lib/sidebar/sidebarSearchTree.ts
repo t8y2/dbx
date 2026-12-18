@@ -1,5 +1,5 @@
 import type { TableInfo, TreeNode, TreeNodeType } from "@/types/database";
-import { createSidebarLabelMatcher, matchSidebarLabel, type SidebarLabelMatcher, type SidebarSearchMatcherOptions } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarLabelMatcher, type SidebarLabelMatcher, type SidebarSearchMatcherOptions, type SidebarSearchMatchMode } from "@/lib/sidebar/sidebarSearch";
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
 import { stripTableVGroupsFromChildren } from "@/lib/table/tableVGroup";
 
@@ -11,7 +11,7 @@ const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema",
 // groups whose children ARE real objects, so their children stay searchable
 // and the group only survives through a child hit. saved-sql-root is exempt:
 // its saved queries are real searchable files rather than a shortcut.
-const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
+export const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
 
 function bestMatch(matchLabel: SidebarLabelMatcher, label: string, comment?: string | null, aliases?: readonly string[]) {
   let best = matchLabel(label);
@@ -83,24 +83,137 @@ export function reuseLiveSidebarTreeNodes(indexedNodes: TreeNode[], liveNodes: r
 }
 
 export const localTableSearchParentTypes = new Set<TreeNodeType>(["database", "schema", "linked-server-schema", "group-tables", "group-views", "group-materialized-views"]);
-const localTableSearchChildTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
+export const localTableSearchChildTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 
-interface LocalTableSearchOptions {
+export interface LocalTableSearchOptions {
   enabled: boolean;
   queries: Readonly<Record<string, string>>;
   indexedResults: Readonly<Record<string, TableInfo[] | null>>;
+  matchMode?: SidebarSearchMatchMode;
+  resolveIndexedTable?: (node: TreeNode) => TreeNode;
+}
+
+export interface RemoteTableSearchNarrowOptions {
+  enabled: boolean;
+  queries: Readonly<Record<string, string>>;
+  matchMode?: SidebarSearchMatchMode;
 }
 
 /**
  * Splits a `schema.table` local-search query into its qualifier and object name.
  * Null for an unqualified query (or an empty side), so plain matching is untouched.
  */
-function splitQualifiedLocalTableQuery(query: string): { qualifier: string; name: string } | null {
+export function splitQualifiedLocalTableQuery(query: string): { qualifier: string; name: string } | null {
   const dot = query.lastIndexOf(".");
   if (dot <= 0 || dot === query.length - 1) return null;
   const qualifier = query.slice(0, dot).trim();
   const name = query.slice(dot + 1).trim();
   return qualifier && name ? { qualifier, name } : null;
+}
+
+export interface QualifiedSidebarTableQuery {
+  /** Optional database/catalog qualifier from a three-part `database.schema.table` query. */
+  database?: string;
+  /** Schema (Oracle: user) the trailing table name is qualified with. */
+  schema: string;
+  /** The object name to match inside that schema. */
+  name: string;
+}
+
+/**
+ * Splits a fully qualified table query into its scope and object name. Accepts
+ * `schema.table` and `database.schema.table`; the last segment is always the
+ * object name, the one before it the schema, and any segment before that the
+ * database. Returns null for unqualified (or malformed) queries so plain label
+ * matching is untouched.
+ */
+export function splitQualifiedTableQuery(query: string): QualifiedSidebarTableQuery | null {
+  const parts = query.split(".").map((part) => part.trim());
+  // Two parts (schema.table) or three (database.schema.table); more than that is
+  // ambiguous, so fall back to plain label matching instead of guessing.
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !part)) return null;
+  const name = parts[parts.length - 1]!;
+  const schema = parts[parts.length - 2]!;
+  const database = parts.length >= 3 ? parts[parts.length - 3] : undefined;
+  return database ? { database, schema, name } : { schema, name };
+}
+
+/**
+ * True when a search scope (or an index entry's attribution) belongs to the
+ * schema — and, for three-part queries, the database — named by a qualified
+ * query. Comparisons are case-insensitive because Oracle reports schema users
+ * in upper case while users typically type lower case.
+ */
+export function qualifiedTableQueryMatchesScope(qualified: QualifiedSidebarTableQuery, scope: { database?: string | null; schema?: string | null; catalog?: string | null }): boolean {
+  const requested = qualified.schema.trim().toLowerCase();
+  if (!requested) return false;
+  // Leveled engines address the schema; flat engines (MySQL/MariaDB) have no
+  // schema level so the database node is the qualifier, and Doris-style trees
+  // put a catalog above the database. Fall back only when the level is absent so
+  // `sales.orders` cannot widen to every schema of a database named "sales".
+  const schemaLevel = (scope.schema ?? "").trim().toLowerCase();
+  const candidates = schemaLevel ? [schemaLevel] : [scope.database, scope.catalog].map((value) => (value ?? "").trim().toLowerCase()).filter(Boolean);
+  if (!candidates.includes(requested)) return false;
+  if (qualified.database === undefined) return true;
+  const database = qualified.database.trim().toLowerCase();
+  return [scope.database, scope.catalog].map((value) => (value ?? "").trim().toLowerCase()).includes(database);
+}
+
+type LocalTableSearchEntryMatcher = (name: string, comment?: string | null, schema?: string | null) => boolean;
+
+function createLocalTableSearchEntryMatcher(node: TreeNode, query: string, matchMode: SidebarSearchMatchMode = "fuzzy", allowLiteralQualifiedFallback = false): LocalTableSearchEntryMatcher {
+  // A "schema.table" query names the scope it wants, so only that schema's objects
+  // match; a plain query keeps the historical name/comment matching (#14316).
+  // The schema comes from the entry's own attribution, never from `parent_schema`
+  // (that field is the partitioned parent's schema).
+  const qualified = splitQualifiedLocalTableQuery(query);
+  const nameQuery = qualified?.name ?? query;
+  const qualifierLower = qualified?.qualifier.toLowerCase();
+  const matchLabel = createSidebarLabelMatcher(nameQuery, { matchMode });
+  const matchFullQuery = allowLiteralQualifiedFallback && qualified ? createSidebarLabelMatcher(query, { matchMode }) : null;
+  const includeComment = matchMode !== "exact";
+  const scopeMatches = (schema: string | null | undefined) => {
+    if (qualifierLower === undefined) return true;
+    const scope = (schema ?? node.schema ?? node.database ?? node.catalog ?? "").toLowerCase();
+    return scope === qualifierLower;
+  };
+  // createSidebarLabelMatcher compares case-insensitively internally and needs
+  // the ORIGINAL label (and entry name) so camelCase boundaries stay detectable.
+  // Table comments participate in fuzzy/contains matching (mirroring global
+  // sidebar search and the backend metadata filter) and are skipped in exact mode.
+  return (name, comment, schema) => {
+    if (scopeMatches(schema) && (!!matchLabel(name) || (includeComment && !!comment && !!matchLabel(comment)))) {
+      return true;
+    }
+    return !!matchFullQuery && (!!matchFullQuery(name) || (includeComment && !!comment && !!matchFullQuery(comment)));
+  };
+}
+
+function filterLoadedTableSearchChild(child: TreeNode, entryMatches: LocalTableSearchEntryMatcher): TreeNode | null {
+  if (entryMatches(child.label, child.comment, child.schema)) return child;
+  if (!child.children?.length) return null;
+  let matchedPartitions = false;
+  const nextChildren = child.children.map((group) => {
+    if (group.type !== "group-partitions" || !group.children?.length) return group;
+    const partitions = group.children.flatMap((partition) => {
+      const matched = filterLoadedTableSearchChild(partition, entryMatches);
+      return matched ? [matched] : [];
+    });
+    if (partitions.length === 0) return group;
+    matchedPartitions = true;
+    return { ...group, isExpanded: true, children: partitions };
+  });
+  return matchedPartitions ? { ...child, isExpanded: true, children: nextChildren } : null;
+}
+
+function filterLoadedTableSearchChildren(children: readonly TreeNode[], entryMatches: LocalTableSearchEntryMatcher): TreeNode[] {
+  const matching: TreeNode[] = [];
+  for (const child of children) {
+    if (!localTableSearchChildTypes.has(child.type)) continue;
+    const matched = filterLoadedTableSearchChild(child, entryMatches);
+    if (matched) matching.push(matched);
+  }
+  return matching;
 }
 
 export function filterLocallySearchedTables(nodes: TreeNode[], options: LocalTableSearchOptions): TreeNode[] {
@@ -111,34 +224,20 @@ export function filterLocallySearchedTables(nodes: TreeNode[], options: LocalTab
 }
 
 function filterLocallySearchedTableNodes(nodes: TreeNode[], options: LocalTableSearchOptions): TreeNode[] {
+  const matchMode = options.matchMode ?? "fuzzy";
   return nodes.map((node) => {
     const children = node.children ? filterLocallySearchedTableNodes(node.children, options) : undefined;
     const query = options.enabled && localTableSearchParentTypes.has(node.type) ? options.queries[node.id]?.trim() : "";
     if (!query || !children) return children === node.children ? node : { ...node, children };
 
     const indexed = options.indexedResults[node.id];
-    // A "schema.table" query names the scope it wants, so only that schema's objects
-    // match; a plain query keeps the historical name/comment matching (#14316).
-    // The schema comes from the entry's own attribution, never from `parent_schema`
-    // (that field is the partitioned parent's schema).
-    const qualified = splitQualifiedLocalTableQuery(query);
-    const nameQuery = qualified?.name ?? query;
-    const scopeMatches = (schema: string | null | undefined) => {
-      if (!qualified) return true;
-      const scope = (schema ?? node.schema ?? node.database ?? node.catalog ?? "").toLowerCase();
-      return scope === qualified.qualifier.toLowerCase();
-    };
-    // matchSidebarLabel compares case-insensitively internally and needs the
-    // ORIGINAL label (and entry name) so camelCase boundaries stay detectable.
-    // Table comments participate in matching, mirroring the global sidebar
-    // search and the backend's name-or-comment metadata filter.
-    const entryMatches = (name: string, comment?: string | null, schema?: string | null) => scopeMatches(schema) && (!!matchSidebarLabel(name, nameQuery) || (!!comment && !!matchSidebarLabel(comment, nameQuery)));
+    const entryMatches = createLocalTableSearchEntryMatcher(node, query, matchMode);
     // Grouped tables are flattened before matching so virtual groups stay
     // transparent during local table search.
     const flatChildren = stripTableVGroupsFromChildren(children);
     const matchingChildren =
       indexed === null
-        ? flatChildren.filter((child) => localTableSearchChildTypes.has(child.type) && entryMatches(child.label, child.comment, child.schema))
+        ? filterLoadedTableSearchChildren(flatChildren, entryMatches)
         : indexed
           ? reuseLiveSidebarTreeNodes(
               buildSidebarIndexedTableNodes({
@@ -149,12 +248,51 @@ function filterLocallySearchedTableNodes(nodes: TreeNode[], options: LocalTableS
                 schema: node.schema,
                 catalog: node.catalog,
                 entries: indexed.filter((entry) => entryMatches(entry.name, entry.comment, entry.schema)),
-              }),
+              }).map((table) => options.resolveIndexedTable?.(table) ?? table),
               flatChildren,
             )
-          : flatChildren.filter((child) => localTableSearchChildTypes.has(child.type) && entryMatches(child.label, child.comment, child.schema));
+          : filterLoadedTableSearchChildren(flatChildren, entryMatches);
     return { ...node, children: matchingChildren };
   });
+}
+
+/**
+ * Narrows remote per-database table search results when a stricter match mode
+ * (`contains` / `exact`) is active. Backend table filters return a fuzzy
+ * superset (`LIKE '%q%' OR LIKE '%c1%c2%...'`), so client-side narrowing keeps
+ * remote database table search consistent with local mode across all drivers.
+ */
+export function narrowRemotelySearchedTables(nodes: TreeNode[], options: RemoteTableSearchNarrowOptions): TreeNode[] {
+  const matchMode = options.matchMode ?? "fuzzy";
+  if (!options.enabled || matchMode === "fuzzy" || !Object.values(options.queries).some((query) => query.trim())) return nodes;
+  return narrowRemotelySearchedTableNodes(nodes, options.queries, matchMode);
+}
+
+function narrowRemotelySearchedTableNodes(nodes: TreeNode[], queries: Readonly<Record<string, string>>, matchMode: SidebarSearchMatchMode): TreeNode[] {
+  let changed = false;
+  const nextNodes = nodes.map((node) => {
+    const children = node.children ? narrowRemotelySearchedTableNodes(node.children, queries, matchMode) : undefined;
+    if (children !== node.children) changed = true;
+    const query = localTableSearchParentTypes.has(node.type) ? queries[node.id]?.trim() : "";
+    if (!query || !children) return children === node.children ? node : { ...node, children };
+
+    const entryMatches = createLocalTableSearchEntryMatcher(node, query, matchMode, true);
+    const flatChildren = stripTableVGroupsFromChildren(children);
+    const narrowedChildren: TreeNode[] = [];
+    for (const child of flatChildren) {
+      if (!localTableSearchChildTypes.has(child.type)) {
+        narrowedChildren.push(child);
+        continue;
+      }
+      const matched = filterLoadedTableSearchChild(child, entryMatches);
+      if (matched) narrowedChildren.push(matched);
+    }
+    const childrenUnchanged = narrowedChildren.length === children.length && narrowedChildren.every((child, index) => child === children[index]);
+    if (childrenUnchanged) return children === node.children ? node : { ...node, children };
+    changed = true;
+    return { ...node, children: narrowedChildren };
+  });
+  return changed ? nextNodes : nodes;
 }
 
 export interface SidebarRegexIndexScope {
@@ -286,7 +424,7 @@ function mergeRegexTreeNodes(liveNodes: readonly TreeNode[], indexedNodes: reado
  * database, schema, and table-group ancestors are synthesized from manifest
  * scope metadata. Duplicate table identities prefer the narrowest scope.
  */
-export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], scopes: readonly SidebarRegexIndexScope[], resolveTable: (node: TreeNode) => TreeNode = (node) => node): TreeNode[] {
+export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], scopes: readonly SidebarRegexIndexScope[], resolveTable: (node: TreeNode) => TreeNode = (node) => node, options?: { scopesOnly?: boolean; literalConnectionMatches?: readonly TreeNode[] }): TreeNode[] {
   const selected = new Map<string, { rank: number; scope: SidebarRegexIndexScope; entry: TableInfo }>();
   const rankFor = (scope: SidebarRegexIndexScope) => (scope.nodeType.startsWith("group-") ? 3 : scope.nodeType === "schema" ? 2 : 1);
   for (const scope of scopes) {
@@ -304,22 +442,7 @@ export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], sco
     catalog: scope.catalog,
     nodeType: scope.nodeType,
   });
-  const indexedRoots: TreeNode[] = [];
-  const indexedRootIdentities = new Map<string, SidebarRegexScopeIdentity>();
   const anchoredParents: Array<{ node: TreeNode; identity: SidebarRegexScopeIdentity }> = [];
-  const rootsById = new Map<string, TreeNode>();
-  const ensureRoot = (id: string, label: string, type: TreeNodeType, scope: SidebarRegexIndexScope): TreeNode => {
-    const existing = rootsById.get(id);
-    if (existing) return existing;
-    const created: TreeNode = { id, label, type, connectionId: scope.connectionId, database: scope.database, catalog: scope.catalog, isExpanded: true, children: [] };
-    rootsById.set(id, created);
-    indexedRoots.push(created);
-    // The root is a connection: its database context does not apply to the
-    // live connection node itself (it has no database field), so identity
-    // matching compares id + type + connectionId.
-    indexedRootIdentities.set(id, { ...scopeIdentity(scope), nodeType: "connection" });
-    return created;
-  };
 
   const grouped = new Map<string, SidebarRegexIndexScope>();
   for (const { scope, entry } of selected.values()) {
@@ -332,37 +455,41 @@ export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], sco
   const liveScopeParentExists = (scope: SidebarRegexIndexScope): boolean => !!findNodePathByIdentity(liveNodes, scope.parentNodeId, scopeIdentity(scope));
 
   for (const scope of grouped.values()) {
-    const path = scope.path;
-    if (!path) {
-      // First-time backfill of an index that predates the manifest: merge the
-      // entries directly into the live parent wherever the tree places it
-      // (connection groups, Oracle/Dameng connection->schema, Doris catalogs,
-      // SQL Server linked servers). Do not guess ancestors from the id.
-      if (!liveScopeParentExists(scope)) continue;
+    // Prefer the actual holding node regardless of its current folder path.
+    if (liveScopeParentExists(scope)) {
       anchoredParents.push({ node: syntheticRegexParent(scope, resolveTable), identity: scopeIdentity(scope) });
       continue;
     }
+    const path = scope.path?.filter((node) => node.type !== "table-vgroup");
+    // A legacy index without a live parent or a manifest path cannot safely
+    // reconstruct its ancestry; never guess namespace boundaries from its id.
+    if (!path) continue;
     const connectionPath = path.find((node) => node.type === "connection");
     if (!connectionPath) continue;
     // A removed connection must never come back as a ghost result: manifest
     // scopes only render when their recorded connection is still in the tree.
     // Same-id lookups are disambiguated by the database context.
     if (!findNodePathByIdentity(liveNodes, connectionPath.id, { ...scopeIdentity(scope), nodeType: "connection" })) continue;
-    const connection = ensureRoot(connectionPath.id, connectionPath.label, "connection", scope);
-    let parent: TreeNode = connection;
-    const ancestors = path.slice(path.findIndex((node) => node.type === "connection") + 1);
-    for (const ancestor of ancestors) {
-      if (ancestor.id === scope.parentNodeId) break;
-      const next = (parent.children ?? []).find((child) => child.id === ancestor.id) ?? pathNode(ancestor);
-      if (!parent.children?.some((child) => child.id === next.id)) parent.children = [...(parent.children ?? []), next];
-      parent = next;
+    // Descendants may be unloaded while the database has moved into a folder.
+    // Rebuild only the missing suffix, anchored to the deepest live metadata ancestor.
+    let branch = syntheticRegexParent(scope, resolveTable);
+    const parentIndex = path.findIndex((node) => nodeMatchesRegexScopeIdentity(node as TreeNode, scope.parentNodeId, scopeIdentity(scope)));
+    const ancestors = path.slice(
+      path.findIndex((node) => node.type === "connection"),
+      parentIndex >= 0 ? parentIndex : path.length,
+    );
+    for (let index = ancestors.length - 1; index >= 0; index--) {
+      const ancestor = ancestors[index]!;
+      const identity: SidebarRegexScopeIdentity = { connectionId: ancestor.connectionId ?? scope.connectionId, database: ancestor.database ?? "", schema: ancestor.schema, catalog: ancestor.catalog, nodeType: ancestor.type };
+      branch = { ...pathNode(ancestor), children: [branch] };
+      if (findNodePathByIdentity(liveNodes, ancestor.id, identity)) {
+        anchoredParents.push({ node: branch, identity });
+        break;
+      }
     }
-    const scopeParent = syntheticRegexParent(scope, resolveTable);
-    const existing = (parent.children ?? []).find((child) => child.id === scope.parentNodeId);
-    parent.children = existing ? (parent.children ?? []).map((child) => (child.id === existing.id ? mergeRegexTreeNode(existing, scopeParent) : child)) : [...(parent.children ?? []), scopeParent];
   }
 
-  let merged = [...liveNodes];
+  let merged = options?.scopesOnly ? [...(options.literalConnectionMatches ?? [])] : [...liveNodes];
   // Same-id nodes can live in different branches (database "a:b" vs schema
   // "b" under database "a"), so every merge target is matched by id plus its
   // composite database context, never by the bare id.
@@ -380,14 +507,12 @@ export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], sco
     }
     return { nodes: [...nodes], found: false };
   };
-  for (const indexed of indexedRoots) {
-    const identity = indexedRootIdentities.get(indexed.id);
-    const result = identity ? mergeRoot(merged, indexed, identity) : { nodes: merged, found: false };
-    merged = result.found ? result.nodes : mergeRegexTreeNodes(merged, [indexed]);
-  }
   for (const { node, identity } of anchoredParents) {
     const result = mergeRoot(merged, node, identity);
     if (result.found) merged = result.nodes;
+    // The scoped projection can omit a parent, including for indexes without
+    // a recorded path. Keep its matched scope visible at the root.
+    else if (options?.scopesOnly) merged = mergeRegexTreeNodes(merged, [node]);
   }
   return merged;
 }
@@ -538,12 +663,15 @@ function filterSidebarTreeWithMatcher(
         filteredNodes.push({ node, score: selfMatch?.score ?? 0 });
       } else {
         const children = filteredChildren ?? [];
+        // An unopened database can already carry its Queries folder. Matching
+        // the database name should not reveal the folder on its own.
+        const onlySavedQueries = preservesSubtree && node.type === "database" && children.every((child) => child.type === "saved-sql-root");
         filteredNodes.push({
           node: {
             ...node,
             children,
             isLoading: node.isLoading,
-            isExpanded: children.length > 0 && !collapsedIds.has(node.id),
+            isExpanded: children.length > 0 && !collapsedIds.has(node.id) && (!onlySavedQueries || !!node.isExpanded),
           },
           score: selfMatch?.score ?? 0,
         });

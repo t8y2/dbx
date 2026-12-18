@@ -1833,9 +1833,22 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
                 }
             }
             for (String index : indexNames) {
-                String indexDdl = queryDbmsMetadataSource(owner, index, "INDEX");
-                if (indexDdl == null || indexDdl.isBlank()) throw new SQLException("Empty index DDL: " + index);
-                ddl = DdlBuilder.appendTrailingSql(ddl, indexDdl);
+                String indexDdl = null;
+                try {
+                    indexDdl = queryDbmsMetadataSource(owner, index, "INDEX");
+                } catch (RuntimeException | SQLException ignored) {
+                    // GET_DDL does not return usable DDL for every index (the
+                    // reported case is a function-based index). One unreadable
+                    // index must not hide the table DDL, but the script must
+                    // not pass as complete either, so it is marked below.
+                }
+                if (indexDdl != null && !indexDdl.isBlank()) {
+                    ddl = DdlBuilder.appendTrailingSql(ddl, indexDdl);
+                } else {
+                    String indexLabel = (quoteIdentifier(owner) + "." + quoteIdentifier(index)).replace('\r', ' ').replace('\n', ' ');
+                    ddl = DdlBuilder.appendTrailingSql(ddl,
+                        "-- WARNING: DDL for index " + indexLabel + " could not be retrieved; this script is incomplete.");
+                }
             }
             String tableRef = quoteIdentifier(owner) + "." + quoteIdentifier(tableName);
             String comment = getTableComment(owner, tableName);

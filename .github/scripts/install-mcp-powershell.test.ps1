@@ -97,6 +97,23 @@ try {
             Write-Output "PASS $platformName $sourceMode install/rerun/update/configs"
         }
     }
+    # Model Windows PowerShell 5.1 returning the JSON array as one pipeline item,
+    # so the same regression is exercised when this suite runs under pwsh 7.
+    $script:originalReadJson = ${function:Read-Json}
+    function Read-Json([string]$Path) {
+        $value = & $script:originalReadJson $Path
+        if ($script:mode -eq 'github' -and $script:requests[-1] -like '*/matching-refs/*') {
+            return ,@($value)
+        }
+        return $value
+    }
+    New-Fixture 'win32-x64' 'github'
+    $nestedTagsOutput = Install-DbxMcp | Out-String
+    Assert-True ($nestedTagsOutput.Contains('Installed dbx-mcp 0.4.96')) 'Nested tags did not select the latest stable version'
+    Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.96') 'Nested tags wrote the wrong version marker'
+    ${function:Read-Json} = $script:originalReadJson
+    $script:count++
+    Write-Output 'PASS GitHub fallback handles nested tag array'
     foreach ($sourceMode in @('npm', 'github', 'offline')) {
         New-Fixture 'win32-x64' 'npm'
         Install-DbxMcp | Out-Null
@@ -185,6 +202,21 @@ try {
         $script:count++
         Write-Output 'PASS cleanup skips locked files and retries after release'
     }
+    # The installer edits the raw registry text: writing the expanded value back
+    # froze %VAR% references such as %JAVA_HOME%\bin.
+    $listed = Join-Path $testRoot 'PATH scenario'
+    $updated = Get-UpdatedUserPath '%JAVA_HOME%\bin;C:\Windows' $listed
+    Assert-True ($updated -eq "$listed;%JAVA_HOME%\bin;C:\Windows") 'Updated PATH expanded %VAR% references or changed other entries'
+    Assert-True ($null -eq (Get-UpdatedUserPath $updated $listed)) 'Updated PATH lists the directory twice'
+    $previousInstallerDir = [Environment]::GetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', 'Process')
+    try {
+        $env:DBX_TEST_INSTALLER_DIR = "$listed\"
+        Assert-True ($null -eq (Get-UpdatedUserPath '%DBX_TEST_INSTALLER_DIR%;C:\Windows' $listed)) 'Updated PATH duplicated a variable-form directory'
+    } finally {
+        [Environment]::SetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', $previousInstallerDir, 'Process')
+    }
+    $script:count++
+    Write-Output 'PASS user PATH keeps %VAR% references and lists the directory once'
     Write-Output "PowerShell installer scenarios passed: $script:count"
 } finally {
     Set-Variable HOME -Scope Global -Force -Value $originalHome

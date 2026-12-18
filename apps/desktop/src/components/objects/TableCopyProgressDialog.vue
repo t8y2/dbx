@@ -50,7 +50,7 @@ const working = computed(() => isCurrent.value && store.busy && task.value?.stat
             <p v-if="target.error" class="break-words text-xs text-destructive">{{ target.error }}</p>
           </div>
         </div>
-        <p v-if="task.status === 'unknown'" class="text-sm text-destructive">{{ t("tableCopyTask.unknownHint") }}</p>
+        <p v-if="task.status === 'unknown' && !task.finishedAt" class="text-sm text-destructive">{{ t("tableCopyTask.unknownHint") }}</p>
         <p v-if="['failed', 'cancelled', 'unknown'].includes(task.status)" class="text-xs text-muted-foreground">{{ t("tableCopyTask.retained") }}</p>
         <p v-if="task.refreshError" class="break-words text-sm text-destructive">{{ t("tableCopyTask.refreshFailed", { message: task.refreshError }) }}</p>
         <p v-if="task.cancelError" class="break-words text-sm text-destructive">{{ t("tableCopyTask.cancelFailed", { message: task.cancelError }) }}</p>

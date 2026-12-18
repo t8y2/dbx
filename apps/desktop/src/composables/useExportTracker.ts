@@ -33,6 +33,7 @@ export interface SqlFileFailureContext {
 }
 
 export interface DataTransferTaskOptions {
+  sourceSnapshotWarning?: boolean;
   onStarted?: () => void;
   onDone?: () => void | Promise<void>;
   onOpen?: () => void;

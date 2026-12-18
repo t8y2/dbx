@@ -2,16 +2,19 @@
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug } from "@lucide/vue";
+import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSidebarMenuPresentation } from "@/composables/useSidebarMenuPresentation";
+import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
 import { useToast } from "@/composables/useToast";
 import type { ColumnInfo, ObjectSourceKind, QueryTab, TableInfo, TableNameFilter, TreeNode, TreeNodeType } from "@/types/database";
 import type { ElasticsearchIndexMetadataKind } from "@/lib/backend/tauri";
 import { listEventTriggers } from "@/lib/backend/api";
+import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 import {
   filterLocallySearchedTables,
   filterSidebarSearchRootsByConnectionState,
@@ -19,15 +22,23 @@ import {
   filterSidebarTreeToConnectedConnections,
   findNodePathByIdentity,
   mergeSidebarRegexIndexScopes,
+  narrowRemotelySearchedTables,
+  qualifiedTableQueryMatchesScope,
   resolveSidebarFilterGuards,
+  splitQualifiedTableQuery,
   type SidebarRegexIndexScope,
   type SidebarRegexScopeIdentity,
   localTableSearchParentTypes,
 } from "@/lib/sidebar/sidebarSearchTree";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
-import { filterConnectionIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
+import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
+import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
+import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
+import { resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
+import { tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { firstSidebarSearchMatchDataNode, hasActiveSidebarSearch } from "@/lib/sidebar/sidebarSearchEnter";
 import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearchIndex";
+import { createSidebarTableCommentUpdates, patchSidebarTableComments } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { runSidebarSearchTasks } from "./sidebarSearchTaskRunner";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
@@ -49,7 +60,7 @@ import {
 } from "@/lib/editor/keyboardShortcuts";
 import { sidebarNodeSupportsDdlView } from "@/lib/sidebar/sidebarTreeDdlShortcut";
 import { DEFAULT_DATABASE_TREE_LABEL, hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
-import { objectSourceTargetForTreeNode } from "@/lib/sidebar/treeNodeClick";
+import { objectSourceTargetForTreeNode, packageMemberFocusForTreeNode } from "@/lib/sidebar/treeNodeClick";
 import { exactOracleTriggerNodeMetadata } from "@/lib/database/oracleTriggerIdentity";
 import { supportsTypeObjectSource } from "@/lib/database/databaseObjectCapabilities";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -58,7 +69,8 @@ import { formatSidebarTableCopyText } from "@/lib/sidebar/sidebarTableNameCopy";
 import { pruneTreeSelectionToVisibleNodeIds } from "@/lib/sidebar/sidebarTreeSelection";
 import { sidebarUserAdminVisibility } from "@/lib/sidebar/sidebarUserAdminVisibility";
 import { isEditableSidebarTypeSearchTarget, sidebarTypeSearchNextQuery } from "@/lib/sidebar/sidebarTypeSearch";
-import { isInternalDorisCatalog, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { isInternalDorisCatalog, supportsObjectBrowserTreeNode, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { pinnedTreeNodeIdentityMatches, treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
 import { connectionObjectTreeNodeSchema, connectionShouldDiscoverJdbcSchemas, connectionUsesConnectionRootSchemaMode, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import {
   activeTabSidebarTarget,
@@ -67,13 +79,15 @@ import {
   findSidebarNodeForActiveTab,
   findSidebarNodeForTarget,
   findNodePathForTarget,
+  findSidebarNodePath,
   scrollTopForSidebarNode,
   ActiveTabSidebarRevealTracker,
   type ActiveTabSidebarTarget,
   type SidebarNodeScrollAlign,
 } from "@/lib/sidebar/sidebarActiveTabTarget";
-import { findLoadedTableTargetForCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
 import { createFlatTreeIndex, flatTreeRowsChanged, getSidebarTreeRowHeight, SIDEBAR_TREE_PRERENDER_COUNT, SIDEBAR_TREE_SCROLL_BUFFER, SIDEBAR_TREE_VIRTUALIZE_HYSTERESIS, SIDEBAR_TREE_VIRTUALIZE_THRESHOLD, flattenTree, shouldVirtualizeFlatTree, type FlatTreeNode } from "@/composables/useFlatTree";
+import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { createSidebarTreeRuntime, sidebarTreeRuntimeKey, type SidebarTreeRuntimeHostInstance } from "@/lib/sidebar/sidebarTreeRuntime";
 import { createSidebarPasteHandlerRegistry } from "@/lib/sidebar/sidebarPasteHandlerRegistry";
@@ -93,6 +107,7 @@ import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
+import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
@@ -109,7 +124,17 @@ import { syncSidebarTreeNodeExpansion } from "@/lib/sidebar/sidebarTreeExpansion
 import { openSidebarDangerDialog } from "@/lib/sidebar/sidebarDangerDialog";
 import { resetSidebarTreeDialogState } from "./sidebarTreeDialogState";
 import type { OracleTriggerSqlBinding } from "@/lib/database/oracleTriggerSql";
-import { SidebarDdlViewDialog, SidebarElasticsearchIndexMetadataDialog, SidebarObjectSourceDialog, SidebarProcedureExecutionDialog, SidebarVisibleDatabasesDialog, SidebarVisibleNacosNamespacesDialog, SidebarVisibleSchemasDialog } from "./sidebarAsyncDialogs";
+import {
+  SidebarDatabaseDdlDialog,
+  SidebarDdlViewDialog,
+  SidebarElasticsearchIndexMetadataDialog,
+  SidebarObjectSourceDialog,
+  SidebarPostgresSequenceDialog,
+  SidebarProcedureExecutionDialog,
+  SidebarVisibleDatabasesDialog,
+  SidebarVisibleNacosNamespacesDialog,
+  SidebarVisibleSchemasDialog,
+} from "./sidebarAsyncDialogs";
 import { sortConnectionListForDisplay } from "@/lib/sidebar/connectionListSort";
 import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresentation";
 import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
@@ -119,6 +144,7 @@ import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLa
 import { sidebarHorizontalWheelDelta } from "@/lib/sidebar/sidebarScrollbar";
 import { formatSidebarObjectStorage, sidebarTableStorageScopes, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { sidebarScrollbarGeometry as calculateSidebarScrollbarGeometry } from "@/lib/sidebar/sidebarScrollbar";
+import { captureSidebarTreeScrollSnapshot, isSidebarVirtualScrollerReady, resolveSidebarTreeRestoredScrollTop, type SidebarTreeScrollSnapshot } from "@/lib/sidebar/sidebarTreeScrollAnchor";
 import { createSidebarLayoutMonitor, type SidebarExpandedConnectionInfo } from "@/lib/sidebar/sidebarLayoutMonitor";
 import { disconnectSidebarConnections } from "@/lib/sidebar/sidebarConnectionDisconnect";
 import { compileSearchRegex } from "@/lib/common/searchPattern";
@@ -136,11 +162,23 @@ const { toast } = useToast();
 const searchQuery = ref("");
 const deferredSearchQuery = ref("");
 const regexMode = ref(false);
-// The saved preference applies to the top search only; database-inline searches
-// retain their local/remote contracts. Regex continues to override plain text.
+// The saved preference applies to both the top search and database-inline table
+// searches (local and remote). Top-search regex mode still overrides plain text
+// without overwriting the saved preference.
 const searchMatchMode = computed(() => settingsStore.editorSettings.sidebarSearchMatchMode);
 store.sidebarSearchQuery = "";
 const showConnectedConnectionsOnly = ref(false);
+const pinnedObjectsOpen = ref(true);
+const openingPinnedObjectKey = ref<string | null>(null);
+const { openData: openPinnedTableData } = useSidebarDataOpenRuntime();
+const pinnedSidebarItems = computed(() =>
+  store.pinnedSidebarObjects.flatMap(({ key, entry }) => {
+    const config = store.getConfig(entry.connectionId);
+    if (!config || (showConnectedConnectionsOnly.value && !store.connectedIds.has(entry.connectionId))) return [];
+    const context = [config.name, entry.catalog, entry.type === "table" ? entry.database : "", entry.schema].filter(Boolean).join(" · ");
+    return [{ key, entry, context }];
+  }),
+);
 const isDisconnectingAllActiveConnections = ref(false);
 const searchInputRef = ref<HTMLInputElement>();
 const rootRef = ref<HTMLElement>();
@@ -178,12 +216,18 @@ const sidebarTreeRuntime = createSidebarTreeRuntime();
 const sidebarTreeRuntimeInitialNode: TreeNode = { id: "__sidebar-runtime__", label: "", type: "connection-group" };
 const sidebarDdlTarget = ref<TreeNode | null>(null);
 const sidebarDdlOpen = ref(false);
+const sidebarDatabaseDdlTarget = ref<TreeNode | null>(null);
+const sidebarDatabaseDdlOpen = ref(false);
+const { target: sidebarStructureTarget, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
 const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: ElasticsearchIndexMetadataKind } | null>(null);
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
 const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean; initialSection?: ObjectDetailsSection; createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding> } | null>(null);
 const sidebarObjectSourceOpen = ref(false);
+const sidebarPostgresSequenceTarget = ref<TreeNode | null>(null);
+const sidebarPostgresSequenceOpen = ref(false);
 const sidebarProcedureTarget = ref<TreeNode | null>(null);
 const sidebarProcedureOpen = ref(false);
+const sidebarOracleDatabaseLinksTarget = shallowRef<{ connectionId: string; database: string; name?: string; owner?: string } | null>(null);
 const sidebarVisibleDatabasesTarget = ref<TreeNode | null>(null);
 const sidebarVisibleDatabasesOpen = ref(false);
 const sidebarVisibleSchemasTarget = ref<TreeNode | null>(null);
@@ -199,7 +243,12 @@ const sidebarDdlDatabaseType = computed(() => {
   const connectionId = sidebarDdlTarget.value?.connectionId;
   return connectionId ? effectiveDatabaseTypeForConnection(store.getConfig(connectionId)) : undefined;
 });
+const sidebarStructureDatabaseType = computed(() => {
+  const connectionId = sidebarStructureTarget.value?.connectionId;
+  return connectionId ? effectiveDatabaseTypeForConnection(store.getConfig(connectionId)) : undefined;
+});
 const sidebarObjectSourceResolvedTarget = computed(() => (sidebarObjectSourceTarget.value ? objectSourceTargetForTreeNode(sidebarObjectSourceTarget.value.node) : null));
+const sidebarObjectSourceFocusMember = computed(() => (sidebarObjectSourceTarget.value ? packageMemberFocusForTreeNode(sidebarObjectSourceTarget.value.node) : null));
 const sidebarObjectSourceType = computed(() => sidebarObjectSourceResolvedTarget.value?.objectType ?? null);
 const sidebarObjectSourceDatabaseType = computed(() => {
   const connectionId = sidebarObjectSourceTarget.value?.node.connectionId;
@@ -326,6 +375,12 @@ const sidebarFilterGuards = computed(() => resolveSidebarFilterGuards(showConnec
 // features stay available while operations requiring the full root list pause.
 const isTreeSearchFiltering = computed(() => sidebarFilterGuards.value.isTreeSearchFiltering);
 const isRootListPartial = computed(() => sidebarFilterGuards.value.isRootListPartial);
+// 全局搜索过滤中同样展示局部表搜索框（#15148）：局部查询与全局过滤在
+// filteredNodes 里本就叠加生效，过滤中隐藏输入框只会让用户无法在搜索
+// 结果的子树里继续缩小范围。
+function shouldRenderSidebarTableSearchControls(): boolean {
+  return settingsStore.editorSettings.sidebarTableSearchEnabled;
+}
 
 const SEARCH_SCOPE_TO_NODE_TYPES: Record<SearchScope, TreeNodeType[]> = {
   connection: ["connection"],
@@ -400,8 +455,20 @@ const sidebarListOptionItems = computed(() => [
         },
       ]
     : []),
+  {
+    value: "opened-databases",
+    label: t("settings.sidebarSearchOpenedDatabasesOnly"),
+    role: "menuitemcheckbox" as const,
+    separatorBefore: true,
+    disabled: regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
+  },
 ]);
-const selectedSidebarListOptions = computed(() => [`match:${searchMatchMode.value}`, `sort:${settingsStore.editorSettings.sidebarConnectionSortMode}`, ...selectedSearchScopes.value.map((scope) => `scope:${scope}`)]);
+const selectedSidebarListOptions = computed(() => [
+  `match:${searchMatchMode.value}`,
+  `sort:${settingsStore.editorSettings.sidebarConnectionSortMode}`,
+  ...selectedSearchScopes.value.map((scope) => `scope:${scope}`),
+  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly ? ["opened-databases"] : []),
+]);
 const hasCustomSidebarListOptions = computed(() => isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value);
 
 function updateConnectionListSortMode(mode: string) {
@@ -432,6 +499,12 @@ function toggleSearchScope(scope: SearchScope) {
 }
 
 function selectSidebarListOption(value: string) {
+  if (value === "opened-databases") {
+    if (!regexMode.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal) {
+      settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: !settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly });
+    }
+    return;
+  }
   if (value === "match:fuzzy" || value === "match:contains" || value === "match:exact") {
     if (!regexMode.value) settingsStore.updateEditorSettings({ sidebarSearchMatchMode: value === "match:exact" ? "exact" : value === "match:contains" ? "contains" : "fuzzy" });
     return;
@@ -452,11 +525,6 @@ function clearSearchScopeFilter() {
 }
 
 function scheduleSidebarTableSearchRefresh(parentNodeId: string, options?: { focusRestore?: TableSearchFocusRestore }) {
-  if (isTreeSearchFiltering.value) {
-    remoteTableSearchDebouncer.cancel(parentNodeId);
-    localTableSearchDebouncer.cancel(parentNodeId);
-    return;
-  }
   const restoreToken = options?.focusRestore?.shouldRestoreFocus ? ++tableSearchFocusRestoreTokenSeq : 0;
   if (restoreToken) {
     tableSearchFocusRestoreTokens.clear();
@@ -508,7 +576,9 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
     // Filtering can move the old scroll position into another database/schema.
     // Reveal the edited scope before looking for its input: the original row
     // may not even be mounted in the virtual renderer at the old position.
-    const pinnedSearchIsVisible = stickyTableSearchNode.value?.node.tableSearchParentId === focusRestore.parentNodeId && !stickyHeaderStyle.value.transform;
+    const connectionHeaderHeight = root.querySelector(".sticky-connection-header")?.getBoundingClientRect().height ?? 0;
+    const headerClearance = Number.parseFloat(String(stickyHeaderStyle.value["--sticky-header-clearance"] ?? "Infinity"));
+    const pinnedSearchIsVisible = stickyTableSearchNode.value?.node.tableSearchParentId === focusRestore.parentNodeId && headerClearance >= connectionHeaderHeight;
     const searchIndex = flatNodes.value.findIndex(({ node }) => isSidebarTableSearchControlNode(node) && node.tableSearchParentId === focusRestore.parentNodeId);
     if (searchIndex < 0) return;
     const scroller = currentTreeScroller();
@@ -519,7 +589,7 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
         viewportHeight: scroller.clientHeight,
         scrollHeight: scroller.scrollHeight,
         rowHeight: sidebarTreeRowHeight.value,
-        topOcclusionHeight: sidebarTreeRowHeight.value,
+        topOcclusionHeight: sidebarTreeRowHeight.value + connectionHeaderHeight,
         align: "nearest",
       });
       updateSidebarScrollMetrics();
@@ -556,6 +626,8 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
 const userAdminVisibility = computed(() => sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections));
 const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(userAdminVisibility.value.nodes), settingsStore.editorSettings.sidebarConnectionSortMode));
 const localTableSearchResults = ref<Record<string, TableInfo[] | null>>({});
+const localTableSearchScopes = new Map<string, SidebarRegexScopeIdentity>();
+const localTableCommentUpdates = createSidebarTableCommentUpdates();
 const localTableSearchRequestRevisions = new Map<string, number>();
 type InvalidatedTableSearchScope = SidebarRegexScopeIdentity & { parentNodeId: string };
 const pendingInvalidatedTableSearchScopes = new Map<string, InvalidatedTableSearchScope>();
@@ -589,9 +661,37 @@ const globalSearchContext = [
   () => store.sidebarTableSearchIndexInvalidation.revision,
   () => selectedSearchScopes.value.join(","),
 ];
+const qualifiedGlobalSearch = computed(() => {
+  if (regexMode.value || !deferredSearchQuery.value) return null;
+  return splitQualifiedTableQuery(deferredSearchQuery.value);
+});
+
+// Paged database lists (huge ProxySQL schema counts) keep most databases out of
+// the tree; mount the ones this search matches so the filter below can show
+// them. In `schema.table` the first segment names the MySQL database.
+const databaseSearchQuery = computed(() => {
+  const qualified = qualifiedGlobalSearch.value;
+  if (searchableNodeTypes.value && !searchableNodeTypes.value.has("database")) return "";
+  return qualified ? (qualified.database ?? qualified.schema) : deferredSearchQuery.value;
+});
+watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarPagedSearchMatches(query, { regexMode: regex, matchMode }));
+
+// The query only gates whether an index build happens (filtering is client-side
+// and the cache key is query-independent), so pass the bare object name and let
+// the schema qualifier narrow the results here.
+const globalIndexSearchQuery = computed(() => qualifiedGlobalSearch.value?.name ?? deferredSearchQuery.value);
+
 const { scopes: globalTableSearchScopes, isLoading: isGlobalIndexLoading } = useSidebarSearchIndexes({
-  query: deferredSearchQuery,
-  context: globalSearchContext,
+  query: globalIndexSearchQuery,
+  context: [
+    ...globalSearchContext,
+    () => {
+      const qualified = qualifiedGlobalSearch.value;
+      if (!qualified || settingsStore.editorSettings.sidebarGlobalSearchLocal) return;
+      return `${qualified.database?.toLowerCase() ?? ""}\0${qualified.schema.toLowerCase()}`;
+    },
+  ],
+  commentUpdate: () => store.sidebarTableCommentUpdate,
   load: loadGlobalTableSearchIndexes,
   onError: (error) => toast(error instanceof Error ? error.message : String(error), 5000),
 });
@@ -618,6 +718,10 @@ async function loadGlobalRemoteSearchResults(query: string, signal: AbortSignal,
         connectionId,
         databaseScope: resolveSidebarSearchDatabaseScope(root, { enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly, isChildrenLoaded: store.isTreeNodeChildrenLoaded, openDatabaseKeys: queryStore.openDatabaseKeys }),
         signal,
+        includeScope: (node) => {
+          const qualified = splitQualifiedTableQuery(query);
+          return !qualified || !node.schema?.trim() || qualifiedTableQueryMatchesScope(qualified, node);
+        },
         isSimpleParent: (node) => !sidebarIndexedObjectGroupTypes.has(node.type) && isGlobalTableIndexParent(node),
         discover: discoverGlobalSearchChildren,
         search: (node, publish) => store.searchSidebarObjects(node, query, signal, publish),
@@ -675,18 +779,24 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
         isChildrenLoaded: store.isTreeNodeChildrenLoaded,
         openDatabaseKeys: queryStore.openDatabaseKeys,
       });
+      const qualified = qualifiedGlobalSearch.value;
+      // Schema-scoped nodes attribute all indexed rows to that schema.
+      const includeScope = (scope: Pick<TreeNode, "database" | "schema" | "catalog">) => !qualified || !scope.schema?.trim() || qualifiedTableQueryMatchesScope(qualified, scope);
       try {
         results[index] = await collectSidebarGlobalSearchIndexes(
           {
             loadCachedScopes: async () =>
-              (await store.loadSidebarTableSearchIndexScopes((scope) => scope.connectionId === connectionId && (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)))).map(
-                ({ scope, entries, stale }) => ({ ...scope, entries, stale }),
-              ),
+              (
+                await store.loadSidebarTableSearchIndexScopes(
+                  (scope) => scope.connectionId === connectionId && includeScope(scope) && (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)),
+                )
+              ).map(({ scope, entries, stale }) => ({ ...scope, entries, stale })),
             isIndexParent: isGlobalTableIndexParent,
+            includeScope,
             discover: discoverGlobalSearchChildren,
             loadIndex: (node, options) => {
               if (shouldCancel() || !store.connectedIds.has(connectionId)) return Promise.resolve(null);
-              return store.ensureSidebarTableSearchIndex(node.id, deferredSearchQuery.value, { connectionId, database: node.database ?? "", schema: node.schema, catalog: node.catalog, nodeType: node.type }, { connectedOnly: true, refresh: options?.refresh });
+              return store.ensureSidebarTableSearchIndex(node.id, globalIndexSearchQuery.value, { connectionId, database: node.database ?? "", schema: node.schema, catalog: node.catalog, nodeType: node.type }, { connectedOnly: true, refresh: options?.refresh });
             },
             onError: (_node, error) => toast(error instanceof Error ? error.message : String(error), 5000),
           },
@@ -707,21 +817,40 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
   return results.flat();
 }
 
-function filterGloballyIndexedTables(nodes: TreeNode[]): TreeNode[] {
+function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches: TreeNode[] = []): TreeNode[] {
   if (!deferredSearchQuery.value) return nodes;
-  const matcher = createSidebarLabelMatcher(deferredSearchQuery.value, { regexMode: regexMode.value, matchMode: searchMatchMode.value });
-  const matchingScopes = globalTableSearchScopes.value.map((scope) => ({ ...scope, entries: scope.entries.filter((entry) => !!matcher(entry.name) || ((regexMode.value || searchMatchMode.value !== "exact") && !!matcher(entry.comment || ""))) })).filter((scope) => scope.entries.length > 0);
-  return mergeSidebarRegexIndexScopes(nodes, matchingScopes, store.resolveSidebarSearchDetailTable);
+  const qualified = qualifiedGlobalSearch.value;
+  const matcher = createSidebarLabelMatcher(qualified?.name ?? deferredSearchQuery.value, { regexMode: regexMode.value, matchMode: searchMatchMode.value });
+  const includeComment = regexMode.value || searchMatchMode.value !== "exact";
+  const matchingScopes = globalTableSearchScopes.value
+    .map((scope) => ({
+      ...scope,
+      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name) || (includeComment && !!matcher(entry.comment || "")))),
+    }))
+    .filter((scope) => scope.entries.length > 0);
+  // Keep the matched namespace and connections that match the literal query.
+  return mergeSidebarRegexIndexScopes(nodes, matchingScopes, store.resolveSidebarSearchDetailTable, { scopesOnly: !!qualified, literalConnectionMatches });
 }
 
-watch([deferredSearchQuery, regexMode, searchMatchMode, () => store.sidebarTableSearchIndexInvalidation.revision, () => [...store.connectedIds].join("\0")], store.clearSidebarSearchDetailTables, { flush: "sync" });
+const activeLocalTableSearchQueries = computed(() => (settingsStore.editorSettings.sidebarTableSearchLocal ? store.sidebarTableSearchQueries : undefined));
+watch([deferredSearchQuery, regexMode, searchMatchMode, activeLocalTableSearchQueries, () => store.sidebarTableSearchIndexInvalidation.revision, () => [...store.connectedIds].join("\0")], store.clearSidebarSearchDetailTables, { flush: "sync" });
+
+watch(
+  () => store.sidebarTableCommentUpdate,
+  (update) => {
+    if (!update) return;
+    localTableCommentUpdates.record(update);
+    const results = { ...localTableSearchResults.value };
+    for (const [parentNodeId, scope] of localTableSearchScopes) {
+      const entries = results[parentNodeId];
+      if (entries) results[parentNodeId] = patchSidebarTableComments(scope, entries, [update]);
+    }
+    localTableSearchResults.value = results;
+  },
+  { flush: "sync" },
+);
 
 function scheduleLocalSidebarTableSearchRefresh(parentNodeId: string, focusRestore?: TableSearchFocusRestore) {
-  if (isTreeSearchFiltering.value) {
-    localTableSearchDebouncer.cancel(parentNodeId);
-    remoteTableSearchDebouncer.cancel(parentNodeId);
-    return;
-  }
   scheduleExclusiveSidebarTableSearchDebounce(parentNodeId, localTableSearchDebouncer, remoteTableSearchDebouncer, () => {
     void loadLocalTableSearchResults(parentNodeId, false, focusRestore);
   });
@@ -731,15 +860,34 @@ function invalidatedTableSearchScopeKey(scope: InvalidatedTableSearchScope): str
   return [scope.connectionId, scope.catalog ?? "", scope.database, scope.schema ?? "", scope.nodeType, scope.parentNodeId].join("\0");
 }
 
+function localTableSearchScope(parentNodeId: string): SidebarRegexScopeIdentity | undefined {
+  const find = (nodes: readonly TreeNode[]): TreeNode | undefined => {
+    for (const node of nodes) {
+      if (node.id === parentNodeId) return node;
+      const child = find(node.children ?? []);
+      if (child) return child;
+    }
+    return undefined;
+  };
+  const parent = find(store.treeNodes);
+  return parent?.connectionId && parent.database !== undefined ? { connectionId: parent.connectionId, database: parent.database, schema: parent.schema, catalog: parent.catalog, nodeType: parent.type } : undefined;
+}
+
 async function loadLocalTableSearchResults(parentNodeId: string, refresh = false, focusRestore?: TableSearchFocusRestore, identity?: SidebarRegexScopeIdentity) {
   const requestRevision = (localTableSearchRequestRevisions.get(parentNodeId) ?? 0) + 1;
   localTableSearchRequestRevisions.set(parentNodeId, requestRevision);
+  const scope = identity ?? localTableSearchScope(parentNodeId);
+  const updates = localTableCommentUpdates.begin();
   try {
     const query = store.sidebarTableSearchQueries[parentNodeId]?.trim() ?? "";
     const entries = await store.ensureSidebarTableSearchIndex(parentNodeId, query, identity, { refresh });
     if (localTableSearchRequestRevisions.get(parentNodeId) !== requestRevision) return;
-    if (query || refresh) localTableSearchResults.value = { ...localTableSearchResults.value, [parentNodeId]: entries };
+    if (query || refresh) {
+      if (scope) localTableSearchScopes.set(parentNodeId, scope);
+      localTableSearchResults.value = { ...localTableSearchResults.value, [parentNodeId]: scope && entries ? updates.patchEntries(scope, entries) : entries };
+    }
   } finally {
+    updates.finish();
     if (focusRestore) restoreTableSearchInput(focusRestore);
   }
 }
@@ -767,6 +915,7 @@ watch(
     const nextResults = { ...localTableSearchResults.value };
     for (const scope of invalidation.scopes) {
       delete nextResults[scope.parentNodeId];
+      localTableSearchScopes.delete(scope.parentNodeId);
       localTableSearchDebouncer.cancel(scope.parentNodeId);
       pendingInvalidatedTableSearchScopes.set(invalidatedTableSearchScopeKey(scope), scope);
     }
@@ -775,6 +924,7 @@ watch(
   },
 );
 
+const connectionSearchNodeTypes = new Set<TreeNodeType>(["connection"]);
 const filteredNodes = computed(() => {
   let nodes = displayedTreeNodes.value;
   if (showConnectedConnectionsOnly.value) {
@@ -782,22 +932,64 @@ const filteredNodes = computed(() => {
   }
 
   if (!isTreeSearchFiltering.value) nodes = filterConnectionIndexes(nodes, indexSearchConnectionIds.value, connectionIndexSearchQueries.value);
-  nodes = filterLocallySearchedTables(nodes, { enabled: settingsStore.editorSettings.sidebarTableSearchLocal, queries: store.sidebarTableSearchQueries, indexedResults: localTableSearchResults.value });
-  nodes = filterGloballyIndexedTables(nodes);
-  nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
-
-  const q = deferredSearchQuery.value;
-  nodes = filterSidebarTree(nodes, q, searchCollapsedIds.value, searchableNodeTypes.value, {
+  nodes = filterLocallySearchedTables(nodes, {
+    enabled: settingsStore.editorSettings.sidebarTableSearchLocal,
+    queries: store.sidebarTableSearchQueries,
+    indexedResults: localTableSearchResults.value,
+    matchMode: searchMatchMode.value,
+    resolveIndexedTable: store.resolveSidebarSearchDetailTable,
+  });
+  nodes = narrowRemotelySearchedTables(nodes, {
+    enabled: !settingsStore.editorSettings.sidebarTableSearchLocal,
+    queries: store.sidebarTableSearchQueries,
+    matchMode: searchMatchMode.value,
+  });
+  const qualified = qualifiedGlobalSearch.value;
+  const treeSearchOptions = {
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
     searchExpandedIds: searchExpandedIds.value,
-    resolveLabel: (node) => (node.type === "nacos-access-control" ? t("nacos.accessControlSidebarLabel") : node.label),
-  });
+    resolveLabel: (node: TreeNode) => (node.type === "nacos-access-control" ? t("nacos.accessControlSidebarLabel") : node.label),
+  };
+  // Dotted text can also be a literal part of a connection name, such as an IP address.
+  const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
+  nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches);
+  nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+  if (settingsStore.editorSettings.hideCommonColumns) {
+    nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
+      const config = store.getConfig(connectionId);
+      return tableStructureIdentifierComparisonKey(name, effectiveDatabaseTypeForConnection(config), config?.database_info);
+    });
+  }
+  if (settingsStore.editorSettings.sidebarObjectDisplay === "simple" && settingsStore.editorSettings.sidebarSimpleHideIndexes) nodes = hideSimpleSidebarIndexes(nodes);
+
+  // Qualified matches have already been filtered by name and namespace.
+  const q = qualified ? "" : deferredSearchQuery.value;
+  nodes = filterSidebarTree(nodes, q, searchCollapsedIds.value, searchableNodeTypes.value, treeSearchOptions);
   if (q && !regexMode.value) {
     nodes = filterSidebarSearchRootsByConnectionState(nodes, store.connectedIds);
   }
 
   return nodes;
+});
+
+const sidebarSearchHighlightResolver = computed(() => {
+  const scoped = collectScopedSidebarSearchQueries({
+    nodes: filteredNodes.value,
+    tableQueries: store.sidebarTableSearchQueries,
+    indexQueries: connectionIndexSearchQueries.value,
+    indexSearchConnectionIds: indexSearchConnectionIds.value,
+    includeIndexSearch: !isTreeSearchFiltering.value,
+  });
+  return createSidebarSearchHighlightResolver({
+    globalQuery: deferredSearchQuery.value,
+    regexMode: regexMode.value,
+    matchMode: searchMatchMode.value,
+    qualifiedGlobalSearch: qualifiedGlobalSearch.value,
+    searchableNodeTypes: searchableNodeTypes.value,
+    scopedTableQueries: scoped.scopedTableQueries,
+    scopedIndexQueries: scoped.scopedIndexQueries,
+  });
 });
 
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
@@ -815,7 +1007,7 @@ const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
 
 const flatNodes = computed<FlatTreeNode[]>(() => {
   const nodes = insertSidebarTableSearchControls(flattenTree(filteredNodes.value), {
-    enabled: settingsStore.editorSettings.sidebarTableSearchEnabled && !isTreeSearchFiltering.value,
+    enabled: shouldRenderSidebarTableSearchControls(),
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
   });
@@ -900,7 +1092,8 @@ const sidebarTreeLeadingWidthItems = computed(() => {
     if (node.type === "schema" && node.connectionId && node.schema && store.isDefaultSchema(node.connectionId, node.schema)) badges.push(t("editor.defaultSchema"));
     if (showSidebarRowProductionBadge(node, config) && isSidebarProductionContainer(node)) badges.push("PROD");
     const secondary = sidebarTreeSecondaryValue(node, t, config ? effectiveDatabaseTypeForConnection(config) : undefined);
-    const leadingExtraWidth = (secondary && node.type === "elasticsearch-index" ? 16 : 0) + (node.type === "oracle-db-links" ? 26 : 0);
+    const iconExtraWidth = sidebarTreeIconSize(node.type, config, settingsStore.editorSettings.sidebarConnectionIconStyle) - 14;
+    const leadingExtraWidth = iconExtraWidth + (secondary && node.type === "elasticsearch-index" ? 16 : 0) + (node.type === "oracle-db-links" ? 26 : 0);
     return { id, depth, node, label: sidebarCommentLabel(node), badges, secondary, leadingExtraWidth };
   });
 });
@@ -1091,15 +1284,64 @@ const useVirtualTree = computed(() => treeVirtualizationArmed.value);
 
 // The plain and virtual branches mount separate scroller elements; keep the
 // scroll position when the renderer flips so crossing the threshold does not
-// jump the user back to the top.
+// jump the viewport. RecycleScroller mounts in prerender mode (totalSize=0)
+// and only applies its full virtual height once `.ready` patches in, so wait
+// until it is ready before writing scrollTop and refreshing its view pool.
+let rendererSwitchScrollRestoreToken = 0;
+let rendererSwitchScrollRestoreInFlight = false;
+let pendingRendererSwitchScrollSnapshot: SidebarTreeScrollSnapshot | null = null;
+
+async function restoreSidebarTreeScrollAfterRendererSwitch(virtual: boolean, snapshot: SidebarTreeScrollSnapshot, token: number) {
+  const applyScroll = (next: HTMLElement) => {
+    next.scrollTop = resolveSidebarTreeRestoredScrollTop(snapshot, {
+      virtual,
+      scroller: next,
+      rowHeight: sidebarTreeRowHeight.value,
+      getNodeIndex: (nodeId) => flatTreeIndex.value.flatNodeIndexById.get(nodeId),
+    });
+    if (snapshot.scrollLeft > 0) next.scrollLeft = snapshot.scrollLeft;
+    if (virtual) treeScrollerRef.value?.updateVisibleItems(true);
+    updateSidebarScrollMetrics();
+  };
+
+  rendererSwitchScrollRestoreInFlight = true;
+  pendingRendererSwitchScrollSnapshot = snapshot;
+  try {
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await nextTick();
+      if (token !== rendererSwitchScrollRestoreToken || useVirtualTree.value !== virtual) return;
+      const next = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
+      if (next && (!virtual || isSidebarVirtualScrollerReady(next))) {
+        applyScroll(next);
+        return;
+      }
+    }
+    if (token !== rendererSwitchScrollRestoreToken || useVirtualTree.value !== virtual) return;
+    const fallback = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
+    if (fallback) applyScroll(fallback);
+  } finally {
+    if (token === rendererSwitchScrollRestoreToken) {
+      rendererSwitchScrollRestoreInFlight = false;
+      pendingRendererSwitchScrollSnapshot = null;
+    }
+  }
+}
+
 watch(useVirtualTree, (virtual, wasVirtual) => {
+  const token = ++rendererSwitchScrollRestoreToken;
   const previous = (wasVirtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
-  const savedScrollTop = previous?.scrollTop ?? 0;
-  if (!savedScrollTop) return;
-  void nextTick(() => {
-    const next = (virtual ? treeScrollerRef.value?.$el : plainTreeScrollerRef.value) as HTMLElement | undefined;
-    if (next) next.scrollTop = savedScrollTop;
-  });
+  const snapshot =
+    pendingRendererSwitchScrollSnapshot ??
+    captureSidebarTreeScrollSnapshot(previous, {
+      selectedNodeId: store.selectedTreeNodeId,
+      hasNode: (nodeId) => flatTreeIndex.value.flatNodeIndexById.has(nodeId),
+    });
+  if (!snapshot.scrollTop && !snapshot.scrollLeft) {
+    rendererSwitchScrollRestoreInFlight = false;
+    pendingRendererSwitchScrollSnapshot = null;
+    return;
+  }
+  void restoreSidebarTreeScrollAfterRendererSwitch(virtual, snapshot, token);
 });
 const activeTab = computed(() => queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId));
 const hasTreeMultiSelection = computed(() => store.connectionMultiSelectActive || store.selectedTreeNodeIds.length > 1);
@@ -1149,8 +1391,10 @@ watch(
 // boundary, while native sticky rows would cover that non-sticky connection.
 const stickyScrollTop = ref(0);
 const plainStickyContainerIndex = ref(-1);
+const plainStickyConnectionIndex = ref(-1);
 const sidebarScrollMetrics = ref({ scrollTop: 0, scrollLeft: 0, clientHeight: 0, clientWidth: 0, scrollHeight: 0, scrollWidth: 0 });
 const stickyRowRef = ref<HTMLElement | null>(null);
+const stickyConnectionRowRef = ref<HTMLElement | null>(null);
 const isScrollingSidebar = ref(false);
 const isDraggingSidebarScrollbar = ref(false);
 const isDraggingSidebarHorizontalScrollbar = ref(false);
@@ -1171,10 +1415,12 @@ function updateSidebarScrollMetrics() {
   stickyScrollTop.value = scroller.scrollTop;
   if (useVirtualTree.value || isTreeSearchFiltering.value) {
     plainStickyContainerIndex.value = -1;
+    plainStickyConnectionIndex.value = -1;
   } else {
     const scrollerTop = scroller.getBoundingClientRect().top + scroller.clientTop;
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>("[data-node-id]")).map((row) => ({ nodeId: row.dataset.nodeId ?? "", top: row.getBoundingClientRect().top }));
     plainStickyContainerIndex.value = resolvePlainStickyContainerIndex(flatNodes.value, flatTreeIndex.value, rows, scrollerTop);
+    plainStickyConnectionIndex.value = resolvePlainStickyContainerIndex(flatNodes.value, flatTreeIndex.value, rows, scrollerTop, "connection");
   }
   sidebarScrollMetrics.value = {
     scrollTop: scroller.scrollTop,
@@ -1277,6 +1523,33 @@ const stickyContainerIndex = computed(() => {
 
 const stickyNode = computed<FlatTreeNode | null>(() => flatNodes.value[stickyContainerIndex.value] ?? null);
 
+const stickyConnectionIndex = computed(() => {
+  if (isTreeSearchFiltering.value || stickyScrollTop.value <= 0) return -1;
+  if (!useVirtualTree.value) return plainStickyConnectionIndex.value;
+  const topIndex = Math.min(Math.floor(stickyScrollTop.value / sidebarTreeRowHeight.value), flatNodes.value.length - 1);
+  const index = flatTreeIndex.value.connectionIndexByIndex[topIndex] ?? -1;
+  return index >= 0 && stickyScrollTop.value > index * sidebarTreeRowHeight.value ? index : -1;
+});
+const stickyConnection = computed(() => {
+  const connection = flatNodes.value[stickyConnectionIndex.value];
+  return connection?.node.isExpanded ? connection : null;
+});
+const stickyConnectionStyle = computed<CSSProperties>(() => {
+  if (!stickyConnection.value) return {};
+  const height = sidebarTreeRowHeight.value;
+  const nextBoundary = flatTreeIndex.value.nextBoundaryIndexByIndex[stickyConnectionIndex.value] ?? -1;
+  if (nextBoundary < 0) return { height: `${height}px` };
+  let distance = nextBoundary * height - stickyScrollTop.value;
+  if (!useVirtualTree.value) {
+    const scroller = plainTreeScrollerRef.value;
+    const nextId = flatNodes.value[nextBoundary]?.id;
+    const row = nextId ? scroller?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(nextId)}"]`) : undefined;
+    if (scroller && row) distance = row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - scroller.clientTop;
+  }
+  return { height: `${height}px`, transform: `translateY(${Math.min(0, distance - height)}px)` };
+});
+const stickyConnectionHeight = computed(() => (stickyConnection.value ? sidebarTreeRowHeight.value : 0));
+
 // Search controls belong to their parent subtree, including schema and table
 // group scopes. Build the lookup once per tree change, not on every scroll.
 type StickyTableSearchScope = { item: FlatTreeNode; endIndex: number };
@@ -1317,21 +1590,20 @@ const stickyTableSearchScope = computed(() => {
 const stickyTableSearchNode = computed(() => stickyTableSearchScope.value?.item ?? null);
 
 function syncStickyRowHorizontalPosition(scroller = currentTreeScroller()) {
-  const row = stickyRowRef.value;
-  if (!row) return;
-
-  if (!settingsStore.editorSettings.sidebarAllowHorizontalScroll || !scroller) {
-    row.style.removeProperty("width");
-    row.style.removeProperty("transform");
-    return;
+  for (const row of [stickyRowRef.value, stickyConnectionRowRef.value]) {
+    if (!row) continue;
+    if (!settingsStore.editorSettings.sidebarAllowHorizontalScroll || !scroller) {
+      row.style.removeProperty("width");
+      row.style.removeProperty("transform");
+    } else {
+      row.style.width = `${Math.max(scroller.clientWidth, sidebarTreeContentWidth.value)}px`;
+      row.style.transform = `translate3d(${-scroller.scrollLeft}px, 0, 0)`;
+    }
   }
-
-  row.style.width = `${Math.max(scroller.clientWidth, sidebarTreeContentWidth.value)}px`;
-  row.style.transform = `translate3d(${-scroller.scrollLeft}px, 0, 0)`;
 }
 
 watch(
-  [stickyNode, useVirtualTree, treeScrollerRef, plainTreeScrollerRef],
+  [stickyNode, stickyConnection, useVirtualTree, treeScrollerRef, plainTreeScrollerRef],
   () => {
     void nextTick(() => syncStickyRowHorizontalPosition());
   },
@@ -1355,11 +1627,17 @@ const stickyHeaderStyle = computed<CSSProperties>(() => {
     const nextRow = nextNodeId ? Array.from(scroller?.querySelectorAll<HTMLElement>("[data-node-id]") ?? []).find((row) => row.dataset.nodeId === nextNodeId) : undefined;
     if (scroller && nextRow) distanceToNext = nextRow.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   }
-  if (distanceToNext >= stickyHeaderHeight.value) return {};
+  const clearance = distanceToNext - stickyHeaderHeight.value;
   return {
-    transform: `translateY(${Math.min(0, distanceToNext - stickyHeaderHeight.value)}px)`,
+    "--sticky-header-clearance": `${clearance}px`,
+    ...(clearance < 0 ? { transform: `translateY(${clearance}px)` } : {}),
   };
 });
+
+const stickyContainerStyle = computed<CSSProperties>(() => ({
+  ...stickyHeaderStyle.value,
+  transform: `translateY(min(0px, calc(var(--sticky-header-clearance, 100vh) - ${stickyConnectionHeight.value}px)))`,
+}));
 
 // Keep the badge outside the translated header so production-to-production
 // handovers do not cover or remount it. Both tree renderers share this context.
@@ -1417,9 +1695,11 @@ watch(flatNodes, (nodes, previousNodes) => {
     const scroller = treeScrollerRef.value;
     if (!scroller) return;
     const el = scroller.$el as HTMLElement | undefined;
-    if (!el) return;
-    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    if (el.scrollTop > maxScrollTop) el.scrollTop = maxScrollTop;
+    if (!el || rendererSwitchScrollRestoreInFlight || !isSidebarVirtualScrollerReady(el)) return;
+    if (el.scrollHeight > 0) {
+      const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (el.scrollTop > maxScrollTop) el.scrollTop = maxScrollTop;
+    }
     scroller.updateVisibleItems(true);
   });
 });
@@ -1602,6 +1882,7 @@ provide(sidebarTreeContextKey, {
   },
   getVisibleNodes: () => selectableVisibleNodes.value,
   getVisibleNodeIndex: (id: string) => selectableVisibleNodeIndexById.value.get(id) ?? -1,
+  openOracleDatabaseLinks: openSidebarOracleDatabaseLinks,
   getVisibleFlatNodes: () => flatNodes.value.filter((item) => !isSidebarTableSearchControlNode(item.node)),
   focusTreeNode: (nodeId: string) => {
     void focusSidebarTreeNode(nodeId);
@@ -1611,8 +1892,9 @@ provide(sidebarTreeContextKey, {
   // collapse while a projection is about to start, and the deferred query
   // keeps the currently rendered projection alive while clearing settles.
   isSearchProjectionActive: () => isTreeSearchFiltering.value || !!deferredSearchQuery.value,
+  getSearchHighlight: (node) => sidebarSearchHighlightResolver.value?.(node) ?? null,
   retainSearchDetailTable: (node) => {
-    if (deferredSearchQuery.value) store.retainSidebarSearchDetailTable(node);
+    if (deferredSearchQuery.value || Object.keys(activeLocalTableSearchQueries.value ?? {}).length > 0) store.retainSidebarSearchDetailTable(node);
   },
   findSearchDetailNode: store.findSidebarSearchDetailNode,
   removeVerifiedTriggerNode: removeVerifiedRemoteTriggerNode,
@@ -1701,9 +1983,9 @@ async function flashSidebarNode(nodeId: string) {
 }
 
 function topOcclusionHeightForSidebarNode(nodeId: string): number {
+  if (stickyConnection.value?.id === nodeId) return 0;
   const sticky = stickyNode.value;
-  if (!sticky || sticky.id === nodeId) return 0;
-  return stickyHeaderHeight.value;
+  return stickyConnectionHeight.value + (sticky && sticky.id !== nodeId ? stickyHeaderHeight.value : 0);
 }
 
 /** Select and reveal a freshly created table group. */
@@ -1752,7 +2034,18 @@ async function focusSidebarTreeNode(nodeId: string) {
 }
 
 function sidebarDialogOpen(): boolean {
-  return sidebarDdlOpen.value || sidebarElasticsearchIndexMetadataOpen.value || sidebarObjectSourceOpen.value || sidebarProcedureOpen.value || sidebarVisibleDatabasesOpen.value || sidebarVisibleSchemasOpen.value || sidebarVisibleNacosNamespacesOpen.value || sidebarTableNameFilterOpen.value;
+  return (
+    sidebarDdlOpen.value ||
+    sidebarDatabaseDdlOpen.value ||
+    sidebarElasticsearchIndexMetadataOpen.value ||
+    sidebarObjectSourceOpen.value ||
+    sidebarPostgresSequenceOpen.value ||
+    sidebarProcedureOpen.value ||
+    sidebarVisibleDatabasesOpen.value ||
+    sidebarVisibleSchemasOpen.value ||
+    sidebarVisibleNacosNamespacesOpen.value ||
+    sidebarTableNameFilterOpen.value
+  );
 }
 
 function restoreSidebarTreeFocusAfterDialog(nodeId: string | null | undefined) {
@@ -1866,14 +2159,19 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   }
 
   const config = connId ? store.getConfig(connId) : undefined;
-  const cursorCandidate = locatesSavedSql ? null : queryCursorTableCandidate(tab, effectiveDatabaseTypeForConnection(config));
+  const rawCursorCandidate = locatesSavedSql ? null : queryCursorTableCandidate(tab, effectiveDatabaseTypeForConnection(config));
+  const cursorCandidate = rawCursorCandidate ? normalizeLocateCandidate(rawCursorCandidate, store.treeNodes, config) : null;
   const tabTableCandidate = locatesSavedSql || cursorCandidate ? null : tableLocateCandidateFromTarget(tabTarget, config);
-  const locateTableCandidate = cursorCandidate ?? tabTableCandidate;
-  const fallbackTarget = locatesSavedSql ? tabTarget : (queryContextTargetFromCandidate(tab, cursorCandidate) ?? tabTarget);
+  let locateTableCandidate = cursorCandidate ?? tabTableCandidate;
+  let fallbackTarget = locatesSavedSql ? tabTarget : (queryContextTargetFromCandidate(tab, locateTableCandidate ?? rawCursorCandidate) ?? tabTarget);
+  if (fallbackTarget?.type === "query-context" && connectionUsesConnectionRootSchemaMode(config)) {
+    const schema = resolveConnectionRootLocateSchema(store.treeNodes, connId, fallbackTarget.schema || fallbackTarget.database, config);
+    fallbackTarget = { ...fallbackTarget, database: schema, schema };
+  }
   let initialTarget = locateTableCandidate ? tableTargetFromCandidate(locateTableCandidate) : fallbackTarget;
   if (!initialTarget) return;
   if (initialTarget.type === "query-context" && connectionUsesConnectionRootSchemaMode(config)) {
-    const schema = initialTarget.schema || initialTarget.database;
+    const schema = resolveConnectionRootLocateSchema(store.treeNodes, connId, initialTarget.schema || initialTarget.database, config);
     initialTarget = { ...initialTarget, database: schema, schema };
   }
 
@@ -1891,6 +2189,15 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
       : initialTarget;
   await ensureTreeLoadedForTarget(treeLoadTarget, { requireDatabaseChildren: locatesSavedSql });
 
+  if (!locatesSavedSql && locateTableCandidate && connectionUsesConnectionRootSchemaMode(config)) {
+    const normalizedAfterLoad = normalizeLocateCandidate(locateTableCandidate, store.treeNodes, config);
+    if (normalizedAfterLoad.database !== locateTableCandidate.database || normalizedAfterLoad.schema !== locateTableCandidate.schema) {
+      locateTableCandidate = normalizedAfterLoad;
+      initialTarget = tableTargetFromCandidate(locateTableCandidate);
+      await ensureTreeLoadedForTarget(initialTarget);
+    }
+  }
+
   // Clear any active search filter so the node is visible
   if (isRootListPartial.value) {
     searchQuery.value = "";
@@ -1899,21 +2206,21 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
     clearSearchScopeFilter();
   }
 
-  let target = resolveLoadedLocateTarget(initialTarget, locateTableCandidate);
+  let target = resolveLoadedLocateTarget(store.treeNodes, initialTarget, locateTableCandidate, config);
   let nodePath = target ? findNodePathForTarget(target, store.treeNodes) : null;
   if (!nodePath && !locatesSavedSql) {
     // The first load may have served a stale schema cache whose async refresh
     // replaced the database node before its tables finished loading, so the
     // table isn't in the tree yet. Force a synchronous reload and retry once so
     // locate reaches the table, not just the database (issue #715).
-    await ensureTreeLoadedForTarget(treeLoadTarget, { force: true });
-    target = resolveLoadedLocateTarget(initialTarget, locateTableCandidate);
+    await ensureTreeLoadedForTarget(initialTarget, { force: true });
+    target = resolveLoadedLocateTarget(store.treeNodes, initialTarget, locateTableCandidate, config);
     nodePath = target ? findNodePathForTarget(target, store.treeNodes) : null;
   }
 
   if (!nodePath && locateTableCandidate) {
     await store.loadTableForLocate(locateTableCandidate);
-    target = resolveLoadedLocateTarget(initialTarget, locateTableCandidate);
+    target = resolveLoadedLocateTarget(store.treeNodes, initialTarget, locateTableCandidate, config);
     nodePath = target ? findNodePathForTarget(target, store.treeNodes) : null;
   }
 
@@ -1956,22 +2263,78 @@ function tableTargetFromCandidate(candidate: QueryCursorTableCandidate): ActiveT
   };
 }
 
+async function openPinnedSidebarObject(key: string, entry: PinnedTreeNodeIdentity) {
+  const request = beginSidebarAction();
+  const isCurrent = () => request === sidebarActionGeneration;
+  const config = store.getConfig(entry.connectionId);
+  if (!config) return;
+  const scope = { connectionId: entry.connectionId, database: entry.database, catalog: entry.catalog || undefined, schema: entry.schema || undefined };
+  const findPinnedPath = () => findSidebarNodePath(store.treeNodes, (node) => pinnedTreeNodeIdentityMatches(entry, treeNodePinIdentity(node)));
+  openingPinnedObjectKey.value = key;
+  try {
+    await store.ensureConnected(entry.connectionId);
+    if (!isCurrent()) return;
+    let path = findPinnedPath();
+    if (!path) {
+      const target: ActiveTabSidebarTarget = entry.type === "table" ? { type: "table", ...scope, tableName: entry.name } : { type: "query-context", ...scope };
+      const requireDatabaseChildren = target.type === "table";
+      await ensureTreeLoadedForTarget(target, { requireDatabaseChildren });
+      if (!isCurrent()) return;
+      path = findPinnedPath();
+      if (!path) {
+        await ensureTreeLoadedForTarget(target, { force: true, requireDatabaseChildren });
+        if (!isCurrent()) return;
+        path = findPinnedPath();
+      }
+      if (!path && target.type === "table") {
+        await store.loadTableForLocate(target);
+        if (!isCurrent()) return;
+        path = findPinnedPath();
+      }
+    }
+    const node = path?.[path.length - 1];
+    if (!node || !path) {
+      toast(t("sidebar.locateTargetNotFound"), 5000);
+      return;
+    }
+    if (node.type === "table") {
+      openSidebarData(node, false, "default", (target, dataRequest) => openPinnedTableData(target, dataRequest, "default", { isCurrent }));
+      return;
+    }
+    if (hasTreeNodeDatabaseContext(node) && supportsObjectBrowserTreeNode(config.db_type, node.type)) {
+      store.activeConnectionId = entry.connectionId;
+      queryStore.openObjectBrowser(entry.connectionId, node.database, node.schema, node.catalog);
+      return;
+    }
+    expandSidebarNodePath(path);
+    if (!node.isExpanded) sidebarTreeRuntime.toggleNode(node);
+    store.selectedTreeNodeId = node.id;
+    store.selectedTreeNodeIds = [node.id];
+    store.treeSelectionAnchorId = node.id;
+    store.connectionMultiSelectActive = false;
+    await nextTick();
+    if (isCurrent()) await scrollToSidebarNode(node.id, { align: "center" });
+  } catch (error) {
+    if (isCurrent()) toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+  } finally {
+    if (openingPinnedObjectKey.value === key) openingPinnedObjectKey.value = null;
+  }
+}
+
 function tableLocateCandidateFromTarget(target: ActiveTabSidebarTarget | null, config: ReturnType<typeof store.getConfig>): QueryCursorTableCandidate | null {
   if (target?.type === "hbase-table") return { connectionId: target.connectionId, database: target.namespace, tableName: target.tableName };
   if (target?.type !== "table") return null;
-  const database = connectionUsesConnectionRootSchemaMode(config) && target.schema ? target.schema : target.database;
-  return {
-    connectionId: target.connectionId,
-    database,
-    catalog: target.catalog,
-    schema: target.schema,
-    tableName: target.tableName,
-  };
-}
-
-function resolveLoadedLocateTarget(target: ActiveTabSidebarTarget, candidate: QueryCursorTableCandidate | null): ActiveTabSidebarTarget | null {
-  if (!candidate) return target;
-  return findLoadedTableTargetForCandidate(store.treeNodes, candidate);
+  return normalizeLocateCandidate(
+    {
+      connectionId: target.connectionId,
+      database: target.database,
+      catalog: target.catalog,
+      schema: target.schema,
+      tableName: target.tableName,
+    },
+    store.treeNodes,
+    config,
+  );
 }
 
 async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: { force?: boolean; requireDatabaseChildren?: boolean }) {
@@ -2030,7 +2393,13 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     return;
   }
   if (target.type === "mongo-collection" || target.type === "mongo-gridfs") {
+    // Huge database, collection and index lists mount one page; bring the target into view.
+    if (config.db_type === "mongodb") await store.revealPagedDatabase(connId, target.database);
     if (force || !findNodePathForTarget(target, store.treeNodes)) await store.loadMongoCollections(connId, target.database);
+    if (target.type === "mongo-collection" && !findNodePathForTarget(target, store.treeNodes)) {
+      if (config.db_type === "mongodb") await store.revealPagedMongoCollection(connId, target.database, target.collectionName);
+      else await store.revealPagedDocumentIndex(connId, target.collectionName);
+    }
     return;
   }
   if (target.type === "vector-collection") {
@@ -2059,6 +2428,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
   if ((target.type === "table" || target.type === "query-context") && connectionUsesConnectionRootSchemaMode(config)) {
     const schemaName = targetSchema || target.database;
     if (!schemaName) return;
+    if (!findSchemaNode(store.treeNodes, connId, schemaName, schemaName)) await store.revealPagedSchema(connId, schemaName, schemaName);
     const schemaNode = findSchemaNode(store.treeNodes, connId, schemaName, schemaName);
     if (!schemaNode) return;
     if (target.type === "query-context") return;
@@ -2069,6 +2439,8 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     return;
   }
 
+  // A huge database list mounts one page; bring the target database into view first.
+  if (!targetCatalog && !findDatabaseNode(store.treeNodes, connId, target.database, undefined, false)) await store.revealPagedDatabase(connId, target.database);
   const dbNode = findDatabaseNode(store.treeNodes, connId, target.database, targetCatalog, usesExactCatalogScope);
   if (!dbNode) return;
   if (targetCatalog) {
@@ -2081,6 +2453,11 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
   const databaseChildrenLoaded = opts?.requireDatabaseChildren ? store.canUseLoadedTreeNodeToggle(dbNode) : !!dbNode.children && dbNode.children.length > 0;
   const usesSchemaTree = (usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) || connectionShouldDiscoverJdbcSchemas(config);
   const shouldLoadSchemaTables = target.type === "table" && !!targetSchema && usesSchemaTree;
+  // A huge schema list mounts one page; bring the target schema into view.
+  const revealTargetSchema = async () => {
+    if (targetSchema && !findSchemaNode(store.treeNodes, connId, target.database, targetSchema)) await store.revealPagedSchema(connId, target.database, targetSchema);
+  };
+  if (usesSchemaTree && databaseChildrenLoaded) await revealTargetSchema();
   if (!force && databaseChildrenLoaded && !shouldLoadSchemaTables) return;
 
   // Load database contents
@@ -2098,6 +2475,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     } else if (usesSchemaTree) {
       if (force || !databaseChildrenLoaded) {
         await store.loadSchemas(connId, target.database, loadOptions);
+        await revealTargetSchema();
       }
       // If we have a schema, also load tables under that schema
       if (targetSchema) {
@@ -2229,6 +2607,12 @@ function onNodeToggled(node: TreeNode, expanded: boolean) {
   });
 }
 
+function handleTreeNodeToggled(node: TreeNode, expanded: boolean) {
+  const restorePinnedFocus = !expanded && node.type === "connection" && stickyConnectionRowRef.value?.contains(document.activeElement);
+  onNodeToggled(node, expanded);
+  if (restorePinnedFocus) void focusSidebarTreeNode(node.id);
+}
+
 let contextMenuRequest = 0;
 function openSidebarContextMenu(event: MouseEvent, node: TreeNode, openContextMenu: (event: MouseEvent, itemsOverride?: ContextMenuItem[]) => void) {
   event.preventDefault();
@@ -2296,16 +2680,21 @@ async function openSidebarEventTriggerDetails(node: TreeNode) {
 function beginSidebarAction(): number {
   sidebarActionGeneration += 1;
   sidebarDdlOpen.value = false;
+  sidebarDatabaseDdlOpen.value = false;
   sidebarElasticsearchIndexMetadataOpen.value = false;
   sidebarObjectSourceOpen.value = false;
+  sidebarPostgresSequenceOpen.value = false;
   sidebarProcedureOpen.value = false;
+  sidebarOracleDatabaseLinksTarget.value = null;
   sidebarVisibleDatabasesOpen.value = false;
   sidebarVisibleSchemasOpen.value = false;
   sidebarVisibleNacosNamespacesOpen.value = false;
   sidebarTableNameFilterOpen.value = false;
   sidebarDdlTarget.value = null;
+  sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
+  sidebarPostgresSequenceTarget.value = null;
   sidebarProcedureTarget.value = null;
   sidebarVisibleDatabasesTarget.value = null;
   sidebarVisibleSchemasTarget.value = null;
@@ -2325,6 +2714,19 @@ function openSidebarDdl(node: TreeNode) {
   beginSidebarAction();
   sidebarDdlTarget.value = createSidebarActionTarget(node);
   sidebarDdlOpen.value = true;
+}
+
+function openSidebarDatabaseDdl(node: TreeNode) {
+  if (!node.connectionId || !node.database) return;
+  beginSidebarAction();
+  sidebarDatabaseDdlTarget.value = createSidebarActionTarget(node);
+  sidebarDatabaseDdlOpen.value = true;
+}
+
+function openSidebarStructurePeek(node: TreeNode) {
+  if (!node.connectionId || !hasTreeNodeDatabaseContext(node)) return;
+  beginSidebarAction();
+  void openSidebarStructurePeekState(createSidebarActionTarget(node));
 }
 
 function openSidebarDdlForSelection(): boolean {
@@ -2381,8 +2783,22 @@ function openSidebarObjectSource(node: TreeNode, initialEditing: boolean, initia
   sidebarObjectSourceOpen.value = true;
 }
 
+function openSidebarPostgresSequence(node: TreeNode) {
+  if (node.type !== "sequence" || node.postgresSequenceExactIdentity !== true || !node.objectName || !node.connectionId || !node.database || !node.schema || store.getConfig(node.connectionId)?.db_type !== "postgres") return;
+  const target = createSidebarActionTarget(node);
+  beginSidebarAction();
+  sidebarPostgresSequenceTarget.value = target;
+  sidebarPostgresSequenceOpen.value = true;
+}
+
 function openSidebarSettings(initialTab: string) {
   emit("open-settings", initialTab);
+}
+
+function openSidebarOracleDatabaseLinks(node: TreeNode) {
+  if (!node.connectionId) return;
+  beginSidebarAction();
+  sidebarOracleDatabaseLinksTarget.value = { connectionId: node.connectionId, database: node.database || "", name: node.type === "oracle-db-link" ? node.label : undefined, owner: node.schema };
 }
 
 function openSidebarProcedure(node: TreeNode) {
@@ -2503,7 +2919,7 @@ async function executeSidebarProcedureSql(sql: string) {
 }
 
 async function refreshSidebarActionTarget() {
-  const target = sidebarObjectSourceTarget.value?.createTrigger?.target || sidebarObjectSourceTarget.value?.node || sidebarDdlTarget.value || sidebarInstallExtensionTarget.value;
+  const target = sidebarObjectSourceTarget.value?.createTrigger?.target || sidebarObjectSourceTarget.value?.node || sidebarPostgresSequenceTarget.value || sidebarDdlTarget.value || sidebarInstallExtensionTarget.value;
   if (!target) return;
   const currentTarget = findSidebarActionTarget(store.treeNodes, target);
   if (!currentTarget) return;
@@ -2518,6 +2934,10 @@ watch(sidebarDdlOpen, (open) => {
   if (!open) sidebarDdlTarget.value = null;
 });
 
+watch(sidebarDatabaseDdlOpen, (open) => {
+  if (!open) sidebarDatabaseDdlTarget.value = null;
+});
+
 watch(sidebarElasticsearchIndexMetadataOpen, (open) => {
   if (!open) sidebarElasticsearchIndexMetadataTarget.value = null;
 });
@@ -2526,6 +2946,14 @@ watch(sidebarObjectSourceOpen, (open) => {
   if (!open) {
     const nodeId = sidebarObjectSourceTarget.value?.createTrigger?.target.id || sidebarObjectSourceTarget.value?.node.id;
     sidebarObjectSourceTarget.value = null;
+    restoreSidebarTreeFocusAfterDialog(nodeId);
+  }
+});
+
+watch(sidebarPostgresSequenceOpen, (open) => {
+  if (!open) {
+    const nodeId = sidebarPostgresSequenceTarget.value?.id;
+    sidebarPostgresSequenceTarget.value = null;
     restoreSidebarTreeFocusAfterDialog(nodeId);
   }
 });
@@ -3026,8 +3454,10 @@ onUnmounted(() => {
   sidebarContextMenuTarget.value = null;
   sidebarContextMenuItems.value = [];
   sidebarDdlTarget.value = null;
+  sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
+  sidebarPostgresSequenceTarget.value = null;
   sidebarProcedureTarget.value = null;
   sidebarVisibleDatabasesTarget.value = null;
   sidebarVisibleSchemasTarget.value = null;
@@ -3050,6 +3480,9 @@ onUnmounted(() => {
   window.clearTimeout(sidebarScrollingTimer);
   if (sidebarCommentMeasureFrame) window.cancelAnimationFrame(sidebarCommentMeasureFrame);
   if (sidebarTreeContentMeasureFrame) window.cancelAnimationFrame(sidebarTreeContentMeasureFrame);
+  rendererSwitchScrollRestoreToken += 1;
+  rendererSwitchScrollRestoreInFlight = false;
+  pendingRendererSwitchScrollSnapshot = null;
 });
 
 defineExpose({
@@ -3071,10 +3504,13 @@ defineExpose({
       :node="sidebarTreeRuntimeInitialNode"
       :depth="0"
       @search-toggle="onSearchToggle"
-      @node-toggled="onNodeToggled"
+      @node-toggled="handleTreeNodeToggled"
       @open-ddl="openSidebarDdl"
+      @open-database-ddl="openSidebarDatabaseDdl"
+      @peek-structure="openSidebarStructurePeek"
       @open-elasticsearch-index-metadata="openSidebarElasticsearchIndexMetadata"
       @open-object-source="openSidebarObjectSource"
+      @open-postgres-sequence="openSidebarPostgresSequence"
       @open-procedure="openSidebarProcedure"
       @open-settings="openSidebarSettings"
       @open-connection-settings="(connectionId) => emit('open-connection-settings', connectionId)"
@@ -3135,6 +3571,7 @@ defineExpose({
               :trigger-class="['shrink-0 h-6 w-6 flex items-center justify-center rounded border border-border hover:bg-accent', hasCustomSidebarListOptions ? 'text-primary bg-primary/10 border-primary/30' : 'text-muted-foreground'].join(' ')"
               item-icon-class="h-3.5 w-3.5"
               content-class="w-max min-w-0"
+              max-height="calc(100vh - 16px)"
               selected-item-class="bg-primary/10 text-primary"
               selected-check-class="text-primary"
               :show-trigger-label="false"
@@ -3152,6 +3589,33 @@ defineExpose({
         <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
       </div>
     </div>
+    <section v-if="pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
+      <button type="button" class="flex w-full items-center gap-1.5 px-2 py-1 font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground" :aria-expanded="pinnedObjectsOpen" @click="pinnedObjectsOpen = !pinnedObjectsOpen">
+        <ChevronRight class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-90': pinnedObjectsOpen }" aria-hidden="true" />
+        <Pin class="size-3.5 shrink-0" aria-hidden="true" />
+        {{ t("sidebar.pinnedObjects") }}
+      </button>
+      <ul v-if="pinnedObjectsOpen" data-testid="pinned-sidebar-objects" class="max-h-40 overflow-y-auto px-1 pb-1">
+        <li v-for="{ key, entry, context } in pinnedSidebarItems" :key="key" class="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            :title="context ? `${entry.name} · ${context}` : entry.name"
+            :disabled="openingPinnedObjectKey === key"
+            :aria-busy="openingPinnedObjectKey === key"
+            class="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 py-1 text-left hover:bg-accent hover:text-accent-foreground"
+            @click="openPinnedSidebarObject(key, entry)"
+          >
+            <Loader2 v-if="openingPinnedObjectKey === key" class="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+            <component :is="entry.type === 'database' ? Database : Table2" v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate">{{ entry.name }}</span>
+            <span class="max-w-[50%] truncate text-muted-foreground">{{ context }}</span>
+          </button>
+          <button type="button" :title="t('contextMenu.unpin')" :aria-label="t('contextMenu.unpin')" class="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground" @click="store.unpinSidebarObject(key)">
+            <PinOff class="size-3.5" aria-hidden="true" />
+          </button>
+        </li>
+      </ul>
+    </section>
     <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot">
       <div v-if="flatNodes.length > 0 && useVirtualTree" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
         <!-- NOTE: flow-mode is intentionally NOT used here. vue-virtual-scroller
@@ -3191,21 +3655,28 @@ defineExpose({
             />
           </template>
         </RecycleScroller>
-        <div v-if="stickyNode" class="sticky-database-header pointer-events-auto absolute inset-x-0 top-0 z-[5]" :style="stickyHeaderStyle">
-          <div ref="stickyRowRef">
-            <TreeItem
-              :node="stickyNode.node"
-              :depth="stickyNode.depth"
-              :reorder-disabled="true"
-              :reference-drag-disabled="true"
-              :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
-              :is-sticky-context="stickyProductionContext"
-              @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
-            />
+        <div v-if="stickyConnection" class="sticky-connection-header absolute inset-x-0 top-0 z-[7]" :style="stickyConnectionStyle">
+          <div ref="stickyConnectionRowRef">
+            <TreeItem :key="stickyConnection.renderKey" :node="stickyConnection.node" :depth="stickyConnection.depth" :reorder-disabled="true" :reference-drag-disabled="true" @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)" />
           </div>
-          <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
         </div>
-        <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ height: `${sidebarTreeRowHeight}px` }">
+        <div v-if="stickyNode" class="pointer-events-none absolute inset-x-0 z-[5] overflow-clip" :style="{ top: `${stickyConnectionHeight}px` }">
+          <div class="sticky-database-header pointer-events-auto" :style="stickyContainerStyle">
+            <div ref="stickyRowRef">
+              <TreeItem
+                :node="stickyNode.node"
+                :depth="stickyNode.depth"
+                :reorder-disabled="true"
+                :reference-drag-disabled="true"
+                :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
+                :is-sticky-context="stickyProductionContext"
+                @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
+              />
+            </div>
+            <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
+          </div>
+        </div>
+        <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ top: `${stickyConnectionHeight}px`, height: `${sidebarTreeRowHeight}px` }">
           <ProductionContextBadge compact />
         </div>
         <div
@@ -3246,21 +3717,28 @@ defineExpose({
             />
           </div>
         </div>
-        <div v-if="stickyNode" class="sticky-database-header pointer-events-auto absolute inset-x-0 top-0 z-[5]" :style="stickyHeaderStyle">
-          <div ref="stickyRowRef">
-            <TreeItem
-              :node="stickyNode.node"
-              :depth="stickyNode.depth"
-              :reorder-disabled="true"
-              :reference-drag-disabled="true"
-              :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
-              :is-sticky-context="stickyProductionContext"
-              @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
-            />
+        <div v-if="stickyConnection" class="sticky-connection-header absolute inset-x-0 top-0 z-[7]" :style="stickyConnectionStyle">
+          <div ref="stickyConnectionRowRef">
+            <TreeItem :key="stickyConnection.renderKey" :node="stickyConnection.node" :depth="stickyConnection.depth" :reorder-disabled="true" :reference-drag-disabled="true" @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)" />
           </div>
-          <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
         </div>
-        <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ height: `${sidebarTreeRowHeight}px` }">
+        <div v-if="stickyNode" class="pointer-events-none absolute inset-x-0 z-[5] overflow-clip" :style="{ top: `${stickyConnectionHeight}px` }">
+          <div class="sticky-database-header pointer-events-auto" :style="stickyContainerStyle">
+            <div ref="stickyRowRef">
+              <TreeItem
+                :node="stickyNode.node"
+                :depth="stickyNode.depth"
+                :reorder-disabled="true"
+                :reference-drag-disabled="true"
+                :comment-label-width="sidebarCommentLabelWidths.get(stickyNode.node.id)"
+                :is-sticky-context="stickyProductionContext"
+                @context-menu="(event, node) => openSidebarContextMenu(event, node, contextMenuSlot.onContextMenu)"
+              />
+            </div>
+            <TreeItem v-if="stickyTableSearchNode" :key="stickyTableSearchNode.renderKey" :node="stickyTableSearchNode.node" :depth="stickyTableSearchNode.depth" :reorder-disabled="true" :reference-drag-disabled="true" />
+          </div>
+        </div>
+        <div v-if="stickyProductionContext" class="sidebar-sticky-production" :style="{ top: `${stickyConnectionHeight}px`, height: `${sidebarTreeRowHeight}px` }">
           <ProductionContextBadge compact />
         </div>
         <div
@@ -3292,6 +3770,7 @@ defineExpose({
         {{ t("sidebar.disconnectAllActiveConnections") }}
       </Button>
     </div>
+    <SidebarDatabaseDdlDialog v-if="sidebarDatabaseDdlTarget" v-model:open="sidebarDatabaseDdlOpen" :connection-id="sidebarDatabaseDdlTarget.connectionId!" :database="sidebarDatabaseDdlTarget.database!" :catalog="sidebarDatabaseDdlTarget.catalog" :schema="sidebarDatabaseDdlTarget.schema" />
     <SidebarDdlViewDialog
       v-if="sidebarDdlTarget"
       v-model:open="sidebarDdlOpen"
@@ -3304,6 +3783,18 @@ defineExpose({
       :database-type="sidebarDdlDatabaseType"
       :dialect="codeMirrorSqlDialect(sidebarDdlDatabaseType)"
       :format-dialect="sqlFormatDialectForDbType(sidebarDdlDatabaseType)"
+    />
+
+    <TableStructurePeekDialog
+      v-if="sidebarStructureTarget"
+      :table-name="sidebarStructureTarget.objectName || sidebarStructureTarget.label"
+      :schema="sidebarStructureTarget.schema"
+      :columns="sidebarStructureColumns"
+      :loading="sidebarStructureLoading"
+      :error="sidebarStructureError"
+      :database-type="sidebarStructureDatabaseType"
+      :insert-enabled="false"
+      @close="closeSidebarStructurePeek"
     />
 
     <SidebarElasticsearchIndexMetadataDialog
@@ -3330,10 +3821,21 @@ defineExpose({
       :format-dialect="sidebarObjectSourceFormatDialect"
       :initial-editing="sidebarObjectSourceTarget.initialEditing"
       :initial-section="sidebarObjectSourceTarget.initialSection"
+      :focus-member="sidebarObjectSourceFocusMember ?? undefined"
       :create-trigger="sidebarObjectSourceTarget.createTrigger?.payload"
       :execution-schema="sidebarObjectSourceTarget.node.schema || sidebarObjectSourceTarget.node.database"
       :trigger-identity-mode="exactOracleTriggerNodeMetadata(sidebarObjectSourceTarget.node) ? 'exact' : undefined"
       @open-object="(context: ObjectDependencyTarget, target: SqlObjectNavigationTarget) => emit('open-dependency-object', context, target)"
+      @saved="refreshSidebarActionTarget"
+    />
+
+    <SidebarPostgresSequenceDialog
+      v-if="sidebarPostgresSequenceTarget?.connectionId && sidebarPostgresSequenceTarget.database && sidebarPostgresSequenceTarget.schema"
+      v-model:open="sidebarPostgresSequenceOpen"
+      :connection-id="sidebarPostgresSequenceTarget.connectionId"
+      :database="sidebarPostgresSequenceTarget.database"
+      :schema="sidebarPostgresSequenceTarget.schema"
+      :name="sidebarPostgresSequenceTarget.objectName!"
       @saved="refreshSidebarActionTarget"
     />
 
@@ -3347,6 +3849,21 @@ defineExpose({
       :routine-name="sidebarProcedureTarget.label"
       @open-sql="openSidebarProcedureSql"
       @execute="executeSidebarProcedureSql"
+    />
+
+    <OracleDatabaseLinksDialog
+      v-if="sidebarOracleDatabaseLinksTarget"
+      :open="true"
+      :connection-id="sidebarOracleDatabaseLinksTarget.connectionId"
+      :database="sidebarOracleDatabaseLinksTarget.database"
+      :name="sidebarOracleDatabaseLinksTarget.name"
+      :owner="sidebarOracleDatabaseLinksTarget.owner"
+      @update:open="
+        (open) => {
+          if (!open) sidebarOracleDatabaseLinksTarget = null;
+        }
+      "
+      @changed="store.refreshOracleDatabaseLinks(sidebarOracleDatabaseLinksTarget.connectionId)"
     />
 
     <SidebarVisibleDatabasesDialog v-if="sidebarVisibleDatabasesTarget?.connectionId" v-model:open="sidebarVisibleDatabasesOpen" :connection-id="sidebarVisibleDatabasesTarget.connectionId" :connection-name="sidebarVisibleDatabasesTarget.label" />
@@ -3404,6 +3921,19 @@ defineExpose({
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>
+    <div v-else-if="deferredSearchQuery && !isSidebarSearchLoading && flatNodes.length === 0 && !(regexMode && compileSearchRegex(deferredSearchQuery).invalid)" class="px-3 py-5 text-center text-xs text-muted-foreground">
+      <p role="status">{{ t("grid.noSearchResults") }}</p>
+      <Button
+        v-if="!regexMode && !settingsStore.editorSettings.sidebarGlobalSearchLocal && settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && store.connectedIds.size > 0"
+        variant="ghost"
+        size="sm"
+        class="mt-1 h-auto max-w-full whitespace-normal text-primary"
+        :title="t('settings.sidebarSearchOpenedDatabasesOnlyDescription')"
+        @click="settingsStore.updateEditorSettings({ sidebarSearchOpenedDatabasesOnly: false })"
+      >
+        {{ t("sidebar.searchAllDatabases") }}
+      </Button>
+    </div>
   </div>
 </template>
 
@@ -3411,14 +3941,14 @@ defineExpose({
 .sidebar-sticky-production {
   pointer-events: none;
   position: absolute;
-  top: 0;
   right: 8px;
   z-index: 6;
   display: flex;
   align-items: center;
 }
 
-.sticky-database-header {
+.sticky-database-header,
+.sticky-connection-header {
   background-color: var(--sidebar);
   container-type: inline-size;
   overflow: clip;

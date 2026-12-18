@@ -20,6 +20,11 @@ describe("MySQL keyword completion", () => {
     expect(labelsFor(prefix)).toContain(phrase);
   });
 
+  // #16112: `SHOW [FULL] PROCESSLIST` had no PROCESSLIST candidate.
+  it.each(["processlist", "SHOW PROCESS", "SHOW FULL PROC"])("offers PROCESSLIST for %s", (input) => {
+    expect(labelsFor(input)).toContain("PROCESSLIST");
+  });
+
   it("offers the REGEXP and RLIKE pattern operators", () => {
     expect(labelsFor("regexp")[0]).toBe("REGEXP");
     expect(labelsFor("rlike")).toContain("RLIKE");
@@ -56,5 +61,6 @@ describe("MySQL keyword completion", () => {
     expect(labelsFor("binlog", "postgres")).not.toContain("BINLOG EVENTS");
     expect(labelsFor("logs", "postgres")).not.toContain("BINARY LOGS");
     expect(labelsFor("rlike", "postgres")).not.toContain("RLIKE");
+    expect(labelsFor("processlist", "postgres")).not.toContain("PROCESSLIST");
   });
 });

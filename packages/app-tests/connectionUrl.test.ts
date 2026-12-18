@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { applyParsedConnectionUrl, normalizeMongoConnectionString, parseConnectionUrl } from "../../apps/desktop/src/lib/connection/connectionUrl.ts";
+import { applyParsedConnectionUrl, externalBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "../../apps/desktop/src/lib/connection/connectionUrl.ts";
 import { connectionUrlPlaceholder } from "../../apps/desktop/src/lib/connection/connectionPresentation.ts";
 import { h2FileJdbcUrlWithPath } from "../../apps/desktop/src/lib/database/h2Connection.ts";
 
@@ -52,21 +52,25 @@ test("uses HTTPS and port 443 by default for native Databend DSNs", () => {
   assert.equal(parsed.urlParams, "warehouse=etl&ssl=true");
 });
 
-test.each(["databend", "jdbc:databend"])("keeps explicit TLS and warehouse in %s URLs", (scheme) => {
-  const parsed = parseConnectionUrl(`${scheme}://alice:secret@warehouse.example.com:443/default?ssl=true&warehouse=default`);
+test("keeps explicit TLS and warehouse in %s URLs", () => {
+  for (const scheme of ["databend", "jdbc:databend"]) {
+    const parsed = parseConnectionUrl(`${scheme}://alice:secret@warehouse.example.com:443/default?ssl=true&warehouse=default`);
 
-  assert.equal(parsed.dbType, "databend");
-  assert.equal(parsed.port, 443);
-  assert.equal(parsed.ssl, true);
-  assert.equal(parsed.urlParams, "ssl=true&warehouse=default");
+    assert.equal(parsed.dbType, "databend");
+    assert.equal(parsed.port, 443);
+    assert.equal(parsed.ssl, true);
+    assert.equal(parsed.urlParams, "ssl=true&warehouse=default");
+  }
 });
 
-test.each(["enable", "require"])("translates Databend sslmode=%s into the JDBC ssl flag", (mode) => {
-  const parsed = parseConnectionUrl(`jdbc:databend://warehouse.example.com:443/default?sslmode=${mode}&warehouse=default`);
+test("translates Databend sslmode=%s into the JDBC ssl flag", () => {
+  for (const mode of ["enable", "require"]) {
+    const parsed = parseConnectionUrl(`jdbc:databend://warehouse.example.com:443/default?sslmode=${mode}&warehouse=default`);
 
-  assert.equal(parsed.ssl, true);
-  assert.equal(new URLSearchParams(parsed.urlParams).get("ssl"), "true");
-  assert.equal(new URLSearchParams(parsed.urlParams).get("warehouse"), "default");
+    assert.equal(parsed.ssl, true);
+    assert.equal(new URLSearchParams(parsed.urlParams).get("ssl"), "true");
+    assert.equal(new URLSearchParams(parsed.urlParams).get("warehouse"), "default");
+  }
 });
 
 test("uses port 443 for secure Databend JDBC URLs without an explicit port", () => {
@@ -117,8 +121,10 @@ test("preserves typed credentials when importing a credential-free Databend URL"
   assert.equal(applied.url_params, "warehouse=default&ssl=true");
 });
 
-test.each(["ssl=invalid", "sslmode=invalid", "ssl=false&sslmode=require", "ssl=true&sslmode=disable"])("rejects invalid or conflicting Databend TLS options: %s", (params) => {
-  assert.throws(() => parseConnectionUrl(`databend://alice:secret@warehouse.example.com/default?${params}`), /Databend.*(?:ssl|sslmode)/);
+test("rejects invalid or conflicting Databend TLS options: %s", () => {
+  for (const params of ["ssl=invalid", "sslmode=invalid", "ssl=false&sslmode=require", "ssl=true&sslmode=disable"]) {
+    assert.throws(() => parseConnectionUrl(`databend://alice:secret@warehouse.example.com/default?${params}`), /Databend.*(?:ssl|sslmode)/);
+  }
 });
 
 test("preserves encoded Databend warehouse parameters and decodes credentials and database", () => {
@@ -130,20 +136,24 @@ test("preserves encoded Databend warehouse parameters and decodes credentials an
   assert.equal(parsed.urlParams, "warehouse=etl%2Dwh&role=reader&ssl=true");
 });
 
-test.each(["SSL=TRUE", "%73sl=%74rue", "Ssl=%20true%20", "SSLMODE=REQUIRE", "sslmode=%20ENABLE%20"])("normalizes Databend TLS options for the JDBC driver: %s", (params) => {
-  const parsed = parseConnectionUrl(`databend://warehouse.example.com/default?${params}&warehouse=default`);
-  const options = new URLSearchParams(parsed.urlParams);
+test("normalizes Databend TLS options for the JDBC driver: %s", () => {
+  for (const params of ["SSL=TRUE", "%73sl=%74rue", "Ssl=%20true%20", "SSLMODE=REQUIRE", "sslmode=%20ENABLE%20"]) {
+    const parsed = parseConnectionUrl(`databend://warehouse.example.com/default?${params}&warehouse=default`);
+    const options = new URLSearchParams(parsed.urlParams);
 
-  assert.equal(parsed.ssl, true);
-  assert.equal(parsed.port, 443);
-  assert.equal(options.get("ssl"), "true");
-  assert.equal(options.get("warehouse"), "default");
-  assert.ok(!parsed.urlParams.includes("%20"));
-  assert.ok(!parsed.urlParams.includes("SSL"));
+    assert.equal(parsed.ssl, true);
+    assert.equal(parsed.port, 443);
+    assert.equal(options.get("ssl"), "true");
+    assert.equal(options.get("warehouse"), "default");
+    assert.ok(!parsed.urlParams.includes("%20"));
+    assert.ok(!parsed.urlParams.includes("SSL"));
+  }
 });
 
-test.each(["ssl=false&ssl=true", "SSL=true&ssl=true", "sslmode=disable&sslmode=require", "%73sl=true&ssl=false"])("rejects duplicate Databend TLS parameters: %s", (params) => {
-  assert.throws(() => parseConnectionUrl(`databend://warehouse.example.com/default?${params}`), /Duplicate Databend/);
+test("rejects duplicate Databend TLS parameters: %s", () => {
+  for (const params of ["ssl=false&ssl=true", "SSL=true&ssl=true", "sslmode=disable&sslmode=require", "%73sl=true&ssl=false"]) {
+    assert.throws(() => parseConnectionUrl(`databend://warehouse.example.com/default?${params}`), /Duplicate Databend/);
+  }
 });
 
 test("does not interpret semicolons inside Databend parameter values as TLS options", () => {
@@ -193,19 +203,21 @@ test("uses the Dameng display name without changing its connection profile", () 
   assert.equal(parsed.driverLabel, "达梦 Dameng");
 });
 
-test.each(["kingbase", "kingbase8", "jdbc:kingbase8"])("parses %s connection URLs as native KingBase connections", (scheme) => {
-  assert.deepEqual(parseConnectionUrl(`${scheme}://framework:secret@172.21.203.70:443/hq_official?sslmode=disable`), {
-    dbType: "kingbase",
-    driverProfile: "kingbase",
-    driverLabel: "金仓KingbaseES",
-    host: "172.21.203.70",
-    port: 443,
-    username: "framework",
-    password: "secret",
-    database: "hq_official",
-    urlParams: "sslmode=disable",
-    ssl: false,
-  });
+test("parses %s connection URLs as native KingBase connections", () => {
+  for (const scheme of ["kingbase", "kingbase8", "jdbc:kingbase8"]) {
+    assert.deepEqual(parseConnectionUrl(`${scheme}://framework:secret@172.21.203.70:443/hq_official?sslmode=disable`), {
+      dbType: "kingbase",
+      driverProfile: "kingbase",
+      driverLabel: "金仓KingbaseES",
+      host: "172.21.203.70",
+      port: 443,
+      username: "framework",
+      password: "secret",
+      database: "hq_official",
+      urlParams: "sslmode=disable",
+      ssl: false,
+    });
+  }
 });
 
 test("shows the vendor KingBase URL scheme in the connection form", () => {
@@ -843,6 +855,32 @@ test("parses HTTPS ClickHouse URLs with selected profile", () => {
   assert.equal(parsed.ssl, true);
 });
 
+test("uses the selected Rqlite profile for HTTP and HTTPS URLs", () => {
+  const https = parseConnectionUrl("https://rqlite.example.com:4001", "rqlite");
+  assert.equal(https.dbType, "rqlite");
+  assert.equal(https.driverProfile, "rqlite");
+  assert.equal(https.driverLabel, "RQLite");
+  assert.equal(https.host, "rqlite.example.com");
+  assert.equal(https.port, 4001);
+  assert.equal(https.ssl, true);
+
+  const http = parseConnectionUrl("http://rqlite.example.com:4001", "rqlite");
+  assert.equal(http.dbType, "rqlite");
+  assert.equal(http.ssl, false);
+
+  const scheme = parseConnectionUrl("rqlite://rqlite.example.com:4001");
+  assert.equal(scheme.dbType, "rqlite");
+  assert.equal(scheme.ssl, false);
+});
+
+test("uses the URL protocol default port for public Rqlite endpoints", () => {
+  assert.equal(parseConnectionUrl("https://rqlite.example.com", "rqlite").port, 443);
+  assert.equal(parseConnectionUrl("https://rqlite.example.com:443", "rqlite").port, 443);
+  assert.equal(parseConnectionUrl("http://rqlite.example.com", "rqlite").port, 80);
+  assert.equal(parseConnectionUrl("rqlite://rqlite.example.com").port, 4001);
+  assert.equal(parseConnectionUrl("https://rqlite.example.com?insecure=true", "rqlite").urlParams, "insecure=true");
+});
+
 test("parses MongoDB multi-host replica set URL", () => {
   const source = "mongodb://test:test@1.1.1.1:27017,1.1.1.2:27017,1.1.1.3:27017/admin?authMechanism=SCRAM-SHA-256&authSource=admin&replicaSet=testRS0";
   const parsed = parseConnectionUrl(source);
@@ -903,4 +941,85 @@ test("parses MongoDB URL with simple authSource only", () => {
 
 test("rejects unsupported URL schemes", () => {
   assert.throws(() => parseConnectionUrl("ftp://example.com"), /Unsupported connection URL scheme/);
+});
+
+test("parses InfluxDB URLs and reads the path as the reverse proxy base path", () => {
+  const parsed = parseConnectionUrl("influxdb://user:password@influx.example.com:8086/influxdb");
+
+  assert.equal(parsed.dbType, "influxdb");
+  assert.equal(parsed.driverProfile, "influxdb");
+  assert.equal(parsed.host, "influx.example.com");
+  assert.equal(parsed.port, 8086);
+  assert.equal(parsed.username, "user");
+  assert.equal(parsed.password, "password");
+  assert.equal(parsed.database, undefined);
+  assert.equal(parsed.basePath, "/influxdb");
+});
+
+test("defaults the InfluxDB port and keeps an empty base path at the server root", () => {
+  const parsed = parseConnectionUrl("influxdb://user:password@influx.example.com");
+
+  assert.equal(parsed.port, 8086);
+  assert.equal(parsed.basePath, "");
+});
+
+test("parses InfluxDB 3 URLs with their own default port", () => {
+  const parsed = parseConnectionUrl("influxdb3://token@influx.example.com:8181/influxdb");
+
+  assert.equal(parsed.dbType, "influxdb3");
+  // InfluxDB 3 is a version of the InfluxDB card, so it shares its profile.
+  assert.equal(parsed.driverProfile, "influxdb");
+  assert.equal(parsed.port, 8181);
+  assert.equal(parsed.username, "");
+  assert.equal(parsed.password, "token");
+  assert.equal(parsed.basePath, "/influxdb");
+});
+
+test("parses HTTP URLs for the InfluxDB profile", () => {
+  const parsed = parseConnectionUrl("http://influx.example.com:8086/influxdb", "influxdb");
+
+  assert.equal(parsed.dbType, "influxdb");
+  assert.equal(parsed.ssl, false);
+  assert.equal(parsed.basePath, "/influxdb");
+});
+
+test("applies the InfluxDB base path to the external config and keeps the version", () => {
+  const parsed = parseConnectionUrl("influxdb://user:password@influx.example.com:8086/influxdb");
+  const applied = applyParsedConnectionUrl({ name: "influx", db_type: "influxdb", external_config: { version: "2", org: "dbx" } } as any, parsed);
+
+  assert.deepEqual(applied.external_config, { version: "2", org: "dbx", basePath: "/influxdb" });
+});
+
+test("drops the InfluxDB base path when the pasted URL has no path", () => {
+  const parsed = parseConnectionUrl("influxdb://user:password@influx.example.com:8086");
+  const applied = applyParsedConnectionUrl({ name: "influx", db_type: "influxdb", external_config: { version: "1", basePath: "/stale" } } as any, parsed);
+
+  assert.deepEqual(applied.external_config, { version: "1" });
+});
+
+test("shows InfluxDB connection URL placeholders without a database segment", () => {
+  assert.equal(connectionUrlPlaceholder("influxdb"), "influxdb://user:password@host:port");
+  assert.equal(connectionUrlPlaceholder("influxdb3"), "influxdb3://token@host:8181");
+});
+
+test("reads the InfluxDB base path from either external config spelling", () => {
+  assert.equal(externalBasePath({ basePath: "/influxdb" }), "/influxdb");
+  assert.equal(externalBasePath({ base_path: "/influxdb" }), "/influxdb");
+  assert.equal(externalBasePath({ basePath: "influxdb/" }), "/influxdb");
+  assert.equal(externalBasePath({ version: "2", org: "dbx" }), "");
+});
+
+test("treats a non-string InfluxDB base path as no prefix instead of throwing", () => {
+  assert.equal(externalBasePath({ basePath: 123 }), "");
+  assert.equal(externalBasePath({ basePath: { path: "/influxdb" } }), "");
+  assert.equal(externalBasePath({ basePath: null }), "");
+  assert.equal(externalBasePath(undefined), "");
+  assert.equal(externalBasePath("not a config"), "");
+});
+
+test("does not fall back to the base path alias when the first key is empty", () => {
+  // The Rust side reads the first present key and stops there, so the form
+  // must not show a prefix the driver would ignore.
+  assert.equal(externalBasePath({ basePath: "", base_path: "/influxdb" }), "");
+  assert.equal(externalBasePath({ basePath: 123, base_path: "/influxdb" }), "");
 });

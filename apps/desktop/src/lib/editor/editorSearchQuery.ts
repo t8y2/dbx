@@ -1,5 +1,6 @@
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import { SearchQuery } from "@codemirror/search";
+import { createLiteralTextMatcher } from "@/lib/editor/literalTextMatch";
 
 export interface EditorSearchQueryOptions {
   search: string;
@@ -17,6 +18,9 @@ export function createEditorSearchQuery(options: EditorSearchQueryOptions): Sear
     regexp: options.useRegex,
     literal: !options.useRegex,
     wholeWord: options.wholeWord ?? false,
+    // Regex cursors compare raw text already, but literal cursors normalize both
+    // sides with NFKD ("," would also match "，"), so keep only exact raw hits.
+    test: options.useRegex ? undefined : createLiteralTextMatcher(options.search, options.caseSensitive),
   });
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, PluginContextMenuContribution, TreeNode } from "@/types/database";
-import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginTableContext, buildPluginTableContextMenuInvocation, type PluginContextMenuActivationHandlers } from "./pluginContext";
+import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginRoutineContext, buildPluginRoutineContextMenuInvocation, buildPluginTableContext, buildPluginTableContextMenuInvocation, type PluginContextMenuActivationHandlers } from "./pluginContext";
 
 function tableNode(overrides: Partial<TreeNode> = {}): TreeNode {
   return {
@@ -11,6 +11,19 @@ function tableNode(overrides: Partial<TreeNode> = {}): TreeNode {
     database: "demo",
     schema: "public",
     tableName: "users",
+    ...overrides,
+  };
+}
+
+function routineNode(overrides: Partial<TreeNode> = {}): TreeNode {
+  return {
+    id: "connection:demo:public:calc_total",
+    label: "calc_total(a INT, b INT)",
+    type: "procedure",
+    connectionId: "conn-1",
+    database: "demo",
+    schema: "public",
+    objectName: "calc_total",
     ...overrides,
   };
 }
@@ -27,7 +40,7 @@ function activationHandlers(overrides: Partial<PluginContextMenuActivationHandle
 
 const pluginId = "com.example.plugin";
 
-function openWorkbenchContribution(menu: "connection" | "table"): PluginContextMenuContribution {
+function openWorkbenchContribution(menu: "connection" | "table" | "routine"): PluginContextMenuContribution {
   return {
     type: "context-menu",
     id: "example.open",
@@ -206,5 +219,89 @@ describe("plugin context menu context", () => {
     await activatePluginContextMenuItem(pluginId, contribution, invocation, activationHandlers({ invokePlugin, toast }));
 
     expect(toast).toHaveBeenCalledWith("sidecar failed", 5000);
+  });
+
+  it("builds public routine context from canonical procedure and function metadata", () => {
+    expect(buildPluginRoutineContext(routineNode(), "mysql")).toEqual({
+      connectionId: "conn-1",
+      database: "demo",
+      schema: "public",
+      routine: "calc_total",
+      routineType: "PROCEDURE",
+      dbType: "mysql",
+    });
+    expect(
+      buildPluginRoutineContext(
+        routineNode({
+          type: "function",
+          objectName: "fn_tax",
+          parentType: "package",
+          parentName: "billing_pkg",
+          database: undefined,
+          schema: "",
+        }),
+      ),
+    ).toEqual({
+      connectionId: "conn-1",
+      routine: "fn_tax",
+      routineType: "FUNCTION",
+      packageName: "billing_pkg",
+    });
+  });
+
+  it("fails closed when canonical routine identity is missing or node is not a routine", () => {
+    expect(buildPluginRoutineContext(routineNode({ objectName: undefined, label: "calc_total(a INT)" }))).toBeNull();
+    expect(buildPluginRoutineContextMenuInvocation("example.debug", routineNode({ objectName: "   " }))).toBeNull();
+    expect(buildPluginRoutineContext(routineNode({ type: "table" }))).toBeNull();
+    expect(buildPluginRoutineContext(routineNode({ type: "trigger" }))).toBeNull();
+  });
+
+  it("opens a routine workbench with the canonical RoutineContext and preserves legacy backend dispatch", async () => {
+    const invocation = buildPluginRoutineContextMenuInvocation("example.debug", routineNode(), "mysql")!;
+    expect(invocation).toEqual({
+      method: "contextMenu/example.debug",
+      params: {
+        routine: {
+          connectionId: "conn-1",
+          database: "demo",
+          schema: "public",
+          routine: "calc_total",
+          routineType: "PROCEDURE",
+          dbType: "mysql",
+        },
+      },
+      context: {
+        connectionId: "conn-1",
+        database: "demo",
+        schema: "public",
+        routine: "calc_total",
+        routineType: "PROCEDURE",
+        dbType: "mysql",
+      },
+      connectionId: "conn-1",
+    });
+
+    const openWorkbench = vi.fn();
+    const invokePlugin = vi.fn().mockResolvedValue({ message: "Routine action complete" });
+    const toast = vi.fn();
+
+    await activatePluginContextMenuItem(pluginId, openWorkbenchContribution("routine"), invocation, activationHandlers({ openWorkbench, invokePlugin }));
+    expect(openWorkbench).toHaveBeenCalledWith(pluginId, "example.main", {
+      title: "Open Example",
+      connectionId: "conn-1",
+      context: invocation.context,
+      refreshContextOnReuse: true,
+    });
+    expect(invokePlugin).not.toHaveBeenCalled();
+
+    const legacyContribution: PluginContextMenuContribution = {
+      type: "context-menu",
+      id: "example.debug",
+      label: "Debug routine",
+      menu: "routine",
+    };
+    await activatePluginContextMenuItem(pluginId, legacyContribution, invocation, activationHandlers({ invokePlugin, toast }));
+    expect(invokePlugin).toHaveBeenCalledWith(pluginId, "contextMenu/example.debug", invocation.params);
+    expect(toast).toHaveBeenCalledWith("Routine action complete", 4000);
   });
 });

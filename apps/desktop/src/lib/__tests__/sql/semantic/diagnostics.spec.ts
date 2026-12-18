@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSqlSemanticDiagnostics, sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
+import { buildSqlSemanticDiagnostics, offsetToLineColumn, sqlTextPositionToOffset, sqlTextSpanToOffsetRange } from "@/lib/sql/semantic/diagnostics";
 import type { SqlReferenceAnalysis, SqlTextSpan } from "@/types/database";
 
 const span = (startColumn: number, endColumn: number): SqlTextSpan => ({
@@ -356,5 +356,218 @@ describe("buildSqlSemanticDiagnostics projection aliases in GROUP BY / ORDER BY 
     });
 
     expect(diagnostics.map((d) => d.message)).toEqual(["Unknown column missing_col"]);
+  });
+});
+
+describe("sqlTextPositionToOffset / offsetToLineColumn code-point columns", () => {
+  // The Rust analyzer (sqlparser) counts columns in Unicode code points (one
+  // per char), while JS offsets are UTF-16 code units: a non-BMP character
+  // such as U+1F600 advances the column by 1 but occupies two units. The two
+  // helpers must stay exact inverses so spans round-trip on such lines.
+
+  it("converts code-point columns past a non-BMP character to exact UTF-16 offsets", () => {
+    const sql = "SELECT '😀', employer->region FROM employees";
+    // The emoji contributes two UTF-16 units, so "region" sits at UTF-16
+    // offset 23 although only 22 code points precede it.
+    expect(sql.indexOf("region")).toBe(23);
+    const offset = sqlTextPositionToOffset(sql, 1, 22);
+    expect(offset).toBe(23);
+    expect(sql.slice(offset!, offset! + "region".length)).toBe("region");
+    expect(offsetToLineColumn(sql, offset!)).toEqual({ line: 1, column: 22 });
+  });
+
+  it("round-trips every code-point column on a line containing non-BMP characters", () => {
+    const sql = "SELECT '😀', employer->region FROM employees";
+    const codePointCount = Array.from(sql).length;
+    expect(codePointCount).toBe(sql.length - 1);
+    for (let column = 0; column <= codePointCount; column += 1) {
+      const offset = sqlTextPositionToOffset(sql, 1, column);
+      expect(offsetToLineColumn(sql, offset!)).toEqual({ line: 1, column });
+    }
+    expect(sqlTextPositionToOffset(sql, 1, codePointCount)).toBe(sql.length);
+  });
+
+  it("round-trips multi-line text with a non-BMP character on a later line", () => {
+    const sql = "SELECT id,\n  '😀' AS emoji, employer->region FROM employees";
+    const lineStart = sql.indexOf("\n") + 1;
+    const regionColumn = Array.from(sql.slice(lineStart, sql.indexOf("region"))).length;
+    const offset = sqlTextPositionToOffset(sql, 2, regionColumn);
+    expect(sql.slice(offset!, offset! + "region".length)).toBe("region");
+    expect(offsetToLineColumn(sql, offset!)).toEqual({ line: 2, column: regionColumn });
+    expect(offsetToLineColumn(sql, sql.indexOf("employer"))).toEqual({ line: 2, column: Array.from(sql.slice(lineStart, sql.indexOf("employer"))).length });
+  });
+
+  it("keeps BMP-only lines on the previous 1:1 UTF-16 behavior", () => {
+    const sql = "SELECT employer, employer->region FROM employees";
+    for (let column = 0; column <= sql.length; column += 1) {
+      expect(sqlTextPositionToOffset(sql, 1, column)).toBe(Math.min(column, sql.length));
+      expect(offsetToLineColumn(sql, column)).toEqual({ line: 1, column: Math.min(column, sql.length) });
+    }
+  });
+});
+
+describe("buildSqlSemanticDiagnostics Caché/IRIS arrow property references (#15566)", () => {
+  // No TS harness runs the Rust analyzer here, so the spans below carry the
+  // exact 1-based columns the Rust sqlparser analyzer would emit: columns are
+  // Unicode code points, and each `->` right-hand side is recorded as a plain
+  // column reference because sqlReferenceAnalysisDialectFor routes "iris" to
+  // the generic analyzer.
+  const codePointSpan = (sql: string, from: number, to: number): SqlTextSpan => ({
+    start_line: 1,
+    start_column: Array.from(sql.slice(0, from)).length + 1,
+    end_line: 1,
+    end_column: Array.from(sql.slice(0, to)).length + 1,
+  });
+  const columnRef = (sql: string, name: string) => ({ name, qualifier: null, span: codePointSpan(sql, sql.indexOf(name), sql.indexOf(name) + name.length) });
+  const irisSchema = (table: string, columns: string[]) => ({
+    tables: [{ name: table }],
+    columnsByTable: new Map([[table, columns.map((name) => ({ name }))]]),
+    loadedColumnTables: new Set([table]),
+    databaseType: "iris" as const,
+  });
+
+  it("ignores an arrow property that follows a non-BMP character", () => {
+    // Regression for the code-point vs UTF-16 mismatch: the Rust analyzer
+    // emits `region` at 1-based column 23; converting that column naively as
+    // a UTF-16 index yields the offset of `>`, which is not in the arrow
+    // offset set, so `region` stayed falsely flagged.
+    const sql = "SELECT '😀', employer->region FROM employees";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "employer"), columnRef(sql, "region")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("filters every right-hand side of a chained arrow traversal", () => {
+    const sql = "SELECT ARCIM_PHCDF_DR->PHCDF_PHCF_DR->PHCF_Desc FROM arcim_phcdf_dr";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "arcim_phcdf_dr", span: codePointSpan(sql, sql.indexOf("arcim_phcdf_dr"), sql.indexOf("arcim_phcdf_dr") + "arcim_phcdf_dr".length) }],
+      columns: [columnRef(sql, "PHCDF_PHCF_DR"), columnRef(sql, "PHCF_Desc")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("arcim_phcdf_dr", ["RowID"]), sql });
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("filters a quoted arrow target spanned over the quotes", () => {
+    const sql = 'SELECT employer, employer->"region" FROM employees';
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "employer"), { name: "region", qualifier: null, span: codePointSpan(sql, sql.indexOf('"region"'), sql.indexOf('"region"') + '"region"'.length) }],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("filters a quoted arrow target spanned inside the quotes", () => {
+    // Whichever convention the Rust analyzer uses for quoted identifiers, both
+    // the quote offset and the first inner offset are in the filter set.
+    const sql = 'SELECT employer, employer->"region" FROM employees';
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "employer"), columnRef(sql, "region")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("does not create filter offsets from arrow syntax inside string literals", () => {
+    const sql = "SELECT 'a->region', missing_col FROM employees";
+    // The analyzer would never record a string-internal identifier as a
+    // column; recording one here proves no filter offset was created at that
+    // position (a string-unaware scanner would suppress this diagnostic),
+    // and the genuinely missing column after the literal is still reported.
+    const regionInsideString = codePointSpan(sql, sql.indexOf("region"), sql.indexOf("region") + "region".length);
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [{ name: "region", qualifier: null, span: regionInsideString }, columnRef(sql, "missing_col")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.message)).toEqual(["Unknown column region", "Unknown column missing_col"]);
+  });
+
+  it("does not create filter offsets from arrow syntax inside comments", () => {
+    const sql = "SELECT missing_col FROM employees -- did you mean -> region";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "missing_col")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.message)).toEqual(["Unknown column missing_col"]);
+  });
+
+  it("still reports a genuinely missing column on the left-hand side of an arrow", () => {
+    const sql = "SELECT missing->region FROM employees";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "missing"), columnRef(sql, "region")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.message)).toEqual(["Unknown column missing"]);
+  });
+
+  it("keeps reporting arrow right-hand sides for other dialects", () => {
+    const sql = "SELECT employer, employer->region FROM employees";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "employer"), columnRef(sql, "region")],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, {
+      tables: [{ name: "employees" }],
+      columnsByTable: new Map([["employees", [{ name: "employer" }]]]),
+      loadedColumnTables: new Set(["employees"]),
+      sql,
+      databaseType: "postgres",
+    });
+
+    expect(diagnostics.map((diagnostic) => diagnostic.message)).toEqual(["Unknown column region"]);
+  });
+
+  it("does not report a GROUP BY violation for an arrow property under iris", () => {
+    const sql = "SELECT employer, employer->region, COUNT(*) FROM employees GROUP BY employer";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "employer"), columnRef(sql, "region")],
+      group_by_violations: [{ span: columnRef(sql, "region").span, column: "region", qualifier: null }],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer"]), sql });
+
+    expect(diagnostics).toEqual([]);
+  });
+
+  it("still reports GROUP BY violations for columns that are not arrow properties", () => {
+    const sql = "SELECT employer, employer->region, secret_col, COUNT(*) FROM employees GROUP BY employer";
+    const analysis: SqlReferenceAnalysis = {
+      tables: [{ name: "employees", span: codePointSpan(sql, sql.indexOf("employees"), sql.indexOf("employees") + "employees".length) }],
+      columns: [columnRef(sql, "employer"), columnRef(sql, "region"), columnRef(sql, "secret_col")],
+      group_by_violations: [{ span: columnRef(sql, "secret_col").span, column: "secret_col", qualifier: null }],
+    };
+
+    const diagnostics = buildSqlSemanticDiagnostics(analysis, { ...irisSchema("employees", ["employer", "secret_col"]), sql });
+
+    expect(diagnostics).toEqual([
+      {
+        span: columnRef(sql, "secret_col").span,
+        message: "Column secret_col must appear in the GROUP BY clause or be used in an aggregate function",
+        severity: "error",
+      },
+    ]);
   });
 });

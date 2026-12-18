@@ -186,6 +186,7 @@ function findInScope(direction: "next" | "prev"): boolean {
 
   if (target) {
     v.dispatch({
+      userEvent: "select.search",
       selection: EditorSelection.range(target.from, target.to),
       // Center the match instead of the default "nearest" alignment, which
       // often lands the match flush against the viewport edge and makes an
@@ -444,12 +445,14 @@ function doReplace() {
         const nextTarget = findSearchMatch(iterateAllMatches(v), nextCursor, "next");
         if (nextTarget) {
           v.dispatch({
+            userEvent: "select.search",
             selection: EditorSelection.range(nextTarget.from, nextTarget.to),
             effects: EditorView.scrollIntoView(nextTarget.from, { y: "center" }),
           });
         }
       } else {
         v.dispatch({
+          userEvent: "select.search",
           selection: EditorSelection.range(target.from, target.to),
           effects: EditorView.scrollIntoView(target.from, { y: "center" }),
         });

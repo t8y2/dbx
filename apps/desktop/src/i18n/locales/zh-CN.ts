@@ -4945,6 +4945,9 @@ export default withEnglishFallback({
     partnerProviders: "优质赞助商",
     hualongSponsored: "$2 免费额度",
     hualongDescription: "🐉 面向重度 AI 开发者的官方直连中转！Codex/Claude 系列 100% 官方源直供，Token 级账单逐笔可核验，支持企业合同与发票。\n🎉用优惠码 DBX&HUALONG 注册即得 $2 额度！",
+    modelflareSponsored: "注册领 0.25 美金",
+    modelflareDescription:
+      "Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，一个 Key 接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，稳定不掺水、低成本，支持企业合作与开票。\n🎁 部分 OpenAI 价格分组享每日 65%/75%/85% 缓存命中率保障，未达标平台补偿差额；单笔充值 US$20 解锁 0.015 倍 GPT 特惠分组，US$50 解锁 0.03 倍 Claude 特惠分组。通过专属链接注册领 0.25 美金。",
     apinebulaSponsored: "充值九折",
     apinebulaDescription:
       "APINebula 是银河录像局旗下的企业级 AI 聚合平台，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务，聚合 Claude、GPT、Gemini 等主流满血模型，价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票。\n🎁 通过专属链接注册，充值时填写“DBX”优惠码即享九折。",
@@ -12018,6 +12021,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "导出后自动打开所在文件夹",
     autoOpenExportFolderDescription: "数据导出成功后，自动在系统文件管理器中打开并定位导出文件所在的文件夹。",
     exportSection: "导出",
+    csvLongIntegerAsText: "CSV 长整数按文本导出（Excel）",
+    csvLongIntegerAsTextDescription: "将 12 位及以上的整数写成文本公式，避免科学计数法和精度丢失。用于数据库回导时请关闭。",
     csvWithoutBom: "CSV UTF-8 无 BOM",
     csvQuoteMode: "CSV 字段引号",
     csvQuoteModeDescription: "选择 CSV 导出时字段使用双引号的方式。",

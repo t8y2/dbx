@@ -8,7 +8,7 @@ import type { QueryTab, TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataHasUnresolvedRowIdentity, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -16,6 +16,7 @@ import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/li
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, shouldRetryWithoutTableDataQueryDefaults } from "@/lib/table/tableDataQueryDefaults";
 import { resolveTableDefaultSort, applyTableDefaultSortResult } from "@/lib/table/tableDefaultSort";
 import { physicalTablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { applyVirtualRowIdentifier, effectiveVirtualRowIdentifierColumns, readVirtualRowIdentifier, virtualRowIdentifierScopeResolutionForColumns } from "@/lib/table/virtualRowIdentifier";
 import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { tableDataLargeValuePreviewOptions } from "@/lib/dataGrid/dataGridLargeValues";
@@ -174,7 +175,7 @@ export function useSidebarDataOpenRuntime() {
           return;
         }
         const nextTableMeta = tableMetadataToDataTabMeta(loadedMetadata.metadata, { schema: tableSchema });
-        queryStore.setTableMeta(targetTabId, nextTableMeta);
+        queryStore.setTableMeta(targetTabId, nextTableMeta, { rowIdentityPending: tableMetadataHasUnresolvedRowIdentity(loadedMetadata.metadata) });
         openDataLog("info", "metadata:done", {
           traceId,
           tabId: targetTabId,
@@ -336,6 +337,9 @@ export function useSidebarDataOpenRuntime() {
         columns: [],
         primaryKeys: [],
       },
+      {
+        rowIdentityPending: cachedTableMetaSource === "shared" && sharedCachedTableMeta ? tableMetadataHasUnresolvedRowIdentity(sharedCachedTableMeta.metadata) : cachedTableMetaSource === "tab" && tab?.tableMetaPending === true,
+      },
     );
     if (!cachedTableMeta) {
       // 冷缓存：占位元数据的 primaryKeys 为空但真实主键未知。挂起行标识
@@ -433,8 +437,21 @@ export function useSidebarDataOpenRuntime() {
               false,
               resolveFirstPageMetadata
                 ? (columns) => {
-                    const primaryKeys = physicalTablePrimaryKeys(columns, undefined, effectiveDbType);
-                    if (primaryKeys.length > 0 && isActive()) resolveFirstPageMetadata?.({ columns, primaryKeys });
+                    // The first page must be built from the same effective row
+                    // identifier the later full metadata applies, otherwise the
+                    // preview/large-value protection and the raw key cells are
+                    // computed without the configured virtual predicates.
+                    const automaticKeys = physicalTablePrimaryKeys(columns, undefined, effectiveDbType);
+                    const baseScope = { connectionId: node.connectionId, database: node.database, catalog: node.catalog, schema: tableSchema, tableName: node.label };
+                    const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(config, baseScope, columns);
+                    const storedVirtualKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(scopeResolution.scope, columns) : [];
+                    const virtualKeys = effectiveVirtualRowIdentifierColumns(automaticKeys, storedVirtualKeys, effectiveDbType, tableType);
+                    const primaryKeys = applyVirtualRowIdentifier(automaticKeys, virtualKeys, columns, effectiveDbType, tableType);
+                    // Only a confirmed automatic identifier can release the fast
+                    // path; tables relying on index discovery (including unique
+                    // indexes) must wait for full metadata so the preview keys
+                    // match the final row identity.
+                    if (automaticKeys.length > 0 && isActive()) resolveFirstPageMetadata?.({ columns, primaryKeys });
                   }
                 : undefined,
             )

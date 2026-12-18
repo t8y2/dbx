@@ -6059,7 +6059,8 @@ macro_rules! postgres_columns_for_relations_information_schema_sql {
              ic.numeric_precision::text AS numeric_precision, \
              ic.numeric_scale::text AS numeric_scale, \
              ic.character_maximum_length::text AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, \
+             ic.table_schema AS resolved_schema \
              FROM information_schema.columns ic \
              JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema \
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ic.table_name \
@@ -6119,6 +6120,10 @@ fn column_info_from_row_offset(row: &impl ValueRow, offset: usize) -> ColumnInfo
         numeric_scale: pg_row_try_i32(row, offset + 8),
         character_maximum_length: pg_row_try_i32(row, offset + 9),
         enum_values: parse_enum_values_from_row(row, offset + 10),
+        // Single-relation tiers and the batched information_schema tiers append
+        // this 12th column; the batched pg_attribute queries omit it and the
+        // out-of-range read yields None.
+        resolved_schema: Some(pg_row_try_string(row, offset + 11)).filter(|value| !value.is_empty()),
         metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
         ..Default::default()
     }
@@ -9340,7 +9345,11 @@ const POSTGRES_COLUMNS_SQL: &str = concat!(
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
              CASE WHEN enum_t.oid IS NULL THEN NULL \
                ELSE COALESCE((SELECT array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text \
-                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values \
+                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values, \
+             (SELECT rs_namespace.nspname \
+              FROM pg_catalog.pg_class rs_class \
+              JOIN pg_catalog.pg_namespace rs_namespace ON rs_namespace.oid = rs_class.relnamespace \
+              WHERE rs_class.oid = a.attrelid) AS resolved_schema \
              FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type enum_t ON enum_t.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype WHEN t.typtype = 'e' THEN t.oid ELSE NULL END AND enum_t.typtype = 'e' \
@@ -9402,7 +9411,11 @@ const POSTGRES_COLUMNS_COMPAT_SQL: &str = concat!(
                THEN (a.atttypmod - 4) & 65535 ELSE NULL END AS numeric_scale, \
              CASE WHEN t.typname IN ('varchar', 'bpchar') AND a.atttypmod > 0 \
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, \
+             (SELECT rs_namespace.nspname \
+              FROM pg_catalog.pg_class rs_class \
+              JOIN pg_catalog.pg_namespace rs_namespace ON rs_namespace.oid = rs_class.relnamespace \
+              WHERE rs_class.oid = a.attrelid) AS resolved_schema \
              FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
@@ -9470,7 +9483,8 @@ macro_rules! information_schema_columns_sql {
              c.numeric_precision::text AS numeric_precision, \
              c.numeric_scale::text AS numeric_scale, \
              c.character_maximum_length::text AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, \
+             c.table_schema AS resolved_schema \
              FROM information_schema.columns c \
              WHERE c.table_schema = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN current_schema() ELSE $1 END) \
              AND c.table_name = $2 \
@@ -16990,6 +17004,31 @@ cat >&3"#,
         assert!(!POSTGRES_COLUMNS_SQL.contains("information_schema.columns"));
         assert!(POSTGRES_COLUMNS_SQL.contains("pg_enum"));
         assert!(POSTGRES_COLUMNS_SQL.contains("AS enum_values"));
+    }
+
+    #[test]
+    fn postgres_column_metadata_reports_the_resolved_schema() {
+        // Query-result metadata requests for unqualified sources deliberately send
+        // an empty schema (search_path resolution). The grid needs the relation's
+        // real namespace to address the same virtual-unique-key scope a table-data
+        // tab saved under, so the single-relation tiers carry it as a 12th column.
+        for sql in [POSTGRES_COLUMNS_SQL, POSTGRES_COLUMNS_COMPAT_SQL] {
+            assert!(sql.contains("AS resolved_schema"), "{sql}");
+            assert!(sql.contains("WHERE rs_class.oid = a.attrelid) AS resolved_schema"), "{sql}");
+            assert!(!sql.contains("information_schema.columns"), "{sql}");
+        }
+        for sql in [
+            POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL,
+            GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL,
+            postgres_columns_for_relations_information_schema_sql(),
+        ] {
+            assert!(sql.contains("table_schema AS resolved_schema"), "{sql}");
+        }
+        // The batched pg_attribute tiers keep their original column count; the
+        // decoder tolerates the missing 12th field.
+        for sql in [postgres_columns_for_relations_sql(), postgres_columns_for_relations_compat_sql()] {
+            assert!(!sql.contains("resolved_schema"), "{sql}");
+        }
     }
 
     #[test]

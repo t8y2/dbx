@@ -198,6 +198,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 database: None,
                 catalog: None,
                 schema: None,
@@ -238,6 +239,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 database: None,
                 catalog: None,
                 schema: None,

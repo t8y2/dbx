@@ -97,10 +97,28 @@ pub struct DataGridTableMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     pub table_name: String,
+    /// Effective row identifier used for WHERE predicates and row validation.
+    /// May contain user-configured virtual unique-key columns appended after the
+    /// automatic identifier discovered from the database schema.
     #[serde(default)]
     pub primary_keys: Vec<String>,
+    /// Database-discovered identifier before any virtual unique-key overlay.
+    /// `None` for legacy callers that only send `primary_keys`; an empty list
+    /// keeps keyless virtual-key semantics where `primary_keys` is the complete
+    /// identifier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic_row_identifier: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<DataGridColumnInfo>>,
+}
+
+impl DataGridTableMeta {
+    /// Keys that keep schema-level primary-key semantics (INSERT column
+    /// omission/validation, key-column immutability). Extra virtual unique-key
+    /// predicates must not turn regular columns into physical keys.
+    pub(crate) fn base_primary_keys(&self) -> &[String] {
+        self.automatic_row_identifier.as_deref().filter(|keys| !keys.is_empty()).unwrap_or(&self.primary_keys)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -674,7 +692,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         options.spatial_columns.unwrap_or_default().into_iter().map(|col| (col.column_index, col.srid)).collect();
     let save_columns = effective_copy_columns(options.source_columns.as_deref(), &options.columns);
     let column_info = options.table_meta.as_ref().and_then(|meta| meta.columns.as_deref()).unwrap_or(&[]);
-    let primary_keys = options.table_meta.as_ref().map(|meta| meta.primary_keys.as_slice()).unwrap_or_default();
+    let primary_keys = options.table_meta.as_ref().map(|meta| meta.base_primary_keys()).unwrap_or_default();
     let known_columns: Vec<String> = save_columns.iter().flatten().cloned().collect();
     let insertable_columns: Vec<(&str, usize, Option<DataGridColumnInfo>)> = save_columns
         .iter()
@@ -1409,7 +1427,7 @@ pub fn build_data_grid_conditional_update_sql(options: DataGridConditionalUpdate
     let columns = options.table_meta.columns.as_deref()?;
     let column_info = column_info_for(columns, &options.column_name)?;
     let primary_key_set: Vec<String> =
-        options.table_meta.primary_keys.iter().map(|primary_key| normalize_column_name(primary_key)).collect();
+        options.table_meta.base_primary_keys().iter().map(|primary_key| normalize_column_name(primary_key)).collect();
     if primary_key_set.contains(&normalize_column_name(&column_info.name))
         || column_info.is_primary_key
         || is_grid_update_omitted_column(
@@ -1871,7 +1889,7 @@ fn validate_clickhouse_mutable_updates(options: &DataGridSaveStatementOptions) -
     let save_columns = effective_columns(options);
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
     let primary_key_set: Vec<String> =
-        options.table_meta.primary_keys.iter().map(|primary_key| normalize_column_name(primary_key)).collect();
+        options.table_meta.base_primary_keys().iter().map(|primary_key| normalize_column_name(primary_key)).collect();
     let has_clickhouse_key_metadata = !primary_key_set.is_empty()
         || column_info.iter().any(|column| is_clickhouse_partition_key_column(options.database_type, Some(column)));
     if !has_clickhouse_key_metadata {
@@ -1901,7 +1919,7 @@ fn validate_clickhouse_mutable_updates(options: &DataGridSaveStatementOptions) -
 }
 
 fn validate_inserted_primary_keys(options: &DataGridSaveStatementOptions) -> Option<String> {
-    let primary_keys = &options.table_meta.primary_keys;
+    let primary_keys = options.table_meta.base_primary_keys();
     if primary_keys.is_empty()
         || is_postgres_ctid_primary_keys(options.database_type, primary_keys)
         || options.new_rows.is_empty()
@@ -1986,7 +2004,7 @@ fn build_data_grid_save_statements(
     let table = data_grid_save_table_name(options, schema);
     let mut statements = Vec::new();
     let primary_key_set: Vec<String> =
-        options.table_meta.primary_keys.iter().map(|primary_key| normalize_column_name(primary_key)).collect();
+        options.table_meta.base_primary_keys().iter().map(|primary_key| normalize_column_name(primary_key)).collect();
 
     // With the hidden locator present every generated predicate addresses one
     // physical row, so its guard must match exactly one row rather than "at most one".
@@ -2210,10 +2228,11 @@ fn build_data_grid_save_statements(
             .join(", ");
         // Paimon INSERT is an upsert. Also check keys outside the loaded page.
         // This preflight does not provide isolation from concurrent writers.
-        if options.database_type == Some(DatabaseType::Spark) && !options.table_meta.primary_keys.is_empty() {
+        let base_primary_keys = options.table_meta.base_primary_keys();
+        if options.database_type == Some(DatabaseType::Spark) && !base_primary_keys.is_empty() {
             let predicate = build_primary_key_predicate(
                 options.database_type,
-                &options.table_meta.primary_keys,
+                base_primary_keys,
                 &save_columns,
                 row,
                 column_info,
@@ -2686,11 +2705,12 @@ fn build_mysql_insert_rollback_where(
     row: &[Value],
     column_info: &[DataGridColumnInfo],
 ) -> Option<String> {
-    if options.table_meta.primary_keys.is_empty() {
+    let primary_keys = options.table_meta.base_primary_keys();
+    if primary_keys.is_empty() {
         return None;
     }
 
-    for primary_key in &options.table_meta.primary_keys {
+    for primary_key in primary_keys {
         let index = find_column_index(options.database_type, columns, primary_key)?;
         let value = row.get(index).unwrap_or(&Value::Null);
         let info = column_info_for(column_info, primary_key);
@@ -2707,7 +2727,7 @@ fn build_mysql_insert_rollback_where(
 
     Some(build_primary_key_where(
         options.database_type,
-        &options.table_meta.primary_keys,
+        primary_keys,
         columns,
         row,
         column_info,
@@ -5641,7 +5661,8 @@ fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) ->
     // Spark/Paimon does not enforce uniqueness on INSERT. Never skip validation
     // for a missing key (including an omitted projection or generated key).
     if !options.new_rows.is_empty() {
-        for key in &options.table_meta.primary_keys {
+        let base_primary_keys = options.table_meta.base_primary_keys();
+        for key in base_primary_keys {
             let index = find_column_index(options.database_type, &columns, key)
                 .ok_or_else(|| format!("Include the complete Spark/Paimon primary key before inserting rows: {key}"))?;
             if options.new_rows.iter().any(|row| row.get(index).is_none_or(Value::is_null)) {
@@ -5939,6 +5960,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -6459,6 +6481,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -6499,6 +6522,7 @@ mod tests {
             identifier_quote: None,
             server_version: server_version.map(str::to_string),
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -6637,6 +6661,7 @@ mod tests {
             identifier_quote: None,
             server_version: Some("Neo4j/5.26.0".to_string()),
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -6681,6 +6706,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("SQLUser".to_string()),
@@ -6719,6 +6745,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("SQLUser".to_string()),
@@ -6755,6 +6782,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("SQLUser".to_string()),
@@ -6783,6 +6811,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("SQLUser".to_string()),
@@ -6810,6 +6839,7 @@ mod tests {
             identifier_quote: Some("\"".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("App Schema".to_string()),
@@ -6854,6 +6884,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -6892,6 +6923,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -6968,6 +7000,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -6997,6 +7030,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("appdb".to_string()),
                 schema: None,
@@ -7032,6 +7066,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("dbx".to_string()),
                 schema: Some("dbo".to_string()),
@@ -7058,6 +7093,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7142,6 +7178,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -7202,6 +7239,7 @@ mod tests {
             database_type: Some(database_type),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7347,6 +7385,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7379,6 +7418,7 @@ mod tests {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7417,6 +7457,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7470,6 +7511,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7529,6 +7571,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7552,6 +7595,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7610,6 +7654,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -7656,6 +7701,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7692,6 +7738,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -7751,6 +7798,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7779,6 +7827,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7818,6 +7867,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7932,6 +7982,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7967,6 +8018,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -7994,6 +8046,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -8029,6 +8082,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -8060,6 +8114,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -8093,6 +8148,7 @@ mod tests {
                 database_type: Some(database_type),
                 identifier_quote: None,
                 table_meta: Some(DataGridTableMeta {
+                    automatic_row_identifier: None,
                     catalog: None,
                     database: None,
                     schema: Some("APP".to_string()),
@@ -8131,6 +8187,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("dbx_test".to_string()),
                 schema: Some("dbo".to_string()),
@@ -8250,6 +8307,7 @@ mod tests {
     #[test]
     fn mysql_copy_statements_preserve_blob_hex_literals() {
         let table_meta = DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: None,
             schema: None,
@@ -8303,6 +8361,7 @@ mod tests {
     #[test]
     fn mysql_copy_statements_escape_text_line_endings() {
         let table_meta = DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: None,
             schema: None,
@@ -8383,6 +8442,7 @@ mod tests {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -8422,6 +8482,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("dbx_test".to_string()),
                 schema: Some("dbo".to_string()),
@@ -9863,6 +9924,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("ai_test".to_string()),
@@ -9904,6 +9966,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -9944,6 +10007,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -9967,6 +10031,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -9992,6 +10057,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -10180,6 +10246,7 @@ mod tests {
                         database_type: Some(database_type),
                         identifier_quote: None,
                         table_meta: Some(DataGridTableMeta {
+                            automatic_row_identifier: None,
                             catalog: None,
                             database: None,
                             schema: None,
@@ -10248,6 +10315,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".into()),
@@ -10315,6 +10383,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".into()),
@@ -10356,6 +10425,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".into()),
@@ -10416,6 +10486,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".into()),
@@ -10474,6 +10545,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".into()),
@@ -10541,6 +10613,7 @@ mod tests {
             identifier_quote: Some("\"".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -10609,6 +10682,7 @@ mod tests {
             identifier_quote: Some("\"".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -10645,6 +10719,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbo".to_string()),
@@ -10672,6 +10747,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: Some("BarDB".to_string()),
                 database: Some("BarDB".to_string()),
                 schema: Some("dbo".to_string()),
@@ -10703,6 +10779,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("ltcins_qd_db".to_string()),
@@ -10742,6 +10819,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("ltcins_qd_db".to_string()),
@@ -10778,6 +10856,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("ltcins_qd_db".to_string()),
@@ -10814,6 +10893,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -10845,6 +10925,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -10923,6 +11004,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app_support".to_string()),
@@ -10955,6 +11037,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app_support".to_string()),
@@ -10999,6 +11082,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -11032,6 +11116,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -11073,6 +11158,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -11101,6 +11187,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -11129,6 +11216,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -11166,6 +11254,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -11198,6 +11287,7 @@ mod tests {
             identifier_quote: Some("`".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("gc".to_string()),
@@ -11232,6 +11322,7 @@ mod tests {
             identifier_quote: Some("`".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some(String::new()),
@@ -11257,6 +11348,7 @@ mod tests {
             identifier_quote: Some("\"".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -11289,6 +11381,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some(String::new()),
@@ -11315,6 +11408,7 @@ mod tests {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: Some("`".to_string()),
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("audit-schema".to_string()),
@@ -11347,6 +11441,7 @@ mod tests {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: Some("`".to_string()),
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("audit-schema".to_string()),
@@ -11372,6 +11467,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("smes_dev".to_string()),
                 schema: Some("tenant_b".to_string()),
@@ -11407,6 +11503,7 @@ mod tests {
                 identifier_quote: Some(String::new()),
                 server_version: None,
                 table_meta: DataGridTableMeta {
+                    automatic_row_identifier: None,
                     catalog: None,
                     database: Some("webcenter".to_string()),
                     schema: Some("gbasedbt".to_string()),
@@ -11452,6 +11549,7 @@ mod tests {
             identifier_quote: Some(String::new()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("dbx_test".to_string()),
                 schema: Some("gbasedbt".to_string()),
@@ -11488,6 +11586,7 @@ mod tests {
             identifier_quote: Some("\"".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("schema_01".to_string()),
@@ -11515,6 +11614,7 @@ mod tests {
             identifier_quote: Some("`".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("App Schema".to_string()),
@@ -11545,6 +11645,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -11584,6 +11685,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("lims".to_string()),
@@ -11621,6 +11723,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -11656,6 +11759,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -11691,6 +11795,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -11733,6 +11838,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -11787,6 +11893,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -11821,6 +11928,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -11855,6 +11963,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("SYSDBA".to_string()),
@@ -11995,6 +12104,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -12018,6 +12128,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -12275,6 +12386,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -12761,6 +12873,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -12817,6 +12930,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -12944,6 +13058,7 @@ mod tests {
             identifier_quote: Some("`".to_string()),
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -13129,6 +13244,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("DBX_TEST".to_string()),
@@ -13166,6 +13282,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("DBX_TEST".to_string()),
@@ -13345,6 +13462,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("test_db".to_string()),
                 schema: Some("dbo".to_string()),
@@ -13394,6 +13512,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("test_db".to_string()),
                 schema: Some("dbo".to_string()),
@@ -13435,6 +13554,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("test_db".to_string()),
                 schema: Some("dbo".to_string()),
@@ -13463,6 +13583,7 @@ mod tests {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
             table_meta: Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("test_db".to_string()),
                 schema: Some("dbo".to_string()),
@@ -13534,6 +13655,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbo".to_string()),
@@ -13603,6 +13725,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbo".to_string()),
@@ -13638,6 +13761,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -13671,6 +13795,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -13697,6 +13822,7 @@ mod tests {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -13719,6 +13845,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -13750,6 +13877,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -13786,6 +13914,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("game".to_string()),
@@ -13819,6 +13948,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -13853,6 +13983,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -13896,6 +14027,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -13930,6 +14062,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -13968,6 +14101,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14009,6 +14143,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14057,6 +14192,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14103,6 +14239,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14134,6 +14271,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14164,6 +14302,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14199,6 +14338,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_tdengine_demo".to_string()),
@@ -14231,6 +14371,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14266,6 +14407,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14313,6 +14455,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14348,6 +14491,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14383,6 +14527,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14414,6 +14559,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14450,6 +14596,7 @@ mod tests {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14471,6 +14618,7 @@ mod tests {
     #[test]
     fn doris_external_catalog_save_and_copy_statements_use_catalog_scope() {
         let table_meta = DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: Some("iceberg_catalog".to_string()),
             database: None,
             schema: Some("sales".to_string()),
@@ -14546,6 +14694,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -14578,6 +14727,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("SYSDBA".to_string()),
@@ -14610,6 +14760,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("public".to_string()),
@@ -14647,6 +14798,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14702,6 +14854,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14731,6 +14884,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14783,6 +14937,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14817,6 +14972,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14859,6 +15015,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -14896,6 +15053,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".to_string()),
@@ -14934,6 +15092,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14964,6 +15123,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -14997,6 +15157,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -15027,6 +15188,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -15059,6 +15221,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -15090,6 +15253,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -15122,6 +15286,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("app".to_string()),
@@ -15152,6 +15317,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15183,6 +15349,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15214,6 +15381,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15251,6 +15419,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15285,6 +15454,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15319,6 +15489,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15349,6 +15520,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15386,6 +15558,7 @@ mod tests {
                 identifier_quote: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
+                    automatic_row_identifier: None,
                     catalog: None,
                     database: None,
                     schema: None,
@@ -15432,6 +15605,7 @@ mod tests {
                 identifier_quote: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
+                    automatic_row_identifier: None,
                     catalog: None,
                     database: None,
                     schema: None,
@@ -15496,6 +15670,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15526,6 +15701,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbo".to_string()),
@@ -15556,6 +15732,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: None,
@@ -15582,6 +15759,7 @@ mod tests {
     #[test]
     fn opaque_aggregate_state_blocks_keyless_predicates_and_copy_sql() {
         let table_meta = DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: Some("analytics".to_string()),
             schema: None,
@@ -15952,6 +16130,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -15991,6 +16170,7 @@ mod tests {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("default".to_string()),
@@ -16009,5 +16189,165 @@ mod tests {
             copy_updates,
             vec!["ALTER TABLE `metrics` UPDATE `label` = 'after' WHERE `code` = toFloat32(0.000001);"]
         );
+    }
+
+    #[test]
+    fn virtual_unique_key_update_and_delete_keep_original_key_values_in_predicates() {
+        let mut options = mysql_people_save_options(2);
+        options.table_meta.primary_keys = vec!["id".to_string(), "email".to_string()];
+        options.table_meta.automatic_row_identifier = Some(vec!["id".to_string()]);
+        options.table_meta.columns = Some(vec![
+            column("id", "bigint", false, None),
+            column("email", "varchar(64)", true, None),
+            column("status", "varchar(32)", true, None),
+        ]);
+        options.columns = vec!["id".to_string(), "email".to_string(), "status".to_string()];
+        options.rows =
+            vec![vec![json!(1), json!("a@x"), json!("active")], vec![json!(2), json!("b@x"), json!("active")]];
+        options.dirty_rows = vec![(0, vec![(1, json!("new@x")), (2, json!("done"))])];
+        options.deleted_rows = vec![1];
+
+        let result = prepare_data_grid_save(options);
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![
+                "UPDATE `app`.`people` SET `email` = 'new@x', `status` = 'done' WHERE `id` = 1 AND `email` = 'a@x';",
+                "DELETE FROM `app`.`people` WHERE `id` = 2 AND `email` = 'b@x';",
+            ]
+        );
+    }
+
+    #[test]
+    fn mysql_virtual_unique_key_batches_keep_composite_predicates_unmerged() {
+        let mut options = mysql_people_save_options(2);
+        options.table_meta.primary_keys = vec!["id".to_string(), "email".to_string()];
+        options.table_meta.automatic_row_identifier = Some(vec!["id".to_string()]);
+        options.table_meta.columns = Some(vec![
+            column("id", "bigint", false, None),
+            column("email", "varchar(64)", true, None),
+            column("status", "varchar(32)", true, None),
+        ]);
+        options.columns = vec!["id".to_string(), "email".to_string(), "status".to_string()];
+        options.rows =
+            vec![vec![json!(1), json!("a@x"), json!("active")], vec![json!(2), json!("b@x"), json!("active")]];
+        options.dirty_rows = vec![(0, vec![(2, json!("done"))]), (1, vec![(2, json!("done"))])];
+
+        let updates = prepare_data_grid_save(options.clone());
+        assert_eq!(updates.validation_error, None);
+        assert_eq!(
+            updates.statements,
+            vec![
+                "UPDATE `app`.`people` SET `status` = 'done' WHERE (`id` = 1 AND `email` = 'a@x') OR (`id` = 2 AND `email` = 'b@x');"
+            ]
+        );
+
+        options.dirty_rows.clear();
+        options.deleted_rows = vec![0, 1];
+        let deletes = prepare_data_grid_save(options);
+        assert_eq!(deletes.validation_error, None);
+        assert_eq!(
+            deletes.statements,
+            vec!["DELETE FROM `app`.`people` WHERE (`id` = 1 AND `email` = 'a@x') OR (`id` = 2 AND `email` = 'b@x');"]
+        );
+    }
+
+    #[test]
+    fn virtual_unique_key_does_not_change_insert_key_validation() {
+        let mut options = mysql_people_save_options(1);
+        options.table_meta.primary_keys = vec!["id".to_string(), "email".to_string()];
+        options.table_meta.automatic_row_identifier = Some(vec!["id".to_string()]);
+        options.table_meta.columns = Some(vec![
+            column("id", "bigint", false, None),
+            column("email", "varchar(64)", true, None),
+            column("status", "varchar(32)", true, None),
+        ]);
+        options.columns = vec!["id".to_string(), "email".to_string(), "status".to_string()];
+        options.rows = vec![vec![json!(1), json!("a@x"), json!("active")]];
+        options.new_rows = vec![vec![json!(1), json!("other@x"), json!("new")]];
+
+        let duplicate = prepare_data_grid_save(options.clone());
+        let message = duplicate.validation_error.expect("duplicate physical primary key must be rejected");
+        assert!(message.contains("id = 1"), "{message}");
+        assert!(!message.contains("email"), "{message}");
+
+        options.new_rows = vec![vec![json!(2), Value::Null, json!("new")]];
+        let inserted = prepare_data_grid_save(options);
+        assert_eq!(inserted.validation_error, None);
+        assert!(
+            inserted.statements.iter().any(|sql| sql.starts_with("INSERT INTO `app`.`people`")),
+            "{:?}",
+            inserted.statements
+        );
+    }
+
+    #[test]
+    fn virtual_unique_keys_do_not_change_copy_insert_or_update_primary_key_semantics() {
+        let table_meta = DataGridTableMeta {
+            automatic_row_identifier: Some(vec!["id".to_string()]),
+            catalog: None,
+            database: None,
+            schema: None,
+            table_name: "people".to_string(),
+            primary_keys: vec!["id".to_string(), "email".to_string()],
+            columns: None,
+        };
+        let insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            table_meta: Some(table_meta.clone()),
+            columns: vec!["id".to_string(), "email".to_string(), "status".to_string()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("a@x"), json!("active")]],
+            primary_key_mode: DataGridPrimaryKeyMode::ExcludeAll,
+            include_computed_columns: false,
+            include_database_name: true,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(insert.as_deref(), Some("INSERT INTO `people` (`email`, `status`) VALUES ('a@x', 'active');"));
+
+        let updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            table_meta,
+            columns: vec!["id".to_string(), "email".to_string(), "status".to_string()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!("a@x"), json!("active")]],
+            include_database_name: false,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(updates, vec!["UPDATE `people` SET `status` = 'active' WHERE `id` = 1 AND `email` = 'a@x';"]);
+    }
+
+    #[test]
+    fn virtual_unique_key_columns_stay_mutable_on_clickhouse() {
+        let mut options = mysql_people_save_options(1);
+        options.database_type = Some(DatabaseType::ClickHouse);
+        options.table_meta.primary_keys = vec!["id".to_string(), "email".to_string()];
+        options.table_meta.automatic_row_identifier = Some(vec!["id".to_string()]);
+        options.table_meta.columns = Some(vec![
+            column("id", "UInt64", false, None),
+            column("email", "String", true, None),
+            column("status", "String", true, None),
+        ]);
+        options.columns = vec!["id".to_string(), "email".to_string(), "status".to_string()];
+        options.rows = vec![vec![json!(1), json!("a@x"), json!("active")]];
+        options.dirty_rows = vec![(0, vec![(1, json!("new@x"))])];
+
+        let allowed = prepare_data_grid_save(options.clone());
+        assert_eq!(allowed.validation_error, None);
+        assert!(allowed.statements.iter().any(|sql| sql.contains("`email` = 'new@x'")), "{:?}", allowed.statements);
+
+        options.dirty_rows = vec![(0, vec![(0, json!(2))])];
+        let denied = prepare_data_grid_save(options);
+        assert!(denied
+            .validation_error
+            .unwrap()
+            .contains("ClickHouse primary or partition key columns cannot be updated"));
     }
 }

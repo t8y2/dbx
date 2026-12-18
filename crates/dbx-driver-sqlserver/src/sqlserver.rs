@@ -3842,6 +3842,7 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        resolved_schema: row.get::<&str, _>(17).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
         ..Default::default()
     };
     SqlServerColumnMetadata {
@@ -3901,7 +3902,8 @@ fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')) AS IS_HIDDEN, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')) AS GENERATED_ALWAYS_TYPE, \
          cc.definition AS COMPUTED_DEFINITION, \
-         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED \
+         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
+         s.name AS RESOLVED_SCHEMA \
          FROM sys.objects o \
          JOIN sys.schemas s ON s.schema_id = o.schema_id \
          JOIN sys.columns c ON c.object_id = o.object_id \
@@ -6935,6 +6937,9 @@ mod tests {
         assert!(sql.contains("ep.minor_id = c.column_id"));
         assert!(sql.contains("MS_Description"));
         assert!(sql.contains("c.is_computed = 1 THEN 'computed'"));
+        // Unqualified lookups resolve the caller's default schema; the resolved
+        // schema lets virtual-key scopes follow the relation actually matched.
+        assert!(sql.contains("s.name AS RESOLVED_SCHEMA"));
     }
 
     #[test]

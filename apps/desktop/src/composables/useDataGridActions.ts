@@ -11,7 +11,7 @@ import { elasticsearchCursorPageJumpRequestCount } from "@/lib/dataGrid/dataGrid
 import { DBX_ROWID_COLUMN, editablePrimaryKeys, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
-import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
+import { applyVirtualRowIdentifier, effectiveVirtualRowIdentifierColumns, pruneUnresolvableVirtualRowIdentifier, readVirtualRowIdentifier, resolveRowIdentifierColumns, snapshotStoredVirtualRowIdentifierFrom, virtualRowIdentifierScopeResolutionForColumns } from "@/lib/table/virtualRowIdentifier";
 import * as api from "@/lib/backend/api";
 import type { ColumnInfo, QueryTab } from "@/types/database";
 import { useToast } from "@/composables/useToast";
@@ -208,7 +208,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     return queryStore.tabs.find((entry) => entry.id === tab.id)?.result;
   }
 
-  async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {
+  async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; previousIdentityPending?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {
     if (tab.mode !== "data" || !tab.connectionId || !tab.database) return false;
     const tableMeta = tableMetaForDataTab(tab);
     if (!tableMeta?.tableName) return false;
@@ -254,9 +254,11 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     // 避免同一共享缓存把断链前的旧列再次交回本次 reload。
     // StarRocks may expose its key only through the DDL-backed index lookup.
     const columnsOnly = options.columnsOnly && effectiveDbType !== "starrocks";
-    const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; virtualPrimaryKeys?: string[]; rowIdentityResolved: boolean } = columnsOnly
+    const previousAutomaticKeys = tableMeta.automaticRowIdentifier ?? (tableMeta.virtualPrimaryKeys?.length ? [] : tableMeta.primaryKeys);
+    const virtualScope = { connectionId: target.connectionId, database: target.database, catalog: target.catalog, schema: querySchema, tableName: target.tableName };
+    const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; automaticRowIdentifier: string[]; virtualPrimaryKeys?: string[]; rowIdentityResolved: boolean } = columnsOnly
       ? await (async () => {
-          const { columns } = await loadTableColumns({
+          const { columns, virtualRowIdentifierStorageSnapshot } = await loadTableColumns({
             connectionId: target.connectionId,
             database: target.database,
             schema: querySchema,
@@ -267,14 +269,39 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             catalog: target.catalog,
             force: options.force === true,
           });
+          const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(config, virtualScope, columns);
+          const canonicalVirtualScope = scopeResolution.scope;
+          // The snapshot belongs to the actual fetch, so a shared in-flight load
+          // started before another tab saved a new key cannot prune it (R3-B1).
+          // Prune only the confirmed canonical scope; the raw unqualified scope
+          // may be a legacy key shared by same-named tables in other schemas.
+          if (virtualRowIdentifierStorageSnapshot !== undefined && scopeResolution.confirmed) {
+            const expectedSnapshot = snapshotStoredVirtualRowIdentifierFrom(virtualRowIdentifierStorageSnapshot, canonicalVirtualScope);
+            pruneUnresolvableVirtualRowIdentifier(canonicalVirtualScope, columns, expectedSnapshot);
+          }
           const declaredPrimaryKeys = editablePrimaryKeys(effectiveDatabaseTypeForConnection(config), columns, target.tableType);
-          const virtualPrimaryKeys = declaredPrimaryKeys.length > 0 ? [] : loadVirtualRowIdentifier({ connectionId: target.connectionId, database: target.database, catalog: target.catalog, schema: querySchema, tableName: target.tableName }, columns);
-          const primaryKeys = declaredPrimaryKeys.length > 0 ? declaredPrimaryKeys : virtualPrimaryKeys.length > 0 ? virtualPrimaryKeys : preserveMysqlRowIdentity ? tableMeta.primaryKeys : [];
+          const storedVirtualPrimaryKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(canonicalVirtualScope, columns) : [];
+          const survivingPreviousAutomaticKeys = resolveRowIdentifierColumns(previousAutomaticKeys, columns) ?? [];
+          const previousAutomaticKeysLost = previousAutomaticKeys.length > 0 && survivingPreviousAutomaticKeys.length === 0;
+          // MySQL columns can miss the unique-index identity; keep the previous
+          // automatic keys only while those columns still exist. Other engines
+          // that previously had an automatic key must stay pending until full
+          // metadata rediscovers it instead of silently treating virtual keys as
+          // the complete identifier. A tab that was already pending had no
+          // confirmed automatic identity either, so its virtual key must wait
+          // for index discovery instead of becoming a complete identifier.
+          const previousIdentityUnverified = options.previousIdentityPending === true && previousAutomaticKeys.length === 0;
+          const preserveAutomaticKeys = preserveMysqlRowIdentity && !previousAutomaticKeysLost && !previousIdentityUnverified;
+          const automaticRowIdentifier = declaredPrimaryKeys.length > 0 ? declaredPrimaryKeys : preserveAutomaticKeys ? survivingPreviousAutomaticKeys : [];
+          const identityPending = declaredPrimaryKeys.length === 0 && (previousIdentityUnverified || (previousAutomaticKeys.length > 0 && !preserveAutomaticKeys));
+          const effectiveVirtualPrimaryKeys = identityPending ? [] : effectiveVirtualRowIdentifierColumns(automaticRowIdentifier, storedVirtualPrimaryKeys, effectiveDbType, target.tableType);
+          const primaryKeys = identityPending ? [] : applyVirtualRowIdentifier(automaticRowIdentifier, effectiveVirtualPrimaryKeys, columns, effectiveDbType, target.tableType);
           return {
             columns,
             primaryKeys,
-            ...(virtualPrimaryKeys.length ? { virtualPrimaryKeys } : {}),
-            rowIdentityResolved: primaryKeys.length > 0 || virtualPrimaryKeys.length > 0 || (preserveMysqlRowIdentity && columns.length > 0),
+            automaticRowIdentifier,
+            ...(effectiveVirtualPrimaryKeys.length ? { virtualPrimaryKeys: effectiveVirtualPrimaryKeys } : {}),
+            rowIdentityResolved: !identityPending && (primaryKeys.length > 0 || (preserveMysqlRowIdentity && columns.length > 0)),
           };
         })()
       : await (async () => {
@@ -293,16 +320,24 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           // key that was already known; keep the previous identity instead of
           // leaving the tab read-only (#13473, #13503). A successful discovery
           // that reports no keys still clears it.
-          const preservedMysqlPrimaryKeys = preserveMysqlRowIdentity && metadata.rowIdentityResolved === false && metadata.primaryKeys.length === 0 ? tableMeta.primaryKeys : [];
-          const primaryKeys = metadata.primaryKeys.length > 0 ? metadata.primaryKeys : preservedMysqlPrimaryKeys;
+          const metadataAutomaticKeys = metadata.automaticRowIdentifier ?? metadata.primaryKeys;
+          const survivingPreviousAutomaticKeys = resolveRowIdentifierColumns(previousAutomaticKeys, metadata.columns) ?? [];
+          const preservedAutomaticKeys = preserveMysqlRowIdentity && metadata.rowIdentityResolved === false && metadataAutomaticKeys.length === 0 ? survivingPreviousAutomaticKeys : [];
+          const automaticRowIdentifier = metadataAutomaticKeys.length > 0 ? metadataAutomaticKeys : preservedAutomaticKeys;
+          const identityUnresolved = metadata.rowIdentityResolved === false && automaticRowIdentifier.length === 0;
+          const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(config, virtualScope, metadata.columns);
+          const storedVirtualPrimaryKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(scopeResolution.scope, metadata.columns) : [];
+          const effectiveVirtualPrimaryKeys = identityUnresolved ? [] : effectiveVirtualRowIdentifierColumns(automaticRowIdentifier, storedVirtualPrimaryKeys, effectiveDbType, target.tableType);
+          const primaryKeys = identityUnresolved ? [] : applyVirtualRowIdentifier(automaticRowIdentifier, effectiveVirtualPrimaryKeys, metadata.columns, effectiveDbType, target.tableType);
           return {
             columns: metadata.columns,
             primaryKeys,
-            ...(metadata.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: metadata.virtualPrimaryKeys } : {}),
-            // A failed index load leaves rowIdentityResolved false (and uncached), but keys the
-            // columns already declare still identify rows. Preserved MySQL keys or a table that
+            automaticRowIdentifier,
+            ...(effectiveVirtualPrimaryKeys.length ? { virtualPrimaryKeys: effectiveVirtualPrimaryKeys } : {}),
+            // A failed index load leaves rowIdentityResolved false (and uncached) when
+            // no automatic key can be proven; preserved MySQL keys or a table that
             // was already resolved as keyless need no unique-index fallback to keep editing.
-            rowIdentityResolved: metadata.rowIdentityResolved !== false || primaryKeys.length > 0 || (preserveMysqlRowIdentity && metadata.columns.length > 0),
+            rowIdentityResolved: identityUnresolved ? false : metadata.rowIdentityResolved !== false || primaryKeys.length > 0 || (preserveMysqlRowIdentity && metadata.columns.length > 0),
           };
         })();
     const columns = loaded.columns;
@@ -336,6 +371,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       tableType: target.tableType,
       columns,
       primaryKeys,
+      automaticRowIdentifier: loaded.automaticRowIdentifier,
       ...(loaded.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: loaded.virtualPrimaryKeys } : {}),
     };
     if (loaded.rowIdentityResolved) {
@@ -455,6 +491,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
               toast(e?.message || String(e), 5000);
             });
         };
+        const previousTableMetaPending = tab.tableMetaPending === true;
         if (lifecycleStale || intent === "refresh" || intent === "row-identifier-change") {
           tab.tableMetaPending = true;
           console.info("[DBX][reloadData:metadata:await:start]", { traceId, elapsed: elapsed(), reason: intent === "refresh" ? "manual-refresh" : "lifecycle-stale", metadataAgeMs });
@@ -484,7 +521,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             // 手动刷新等待段只拉列（getColumns），不等 listIndexes：列投影决定
             // 本次 SELECT 的正确性；主键/索引用旧值与新列求交，PK 名不进 SQL
             // 文本（仅作大值预览保护集合），查询本身不受索引元数据延迟影响。
-            const rebuilt = await refreshDataTabTableMeta(tab, { force: intent === "refresh" || lifecycleStale, columnsOnly: intent === "refresh" && !lifecycleStale && hasRealTableMetaColumns, trace: { traceId, elapsed } });
+            const rebuilt = await refreshDataTabTableMeta(tab, {
+              force: intent === "refresh" || lifecycleStale,
+              columnsOnly: intent === "refresh" && !lifecycleStale && hasRealTableMetaColumns,
+              previousIdentityPending: previousTableMetaPending,
+              trace: { traceId, elapsed },
+            });
             console.info("[DBX][reloadData:metadata:await:done]", { traceId, elapsed: elapsed(), rebuilt });
             if (!rebuilt) {
               stopPreparing();

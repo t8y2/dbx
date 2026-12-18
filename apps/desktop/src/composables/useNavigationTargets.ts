@@ -1,6 +1,6 @@
 import * as api from "@/lib/backend/api";
 import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { invalidateTableMetadataCache, loadTableMetadata } from "@/lib/metadata/tableMetadataCache";
+import { invalidateTableMetadataCache, loadTableMetadata, tableMetadataHasUnresolvedRowIdentity } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, canReuseActiveMongoTab, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import { isNoSnapshotErrorResult, isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/lib/table/tableSelectSql";
@@ -279,15 +279,21 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const sql = await buildTableSelectSql(tableSelectSqlOptions);
     if (!isPreparationCurrent() || !isCurrentGeneration()) return;
     queryStore.updateSql(tabId, sql);
-    queryStore.setTableMeta(tabId, {
-      schema: tableSchema,
-      catalog: target.catalog,
-      database: target.database,
-      tableName: target.tableName,
-      tableType: targetTableType,
-      columns: eagerColumns,
-      primaryKeys: eagerPrimaryKeys,
-    });
+    queryStore.setTableMeta(
+      tabId,
+      {
+        schema: tableSchema,
+        catalog: target.catalog,
+        database: target.database,
+        tableName: target.tableName,
+        tableType: targetTableType,
+        columns: eagerColumns,
+        primaryKeys: eagerPrimaryKeys,
+        automaticRowIdentifier: eagerMetadata?.metadata.automaticRowIdentifier ?? eagerPrimaryKeys,
+        ...(eagerMetadata?.metadata.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: eagerMetadata.metadata.virtualPrimaryKeys } : {}),
+      },
+      { rowIdentityPending: !!eagerMetadata && tableMetadataHasUnresolvedRowIdentity(eagerMetadata.metadata) },
+    );
     firstExecuteStarted = true;
     // 取消计数快照：isCancelling 是瞬态的（取消失败/查询先完成会被清掉），
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"
@@ -379,16 +385,22 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       // 不得解除新目标的 pending
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
       const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, targetTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
-      queryStore.setTableMeta(tabId, {
-        schema: tableSchema,
-        catalog: target.catalog,
-        database: target.database,
-        tableName: target.tableName,
-        tableType: targetTableType,
-        columns,
-        primaryKeys,
-        ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
-      });
+      queryStore.setTableMeta(
+        tabId,
+        {
+          schema: tableSchema,
+          catalog: target.catalog,
+          database: target.database,
+          tableName: target.tableName,
+          tableType: targetTableType,
+          columns,
+          primaryKeys,
+          automaticRowIdentifier: metadata.automaticRowIdentifier ?? primaryKeys,
+          ...(metadata.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: metadata.virtualPrimaryKeys } : {}),
+          ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
+        },
+        { rowIdentityPending: tableMetadataHasUnresolvedRowIdentity(metadata) },
+      );
       if (!fellBackToLimitZero && !firstQueryFailed && ((useRowId && !eagerIncludeRowId) || config.db_type === "tdengine")) {
         const postMetaSqlOptions = {
           databaseType: effectiveDbType,
@@ -534,7 +546,7 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
     }
     const matchingDataTabs = queryStore.tabs.filter((tab) => tab.mode === "data" && tab.connectionId === context.connectionId && tab.database === context.database && tab.tableMeta?.tableName === context.tableName && (tab.schema || tab.tableMeta.schema || "") === (context.schema || ""));
     // 同一 catalog 只强制加载一次，结果分发给全部匹配 tab
-    const loadedByCatalog = new Map<string, { columns: ColumnInfo[]; primaryKeys: string[] }>();
+    const loadedByCatalog = new Map<string, { columns: ColumnInfo[]; primaryKeys: string[]; automaticRowIdentifier?: string[]; virtualPrimaryKeys?: string[] }>();
     for (const tab of matchingDataTabs) {
       try {
         const connection = connectionStore.getConfig(tab.connectionId);
@@ -567,12 +579,18 @@ export function useNavigationTargets(dialogs: { showFieldLineageDialog: { value:
         const currentTab = queryStore.tabs.find((item) => item.id === tab.id);
         if (connectionStore.metadataGenerationFor(tab.connectionId, tab.database) !== metadataGenerationAtStart) continue;
         if (!canApplyDataTabMetadata(currentTab, capturedTarget)) continue;
-        queryStore.setTableMeta(tab.id, {
-          ...capturedMeta,
-          schema: capturedSchema,
-          columns: metadata.columns,
-          primaryKeys: metadata.primaryKeys,
-        });
+        queryStore.setTableMeta(
+          tab.id,
+          {
+            ...capturedMeta,
+            schema: capturedSchema,
+            columns: metadata.columns,
+            primaryKeys: metadata.primaryKeys,
+            automaticRowIdentifier: metadata.automaticRowIdentifier ?? metadata.primaryKeys,
+            virtualPrimaryKeys: metadata.virtualPrimaryKeys?.length ? metadata.virtualPrimaryKeys : undefined,
+          },
+          { rowIdentityPending: tableMetadataHasUnresolvedRowIdentity(metadata) },
+        );
         if (tab.id === queryStore.activeTabId) await reloadData();
       } catch (e: any) {
         toast(e?.message || String(e), 5000);

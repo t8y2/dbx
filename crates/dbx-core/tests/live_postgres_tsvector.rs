@@ -62,6 +62,7 @@ async fn postgres_tsvector_generated_columns_are_readable_and_omitted_from_inser
     assert!(search_vector.extra.as_deref().unwrap_or_default().contains("generated always as"));
 
     let table_meta = DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some(schema.clone()),

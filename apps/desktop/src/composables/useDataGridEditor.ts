@@ -126,12 +126,19 @@ export interface UseDataGridEditorOptions {
   tableMeta: ComputedRef<
     | {
         schema?: string;
+        database?: string;
+        catalog?: string;
+        tableType?: string;
         tableName: string;
         columns: ColumnInfo[];
         primaryKeys: string[];
+        automaticRowIdentifier?: string[];
+        virtualPrimaryKeys?: string[];
       }
     | undefined
   >;
+  /** Reject a save when another tab changed the table's virtual unique key configuration. */
+  checkStaleVirtualRowIdentifier?: ComputedRef<(() => string | undefined) | undefined>;
   sourceColumns?: ComputedRef<Array<string | undefined> | undefined>;
   joinedWriteTargets?: ComputedRef<import("@/types/database").QueryTab["queryWriteTargets"]>;
   readonlyColumnIndexes?: ComputedRef<ReadonlySet<number> | undefined>;
@@ -422,6 +429,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     connectionId,
     database,
     tableMeta,
+    checkStaleVirtualRowIdentifier = computed(() => undefined),
     sourceColumns = computed(() => undefined),
     joinedWriteTargets = computed(() => undefined),
     readonlyColumnIndexes = computed(() => undefined),
@@ -2571,6 +2579,11 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     }
 
     saveError.value = "";
+    const staleRowIdentifierError = checkStaleVirtualRowIdentifier.value?.();
+    if (staleRowIdentifierError) {
+      saveError.value = staleRowIdentifierError;
+      return null;
+    }
     const connection = connectionStore.getConfig(connectionId.value);
     if (!(await ensureReadOnlyWriteAccess({ connection, sql: statement, source: i18n.global.t("readOnlyUnlock.sourceDataEditor") }))) return null;
     const productionAssessment = assessProductionSql(statement, connection, database.value);
@@ -2583,6 +2596,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         source: i18n.global.t("readOnlyUnlock.sourceDataEditor"),
       });
       if (!confirmed) return null;
+    }
+    // Confirmation may wait on user input while another tab rewrites the
+    // virtual row identifier; never dispatch with predicates rendered earlier.
+    const lateStaleRowIdentifierError = checkStaleVirtualRowIdentifier.value?.();
+    if (lateStaleRowIdentifierError) {
+      saveError.value = lateStaleRowIdentifierError;
+      return null;
     }
 
     const execution: ConditionalUpdateExecution = {
@@ -2712,6 +2732,11 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     }
     saveError.value = "";
     previewValidationMessage.value = "";
+    const staleRowIdentifierError = checkStaleVirtualRowIdentifier.value?.();
+    if (staleRowIdentifierError) {
+      saveError.value = staleRowIdentifierError;
+      return;
+    }
     clearScrollSnapshotTimer();
     setLocalSaveBusy(true);
     const saveRecord = beginPendingSave();
@@ -2758,6 +2783,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
           await finishInterruptedSaveChanges(snapshot, saveRecord);
           return;
         }
+      }
+      // Preview and confirmation await user/async work; re-check before the
+      // custom save reads the grid's configured virtual identifier.
+      const lateStaleRowIdentifierError = checkStaleVirtualRowIdentifier.value?.();
+      if (lateStaleRowIdentifierError) {
+        saveError.value = lateStaleRowIdentifierError;
+        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        return;
       }
       try {
         await customHandler.save(customChanges);
@@ -2889,7 +2922,12 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         return;
       }
     }
-    if (!editable.value || saveTarget !== tableMeta.value) {
+    // SQL preparation and confirmations can suspend long enough for another tab
+    // to change the virtual row identifier. The statements above were built from
+    // the old metadata, so discard them and keep the pending edits for a retry.
+    const lateStaleRowIdentifierError = checkStaleVirtualRowIdentifier.value?.();
+    if (!editable.value || saveTarget !== tableMeta.value || lateStaleRowIdentifierError) {
+      if (lateStaleRowIdentifierError) saveError.value = lateStaleRowIdentifierError;
       await finishInterruptedSaveChanges(snapshot, saveRecord);
       return;
     }

@@ -231,6 +231,9 @@ fn estimated_table_meta_bytes(table_meta: Option<&crate::data_grid_sql::DataGrid
     for primary_key in &table_meta.primary_keys {
         size = size.saturating_add(primary_key.len());
     }
+    for primary_key in table_meta.automatic_row_identifier.as_deref().unwrap_or_default() {
+        size = size.saturating_add(primary_key.len());
+    }
     for column in table_meta.columns.as_deref().unwrap_or_default() {
         size = size
             .saturating_add(column.name.len())

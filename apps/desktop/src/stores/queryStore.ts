@@ -109,9 +109,18 @@ import { csvNullLiteralForMode, queryResultCsvNullLiteral } from "@/lib/export/c
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import { tableOpenPageLimit } from "@/lib/table/tableOpenPageLimit";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
-import { getCachedTableMetadata, loadTableColumns, loadTableIndexes, loadTableMetadata, loadTableMetadataForExport, tableMetadataToDataTabMeta, updateCachedTableMetadataType, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { getCachedTableMetadata, loadTableColumns, loadTableIndexes, loadTableMetadata, loadTableMetadataForExport, tableMetadataHasUnresolvedRowIdentity, tableMetadataToDataTabMeta, updateCachedTableMetadataType, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { resolveCapturedLegacyLargeValueCells, type CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
-import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
+import {
+  applyVirtualRowIdentifier,
+  declaredRowIdentifierColumns,
+  effectiveVirtualRowIdentifierColumns,
+  pruneUnresolvableVirtualRowIdentifier,
+  readStoredVirtualRowIdentifier,
+  readVirtualRowIdentifier,
+  snapshotStoredVirtualRowIdentifierFrom,
+  virtualRowIdentifierScopeResolutionForColumns,
+} from "@/lib/table/virtualRowIdentifier";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
@@ -303,6 +312,7 @@ function snapshotClosedTab(tab: QueryTab): QueryTab {
           ...tab.tableMeta,
           columns: [...tab.tableMeta.columns],
           primaryKeys: [...tab.tableMeta.primaryKeys],
+          ...(tab.tableMeta.automaticRowIdentifier ? { automaticRowIdentifier: [...tab.tableMeta.automaticRowIdentifier] } : {}),
           ...(tab.tableMeta.virtualPrimaryKeys ? { virtualPrimaryKeys: [...tab.tableMeta.virtualPrimaryKeys] } : {}),
         }
       : undefined,
@@ -6248,6 +6258,7 @@ export const useQueryStore = defineStore("query", () => {
             ...original.tableMeta,
             columns: [...original.tableMeta.columns],
             primaryKeys: [...original.tableMeta.primaryKeys],
+            ...(original.tableMeta.automaticRowIdentifier ? { automaticRowIdentifier: [...original.tableMeta.automaticRowIdentifier] } : {}),
             ...(original.tableMeta.virtualPrimaryKeys ? { virtualPrimaryKeys: [...original.tableMeta.virtualPrimaryKeys] } : {}),
           }
         : undefined,
@@ -6521,7 +6532,9 @@ export const useQueryStore = defineStore("query", () => {
         if (connStore.metadataGenerationFor(tab.connectionId, tab.database) !== metadataGenerationAtStart) return false;
         const current = tabs.value.find((candidate) => candidate.id === id);
         if (!current || current.executionId !== refreshPreparationId) return false;
-        setTableMeta(tab.id, tableMetadataToDataTabMeta(reloadedMetadata.metadata, { schema: tableMeta.schema }));
+        setTableMeta(tab.id, tableMetadataToDataTabMeta(reloadedMetadata.metadata, { schema: tableMeta.schema }), {
+          rowIdentityPending: tableMetadataHasUnresolvedRowIdentity(reloadedMetadata.metadata),
+        });
         tableMeta = tableMetaForDataTab(tab) ?? tableMeta;
       }
 
@@ -7963,7 +7976,10 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function groupedByExactlyOneSourcePrimaryKey(loaded: LoadedEditableSource, groupByRefs: Array<QueryResultSourceColumnRef | undefined>): boolean {
-    const primaryKeys = loaded.tableMeta.primaryKeys;
+    // Only declared physical/automatic keys prove one physical row per group.
+    // Virtual keys are extra predicates for already-identified rows; grouping a
+    // keyless table by a virtual column must stay read-only.
+    const primaryKeys = loaded.tableMeta.automaticRowIdentifier ?? [];
     if (!primaryKeys.length || groupByRefs.length !== primaryKeys.length) return false;
     const groupedColumns = groupByRefs.flatMap((ref) => (ref?.sourceKey === loaded.source.key ? [ref.sourceColumn] : []));
     return groupedColumns.length === primaryKeys.length && new Set(groupedColumns).size === primaryKeys.length && primaryKeys.every((primaryKey) => groupedColumns.includes(primaryKey));
@@ -8201,6 +8217,7 @@ export const useQueryStore = defineStore("query", () => {
         tableType: metadata.tableType,
         columns: metadata.columns,
         primaryKeys: metadata.primaryKeys,
+        automaticRowIdentifier: metadata.automaticRowIdentifier ?? metadata.primaryKeys,
         ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
         ...(metadata.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: metadata.virtualPrimaryKeys } : {}),
       },
@@ -8210,6 +8227,27 @@ export const useQueryStore = defineStore("query", () => {
   function loadedEditableSourceFromColumns(target: EditableSourceMetadataTarget, loadedColumns: Awaited<ReturnType<typeof loadTableColumns>>): LoadedEditableSource {
     const usesReportedSchema = target.request.databaseType === "vastbase" || target.request.databaseType === "kingbase";
     const writeSchema = usesReportedSchema && !target.writeSchema ? loadedColumns.schema : target.writeSchema;
+    // Query-result targets request an unqualified schema, while the table-data
+    // tab saves under the relation's real namespace. Resolve the storage scope the
+    // same way every other surface does, or the appended predicates are dropped.
+    const scopeResolution = virtualRowIdentifierScopeResolutionForColumns({ db_type: target.request.databaseType as DatabaseType, driver_profile: target.request.driverProfile }, target.request, loadedColumns.columns);
+    const virtualScope = scopeResolution.scope;
+    // The snapshot ships with the actual `getColumns` fetch: a caller that joined
+    // an in-flight request must not compare columns against a key saved after
+    // that fetch started, or it would delete the newer configuration (R3-B1).
+    // Prune only the confirmed canonical scope; raw unqualified scopes may be
+    // legacy keys shared by same-named tables in other schemas.
+    if (loadedColumns.virtualRowIdentifierStorageSnapshot !== undefined && scopeResolution.confirmed) {
+      const expectedSnapshot = snapshotStoredVirtualRowIdentifierFrom(loadedColumns.virtualRowIdentifierStorageSnapshot, virtualScope);
+      pruneUnresolvableVirtualRowIdentifier(virtualScope, loadedColumns.columns, expectedSnapshot);
+    }
+    // MySQL getColumns already marks declared primary-key columns. Keep the
+    // columns-only path free of index discovery while allowing grouped
+    // results to prove that one physical row is uniquely identifiable.
+    const declaredPrimaryKeys = target.request.databaseType === "mysql" && target.request.driverProfile === "mysql" ? loadedColumns.columns.filter((column) => column.is_primary_key).map((column) => column.name) : [];
+    const storedVirtualPrimaryKeys = scopeResolution.confirmed ? readVirtualRowIdentifier(virtualScope, loadedColumns.columns) : [];
+    const virtualPrimaryKeys = effectiveVirtualRowIdentifierColumns(declaredPrimaryKeys, storedVirtualPrimaryKeys, target.request.databaseType as DatabaseType, loadedColumns.tableType);
+    const primaryKeys = applyVirtualRowIdentifier(declaredPrimaryKeys, virtualPrimaryKeys, loadedColumns.columns, target.request.databaseType as DatabaseType, loadedColumns.tableType);
     return {
       source: target.source,
       analysis: target.analysis,
@@ -8220,10 +8258,9 @@ export const useQueryStore = defineStore("query", () => {
         tableName: target.request.tableName,
         tableType: loadedColumns.tableType,
         columns: loadedColumns.columns,
-        // MySQL getColumns already marks declared primary-key columns. Keep the
-        // columns-only path free of index discovery while allowing grouped
-        // results to prove that one physical row is uniquely identifiable.
-        primaryKeys: target.request.databaseType === "mysql" && target.request.driverProfile === "mysql" ? loadedColumns.columns.filter((column) => column.is_primary_key).map((column) => column.name) : [],
+        primaryKeys,
+        automaticRowIdentifier: declaredPrimaryKeys,
+        ...(virtualPrimaryKeys.length ? { virtualPrimaryKeys } : {}),
       },
     };
   }
@@ -8383,7 +8420,13 @@ export const useQueryStore = defineStore("query", () => {
           )
         : missingPrimaryKeysForSource(databaseType, primaryKeys, metadataAnalysis, loaded.source.key);
     if (missingPrimaryKeys.length === 0) return unchanged;
-    const primaryKeySet = new Set(primaryKeys);
+    // The projection must stay writable when it only returns an appended virtual
+    // predicate column: `SELECT email` on a PK `id` table with virtual `email`
+    // is editable once the hidden physical key is injected, so the "is this a
+    // key column" test uses the declared physical identifier rather than the
+    // effective (automatic + virtual) predicate list. Keyless virtual-only and
+    // synthetic locator cases fall back to the effective keys unchanged.
+    const primaryKeySet = new Set(declaredPrimaryKeys.length > 0 ? declaredPrimaryKeys : primaryKeys);
     const hasWritableProjection = metadataAnalysis.selectStar ? loaded.tableMeta.columns.some((column) => !primaryKeySet.has(column.name)) : metadataAnalysis.columns.some((column) => column.sourceName && column.sourceKey === loaded.source.key && !primaryKeySet.has(column.sourceName));
     if (!hasWritableProjection) return unchanged;
 
@@ -8524,7 +8567,11 @@ export const useQueryStore = defineStore("query", () => {
       // the object is a base table because views cannot select ROWID / tableoid+ctid+xmin.
       if (syntheticRowId && !(await resolveOracleRowIdSafety(tab, loaded, databaseType))) return unchanged;
       const effectivePrimaryKeys = postgresCtidRowId ? [DBX_ROWID_COLUMN] : primaryKeys;
-      const declaredPrimaryKeys = syntheticRowId ? [] : primaryKeys;
+      // Only the physical/automatic identifier counts as a "declared" key: the
+      // effective list may also carry appended virtual predicate columns, and a
+      // projection returning just such a column is still editable once the hidden
+      // physical key is injected.
+      const declaredPrimaryKeys = syntheticRowId ? [] : declaredRowIdentifierColumns(loaded.tableMeta);
       const preparation = buildHiddenPrimaryKeyPreparation(tab, sql, databaseType, loaded, effectivePrimaryKeys, declaredPrimaryKeys, traceId, elapsed);
       if (postgresCtidRowId && preparation.hiddenPrimaryKeys.length > 0) {
         // PostgreSQL-compatible engines without system-column support (Hologres rejects
@@ -8643,9 +8690,9 @@ export const useQueryStore = defineStore("query", () => {
             const column = loaded.tableMeta.columns.find((candidate) => candidate.name === ref.sourceColumn);
             return column && !mysqlColumnIsGenerated(column) ? ref.sourceColumn : undefined;
           });
-          const primaryKeySet = new Set(loaded.tableMeta.primaryKeys);
+          const declaredPhysicalPrimaryKeys = new Set(loaded.tableMeta.automaticRowIdentifier ?? []);
           const hasCompletePrimaryKey = loaded.tableMeta.primaryKeys.length > 0 && loaded.tableMeta.primaryKeys.every((primaryKey) => sourceColumns.includes(primaryKey));
-          const editableSourceColumnCount = sourceColumns.filter((column) => column && !primaryKeySet.has(column)).length;
+          const editableSourceColumnCount = sourceColumns.filter((column) => column && !declaredPhysicalPrimaryKeys.has(column)).length;
           const hasExactPrimaryKeyGrouping = groupedByExactlyOneSourcePrimaryKey(loaded, groupByRefs);
           return { ...loaded, sourceColumns, isRootSource: loaded.source.key === sources[0]!.key, hasCompletePrimaryKey, hasExactPrimaryKeyGrouping, editableSourceColumnCount };
         })
@@ -8763,7 +8810,7 @@ export const useQueryStore = defineStore("query", () => {
           const sourceColumns = sourceColumnsForResult(metadataAnalysis, tab.result!.columns, loaded.source.key, dbType as DatabaseType, primaryKeys);
           const primaryKeysPresent = primaryKeysPresentForSource(dbType, primaryKeys, tab.result!.columns, metadataAnalysis, loaded.source.key, loaded.tableMeta.columns);
           const keylessAllowed = sources.length === 1 && canUseQueryKeylessRowPredicate(dbType as DatabaseType, loaded);
-          const primaryKeySet = new Set(primaryKeys);
+          const primaryKeySet = new Set(declaredRowIdentifierColumns(loaded.tableMeta));
           const editableSourceColumnCount = (sourceColumns ?? []).filter((column) => column && !primaryKeySet.has(column)).length;
           return {
             ...loaded,
@@ -11770,8 +11817,11 @@ export const useQueryStore = defineStore("query", () => {
       tab.tableMeta.catalog === target.request.catalog
         ? cloneTabDraft(tab.tableMeta)
         : undefined;
-    const virtualColumns = analysis.selectStar ? snapshot.columns.map((name) => ({ name })) : analysis.columns.flatMap((column) => (column.sourceName ? [{ name: column.sourceName }] : []));
-    const virtualPrimaryKeys = loadVirtualRowIdentifier(target.request, virtualColumns);
+    // Only qualified sources reach this point, so the canonical scope resolves
+    // from the request's own schema; read through the shared resolver anyway so
+    // export and grid saves agree on one storage key.
+    const scopeResolution = virtualRowIdentifierScopeResolutionForColumns(connection, target.request);
+    const virtualPrimaryKeys = scopeResolution.confirmed ? readStoredVirtualRowIdentifier(scopeResolution.scope) : [];
     const settings = { ...settingsStore.editorSettings };
     const rowIdUnsupported = rowIdLocatorUnsupported(source.connectionId, rowIdLocatorTableKey(source.connectionId, target.request.database, target.request.schema, target.request.catalog, target.request.tableName));
     const cells = snapshot.large_value_cells?.filter((cell) => !cell.value_ref) ?? [];

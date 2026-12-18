@@ -247,6 +247,7 @@ mod tests {
             identifier_quote: None,
             server_version: None,
             table_meta: DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("dbx_edit_preview".to_string()),

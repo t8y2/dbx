@@ -39,6 +39,7 @@ fn temporal_insert_request() -> DataGridExtractRequest {
     native.selected_column_indexes = vec![0, 1, 2];
     native.rows = vec![vec![json!("2022-08-25T09:58:43Z"), json!("it's text"), json!(42)]];
     native.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("APP".into()),
@@ -224,6 +225,7 @@ fn sql_insert_quote_opt_out_keeps_required_delimiters_and_namespaces() {
             request.selected_column_indexes = vec![0];
             request.rows = vec![vec![json!(1)]];
             request.table_meta = Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: None,
                 schema: Some("APP".into()),
@@ -252,6 +254,7 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
                 let mut request = request(extractor);
                 request.database_type = Some(DatabaseType::SapHana);
                 request.table_meta = Some(DataGridTableMeta {
+                    automatic_row_identifier: None,
                     catalog: None,
                     database: None,
                     schema: Some("APP".to_string()),
@@ -428,6 +431,7 @@ fn insert_database_name_option_handles_engine_namespaces() {
                 let mut request = request(DataGridExtractorId::SqlInserts);
                 request.database_type = Some(database_type);
                 request.table_meta = Some(DataGridTableMeta {
+                    automatic_row_identifier: None,
                     catalog: catalog.map(str::to_owned),
                     database: Some("app".to_owned()),
                     schema: Some(schema.to_owned()),
@@ -477,6 +481,7 @@ fn insert_database_name_option_uses_database_when_schema_is_absent() {
                     let mut request = request(DataGridExtractorId::SqlInserts);
                     request.database_type = Some(database_type);
                     request.table_meta = Some(DataGridTableMeta {
+                        automatic_row_identifier: None,
                         catalog: None,
                         database: database.map(str::to_owned),
                         schema: schema.map(str::to_owned),
@@ -505,6 +510,7 @@ fn postgres_insert_can_omit_schema_namespace() {
             let mut request = request(DataGridExtractorId::SqlInserts);
             request.database_type = Some(DatabaseType::Postgres);
             request.table_meta = Some(DataGridTableMeta {
+                automatic_row_identifier: None,
                 catalog: None,
                 database: Some("app".to_owned()),
                 schema: schema.map(str::to_owned),
@@ -1034,6 +1040,7 @@ fn sql_in_list_honors_kingbase_bit_literals() {
     request.columns = vec![column("flag", 0)];
     request.selected_column_indexes = vec![0];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1082,6 +1089,7 @@ fn avoids_collisions_between_generated_and_existing_json_column_suffixes() {
 fn builds_updates_with_hidden_primary_keys_and_selected_columns() {
     let mut request = request(DataGridExtractorId::SqlUpdates);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -1123,6 +1131,7 @@ fn sql_updates_keep_legacy_case_insensitive_primary_key_resolution() {
     request.selected_column_indexes = vec![1, 2];
     request.rows = vec![vec![json!(1), json!(99), json!("Ada")]];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1167,6 +1176,7 @@ fn sql_updates_keep_legacy_case_insensitive_primary_key_resolution() {
 #[test]
 fn sql_copy_honors_kingbase_mysql_compat_connection_identifier_quote() {
     let table_meta = DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("audit-schema".to_string()),
@@ -1220,6 +1230,7 @@ fn sql_update_computed_column_option_matches_the_frontend_capability() {
     request.columns[1].source_name = Some("search_text".to_string());
     request.selected_column_indexes = vec![1];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1261,6 +1272,7 @@ fn rejects_null_primary_keys_fail_fast() {
     request.rows[0][0] = Value::Null;
     request.selected_column_indexes = vec![1];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1466,6 +1478,7 @@ fn builds_null_safe_where_clause_predicates() {
 fn builds_select_for_one_explicit_cell() {
     let mut request = request(DataGridExtractorId::SqlSelect);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -1485,6 +1498,7 @@ fn builds_select_for_one_explicit_cell() {
 fn select_row_uses_complete_identity_including_hidden_columns() {
     let mut request = request(DataGridExtractorId::SqlSelect);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1507,6 +1521,7 @@ fn select_row_falls_back_to_all_columns_without_usable_identity() {
     for primary_keys in [Vec::new(), vec!["id".to_string()]] {
         let mut request = request(DataGridExtractorId::SqlSelect);
         request.table_meta = Some(DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: None,
             schema: None,
@@ -1530,6 +1545,7 @@ fn select_cells_joins_multiple_columns_and_rows() {
     // builder, matching "Copy as WHERE clause" for the same selection.
     let mut request = request(DataGridExtractorId::SqlSelect);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1554,6 +1570,7 @@ fn select_rejects_ambiguous_selection_and_missing_target() {
 
     let mut request = request(DataGridExtractorId::SqlSelect);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1579,6 +1596,7 @@ fn where_clause_applies_mysql_json_cast() {
     request.selected_column_indexes = vec![1];
     request.rows = vec![vec![json!(1), json!("{\"k\":1}")]];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1632,6 +1650,7 @@ fn select_cells_falls_back_to_display_name_like_where_clause() {
     // identical selection.
     let mut request = request(DataGridExtractorId::SqlSelect);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1679,6 +1698,7 @@ fn build_data_grid_copy_update_statements_returns_empty_for_mongodb() {
         database_type: Some(DatabaseType::MongoDb),
         identifier_quote: None,
         table_meta: DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: None,
             schema: None,
@@ -1724,6 +1744,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
         table_meta: Some(DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: Some("test_db".to_string()),
             schema: Some("dbo".to_string()),
@@ -1798,6 +1819,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
         table_meta: Some(DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: Some("test_db".to_string()),
             schema: Some("dbo".to_string()),
@@ -1877,6 +1899,7 @@ fn sql_insert_skips_generated_and_computed_columns() {
     request.selected_column_indexes = vec![0, 1, 2];
     request.rows = vec![vec![json!(7), json!("Ada"), json!("generated")]];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1938,6 +1961,7 @@ fn sql_insert_skips_generated_and_computed_columns() {
 fn sql_insert_keeps_autoincrement_primary_key_by_default() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -1976,6 +2000,7 @@ fn sql_insert_keeps_autoincrement_primary_key_by_default() {
 fn sql_insert_honors_primary_key_exclusion_and_row_by_row_mode() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -2019,6 +2044,7 @@ fn sql_insert_primary_key_exclusion_omits_postgres_serial_key() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.database_type = Some(DatabaseType::Postgres);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -2058,6 +2084,7 @@ fn sql_insert_primary_key_exclusion_omits_postgres_serial_key() {
 fn sql_insert_generated_primary_key_exclusion_keeps_manual_composite_key_members() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2108,6 +2135,7 @@ fn sql_insert_generated_primary_key_exclusion_keeps_manual_composite_key_members
 fn sql_insert_all_primary_key_mode_excludes_manual_composite_key_members() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2159,6 +2187,7 @@ fn sql_insert_primary_key_exclusion_matches_unique_case_insensitive_mysql_primar
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.database_type = Some(DatabaseType::Mysql);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2201,6 +2230,7 @@ fn sql_insert_preserves_case_insensitive_mysql_identity_primary_key_columns() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.database_type = Some(DatabaseType::Mysql);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2230,6 +2260,7 @@ fn sql_insert_preserves_case_insensitive_mysql_identity_primary_key_columns() {
 fn sql_insert_primary_key_exclusion_preserves_case_distinct_postgres_columns() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -2280,6 +2311,7 @@ fn sql_insert_primary_key_exclusion_preserves_case_distinct_postgres_columns() {
 fn sql_insert_primary_key_exclusion_uses_exact_postgres_names_with_incomplete_metadata() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2310,6 +2342,7 @@ fn sql_insert_primary_key_exclusion_uses_exact_postgres_names_with_incomplete_me
 fn sql_insert_uses_exact_column_metadata_for_case_distinct_identity_columns() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2458,6 +2491,7 @@ fn sql_updates_require_table_primary_key_and_writable_columns() {
 
     let mut missing_primary_key = request(DataGridExtractorId::SqlUpdates);
     missing_primary_key.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2473,6 +2507,7 @@ fn sql_updates_require_table_primary_key_and_writable_columns() {
     let mut primary_key_only = request(DataGridExtractorId::SqlUpdates);
     primary_key_only.selected_column_indexes = vec![0];
     primary_key_only.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2505,6 +2540,7 @@ fn sql_copy_reports_selected_opaque_aggregate_states_before_generic_builder_erro
         request.selected_column_indexes = vec![0];
         request.rows = vec![vec![json!("0x00ff")]];
         request.table_meta = Some(DataGridTableMeta {
+            automatic_row_identifier: None,
             catalog: None,
             database: None,
             schema: None,
@@ -2690,6 +2726,7 @@ fn rejects_estimated_oversized_sql_before_building_the_statement() {
 fn builds_deletes_inserts_merged_mode() {
     let mut request = request(DataGridExtractorId::SqlDeletesInserts);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -2727,6 +2764,7 @@ fn builds_deletes_inserts_merged_mode() {
 fn builds_deletes_only() {
     let mut request = request(DataGridExtractorId::SqlDeletes);
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -2765,6 +2803,7 @@ fn builds_deletes_inserts_row_by_row_mode() {
     let mut request = request(DataGridExtractorId::SqlDeletesInserts);
     request.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::RowByRow;
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: Some("public".to_string()),
@@ -2805,6 +2844,7 @@ fn builds_deletes_inserts_with_composite_primary_key() {
     request.selected_column_indexes = vec![0, 1, 2];
     request.rows = vec![vec![json!(10), json!(1), json!("admin")], vec![json!(10), json!(2), json!("member")]];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2854,6 +2894,7 @@ fn builds_deletes_inserts_with_hidden_primary_keys() {
     // User only selected the "name" column (col 1), not "id" (col 0)
     request.selected_column_indexes = vec![1];
     request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2897,6 +2938,7 @@ fn deletes_inserts_requires_table_meta_and_primary_key() {
 
     let mut missing_pk = request(DataGridExtractorId::SqlDeletesInserts);
     missing_pk.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2912,6 +2954,7 @@ fn deletes_inserts_requires_table_meta_and_primary_key() {
     let mut null_pk = request(DataGridExtractorId::SqlDeletesInserts);
     null_pk.rows = vec![vec![serde_json::Value::Null, json!("Ada")]];
     null_pk.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2927,6 +2970,7 @@ fn deletes_inserts_requires_table_meta_and_primary_key() {
     let mut nosql = request(DataGridExtractorId::SqlDeletesInserts);
     nosql.database_type = Some(DatabaseType::MongoDb);
     nosql.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: None,
         catalog: None,
         database: None,
         schema: None,
@@ -2980,4 +3024,104 @@ fn sql_insert_replace_into_mysql_and_dialect_gate() {
     let result = extract_data_grid_selection(request).unwrap();
     assert!(result.text.contains("INSERT INTO"), "deletes-inserts must stay INSERT: {}", result.text);
     assert!(!result.text.contains("REPLACE INTO"), "deletes-inserts must never emit REPLACE: {}", result.text);
+}
+
+#[test]
+fn sql_updates_use_virtual_unique_key_as_extra_predicate() {
+    let mut request = request(DataGridExtractorId::SqlUpdates);
+    request.columns = vec![column("id", 0), column("email", 1), column("name", 2)];
+    request.selected_column_indexes = vec![2];
+    request.rows = vec![vec![json!(1), json!("a@x"), json!("Ada")]];
+    request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: Some(vec!["id".to_string()]),
+        catalog: None,
+        database: None,
+        schema: Some("public".to_string()),
+        table_name: "users".to_string(),
+        primary_keys: vec!["id".to_string(), "email".to_string()],
+        columns: Some(vec![
+            DataGridColumnInfo {
+                name: "id".to_string(),
+                data_type: "int".to_string(),
+                is_nullable: false,
+                is_primary_key: true,
+                column_default: None,
+                extra: None,
+                collation: None,
+            },
+            DataGridColumnInfo {
+                name: "email".to_string(),
+                data_type: "text".to_string(),
+                is_nullable: false,
+                is_primary_key: false,
+                column_default: None,
+                extra: None,
+                collation: None,
+            },
+            DataGridColumnInfo {
+                name: "name".to_string(),
+                data_type: "text".to_string(),
+                is_nullable: false,
+                is_primary_key: false,
+                column_default: None,
+                extra: None,
+                collation: None,
+            },
+        ]),
+    });
+
+    let result = extract_data_grid_selection(request).expect("SQL Updates extraction");
+
+    assert_eq!(result.text, "UPDATE \"public\".\"users\" SET \"name\" = 'Ada' WHERE \"id\" = 1 AND \"email\" = 'a@x';");
+}
+
+#[test]
+fn sql_insert_excludes_only_physical_keys_when_virtual_unique_key_is_configured() {
+    let mut request = request(DataGridExtractorId::SqlInserts);
+    request.columns = vec![column("id", 0), column("email", 1), column("name", 2)];
+    request.selected_column_indexes = vec![0, 1, 2];
+    request.rows = vec![vec![json!(1), json!("a@x"), json!("Ada")]];
+    request.table_meta = Some(DataGridTableMeta {
+        automatic_row_identifier: Some(vec!["id".to_string()]),
+        catalog: None,
+        database: None,
+        schema: Some("public".to_string()),
+        table_name: "users".to_string(),
+        primary_keys: vec!["id".to_string(), "email".to_string()],
+        columns: Some(vec![
+            DataGridColumnInfo {
+                name: "id".to_string(),
+                data_type: "int".to_string(),
+                is_nullable: false,
+                is_primary_key: true,
+                column_default: None,
+                extra: None,
+                collation: None,
+            },
+            DataGridColumnInfo {
+                name: "email".to_string(),
+                data_type: "text".to_string(),
+                is_nullable: false,
+                is_primary_key: false,
+                column_default: None,
+                extra: None,
+                collation: None,
+            },
+            DataGridColumnInfo {
+                name: "name".to_string(),
+                data_type: "text".to_string(),
+                is_nullable: false,
+                is_primary_key: false,
+                column_default: None,
+                extra: None,
+                collation: None,
+            },
+        ]),
+    });
+    request.options.sql.primary_key_mode = crate::data_grid_sql::DataGridPrimaryKeyMode::ExcludeAll;
+
+    let result = extract_data_grid_selection(request).expect("SQL INSERT extraction");
+
+    assert_eq!(result.text, "INSERT INTO \"public\".\"users\" (\"email\", \"name\") VALUES ('a@x', 'Ada');");
+    assert_eq!(result.omitted_columns, vec!["id"]);
 }

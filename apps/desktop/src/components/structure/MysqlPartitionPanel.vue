@@ -23,7 +23,7 @@ const overview = ref<HTMLElement>();
 let epoch = 0;
 let disposed = false;
 let opener: HTMLElement | null = null;
-const columns = computed(() => props.options?.columns.filter((c) => !c.markedForDrop).map((c) => c.name) || snapshot.value?.dependencies.columns.map((c) => c.name) || []);
+const columns = computed(() => props.options?.columns.filter((c) => !c.markedForDrop) ?? snapshot.value?.dependencies.columns ?? []);
 const layout = computed(() => snapshot.value?.layout);
 const definition = computed(() => snapshot.value?.definition);
 const strategyLabel = computed(() => (definition.value ? keyLabel(definition.value.strategy) : `${layout.value?.method} (${layout.value?.expression ?? ""})`));

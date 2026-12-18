@@ -4,7 +4,10 @@ import { useI18n } from "vue-i18n";
 import { hashed, newItem, strategy, tuple, type Atom, type Definition, type Edit, type Method, type Strategy } from "@/lib/table/mysqlPartition";
 const { t } = useI18n();
 const edit = defineModel<Edit>({ required: true });
-defineProps<{ columns: string[] }>();
+defineProps<{ columns: { name: string; dataType: string }[] }>();
+function binaryBoundary(method: Method, dataType: string) {
+  return method.endsWith("_columns") && /^\s*(?:var)?binary\b/i.test(dataType);
+}
 const def = computed(() => edit.value.definition);
 const full = computed(() => ["create", "enable", "repartition"].includes(edit.value.kind));
 const methods: Method[] = ["range_columns", "list_columns", "range", "list", "hash", "key"];
@@ -78,7 +81,7 @@ function insert(at: number) {
         <button v-for="(col, n) in key.columns" :key="col" type="button" @click="updateColumns(key, n)">{{ n + 1 }} · {{ col }} ×</button>
         <select :aria-label="t('structureEditor.partitionKeyColumns')" @change="updateColumns(key, 0, $event)">
           <option value="">+ {{ t("structureEditor.partitionKeyColumns") }}</option>
-          <option v-for="col in columns" :key="col" :disabled="key.columns.includes(col)" :value="col">{{ col }}</option>
+          <option v-for="col in columns" :key="col.name" :disabled="key.columns.includes(col.name) || binaryBoundary(key.method, col.dataType)" :value="col.name">{{ col.name }}{{ binaryBoundary(key.method, col.dataType) ? ` (${col.dataType})` : "" }}</option>
         </select>
         <span v-if="key.method === 'key' && !key.columns.length">KEY()</span>
       </div>

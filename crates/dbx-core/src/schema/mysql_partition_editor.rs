@@ -72,7 +72,11 @@ fn native(config: &ConnectionConfig) -> Result<(), String> {
     Ok(())
 }
 
-async fn load(state: &AppState, target: &Target) -> Result<(ConnectionConfig, PartitionCatalog, u64), String> {
+async fn load<T>(
+    state: &AppState,
+    target: &Target,
+    operation: impl AsyncFnOnce(&mut mysql_async::Conn, &ConnectionConfig, &PartitionCatalog, u64) -> Result<T, String>,
+) -> Result<T, String> {
     if [&target.connection_id, &target.database, &target.table].iter().any(|s| s.trim().is_empty() || s.contains('\0'))
     {
         return Err("MySQL partition editing requires a connection, database and table".into());
@@ -85,13 +89,11 @@ async fn load(state: &AppState, target: &Target) -> Result<(ConnectionConfig, Pa
     let Some(PoolKind::Mysql(pool, MysqlMode::Normal | MysqlMode::Bare)) = state.pool_handle(&key).await else {
         return Err("MySQL partition metadata requires a native MySQL pool".into());
     };
-    let catalog = mysql::partition_catalog::read(
-        &pool,
-        &target.database,
-        &target.table,
-        target.creating,
-        mysql_browser_explicit_budget(&config),
-    )
+    let result = mysql::partition_catalog::with_metadata(&pool, mysql_browser_explicit_budget(&config), async |conn| {
+        let catalog =
+            mysql::partition_catalog::read_on_conn(conn, &target.database, &target.table, target.creating).await?;
+        operation(conn, &config, &catalog, lifecycle.generation()).await
+    })
     .await?;
     let current = connection_config(state, &target.connection_id).await.ok_or("MySQL connection closed")?;
     if !state.connection_lifecycle_is_current(&target.connection_id, &lifecycle)
@@ -103,7 +105,7 @@ async fn load(state: &AppState, target: &Target) -> Result<(ConnectionConfig, Pa
         return Err("Connection changed while reading MySQL partitions; refresh the editor".into());
     }
     native(&current)?;
-    Ok((current, catalog, lifecycle.generation()))
+    Ok(result)
 }
 
 fn revision(
@@ -146,13 +148,15 @@ fn revision(
 }
 
 pub async fn get_design(state: &AppState, target: Target) -> Result<Snapshot, String> {
-    let (config, catalog, generation) = load(state, &target).await?;
-    Ok(Snapshot {
-        revision: revision(&target, &config, &catalog, generation)?,
-        target,
-        read_only: config.read_only,
-        design: ddl::design(&catalog),
+    load(state, &target, async |_, config, catalog, generation| {
+        Ok(Snapshot {
+            revision: revision(&target, config, catalog, generation)?,
+            target: target.clone(),
+            read_only: config.read_only,
+            design: ddl::design(catalog),
+        })
     })
+    .await
 }
 
 fn build_preview(
@@ -179,9 +183,41 @@ fn build_preview(
     Ok(Prepared { production, contract: CONTRACT, target: draft.target.clone(), plan_revision, plan })
 }
 
+async fn checked_preview(
+    conn: &mut mysql_async::Conn,
+    config: &ConnectionConfig,
+    catalog: &PartitionCatalog,
+    generation: u64,
+    draft: &Draft,
+) -> Result<Prepared, String> {
+    let mut prepared = build_preview(config, catalog, generation, draft)?;
+    if let Some(check) = prepared.plan.text_check(catalog, &draft.change)? {
+        let mut names = Vec::new();
+        let mut ranks = Vec::new();
+        for col in check.columns() {
+            let (name, order) = mysql::partition_catalog::text_ranks(
+                conn,
+                &catalog.database,
+                col.charset.as_deref(),
+                col.collation.as_deref(),
+                &col.values,
+            )
+            .await?;
+            names.push(name);
+            ranks.push(order);
+        }
+        check.validate(&ranks)?;
+        // CREATE can inherit a different default between preview and apply.
+        prepared.plan_revision = digest(&(&prepared.plan_revision, names, ranks))?;
+    }
+    Ok(prepared)
+}
+
 pub async fn preview(state: &AppState, draft: &Draft) -> Result<Preview, String> {
-    let (config, catalog, generation) = load(state, &draft.target).await?;
-    let plan = build_preview(&config, &catalog, generation, draft)?;
+    let plan = load(state, &draft.target, async |conn, config, catalog, generation| {
+        checked_preview(conn, config, catalog, generation, draft).await
+    })
+    .await?;
     state.partition_previews.issue(plan, draft).await
 }
 

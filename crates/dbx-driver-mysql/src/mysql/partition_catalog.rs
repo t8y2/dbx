@@ -252,17 +252,77 @@ pub async fn read_on_conn(
     Ok(snapshot)
 }
 
-pub async fn read(
-    pool: &MySqlPool,
+fn rank_query(charset: &str, collation: &str) -> Result<String, String> {
+    // Only canonical names returned by information_schema enter the SQL grammar.
+    for name in [charset, collation] {
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err("Invalid MySQL partition collation metadata".into());
+        }
+    }
+    Ok(format!(
+        "SELECT n, DENSE_RANK() OVER (ORDER BY CONVERT(v USING {charset}) COLLATE {collation}), \
+        CAST(CONVERT(CONVERT(v USING {charset}) USING utf8mb4) AS BINARY) = CAST(v AS BINARY) \
+        FROM JSON_TABLE(CONVERT(? USING utf8mb4), '$[*]' COLUMNS (n FOR ORDINALITY, \
+        v LONGTEXT CHARACTER SET utf8mb4 PATH '$' ERROR ON ERROR)) AS boundaries ORDER BY n"
+    ))
+}
+
+/// Resolve explicit overrides or the same defaults used by CREATE. Values are
+/// bound as one JSON array per column; no table rows or temporary DDL are needed.
+pub async fn text_ranks(
+    conn: &mut Conn,
     database: &str,
-    table: &str,
-    creating: bool,
+    charset: Option<&str>,
+    collation: Option<&str>,
+    values: &[String],
+) -> Result<(String, Vec<u64>), String> {
+    let charset = charset.map(|s| if s.eq_ignore_ascii_case("utf8") { "utf8mb3" } else { s });
+    let (predicate, param) = match (collation, charset) {
+        (Some(name), _) => ("COLLATION_NAME = ?", name),
+        (None, Some(name)) if name.eq_ignore_ascii_case("utf8mb4") => {
+            ("CHARACTER_SET_NAME = ? AND COLLATION_NAME = @@session.default_collation_for_utf8mb4", name)
+        }
+        (None, Some(name)) => ("CHARACTER_SET_NAME = ? AND IS_DEFAULT = 'Yes'", name),
+        (None, None) => (
+            "COLLATION_NAME = (SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?)",
+            database,
+        ),
+    };
+    let sql = format!("SELECT CHARACTER_SET_NAME, COLLATION_NAME FROM information_schema.COLLATIONS WHERE {predicate}");
+    let found: Vec<Row> = conn.exec(sql, (param,)).await.map_err(|e| e.to_string())?;
+    let [row] = found.as_slice() else {
+        return Err("Cannot resolve MySQL partition column collation".into());
+    };
+    let encoding: String = field(row, 0)?;
+    let name: String = field(row, 1)?;
+    if charset.is_some_and(|s| !s.eq_ignore_ascii_case(&encoding)) || encoding == "binary" {
+        return Err("Incompatible MySQL partition character set and collation".into());
+    }
+    let sql = rank_query(&encoding, &name)?;
+    let json = serde_json::to_string(values).map_err(|e| e.to_string())?;
+    let rows: Vec<Row> = conn.exec(sql, (json,)).await.map_err(|e| e.to_string())?;
+    let mut ranks = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        if field::<u64>(row, 0)? != i as u64 + 1 || field::<u8>(row, 2)? != 1 {
+            return Err("Cannot losslessly compare MySQL text partition boundaries".into());
+        }
+        ranks.push(field::<u64>(row, 1)?);
+    }
+    if ranks.len() != values.len() {
+        return Err("Incomplete MySQL partition comparison".into());
+    }
+    Ok((name, ranks))
+}
+
+pub async fn with_metadata<T>(
+    pool: &MySqlPool,
     budget: Duration,
-) -> Result<PartitionCatalog, String> {
+    operation: impl AsyncFnOnce(&mut Conn) -> Result<T, String>,
+) -> Result<T, String> {
     let conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
     let mut guard = BrowserMetadataConnection { conn: Some(conn), cancel_timeout: pool.checkout_timeout().min(budget) };
     let conn = guard.conn.as_mut().ok_or("Missing MySQL metadata session")?;
-    match tokio::time::timeout(budget, read_on_conn(conn, database, table, creating)).await {
+    match tokio::time::timeout(budget, operation(conn)).await {
         Ok(result) => {
             drop(guard.conn.take());
             result
@@ -282,6 +342,16 @@ mod tests {
     use super::super::tests::mysql_test_row;
     use super::*;
     use mysql_async::Value;
+
+    #[test]
+    fn rank_query_only_interpolates_valid_catalog_names() {
+        let sql = rank_query("utf8mb4", "utf8mb4_0900_ai_ci").unwrap();
+        assert_eq!(sql.matches('?').count(), 1);
+        for name in ["", "utf8mb4;", "utf8mb4`", "a b", "x/*"] {
+            assert!(rank_query(name, "utf8mb4_bin").is_err());
+            assert!(rank_query("utf8mb4", name).is_err());
+        }
+    }
 
     fn row(cells: &[Option<&str>]) -> Row {
         mysql_test_row(cells.iter().map(|s| s.map_or(Value::NULL, Value::from)).collect())

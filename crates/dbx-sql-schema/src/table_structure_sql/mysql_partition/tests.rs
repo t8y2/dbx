@@ -256,7 +256,84 @@ fn list_tuple_membership_is_checked_across_all_source_partitions() {
     assert!(plan(&t, &rearrange(items)).is_err());
     let mut duplicate = date("c", "X,Y");
     duplicate.values[0].push(Atom::Integer("1".into()));
-    assert!(plan(&t, &Change::Add { items: vec![duplicate] }).is_err());
+    let change = Change::Add { items: vec![duplicate] };
+    let check = || plan(&t, &change).unwrap().text_check(&t, &change).unwrap().unwrap();
+    assert_eq!(check().columns()[0].values, ["x,y", "NULL", "X,Y"]);
+    assert!(check().validate(&[vec![2, 1, 2]]).is_err());
+    check().validate(&[vec![2, 1, 3]]).unwrap();
+}
+
+#[test]
+fn text_ranges_use_server_ranks_including_neighbors_and_tuple_tiebreakers() {
+    let t = existing(
+        "RANGE COLUMNS",
+        "RANGE COLUMNS (`city`, `id`) (PARTITION a VALUES LESS THAN ('ä',1), PARTITION b VALUES LESS THAN ('z',2))",
+        "city,id",
+        &[("a", Some("'ä',1")), ("b", Some("'z',2"))],
+    );
+    assert!(design(&t).definition.is_some());
+    let mut next = date("c", "Z");
+    next.values[0].push(Atom::Integer("3".into()));
+    let change = Change::Add { items: vec![next] };
+    let check = || plan(&t, &change).unwrap().text_check(&t, &change).unwrap().unwrap();
+    assert_eq!(check().columns()[0].collation.as_deref(), Some("utf8mb4_0900_ai_ci"));
+    check().validate(&[vec![1, 2, 2]]).unwrap();
+    assert!(check().validate(&[vec![1, 2, 1]]).is_err());
+    assert!(check().validate(&[vec![1, 2]]).is_err());
+    assert!(check().validate(&[]).is_err());
+}
+
+#[test]
+fn create_text_comparison_follows_emitted_charset_and_collation() {
+    let mut t = table();
+    t.create_table = None;
+    let mut def = keyed(2);
+    def.count = None;
+    def.strategy = Strategy { columns: vec!["city".into()], ..strategy(Method::ListColumns) };
+    def.items = vec![date("a", "ä"), date("b", "A")];
+    for (encoding, collation, table, expected) in [
+        ("", "", false, (None, None)),
+        ("", "", true, (Some("utf8mb4"), Some("utf8mb4_bin"))),
+        ("latin1", "", true, (Some("latin1"), None)),
+        ("", "utf8mb4_0900_as_cs", true, (None, Some("utf8mb4_0900_as_cs"))),
+    ] {
+        let options = serde_json::from_value(json!({"databaseType":"mysql","tableName":"orders","mysqlEngine":"InnoDB","columns":[{"id":"c1","name":"city","dataType":"VARCHAR(40)","isNullable":true,"characterSet":encoding,"collation":collation}]})).unwrap();
+        let change = Change::Create {
+            options,
+            charset: table
+                .then(|| MysqlTableCharsetChange { charset: "utf8mb4".into(), collation: Some("utf8mb4_bin".into()) }),
+            definition: def.clone(),
+        };
+        let check = plan(&t, &change).unwrap().text_check(&t, &change).unwrap().unwrap();
+        let c = &check.columns()[0];
+        assert_eq!((c.charset.as_deref(), c.collation.as_deref()), expected);
+        assert!(check.validate(&[vec![1, 1]]).is_err());
+    }
+}
+
+#[test]
+fn byte_literals_are_read_only_and_cannot_be_created_as_text() {
+    let mut t = existing(
+        "LIST COLUMNS",
+        "LIST COLUMNS (`city`) (PARTITION a VALUES IN (_binary 0x61,_binary 0xFF))",
+        "city",
+        &[("a", Some("_binary 0x61,_binary 0xFF"))],
+    );
+    for ty in ["binary(4)", "varbinary(8)"] {
+        t.dependencies.columns[2].data_type = ty.into();
+        assert!(design(&t).blocked_reason.unwrap().contains("BINARY"));
+        let mut ordinary = table();
+        ordinary.dependencies = t.dependencies.clone();
+        let mut def = keyed(2);
+        def.strategy.columns = vec!["city".into()];
+        assert!(plan(&ordinary, &Change::Enable { definition: def.clone() }).is_ok());
+        for method in [Method::ListColumns, Method::RangeColumns] {
+            def.strategy.method = method;
+            def.count = None;
+            def.items = vec![date("a", "bytes")];
+            assert!(plan(&ordinary, &Change::Enable { definition: def.clone() }).unwrap_err().contains("BINARY"));
+        }
+    }
 }
 
 #[test]

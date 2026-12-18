@@ -5,6 +5,7 @@ mod parse;
 #[cfg(test)]
 mod tests;
 mod validate;
+pub use validate::{TextCheck, TextColumn};
 
 use super::{
     create_table::build_create_table_sql_impl, dialect::StructureDialect, util::quote_ident, CreateTableDialectOptions,
@@ -175,7 +176,7 @@ fn new_table(
     {
         return Err("Partitioned CREATE requires one native MySQL InnoDB table with no additional operations".into());
     }
-    let deps = validate::new_dependencies(options, charset.as_ref())?;
+    let deps = validate::new_dependencies(options)?;
     let clause = definition::render(catalog, &deps, definition)?;
     let dialect = CreateTableDialectOptions { mysql_table_charset: charset.clone(), ..Default::default() };
     let mut options = options.clone();
@@ -193,7 +194,8 @@ fn new_table(
     Ok(statement.clone())
 }
 
-/// Preview and apply must call this with a fresh, trusted catalog. The effective
+/// Structural plan only: preview and apply must also run `Plan::text_check`
+/// with ranks from the same MySQL session before accepting a plan. The effective
 /// database is selected by the caller on the same session as the eventual DDL.
 pub fn plan(catalog: &PartitionCatalog, change: &Change) -> Result<Plan, String> {
     let table = id(&catalog.table)?;

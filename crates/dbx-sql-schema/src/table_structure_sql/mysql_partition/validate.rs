@@ -1,5 +1,6 @@
 use super::{
-    id, Atom, Definition, Method, MysqlTableCharsetChange, PartitionDependencies, Strategy, TableStructureSqlOptions,
+    id, Atom, Change, Definition, Method, PartitionCatalog, PartitionDependencies, Plan, Strategy,
+    TableStructureSqlOptions,
 };
 use crate::types::mysql_partition::{PartitionColumn, UniqueKey};
 use std::collections::HashSet;
@@ -12,10 +13,7 @@ pub(super) fn integer(text: &str) -> Result<i128, String> {
     Ok(number)
 }
 
-pub(super) fn new_dependencies(
-    options: &TableStructureSqlOptions,
-    charset: Option<&MysqlTableCharsetChange>,
-) -> Result<PartitionDependencies, String> {
+pub(super) fn new_dependencies(options: &TableStructureSqlOptions) -> Result<PartitionDependencies, String> {
     let mut deps = PartitionDependencies {
         has_foreign_keys: options.foreign_keys.iter().any(|f| !f.marked_for_drop),
         ..Default::default()
@@ -34,11 +32,7 @@ pub(super) fn new_dependencies(
             name: c.name.clone(),
             data_type: c.data_type.clone(),
             nullable: c.is_nullable && !c.is_primary_key,
-            collation: if c.collation.is_empty() {
-                charset.and_then(|s| s.collation.clone())
-            } else {
-                Some(c.collation.clone())
-            },
+            collation: (!c.collation.trim().is_empty()).then(|| c.collation.clone()),
         });
     }
     if !primary.is_empty() {
@@ -128,8 +122,10 @@ fn check_key(s: &Strategy, deps: &PartitionDependencies) -> Result<(), String> {
         let ty = base(col);
         let unsupported = match s.method {
             Method::RangeColumns | Method::ListColumns => {
-                bits(&ty).is_none()
-                    && !matches!(ty.as_str(), "date" | "datetime" | "char" | "varchar" | "binary" | "varbinary")
+                if matches!(ty.as_str(), "binary" | "varbinary") {
+                    return Err(format!("BINARY/VARBINARY boundaries require byte literals; cannot edit partition column {name} as text"));
+                }
+                bits(&ty).is_none() && !matches!(ty.as_str(), "date" | "datetime" | "char" | "varchar")
             }
             Method::Key => ty.ends_with("blob") || ty.ends_with("text") || ty == "json",
             _ => (sql == id(name)? && bits(&ty).is_none()) || (sql.starts_with("UNIX_TIMESTAMP(") && ty != "timestamp"),
@@ -150,7 +146,9 @@ fn check_key(s: &Strategy, deps: &PartitionDependencies) -> Result<(), String> {
 enum Value {
     Null,
     Number(i128),
-    Text(String),
+    Date(String),
+    Unranked(String),
+    Rank(u64),
     Max,
 }
 
@@ -224,15 +222,9 @@ fn comparable(atom: &Atom, c: Option<&PartitionColumn>, range: bool) -> Result<V
                 return Err("NUL is not supported in MySQL partition values".into());
             }
             match ty.as_deref() {
-                Some("date") => Ok(Value::Text(date_key(s, false)?)),
-                Some("datetime") => Ok(Value::Text(date_key(s, true)?)),
-                Some("binary" | "varbinary") => Ok(Value::Text(s.clone())),
-                Some("char" | "varchar") => {
-                    let collation = c.and_then(|c| c.collation.as_deref()).unwrap_or_default();
-                    // Server-specific weights remain authoritative, particularly for accents.
-                    let key = if collation.ends_with("_ci") { s.to_lowercase() } else { s.clone() };
-                    Ok(Value::Text(key))
-                }
+                Some("date") => Ok(Value::Date(date_key(s, false)?)),
+                Some("datetime") => Ok(Value::Date(date_key(s, true)?)),
+                Some("char" | "varchar") => Ok(Value::Unranked(s.clone())),
                 _ => Err("Expected an integer MySQL partition boundary".into()),
             }
         }
@@ -279,8 +271,7 @@ pub(super) fn definition(def: &Definition, deps: &PartitionDependencies) -> Resu
     }
     let explicit = def.items.iter().any(|p| !p.children.is_empty());
     let mut names = HashSet::new();
-    let mut listed = HashSet::new();
-    let mut previous = None;
+    let mut tuples = Vec::new();
     let cols = s.columns.iter().map(|name| column(deps, name)).collect::<Result<Vec<_>, _>>()?;
     for item in &def.items {
         for name in std::iter::once(&item.name).chain(item.children.iter().map(|c| &c.name)) {
@@ -299,20 +290,141 @@ pub(super) fn definition(def: &Definition, deps: &PartitionDependencies) -> Resu
             if tuple.len() != cols.len().max(1) {
                 return Err("MySQL partition tuple does not match the partition key".into());
             }
-            let values = tuple
-                .iter()
-                .enumerate()
-                .map(|(i, v)| comparable(v, cols.get(i).copied(), s.is_range()))
-                .collect::<Result<Vec<_>, _>>()?;
-            if s.is_range() {
-                if previous.as_ref().is_some_and(|old| old >= &values) {
-                    return Err("RANGE boundaries must be strictly increasing".into());
-                }
-                previous = Some(values);
-            } else if !listed.insert(values) {
-                return Err("Duplicate MySQL LIST value".into());
+            tuples.push(tuple_values(tuple, &cols, s.is_range())?);
+        }
+    }
+    check_tuples(&tuples, s.is_range())
+}
+
+fn tuple_values(tuple: &[Atom], cols: &[&PartitionColumn], range: bool) -> Result<Vec<Value>, String> {
+    tuple.iter().enumerate().map(|(i, v)| comparable(v, cols.get(i).copied(), range)).collect()
+}
+
+fn check_tuples(tuples: &[Vec<Value>], range: bool) -> Result<(), String> {
+    if range {
+        for pair in tuples.windows(2) {
+            // A trusted existing definition needs no server round trip. Never infer
+            // ordering from UTF-8 bytes: defer the first differing text pair.
+            let different = pair[0].iter().zip(&pair[1]).find(|(a, b)| a != b);
+            match different {
+                Some((Value::Unranked(_), Value::Unranked(_))) => continue,
+                Some((a, b)) if a < b => continue,
+                _ => return Err("RANGE boundaries must be strictly increasing".into()),
             }
+        }
+    } else {
+        let mut listed = HashSet::new();
+        if tuples.iter().any(|tuple| !listed.insert(tuple)) {
+            return Err("Duplicate MySQL LIST value".into());
         }
     }
     Ok(())
+}
+
+/// Inputs for one server comparison, never supplied by the transport.
+pub struct TextColumn {
+    pub charset: Option<String>,
+    pub collation: Option<String>,
+    pub values: Vec<String>,
+    index: usize,
+}
+
+pub struct TextCheck {
+    columns: Vec<TextColumn>,
+    tuples: Vec<Vec<Value>>,
+    range: bool,
+}
+
+impl TextCheck {
+    pub fn columns(&self) -> &[TextColumn] {
+        &self.columns
+    }
+
+    pub fn validate(mut self, ranks: &[Vec<u64>]) -> Result<(), String> {
+        let invalid = "Incomplete MySQL partition comparison";
+        if ranks.len() != self.columns.len() {
+            return Err(invalid.into());
+        }
+        for (col, weights) in self.columns.iter().zip(ranks) {
+            if weights.len() != col.values.len() {
+                return Err(invalid.into());
+            }
+            let mut weights = weights.iter();
+            for tuple in &mut self.tuples {
+                if let Some(v @ Value::Unranked(_)) = tuple.get_mut(col.index) {
+                    *v = Value::Rank(*weights.next().ok_or(invalid)?);
+                }
+            }
+        }
+        check_tuples(&self.tuples, self.range)
+    }
+}
+
+impl Plan {
+    /// Compare the complete resulting layout, including unchanged neighbors.
+    pub fn text_check(&self, catalog: &PartitionCatalog, change: &Change) -> Result<Option<TextCheck>, String> {
+        let Some(def) = &self.after else { return Ok(None) };
+        if !matches!(def.strategy.method, Method::RangeColumns | Method::ListColumns)
+            || matches!(change, Change::Truncate { .. } | Change::Drop { .. })
+        {
+            return Ok(None);
+        }
+        let create = if let Change::Create { options, charset, .. } = change {
+            let mut options = options.clone();
+            super::super::column_format::strip_inherited_mysql_column_charsets(&mut options);
+            Some((new_dependencies(&options)?, options, charset.as_ref()))
+        } else {
+            None
+        };
+        let deps = create.as_ref().map_or(&catalog.dependencies, |(deps, ..)| deps);
+        let cols = def.strategy.columns.iter().map(|name| column(deps, name)).collect::<Result<Vec<_>, _>>()?;
+        let mut columns = Vec::new();
+        for (index, col) in cols.iter().enumerate() {
+            if !matches!(base(col).as_str(), "char" | "varchar") {
+                continue;
+            }
+            let mut collation = col.collation.clone();
+            let mut charset = None;
+            if let Some((_, options, table)) = &create {
+                let draft = options
+                    .columns
+                    .iter()
+                    .find(|c| !c.marked_for_drop && c.name == col.name)
+                    .ok_or("Missing column draft")?;
+                if !draft.character_set.trim().is_empty() {
+                    charset = Some(draft.character_set.clone());
+                } else if collation.is_none() {
+                    charset = table.map(|t| t.charset.trim().to_owned());
+                    collation = table
+                        .and_then(|t| t.collation.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                }
+            } else if collation.is_none() {
+                return Err("Missing MySQL partition column collation".into());
+            }
+            let values = def
+                .items
+                .iter()
+                .flat_map(|p| &p.values)
+                .filter_map(|t| match t.get(index) {
+                    Some(Atom::Text(v)) => Some(v.clone()),
+                    _ => None,
+                })
+                .collect();
+            columns.push(TextColumn { index, charset, collation, values });
+        }
+        if columns.is_empty() {
+            return Ok(None);
+        }
+        let range = def.strategy.is_range();
+        let tuples = def
+            .items
+            .iter()
+            .flat_map(|p| &p.values)
+            .map(|t| tuple_values(t, &cols, range))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(TextCheck { columns, tuples, range }))
+    }
 }

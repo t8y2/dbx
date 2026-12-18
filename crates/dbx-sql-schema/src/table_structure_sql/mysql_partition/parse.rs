@@ -247,6 +247,9 @@ impl Reader<'_> {
         if self.word("NULL") {
             return Ok(Atom::Null);
         }
+        if self.word("_binary") {
+            return Err("BINARY/VARBINARY partition boundaries require byte literals and are read-only".into());
+        }
         let negative = self.eat(Token::Minus);
         match self.take()? {
             Token::Number(v, false) => {

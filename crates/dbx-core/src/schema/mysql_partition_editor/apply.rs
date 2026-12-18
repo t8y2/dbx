@@ -1,8 +1,8 @@
 //! A preview is single-use even for TRUNCATE, where the structure revision
 //! intentionally remains unchanged. Retain only digests, never DDL or row data.
 use super::{
-    build_preview, connection_config, mysql, mysql_browser_explicit_budget, native, AppState, Change, Draft, MysqlMode,
-    PoolKind, Prepared, CONTRACT,
+    checked_preview, connection_config, mysql, mysql_browser_explicit_budget, native, AppState, Change, Draft,
+    MysqlMode, PoolKind, Prepared, CONTRACT,
 };
 use mysql_async::prelude::Queryable;
 use serde::{Deserialize, Serialize};
@@ -136,7 +136,7 @@ where
         return Err(E::from("Partition changes require an independent stateful MySQL session".to_owned()));
     }
     let mut conn = mysql::get_conn_with_timeout(&pool, pool.checkout_timeout()).await?;
-    let catalog = tokio::time::timeout(mysql_browser_explicit_budget(&config), async {
+    let prepared = tokio::time::timeout(mysql_browser_explicit_budget(&config), async {
         let status = mysql::ping_session_status_on_conn(&mut conn)
             .await
             .map_err(|_| "Cannot verify MySQL transaction status")?;
@@ -144,11 +144,12 @@ where
             return Err("Cannot run implicit-commit DDL in an active MySQL transaction".to_owned());
         }
         mysql::select_session_database(&mut conn, &target.database).await?;
-        mysql::partition_catalog::read_on_conn(&mut conn, &target.database, &target.table, target.creating).await
+        let catalog =
+            mysql::partition_catalog::read_on_conn(&mut conn, &target.database, &target.table, target.creating).await?;
+        checked_preview(&mut conn, &config, &catalog, lifecycle.generation(), &request.draft).await
     })
     .await
     .map_err(|_| "MySQL partition preflight timed out before execution".to_owned())??;
-    let prepared = build_preview(&config, &catalog, lifecycle.generation(), &request.draft)?;
     dispatch(request, prepared, authorize, |sql| async move {
         crate::query::check_read_only_for_connection(state, &key, &sql).await?;
         if !state.connection_lifecycle_is_current(id, &lifecycle)
@@ -191,7 +192,8 @@ mod tests {
         config.is_production = true;
         draft.revision = super::super::revision(&draft.target, &config, &catalog, 1).unwrap();
         draft.change = Change::Truncate { name: "p1".into() };
-        let preview = tickets.issue(build_preview(&config, &catalog, 1, &draft).unwrap(), &draft).await.unwrap();
+        let preview =
+            tickets.issue(super::super::build_preview(&config, &catalog, 1, &draft).unwrap(), &draft).await.unwrap();
         let request = Confirmation {
             draft,
             ticket: preview.ticket,

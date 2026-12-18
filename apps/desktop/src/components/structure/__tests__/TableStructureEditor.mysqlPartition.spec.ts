@@ -422,6 +422,29 @@ describe("mysqlPartition structure editor", () => {
     mocks.previewMysqlPartitionChange.mockImplementation(async (draft) => ({ ...preview, impact: draft.change.kind === "remove" ? "rebuild" : "redistribute" }));
     mocks.applyMysqlPartitionChange.mockResolvedValue({ status: "applied" });
   });
+  it("disables binary boundary columns without hiding them from KEY", async () => {
+    mocks.getMysqlPartitionDesign.mockResolvedValueOnce({
+      ...snapshot,
+      dependencies: {
+        columns: [
+          { name: "bytes", dataType: "VARBINARY(8)" },
+          { name: "city", dataType: "varchar(32)" },
+        ],
+      },
+    });
+    const root = await mountStructureEditor({ initialTab: "partitions" });
+    buttonWithText(root, "mysqlPartition.repartition").click();
+    await settle();
+    const method = root.querySelector<HTMLSelectElement>("[data-partition-editor] fieldset select")!;
+    for (const value of ["range_columns", "list_columns", "key"]) {
+      method.value = value;
+      method.dispatchEvent(new Event("change"));
+      await settle();
+      const option = (name: string) => root.querySelector<HTMLOptionElement>(`[data-partition-editor] option[value="${name}"]`)!;
+      expect(option("bytes").disabled).toBe(value !== "key");
+      expect(option("city").disabled).toBe(false);
+    }
+  });
   it("keeps strategy and controls outside the scrolling rows, with a single review path", async () => {
     const root = await mountStructureEditor({ initialTab: "partitions" });
     const summary = root.querySelector<HTMLElement>("[data-partition-summary]")!;

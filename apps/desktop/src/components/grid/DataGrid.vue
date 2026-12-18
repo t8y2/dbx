@@ -13830,9 +13830,9 @@ async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
   if (!detail || !canImportDetailBinaryValue(detail)) return;
   try {
     const bytes = await openBinaryCellFile();
-    if (!bytes) return;
+    if (!bytes || !(await hydrateLargeValueCell(detail.rowId, detail.colIndex))) return;
     const value = binaryCellBytesToHexValue(bytes);
-    applyCellValue(detail.rowId, detail.colIndex, value);
+    applyCellValue(detail.rowId, detail.colIndex, value, { binaryFileImport: true });
     if (activeCellDetail.value?.rowId === detail.rowId && activeCellDetail.value.colIndex === detail.colIndex) {
       detailEditValue.value = value;
       detailEditOriginalValue.value = value;

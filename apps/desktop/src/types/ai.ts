@@ -141,3 +141,67 @@ export interface AiChatSelectionState {
   /** Prompt template ids from the most recent send, keyed by connection db_type. */
   lastUsedTemplatesByDbType?: Record<string, string[]>;
 }
+
+export type WebSearchProviderKind = "tavily" | "exa_mcp" | "deepseek" | "searxng";
+export type TavilyAuthMode = "keyless" | "api_key";
+export type ExaMcpAuthMode = "anonymous" | "api_key";
+/** How the composer Globe toggle behaves after a message is sent. */
+export type WebSearchToggleMode = "per_message" | "sticky";
+
+export interface TavilyWebSearchConfig {
+  authMode: TavilyAuthMode;
+  endpoint: string;
+  /** Stored encrypted by the backend; never written into app settings JSON. */
+  apiKey: string;
+}
+
+export interface ExaMcpWebSearchConfig {
+  authMode: ExaMcpAuthMode;
+  endpoint: string;
+  /** Stored encrypted by the backend; never written into app settings JSON. */
+  apiKey: string;
+}
+
+export interface DeepSeekWebSearchConfig {
+  endpoint: string;
+  /** Stored encrypted by the backend; never written into app settings JSON. */
+  apiKey: string;
+}
+
+export interface SearXngWebSearchConfig {
+  endpoint: string;
+}
+
+export interface WebSearchProvidersConfig {
+  tavily: TavilyWebSearchConfig;
+  exa_mcp: ExaMcpWebSearchConfig;
+  deepseek: DeepSeekWebSearchConfig;
+  searxng: SearXngWebSearchConfig;
+}
+
+export interface WebSearchLimits {
+  maxResults: number;
+  maxSearchCalls: number;
+  maxFetchCalls: number;
+  timeoutSeconds: number;
+  maxFetchChars: number;
+  maxTotalResultChars: number;
+}
+
+export interface WebSearchConfig {
+  version: number;
+  enabled: boolean;
+  activeProvider: WebSearchProviderKind;
+  toggleMode: WebSearchToggleMode;
+  providers: WebSearchProvidersConfig;
+  limits: WebSearchLimits;
+}
+
+/** Secret-free availability snapshot returned to the chat panel. */
+export interface WebSearchStatus {
+  enabled: boolean;
+  configured: boolean;
+  usable: boolean;
+  activeProvider: WebSearchProviderKind;
+  toggleMode: WebSearchToggleMode;
+}

@@ -72,6 +72,11 @@ const URL_PARAMS_SECRET_KEY: &str = "url_params";
 const AI_SECRET_NAMESPACE_PREFIX: &str = "ai_config.";
 const TUNNEL_SECRET_NAMESPACE_PREFIX: &str = "tunnel_profile.";
 const CONFIG_SECRET_BLOB_KEY: &str = "config";
+const WEB_SEARCH_SETTINGS_KEY: &str = "web_search";
+const WEB_SEARCH_SECRET_NAMESPACE: &str = "web_search";
+const WEB_SEARCH_TAVILY_API_KEY_SECRET: &str = "tavily.api_key";
+const WEB_SEARCH_EXA_MCP_API_KEY_SECRET: &str = "exa_mcp.api_key";
+const WEB_SEARCH_DEEPSEEK_API_KEY_SECRET: &str = "deepseek.api_key";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
@@ -4882,6 +4887,161 @@ impl Storage {
         Ok(Some(config))
     }
 
+    /// Loads web search settings. The API key lives in the encrypted secret
+    /// store and is merged back here; the settings JSON never carries it.
+    /// Both rows are read in one connection snapshot so a concurrent save can
+    /// never pair a new endpoint/mode with the previous API key.
+    pub async fn load_web_search_config(&self) -> Result<crate::ai::web_search::WebSearchConfig, String> {
+        // One SELECT keeps every row in a single SQLite snapshot even when
+        // another process writes to the shared database file concurrently.
+        let (settings_json, tavily_secret_row, exa_mcp_secret_row, deepseek_secret_row) = self
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT \
+                         (SELECT settings_json FROM app_settings WHERE id = 1), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?2), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?2), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?3), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?3), \
+                         (SELECT secret FROM connection_secrets WHERE connection_id = ?1 AND key = ?4), \
+                         (SELECT secret_enc FROM connection_secrets WHERE connection_id = ?1 AND key = ?4)",
+                    params![
+                        WEB_SEARCH_SECRET_NAMESPACE,
+                        WEB_SEARCH_TAVILY_API_KEY_SECRET,
+                        WEB_SEARCH_EXA_MCP_API_KEY_SECRET,
+                        WEB_SEARCH_DEEPSEEK_API_KEY_SECRET
+                    ],
+                    |row| {
+                        let settings_json: Option<String> = row.get(0)?;
+                        let secret_row = |legacy: Option<String>, encrypted: Option<String>| match (legacy, encrypted) {
+                            (_, Some(encrypted)) if !encrypted.is_empty() => Some((String::new(), Some(encrypted))),
+                            (Some(legacy), _) if !legacy.is_empty() => Some((legacy, None)),
+                            _ => None,
+                        };
+                        let legacy: Option<String> = row.get(1)?;
+                        let encrypted: Option<String> = row.get(2)?;
+                        let tavily = secret_row(legacy, encrypted);
+                        let legacy: Option<String> = row.get(3)?;
+                        let encrypted: Option<String> = row.get(4)?;
+                        let exa_mcp = secret_row(legacy, encrypted);
+                        let legacy: Option<String> = row.get(5)?;
+                        let encrypted: Option<String> = row.get(6)?;
+                        let deepseek = secret_row(legacy, encrypted);
+                        Ok((settings_json, tavily, exa_mcp, deepseek))
+                    },
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await?;
+        let raw_settings = settings_json.and_then(|json| match serde_json::from_str::<serde_json::Value>(&json) {
+            Ok(serde_json::Value::Object(map)) => map.get(WEB_SEARCH_SETTINGS_KEY).cloned(),
+            _ => None,
+        });
+        let (mut config, merge_tavily, merge_exa_mcp, merge_deepseek) = match raw_settings {
+            Some(value) => {
+                let providers = value.get("providers").and_then(serde_json::Value::as_object);
+                let has_tavily = providers.is_some_and(|providers| providers.contains_key("tavily"));
+                let has_exa_mcp = providers.is_some_and(|providers| providers.contains_key("exa_mcp"));
+                let has_deepseek = providers.is_some_and(|providers| providers.contains_key("deepseek"));
+                match serde_json::from_value::<crate::ai::web_search::WebSearchConfig>(value) {
+                    Ok(config) => (config, has_tavily, has_exa_mcp, has_deepseek),
+                    Err(error) => {
+                        log::warn!("Ignoring invalid stored web search settings: {error}");
+                        (crate::ai::web_search::WebSearchConfig::default(), false, false, false)
+                    }
+                }
+            }
+            None => (crate::ai::web_search::WebSearchConfig::default(), false, false, false),
+        };
+        let decrypt = |key: &str, row: Option<(String, Option<String>)>| -> Result<Option<String>, String> {
+            if let Some((legacy, encrypted)) = row {
+                if let Some(encrypted) = encrypted.filter(|value| !value.is_empty()) {
+                    let api_key = self.secret_codec(false)?.decrypt(WEB_SEARCH_SECRET_NAMESPACE, key, &encrypted)?;
+                    return Ok(Some(api_key));
+                }
+                if !legacy.is_empty() {
+                    return Ok(Some(legacy));
+                }
+            }
+            Ok(None)
+        };
+        // Only bind a stored secret when the persisted settings explicitly
+        // define that provider object. Missing/corrupt provider entries fall
+        // back to default public endpoints, which must never be paired with an
+        // old key; legacy configs that contain `tavily` keep working.
+        if merge_tavily {
+            if let Some(api_key) = decrypt(WEB_SEARCH_TAVILY_API_KEY_SECRET, tavily_secret_row)? {
+                config.providers.tavily.api_key = api_key;
+            }
+        }
+        if merge_exa_mcp {
+            if let Some(api_key) = decrypt(WEB_SEARCH_EXA_MCP_API_KEY_SECRET, exa_mcp_secret_row)? {
+                config.providers.exa_mcp.api_key = api_key;
+            }
+        }
+        if merge_deepseek {
+            if let Some(api_key) = decrypt(WEB_SEARCH_DEEPSEEK_API_KEY_SECRET, deepseek_secret_row)? {
+                config.providers.deepseek.api_key = api_key;
+            }
+        }
+        Ok(config.normalized())
+    }
+
+    /// Secret-free status used by the chat panel to decide whether the web
+    /// search toggle can be shown.
+    pub async fn load_web_search_status(&self) -> Result<crate::ai::web_search::WebSearchStatus, String> {
+        let config = self.load_web_search_config().await?;
+        Ok(crate::ai::web_search::WebSearchStatus::from_config(&config))
+    }
+
+    /// Validates and persists web search settings, keeping the API key only in
+    /// the encrypted secret store. Non-secret fields go to `app_settings`.
+    /// Settings and key are written in one transaction so a failure or a
+    /// concurrent reader never sees a new key paired with an old endpoint.
+    pub async fn save_web_search_config(&self, config: &crate::ai::web_search::WebSearchConfig) -> Result<(), String> {
+        // Validate the user-supplied values before normalization: an invalid
+        // endpoint must be rejected here, not silently rewritten to default.
+        // Inactive providers are not usability-validated, but every endpoint
+        // is persisted to plaintext settings so credentials embedded in them
+        // must be rejected before normalization or any write happens.
+        config.validate_endpoint_credential_safety()?;
+        config.validate()?;
+        let mut normalized = config.normalized();
+        let tavily_api_key = std::mem::take(&mut normalized.providers.tavily.api_key);
+        let exa_mcp_api_key = std::mem::take(&mut normalized.providers.exa_mcp.api_key);
+        let deepseek_api_key = std::mem::take(&mut normalized.providers.deepseek.api_key);
+        let has_secret = !tavily_api_key.is_empty() || !exa_mcp_api_key.is_empty() || !deepseek_api_key.is_empty();
+        let settings_value = serde_json::to_value(&normalized).map_err(|error| error.to_string())?;
+        let codec = self.secret_codec_for_write(has_secret).await?;
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            update_app_settings_key_in_tx(&tx, WEB_SEARCH_SETTINGS_KEY, settings_value)?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_TAVILY_API_KEY_SECRET,
+                &tavily_api_key,
+            )?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_EXA_MCP_API_KEY_SECRET,
+                &exa_mcp_api_key,
+            )?;
+            persist_secret_in_tx(
+                &tx,
+                &codec,
+                WEB_SEARCH_SECRET_NAMESPACE,
+                WEB_SEARCH_DEEPSEEK_API_KEY_SECRET,
+                &deepseek_api_key,
+            )?;
+            tx.commit().map_err(|e| e.to_string())
+        })
+        .await
+    }
+
     pub async fn save_ai_provider_config(&self, provider: &str, config: &AiConfig) -> Result<(), String> {
         let parsed_provider = ai_provider_from_key(provider)?;
         let (mut config, secrets) = split_ai_config_secrets(config)?;
@@ -5548,9 +5708,14 @@ impl Storage {
     ) -> Result<(), String> {
         let mut settings = settings.clone();
         self.with_conn(move |conn| {
+            // Read-merge-write in one immediate transaction: another process
+            // sharing dbx.db must not interleave a dedicated-key save between
+            // our snapshot read and the rewrite, or it would be rolled back to
+            // the stale snapshot while its own secret row stays committed.
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
             // Dedicated writers are the only owners of these keys. Keep their
             // latest values across overlapping legacy settings saves.
-            let current: Option<String> = conn
+            let current: Option<String> = tx
                 .query_row("SELECT settings_json FROM app_settings WHERE id = 1", [], |row| row.get(0))
                 .optional()
                 .map_err(|e| e.to_string())?;
@@ -5559,6 +5724,7 @@ impl Storage {
                 MCP_GLOBAL_POLICY_KEY,
                 MCP_ACCESS_POLICY_KEY,
                 WEB_MCP_SETTINGS_KEY,
+                WEB_SEARCH_SETTINGS_KEY,
                 MAX_RETRIES_KEY,
                 SQL_FILE_UPLOAD_MAX_MB_KEY,
                 HISTORY_RETENTION_LIMIT_KEY,
@@ -5580,9 +5746,10 @@ impl Storage {
                 }
             }
             let json = serde_json::Value::Object(settings).to_string();
-            conn.execute("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?1)", [json])
+            tx.execute("INSERT OR REPLACE INTO app_settings (id, settings_json) VALUES (1, ?1)", [json])
                 .map(|_| ())
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())
         })
         .await
     }
@@ -8081,25 +8248,33 @@ fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
 ) -> Result<(), String> {
+    // web_search is a synthetic connection_id namespace holding the encrypted
+    // Tavily API key, not a saved connection; pruning must never drop it or
+    // stored web search settings become unusable after sync/metadata updates.
     if retained_ids.is_empty() {
         tx.execute(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'",
-            [],
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?1",
+            params![WEB_SEARCH_SECRET_NAMESPACE],
         )
         .map_err(|e| e.to_string())?;
     } else {
         let placeholders = vec!["?"; retained_ids.len()].join(",");
+        let web_search_namespace = WEB_SEARCH_SECRET_NAMESPACE.to_string();
+        let web_search_param = retained_ids.len() + 1;
         let sql = format!(
             "DELETE FROM connection_secrets
              WHERE connection_id NOT IN ({placeholders})
                AND connection_id NOT LIKE 'ai_config.%'
                AND connection_id NOT LIKE 'tunnel_profile.%'
-               AND connection_id != 'dbx.global'"
+               AND connection_id != 'dbx.global'
+               AND connection_id != ?{web_search_param}"
         );
-        let ids = retained_ids.iter().map(|id| id as &dyn ToSql);
+        let mut ids = retained_ids.iter().map(|id| id as &dyn ToSql).collect::<Vec<_>>();
+        ids.push(&web_search_namespace);
         tx.execute(&sql, params_from_iter(ids)).map_err(|e| e.to_string())?;
     }
     Ok(())

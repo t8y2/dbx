@@ -29,6 +29,32 @@ describe("executed table query conditions", () => {
     expect(dataGridExecutedQueryConditions("SELECT * FROM orders LIMIT 100;", "orders", "mysql")).toEqual({ whereInput: undefined, orderBy: undefined });
   });
 
+  // #16555: the footer SQL is rebuilt from the statement that just ran, so the
+  // builder's own `WHERE ( ... )` wrapper must not be re-read as part of the predicate.
+  it("drops the wrapper the builder added around the whole predicate", () => {
+    const sql = "SELECT * FROM `zte_crm_eva_mobedeliver_db`.`mobile_deliver_interface_log` WHERE (api_param like '%C_TEST_112601%') LIMIT 100;";
+    expect(dataGridExecutedQueryConditions(sql, "mobile_deliver_interface_log", "mysql")).toEqual({ whereInput: "api_param like '%C_TEST_112601%'", orderBy: undefined });
+  });
+
+  it("unwraps repeated layers but keeps parentheses that are not redundant", () => {
+    const where = (predicate: string, databaseType: "mysql" | "postgres" = "mysql") => dataGridExecutedQueryConditions(`SELECT * FROM orders WHERE ${predicate} LIMIT 100;`, "orders", databaseType)?.whereInput;
+
+    expect(where("((status = 4))")).toBe("status = 4");
+    expect(where("( status = 4 )")).toBe("status = 4");
+    expect(where("(status = 4) AND (kind = 1)")).toBe("(status = 4) AND (kind = 1)");
+    expect(where("(status = 4) OR kind = 1")).toBe("(status = 4) OR kind = 1");
+    expect(where("status IN (1, 2)")).toBe("status IN (1, 2)");
+  });
+
+  it("never counts parentheses inside literals, identifiers or comments", () => {
+    const where = (predicate: string) => dataGridExecutedQueryConditions(`SELECT * FROM orders WHERE ${predicate} LIMIT 100;`, "orders", "mysql")?.whereInput;
+
+    expect(where("(note = ')')")).toBe("note = ')'");
+    expect(where("(note = 'a''(b')")).toBe("note = 'a''(b'");
+    expect(where("(`a)` = 1)")).toBe("`a)` = 1");
+    expect(where("(note = '(x)' /* ) */)")).toBe("note = '(x)' /* ) */");
+  });
+
   it.each(["SELECT * FROM other WHERE status = 4", "SELECT * FROM orders JOIN other ON orders.id = other.id", "SELECT status, COUNT(*) FROM orders GROUP BY status", "SELECT * FROM orders UNION SELECT * FROM archive", "SELECT id, ROW_NUMBER() OVER (ORDER BY id DESC) AS rn FROM orders"])(
     "declines unsupported reconstruction shapes: %s",
     (sql) => {

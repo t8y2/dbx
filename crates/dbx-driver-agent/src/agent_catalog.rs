@@ -117,6 +117,16 @@ mod tests {
     }
 
     #[test]
+    fn duckdb_preview_profile_resolves_to_its_own_engine_package() {
+        assert_eq!(agent_key(&DatabaseType::DuckDb, None), None);
+        assert_eq!(agent_key(&DatabaseType::DuckDb, Some("duckdb")), None);
+        assert_eq!(agent_key(&DatabaseType::DuckDb, Some("duckdb-2")), Some("duckdb-2"));
+        assert!(driver_store_entries().any(|(key, label)| key == "duckdb-2" && label == "DuckDB 2.0.1 (Preview)"));
+        assert_eq!(label_for_key("duckdb-2"), Some("DuckDB 2.0.1 (Preview)"));
+        assert_eq!(label_for_key("duckdb"), Some("DuckDB"));
+    }
+
+    #[test]
     fn duckdb_is_available_in_driver_store_without_using_agent_runtime() {
         assert!(driver_store_entries().any(|(key, label)| key == "duckdb" && label == "DuckDB"));
         assert_eq!(label_for_key("duckdb"), Some("DuckDB"));

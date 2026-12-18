@@ -93,7 +93,7 @@ test("contributor snapshot routing preserves docs deployment and mixed frontend 
   assert.match(job("changes"), /frontend:\s+- 'apps\/desktop\/\*\*'\s+- 'docs\/\*\*'/);
   const docsWorkflow = readFileSync(new URL("../workflows/docs.yml", import.meta.url), "utf8");
   assert.match(docsWorkflow, /paths: \["docs\/\*\*"\]/);
-  for (const file of ["contributors", "issue-claim", "notify", "plugin-dev-host", "spam-comment-guard"]) {
+  for (const file of ["contributors", "issue-automation", "notify", "plugin-dev-host"]) {
     assert.ok(job("changes").includes(`- '.github/workflows/${file}.yml'`));
   }
   for (const file of ["contributor-snapshot", "update-contributors"]) {
@@ -137,11 +137,11 @@ test("stable Rust, Agent and overall gates always inspect selected upstream resu
   }
 });
 
-test("frontend tests use two shards on separate runners", () => {
+test("frontend tests use four shards on separate runners", () => {
   const content = job("frontend-test");
   assert.match(content, /fail-fast: false/);
-  assert.match(content, /shard: \[1, 2\]/);
-  assert.ok(content.includes("--shard=${{ matrix.shard }}/2"));
+  assert.match(content, /shard: \[1, 2, 3, 4\]/);
+  assert.ok(content.includes("--shard=${{ matrix.shard }}/4"));
   assert.ok(content.includes("--reporter=github-actions"));
   assert.ok(content.includes("ci-vitest-file-timing-reporter.mjs"));
   assert.doesNotMatch(job("frontend-typecheck"), /vitest|oxfmt|oxlint/);
@@ -339,6 +339,9 @@ test("Java CI acquires before original commands without retrying packaging or te
   for (const name of ["jdbc", "offline-jdbc-release"]) {
     assert.ok(job(name).includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   }
+  assert.ok(job("jdbc").includes("python3 .github/scripts/ci-gradle.py jdbc-test -- ./gradlew --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest"));
+  const release = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
+  assert.ok(release.includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-gradle.test.py"));
 });
 
@@ -348,8 +351,8 @@ test("mold downloads are isolated from extraction in CI and keepalive", () => {
   }
   assert.ok(job("agent-rust").includes("run: bash ../.github/scripts/ci-install-mold.sh"));
   const keepalive = readFileSync(new URL("../workflows/cache-keepalive.yml", import.meta.url), "utf8");
-  assert.ok(keepalive.includes("run: bash .github/scripts/ci-install-mold.sh"));
-  assert.ok(keepalive.includes("sudo python3 .github/scripts/ci-install-system-deps.py"));
+  assert.ok(keepalive.includes("prune-sccache-entries"));
+  assert.ok(!keepalive.includes("rust-test-keepalive"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-install-mold.test.py"));
   assert.ok(job("github-scripts").includes("./.github/scripts/prepare-webview2-win7-runtime.test.ps1"));
 });

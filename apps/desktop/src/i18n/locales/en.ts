@@ -12055,6 +12055,8 @@ export default {
     autoOpenExportFolder: "Auto-open folder after export",
     autoOpenExportFolderDescription: "Automatically reveal and open the containing folder in the file manager after data export succeeds.",
     exportSection: "Export",
+    csvLongIntegerAsText: "Export long integers as text in CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Write integers with 12 or more digits as text formulas to prevent scientific notation and precision loss. Turn off for database imports.",
     csvWithoutBom: "CSV UTF-8 without BOM",
     csvQuoteMode: "CSV field quotes",
     csvQuoteModeDescription: "Choose how CSV fields use double quotes.",

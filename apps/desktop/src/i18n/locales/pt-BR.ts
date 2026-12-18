@@ -10858,6 +10858,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Abrir pasta automaticamente após exportar",
     autoOpenExportFolderDescription: "Abre e revela automaticamente a pasta que contém o arquivo exportado no gerenciador de arquivos após a conclusão da exportação.",
     exportSection: "Exportar",
+    csvLongIntegerAsText: "Inteiros longos como texto no CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Grava inteiros com 12 ou mais dígitos como fórmulas de texto para evitar notação científica e arredondamento. Desative para importar no banco de dados.",
     csvWithoutBom: "CSV UTF-8 sem BOM",
     csvQuoteMode: "Aspas dos campos CSV",
     csvQuoteModeDescription: "Escolha como usar aspas duplas nos campos CSV.",

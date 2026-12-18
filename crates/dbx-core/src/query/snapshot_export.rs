@@ -176,7 +176,7 @@ where
                     }))?;
                 cell_file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 let quoted = json
-                    || request.quote_mode == dbx_formats::csv_export::CsvQuoteMode::All
+                    || request.quote_mode.quotes_all()
                     || csv_needs_quotes(CancelableReader { reader: &mut cell_file, cancel: &cancel })?;
                 cell_file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 if quoted {

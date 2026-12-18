@@ -154,6 +154,7 @@ type server struct {
 	constraintDefinitionUnsupported bool
 	constraintValidatedUnsupported  bool
 	constraintEnabledUnsupported    bool
+	routineKindUnsupported          bool
 	listTablesStatement             *sql.Stmt
 	connectionRuntime               *connectionRuntime
 	sessionAffinity                 bool
@@ -505,6 +506,7 @@ func (s *server) connect(cp connectParams) error {
 	s.constraintDefinitionUnsupported = false
 	s.constraintValidatedUnsupported = false
 	s.constraintEnabledUnsupported = false
+	s.routineKindUnsupported = false
 	s.sessionAffinity = false
 	return nil
 }
@@ -529,6 +531,7 @@ func (s *server) connectWithRuntime(cp connectParams, connectionRuntime *connect
 	s.constraintDefinitionUnsupported = false
 	s.constraintValidatedUnsupported = false
 	s.constraintEnabledUnsupported = false
+	s.routineKindUnsupported = false
 	s.sessionAffinity = false
 	return nil
 }
@@ -606,6 +609,7 @@ func (s *server) disconnect() error {
 	s.constraintDefinitionUnsupported = false
 	s.constraintValidatedUnsupported = false
 	s.constraintEnabledUnsupported = false
+	s.routineKindUnsupported = false
 	s.connectionRuntime = nil
 	s.sessionAffinity = false
 	s.resetSchemaCache()

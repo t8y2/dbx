@@ -4478,6 +4478,9 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             if let Some(binary_literal) = format_mysql_binary_sql_literal(s, db_type, column_type) {
                 return binary_literal;
             }
+            if let Some(binary_literal) = format_oracle_binary_sql_literal(s, db_type, column_type) {
+                return binary_literal;
+            }
             if let Some(binary_literal) = format_sqlserver_binary_sql_literal(s, db_type, column_type) {
                 return binary_literal;
             }
@@ -4656,6 +4659,26 @@ fn format_mysql_binary_sql_literal(value: &str, db_type: &DatabaseType, column_t
         Some(if hex.is_empty() { "X''".to_string() } else { format!("0x{hex}") })
     } else {
         None
+    }
+}
+
+fn format_oracle_binary_sql_literal(value: &str, db_type: &DatabaseType, column_type: Option<&str>) -> Option<String> {
+    if !matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+        || !column_type.is_some_and(is_binary_transfer_column_type)
+    {
+        return None;
+    }
+
+    let hex = value.trim().strip_prefix("0x").or_else(|| value.trim().strip_prefix("0X"))?;
+    if hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+
+    let base = column_type?.trim().to_ascii_lowercase().split(['(', ' ', '\t', '\n']).next().unwrap_or("").to_string();
+    if base == "blob" {
+        Some(format!("TO_BLOB(HEXTORAW('{hex}'))"))
+    } else {
+        Some(format!("HEXTORAW('{hex}')"))
     }
 }
 
@@ -24746,6 +24769,25 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             sql,
             r#"INSERT INTO `files` (`id`, `payload`) VALUES
 (1, '0xnothex')"#
+        );
+    }
+
+    #[test]
+    fn oracle_insert_formats_prefixed_hex_for_blob() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("payload"), String::from("empty_blob")],
+            &[Some(String::from("NUMBER")), Some(String::from("BLOB")), Some(String::from("BLOB"))],
+            &[vec![json!(1), json!("0x0001ABff"), json!("0x")]],
+            "files",
+            "APP",
+            &DatabaseType::Oracle,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            r#"INSERT INTO "APP"."files" ("id", "payload", "empty_blob") VALUES
+(1, TO_BLOB(HEXTORAW('0001ABff')), TO_BLOB(HEXTORAW('')))"#
         );
     }
 

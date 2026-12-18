@@ -12,6 +12,8 @@ const i18n = {
     desc: "Thank you to the sponsors and partners supporting DBX through funding, resources, services, and collaboration.",
     sponsorsTitle: "❤️ Sponsors",
     partnersTitle: "🤝 Partners",
+    modelflareSponsorDesc: "Modelflare is a full-capacity model API platform operated by Havenbyte LLC (a US company), giving developers stable, low-cost access to GPT, Claude, Gemini, Grok and 80+ other models including image and video through one gateway, with corporate partnerships and invoicing available. Eligible OpenAI-priced priority, stable and premium groups come with daily cache hit guarantees of 65%, 75% and 85%, with the platform crediting any shortfall. A single US$20 top-up unlocks the 0.015x GPT deal group, and a single US$50 top-up unlocks the 0.03x Claude deal group. Register through the partner link to claim a $0.25 bonus.",
+    modelflareSponsorAction: "Visit",
     apinebulaSponsorDesc: "APINebula is an enterprise-grade AI aggregation platform from Galaxy Recording Bureau, giving developers, teams, and enterprises stable, cost-effective access to Claude, GPT, Gemini, and other full-capacity models through one API, from as low as 60% of list price, with high concurrency, formal contracts, corporate payment, and invoicing. Register through the partner link and enter promo code \"DBX\" when topping up for 10% off.",
     apinebulaSponsorAction: "Visit",
     qiniuSponsorDesc: "Qiniu Cloud provides DBX with object storage, CDN, and other cloud infrastructure resources.",
@@ -32,6 +34,8 @@ const i18n = {
     packyapiSponsorAction: "Visit",
     shengsuanyunSponsorDesc: "Shengsuanyun is an AI-scale execution platform whose enterprise gateway provides unified access to 300+ mainstream models, compatible with the OpenAI, Anthropic, and Gemini protocols. Register through the DBX channel link to get a ¥7 new-user trial credit.",
     shengsuanyunSponsorAction: "Visit",
+    workaiderSponsorDesc: "WorkAider is an AI API relay with genuine, undiluted models and transparent billing multipliers, directly reachable from mainland China without a VPN. One API entry point covers the GPT, Claude, Gemini and Grok families, with GPT billing multipliers as low as 0.08x and Claude cache hit rates up to 99.9%. Get an extra ¥5 credit on your first top-up.",
+    workaiderSponsorAction: "Visit",
     onepanelSponsorDesc: "1Panel is a modern open-source Linux server management panel and lightweight AI management platform, offering an intuitive web interface for one-stop management of AI agents, local LLMs, websites, databases, containers, files, and more.",
     onepanelSponsorAction: "Visit",
     hualongSponsorDesc: "HuaLongAI is a model API relay built for heavy AI developers, offering 100% official-source Codex and Claude models with transparent token-level billing, enterprise contracts, and invoicing.",
@@ -44,6 +48,8 @@ const i18n = {
     desc: "感谢赞助商与合作伙伴通过资金、资源、服务和协作等方式支持 DBX 持续发展。",
     sponsorsTitle: "❤️ 赞助商",
     partnersTitle: "🤝 合作伙伴",
+    modelflareSponsorDesc: "Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，为开发者提供稳定、低成本的大模型接入服务，一个 Key 接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，支持全球（含中国大陆）正规商务合作、企业咨询与开票。部分 OpenAI 价格的优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，未达标由平台补偿差额。单笔充值 US$20 解锁 0.015 倍价格的 GPT 特惠分组，单笔充值 US$50 解锁 0.03 倍价格的 Claude 特惠分组。通过专属链接注册领 0.25 美金。",
+    modelflareSponsorAction: "访问",
     apinebulaSponsorDesc: "APINebula 是银河录像局旗下的企业级 AI 聚合平台，背靠大平台资源，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务。平台聚合 Claude、GPT、Gemini 等主流满血模型，一个接口接入全球顶尖 AI 大模型，价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票。通过专属链接注册，充值时填写“DBX”优惠码可享九折优惠。",
     apinebulaSponsorAction: "访问",
     qiniuSponsorDesc: "七牛云为 DBX 提供对象存储、CDN 等云基础设施资源支持。",
@@ -64,6 +70,8 @@ const i18n = {
     packyapiSponsorAction: "访问",
     shengsuanyunSponsorDesc: "胜算云（Shengsuanyun）是 AI 规模化执行平台，企业级网关一站式接入全球 300+ 主流大模型，兼容 OpenAI、Anthropic、Gemini 协议。通过 DBX 专属渠道注册，即享 7 元新人体验额度。",
     shengsuanyunSponsorAction: "访问",
+    workaiderSponsorDesc: "WorkAider AI API 中转站，模型绝不掺水、倍率明明白白，国内直连无需翻墙。一个 API 入口轻松调用 GPT、Claude、Gemini、Grok 四大主流模型系列：GPT 计费倍率低至 0.08×，Claude 缓存命中率高达 99.9%，首次充值额外赠送 5 元额度。",
+    workaiderSponsorAction: "访问",
     onepanelSponsorDesc: "1Panel 是现代化的开源 Linux 服务器运维管理面板与轻量级 AI 管理平台，提供直观易用的 Web 界面，支持 AI 智能体、本地大模型、网站、数据库、容器、文件等核心场景的一站式管理。",
     onepanelSponsorAction: "访问",
     hualongSponsorDesc: "HuaLongAI（华龙算力）是面向重度 AI 开发者的模型 API 中转服务商，主营 Codex 与 Claude 系列模型，100% 官方源直供、不掺假；计费透明，Token 级账单可逐笔核验，支持企业合同与发票。",
@@ -91,6 +99,14 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
   const locale = resolveLang(lang);
   const t = i18n[locale];
   const sponsorItems = [
+    {
+      name: "Modelflare",
+      href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx",
+      logo: "/sponsors/modelflare-tight.png",
+      logoClass: "w-full object-contain",
+      description: t.modelflareSponsorDesc,
+      action: t.modelflareSponsorAction,
+    },
     {
       name: "APINebula",
       href: "https://apinebula.ai/ref/8b5a4897ead99fda",
@@ -138,6 +154,14 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
       logoClass: "w-full object-contain",
       description: t.packyapiSponsorDesc,
       action: t.packyapiSponsorAction,
+    },
+    {
+      name: "WorkAider",
+      href: "https://sass.huamiangan.ai/",
+      logo: "/sponsors/workaider-tight.png",
+      logoClass: "w-full object-contain",
+      description: t.workaiderSponsorDesc,
+      action: t.workaiderSponsorAction,
     },
     {
       name: locale === "cn" ? "胜算云" : "Shengsuanyun",

@@ -3504,6 +3504,9 @@ export default withEnglishFallback({
     partnerProviders: "Premium sponsorlar",
     hualongSponsored: "2 $ ücretsiz kredi",
     hualongDescription: "🐉 Yoğun yapay zekâ geliştiricileri için resmî kaynak aktarıcı! Codex/Claude serisi %100 resmî kaynak, doğrulanabilir belirteç düzeyinde fatura, kurumsal sözleşme ve fatura. \n🎉DBX&HUALONG promosyon koduyla kayıt olun, 2$ kredi kazanın!",
+    modelflareSponsored: "Kayıtta $0,25 kredi",
+    modelflareDescription:
+      "Modelflare, ABD merkezli Havenbyte LLC tarafından işletilen tam kapasiteli bir model API platformudur: GPT, Claude, Gemini, Grok ve görüntü/video dahil 80+ küresel SOTA modele tek bir Key ile kararlı ve düşük maliyetli erişim sunar; kurumsal iş birliği ve faturalandırma desteklenir.\n🎁 Bazı OpenAI fiyat gruplarında günlük %65/%75/%85 önbellek isabet oranı garantisi verilir; hedefe ulaşılamazsa fark platform tarafından telafi edilir. Tek seferde US$20 yükleme 0,015x GPT avantaj grubunu, US$50 yükleme ise 0,03x Claude avantaj grubunu açar. Bu bağlantıdan kayıt olarak $0,25 bonus kazanın.",
     apinebulaSponsored: "Yüklemede %10 indirim",
     apinebulaDescription:
       "APINebula, Galaxy Recording Bureau'nun kurumsal yapay zeka birleştirme platformudur: Claude, GPT, Gemini ve diğer tam kapasiteli modellere tek API ile, kararlı ve uygun fiyatla, liste fiyatının %60'ından başlayan fiyatlarla erişim sağlar; yüksek eşzamanlılık, resmi sözleşme, kurumsal ödeme ve fatura desteği sunar.\n🎁 Bu bağlantıdan kaydolun ve bakiye yüklerken DBX promosyon kodunu girerek %10 indirim kazanın.",

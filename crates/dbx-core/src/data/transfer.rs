@@ -5968,6 +5968,24 @@ impl InsertSqlTemplate {
         identifier_quote: Option<&str>,
     ) -> Self {
         let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
+        Self::from_qualified_table(
+            columns,
+            &full_table,
+            db_type,
+            overrides_postgres_system_values,
+            quote_target_column_names,
+            identifier_quote,
+        )
+    }
+
+    fn from_qualified_table(
+        columns: &[String],
+        full_table: &str,
+        db_type: &DatabaseType,
+        overrides_postgres_system_values: bool,
+        quote_target_column_names: bool,
+        identifier_quote: Option<&str>,
+    ) -> Self {
         let col_list = columns
             .iter()
             .map(|column| {
@@ -7717,24 +7735,23 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
     }
 
     let clause = primary_key_upsert_clause(columns, pk_columns, db_type, &[])?;
+    if value_rows.is_empty() {
+        return Ok(Vec::new());
+    }
     let clause_bytes = sql_text_bytes(&clause, db_type);
     let adjusted_limits = SqlBatchLimits {
         max_rows: limits.max_rows,
         target_sql_bytes: limits.target_sql_bytes.saturating_sub(clause_bytes).max(1),
         hard_sql_bytes: limits.hard_sql_bytes.map(|limit| limit.saturating_sub(clause_bytes).max(1)),
     };
-    let batches = generate_insert_sql_batches_from_value_rows(
-        columns,
-        value_rows,
-        table,
-        schema,
-        db_type,
-        catalog,
-        adjusted_limits,
-        false,
-        true,
-        None,
-    )?;
+    let mut target = qualified_table(table, schema, db_type, catalog);
+    // The target must not shadow the EXCLUDED row in the conflict clause.
+    if matches!(db_type, DatabaseType::Postgres | DatabaseType::Sqlite) && table.eq_ignore_ascii_case("excluded") {
+        target.push_str(" AS dbx_import_target");
+        log::debug!("[table-import] Using an insert target alias to disambiguate EXCLUDED for {}", db_type.as_str());
+    }
+    let template = InsertSqlTemplate::from_qualified_table(columns, &target, db_type, false, true, None);
+    let batches = generate_insert_sql_batches_from_template(value_rows, db_type, adjusted_limits, &template)?;
 
     batches
         .into_iter()
@@ -7908,15 +7925,6 @@ fn generate_insert_sql_batches_from_value_rows(
     if value_rows.is_empty() {
         return Ok(Vec::new());
     }
-
-    let max_rows = limits.max_rows.max(1).min(match db_type {
-        DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris | DatabaseType::Oscar => 1,
-        _ => usize::MAX,
-    });
-    let target_sql_bytes = limits.target_sql_bytes.max(1);
-    let batch_sql_bytes = limits.hard_sql_bytes.map_or(target_sql_bytes, |hard| target_sql_bytes.min(hard));
     let template = InsertSqlTemplate::new_with_column_quoting(
         columns,
         table,
@@ -7927,6 +7935,23 @@ fn generate_insert_sql_batches_from_value_rows(
         quote_target_column_names,
         identifier_quote,
     );
+    generate_insert_sql_batches_from_template(value_rows, db_type, limits, &template)
+}
+
+fn generate_insert_sql_batches_from_template(
+    value_rows: &[String],
+    db_type: &DatabaseType,
+    limits: SqlBatchLimits,
+    template: &InsertSqlTemplate,
+) -> Result<Vec<(String, usize)>, String> {
+    let max_rows = limits.max_rows.max(1).min(match db_type {
+        DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
+        _ => usize::MAX,
+    });
+    let target_sql_bytes = limits.target_sql_bytes.max(1);
+    let batch_sql_bytes = limits.hard_sql_bytes.map_or(target_sql_bytes, |hard| target_sql_bytes.min(hard));
     let value_row_bytes = value_rows.iter().map(|row| sql_text_bytes(row, db_type)).collect::<Vec<_>>();
     let mut statements = Vec::new();
     let mut start = 0usize;

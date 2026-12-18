@@ -139,6 +139,22 @@ test("extracts nested document field paths for structured filters", () => {
   );
 });
 
+test("flattens a wide document subtree in preorder without copying or dropping nodes", () => {
+  const [id, parent, sibling] = documentFieldPathTreeFromDocuments([{ group: { first: 1, middle: 2, last: 3 }, status: true }]);
+  const [first, middle, last] = parent.children;
+  const children = Array<typeof middle>(600_000).fill(middle);
+  children[0] = first;
+  children[children.length - 1] = last;
+  parent.children = children;
+
+  const flattened = flattenDocumentFieldPathTree([id, parent, sibling]);
+  assert.equal(flattened.length, children.length + 3);
+  assert.equal(flattened[0], id);
+  assert.equal(flattened[1], parent);
+  children.forEach((child, index) => assert.equal(flattened[index + 2], child));
+  assert.equal(flattened[flattened.length - 1], sibling);
+});
+
 test("treats BSON Extended JSON wrappers as scalar document fields", () => {
   const tree = documentFieldPathTreeFromDocuments([
     {

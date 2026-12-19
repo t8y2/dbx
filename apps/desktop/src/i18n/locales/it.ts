@@ -9402,6 +9402,8 @@ export default withEnglishFallback({
     exportDiffKind: "Tipo di differenza",
     exportChangedFields: "Campi modificati",
     exportDiffSuccess: "Differenze esportate: {path}",
+    sideBySideDiff: "Confronto affiancato",
+    noRowOnSide: "Nessun record",
   },
   settings: {
     snippetsImport: "Importa",

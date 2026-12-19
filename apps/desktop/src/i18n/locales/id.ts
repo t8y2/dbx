@@ -8701,6 +8701,8 @@ export default withEnglishFallback({
     exportDiffKind: "Jenis Perbedaan",
     exportChangedFields: "Kolom yang Berubah",
     exportDiffSuccess: "Perbedaan diekspor: {path}",
+    sideBySideDiff: "Perbandingan Berdampingan",
+    noRowOnSide: "Tidak ada catatan",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",

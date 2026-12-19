@@ -9656,6 +9656,8 @@ export default withEnglishFallback({
     exportDiffKind: "Tipo de diferencia",
     exportChangedFields: "Campos modificados",
     exportDiffSuccess: "Diferencias exportadas: {path}",
+    sideBySideDiff: "Comparación lado a lado",
+    noRowOnSide: "Sin registros",
   },
   settings: {
     snippetsImport: "Importar",

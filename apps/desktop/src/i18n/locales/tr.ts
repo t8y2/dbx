@@ -7835,6 +7835,8 @@ export default withEnglishFallback({
     exportDiffKind: "Fark Türü",
     exportChangedFields: "Değişen Alanlar",
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
+    sideBySideDiff: "Yan yana karşılaştırma",
+    noRowOnSide: "Kayıt yok",
   },
   settings: {
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",

@@ -437,6 +437,11 @@ function commandTableSafety(name: string, safety?: RedisCommandSafety): RedisCom
 
 export const REDIS_COMMAND_TABLE: Record<string, RedisCommandSpec> = Object.fromEntries(Object.entries(RAW_COMMANDS).map(([name, [arity, group, safety]]) => [name.toUpperCase(), { arity, group, safety: commandTableSafety(name, safety) }]));
 
+/** Sorted command names (including `"MAIN SUB"` subcommand keys) for the safety-rules manager. */
+export function listRedisCommandTableNames(): string[] {
+  return Object.keys(REDIS_COMMAND_TABLE).sort((a, b) => a.localeCompare(b));
+}
+
 /**
  * Resolve a command spec. Handles two-token subcommands (e.g. `XGROUP CREATE`,
  * `CONFIG GET`) by trying `MAIN SUB` first, then falling back to the main token.

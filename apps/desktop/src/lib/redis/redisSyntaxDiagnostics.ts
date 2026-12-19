@@ -9,6 +9,7 @@
 import type { SqlTextSpan } from "@/types/database";
 import type { SqlSemanticDiagnostic } from "@/lib/sql/semantic/diagnostics";
 import { resolveRedisCommandSpec } from "@/lib/redis/redisCommandTable";
+import { lookupRedisSafetyOverrideLevel } from "@/lib/redis/redisCommandSafety";
 import { isRedisCommentLine, tokenizeRedisLine } from "@/lib/redis/redisCommandTokenizer";
 
 export { tokenizeRedisLine, type RedisArgvResult, type RedisArgvToken } from "@/lib/redis/redisCommandTokenizer";
@@ -91,6 +92,29 @@ export function buildRedisSyntaxDiagnostics(source: RedisDiagnosticSource, lineR
         message: `Wrong number of arguments for '${argv[0].value}': expected ${describeArity(spec.arity)}, got ${argv.length - 1}`,
         severity: "error",
       });
+      return;
+    }
+
+    // User overrides (issue #16761) win over the static command table so the
+    // editor squiggles always match what execution will actually do. Compare
+    // the effective override for this exact argv (`MAIN SUB` key beats `MAIN`)
+    // with the resolved spec's safety: same value → keep precise built-in
+    // diagnostics (arity etc.); different value → surface the override level.
+    const overridden = lookupRedisSafetyOverrideLevel(upper) ?? spec.safety;
+    if (overridden !== spec.safety) {
+      if (overridden === "blocked") {
+        diagnostics.push({
+          span: lineSpan(lineNo, commandToken.startColumn, commandToken.endColumn),
+          message: `Blocked command '${argv[0].value}'`,
+          severity: "error",
+        });
+      } else if (overridden === "confirm") {
+        diagnostics.push({
+          span: lineSpan(lineNo, commandToken.startColumn, commandToken.endColumn),
+          message: `Dangerous command '${argv[0].value}' — confirmation recommended`,
+          severity: "warning",
+        });
+      }
       return;
     }
 

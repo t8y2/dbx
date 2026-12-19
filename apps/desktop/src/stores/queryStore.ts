@@ -94,7 +94,7 @@ import { prepareMongoQueryText, type MongoQueryLanguage } from "@/lib/mongo/mong
 import { refreshLoadedMongoIndexes } from "@/lib/mongo/mongoIndexMetadata";
 import { redisCommandResultToQueryResult } from "@/lib/redis/redisQueryResult";
 import { nextRedisCommandDb } from "@/lib/redis/redisCommandSession";
-import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
+import { classifyRedisCommandSafety, shouldSkipRedisSafetyCheck } from "@/lib/redis/redisCommandSafety";
 import { extractGraphCells, graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
@@ -9553,13 +9553,18 @@ export const useQueryStore = defineStore("query", () => {
           const commandRange = commandRanges[commandIndex];
           const sourceRange = commandRange && options?.sourceOffset !== undefined ? { from: options.sourceOffset + commandRange.from, to: options.sourceOffset + commandRange.to } : undefined;
           try {
-            const result = await commandTiming.run(api.redisExecuteCommand, executionConnectionId, currentDb, command, skipSafety);
+            // Per-command skip: a user override that downgraded a built-in
+            // blocked command (issue #16761) passes the backend gate for that
+            // command only; everything else keeps the batch-level flag.
+            const commandSkipSafety = skipSafety === true || shouldSkipRedisSafetyCheck(command);
+            const result = await commandTiming.run(api.redisExecuteCommand, executionConnectionId, currentDb, command, commandSkipSafety);
             allResults.push(commandTiming.finish(markQueryResultRowsRaw(annotateQueryResultSource(redisCommandResultToQueryResult(result.value, performance.now() - startedAt, command), command, undefined, undefined, sourceRange))));
             // Track db switches from SELECT N so later commands in the same batch run on the right db.
             currentDb = nextRedisCommandDb(currentDb, command, result.value);
             // Write commands (SET/DEL/...) mutate the key set — drop the cached key-name completion
             // for the db this command ran on so the next autocomplete fetch reflects the new keys.
-            if (isRedisMutatingCommand(command)) {
+            // A user override that re-levels a command (issue #16761) wins over the static table.
+            if (classifyRedisCommandSafety(command) !== "allowed") {
               hadMutatingCommand = true;
               connStore.invalidateCompletionCache(executionConnectionId, String(currentDb));
             }

@@ -16,6 +16,7 @@ import {
   FolderOpen,
   X,
   Shield,
+  SlidersHorizontal,
   Download,
   RotateCcw,
   AlertTriangle,
@@ -139,6 +140,7 @@ const emit = defineEmits<{
   setDefaultDatabase: [];
   clearDefaultDatabase: [];
   "update:blockDangerousRedisCommands": [value: boolean];
+  openRedisSafetyRules: [];
   "update:autoCommit": [value: boolean];
   commit: [];
   rollback: [];
@@ -895,6 +897,15 @@ defineExpose({
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ t("toolbar.blockDangerousRedisCommands") }}</TooltipContent>
+      </Tooltip>
+      <!-- 危险命令管理入口（issue #16761）：查看/修改四档分类与自定义规则 -->
+      <Tooltip v-if="activeConnection?.db_type === 'redis'">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-6 w-6 text-muted-foreground" :aria-label="t('toolbar.redisSafetyRules')" @click="emit('openRedisSafetyRules')">
+            <SlidersHorizontal class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("toolbar.redisSafetyRules") }}</TooltipContent>
       </Tooltip>
       <Button
         v-if="showSaveRoutineToDatabase"

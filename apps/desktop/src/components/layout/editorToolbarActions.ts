@@ -26,6 +26,8 @@ export interface EditorToolbarActions {
   newQuery(groupId: string): void;
   explainMode: Ref<"explain" | "autotrace">;
   blockDangerousRedisCommands: Ref<boolean>;
+  /** Opens the App-level Redis safety-rules manager dialog (issue #16761). */
+  openRedisSafetyRules(): void;
   /** Highlights the database selector of the tab that needs a database choice. */
   databaseRequiredSignalFor(tabId: string): number;
   /** Highlights and opens the connection selector of the tab that needs a connection choice. */
@@ -89,6 +91,7 @@ export function createNoopEditorToolbarActions(): EditorToolbarActions {
     newQuery: noop,
     explainMode: mode,
     blockDangerousRedisCommands: flag,
+    openRedisSafetyRules: noop,
     databaseRequiredSignalFor: () => 0,
     connectionRequiredSignalFor: () => 0,
     captureExecutionSnapshot: noop,

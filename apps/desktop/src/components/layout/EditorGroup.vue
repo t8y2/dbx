@@ -249,6 +249,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         :sticky-proven-read-only-state="isGroupStickyManualTransaction"
         @update:explain-mode="(m: 'explain' | 'autotrace') => (toolbar.explainMode.value = m)"
         @update:block-dangerous-redis-commands="(v: boolean) => (toolbar.blockDangerousRedisCommands.value = v)"
+        @open-redis-safety-rules="toolbar.openRedisSafetyRules()"
         @update:auto-commit="
           (v: boolean) => {
             if (activeTab) {

@@ -2623,11 +2623,55 @@ async fn count_export_documents(
     result.ok()
 }
 
+async fn consume_native_export_cursor<C, F>(
+    mut cursor: impl futures::Stream<Item = mongodb::error::Result<Document>> + Unpin,
+    export_id: &str,
+    is_cancelled: &mut C,
+    mut on_document: F,
+    evidence: Option<&MongoExportEvidence>,
+) -> Result<(), String>
+where
+    C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+    F: FnMut(serde_json::Value) -> Result<(), String>,
+{
+    use futures::StreamExt;
+
+    let mut read = 0u64;
+    while let Some(document) = cursor.next().await {
+        let document = document.map_err(|error| {
+            if let Some(evidence) = evidence {
+                evidence.unknown();
+            }
+            error.to_string()
+        })?;
+        if let Err(error) = on_document(document_to_canonical_extended_json(&document)) {
+            // A local write/field-limit failure on the final document is a known
+            // failure. A live cursor, however, only schedules killCursors on Drop.
+            if let Some(evidence) = evidence {
+                if cursor.next().await.is_some() {
+                    evidence.unknown();
+                }
+            }
+            return Err(error);
+        }
+        read += 1;
+        // Check at the same boundaries as progress, before spooling the next
+        // batch. Don't drop an in-flight driver operation on cancellation.
+        if (read == 1 || read.is_multiple_of(500)) && is_cancelled(export_id).await {
+            if let Some(evidence) = evidence {
+                evidence.unknown();
+            }
+            return Err("Export cancelled".to_string());
+        }
+    }
+    Ok(())
+}
+
 async fn for_each_export_json_document<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
     is_cancelled: &mut C,
-    mut on_document: F,
+    on_document: F,
     evidence: Option<&MongoExportEvidence>,
 ) -> Result<(), String>
 where
@@ -2637,7 +2681,7 @@ where
     let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await?;
     match pool {
         PoolKind::MongoDb(client) => {
-            let result = for_each_find_document(
+            let cursor = mongo_driver::find_document_cursor(
                 &client,
                 &request.database,
                 &request.collection,
@@ -2646,15 +2690,14 @@ where
                 request.sort.as_deref(),
                 request.collation.as_deref(),
                 DEFAULT_EXPORT_BATCH_SIZE,
-                |document| on_document(document_to_canonical_extended_json(&document)),
             )
-            .await;
-            if result.is_err() {
+            .await
+            .inspect_err(|_| {
                 if let Some(evidence) = evidence {
                     evidence.unknown();
                 }
-            }
-            result
+            })?;
+            consume_native_export_cursor(cursor, &request.export_id, is_cancelled, on_document, evidence).await
         }
         PoolKind::Agent(client) => {
             for_each_agent_export_document(&client, request, is_cancelled, on_document, evidence).await
@@ -3291,6 +3334,64 @@ pub fn format_mongo_csv_row(fields: &[String], document: &serde_json::Value) -> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn native_csv_discovery_cancellation_stops_before_the_next_batch() {
+        use std::sync::atomic::Ordering;
+        for cancel_after in [1, 500] {
+            let mut read = 0;
+            let mut checks = 0;
+            let evidence = MongoExportEvidence::default();
+            let cursor = futures::stream::iter((0..10_001).map(|id| Ok(doc! { "_id": id })));
+            let result = consume_native_export_cursor(
+                cursor,
+                "csv",
+                &mut |_| {
+                    checks += 1;
+                    Box::pin(std::future::ready(cancel_after == 1 || checks == 2))
+                },
+                |_| {
+                    read += 1;
+                    Ok(())
+                },
+                Some(&evidence),
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), "Export cancelled");
+            assert_eq!(read, cancel_after);
+            assert!(evidence.unknown.load(Ordering::Relaxed), "native cursor close is asynchronous");
+        }
+    }
+
+    #[tokio::test]
+    async fn native_csv_field_limit_distinguishes_exhausted_and_pending_cursors() {
+        use std::sync::atomic::Ordering;
+        for has_more in [false, true] {
+            let mut wide = Document::new();
+            for i in 0..=MAX_CSV_FIELDS {
+                wide.insert(format!("field_{i}"), "value");
+            }
+            let mut documents = vec![Ok(wide)];
+            if has_more {
+                documents.push(Ok(doc! { "next": 1 }));
+            }
+            let evidence = MongoExportEvidence::default();
+            let mut fields = Vec::new();
+            let mut seen = HashSet::new();
+            let result = consume_native_export_cursor(
+                futures::stream::iter(documents),
+                "csv",
+                &mut |_| Box::pin(std::future::ready(false)),
+                |json| collect_csv_fields(&json, &mut fields, &mut seen),
+                Some(&evidence),
+            )
+            .await;
+            assert!(result.unwrap_err().contains("256 unique fields"));
+            assert_eq!(evidence.unknown.load(Ordering::Relaxed), has_more);
+            assert_eq!(fields.len(), MAX_CSV_FIELDS);
+            assert_eq!(seen.len(), MAX_CSV_FIELDS);
+        }
+    }
+
     #[tokio::test]
     async fn reported_mongo_cursor_requires_explicit_exhaustion_and_actual_close() {
         use super::*;

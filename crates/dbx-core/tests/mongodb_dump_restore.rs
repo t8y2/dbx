@@ -259,6 +259,18 @@ async fn csv_export_preserves_fields_after_10_000_documents() {
     assert_eq!(lines.next(), Some("1,early,,"));
     assert_eq!(lines.last(), Some("10001,late,a,b"));
 
+    let read = std::cell::Cell::new(0u64);
+    let cancelled = export_mongodb_query_core(
+        &state,
+        &request,
+        |_| Box::pin(std::future::ready(read.get() > 0)),
+        |progress| read.set(read.get().max(progress.documents_read)),
+    )
+    .await;
+    assert_eq!(cancelled.unwrap_err(), "Export cancelled");
+    assert_eq!(read.get(), 1, "cancellation must stop the discovery pass");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), csv);
+
     let mut wide = doc! { "_id": 10_002 };
     for index in 0..256 {
         wide.insert(format!("extra_{index}"), index);
@@ -266,6 +278,10 @@ async fn csv_export_preserves_fields_after_10_000_documents() {
     collection.insert_one(wide).await.unwrap();
     let error = export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap_err();
     assert!(error.contains("256 unique fields"), "{error}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), csv);
+    use dbx_core::mongodb_import_export::{export_mongodb_query_reported, MongoExportOutcome};
+    let reported = export_mongodb_query_reported(&state, &request, |_| Box::pin(async { false }), |_| {}).await;
+    assert!(matches!(reported, MongoExportOutcome::Failed { message } if message.contains("256 unique fields")));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), csv);
     db.drop().await.unwrap();
 }

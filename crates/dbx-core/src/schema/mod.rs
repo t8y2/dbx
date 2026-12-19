@@ -12686,6 +12686,7 @@ async fn get_table_ddl_once(
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
             match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
+                Err(_) if options.include_partitions => pg_ddl_with_partitions(p, schema, table).await,
                 Err(_) => pg_ddl_compat_first(p, schema, table).await,
             }
         }
@@ -18589,6 +18590,54 @@ mod ddl_tests {
     }
 
     #[test]
+    fn opengauss_table_ddl_merges_partial_column_comments_by_qualified_name() {
+        let ddl = r#"SET search_path = "app.prod";
+CREATE TABLE "app.prod"."Order" ("Case" numeric(5,2), "case" text, "a.b" text, "it""s" text)
+WITH (orientation=row, compression=no);
+COMMENT ON COLUMN "app.prod"."Order"."Case" IS 'keep';
+COMMENT ON COLUMN "Order"."it""s" IS 'keep this too';
+COMMENT ON COLUMN other."Order"."case" IS 'other schema';
+COMMENT ON TABLE "app.prod".other IS 'other table';"#;
+        let columns = ["Case", "case", "a.b", "it\"s"].map(|name| {
+            let mut col = column(name, "text");
+            col.comment = Some(format!("catalog {name}"));
+            col
+        });
+        let result = append_opengauss_missing_comments_to_ddl(ddl, "app.prod", "Order", Some("orders"), &columns);
+        assert_eq!(
+            result,
+            format!(
+                r#"{ddl}
+COMMENT ON TABLE "app.prod"."Order" IS 'orders';
+COMMENT ON COLUMN "app.prod"."Order"."case" IS 'catalog case';
+COMMENT ON COLUMN "app.prod"."Order"."a.b" IS 'catalog a.b';"#
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_tracks_inline_comments_across_nested_defaults_and_quoted_identifiers() {
+        let ddl = r#"CREATE TABLE IF NOT EXISTS `app`.`orders` (
+  `my``key` numeric(8, 2) COMMENT 'first',
+  `a.b` text DEFAULT 'COMMENT text',
+  LABEL text COMMENT = 'third'
+) COMMENT='orders';"#;
+        let columns = ["my`key", "a.b", "label"].map(|name| {
+            let mut col = column(name, "text");
+            col.comment = Some("catalog".into());
+            col
+        });
+        let result = append_opengauss_missing_comments_to_ddl(ddl, "app", "orders", Some("other"), &columns);
+        assert_eq!(
+            result,
+            format!(
+                r#"{ddl}
+COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
+            )
+        );
+    }
+
+    #[test]
     fn opengauss_foreign_table_ddl_uses_foreign_table_comment_syntax_and_unqualified_fallback() {
         let foreign_ddl = "CREATE FOREIGN TABLE \"ext_orders\" (\n  \"id\" integer\n) SERVER fs_srv";
         let mut id = column("id", "integer");
@@ -19745,13 +19794,13 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
     // return CREATE TABLE from pg_get_tabledef without COMMENT ON statements.
     // Query only the missing comment metadata and fall back cleanly if catalog
     // access is restricted so DDL viewing never breaks.
-    let presence = opengauss_ddl_comment_presence(&ddl);
+    let presence = opengauss_ddl_comment_presence(&ddl, schema, table);
     let table_comment = if presence.has_table_comment {
         None
     } else {
         db::postgres::get_table_comment(pool, schema, table).await.ok().flatten()
     };
-    let columns = if presence.has_column_comment {
+    let columns = if !presence.declared.is_empty() && presence.declared.is_subset(&presence.commented) {
         Vec::new()
     } else {
         db::postgres::get_columns_compat_first(pool, schema, table).await.unwrap_or_default()
@@ -19767,265 +19816,142 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
     Ok(append_opengauss_trigger_definitions(ddl, &trigger_definitions))
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Default)]
 struct OpengaussDdlCommentPresence {
     has_table_comment: bool,
-    has_column_comment: bool,
+    declared: HashSet<String>,
+    commented: HashSet<String>,
     is_foreign_table: bool,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum OpengaussDdlToken {
-    Word(String),
-    QuotedIdent,
-    StringLiteral,
-    LParen,
-    RParen,
-    Eq,
-    Other,
-}
+fn opengauss_ddl_comment_presence(ddl: &str, schema: &str, table: &str) -> OpengaussDdlCommentPresence {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
 
-fn tokenize_opengauss_ddl_statement(sql: &str) -> Vec<OpengaussDdlToken> {
-    let bytes = sql.as_bytes();
-    let mut tokens = Vec::new();
-    let mut index = 0;
-
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte.is_ascii_whitespace() {
-            index += 1;
-            continue;
-        }
-        if byte == b'-' && bytes.get(index + 1) == Some(&b'-') {
-            index += 2;
-            while index < bytes.len() && bytes[index] != b'\n' {
-                index += 1;
-            }
-            continue;
-        }
-        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
-            index += 2;
-            let mut depth = 1usize;
-            while index + 1 < bytes.len() && depth > 0 {
-                if bytes[index] == b'/' && bytes[index + 1] == b'*' {
-                    depth += 1;
-                    index += 2;
-                } else if bytes[index] == b'*' && bytes[index + 1] == b'/' {
-                    depth -= 1;
-                    index += 2;
-                } else {
-                    index += 1;
-                }
-            }
-            if depth > 0 {
-                index = bytes.len();
-            }
-            continue;
-        }
-        if matches!(byte, b'e' | b'E') && bytes.get(index + 1) == Some(&b'\'') {
-            index += 2;
-            while index < bytes.len() {
-                if bytes[index] == b'\\' {
-                    index = (index + 2).min(bytes.len());
-                } else if bytes[index] == b'\'' {
-                    if bytes.get(index + 1) == Some(&b'\'') {
-                        index += 2;
-                    } else {
-                        index += 1;
-                        break;
-                    }
-                } else {
-                    index += 1;
-                }
-            }
-            tokens.push(OpengaussDdlToken::StringLiteral);
-            continue;
-        }
-        if byte == b'\'' {
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'\'' {
-                    if bytes.get(index + 1) == Some(&b'\'') {
-                        index += 2;
-                    } else {
-                        index += 1;
-                        break;
-                    }
-                } else {
-                    index += 1;
-                }
-            }
-            tokens.push(OpengaussDdlToken::StringLiteral);
-            continue;
-        }
-        if byte == b'$' {
-            let mut end = index + 1;
-            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-                end += 1;
-            }
-            if end < bytes.len() && bytes[end] == b'$' {
-                let tag = &bytes[index..=end];
-                index = end + 1;
-                if let Some(close) = bytes[index..].windows(tag.len()).position(|window| window == tag) {
-                    index += close + tag.len();
-                } else {
-                    index = bytes.len();
-                }
-                tokens.push(OpengaussDdlToken::StringLiteral);
-                continue;
-            }
-        }
-        if byte == b'"' || byte == b'`' {
-            let quote = byte;
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == quote {
-                    if bytes.get(index + 1) == Some(&quote) {
-                        index += 2;
-                    } else {
-                        index += 1;
-                        break;
-                    }
-                } else {
-                    index += 1;
-                }
-            }
-            tokens.push(OpengaussDdlToken::QuotedIdent);
-            continue;
-        }
-        if byte == b'(' {
-            tokens.push(OpengaussDdlToken::LParen);
-            index += 1;
-            continue;
-        }
-        if byte == b')' {
-            tokens.push(OpengaussDdlToken::RParen);
-            index += 1;
-            continue;
-        }
-        if byte == b'=' {
-            tokens.push(OpengaussDdlToken::Eq);
-            index += 1;
-            continue;
-        }
-        if byte.is_ascii_alphabetic() || byte == b'_' {
-            let start = index;
-            index += 1;
-            while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' || bytes[index] == b'$')
-            {
-                index += 1;
-            }
-            tokens.push(OpengaussDdlToken::Word(sql[start..index].to_ascii_uppercase()));
-            continue;
-        }
-        tokens.push(OpengaussDdlToken::Other);
-        index += 1;
+    fn keyword(token: Option<&Token>, expected: &str) -> bool {
+        matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(expected))
     }
 
-    tokens
-}
+    fn identifier(token: Option<&Token>) -> Option<String> {
+        let Token::Word(word) = token? else { return None };
+        Some(if word.quote_style.is_some() { word.value.clone() } else { word.value.to_ascii_lowercase() })
+    }
 
-fn opengauss_ddl_comment_presence(ddl: &str) -> OpengaussDdlCommentPresence {
+    fn qualified_name(tokens: &[Token], cursor: &mut usize) -> Vec<String> {
+        let mut names = Vec::new();
+        while let Some(name) = identifier(tokens.get(*cursor)) {
+            names.push(name);
+            *cursor += 1;
+            if tokens.get(*cursor) != Some(&Token::Period) {
+                break;
+            }
+            *cursor += 1;
+        }
+        names
+    }
+
+    fn inline_comment(tokens: &[Token], index: usize) -> bool {
+        if !keyword(tokens.get(index), "COMMENT") {
+            return false;
+        }
+        let literal = index + if tokens.get(index + 1) == Some(&Token::Eq) { 2 } else { 1 };
+        matches!(
+            tokens.get(literal),
+            Some(
+                Token::SingleQuotedString(_)
+                    | Token::EscapedStringLiteral(_)
+                    | Token::NationalStringLiteral(_)
+                    | Token::DollarQuotedString(_)
+            )
+        )
+    }
+
+    let matches_table = |names: &[String]| match names {
+        [name] => name == table,
+        [owner, name] => name == table && (schema.is_empty() || owner == schema),
+        _ => false,
+    };
     let mut presence = OpengaussDdlCommentPresence::default();
+    // Vendor CREATE TABLE tails are not portable ASTs. Retain quoted dots,
+    // case, and both identifier styles when matching the catalog names.
     for statement in crate::sql::split_sql_statements_for_database(ddl, DatabaseType::OpenGauss) {
-        let tokens = tokenize_opengauss_ddl_statement(&statement);
-        let word_at = |idx: usize| match tokens.get(idx) {
-            Some(OpengaussDdlToken::Word(word)) => Some(word.as_str()),
-            _ => None,
-        };
-
-        if word_at(0) == Some("COMMENT") && word_at(1) == Some("ON") {
-            match word_at(2) {
-                Some("TABLE") => presence.has_table_comment = true,
-                Some("FOREIGN") if word_at(3) == Some("TABLE") => presence.has_table_comment = true,
-                Some("COLUMN") => presence.has_column_comment = true,
-                _ => {}
+        let Ok(mut tokens) = Tokenizer::new(&GenericDialect {}, &statement).tokenize() else { continue };
+        tokens.retain(|token| !matches!(token, Token::Whitespace(_)));
+        if keyword(tokens.first(), "COMMENT") && keyword(tokens.get(1), "ON") {
+            let mut cursor = 2;
+            if keyword(tokens.get(cursor), "FOREIGN") {
+                cursor += 1;
+            }
+            let column = keyword(tokens.get(cursor), "COLUMN");
+            if !column && !keyword(tokens.get(cursor), "TABLE") {
+                continue;
+            }
+            cursor += 1;
+            let mut names = qualified_name(&tokens, &mut cursor);
+            if !keyword(tokens.get(cursor), "IS") {
+                continue;
+            }
+            if column {
+                if let Some(name) = names.pop().filter(|_| matches_table(&names)) {
+                    presence.commented.insert(name);
+                }
+            } else if matches_table(&names) {
+                presence.has_table_comment = true;
             }
             continue;
         }
-
-        if word_at(0) != Some("CREATE") {
+        if !keyword(tokens.first(), "CREATE") {
             continue;
         }
-
         let mut cursor = 1;
-        let mut saw_foreign = false;
-        let mut is_create_table = false;
-        while let Some(word) = word_at(cursor) {
-            match word {
-                "TABLE" => {
-                    is_create_table = true;
-                    cursor += 1;
-                    break;
-                }
-                "FOREIGN" => {
-                    saw_foreign = true;
-                    cursor += 1;
-                }
-                "OR" | "REPLACE" | "TEMP" | "TEMPORARY" | "UNLOGGED" | "GLOBAL" | "LOCAL" | "PARTITIONED" => {
-                    cursor += 1;
-                }
-                _ => break,
-            }
+        let mut foreign = false;
+        while ["OR", "REPLACE", "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL", "PARTITIONED", "FOREIGN"]
+            .iter()
+            .any(|modifier| keyword(tokens.get(cursor), modifier))
+        {
+            foreign |= keyword(tokens.get(cursor), "FOREIGN");
+            cursor += 1;
         }
-        if !is_create_table {
+        if !keyword(tokens.get(cursor), "TABLE") {
             continue;
         }
-        if saw_foreign {
-            presence.is_foreign_table = true;
+        cursor += 1;
+        if keyword(tokens.get(cursor), "IF")
+            && keyword(tokens.get(cursor + 1), "NOT")
+            && keyword(tokens.get(cursor + 2), "EXISTS")
+        {
+            cursor += 3;
         }
-
-        let Some(open_paren) =
-            tokens[cursor..].iter().position(|token| *token == OpengaussDdlToken::LParen).map(|offset| cursor + offset)
-        else {
+        if !matches_table(&qualified_name(&tokens, &mut cursor)) {
             continue;
-        };
-
-        let mut depth = 0usize;
-        let mut close_paren = None;
-        for (idx, token) in tokens.iter().enumerate().skip(open_paren) {
+        }
+        presence.is_foreign_table = foreign;
+        if tokens.get(cursor) != Some(&Token::LParen) {
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut field_start = cursor + 1;
+        for (index, token) in tokens.iter().enumerate().skip(field_start) {
             match token {
-                OpengaussDdlToken::LParen => depth += 1,
-                OpengaussDdlToken::RParen => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        close_paren = Some(idx);
-                        break;
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+                Token::Comma if depth == 1 => field_start = index + 1,
+                _ if depth == 1 && index == field_start => {
+                    if let Some(name) = identifier(Some(token)) {
+                        presence.declared.insert(name);
                     }
                 }
-                OpengaussDdlToken::Word(word)
-                    if depth == 1 && word == "COMMENT" && has_inline_comment_literal(&tokens, idx) =>
-                {
-                    presence.has_column_comment = true;
+                _ if depth == 1 && inline_comment(&tokens, index) => {
+                    if let Some(name) = identifier(tokens.get(field_start)) {
+                        presence.commented.insert(name);
+                    }
                 }
+                _ if depth == 0 && inline_comment(&tokens, index) => presence.has_table_comment = true,
                 _ => {}
-            }
-        }
-
-        if let Some(close_idx) = close_paren {
-            let mut tail_depth = 0usize;
-            for (idx, token) in tokens.iter().enumerate().skip(close_idx + 1) {
-                match token {
-                    OpengaussDdlToken::LParen => tail_depth += 1,
-                    OpengaussDdlToken::RParen => tail_depth = tail_depth.saturating_sub(1),
-                    OpengaussDdlToken::Word(word)
-                        if tail_depth == 0 && word == "COMMENT" && has_inline_comment_literal(&tokens, idx) =>
-                    {
-                        presence.has_table_comment = true;
-                    }
-                    _ => {}
-                }
             }
         }
     }
     presence
-}
-
-fn has_inline_comment_literal(tokens: &[OpengaussDdlToken], comment_keyword_index: usize) -> bool {
-    matches!(tokens.get(comment_keyword_index + 1), Some(OpengaussDdlToken::StringLiteral))
-        || (matches!(tokens.get(comment_keyword_index + 1), Some(OpengaussDdlToken::Eq))
-            && matches!(tokens.get(comment_keyword_index + 2), Some(OpengaussDdlToken::StringLiteral)))
 }
 
 #[cfg(test)]
@@ -20036,7 +19962,7 @@ fn append_opengauss_missing_comments_to_ddl(
     table_comment: Option<&str>,
     columns: &[db::ColumnInfo],
 ) -> String {
-    let presence = opengauss_ddl_comment_presence(ddl);
+    let presence = opengauss_ddl_comment_presence(ddl, schema, table);
     append_opengauss_missing_comments_with_presence(ddl, presence, schema, table, table_comment, columns)
 }
 
@@ -20061,8 +19987,8 @@ fn append_opengauss_missing_comments_with_presence(
             extra.push(format!("COMMENT ON {target_kind} {table_ref} IS {};", sql_string(comment)));
         }
     }
-    if !presence.has_column_comment {
-        for column in columns {
+    for column in columns {
+        if !presence.commented.contains(&column.name) {
             if let Some(comment) = column.comment.as_deref().filter(|comment| !comment.trim().is_empty()) {
                 extra.push(format!(
                     "COMMENT ON COLUMN {table_ref}.{} IS {};",

@@ -386,3 +386,33 @@ test("mergeTableInfosIntoObjects dedupes MySQL tables when object metadata carri
     [{ name: "orders", type: "TABLE", schema: "app" }],
   );
 });
+
+test("buildGroupedObjectTreeNodes renders DB2 user-defined functions including overloaded signatures", () => {
+  const groups = buildGroupedObjectTreeNodes({
+    nodeId: "conn:SAMPLE:APP",
+    connectionId: "conn",
+    database: "SAMPLE",
+    schema: "APP",
+    databaseType: "db2",
+    objects: [
+      { name: "CALC_BONUS", object_type: "FUNCTION", schema: "APP", comment: "Bonus calculator" },
+      { name: "CALC_TAX", object_type: "FUNCTION", schema: "APP", signature: "" },
+      { name: "CALC_TAX", object_type: "FUNCTION", schema: "APP", signature: "INTEGER" },
+      { name: "CALC_TAX", object_type: "FUNCTION", schema: "APP", signature: "DECIMAL" },
+    ],
+  });
+
+  const functionGroup = groups.find((node) => node.type === "group-functions");
+  assert.ok(functionGroup);
+  assert.equal(functionGroup.objectCount, 4);
+  assert.deepEqual(
+    functionGroup.children?.map((node) => ({ label: node.label, objectName: node.objectName, type: node.type, signature: node.signature, comment: node.comment })),
+    [
+      { label: "CALC_BONUS", objectName: "CALC_BONUS", type: "function", signature: undefined, comment: "Bonus calculator" },
+      { label: "CALC_TAX", objectName: "CALC_TAX", type: "function", signature: "", comment: undefined },
+      { label: "CALC_TAX(INTEGER)", objectName: "CALC_TAX", type: "function", signature: "INTEGER", comment: undefined },
+      { label: "CALC_TAX(DECIMAL)", objectName: "CALC_TAX", type: "function", signature: "DECIMAL", comment: undefined },
+    ],
+  );
+  assert.equal(new Set(functionGroup.children?.map((node) => node.id)).size, 4);
+});

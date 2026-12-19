@@ -27,8 +27,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -36,6 +39,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
     private static final String LARGE_VALUE_BYTES_COLUMN_PREFIX = "__DBX_LARGE_VALUE_BYTES_";
     private static final String DEFERRED_LOB_MARKER = "D:1";
     private static final int UNDECODABLE_CATALOG_VALUE_ERROR = -4220;
+    private static final int ROUTINE_PARM_BATCH_SIZE = 200;
+    private static final String USER_FUNCTION_PREDICATE =
+        "ROUTINESCHEMA = ? AND ROUTINETYPE = 'F' AND ROUTINEMODULENAME IS NULL AND ORIGIN NOT IN ('B', 'R', 'S', 'T')";
     private static final Set<String> NUMERIC_PRECISION_TYPES = Set.of(
         "DECIMAL", "NUMERIC", "INTEGER", "SMALLINT", "BIGINT", "REAL", "DOUBLE", "FLOAT"
     );
@@ -173,14 +179,32 @@ public final class Db2Agent extends AbstractJdbcAgent {
                 result.add(new ObjectInfo(table.getName(), table.getTable_type(), schema, table.getComment(), table.getValid()));
             }
 
-            String sql = "SELECT PROCNAME, 'PROCEDURE' FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ? ORDER BY PROCNAME";
-            try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            String procedureSql = "SELECT PROCNAME, 'PROCEDURE' FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ? ORDER BY PROCNAME";
+            try (PreparedStatement stmt = requireConnected().prepareStatement(procedureSql)) {
                 stmt.setString(1, schema);
                 try (ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
                         result.add(new ObjectInfo(rs.getString(1).trim(), rs.getString(2), schema, null));
                     }
                 }
+            }
+
+            List<FunctionListingRow> functions = new ArrayList<>();
+            String functionSql = "SELECT ROUTINENAME, SPECIFICNAME, REMARKS FROM SYSCAT.ROUTINES WHERE "
+                + USER_FUNCTION_PREDICATE
+                + " ORDER BY ROUTINENAME, SPECIFICNAME";
+            try (PreparedStatement stmt = requireConnected().prepareStatement(functionSql)) {
+                stmt.setString(1, schema);
+                try (ResultSet rs = stmt.executeQuery()) {
+                    while (rs.next()) {
+                        ObjectInfo object = new ObjectInfo(rs.getString(1).trim(), "FUNCTION", schema, metadataString(rs, 3));
+                        functions.add(new FunctionListingRow(object, trimNullable(rs.getString(2))));
+                    }
+                }
+            }
+            attachOverloadedFunctionSignatures(schema, functions);
+            for (FunctionListingRow function : functions) {
+                result.add(function.object());
             }
             return result;
         });
@@ -205,11 +229,12 @@ public final class Db2Agent extends AbstractJdbcAgent {
     private List<ObjectInfo> queryConstrainedObjects(String schema, MetadataListConstraints constraints) {
         return unchecked(() -> {
             List<ObjectInfo> result = new ArrayList<>();
+            List<FunctionListingRow> functions = new ArrayList<>();
             List<String> branches = new ArrayList<>();
             List<Object> args = new ArrayList<>();
             if (constraints.includesTableLikeTypes()) {
                 StringBuilder tableSql = new StringBuilder(
-                    "SELECT TABNAME AS OBJECT_NAME, CASE TYPE WHEN 'T' THEN 'TABLE' WHEN 'V' THEN 'VIEW' ELSE TYPE END AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT FROM SYSCAT.TABLES WHERE TABSCHEMA = ?"
+                    "SELECT TABNAME AS OBJECT_NAME, CASE TYPE WHEN 'T' THEN 'TABLE' WHEN 'V' THEN 'VIEW' ELSE TYPE END AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT, CAST(NULL AS VARCHAR(128)) AS SPECIFIC_NAME FROM SYSCAT.TABLES WHERE TABSCHEMA = ?"
                 );
                 args.add(schema);
                 appendDb2TableTypePredicate(tableSql, args, constraints);
@@ -218,47 +243,93 @@ public final class Db2Agent extends AbstractJdbcAgent {
             }
             if (constraints.objectTypeAllowed("PROCEDURE")) {
                 StringBuilder procedureSql = new StringBuilder(
-                    "SELECT PROCNAME AS OBJECT_NAME, 'PROCEDURE' AS OBJECT_TYPE, CAST(NULL AS VARCHAR(254)) AS OBJECT_COMMENT FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ?"
+                    "SELECT PROCNAME AS OBJECT_NAME, 'PROCEDURE' AS OBJECT_TYPE, CAST(NULL AS VARCHAR(254)) AS OBJECT_COMMENT, CAST(NULL AS VARCHAR(128)) AS SPECIFIC_NAME FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ?"
                 );
                 args.add(schema);
                 MetadataSqlSupport.appendNameFilter(procedureSql, args, "PROCNAME", constraints);
                 branches.add(procedureSql.toString());
             }
+            if (constraints.objectTypeAllowed("FUNCTION")) {
+                StringBuilder functionSql = new StringBuilder(
+                    "SELECT ROUTINENAME AS OBJECT_NAME, 'FUNCTION' AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT, SPECIFICNAME AS SPECIFIC_NAME FROM SYSCAT.ROUTINES WHERE "
+                        + USER_FUNCTION_PREDICATE
+                );
+                args.add(schema);
+                MetadataSqlSupport.appendNameFilter(functionSql, args, "ROUTINENAME", constraints);
+                branches.add(functionSql.toString());
+            }
             if (branches.isEmpty()) {
                 return List.of();
             }
-            StringBuilder sql = new StringBuilder("SELECT OBJECT_NAME, OBJECT_TYPE, OBJECT_COMMENT FROM (")
+            StringBuilder sql = new StringBuilder("SELECT OBJECT_NAME, OBJECT_TYPE, OBJECT_COMMENT, SPECIFIC_NAME FROM (")
                 .append(String.join(" UNION ALL ", branches))
-                .append(") metadata_objects ORDER BY CASE OBJECT_TYPE WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'PROCEDURE' THEN 2 ELSE 9 END, OBJECT_NAME");
+                .append(") metadata_objects ORDER BY CASE OBJECT_TYPE WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'PROCEDURE' THEN 2 WHEN 'FUNCTION' THEN 3 ELSE 9 END, OBJECT_NAME, SPECIFIC_NAME");
             MetadataSqlSupport.appendLiteralOffsetFetch(sql, constraints);
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql.toString())) {
                 MetadataSqlSupport.bind(stmt, args);
                 try (ResultSet rs = stmt.executeQuery()) {
                     while (rs.next()) {
-                        result.add(new ObjectInfo(rs.getString(1).trim(), rs.getString(2), schema, metadataString(rs, 3)));
+                        String objectName = rs.getString(1).trim();
+                        String objectType = rs.getString(2).trim();
+                        ObjectInfo object = new ObjectInfo(objectName, objectType, schema, metadataString(rs, 3));
+                        result.add(object);
+                        if ("FUNCTION".equals(objectType)) {
+                            functions.add(new FunctionListingRow(object, trimNullable(rs.getString(4))));
+                        }
                     }
                 }
             }
+            attachOverloadedFunctionSignatures(schema, functions);
             return constraints.withoutPaging().filterObjects(result);
         });
     }
 
     @Override
     public ObjectSource getObjectSource(String schema, String name, String objectType) {
+        return getObjectSource(schema, name, objectType, (String) null);
+    }
+
+    @Override
+    public ObjectSource getObjectSource(String schema, String name, String objectType, String signature) {
         return unchecked(() -> {
             String normalizedType = objectType == null ? "" : objectType.trim().toUpperCase(Locale.ROOT);
-            // View definitions live in SYSCAT.VIEWS; SYSCAT.ROUTINES only covers procedures and functions.
-            String sql = "VIEW".equals(normalizedType)
-                ? "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA = ? AND VIEWNAME = ?"
-                : "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?";
-            String source;
+            // View definitions live in SYSCAT.VIEWS; SYSCAT.ROUTINES covers procedures and functions.
+            if ("VIEW".equals(normalizedType)) {
+                String sql = "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA = ? AND VIEWNAME = ?";
+                return new ObjectSource(name, objectType, schema, readSingleSource(sql, schema, name));
+            }
+            String routineType = routineTypeCode(normalizedType);
+            if (routineType == null) {
+                String sql = "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?";
+                return new ObjectSource(name, objectType, schema, readSingleSource(sql, schema, name));
+            }
+            if (signature == null) {
+                String sql = "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ? AND ROUTINETYPE = ? AND ROUTINEMODULENAME IS NULL ORDER BY SPECIFICNAME";
+                String source;
+                try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+                    stmt.setString(1, schema);
+                    stmt.setString(2, name);
+                    stmt.setString(3, routineType);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        source = rs.next() ? coalesce(rs.getString(1)) : "";
+                    }
+                }
+                return new ObjectSource(name, objectType, schema, source);
+            }
+            String sql = "SELECT SPECIFICNAME, TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ? AND ROUTINETYPE = ? AND ROUTINEMODULENAME IS NULL ORDER BY SPECIFICNAME";
+            Map<String, String> textBySpecificName = new LinkedHashMap<>();
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 stmt.setString(2, name);
+                stmt.setString(3, routineType);
                 try (ResultSet rs = stmt.executeQuery()) {
-                    source = rs.next() ? coalesce(rs.getString(1)) : "";
+                    while (rs.next()) {
+                        String specificName = trimToEmpty(rs.getString(1));
+                        textBySpecificName.put(specificName, coalesce(rs.getString(2)));
+                    }
                 }
             }
+            String source = selectOverloadedRoutineSource(schema, signature, textBySpecificName);
             return new ObjectSource(name, objectType, schema, source);
         });
     }
@@ -651,8 +722,169 @@ public final class Db2Agent extends AbstractJdbcAgent {
     }
 
     private static boolean includesSupportedObjects(MetadataListConstraints constraints) {
-        return constraints.includesTableLikeTypes() || constraints.objectTypeAllowed("PROCEDURE");
+        return constraints.includesTableLikeTypes()
+            || constraints.objectTypeAllowed("PROCEDURE")
+            || constraints.objectTypeAllowed("FUNCTION");
     }
+
+    private String readSingleSource(String sql, String schema, String name) throws SQLException {
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            stmt.setString(1, schema);
+            stmt.setString(2, name);
+            try (ResultSet rs = stmt.executeQuery()) {
+                return rs.next() ? coalesce(rs.getString(1)) : "";
+            }
+        }
+    }
+
+    private static String routineTypeCode(String normalizedType) {
+        if ("FUNCTION".equals(normalizedType)) {
+            return "F";
+        }
+        if ("PROCEDURE".equals(normalizedType)) {
+            return "P";
+        }
+        return null;
+    }
+
+    private void attachOverloadedFunctionSignatures(String schema, List<FunctionListingRow> functions) {
+        if (functions.size() < 2) {
+            return;
+        }
+        Map<String, Integer> countsByName = new LinkedHashMap<>();
+        for (FunctionListingRow row : functions) {
+            countsByName.merge(row.object().getName(), 1, Integer::sum);
+        }
+        List<FunctionListingRow> overloaded = new ArrayList<>();
+        List<String> specificNames = new ArrayList<>();
+        for (FunctionListingRow row : functions) {
+            if (countsByName.getOrDefault(row.object().getName(), 0) > 1) {
+                overloaded.add(row);
+                if (row.specificName() != null && !row.specificName().isEmpty()) {
+                    specificNames.add(row.specificName());
+                }
+            }
+        }
+        if (overloaded.isEmpty()) {
+            return;
+        }
+        Map<String, String> signaturesBySpecificName = loadRoutineSignatures(schema, specificNames);
+        Map<String, List<FunctionListingRow>> byName = new LinkedHashMap<>();
+        for (FunctionListingRow row : overloaded) {
+            byName.computeIfAbsent(row.object().getName(), ignored -> new ArrayList<>()).add(row);
+        }
+        for (List<FunctionListingRow> group : byName.values()) {
+            Set<String> seenSignatures = new HashSet<>();
+            boolean unique = true;
+            for (FunctionListingRow row : group) {
+                String sig = row.specificName() == null ? null : signaturesBySpecificName.get(row.specificName());
+                if (sig == null || !seenSignatures.add(sig)) {
+                    unique = false;
+                    break;
+                }
+            }
+            for (FunctionListingRow row : group) {
+                if (unique) {
+                    row.object().setSignature(signaturesBySpecificName.get(row.specificName()));
+                } else if (row.specificName() != null && !row.specificName().isEmpty()) {
+                    row.object().setSignature(row.specificName());
+                }
+            }
+        }
+    }
+
+    private Map<String, String> loadRoutineSignatures(String schema, List<String> specificNames) {
+        if (specificNames.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, List<String>> paramsBySpecificName = new LinkedHashMap<>();
+        for (String specificName : specificNames) {
+            paramsBySpecificName.put(specificName, new ArrayList<>());
+        }
+        try {
+            List<String> uniqueNames = new ArrayList<>(paramsBySpecificName.keySet());
+            for (int start = 0; start < uniqueNames.size(); start += ROUTINE_PARM_BATCH_SIZE) {
+                List<String> batch = uniqueNames.subList(start, Math.min(start + ROUTINE_PARM_BATCH_SIZE, uniqueNames.size()));
+                String sql = "SELECT SPECIFICNAME, TYPESCHEMA, TYPENAME FROM SYSCAT.ROUTINEPARMS "
+                    + "WHERE ROUTINESCHEMA = ? AND ROWTYPE IN ('P', 'O', 'B') AND SPECIFICNAME IN ("
+                    + MetadataSqlSupport.placeholders(batch.size())
+                    + ") ORDER BY SPECIFICNAME, ORDINAL";
+                try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+                    stmt.setString(1, schema);
+                    for (int index = 0; index < batch.size(); index++) {
+                        stmt.setString(index + 2, batch.get(index));
+                    }
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            String specificName = trimToEmpty(rs.getString(1));
+                            List<String> params = paramsBySpecificName.get(specificName);
+                            if (params == null) {
+                                continue;
+                            }
+                            String typeSchema = trimToEmpty(rs.getString(2));
+                            String typeName = trimToEmpty(rs.getString(3));
+                            if (typeName.isEmpty()) {
+                                continue;
+                            }
+                            params.add(
+                                typeSchema.isEmpty() || "SYSIBM".equalsIgnoreCase(typeSchema)
+                                    ? typeName
+                                    : typeSchema + "." + typeName
+                            );
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Optional parameter metadata: fall back to SPECIFICNAME so overloaded functions stay visible.
+            return Map.of();
+        }
+        Map<String, String> signatures = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : paramsBySpecificName.entrySet()) {
+            signatures.put(entry.getKey(), String.join(", ", entry.getValue()));
+        }
+        return signatures;
+    }
+
+    private String selectOverloadedRoutineSource(
+        String schema,
+        String requestedSignature,
+        Map<String, String> textBySpecificName
+    ) {
+        if (textBySpecificName.isEmpty()) {
+            return "";
+        }
+        String trimmed = trimToEmpty(requestedSignature);
+        if (!trimmed.isEmpty() && textBySpecificName.containsKey(trimmed)) {
+            return textBySpecificName.get(trimmed);
+        }
+        String normalizedTarget = normalizeRoutineSignature(trimmed);
+        Map<String, String> signaturesBySpecificName = loadRoutineSignatures(schema, new ArrayList<>(textBySpecificName.keySet()));
+        for (Map.Entry<String, String> entry : signaturesBySpecificName.entrySet()) {
+            if (normalizeRoutineSignature(entry.getValue()).equals(normalizedTarget)) {
+                return coalesce(textBySpecificName.get(entry.getKey()));
+            }
+        }
+        return "";
+    }
+
+    private static String normalizeRoutineSignature(String signature) {
+        String trimmed = trimToEmpty(signature);
+        if (trimmed.isEmpty()) {
+            return "";
+        }
+        String[] parts = trimmed.split(",");
+        List<String> normalized = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            String item = part.trim().toUpperCase(Locale.ROOT);
+            if (!item.isEmpty()) {
+                normalized.add(item);
+            }
+        }
+        return String.join(", ", normalized);
+    }
+
+    private record FunctionListingRow(ObjectInfo object, String specificName) {}
 
     private static void appendDb2TableTypePredicate(StringBuilder sql, List<Object> args, MetadataListConstraints constraints) {
         List<String> types = new ArrayList<>();

@@ -109,6 +109,9 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   // Informix lists procedures/functions from sysprocedures natively, so keep
   // the routine-capable set here instead of the TABLE/VIEW-only one.
   ["informix", ROUTINE_OBJECTS],
+  // DB2 lists procedures from SYSCAT.PROCEDURES and user-defined functions from
+  // SYSCAT.ROUTINES natively in Db2Agent.
+  ["db2", ROUTINE_OBJECTS],
   // Doris: backend listing path still uses the generic SHOW TABLES path (see
   // `list_tables_once` for `PoolKind::Mysql` in crates/dbx-core/src/schema/mod.rs)
   // and lacks a MV classifier. Keep Doris on TABLE_VIEW_OBJECTS until a

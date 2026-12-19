@@ -876,3 +876,69 @@ async fn tdengine_child_listing_drops_rows_from_an_agent_that_ignores_the_scope(
     assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0"]);
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn db2_function_listing_and_overloaded_source_preserve_signatures_through_agent() {
+    let fixture = AgentFixture::new(DatabaseType::Db2).await;
+    std::fs::write(
+        fixture.control_path("objects.json"),
+        serde_json::to_string(&json!([
+            { "name": "CALC_BONUS", "object_type": "FUNCTION", "schema": "APP", "comment": "Bonus UDF" },
+            { "name": "CALC_TAX", "object_type": "FUNCTION", "schema": "APP", "signature": "" },
+            { "name": "CALC_TAX", "object_type": "FUNCTION", "schema": "APP", "signature": "DECIMAL" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.control_path("object-source.json"),
+        serde_json::to_string(&json!({
+            "name": "CALC_TAX",
+            "object_type": "FUNCTION",
+            "schema": "APP",
+            "source": "CREATE FUNCTION APP.CALC_TAX(AMOUNT DECIMAL(10,2)) RETURNS DECIMAL(10,2) RETURN AMOUNT * 0.1"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let types = vec!["FUNCTION".to_string()];
+    let objects =
+        list_objects_core(&fixture.state, "conn", "SAMPLE", "APP", None, None, None, Some(&types), None).await.unwrap();
+    assert_eq!(
+        objects
+            .iter()
+            .map(|obj| (obj.name.as_str(), obj.object_type.as_str(), obj.signature.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("CALC_BONUS", "FUNCTION", None),
+            ("CALC_TAX", "FUNCTION", Some("")),
+            ("CALC_TAX", "FUNCTION", Some("DECIMAL")),
+        ]
+    );
+
+    let source = super::get_object_source_core(
+        &fixture.state,
+        "conn",
+        "SAMPLE",
+        "APP",
+        "CALC_TAX",
+        ObjectSourceKind::Function,
+        Some("DECIMAL"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(source.object_type, ObjectSourceKind::Function);
+    assert!(source.source.contains("DECIMAL(10,2)"), "{}", source.source);
+
+    let list_calls = fixture.requests("list_objects");
+    assert_eq!(list_calls.len(), 1);
+    assert_eq!(list_calls[0]["params"]["object_types"], json!(["FUNCTION"]));
+
+    let source_calls = fixture.requests("get_object_source");
+    assert_eq!(source_calls.len(), 1);
+    assert_eq!(source_calls[0]["params"]["object_type"], "FUNCTION");
+    assert_eq!(source_calls[0]["params"]["signature"], "DECIMAL");
+    fixture.shutdown().await;
+}

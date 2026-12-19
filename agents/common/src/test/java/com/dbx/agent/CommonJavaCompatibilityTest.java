@@ -78,15 +78,53 @@ class CommonJavaCompatibilityTest {
         Gson gson = new Gson();
         ObjectInfo legacy = gson.fromJson("{\"name\":\"T\",\"object_type\":\"TABLE\"}", ObjectInfo.class);
         assertNull(legacy.getParent_schema());
+        assertNull(legacy.getSignature());
+        assertFalse(gson.toJsonTree(legacy).getAsJsonObject().has("signature"));
         ObjectInfo index = new ObjectInfo(" Ix(a) ", "INDEX", "Index Owner", null);
         index.setParent_schema(" Table Owner ");
         index.setParent_name(" T(a) ");
+        index.setSignature("INTEGER");
         ObjectInfo restored = gson.fromJson(gson.toJson(index), ObjectInfo.class);
         assertEquals(index, restored);
         assertEquals(index.hashCode(), restored.hashCode());
         assertEquals(" Table Owner ", restored.getParent_schema());
+        assertEquals("INTEGER", restored.getSignature());
         restored.setParent_schema("Other Owner");
         assertFalse(index.equals(restored));
+    }
+
+    @Test
+    void getObjectSourceRpcForwardsOptionalRoutineSignatureIncludingEmptyZeroArgOverload() {
+        List<String> observedSignatures = new ArrayList<>();
+        MinimalAgent agent = new MinimalAgent() {
+            @Override
+            public ObjectSource getObjectSource(String schema, String name, String objectType) {
+                observedSignatures.add("<omitted>");
+                return new ObjectSource(name, objectType, schema, "default-source");
+            }
+
+            @Override
+            public ObjectSource getObjectSource(String schema, String name, String objectType, String signature) {
+                observedSignatures.add(signature);
+                return new ObjectSource(name, objectType, schema, "sig:" + signature);
+            }
+        };
+        JsonRpcServer server = new JsonRpcServer(agent);
+
+        JsonObject withoutSig = JsonParser.parseString(server.handleRequest(
+            "{\"id\":1,\"method\":\"get_object_source\",\"params\":{\"schema\":\"APP\",\"name\":\"CALC\",\"object_type\":\"FUNCTION\"}}"
+        )).getAsJsonObject();
+        JsonObject emptySig = JsonParser.parseString(server.handleRequest(
+            "{\"id\":2,\"method\":\"get_object_source\",\"params\":{\"schema\":\"APP\",\"name\":\"CALC\",\"object_type\":\"FUNCTION\",\"signature\":\"\"}}"
+        )).getAsJsonObject();
+        JsonObject typedSig = JsonParser.parseString(server.handleRequest(
+            "{\"id\":3,\"method\":\"get_object_source\",\"params\":{\"schema\":\"APP\",\"name\":\"CALC\",\"object_type\":\"FUNCTION\",\"signature\":\"INTEGER, VARCHAR\"}}"
+        )).getAsJsonObject();
+
+        assertEquals("default-source", withoutSig.getAsJsonObject("result").get("source").getAsString());
+        assertEquals("sig:", emptySig.getAsJsonObject("result").get("source").getAsString());
+        assertEquals("sig:INTEGER, VARCHAR", typedSig.getAsJsonObject("result").get("source").getAsString());
+        assertEquals(Arrays.asList("<omitted>", "", "INTEGER, VARCHAR"), observedSignatures);
     }
 
     @Test

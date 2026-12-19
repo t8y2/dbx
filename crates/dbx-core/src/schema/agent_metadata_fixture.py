@@ -94,6 +94,8 @@ def handle(request):
         if (root / 'sundb-export').exists():
             result = {'name': params['name'], 'object_type': 'SEQUENCE', 'schema': 'APP',
                       'source': 'CREATE SEQUENCE "APP"."EVENT_SEQ" START WITH 10;'}
+        elif (root / 'object-source.json').exists():
+            result = json.loads((root / 'object-source.json').read_text())
         else:
             result = {'name': params['name'], 'object_type': 'VIEW', 'source': 'SELECT 1 AS id;'}
     elif method == 'get_table_comment':

@@ -238,12 +238,22 @@ describe("databaseObjectCapabilities", () => {
     // GBase 8s only lists tables and views.
     expect(sidebarObjectKindsForDatabase("gbase8s")).toEqual(["TABLE", "VIEW"]);
     expect(databaseObjectCapabilities("gbase8s").sourceReadable).toEqual(["VIEW"]);
-    // Native Informix lists procedures/functions from sysprocedures natively.
-    for (const dbType of ["gbase", "informix"] as const) {
+    // Native Informix lists procedures/functions from sysprocedures natively;
+    // DB2 lists procedures from SYSCAT.PROCEDURES and UDFs from SYSCAT.ROUTINES.
+    for (const dbType of ["gbase", "informix", "db2"] as const) {
       // "gbase" has no explicit entry: in production it resolves to the "mysql"
       // effective type, so direct callers hit the unknown-type ROUTINE_OBJECTS fallback.
       expect(sidebarObjectKindsForDatabase(dbType)).toEqual(["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]);
       expect(databaseObjectCapabilities(dbType).sourceReadable).toEqual(["VIEW", "PROCEDURE", "FUNCTION"]);
     }
+    expect(
+      buildObjectGroupPlaceholderNodes({
+        nodeId: "conn:SAMPLE:APP",
+        connectionId: "conn",
+        database: "SAMPLE",
+        schema: "APP",
+        objectTypes: sidebarObjectKindsForDatabase("db2"),
+      }).map((node) => node.type),
+    ).toEqual(["group-tables", "group-views", "group-procedures", "group-functions"]);
   });
 });

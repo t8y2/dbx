@@ -13145,16 +13145,28 @@ mod tests {
         let text_col = column("id", "text", false, None);
 
         assert_eq!(
-            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Cassandra), Some(&uuid_col)),
+            format_grid_sql_literal(
+                &json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"),
+                Some(DatabaseType::Cassandra),
+                Some(&uuid_col)
+            ),
             "1bb9ebcf-e598-4c48-b9ea-0931cebdee97"
         );
         assert_eq!(
-            format_grid_sql_literal(&json!("f47ac10b-58cc-11cf-a447-001122334455"), Some(DatabaseType::Cassandra), Some(&timeuuid_col)),
+            format_grid_sql_literal(
+                &json!("f47ac10b-58cc-11cf-a447-001122334455"),
+                Some(DatabaseType::Cassandra),
+                Some(&timeuuid_col)
+            ),
             "f47ac10b-58cc-11cf-a447-001122334455"
         );
         // Non-uuid columns and malformed values stay quoted.
         assert_eq!(
-            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Cassandra), Some(&text_col)),
+            format_grid_sql_literal(
+                &json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"),
+                Some(DatabaseType::Cassandra),
+                Some(&text_col)
+            ),
             "'1bb9ebcf-e598-4c48-b9ea-0931cebdee97'"
         );
         assert_eq!(
@@ -13163,7 +13175,11 @@ mod tests {
         );
         // Other databases keep their quoted UUID literals.
         assert_eq!(
-            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Postgres), Some(&uuid_col)),
+            format_grid_sql_literal(
+                &json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"),
+                Some(DatabaseType::Postgres),
+                Some(&uuid_col)
+            ),
             "'1bb9ebcf-e598-4c48-b9ea-0931cebdee97'"
         );
     }

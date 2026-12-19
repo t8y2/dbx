@@ -20737,14 +20737,6 @@ fn sqlserver_fk_action_clause(kind: &str, value: Option<&str>) -> String {
     }
 }
 
-fn sqlserver_index_key(column: &str, direction: Option<&str>) -> String {
-    let key = sqlserver_ident(column);
-    match direction.map(|direction| direction.trim().to_ascii_uppercase()).filter(|direction| direction == "DESC") {
-        Some(direction) => format!("{key} {direction}"),
-        None => key,
-    }
-}
-
 pub fn render_sqlserver_table_ddl(
     schema: &str,
     table: &str,
@@ -20850,12 +20842,7 @@ fn render_sqlserver_table_ddl_details(
     // cannot represent.
     let primary_index = indexes.iter().find(|idx| idx.is_primary && !idx.columns.is_empty());
     let primary_keys: Vec<String> = match primary_index {
-        Some(idx) => idx
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(position, column)| sqlserver_index_key(column, idx.key_directions.get(position).map(String::as_str)))
-            .collect(),
+        Some(idx) => crate::schema_diff::sqlserver_index_keys(idx),
         None => columns.iter().filter(|c| c.is_primary_key).map(|c| sqlserver_ident(&c.name)).collect(),
     };
     if !primary_keys.is_empty() {
@@ -20939,13 +20926,7 @@ fn render_sqlserver_table_ddl_details(
         }
         let unique = if idx.is_unique { "UNIQUE " } else { "" };
         let idx_type = idx.index_type.as_deref().map(|t| format!("{t} ")).unwrap_or_default();
-        let cols = idx
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(position, column)| sqlserver_index_key(column, idx.key_directions.get(position).map(String::as_str)))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let cols = crate::schema_diff::sqlserver_index_keys(idx).join(", ");
         let include = idx
             .included_columns
             .as_deref()

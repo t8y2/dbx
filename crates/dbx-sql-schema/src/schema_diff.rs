@@ -4079,6 +4079,25 @@ fn normalized_index_key_directions(index: &IndexInfo) -> Option<Vec<String>> {
     directions.iter().all(|direction| matches!(direction.as_str(), "ASC" | "DESC")).then_some(directions)
 }
 
+/// Use the same ordered keys for table DDL, structured schema sync and standalone
+/// indexes. Older agents may omit direction metadata entirely.
+pub fn sqlserver_index_keys(index: &IndexInfo) -> Vec<String> {
+    let directions = normalized_index_key_directions(index).unwrap_or_default();
+    index
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, name)| {
+            let key = quote_id(name, DatabaseType::SqlServer);
+            if directions.get(position).is_some_and(|direction| direction == "DESC") {
+                format!("{key} DESC")
+            } else {
+                key
+            }
+        })
+        .collect()
+}
+
 /// Sort directions are compared only when both sides expose aligned metadata;
 /// sources that do not report directions (legacy JDBC, older agents) keep the
 /// previous "equal" result instead of flagging a phantom index change.
@@ -4171,6 +4190,27 @@ fn diff_indexes_with_options(
 
     for (source_position, source_index) in source.iter().enumerate() {
         if source_index.is_primary {
+            // Constraint names can be server-generated. Pair by role, and
+            // only compare sort order when the key columns themselves match.
+            if compare_key_directions {
+                if let Some(primary) = target.iter().find(|idx| idx.is_primary) {
+                    if index_columns_equal(source_index, primary, ignore_column_name_case)
+                        && !index_key_directions_equal(source_index, primary)
+                    {
+                        diffs.push(IndexDiff {
+                            diff_type: "modified".into(),
+                            name: source_index.name.clone(),
+                            source: Some(source_index.clone()),
+                            target: Some(primary.clone()),
+                            changes: vec![format!(
+                                "directions: {} → {}",
+                                primary.key_directions.join(", "),
+                                source_index.key_directions.join(", ")
+                            )],
+                        });
+                    }
+                }
+            }
             continue;
         }
         let Some(target_index) = target_map.get(source_index.name.as_str()) else {
@@ -5102,6 +5142,10 @@ fn strip_identifier_quotes(segment: &str) -> String {
     inner.replace(&format!("{last}{last}"), &last.to_string())
 }
 
+fn is_primary_index_diff(diff: &IndexDiff) -> bool {
+    diff.source.iter().chain(diff.target.iter()).any(|index| index.is_primary)
+}
+
 fn drop_index_sql(table_name: &str, index_name: &str, db_type: DatabaseType, schema: Option<&str>) -> String {
     let profile = profile_for(db_type);
     let table = qualified_name(table_name, db_type, schema);
@@ -5209,43 +5253,37 @@ pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseTy
             index.name
         );
     }
-    let sqlserver_directions = if db_type == DatabaseType::SqlServer {
-        normalized_index_key_directions(index).unwrap_or_default()
+    let mut columns = if db_type == DatabaseType::SqlServer {
+        sqlserver_index_keys(index).join(", ")
     } else {
-        Vec::new()
-    };
-    let mut columns = index
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, column)| {
-            if db_type == DatabaseType::Mysql {
-                mysql_index_column_sql(column)
-            } else if is_postgres_family_ddl(db_type) {
-                let opclass = index.column_opclasses.get(i).and_then(|opclass| opclass.as_deref());
-                let key_options = index
-                    .index_type
-                    .as_deref()
-                    .filter(|index_type| index_type.trim().eq_ignore_ascii_case("btree"))
-                    .and_then(|_| index.key_options.get(i).copied());
-                postgres_index_column_sql(
-                    column,
-                    index.key_is_expression.get(i).copied(),
-                    opclass,
-                    key_options,
-                    db_type,
-                )
-            } else {
-                let key = quote_id(column, db_type);
-                if sqlserver_directions.get(i).is_some_and(|direction| direction == "DESC") {
-                    format!("{key} DESC")
+        index
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                if db_type == DatabaseType::Mysql {
+                    mysql_index_column_sql(column)
+                } else if is_postgres_family_ddl(db_type) {
+                    let opclass = index.column_opclasses.get(i).and_then(|opclass| opclass.as_deref());
+                    let key_options = index
+                        .index_type
+                        .as_deref()
+                        .filter(|index_type| index_type.trim().eq_ignore_ascii_case("btree"))
+                        .and_then(|_| index.key_options.get(i).copied());
+                    postgres_index_column_sql(
+                        column,
+                        index.key_is_expression.get(i).copied(),
+                        opclass,
+                        key_options,
+                        db_type,
+                    )
                 } else {
-                    key
+                    quote_id(column, db_type)
                 }
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let source_index_type = index.index_type.as_deref().unwrap_or_default().trim();
     let index_type = if db_type == DatabaseType::SqlServer {
         match source_index_type.to_ascii_uppercase().as_str() {
@@ -6476,6 +6514,14 @@ fn generate_create_table_sql(
     let mut create = format!("CREATE TABLE {} (\n", table);
     create.push_str(&format!("  {}", col_defs.join(",\n  ")));
 
+    if db_type == DatabaseType::SqlServer && effective_source_dialect(source_dialect, db_type) == DialectKind::SqlServer
+    {
+        if let Some(primary) =
+            indexes.iter().filter_map(|diff| diff.source.as_ref()).find(|idx| idx.is_primary && !idx.columns.is_empty())
+        {
+            pk_cols = sqlserver_index_keys(primary);
+        }
+    }
     if !pk_cols.is_empty() {
         create.push_str(&format!(",\n  PRIMARY KEY ({})", pk_cols.join(", ")));
     }
@@ -7387,6 +7433,19 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if db_type == DatabaseType::SqlServer {
             if let Some(indexes) = &diff.indexes {
                 for index in indexes {
+                    if is_primary_index_diff(index) {
+                        // A referenced primary key cannot be replaced as an ordinary
+                        // index. Keep it intact until dependent constraints are known.
+                        let reason = "SQL Server primary key changes require manual migration of dependent constraints";
+                        lines.push(format!("-- {reason}: {}", table.replace(['\r', '\n'], " ")));
+                        missing_objects.push(MissingRollbackObject {
+                            kind: "index".into(),
+                            name: index.name.clone(),
+                            table: Some(target_name.into()),
+                            reason: reason.into(),
+                        });
+                        continue;
+                    }
                     if index.diff_type == "removed" || (index.diff_type == "modified" && index.source.is_some()) {
                         // SQL Server will reject DROP/ALTER COLUMN while a changed
                         // index still depends on it. Drop changed indexes before
@@ -7681,6 +7740,9 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
         if let Some(indexes) = &diff.indexes {
             for index in indexes {
+                if db_type == DatabaseType::SqlServer && is_primary_index_diff(index) {
+                    continue;
+                }
                 if let Some(captured) = captured {
                     if matches!(index.diff_type.as_str(), "added" | "removed" | "modified") {
                         let drops = matches!(index.diff_type.as_str(), "removed" | "modified");
@@ -9801,6 +9863,72 @@ mod tests {
             create_index_sql("events", &index, DatabaseType::SqlServer, Some("dbo")),
             "CREATE NONCLUSTERED INDEX [ix_events_tenant_created] ON [dbo].[events] ([tenant_id], [created_at] DESC);"
         );
+    }
+
+    #[test]
+    fn sqlserver_primary_index_preserves_key_order_and_never_drops_referenced_constraints() {
+        let mut primary = named_index("PK_source", &["a,b", "tenant]"], true);
+        primary.is_primary = true;
+        primary.key_directions = vec!["DESC".into(), "ASC".into()];
+        let added = TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("table".into()),
+            name: "accounts".into(),
+            columns: Some(
+                ["tenant]", "a,b"]
+                    .into_iter()
+                    .map(|name| ColumnDiff {
+                        diff_type: "added".into(),
+                        name: name.into(),
+                        source: Some(ColumnInfo { is_primary_key: true, ..column(name, "int", None) }),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    })
+                    .collect(),
+            ),
+            indexes: Some(vec![IndexDiff {
+                diff_type: "added".into(),
+                name: primary.name.clone(),
+                source: Some(primary.clone()),
+                target: None,
+                changes: vec![],
+            }]),
+            ..Default::default()
+        };
+        let render = |diff| {
+            generate_schema_sync_sql(
+                &[diff],
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::SqlServer,
+                Some("dbo"),
+                false,
+                Some(DialectKind::SqlServer),
+                &[],
+            )
+        };
+        let sql = render(added);
+        assert!(sql.contains("PRIMARY KEY ([a,b] DESC, [tenant]]])"), "{sql}");
+        assert!(!sql.contains("CREATE INDEX"), "{sql}");
+
+        let mut target = primary.clone();
+        target.name = "PK_target".into();
+        target.key_directions[0] = "ASC".into();
+        let changes = diff_indexes_with_options(&[primary], &[target], false, true);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].changes, ["directions: ASC, ASC → DESC, ASC"]);
+        let sql = render(TableDiff {
+            diff_type: "modified".into(),
+            object_type: Some("table".into()),
+            name: "accounts".into(),
+            indexes: Some(changes),
+            ..Default::default()
+        });
+        assert!(sql.contains("primary key changes require manual migration"), "{sql}");
+        assert!(!sql.contains("DROP") && !sql.contains("CREATE"), "{sql}");
     }
 
     #[test]

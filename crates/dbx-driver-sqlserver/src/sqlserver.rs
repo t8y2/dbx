@@ -3932,31 +3932,29 @@ pub async fn list_indexes(client: &mut SqlServerClient, schema: &str, table: &st
         Err(error) => return Err(error.to_string()),
     };
     Ok(rows
-        .iter()
-        .map(|row| {
-            let cols_str = row.get::<&str, _>(1).unwrap_or("");
-            let inc_str = row.get::<&str, _>(5).unwrap_or("");
-            let dir_str = row.get::<&str, _>(8).unwrap_or("");
-            let columns: Vec<String> = cols_str.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
-            let key_directions: Vec<String> =
-                dir_str.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+        .chunk_by(|a, b| a.get::<i32, _>("index_id") == b.get::<i32, _>("index_id"))
+        .map(|group| {
+            let row = &group[0];
+            let (columns, key_directions, included_columns) = sqlserver_index_columns(group.iter().filter_map(|row| {
+                Some((
+                    row.get::<&str, _>("column_name")?,
+                    row.get::<bool, _>("is_included_column").unwrap_or(false),
+                    row.get::<bool, _>("is_descending_key").unwrap_or(false),
+                ))
+            }));
             IndexInfo {
                 owner: None,
-                key_directions: if key_directions.len() == columns.len() { key_directions } else { Vec::new() },
+                key_directions,
                 visibility: None,
                 key_metadata_complete: false,
-                name: row.get::<&str, _>(0).unwrap_or("").to_string(),
+                name: row.get::<&str, _>("name").unwrap_or("").to_string(),
                 columns,
-                is_unique: row.get::<bool, _>(2).unwrap_or(false),
-                is_primary: row.get::<bool, _>(3).unwrap_or(false),
-                filter: row.get::<&str, _>(6).map(|s| s.to_string()),
-                index_type: row.get::<&str, _>(4).map(|s| s.to_string()),
-                included_columns: if inc_str.is_empty() {
-                    None
-                } else {
-                    Some(inc_str.split(',').map(|s| s.to_string()).collect())
-                },
-                comment: row.get::<&str, _>(7).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
+                is_unique: row.get::<bool, _>("is_unique").unwrap_or(false),
+                is_primary: row.get::<bool, _>("is_primary_key").unwrap_or(false),
+                filter: row.get::<&str, _>("filter_definition").map(str::to_string),
+                index_type: row.get::<&str, _>("type_desc").map(str::to_string),
+                included_columns,
+                comment: row.get::<&str, _>("index_comment").filter(|s| !s.is_empty()).map(str::to_string),
                 key_is_expression: Vec::new(),
                 column_opclasses: vec![],
                 key_options: Vec::new(),
@@ -3964,6 +3962,25 @@ pub async fn list_indexes(client: &mut SqlServerClient, schema: &str, table: &st
             }
         })
         .collect())
+}
+
+// One catalog row per column keeps legal commas in identifiers and makes a
+// key's direction inseparable from its name. INCLUDE columns have no direction.
+fn sqlserver_index_columns<'a>(
+    rows: impl IntoIterator<Item = (&'a str, bool, bool)>,
+) -> (Vec<String>, Vec<String>, Option<Vec<String>>) {
+    let mut keys = Vec::new();
+    let mut directions = Vec::new();
+    let mut included = Vec::new();
+    for (name, is_included, descending) in rows {
+        if is_included {
+            included.push(name.to_string());
+        } else {
+            keys.push(name.to_string());
+            directions.push(if descending { "DESC" } else { "ASC" }.to_string());
+        }
+    }
+    (keys, directions, (!included.is_empty()).then_some(included))
 }
 
 async fn sqlserver_index_rows(client: &mut SqlServerClient, sql: &str) -> Result<Vec<Row>, tiberius::error::Error> {
@@ -4002,31 +4019,15 @@ fn sqlserver_indexes_sql_with_filter_definition(schema: &str, table: &str, inclu
     let unfiltered_predicate = if include_filter_definition { " AND i.has_filter = 0" } else { "" };
     let object_id = sqlserver_object_id_expression(schema, table);
     format!(
-        "SELECT i.name, \
-         STUFF((SELECT ',' + c2.name \
-                FROM sys.index_columns ic2 \
-                JOIN sys.columns c2 ON ic2.object_id = c2.object_id AND ic2.column_id = c2.column_id \
-                WHERE ic2.object_id = i.object_id AND ic2.index_id = i.index_id AND ic2.is_included_column = 0 \
-                ORDER BY ic2.key_ordinal \
-                FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS columns, \
+        "SELECT i.index_id, i.name, c.name AS column_name, ic.is_included_column, ic.is_descending_key, \
          CAST(CASE WHEN i.is_unique = 1 AND i.is_disabled = 0 AND i.is_hypothetical = 0{unfiltered_predicate} THEN 1 ELSE 0 END AS bit) AS is_unique, i.is_primary_key, i.type_desc, \
-         STUFF((SELECT ',' + c3.name \
-                FROM sys.index_columns ic3 \
-                JOIN sys.columns c3 ON ic3.object_id = c3.object_id AND ic3.column_id = c3.column_id \
-                WHERE ic3.object_id = i.object_id AND ic3.index_id = i.index_id AND ic3.is_included_column = 1 \
-                ORDER BY ic3.index_column_id \
-                FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS included_cols, \
-         {filter_definition}, \
-         ep.value AS index_comment, \
-         STUFF((SELECT ',' + CASE WHEN ic4.is_descending_key = 1 THEN 'DESC' ELSE 'ASC' END \
-                FROM sys.index_columns ic4 \
-                WHERE ic4.object_id = i.object_id AND ic4.index_id = i.index_id AND ic4.is_included_column = 0 \
-                ORDER BY ic4.key_ordinal \
-                FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS key_directions \
+         {filter_definition}, ep.value AS index_comment \
          FROM sys.indexes i \
+         LEFT JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+         LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
          OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.major_id = i.object_id AND ep.minor_id = i.index_id AND ep.name = N'MS_Description' AND ep.class = 7) ep \
          WHERE i.object_id = {object_id} AND i.name IS NOT NULL \
-         ORDER BY i.name",
+         ORDER BY i.name, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id",
     )
 }
 
@@ -6861,7 +6862,7 @@ mod tests {
         let sql = sqlserver_indexes_sql("dbo", "DF_Rule");
 
         assert!(!sql.contains("STRING_AGG"));
-        assert!(sql.contains("FOR XML PATH"));
+        assert!(!sql.contains("FOR XML PATH"));
         assert!(sql.contains("OBJECT_ID(QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'DF_Rule'))"));
     }
 
@@ -6888,10 +6889,25 @@ mod tests {
     #[test]
     fn sqlserver_indexes_sql_reads_key_sort_directions() {
         for sql in [sqlserver_indexes_sql("dbo", "orders"), sqlserver_legacy_indexes_sql("dbo", "orders")] {
-            assert!(sql.contains("ic4.is_descending_key = 1"), "sql: {sql}");
-            assert!(sql.contains("THEN 'DESC' ELSE 'ASC'"), "sql: {sql}");
-            assert!(sql.contains("AS key_directions"), "sql: {sql}");
+            assert!(sql.contains("c.name AS column_name, ic.is_included_column, ic.is_descending_key"), "{sql}");
+            assert!(
+                sql.contains("ORDER BY i.name, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id"),
+                "{sql}"
+            );
         }
+    }
+
+    #[test]
+    fn sqlserver_index_columns_keep_delimiters_and_direction_alignment() {
+        let (keys, directions, included) = super::sqlserver_index_columns([
+            ("a,b", false, true),
+            ("tenant]", false, false),
+            ("extra,field", true, false),
+        ]);
+        assert_eq!(keys, ["a,b", "tenant]"]);
+        assert_eq!(directions, ["DESC", "ASC"]);
+        assert_eq!(included.unwrap(), ["extra,field"]);
+        assert!(super::sqlserver_index_columns([("id", false, true)]).2.is_none());
     }
 
     #[test]

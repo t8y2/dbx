@@ -289,6 +289,8 @@ pub struct RedisKeyMetadataBatchRequest {
     pub connection_id: String,
     pub db: u32,
     pub key_raws: Vec<String>,
+    #[serde(default)]
+    pub include_string_preview: bool,
 }
 
 #[derive(Deserialize)]
@@ -889,10 +891,15 @@ pub async fn key_metadata_batch(
     State(state): State<Arc<WebState>>,
     Json(req): Json<RedisKeyMetadataBatchRequest>,
 ) -> Result<Json<Vec<RedisKeyMetadata>>, AppError> {
-    let result =
-        dbx_core::redis_ops::redis_key_metadata_batch_in_db_core(&state.app, &req.connection_id, req.db, &req.key_raws)
-            .await
-            .map_err(AppError::from)?;
+    let result = dbx_core::redis_ops::redis_key_metadata_batch_in_db_core(
+        &state.app,
+        &req.connection_id,
+        req.db,
+        &req.key_raws,
+        req.include_string_preview,
+    )
+    .await
+    .map_err(AppError::from)?;
     Ok(Json(result))
 }
 

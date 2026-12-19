@@ -1,6 +1,6 @@
 import type { DatabaseType, QueryResult } from "@/types/database";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
-import { sqlErrorDecorationRange, sqlErrorMessagePosition } from "@/lib/sql/sqlDiagnostics";
+import { scalarPositionToUtf16Offset, sqlErrorDecorationRange, sqlErrorMessagePosition } from "@/lib/sql/sqlDiagnostics";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { resultSourceRange } from "@/lib/tabs/tabPresentation";
 
@@ -234,13 +234,12 @@ function resolveSqlErrorOffset(options: SqlErrorOffsetOptions): (EditorErrorPosi
  * clamp to the last character.
  */
 export function utf16OffsetToScalarPosition(text: string, offset: number): { line: number; column: number } {
-  const characters = Array.from(text);
-  if (characters.length === 0) return { line: 1, column: 1 };
+  if (!text.length) return { line: 1, column: 1 };
   const target = Math.max(0, Math.min(Math.floor(offset), text.length - 1));
   let consumed = 0;
   let line = 1;
   let column = 1;
-  for (const character of characters) {
+  for (const character of text) {
     const width = character.length;
     if (consumed >= target) break;
     consumed += width;
@@ -254,40 +253,7 @@ export function utf16OffsetToScalarPosition(text: string, offset: number): { lin
   return { line, column };
 }
 
-/**
- * Convert a 1-based line/column counted in Unicode scalar values into a UTF-16
- * offset. Lines beyond the text are clamped to its end (the position is always
- * relative to `text`, so this only guards malformed/edge input).
- */
-export function scalarPositionToUtf16Offset(text: string, line: number, column: number): number {
-  const characters = Array.from(text);
-  if (characters.length === 0) return 0;
-  const targetLine = Math.max(1, line);
-  const targetColumn = Math.max(1, column);
-
-  let currentLine = 1;
-  let lineStart = 0;
-  let index = 0;
-  while (index < characters.length && currentLine < targetLine) {
-    if (characters[index] === "\n") {
-      currentLine += 1;
-      lineStart = index + 1;
-    }
-    index += 1;
-  }
-  if (currentLine < targetLine) return text.length;
-
-  let lineEnd = characters.length;
-  for (let cursor = lineStart; cursor < characters.length; cursor += 1) {
-    if (characters[cursor] === "\n") {
-      lineEnd = cursor;
-      break;
-    }
-  }
-
-  const target = Math.min(lineStart + (targetColumn - 1), lineEnd);
-  return characters.slice(0, target).join("").length;
-}
+export { scalarPositionToUtf16Offset };
 
 /**
  * Project a UTF-16 offset in the executed statement onto the original source

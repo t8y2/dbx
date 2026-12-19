@@ -1429,15 +1429,15 @@ function collectNativeSqlServerParameters(sql: string, databaseType?: DatabaseTy
       i = skipLine(sql, i + 1);
       continue;
     }
-    if (matchesWord(sql, i, "declare")) {
+    if (matchesVariableStatement(sql, i, "declare")) {
       i = collectDeclareStatementVariables(sql, i + "declare".length, declared, databaseType);
       continue;
     }
-    if (matchesWord(sql, i, "set")) {
+    if (matchesVariableStatement(sql, i, "set")) {
       i = collectSetStatementVariables(sql, i + "set".length, declared, databaseType);
       continue;
     }
-    if (matchesWord(sql, i, "select")) {
+    if (matchesVariableStatement(sql, i, "select")) {
       i = collectSelectAssignmentVariables(sql, i + "select".length, declared, databaseType);
       continue;
     }
@@ -1763,6 +1763,14 @@ function matchesWord(sql: string, start: number, word: string): boolean {
   return !PARAMETER_NAME_CHAR_RE.test(sql[start - 1] ?? "") && !PARAMETER_NAME_CHAR_RE.test(sql[start + word.length] ?? "");
 }
 
+// A field like tag=demo-select@region=west must not declare @region for the
+// whole script before the parameter scan even reaches a real use of that name.
+function matchesVariableStatement(sql: string, start: number, keyword: string): boolean {
+  if (!matchesWord(sql, start, keyword)) return false;
+  const at = start + keyword.length;
+  return sql[at] !== "@" || !isEmbeddedAtAssignment(sql, at);
+}
+
 // Pasted fields can contain prefix@key=value. Keep compact SQL such as
 // WHERE@id=1 and CONTENT@value, as well as standalone comparisons like @id=1.
 function isEmbeddedAtAssignment(sql: string, at: number): boolean {
@@ -1771,10 +1779,26 @@ function isEmbeddedAtAssignment(sql: string, at: number): boolean {
   if (!name || sql[at + 1 + name.length] !== "=") return false;
   let start = at - 1;
   while (start > 0 && PARAMETER_NAME_CHAR_RE.test(sql[start - 1])) start -= 1;
-  // In field=prefix@key=value, prefix is data even if it spells a keyword.
-  if (sql[start - 1] === "=") return true;
   const prefix = sql.slice(start, at);
-  return !isSqlKeyword(prefix) && !/^(?:if|while|declare|return|exec(?:ute)?)$/i.test(prefix);
+  if (!isSqlKeyword(prefix) && !/^(?:if|while|declare|return|exec(?:ute)?)$/i.test(prefix)) return true;
+
+  // The whole field value may be a keyword, as in tag = if@region=west.
+  let before = start;
+  while (before > 0 && /[ \t]/.test(sql[before - 1])) before -= 1;
+  if (sql[before - 1] === "=") return true;
+
+  // A keyword can end a multi-word value (tag=demo-where or tag=demo where).
+  // Stop at the previous @ so adjacent candidates never rescan the same record.
+  let fieldStart = before;
+  while (fieldStart > 0 && !/[;,\r\n@]/.test(sql[fieldStart - 1])) fieldStart -= 1;
+  const field = sql.slice(fieldStart, at);
+  if (before < start) {
+    // A comparison can continue a clause on the previous line or introduce
+    // more than one keyword before the parameter, e.g. x=1 AND NOT@flag=1.
+    if (isSqlKeyword(previousKeyword(sql, fieldStart))) return false;
+    if (/[ \t](?:and|or)(?:[ \t]|$)/i.test(field)) return false;
+  }
+  return /^[ \t]*[\p{L}_][\p{L}\p{N}_-]*[ \t]*=[\p{L}\p{N}_ \t-]*$/u.test(field);
 }
 
 function readParameterName(sql: string, start: number): string {

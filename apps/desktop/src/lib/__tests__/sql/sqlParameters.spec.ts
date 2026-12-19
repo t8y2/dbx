@@ -329,6 +329,40 @@ describe("extractSqlParameters", () => {
     expect(substituteSqlParameters(sql, { region: { kind: "string", value: "north" }, active: { kind: "number", value: "1" } }, options)).toBe("tag=demo@region=west;标签@region=east\nSELECT * FROM orders WHERE region='north' AND 1=1");
   });
 
+  it.each(["oracle", "oceanbase-oracle"] as const)("leaves keyword suffixes in pasted %s fields intact when substituting a matching parameter", (databaseType) => {
+    const options = { databaseType };
+    for (const field of ["tag=demo-where@region=west", "tag=demo where@region=west", "tag = if@region=west", "tag=first-last-key@region=west", "tag=demo-select@region=west", "tag=demo-declare@region=west", "tag=demo-set@region=west"]) {
+      const sql = `${field};\nSELECT * FROM t WHERE region=@region`;
+      expect(substituteSqlParameters(sql, { region: { kind: "string", value: "north" } }, options)).toBe(`${field};\nSELECT * FROM t WHERE region='north'`);
+      expect(extractSqlParameters(field, options)).toEqual([]);
+      expect(extractSqlParameters(sql, options)).toEqual(["region"]);
+    }
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps compact %s comparisons alongside database links and named parameters", (databaseType) => {
+    const sql = "SELECT * FROM t@remote WHERE@id=1 AND\nn=2 AND@flag=1 AND region=:region";
+    const values = { id: { kind: "raw", value: "(3)" }, flag: { kind: "raw", value: "(4)" }, region: { kind: "string", value: "north" } } as const;
+    expect(extractSqlParameters(sql, { databaseType })).toEqual(["id", "flag", "region"]);
+    expect(substituteSqlParameters(sql, values, { databaseType })).toBe("SELECT * FROM t@remote WHERE(3)=1 AND\nn=2 AND(4)=1 AND region='north'");
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps compact %s predicates across line breaks and intervening keywords", (databaseType) => {
+    for (const [clause, condition] of [
+      ["SELECT * FROM t WHERE", "x=1 AND NOT@flag=1"],
+      ["SELECT * FROM t WHERE", "x=1 OR NOT@flag=1"],
+      ["SELECT * FROM t WHERE", "x=1 and not not@flag=1"],
+      ["SELECT * FROM t WHERE", "x=1 OR CASE WHEN@flag=1 THEN 1 ELSE 0 END=1"],
+      ["SELECT * FROM t JOIN u ON", "x=1 WHERE@flag=1"],
+      ["SELECT count(*) FROM t WHERE", "x=1 HAVING@flag=1"],
+    ]) {
+      for (const separator of [" ", "\n", "\r\n  "]) {
+        const sql = `${clause}${separator}${condition}`;
+        expect(extractSqlParameters(sql, { databaseType })).toEqual(["flag"]);
+        expect(substituteSqlParameters(sql, { flag: { kind: "raw", value: "(2)" } }, { databaseType })).toBe(sql.replace("@flag", "(2)"));
+      }
+    }
+  });
+
   it("distinguishes compact control flow from keyword-like values in pasted fields", () => {
     const sql = "tag=key@flag=west;tag=if@flag=east;tag=where@flag=north";
     expect(extractSqlParameters(sql, { databaseType: "oracle" })).toEqual([]);

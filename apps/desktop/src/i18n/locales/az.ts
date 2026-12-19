@@ -7162,6 +7162,10 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Bu bağlantı yalnız oxumaq üçündür. Məlumat idxal etməzdən əvvəl yazma icazəsini açın.",
     editorTargetUnsupported: "Bu bağlantı üçün məlumat idxalı dəstəklənmir.",
     editorTargetVerifyFailed: "Hədəf cədvəl təsdiqlənmədi: {message}",
+    previewImportWriteSql: "İdxal SQL-ini önizlə",
+    copyImportWriteSql: "SQL-i kopyala",
+    openImportWriteSql: "Yeni sorğuda aç",
+    importWriteSqlSample: "Yalnız ilk {rows} sətir nümunə kimi göstərilir. Yaradılan sahələrin dəyərləri faktiki idxaldan fərqli ola bilər. TRUNCATE ifadəsi şərh kimi göstərilir.",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

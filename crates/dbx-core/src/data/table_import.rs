@@ -4396,17 +4396,13 @@ impl XlsxStreamRowsState {
         self.row_range.last_data_row.is_some_and(|last| absolute_row > last)
     }
 
-    fn is_text_source_column(
-        &mut self,
-        absolute_row: usize,
-        absolute_column: usize,
-        text_source_columns: &HashSet<String>,
-    ) -> bool {
-        let _ = self.ensure_column_range(absolute_row, absolute_column);
-        absolute_column
-            .checked_sub(self.start_column)
-            .and_then(|offset| self.columns.get(offset))
-            .is_some_and(|column| text_source_columns.contains(column))
+    fn is_text_source_column(&self, absolute_column: usize, text_source_columns: &HashSet<String>) -> bool {
+        let offset = absolute_column - self.start_column;
+        if self.columns.is_empty() {
+            // Without a title row, the first data row is decoded before its column names are emitted.
+            return text_source_columns.contains(&format!("column_{}", offset + 1));
+        }
+        self.columns.get(offset).is_some_and(|column| text_source_columns.contains(column))
     }
 
     fn push_cell(
@@ -4694,7 +4690,14 @@ fn stream_xlsx_rows_to_channel_with_control(
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                 if let Some((row, column)) = current_position.take() {
                     if row >= min_import_row && !rows.selected_range_finished(row) {
-                        let format_as_text = rows.is_text_source_column(row, column, &text_source_columns);
+                        rows.ensure_column_range(row, column)?;
+                        if rows.current_row != Some(row) {
+                            // Finalize the title row before deciding how to decode the first data cell.
+                            rows.flush_current_row(progress)?;
+                        }
+                        let format_as_text = row >= row_range.data_start_row
+                            && !text_source_columns.is_empty()
+                            && rows.is_text_source_column(column, &text_source_columns);
                         let value = xlsx_stream_cell_value(
                             &current_cell,
                             &mut shared_strings,
@@ -5142,6 +5145,148 @@ fn compile_import_plan(
         })
         .collect::<Vec<_>>();
     Ok(CompiledImportPlan { column_sources, target_columns, column_types })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportSqlPreviewRequest {
+    pub connection_id: String,
+    pub database: String,
+    pub file_path: String,
+    pub source_format: Option<TableImportSourceFormat>,
+    #[serde(default)]
+    pub parse_options: TableImportParseOptions,
+    pub schema: String,
+    pub table: String,
+    pub mappings: Vec<TableImportColumnMapping>,
+    pub target_column_types: Vec<(String, String)>,
+    pub primary_key_columns: Vec<String>,
+    pub mode: TableImportMode,
+    pub conflict_policy: TableImportConflictPolicy,
+    pub batch_size: usize,
+    pub date_time_format: Option<String>,
+}
+
+async fn parse_import_write_sample(request: &TableImportSqlPreviewRequest) -> Result<ParsedImportFile, String> {
+    const SAMPLE_LIMIT: usize = 10;
+    let format = effective_source_format(&request.file_path, request.source_format)?;
+    if format.is_delimited() {
+        let path = request.file_path.clone();
+        let mut options = request.parse_options.clone();
+        return tokio::task::spawn_blocking(move || {
+            let (encoding, _) = resolve_and_validate_text_encoding_from_file(&path, options.encoding, |_| {})?;
+            options.encoding = Some(encoding);
+            parse_delimited_preview_file_with_options(&path, format, &options, SAMPLE_LIMIT)
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+
+    let text_columns = textual_source_columns_for_import(&request.mappings, &request.target_column_types);
+    if format == TableImportSourceFormat::Excel && excel_path_streams_incrementally(&request.file_path) {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        let path = request.file_path.clone();
+        let options = request.parse_options.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let producer_cancelled = cancelled.clone();
+        let producer = tokio::task::spawn_blocking(move || {
+            stream_xlsx_rows_to_channel_with_control(
+                &path,
+                &options,
+                SAMPLE_LIMIT,
+                None,
+                text_columns,
+                false,
+                sender,
+                producer_cancelled,
+            )
+        });
+        let mut columns = Vec::new();
+        while let Some(message) = receiver.recv().await {
+            match message? {
+                XlsxStreamMessage::Header(header) => columns = header,
+                XlsxStreamMessage::Rows(rows) => {
+                    cancelled.store(true, Ordering::Release);
+                    return Ok(ParsedImportFile { columns, total_rows: rows.len(), rows, effective_encoding: None });
+                }
+                XlsxStreamMessage::Progress(_) | XlsxStreamMessage::Done => {}
+            }
+        }
+        producer.await.map_err(|error| error.to_string())??;
+        return Err("Import file has no data rows in the selected row range".to_string());
+    }
+
+    parse_import_file_with_options_and_text_columns(
+        &request.file_path,
+        Some(format),
+        &request.parse_options,
+        SAMPLE_LIMIT,
+        text_columns,
+    )
+    .await
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportSqlPreview {
+    pub sql: String,
+    pub sample_rows: usize,
+}
+
+pub async fn preview_table_import_write_sql(
+    state: &AppState,
+    request: &TableImportSqlPreviewRequest,
+) -> Result<TableImportSqlPreview, String> {
+    let db_type = crate::transfer::get_db_type(state, &request.connection_id).await?;
+    if !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::Sqlite) {
+        return Err("This target does not support an import SQL preview.".into());
+    }
+    if request.table.trim().is_empty() {
+        return Err("Import SQL preview requires a target table.".into());
+    }
+    validate_update_existing_target(request.conflict_policy, &db_type, false)?;
+    let sample = parse_import_write_sample(request).await?;
+    let plan = compile_import_plan(&sample.columns, &request.mappings, &request.target_column_types)?;
+    let hard_sql_bytes = if db_type == DatabaseType::Mysql {
+        let pool_key = state.get_or_create_pool(&request.connection_id, Some(&request.database)).await?;
+        mysql_import_sql_hard_limit(state, &pool_key).await
+    } else {
+        None
+    };
+
+    let batch_size = effective_import_batch_size(
+        &db_type,
+        if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size },
+    );
+    let mut statements = Vec::new();
+    if matches!(request.mode, TableImportMode::Truncate) {
+        // Show the cleanup statement without turning an incomplete sample into
+        // a script that clears the whole destination before inserting it.
+        let truncate = truncate_sql(&request.table, &request.schema, &db_type);
+        statements.push(format!("-- {}", truncate.replace('\n', "\n-- ")));
+    }
+    for (index, rows) in sample.rows.chunks(batch_size).enumerate() {
+        let batches = build_import_insert_batches_with_plan(
+            rows,
+            &plan,
+            &request.table,
+            &request.schema,
+            &db_type,
+            false,
+            request.conflict_policy,
+            &request.primary_key_columns,
+            request.date_time_format.as_deref(),
+            hard_sql_bytes,
+            index * batch_size,
+        )?;
+        statements.extend(batches.into_iter().map(|batch| batch.sql));
+    }
+    let sql = statements
+        .into_iter()
+        .map(|sql| format!("{};", sql.trim_end().trim_end_matches(';')))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(TableImportSqlPreview { sql, sample_rows: sample.rows.len() })
 }
 
 pub fn build_import_insert_batch_from_rows(

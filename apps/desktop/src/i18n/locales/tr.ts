@@ -7046,6 +7046,10 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Bu bağlantı salt okunurdur. Veri içe aktarmadan önce yazma erişiminin kilidini açın.",
     editorTargetUnsupported: "Bu bağlantı için veri içe aktarma desteklenmiyor.",
     editorTargetVerifyFailed: "Hedef tablo doğrulanamadı: {message}",
+    previewImportWriteSql: "İçe Aktarma SQL'ini Önizle",
+    copyImportWriteSql: "SQL'i Kopyala",
+    openImportWriteSql: "Yeni Sorguda Aç",
+    importWriteSqlSample: "Yalnızca ilk {rows} satır örnek olarak gösterilir. Oluşturulan alanların değerleri gerçek içe aktarmadan farklı olabilir. Temizleme ifadeleri yorum olarak gösterilir.",
   },
   dataGenerate: {
     title: "Veri Üretimi",

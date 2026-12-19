@@ -6656,6 +6656,23 @@ export interface TableImportPreview {
   sheets?: string[];
 }
 
+export interface TableImportSqlPreviewRequest {
+  connectionId: string;
+  database: string;
+  filePath: string;
+  sourceFormat: TableImportSourceFormat;
+  parseOptions: TableImportParseOptions;
+  schema: string;
+  table: string;
+  mappings: TableImportColumnMapping[];
+  targetColumnTypes: [string, string][];
+  primaryKeyColumns: string[];
+  mode: TableImportMode;
+  conflictPolicy: TableImportConflictPolicy;
+  batchSize: number;
+  dateTimeFormat?: string;
+}
+
 export interface TableImportPreparedSource {
   fingerprint: string;
   columns: string[];
@@ -6728,6 +6745,15 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export interface TableImportSqlPreview {
+  sql: string;
+  sampleRows: number;
+}
+
+export function previewTableImportWriteSql(request: TableImportSqlPreviewRequest): Promise<TableImportSqlPreview> {
+  return invoke("preview_table_import_write_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {

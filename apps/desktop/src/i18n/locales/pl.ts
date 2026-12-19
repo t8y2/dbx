@@ -7887,6 +7887,10 @@ export default withEnglishFallback({
     editorTargetReadOnly: "To połączenie jest tylko do odczytu. Odblokuj dostęp do zapisu przed importem danych.",
     editorTargetUnsupported: "Import danych nie jest obsługiwany dla tego połączenia.",
     editorTargetVerifyFailed: "Nie udało się zweryfikować tabeli docelowej: {message}",
+    previewImportWriteSql: "Podgląd importu SQL",
+    copyImportWriteSql: "Kopiuj SQL",
+    openImportWriteSql: "Otwórz w nowym zapytaniu",
+    importWriteSqlSample: "Tylko przykładowe pierwsze {rows} wierszy. Wygenerowane wartości pól mogą różnić się od rzeczywistego importu. Puste instrukcje są wyświetlane jako komentarze.",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

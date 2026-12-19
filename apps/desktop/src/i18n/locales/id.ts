@@ -7850,6 +7850,10 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Koneksi ini bersifat hanya-baca. Buka kunci akses tulis sebelum mengimpor data.",
     editorTargetUnsupported: "Impor data tidak didukung untuk koneksi ini.",
     editorTargetVerifyFailed: "Gagal memverifikasi tabel target: {message}",
+    previewImportWriteSql: "Pratinjau SQL Impor",
+    copyImportWriteSql: "Salin SQL",
+    openImportWriteSql: "Buka di kueri baru",
+    importWriteSqlSample: "Hanya contoh {rows} baris pertama. Nilai kolom yang dihasilkan mungkin berbeda dari impor sebenarnya. Pernyataan kosong ditampilkan sebagai komentar.",
   },
   dataGenerate: {
     title: "Pembuatan Data",

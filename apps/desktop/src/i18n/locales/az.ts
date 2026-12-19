@@ -8458,6 +8458,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Aktiv olduqda yalnız bir sətri və bir neçə sütunu olan SQL sorğu nəticələri avtomatik transpozisiya görünüşünə keçir.",
     dataGridCellDetailButtonVisible: "Xana təfərrüatları düyməsini göstər",
     dataGridCellDetailButtonVisibleDescription: "Kursor xananın üzərinə gətirildikdə xana təfərrüatları düyməsini göstər.",
+    dataGridSqlPreviewDialogDefault: "Gözləyən dəyişikliklərə standart olaraq dialoq pəncərəsində önbaxış",
+    dataGridSqlPreviewDialogDefaultDescription: "Məlumat cədvəlinin hündürlüyünü dəyişmədən gözləyən SQL-i və ya sorğuları dialoq pəncərəsində göstərir.",
     dataGridCellDetailDialogDefault: "Xana təfərrüatlarını standart olaraq dialoq pəncərəsində aç",
     dataGridCellDetailDialogDefaultDescription: "Xana təfərrüatları düyməsinə kliklədikdə yan və ya aşağı panel yerinə standart olaraq modal dialoq pəncərəsində açır.",
     dataGridCrosshairHighlight: "Sətir və sütunun çarpaz vurğulanması",

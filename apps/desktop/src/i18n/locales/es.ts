@@ -10192,6 +10192,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Al activarlo, los resultados de consultas SQL con exactamente una fila y varias columnas cambian automáticamente a la vista transpuesta.",
     dataGridCellDetailButtonVisible: "Mostrar botón de detalles de celda",
     dataGridCellDetailButtonVisibleDescription: "Mostrar el botón de detalles de celda al pasar el cursor sobre una celda.",
+    dataGridSqlPreviewDialogDefault: "Previsualizar los cambios pendientes en un diálogo de forma predeterminada",
+    dataGridSqlPreviewDialogDefaultDescription: "Muestra el SQL o las consultas pendientes en un diálogo sin reducir la altura de la cuadrícula.",
     dataGridCellDetailDialogDefault: "Abrir detalles de celda en diálogo por defecto",
     dataGridCellDetailDialogDefaultDescription: "Abre los detalles de celda en un diálogo modal por defecto en lugar del panel lateral o inferior.",
     dataGridCrosshairHighlight: "Resaltado de fila y columna en cruz",

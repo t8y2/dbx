@@ -11919,6 +11919,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "เมื่อเปิดใช้ ผลลัพธ์ SQL ที่มีหนึ่งแถวพอดีและหลายคอลัมน์จะสลับเป็นมุมมอง Transpose อัตโนมัติ",
     dataGridCellDetailButtonVisible: "แสดงปุ่มรายละเอียดเซลล์",
     dataGridCellDetailButtonVisibleDescription: "แสดงปุ่มรายละเอียดเซลล์เมื่อวางเมาส์เหนือเซลล์",
+    dataGridSqlPreviewDialogDefault: "แสดงตัวอย่างการเปลี่ยนแปลงที่รอดำเนินการในกล่องโต้ตอบโดยค่าเริ่มต้น",
+    dataGridSqlPreviewDialogDefaultDescription: "แสดง SQL หรือคำสั่งค้นหาที่รอดำเนินการในกล่องโต้ตอบโดยคงความสูงของตารางข้อมูลไว้",
     dataGridCellDetailDialogDefault: "เปิดรายละเอียดเซลล์ใน Dialog โดยค่าเริ่มต้น",
     dataGridCellDetailDialogDefaultDescription: "เปิดรายละเอียดเซลล์ใน Dialog แบบ Modal โดยค่าเริ่มต้นแทนแผงด้านข้างหรือด้านล่าง",
     dataGridCrosshairHighlight: "ไฮไลต์แถวและคอลัมน์แบบกากบาท",

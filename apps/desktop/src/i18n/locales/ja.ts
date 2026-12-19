@@ -10329,6 +10329,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "有効にすると、1 行かつ複数列の SQL クエリ結果が自動的に転置表示に切り替わります。",
     dataGridCellDetailButtonVisible: "セル詳細ボタンを表示",
     dataGridCellDetailButtonVisibleDescription: "セルにカーソルを合わせたときにセル詳細ボタンを表示します。",
+    dataGridSqlPreviewDialogDefault: "未確定の変更を既定でダイアログにプレビュー",
+    dataGridSqlPreviewDialogDefaultDescription: "データグリッドの高さを変えずに、実行前の SQL またはクエリをダイアログに表示します。",
     dataGridCellDetailDialogDefault: "セル詳細を既定でダイアログ表示",
     dataGridCellDetailDialogDefaultDescription: "セル詳細を既定でサイドや下部パネルではなく、モーダルダイアログで開きます。",
     dataGridCrosshairHighlight: "行と列の十字ハイライト",

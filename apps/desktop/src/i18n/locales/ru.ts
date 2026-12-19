@@ -11531,6 +11531,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Если включено, результаты SQL-запроса ровно с одной строкой и несколькими столбцами автоматически открываются в транспонированном виде.",
     dataGridCellDetailButtonVisible: "Показывать кнопку подробностей ячейки",
     dataGridCellDetailButtonVisibleDescription: "Показывать кнопку подробностей при наведении на ячейку.",
+    dataGridSqlPreviewDialogDefault: "По умолчанию открывать предпросмотр изменений в диалоговом окне",
+    dataGridSqlPreviewDialogDefaultDescription: "Показывать SQL или запросы перед сохранением в диалоговом окне, не меняя высоту таблицы.",
     dataGridCellDetailDialogDefault: "По умолчанию открывать сведения о ячейке в диалоговом окне",
     dataGridCellDetailDialogDefaultDescription: "Открывать сведения о ячейке в модальном окне по умолчанию вместо боковой или нижней панели.",
     dataGridCrosshairHighlight: "Подсветка строки и столбца перекрестием",

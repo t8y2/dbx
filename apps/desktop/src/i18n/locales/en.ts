@@ -11406,6 +11406,8 @@ export default {
     dataGridAutoTransposeSingleRowDescription: "When enabled, SQL query results with exactly one row and multiple columns automatically switch to transpose view.",
     dataGridCellDetailButtonVisible: "Show cell detail button",
     dataGridCellDetailButtonVisibleDescription: "Show the cell detail button when hovering over a cell.",
+    dataGridSqlPreviewDialogDefault: "Preview pending changes in a dialog by default",
+    dataGridSqlPreviewDialogDefaultDescription: "Show pending SQL or queries in a dialog to keep the data grid at its current height.",
     dataGridCellDetailDialogDefault: "Open cell details in dialog by default",
     dataGridCellDetailDialogDefaultDescription: "Open cell details in a modal dialog by default instead of the side or bottom panel.",
     dataGridCrosshairHighlight: "Crosshair row & column highlight",

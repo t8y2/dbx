@@ -543,6 +543,19 @@ mod tests {
         assert_eq!(host_header(&default_port).unwrap(), "s3.amazonaws.com");
     }
 
+    #[test]
+    fn s3_tls_rejects_an_empty_trust_store() {
+        assert!(macos_s3_tls(Client::builder(), Vec::new()).is_err());
+        assert!(macos_s3_tls(Client::builder(), vec![vec![0_u8; 4].into()]).is_err());
+    }
+
+    #[test]
+    fn s3_tls_accepts_system_roots_alongside_invalid_certificates() {
+        let mut roots = rustls_native_certs::load_native_certs().certs;
+        roots.push(vec![0_u8; 4].into());
+        macos_s3_tls(Client::builder(), roots).unwrap().build().unwrap();
+    }
+
     fn client(config: S3Config) -> S3Client {
         S3Client::new(config).unwrap()
     }
@@ -578,19 +591,6 @@ mod tests {
         // Dotted buckets fall back to path style to keep TLS hostnames valid.
         let dotted = client(config(Some("https://s3.example.com/base"), "my.bucket", false));
         assert_eq!(dotted.url(None).unwrap().as_str(), "https://s3.example.com/base/my.bucket");
-    }
-
-    #[test]
-    fn s3_tls_rejects_an_empty_trust_store() {
-        assert!(macos_s3_tls(Client::builder(), Vec::new()).is_err());
-        assert!(macos_s3_tls(Client::builder(), vec![vec![0_u8; 4].into()]).is_err());
-    }
-
-    #[test]
-    fn s3_tls_accepts_system_roots_alongside_invalid_certificates() {
-        let mut roots = rustls_native_certs::load_native_certs().certs;
-        roots.push(vec![0_u8; 4].into());
-        macos_s3_tls(Client::builder(), roots).unwrap().build().unwrap();
     }
 
     #[test]

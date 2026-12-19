@@ -209,11 +209,35 @@ async fn javascript_export_round_trips_through_mongosh() {
     let summary = export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap();
     assert_eq!(summary.documents_exported, 1);
 
-    collection.delete_many(doc! {}).await.unwrap();
+    let db = client.database(&database);
+    collection.drop().await.unwrap();
     run_tool(Path::new(""), "mongosh", &[&uri, "--quiet", "--file", file.to_str().unwrap()]);
-    let restored = collection.find_one(doc! {}).await.unwrap();
-    client.database(&database).drop().await.unwrap();
-    assert_eq!(restored, Some(doc));
+    assert_eq!(collection.find_one(doc! {}).await.unwrap(), Some(doc));
+
+    // A filtered export with no matches must not create a collection on replay.
+    let no_matches = MongoExportRequest { filter: Some(r#"{"absent":true}"#.into()), ..request.clone() };
+    let summary = export_mongodb_query_core(&state, &no_matches, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+    assert_eq!(summary.documents_exported, 0);
+    collection.drop().await.unwrap();
+    run_tool(Path::new(""), "mongosh", &[&uri, "--quiet", "--file", file.to_str().unwrap()]);
+    assert!(!db.list_collection_names().await.unwrap().iter().any(|name| name == collection_name));
+
+    db.create_collection(collection_name).await.unwrap();
+    let summary = export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+    assert_eq!(summary.documents_exported, 0);
+    collection.drop().await.unwrap();
+    run_tool(Path::new(""), "mongosh", &[&uri, "--quiet", "--file", file.to_str().unwrap()]);
+    assert!(db.list_collection_names().await.unwrap().iter().any(|name| name == collection_name));
+    assert_eq!(collection.count_documents(doc! {}).await.unwrap(), 0);
+
+    // Replaying over an existing collection does not change its options or data.
+    collection.drop().await.unwrap();
+    db.create_collection(collection_name).capped(true).size(4096).await.unwrap();
+    collection.insert_one(doc! { "_id": 1 }).await.unwrap();
+    run_tool(Path::new(""), "mongosh", &[&uri, "--quiet", "--file", file.to_str().unwrap()]);
+    assert_eq!(collection.find_one(doc! {}).await.unwrap(), Some(doc! { "_id": 1 }));
+    assert_eq!(db.run_command(doc! { "collStats": collection_name }).await.unwrap().get_bool("capped"), Ok(true));
+    db.drop().await.unwrap();
 }
 
 #[tokio::test]

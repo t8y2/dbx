@@ -9916,3 +9916,62 @@ test("reorderTab reports adjacent no-op drops without replacing tab order", () =
   assert.equal(store.reorderTab(tabC, "missing", "before"), false);
   assert.deepEqual(store.tabs, originalTabs);
 });
+
+test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a physical postgres formatDialect (#17260)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const settingsStore = useSettingsStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const ddlRequests: string[] = [];
+  settingsStore.updateEditorSettings({ generateSqlQuoteIdentifiers: false, ddlDisplayMode: "formatted" });
+  connectionStore.addEphemeralConnection({
+    ...kingbaseConn("kingbase-oracle"),
+    database_info: { compatibilityMode: "oracle" },
+  });
+  connectionStore.addEphemeralConnection({
+    ...kingbaseConn("kingbase-pg"),
+    database_info: { compatibilityMode: "pg" },
+  });
+  globalThis.fetch = withConnectionHealthMock(async (input) => {
+    const url = String(input);
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.startsWith("/api/schema/cache?")) return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url === "/api/schema/cache" || url === "/api/schema/cache-prefix") return json({});
+    if (url.startsWith("/api/schema/ddl?")) {
+      ddlRequests.push(url);
+      return json('CREATE TABLE "T_USER" ("ID" integer);');
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+  const openDdlViewer = async (connectionId: string) => {
+    const tabId = store.createTab(connectionId, "db", "view DDL", "query", "public", 'CREATE TABLE "T_USER" ("ID" integer);', undefined, { forceNew: true, sourceView: true });
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    tab.ddlViewer = {
+      schema: "public",
+      tableName: "T_USER",
+      formatDialect: "postgres",
+      displayMode: "formatted",
+      preferences: { includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+    };
+    tab.ddlLoad = { startedAt: Date.now() };
+    await store.loadDdlViewerTab(tabId);
+    return store.tabs.find((item) => item.id === tabId)!;
+  };
+  try {
+    const oracleLoaded = await openDdlViewer("kingbase-oracle");
+    assert.equal(oracleLoaded.ddlLoad, undefined);
+    assert.equal(oracleLoaded.ddlViewer?.formattedSource?.includes("CREATE TABLE T_USER (ID integer);"), true, `oracle formatted source: ${oracleLoaded.ddlViewer?.formattedSource}`);
+    assert.equal(oracleLoaded.sql.includes("CREATE TABLE T_USER (ID integer);"), true, `oracle displayed sql: ${oracleLoaded.sql}`);
+
+    // The same viewer on a Kingbase PG-mode connection must keep the quotes.
+    const pgLoaded = await openDdlViewer("kingbase-pg");
+    assert.equal(pgLoaded.ddlLoad, undefined);
+    assert.equal(pgLoaded.ddlViewer?.formattedSource?.includes('CREATE TABLE "T_USER" ("ID" integer);'), true, `pg formatted source: ${pgLoaded.ddlViewer?.formattedSource}`);
+    assert.equal(ddlRequests.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});

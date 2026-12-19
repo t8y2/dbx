@@ -2416,6 +2416,8 @@ export default withEnglishFallback({
     mqttDirectionFilterSent: "送信",
     mqttRetained: "保持",
     mqttTopic: "トピック",
+    mqttPublishHistory: "送信履歴（直近50件）",
+    mqttDeletePublishHistory: "送信履歴を削除: {topic}",
     mqttTopicExample: "例: sensors/temperature",
     mqttRetainMessage: "メッセージを保持",
     mqttPayloadEncoding: "ペイロードのエンコード",

@@ -2245,6 +2245,8 @@ export default {
     mqttDirectionFilterSent: "Sent",
     mqttRetained: "Retained",
     mqttTopic: "Topic",
+    mqttPublishHistory: "Publish history (last 50)",
+    mqttDeletePublishHistory: "Delete publish history: {topic}",
     mqttTopicExample: "e.g. sensors/temperature",
     mqttRetainMessage: "Retain message",
     mqttPayloadEncoding: "Payload encoding",

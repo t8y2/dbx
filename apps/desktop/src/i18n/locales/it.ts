@@ -2235,6 +2235,8 @@ export default withEnglishFallback({
     mqttDirectionFilterSent: "Inviati",
     mqttRetained: "Mantenuto",
     mqttTopic: "Topic",
+    mqttPublishHistory: "Cronologia pubblicazioni (ultime 50)",
+    mqttDeletePublishHistory: "Elimina dalla cronologia: {topic}",
     mqttTopicExample: "ad es. sensors/temperature",
     mqttRetainMessage: "Mantieni messaggio",
     mqttPayloadEncoding: "Codifica del Payload",

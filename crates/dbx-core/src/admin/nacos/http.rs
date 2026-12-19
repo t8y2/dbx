@@ -167,6 +167,7 @@ struct NacosServerStateProbe {
 pub struct NacosOpenApiAdmin {
     cfg: NacosAdminConfig,
     http: reqwest::Client,
+    server_http: reqwest::Client,
     token: Mutex<Option<AccessToken>>,
     rnacos_console_session: RNacosConsoleSessionHandle,
     detected_rnacos: AtomicBool,
@@ -189,15 +190,20 @@ impl NacosOpenApiAdmin {
         rnacos_console_session: RNacosConsoleSessionHandle,
     ) -> Result<Self, String> {
         // DBX resolves explicitly configured transport layers to an endpoint before building this client.
-        let mut builder =
-            reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS)).cookie_store(true);
-        if cfg.tls_skip_verify {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
-        if let Some(over) = cfg.connect_override.as_ref() {
-            // Keep the logical host in the URL (SNI, certificate) and only redirect the TCP
-            // connection to the forwarded local endpoint. The Host header is pinned per request
-            // in `send_once`, so it never leaks onto requests to other addresses.
+        let client_builder = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+                .cookie_store(true)
+                .danger_accept_invalid_certs(cfg.tls_skip_verify)
+        };
+        let build = |builder: reqwest::ClientBuilder| {
+            builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))
+        };
+        let http = build(client_builder())?;
+        // DNS overrides apply to every port on a host. Keep the console and custom
+        // metrics URLs on the ordinary client, even when they share the server name.
+        let server_http = if let Some(over) = cfg.connect_override.as_ref() {
             let original_host = reqwest::Url::parse(&cfg.server_addr)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_string))
@@ -206,9 +212,20 @@ impl NacosOpenApiAdmin {
                 .host
                 .parse::<std::net::IpAddr>()
                 .map_err(|_| format!("Nacos transport target must be an IP address: {}", over.host))?;
-            builder = builder.resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
-        }
-        let http = builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))?;
+            let mut builder = client_builder().resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
+            if let Some(authority) = &over.logical_authority {
+                // HTTP/2 derives :authority from the forwarded URL, ignoring Host.
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    reqwest::header::HOST,
+                    HeaderValue::from_str(authority).map_err(|e| format!("Invalid Nacos server authority: {e}"))?,
+                );
+                builder = builder.http1_only().default_headers(headers);
+            }
+            build(builder)?
+        } else {
+            http.clone()
+        };
         let detected_rnacos = AtomicBool::new(matches!(cfg.implementation, Some(NacosImplementation::RNacos)));
         let detected_major_version = AtomicU8::new(match cfg.version_mode {
             Some(NacosVersionMode::V3) => 3,
@@ -220,6 +237,7 @@ impl NacosOpenApiAdmin {
         Ok(Self {
             cfg,
             http,
+            server_http,
             token: Mutex::new(None),
             rnacos_console_session,
             detected_rnacos,
@@ -239,6 +257,14 @@ impl NacosOpenApiAdmin {
         } else {
             &self.cfg.context_path
         }
+    }
+
+    async fn scrape_metrics(&self) -> Result<Option<NacosPrometheusSnapshot>, String> {
+        let client = match self.cfg.metrics_mode {
+            crate::nacos::config::NacosMetricsMode::Auto => &self.server_http,
+            _ => &self.http,
+        };
+        crate::nacos::prometheus::scrape(client, &self.cfg).await
     }
 
     fn endpoint_with_context(&self, path: &str, context_path: &str) -> Result<String, String> {
@@ -310,12 +336,7 @@ impl NacosOpenApiAdmin {
         auth_token: Option<&str>,
     ) -> Result<reqwest::Response, String> {
         let endpoint = self.endpoint_with_context(path, context_path)?;
-        let mut req = self.http.request(method, endpoint).query(query);
-        // URL 端口是本地转发端口，TCP 因此连到转发端点；`Host` 头保持用户配置的逻辑地址。
-        // 只对主服务器请求生效：r-nacos 控制台、Prometheus 等发往别的地址，保持各自的 Host。
-        if let Some(authority) = self.cfg.connect_override.as_ref().and_then(|over| over.logical_authority.as_deref()) {
-            req = req.header(reqwest::header::HOST, authority);
-        }
+        let mut req = self.server_http.request(method, endpoint).query(query);
         if let Some(token) = auth_token {
             req = req.header("accessToken", token);
         }
@@ -3361,7 +3382,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
             page_no: Some(1),
             page_size: Some(1),
         });
-        let prometheus_future = crate::nacos::prometheus::scrape(&self.http, &self.cfg);
+        let prometheus_future = self.scrape_metrics();
 
         let (metrics_result, nodes_result, namespaces_result, configs_result, services_result, prometheus_result) = tokio::join!(
             metrics_future,
@@ -4870,6 +4891,36 @@ mod tests {
             .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
             .map(|(_, value)| value.trim().to_string());
         assert_eq!(host.as_deref(), Some(console_address.to_string().as_str()));
+    }
+
+    #[tokio::test]
+    async fn forwarded_metrics_only_use_the_logical_host_for_auto_discovery() {
+        for custom in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let body = "# TYPE system_cpu_usage gauge\nsystem_cpu_usage 0.4\n";
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+                request
+            });
+            let mut cfg = test_admin_config("http://nacos.example.com:8848".to_string())
+                .with_forwarded_endpoint("127.0.0.1", address.port())
+                .unwrap();
+            if custom {
+                cfg.metrics_mode = crate::nacos::config::NacosMetricsMode::Custom;
+                cfg.metrics_url = format!("http://{address}/metrics");
+            }
+            let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+            let snapshot = admin.scrape_metrics().await.unwrap().unwrap();
+            assert_eq!(snapshot.resource.cpu_ratio, Some(0.4));
+            let request = server.await.unwrap();
+            let expected = if custom { address.to_string() } else { "nacos.example.com:8848".to_string() };
+            assert!(request.lines().any(|line| line.eq_ignore_ascii_case(&format!("Host: {expected}"))), "{request}");
+        }
     }
 
     #[tokio::test]

@@ -846,15 +846,16 @@ watch(sourceConnectionId, async (id) => {
   targetTableNames.value = {};
   pendingSourceSchemaPrefill.value = "";
   pendingSelectedTablesPrefill.value = null;
+  const isCancelled = taskLoadTracker.watchGuard();
   if (isCatalogCapable(id)) {
-    await loadCatalogs(id, "source");
+    await loadCatalogs(id, "source", isCancelled);
     // await 期间连接可能已被切换，旧链直接放弃，后续加载由新连接的 watcher 负责
-    if (sourceConnectionId.value !== id) return;
+    if (sourceConnectionId.value !== id || isCancelled()) return;
     if (sourceCatalog.value) {
-      await loadDatabasesForCatalog(id, sourceCatalog.value, "source");
+      await loadDatabasesForCatalog(id, sourceCatalog.value, "source", isCancelled);
     }
   } else {
-    await loadDatabases(id, "source");
+    await loadDatabases(id, "source", isCancelled);
   }
 });
 
@@ -870,7 +871,7 @@ watch(sourceCatalog, async (catalog) => {
   tableFilters.value = {};
   targetTableNames.value = {};
   if (catalog) {
-    await loadDatabasesForCatalog(sourceConnectionId.value, catalog, "source");
+    await loadDatabasesForCatalog(sourceConnectionId.value, catalog, "source", taskLoadTracker.watchGuard());
   }
 });
 
@@ -890,7 +891,10 @@ watch(sourceDatabase, async (db) => {
       sourceSchemas.value = [];
       sourceSchema.value = database;
     } else if (isSchemaAware(config?.db_type)) {
-      await loadSchemas(sourceConnectionId.value, database, "source", pendingSourceSchemaPrefill.value);
+      // A saved task loaded meanwhile owns the schema; this chain must not apply its default over it.
+      const isCancelled = taskLoadTracker.watchGuard();
+      await loadSchemas(sourceConnectionId.value, database, "source", pendingSourceSchemaPrefill.value, isCancelled);
+      if (isCancelled()) return;
       pendingSourceSchemaPrefill.value = "";
     } else {
       sourceSchema.value = database;
@@ -905,7 +909,7 @@ watch(sourceSchema, () => {
   }
   tableFilters.value = {};
   targetTableNames.value = {};
-  loadObjects();
+  loadObjects(taskLoadTracker.watchGuard());
 });
 
 watch(targetConnectionId, async (id) => {
@@ -920,15 +924,16 @@ watch(targetConnectionId, async (id) => {
   targetSchemas.value = [];
   targetSchema.value = "";
   pendingTargetSchemaPrefill.value = "";
+  const isCancelled = taskLoadTracker.watchGuard();
   if (isCatalogCapable(id)) {
-    await loadCatalogs(id, "target");
+    await loadCatalogs(id, "target", isCancelled);
     // await 期间连接可能已被切换，旧链直接放弃，后续加载由新连接的 watcher 负责
-    if (targetConnectionId.value !== id) return;
+    if (targetConnectionId.value !== id || isCancelled()) return;
     if (targetCatalog.value) {
-      await loadDatabasesForCatalog(id, targetCatalog.value, "target");
+      await loadDatabasesForCatalog(id, targetCatalog.value, "target", isCancelled);
     }
   } else {
-    await loadDatabases(id, "target");
+    await loadDatabases(id, "target", isCancelled);
   }
 });
 
@@ -943,7 +948,7 @@ watch(targetCatalog, async (catalog) => {
   targetSchemas.value = [];
   targetSchema.value = "";
   if (catalog) {
-    await loadDatabasesForCatalog(targetConnectionId.value, catalog, "target");
+    await loadDatabasesForCatalog(targetConnectionId.value, catalog, "target", taskLoadTracker.watchGuard());
   }
 });
 
@@ -959,7 +964,9 @@ watch(targetDatabase, async (db) => {
       targetSchemas.value = [];
       targetSchema.value = database;
     } else if (isSchemaAware(config?.db_type)) {
-      await loadSchemas(targetConnectionId.value, database, "target", pendingTargetSchemaPrefill.value);
+      const isCancelled = taskLoadTracker.watchGuard();
+      await loadSchemas(targetConnectionId.value, database, "target", pendingTargetSchemaPrefill.value, isCancelled);
+      if (isCancelled()) return;
       pendingTargetSchemaPrefill.value = "";
     } else {
       targetSchema.value = database;

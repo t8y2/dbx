@@ -3900,6 +3900,9 @@ export default withEnglishFallback({
     hualongSponsored: "2 $ darmowego kredytu",
     hualongDescription:
       "    Oficjalny przekaźnik modeli dla zaawansowanych programistów AI! W 100% autentyczne serie Codex i Claude z weryfikowalnym rozliczaniem na poziomie tokenów, umowami korporacyjnymi i fakturami.\n Zarejestruj się z kodem promocyjnym DBX&HUALONG, aby otrzymać 2 $ darmowego kredytu!",
+    modelflareSponsored: "0,25 USD przy rejestracji",
+    modelflareDescription:
+      "Modelflare to platforma API modeli o pełnej mocy prowadzona przez Havenbyte LLC (firmę z USA): GPT, Claude, Gemini, Grok i ponad 80 modeli, w tym obraz i wideo, przez jeden stabilny i tani gateway, z dostępnością współpracy korporacyjnej i fakturowania.\n🎁 Część grup cenowych OpenAI oferuje dzienne gwarancje skuteczności cache 65%/75%/85% z rekompensatą różnicy, gdy cel nie zostanie osiągnięty; jednorazowa wpłata 20 US$ odblokowuje grupę GPT o współczynniku 0,015x, a 50 US$ grupę Claude o współczynniku 0,03x. Zarejestruj się przez ten link, aby otrzymać bonus 0,25 USD.",
     apinebulaSponsored: "10% zniżki na doładowanie",
     apinebulaDescription:
       "APINebula to korporacyjna platforma agregująca AI od Galaxy Recording Bureau: Claude, GPT, Gemini i inne modele w pełnej mocy przez jedno API, stabilnie i korzystnie cenowo, od 60% ceny katalogowej, z wysoką współbieżnością, formalną umową, płatnością firmową i fakturami.\n🎁 Zarejestruj się przez ten link i wpisz kod promocyjny DBX przy doładowaniu, aby uzyskać 10% zniżki.",
@@ -9775,6 +9778,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "Pokazuj długie nazwy tabel, widoków i kolekcji w całości, zezwalając na przewijanie w poziomie.",
     sidebarShowGroupConnectionCounts: "Pokaż liczbę połączeń w grupach",
     sidebarShowGroupConnectionCountsDescription: "Wyświetla liczbę połączeń w każdej grupie na pasku bocznym, łącznie z podgrupami. Liczba uwzględnia aktywny filtr.",
+    sidebarShowPinnedObjects: "Pokazuj przypięte obiekty u góry paska bocznego",
+    sidebarShowPinnedObjectsDescription: "Wyświetla zwijaną listę przypiętych baz danych i tabel u góry paska bocznego (domyślnie zwiniętą). Wyłączenie ukrywa tylko to podsumowanie i nie wpływa na przypinanie wewnątrz poszczególnych połączeń ani baz danych.",
     sidebarShowConnectionEndpoints: "Pokazuj serwer i konto po nazwie połączenia",
     sidebarShowConnectionEndpointsDescription: "Dodaje „serwer:port{'@'}konto” po każdej nazwie połączenia na pasku bocznym, aby łatwo je odróżniać.",
     sidebarHoverEnabled: "Rozwijaj pasek boczny po najechaniu na krawędź",
@@ -10194,6 +10199,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "Automatycznie otwieraj folder po eksporcie",
     autoOpenExportFolderDescription: "Automatycznie pokazuj i otwieraj folder docelowy w menedżerze plików po udanym eksporcie danych.",
     exportSection: "Eksportuj",
+    csvLongIntegerAsText: "Długie liczby całkowite jako tekst w CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Zapisuje liczby całkowite o co najmniej 12 cyfrach jako formuły tekstowe, aby uniknąć notacji naukowej i zaokrągleń. Wyłącz przy imporcie do bazy.",
     csvWithoutBom: "CSV UTF-8 bez BOM",
     csvQuoteMode: "Cudzysłowy pól CSV",
     csvQuoteModeDescription: "Wybierz sposób stosowania podwójnych cudzysłowów w polach CSV.",

@@ -4853,6 +4853,9 @@ export default withEnglishFallback({
     partnerProviders: "ผู้สนับสนุนระดับพรีเมียม",
     hualongSponsored: "เครดิตฟรี $2",
     hualongDescription: "🐉 บริการ Model Relay จากแหล่งทางการสำหรับนักพัฒนาที่ใช้งาน AI จำนวนมาก! Codex และ Claude Series ของแท้ 100% พร้อมการเรียกเก็บเงินระดับ Token ที่ตรวจสอบได้ สัญญาองค์กร และใบแจ้งหนี้\n🎉สมัครด้วย Promo Code DBX&HUALONG รับเครดิตฟรี $2!",
+    modelflareSponsored: "เครดิต $0.25 เมื่อสมัคร",
+    modelflareDescription:
+      "Modelflare เป็นแพลตฟอร์ม API โมเดลแบบเต็มสมรรถนะที่ดำเนินการโดย Havenbyte LLC (บริษัทสัญชาติสหรัฐฯ) ให้บริการ GPT, Claude, Gemini, Grok และอีก 80+ โมเดล รวมถึงรูปภาพและวิดีโอ ผ่านเกตเวย์เดียวที่เสถียรและต้นทุนต่ำ พร้อมรองรับความร่วมมือองค์กรและการออกใบแจ้งหนี้\n🎁 กลุ่มราคา OpenAI บางกลุ่มรับประกันอัตราแคชฮิตรายวัน 65%/75%/85% พร้อมชดเชยส่วนต่างหากไม่ถึงเป้า การเติมเงินครั้งเดียว US$20 ปลดล็อกกลุ่มพิเศษ GPT อัตรา 0.015x และ US$50 ปลดล็อกกลุ่ม Claude อัตรา 0.03x สมัครผ่านลิงก์นี้เพื่อรับโบนัส $0.25",
     apinebulaSponsored: "ส่วนลดเติมเงิน 10%",
     apinebulaDescription:
       "APINebula คือแพลตฟอร์มรวม AI ระดับองค์กรจาก Galaxy Recording Bureau ให้เข้าถึง Claude, GPT, Gemini และโมเดลเต็มประสิทธิภาพอื่น ๆ ผ่าน API เดียว เสถียรและคุ้มค่า ราคาเริ่มต้นเพียง 60% ของราคาปกติ รองรับการใช้งานพร้อมกันสูง สัญญาอย่างเป็นทางการ การชำระเงินแบบองค์กร และใบกำกับภาษี\n🎁 สมัครผ่านลิงก์นี้และกรอกโค้ดโปรโมชั่น DBX ตอนเติมเงินรับส่วนลด 10%",
@@ -12049,6 +12052,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "แสดงชื่อตาราง View และ Collection แบบเต็ม โดยอนุญาตให้ Sidebar เลื่อนแนวนอน",
     sidebarShowGroupConnectionCounts: "แสดงจำนวนการเชื่อมต่อในแต่ละกลุ่ม",
     sidebarShowGroupConnectionCountsDescription: "แสดงจำนวนการเชื่อมต่อในกลุ่มบนแถบด้านข้าง รวมถึงกลุ่มย่อย โดยนับตามตัวกรองที่ใช้งานอยู่",
+    sidebarShowPinnedObjects: "แสดงวัตถุที่ปักหมุดไว้ด้านบนของแถบด้านข้าง",
+    sidebarShowPinnedObjectsDescription: "แสดงส่วนสรุปฐานข้อมูลและตารางที่ปักหมุดไว้ด้านบนของแถบด้านข้าง (พับเก็บไว้ตามค่าเริ่มต้น) การปิดจะซ่อนเฉพาะส่วนสรุปนี้โดยไม่กระทบการปักหมุดภายในรายการเชื่อมต่อหรือฐานข้อมูล",
     sidebarShowConnectionEndpoints: "แสดงเซิร์ฟเวอร์และบัญชีหลังชื่อการเชื่อมต่อ",
     sidebarShowConnectionEndpointsDescription: "แสดง เซิร์ฟเวอร์:พอร์ต{'@'}บัญชี ต่อท้ายชื่อการเชื่อมต่อใน Sidebar เพื่อแยกแยะการเชื่อมต่อ",
     sidebarHoverEnabled: "ขยายแถบด้านข้างเมื่อวางเมาส์ที่ขอบ",
@@ -12499,6 +12504,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "เปิดโฟลเดอร์อัตโนมัติหลังส่งออก",
     autoOpenExportFolderDescription: "แสดงและเปิดโฟลเดอร์ที่เก็บไฟล์ในตัวจัดการไฟล์โดยอัตโนมัติหลังส่งออกข้อมูลสำเร็จ",
     exportSection: "ส่งออก",
+    csvLongIntegerAsText: "ส่งออกจำนวนเต็มยาวเป็นข้อความใน CSV (Excel)",
+    csvLongIntegerAsTextDescription: "เขียนจำนวนเต็มตั้งแต่ 12 หลักเป็นสูตรข้อความเพื่อป้องกันการแสดงผลแบบวิทยาศาสตร์และการปัดเศษ ปิดเมื่อนำเข้าฐานข้อมูล",
     csvWithoutBom: "CSV UTF-8 ไม่มี BOM",
     csvQuoteMode: "เครื่องหมายคำพูดฟิลด์ CSV",
     csvQuoteModeDescription: "เลือกวิธีใช้เครื่องหมายคำพูดคู่กับฟิลด์ CSV",

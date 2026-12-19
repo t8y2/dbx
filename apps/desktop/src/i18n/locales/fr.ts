@@ -5235,6 +5235,9 @@ export default withEnglishFallback({
     unpinConversation: "Désépingler la conversation",
     x6aiDescription:
       "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %. Envoyez \"dbx\" en message privé au service client pour obtenir 1 $.",
+    modelflareSponsored: "0,25 $ de crédit offert",
+    modelflareDescription:
+      "Modelflare est une plateforme d'API de modèles pleine capacité exploitée par Havenbyte LLC (société américaine) : GPT, Claude, Gemini, Grok et plus de 80 modèles, dont l'image et la vidéo, via une passerelle unique stable et économique, avec partenariats d'entreprise et facturation disponibles.\n🎁 Certains groupes tarifaires OpenAI offrent des garanties quotidiennes de taux de réussite du cache de 65 %/75 %/85 %, avec crédit compensatoire en cas de sous-performance ; une recharge unique de 20 US$ débloque le groupe GPT à 0,015x et 50 US$ le groupe Claude à 0,03x. Inscrivez-vous via ce lien pour recevoir 0,25 $ de crédit.",
     apinebulaSponsored: "10 % de remise sur la recharge",
     apinebulaDescription:
       "APINebula est une plateforme d'agrégation d'IA d'entreprise de Galaxy Recording Bureau : Claude, GPT, Gemini et d'autres modèles à pleine capacité via une seule API, stable et économique, jusqu'à 60 % du tarif public, avec forte concurrence, contrat formel, paiement entreprise et facturation.\n🎁 Inscrivez-vous via ce lien et saisissez le code promo DBX lors de la recharge pour 10 % de remise.",
@@ -11699,6 +11702,8 @@ export default withEnglishFallback({
     completionMatchModeFuzzyDescription: "Permet aux caractères de correspondre sur des positions non contiguës pour les recherches d’abréviations floues.",
     crossWindowTabDragPreview: "Aperçu du glisser-déposer d’onglets entre fenêtres",
     crossWindowTabDragPreviewDescription: "Si activé, les onglets peuvent être glissés vers une autre fenêtre DBX ou vers une nouvelle fenêtre. Désactivez cette option pour désactiver cette fonctionnalité expérimentale.",
+    csvLongIntegerAsText: "Entiers longs en texte dans le CSV (Excel)",
+    csvLongIntegerAsTextDescription: "Écrit les entiers de 12 chiffres ou plus sous forme de formules texte pour éviter la notation scientifique et les arrondis. Désactiver pour réimporter en base.",
     csvWithoutBom: "CSV UTF-8 sans BOM",
     dataGridOrderByVisible: "Afficher la saisie rapide ORDER BY",
     dataGridOrderByVisibleDescription: "Affiche la saisie rapide ORDER BY et le bouton de construction du tri dans la barre de requête de la grille de données. Si désactivé, le volet de tri est masqué et WHERE occupe toute la largeur.",
@@ -12156,6 +12161,8 @@ export default withEnglishFallback({
     sidebarHoverEnabledDescription: "Survolez le bord gauche pour ouvrir temporairement la barre latérale repliée. Si désactivé, utilisez le bouton de développement ou le raccourci clavier.",
     sidebarShowGroupConnectionCounts: "Afficher le nombre de connexions par groupe",
     sidebarShowGroupConnectionCountsDescription: "Affiche le nombre de connexions de chaque groupe de la barre latérale, sous-groupes inclus. Le nombre suit le filtre actif.",
+    sidebarShowPinnedObjects: "Afficher les objets épinglés en haut de la barre latérale",
+    sidebarShowPinnedObjectsDescription: "Affiche un résumé pliable des bases de données et tables épinglées en haut de la barre latérale (replié par défaut). La désactivation masque ce résumé sans affecter l'épinglage dans chaque connexion ou liste de bases de données.",
     sidebarShowConnectionEndpoints: "Afficher le serveur et le compte après les noms de connexion",
     sidebarShowConnectionEndpointsDescription: "Ajouter server:port{'@'}account après chaque nom de connexion dans la barre latérale pour différencier les connexions.",
     sidebarShowUserAdmin: "Afficher les entrées Utilisateurs et permissions",

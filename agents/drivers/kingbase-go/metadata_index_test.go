@@ -196,6 +196,8 @@ func TestIndexMetadataFallsBackWhenOrdinalityInt8CastIsRejected(t *testing.T) {
 	}{
 		{name: "zh-sqlstate-42846", err: &gokb.Error{Code: "42846", Message: "不能够从int8到int转换类型"}},
 		{name: "en-sqlstate-42846", err: &gokb.Error{Code: "42846", Message: "cannot cast type int8 to int"}},
+		{name: "en-bigint", err: fmt.Errorf("metadata: %w", &gokb.Error{Code: "42846", Message: "cannot cast type BIGINT to INTEGER"})},
+		{name: "zh-bigint", err: errors.New("kb: 无法从 bigint 转换为 integer")},
 		{name: "zh-wrapped-without-code", err: errors.New("kb: 不能够从int8到int转换类型")},
 	}
 
@@ -252,14 +254,29 @@ func TestIndexMetadataFallsBackWhenOrdinalityInt8CastIsRejected(t *testing.T) {
 			}
 		})
 	}
+}
 
-	t.Run("unrelated-cast-error-is-not-suppressed", func(t *testing.T) {
-		unrelated := &gokb.Error{Code: "42846", Message: "cannot cast type text to integer"}
-		state := &metadataDriverState{query: func(string) (driver.Rows, error) { return nil, unrelated }}
-		srv := newServer()
-		srv.db = openMetadataDB(t, state)
-		if _, err := srv.listIndexes("dbo", "PRO_Project"); !errors.Is(err, unrelated) || srv.indexOrdinalityCastUnsupported {
-			t.Fatalf("unrelated cast failure must not trigger fallback: %v (cached=%v)", err, srv.indexOrdinalityCastUnsupported)
-		}
-	})
+func TestIndexMetadataDoesNotCacheUnrelatedOrdinalityCastErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"different-source", &gokb.Error{Code: "42846", Message: "cannot cast type text to integer"}},
+		{"int8-target", &gokb.Error{Code: "42846", Message: "cannot cast type text to int8"}},
+		{"reverse", &gokb.Error{Code: "42846", Message: "cannot cast type integer to int8"}},
+		{"zh-reverse", errors.New("kb: 不能够从int到int8转换类型")},
+		{"target-prefix", &gokb.Error{Code: "42846", Message: "cannot cast type int8 to interval"}},
+		{"source-suffix", errors.New("cannot cast type myint8 to int")},
+		{"other-sqlstate", &gokb.Error{Code: "42501", Message: "cannot cast type int8 to int"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &metadataDriverState{query: func(string) (driver.Rows, error) { return nil, tc.err }}
+			srv := newServer()
+			srv.db = openMetadataDB(t, state)
+			_, err := srv.listIndexes("dbo", "PRO_Project")
+			if !errors.Is(err, tc.err) || srv.indexOrdinalityCastUnsupported || len(state.snapshotQueries()) != 1 {
+				t.Fatalf("unrelated failure must propagate without retry: %v (cached=%v, queries=%d)", err, srv.indexOrdinalityCastUnsupported, len(state.snapshotQueries()))
+			}
+		})
+	}
 }

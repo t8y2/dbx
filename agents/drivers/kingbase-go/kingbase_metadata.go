@@ -2228,6 +2228,9 @@ func isUnsupportedWithOrdinality(err error) bool {
 	return (isSyntaxError || strings.Contains(normalized, "syntax error") || strings.Contains(normalized, "语法错误")) && strings.Contains(normalized, "with ordinality")
 }
 
+// Match a directed cast between whole type names: "to int8" is not "to int".
+var indexOrdinalityCastPattern = regexp.MustCompile(`(?i)\b(int8|bigint)\b\s*(to|到|转换为|为)\s*\b(int|integer|int4)\b`)
+
 // KingbaseES V9 in SQL Server compatibility mode can reject `CAST(pos.n AS integer)`
 // (where `pos.n` from `unnest(ix.indkey) WITH ORDINALITY` is `int8`) with SQLSTATE
 // 42846 ("不能够从int8到int转换类型" / "cannot cast type int8 to int", issue #17369).
@@ -2239,21 +2242,13 @@ func isUnsupportedIndexOrdinalityCast(err error) bool {
 		return false
 	}
 	var driverError *gokb.Error
-	isCannotCoerce := errors.As(err, &driverError) && string(driverError.Code) == "42846"
-	normalized := strings.ToLower(err.Error())
-	hasCastPhrase := isCannotCoerce ||
-		strings.Contains(normalized, "cannot cast type") ||
-		strings.Contains(normalized, "不能够从") ||
-		strings.Contains(normalized, "无法从")
-	if !hasCastPhrase {
-		return false
+	if errors.As(err, &driverError) && driverError.Code != "" {
+		return driverError.Code == "42846" && indexOrdinalityCastPattern.MatchString(driverError.Message)
 	}
-	mentionsSource := strings.Contains(normalized, "int8") || strings.Contains(normalized, "bigint")
-	mentionsTarget := strings.Contains(normalized, "to int") ||
-		strings.Contains(normalized, "到int") ||
-		strings.Contains(normalized, "为int") ||
-		strings.Contains(normalized, "integer")
-	return mentionsSource && mentionsTarget
+	message := strings.ToLower(err.Error())
+	return (strings.Contains(message, "cannot cast type") ||
+		strings.Contains(message, "不能够从") ||
+		strings.Contains(message, "无法从")) && indexOrdinalityCastPattern.MatchString(message)
 }
 
 func (s *server) listIndexesWithoutOrdinality(catalog, prefix, schema, table string) ([]indexInfo, error) {

@@ -9905,6 +9905,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Cədvəl məlumatları səhifəsində və təhlil edilmiş sütun metaməlumatları olan sorğu nəticələrində bütün sütunu sütun tərifinə uyğun olaraq rəngləndirin. Eyni anda hər iki qayda təmin edildikdə, əsas açarın rəngi əsas götürülür.",
     dataGridPrimaryKeyColumnColor: "Əsas açar sütunu",
     dataGridNotNullColumnColor: "Boş olmayan (NOT NULL) sütun",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
+    sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

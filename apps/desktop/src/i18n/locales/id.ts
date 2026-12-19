@@ -10736,6 +10736,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Pada halaman data tabel dan hasil kueri dengan metadata kolom yang telah diurai, warnai seluruh kolom sesuai definisi kolom. Jika dua aturan terpenuhi sekaligus, warna kunci utama yang berlaku.",
     dataGridPrimaryKeyColumnColor: "Kolom kunci utama",
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
+    sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

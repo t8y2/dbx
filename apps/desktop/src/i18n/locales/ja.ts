@@ -11944,6 +11944,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "テーブルデータページおよび列メタデータが解決されたクエリ結果で、列定義に従って列全体を色付けします。両方のルールに該当する場合は、主キーの色が優先されます。",
     dataGridPrimaryKeyColumnColor: "主キー列",
     dataGridNotNullColumnColor: "NOT NULL 列",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
+    sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

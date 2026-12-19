@@ -13482,6 +13482,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "ในหน้าแสดงข้อมูลตารางและผลลัพธ์คิวรีที่มีเมทาดาทาคอลัมน์ที่แยกวิเคราะห์แล้ว ให้ระบายสีทั้งคอลัมน์ตามคำจำกัดความของคอลัมน์ เมื่อตรงตามกฎทั้งสองข้อพร้อมกัน ให้ใช้สีของคีย์หลักเป็นหลัก",
     dataGridPrimaryKeyColumnColor: "คอลัมน์คีย์หลัก",
     dataGridNotNullColumnColor: "คอลัมน์ที่ไม่เป็นค่าว่าง (NOT NULL)",
+    sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
+    sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

@@ -9799,6 +9799,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Tablo verileri sayfasında ve çözümlenmiş sütun meta verilerine sahip sorgu sonuçlarında, sütun tanımına göre tüm sütunu renklendirin. İki kural aynı anda karşılanırsa birincil anahtar rengi esas alınır.",
     dataGridPrimaryKeyColumnColor: "Birincil anahtar sütunu",
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
+    sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

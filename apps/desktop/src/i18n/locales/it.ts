@@ -11520,6 +11520,8 @@ export default withEnglishFallback({
       "Nella pagina dei dati della tabella e nei risultati delle query con metadati delle colonne risolti, colora l'intera colonna in base alla definizione della colonna. Quando due regole sono soddisfatte contemporaneamente, prevale il colore della chiave primaria.",
     dataGridPrimaryKeyColumnColor: "Colonna chiave primaria",
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
+    sidebarPreloadSqlServerLinkedServers: "Precarica server collegati di SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Se disattivato, quando si espande una connessione SQL Server si salta l'enumerazione dei server collegati e li si carica quando si espande il gruppo «Server collegati».",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

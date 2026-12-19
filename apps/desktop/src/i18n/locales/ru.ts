@@ -13124,6 +13124,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "На страницах данных таблицы и в результатах запросов с проанализированными метаданными столбцов окрашивайте весь столбец в соответствии с его определением. Если одновременно выполняются оба правила, используется цвет первичного ключа.",
     dataGridPrimaryKeyColumnColor: "Столбец первичного ключа",
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
+    sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

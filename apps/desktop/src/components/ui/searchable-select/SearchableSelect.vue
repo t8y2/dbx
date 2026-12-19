@@ -380,7 +380,20 @@ defineExpose({
 </script>
 
 <template>
-  <Button v-if="!popupMounted" ref="triggerButton" type="button" aria-haspopup="dialog" aria-expanded="false" :variant="triggerVariant" :disabled="disabled" :title="selectedLabel" :class="cn('relative', triggerBaseClass, triggerClass)" @keydown="handleTriggerKeydown" @click="open = true">
+  <Button
+    v-if="!popupMounted"
+    :id="triggerId"
+    ref="triggerButton"
+    type="button"
+    aria-haspopup="dialog"
+    aria-expanded="false"
+    :variant="triggerVariant"
+    :disabled="disabled"
+    :title="selectedLabel"
+    :class="cn('relative', triggerBaseClass, triggerClass)"
+    @keydown="handleTriggerKeydown"
+    @click="open = true"
+  >
     <span class="truncate">{{ loading ? loadingText : selectedLabel }}</span>
     <ChevronDown :class="cn('shrink-0 opacity-60', triggerIconClass)" />
   </Button>

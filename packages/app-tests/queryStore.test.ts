@@ -4,7 +4,7 @@ import { createPinia, disposePinia, getActivePinia, setActivePinia } from "pinia
 import { isReactive, nextTick, toRaw } from "vue";
 import { decodeQueryResultArchive } from "../../apps/desktop/src/lib/query/queryResultArchive.ts";
 import { analyzeEditableQueryEditability } from "../../apps/desktop/src/lib/sql/sqlAnalysis.ts";
-import { resultSqlForGrid } from "../../apps/desktop/src/lib/tabs/tabPresentation.ts";
+import { resultSqlForGrid, tabularResultItems } from "../../apps/desktop/src/lib/tabs/tabPresentation.ts";
 import { dataGridColumnCommentFor } from "../../apps/desktop/src/lib/dataGrid/dataGridColumnLookup.ts";
 import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCommand.ts";
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
@@ -9373,6 +9373,57 @@ test("cursor execution uses only the immediately preceding comment from the full
     assert.equal(tab.result?.sourceLabel, undefined);
   } finally {
     globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("external MCP execute-and-show results get comment and source labels like a normal run (#17306)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(conn("conn-1"));
+    const sql = `-- [1.1] 检查表 A\nSELECT 1 AS a FROM dual;\n\n-- [1.2] 检查表 B\nSELECT 2 AS b FROM dual;`;
+    const tabId = store.showExecutedQueryResults("conn-1", "db", sql, [
+      { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["b"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.ok(tab?.results);
+    assert.deepEqual(
+      tab.results.map((result) => result.sourceLabel),
+      ["[1.1] 检查表 A", "[1.2] 检查表 B"],
+    );
+    assert.deepEqual(
+      tab.results.map((result) => result.sourceLabelKind),
+      ["comment", "comment"],
+    );
+    assert.deepEqual(
+      tab.results.map((result) => result.sourceStatement),
+      ["SELECT 1 AS a FROM dual", "SELECT 2 AS b FROM dual"],
+    );
+    assert.deepEqual(
+      tabularResultItems(tab.results, { namingMode: "source", preferComments: true }).map((item) => item.label),
+      ["[1.1] 检查表 A", "[1.2] 检查表 B"],
+    );
+
+    // Without a comment, the table source name is used instead of falling back to 结果 N.
+    const noCommentTabId = store.showExecutedQueryResults("conn-1", "db", "SELECT a FROM first_table; SELECT b FROM second_table;", [
+      { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["b"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+    const noCommentTab = store.tabs.find((item) => item.id === noCommentTabId);
+    assert.deepEqual(
+      noCommentTab?.results?.map((result) => result.sourceLabel),
+      ["db.first_table", "db.second_table"],
+    );
+    assert.deepEqual(
+      noCommentTab?.results?.map((result) => result.sourceLabelKind),
+      ["source", "source"],
+    );
+  } finally {
     restoreStorage();
   }
 });

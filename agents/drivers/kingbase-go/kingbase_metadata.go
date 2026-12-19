@@ -2132,13 +2132,17 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 	if s.mode.postgresCatalog {
 		catalog, prefix = "pg_catalog", "pg"
 	}
-	if s.indexOrdinalityUnsupported {
+	if s.indexOrdinalityUnsupported || s.indexOrdinalityCastUnsupported {
 		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
 	}
 	keyCount, expression := s.indexMetadataExpressions(catalog)
 	rows, err := s.metadataQuery(kingbaseListIndexesQuery(catalog, prefix, effective, table, keyCount, expression))
 	if err != nil && isUnsupportedWithOrdinality(err) {
 		s.indexOrdinalityUnsupported = true
+		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
+	}
+	if err != nil && isUnsupportedIndexOrdinalityCast(err) {
+		s.indexOrdinalityCastUnsupported = true
 		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
 	}
 	if err != nil && s.cacheMissingIndexMetadataCapability(err) {
@@ -2222,6 +2226,34 @@ func isUnsupportedWithOrdinality(err error) bool {
 	isSyntaxError := errors.As(err, &driverError) && string(driverError.Code) == "42601"
 	normalized := strings.ToLower(err.Error())
 	return (isSyntaxError || strings.Contains(normalized, "syntax error") || strings.Contains(normalized, "语法错误")) && strings.Contains(normalized, "with ordinality")
+}
+
+// KingbaseES V9 in SQL Server compatibility mode can reject `CAST(pos.n AS integer)`
+// (where `pos.n` from `unnest(ix.indkey) WITH ORDINALITY` is `int8`) with SQLSTATE
+// 42846 ("不能够从int8到int转换类型" / "cannot cast type int8 to int", issue #17369).
+// Falling back to `listIndexesWithoutOrdinality` avoids casting `int8` to `integer`
+// entirely and passes literal integer ordinals to `sys_get_indexdef` only for
+// expression keys.
+func isUnsupportedIndexOrdinalityCast(err error) bool {
+	if err == nil {
+		return false
+	}
+	var driverError *gokb.Error
+	isCannotCoerce := errors.As(err, &driverError) && string(driverError.Code) == "42846"
+	normalized := strings.ToLower(err.Error())
+	hasCastPhrase := isCannotCoerce ||
+		strings.Contains(normalized, "cannot cast type") ||
+		strings.Contains(normalized, "不能够从") ||
+		strings.Contains(normalized, "无法从")
+	if !hasCastPhrase {
+		return false
+	}
+	mentionsSource := strings.Contains(normalized, "int8") || strings.Contains(normalized, "bigint")
+	mentionsTarget := strings.Contains(normalized, "to int") ||
+		strings.Contains(normalized, "到int") ||
+		strings.Contains(normalized, "为int") ||
+		strings.Contains(normalized, "integer")
+	return mentionsSource && mentionsTarget
 }
 
 func (s *server) listIndexesWithoutOrdinality(catalog, prefix, schema, table string) ([]indexInfo, error) {

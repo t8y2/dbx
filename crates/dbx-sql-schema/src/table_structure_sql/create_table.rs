@@ -71,7 +71,7 @@ pub(super) fn build_create_table_sql_with_partition_clause(
     build_create_table_sql_impl(options, partition_clause, None, CreateTableDialectOptions::default()).sql
 }
 
-fn build_create_table_sql_impl(
+pub(super) fn build_create_table_sql_impl(
     mut options: TableStructureSqlOptions,
     partition_clause: Option<String>,
     server_version: Option<&str>,
@@ -374,7 +374,21 @@ fn build_create_table_sql_impl(
         column_definitions.push(format!("{constraint}PRIMARY KEY ({pk_list})"));
     }
 
-    if let Some((_, definition)) = &inline_auto_index {
+    // A native partitioned CREATE must validate all unique keys and create them
+    // in the same statement. Do not change the legacy plain/GoldenDB paths.
+    let inline_partition_indexes = native_mysql && partition_clause.is_some();
+    if inline_partition_indexes {
+        for index in options.indexes.iter().filter(|index| !index.marked_for_drop && !index.is_primary) {
+            let Some(definition) = mysql_inline_index_definition(index) else {
+                return TableStructureSqlResult {
+                    statements: Vec::new(),
+                    warnings: vec!["Invalid index in MySQL partitioned table definition.".into()],
+                }
+                .into();
+            };
+            column_definitions.push(definition);
+        }
+    } else if let Some((_, definition)) = &inline_auto_index {
         column_definitions.push(definition.clone());
     }
 
@@ -525,7 +539,9 @@ fn build_create_table_sql_impl(
     for (position, index) in
         options.indexes.iter().enumerate().filter(|(_, index)| !index.marked_for_drop && !index.is_primary)
     {
-        if inline_auto_index.as_ref().is_some_and(|(inline_position, _)| *inline_position == position) {
+        if inline_partition_indexes
+            || inline_auto_index.as_ref().is_some_and(|(inline_position, _)| *inline_position == position)
+        {
             continue;
         }
         if !capabilities.create_index {

@@ -2990,6 +2990,8 @@ pub fn run() {
             commands::query::download_large_value,
             commands::query::export_snapshot_result,
             commands::query::close_client_connection_session,
+            commands::query::preview_mysql_partition_change,
+            commands::query::apply_mysql_partition_change,
             commands::query::execute_batch,
             commands::query::execute_script,
             commands::query::execute_in_transaction,

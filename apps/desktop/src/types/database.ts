@@ -2618,6 +2618,7 @@ export interface TableStructureEditorDraft {
   /** Pending PostgreSQL partition operations (create/attach/detach/drop). */
   partitionOperations?: import("@/lib/table/tableStructureEditorSql").TablePartitionOperation[];
   /** Create-mode `PARTITION BY` declaration. */
+  mysqlPartitionEdit?: import("@/lib/table/mysqlPartition").Edit;
   createPartitioningEnabled?: boolean;
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];

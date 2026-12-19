@@ -9739,6 +9739,8 @@ fn get_opt_u64_at(row: &mysql_async::Row, idx: usize) -> Option<u64> {
         })
 }
 
+pub mod partition_catalog;
+
 fn mysql_list_partitions_sql(database: &str, table: &str, no_backslash_escapes: bool) -> String {
     // INFORMATION_SCHEMA returns one row per subpartition. Group by the parent
     // partition and report an estimate only when every contributing row has one.
@@ -9975,7 +9977,7 @@ mod tests {
         );
     }
 
-    fn mysql_test_row(values: Vec<Value>) -> mysql_async::Row {
+    pub(super) fn mysql_test_row(values: Vec<Value>) -> mysql_async::Row {
         let columns = values
             .iter()
             .enumerate()

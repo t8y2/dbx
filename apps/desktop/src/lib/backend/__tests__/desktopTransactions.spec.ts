@@ -11,6 +11,14 @@ describe("embedded desktop manual transaction transport", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it("does not start an unbound SQL transaction for a routine workspace", async () => {
+    vi.stubGlobal("__DBX_SHELL__", { isShell: true });
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    await expect(beginManualTransaction("c", "db", "schema", undefined, "routine-tab")).rejects.toThrow("routine execution");
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it("keeps the transaction id, cancellation and cursor cleanup separate", async () => {
     vi.stubGlobal("__DBX_SHELL__", { isShell: true });
     const calls: unknown[] = [];

@@ -730,10 +730,32 @@ pub async fn begin_manual_transaction(
     database: String,
     schema: Option<String>,
     catalog: Option<String>,
+    workspace_client_session_id: Option<String>,
 ) -> Result<String, ManualTransactionCommandError> {
-    dbx_core::query::begin_manual_transaction(&state, &connection_id, &database, schema.as_deref(), catalog.as_deref())
-        .await
-        .map_err(manual_transaction_command_error)
+    match workspace_client_session_id.as_deref() {
+        Some(workspace) => {
+            dbx_core::query::begin_manual_transaction_for_workspace(
+                &state,
+                &connection_id,
+                &database,
+                schema.as_deref(),
+                catalog.as_deref(),
+                workspace,
+            )
+            .await
+        }
+        None => {
+            dbx_core::query::begin_manual_transaction(
+                &state,
+                &connection_id,
+                &database,
+                schema.as_deref(),
+                catalog.as_deref(),
+            )
+            .await
+        }
+    }
+    .map_err(manual_transaction_command_error)
 }
 
 #[tauri::command]

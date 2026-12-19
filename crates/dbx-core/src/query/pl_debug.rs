@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -109,6 +109,17 @@ pub(crate) struct PlDebugPreparation {
 }
 
 impl PlDebugAccess {
+    pub(super) fn is_web_owner(&self, token: &str) -> bool {
+        matches!(&self.owner, AccessOwner::Web(owner) if owner == token)
+    }
+
+    pub(super) fn routine_owner_key(&self) -> String {
+        let owner = match &self.owner {
+            AccessOwner::Desktop => "desktop",
+            AccessOwner::Web(token) => token,
+        };
+        serde_json::to_string(&(owner, &self.credential_owner)).expect("access identity is serializable")
+    }
     pub fn desktop() -> Self {
         Self { owner: AccessOwner::Desktop, credential_owner: current_credential_owner() }
     }
@@ -757,6 +768,22 @@ fn connection_revision(epoch: Uuid, lifecycle: &ConnectionLifecycleSnapshot) -> 
     format!("{epoch}:{}", lifecycle.generation())
 }
 
+fn inspect_agent_params(target: &Option<PlDebugInspectTarget>, remaining: Duration) -> Value {
+    let mut params = json!({"target": target});
+    if target.as_ref().is_some_and(|target| target.metadata_preparation.is_none()) {
+        // Leave time for the reply and dedicated owner cleanup, even when metadata itself uses most of the RPC budget.
+        let cutoff = remaining
+            .checked_sub(Duration::from_secs(5))
+            .and_then(|available| SystemTime::now().checked_add(available))
+            .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
+            .and_then(|deadline| u64::try_from(deadline.as_millis()).ok());
+        if let Some(cutoff) = cutoff {
+            params["parameterDefaultsDeadlineUnixMs"] = json!(cutoff);
+        }
+    }
+    params
+}
+
 pub async fn pl_debug_inspect_core(
     state: &AppState,
     access: &PlDebugAccess,
@@ -803,21 +830,25 @@ pub async fn pl_debug_inspect_core(
             let Some(crate::connection::PoolKind::Agent(client)) = state.pool_handle(&pool_key).await else {
                 return Err("PL/SQL debug inspection requires the connection's metadata Agent".into());
             };
-            let result = client
-                .lock()
-                .await
-                .call_method_with_timeout::<Value>(
-                    crate::db::agent_driver::AgentMethod::PlDebugInspect,
-                    json!({"target": request.target}),
-                    Some(if prepare_types { QUICK_TIMEOUT + QUICK_TIMEOUT } else { QUICK_TIMEOUT }),
-                )
-                .await?;
+            let timeout = if prepare_types { QUICK_TIMEOUT + QUICK_TIMEOUT } else { QUICK_TIMEOUT };
+            let mut result = {
+                let mut client = client.lock().await;
+                client
+                    .call_method_with_timeout::<Value>(
+                        crate::db::agent_driver::AgentMethod::PlDebugInspect,
+                        inspect_agent_params(&request.target, timeout),
+                        Some(timeout),
+                    )
+                    .await?
+            };
+            if let Some(preview) = result.get_mut("targetPreview") {
+                super::parameter_defaults::enrich_debug(preview);
+            }
             let same_pool = matches!(state.pool_handle(&pool_key).await,
                     Some(crate::connection::PoolKind::Agent(current)) if Arc::ptr_eq(&client, &current));
             if !same_pool || !state.connection_lifecycle_is_current(&request.connection_id, &lifecycle) {
                 return Err("The debug inspection expired; inspect the target again".into());
             }
-            let mut result = result;
             let object = result.as_object_mut().ok_or("Invalid debug inspection response")?;
             object.insert("connectionRevision".into(), json!(connection_revision(state.pl_debug.epoch, &lifecycle)));
             Ok(result)
@@ -835,6 +866,7 @@ pub async fn pl_debug_inspect_core(
     .await
 }
 pub fn pl_debug_revoke_web_owner_core(state: &AppState, token: &str) {
+    super::pl_routine::revoke_web_owner(state, token);
     let owner = AccessOwner::Web(token.to_owned());
     compilation::revoke(&state.pl_debug.lock(), &owner);
     let entries =
@@ -923,6 +955,39 @@ pub fn pl_debug_operation_core(
         .ok_or("PL debug operation is not available in this session")?;
     Ok(receipt)
 }
+
+pub fn pl_debug_discard_results_core(
+    state: &AppState,
+    access: &PlDebugAccess,
+    reference: &PlDebugSessionRef,
+    generation: u64,
+) -> Result<(), String> {
+    let entry = state.pl_debug.find(access, reference)?;
+    let mut data = entry.lock();
+    if data.access_revoked || data.generation != generation {
+        return Err(INACCESSIBLE.into());
+    }
+    if data.retained_results.discarded(generation) {
+        return Ok(());
+    }
+    if !data.runtime_exited
+        || data.snapshot["executionStopped"] != true
+        || data.snapshot["releaseState"] != "released"
+        || data.snapshot["executionOutcome"] == "unknown"
+    {
+        return Err("Confirm the original debug session released its resources before discarding results".into());
+    }
+    data.retained_results.discard_through(generation);
+    discard_result_projection(&mut data.snapshot);
+    for operation in data.operations.values_mut() {
+        operation.receipt.result = None;
+    }
+    data.revision += 1;
+    drop(data);
+    entry.changed.notify_waiters();
+    Ok(())
+}
+
 pub fn pl_debug_start_core(
     state: &Arc<AppState>,
     access: &PlDebugAccess,
@@ -945,13 +1010,27 @@ pub fn pl_debug_start_submission_core(
     let receipt = entry.lock().operations[&id].receipt.clone();
     Ok(receipt)
 }
-async fn check_write_protection(state: &AppState, entry: &Entry, production_confirmed: bool) -> Result<(), String> {
+async fn check_write_protection(
+    state: &AppState,
+    entry: &Entry,
+    target: &Value,
+    production_confirmed: bool,
+) -> Result<(), String> {
     if let Some(name) = super::connection_readonly_name(state, &entry.start.connection_id).await {
         return Err(format!("Connection '{name}' is read-only; unlock writes before running or changing the debuggee"));
     }
     let configs = state.configs.read().await;
     let config = configs.get(&entry.start.connection_id).ok_or("The original connection no longer exists")?;
-    if crate::production_safety::is_production_database(config, &entry.start.database) && !production_confirmed {
+    let marked = |database: &str| crate::production_safety::is_production_database(config, database);
+    let explicit_owner = target["schema"].as_str().filter(|owner| !owner.is_empty());
+    let signature_owner = target["targetSignature"]["schema"].as_str().filter(|owner| !owner.is_empty());
+    let protected_owner = match explicit_owner {
+        Some(owner) => marked(owner),
+        None => config.default_schema.as_deref().is_some_and(marked) || marked(&config.username),
+    };
+    if (marked(&entry.start.database) || protected_owner || signature_owner.is_some_and(marked))
+        && !production_confirmed
+    {
         return Err("Production execution requires confirmation bound to this debug request".into());
     }
     Ok(())
@@ -968,6 +1047,18 @@ fn apply_agent_snapshot(data: &mut EntryState, value: &Value) {
     let snapshot = value.get("snapshot").unwrap_or(value);
     if snapshot.is_object() && snapshot.get("state").is_some() {
         data.snapshot = snapshot.clone();
+        if data.retained_results.discarded(data.generation) {
+            discard_result_projection(&mut data.snapshot);
+        }
+    }
+}
+
+fn discard_result_projection(snapshot: &mut Value) {
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        for field in ["outParams", "returnValue", "outParamsState", "resultError", "resultRetentionError"] {
+            snapshot.remove(field);
+        }
+        snapshot.insert("resultRetentionState".into(), json!("unavailable"));
     }
 }
 fn assignment_result_state(value: &Value) -> Option<OperationState> {
@@ -1083,9 +1174,10 @@ fn finish_operation(entry: &Entry, id: &str, generation: u64, result: Result<Val
         data.interrupt_operation = None;
     }
     let revision = data.revision;
+    let results_discarded = data.retained_results.discarded(generation);
     if let Some(operation) = data.operations.get_mut(id) {
         operation.receipt.state = status;
-        operation.receipt.result = result_value;
+        operation.receipt.result = if results_discarded { None } else { result_value };
         operation.receipt.error = error_value;
         operation.receipt.revision = revision;
     }
@@ -1149,7 +1241,7 @@ async fn run_start(state: &AppState, entry: &Arc<Entry>, id: &str, generation: u
         data.operations.get_mut(id).unwrap().receipt.state = OperationState::Running;
         (data.lifecycle.clone(), data.scope, data.agent_id.clone(), data.target.clone(), data.production_confirmed)
     };
-    check_write_protection(state, entry, confirmed)
+    check_write_protection(state, entry, &target, confirmed)
         .await
         .map_err(|error| local_failure("write_protected", error, false))?;
     let prepared = state
@@ -1208,7 +1300,7 @@ async fn run_start(state: &AppState, entry: &Arc<Entry>, id: &str, generation: u
         .validate_transport(state)
         .map_err(|error| local_failure("connection_changed", error, false))?;
     channel.open_session(params, agent_connect_timeout(&prepared.config)).await.map_err(call_failure)?;
-    check_write_protection(state, entry, confirmed)
+    check_write_protection(state, entry, &target, confirmed)
         .await
         .map_err(|error| local_failure("write_protected", error, false))?;
     PlDebugPreparation { entry: entry.clone(), generation }
@@ -1230,7 +1322,9 @@ async fn run_start(state: &AppState, entry: &Arc<Entry>, id: &str, generation: u
         data.start_dispatched = true;
         data.operations.get_mut(id).unwrap().receipt.dispatched = true;
     }
-    target.as_object_mut().unwrap().insert("operationId".into(), json!(agent_id));
+    let target_fields = target.as_object_mut().unwrap();
+    target_fields.insert("operationId".into(), json!(agent_id));
+    target_fields.insert("retainCursorRows".into(), json!(channel.supports_retained_pl_debug_results()));
     channel.call("pl_debug_start", target, PL_DEBUG_CONTINUE_TIMEOUT, None).await.map_err(call_failure)
 }
 pub async fn pl_debug_status_core(
@@ -1392,9 +1486,10 @@ async fn recover_value_operations(entry: &Entry, channel: &PlDebugAgentChannel, 
         }
         data.revision += 1;
         let revision = data.revision;
+        let results_discarded = data.retained_results.discarded(generation);
         let operation = data.operations.get_mut(&id).unwrap();
         operation.receipt.state = status;
-        operation.receipt.result = (!value.is_null()).then(|| value.clone());
+        operation.receipt.result = (!results_discarded && !value.is_null()).then(|| value.clone());
         operation.receipt.error = not_started.then(|| rejection.clone());
         operation.receipt.revision = revision;
         drop(data);
@@ -1411,7 +1506,7 @@ pub async fn pl_debug_operate_core(
 
 fn legacy_breakpoint_request(request: &PlDebugOperation) -> bool {
     let params = &request.params;
-    if ["registrationId", "sourceRefId", "sourceRevision", "nativeFrameId", "line", "rules"]
+    if ["registrationId", "sourceRefId", "sourceRevision", "nativeFrameId", "line", "rules", "logicalSource"]
         .iter()
         .any(|key| params.get(key).is_some())
     {
@@ -1452,9 +1547,12 @@ pub async fn pl_debug_operate_submission_core(
     {
         Err("Debug target must be an object".into())
     } else if request.action.may_write() {
+        let target =
+            if request.action == PlDebugAction::Restart { request.params.get("target").cloned() } else { None }
+                .unwrap_or_else(|| entry.lock().target.clone());
         with_credential_owner(
             entry.credential_owner.clone(),
-            check_write_protection(state, &entry, request.production_confirmed),
+            check_write_protection(state, &entry, &target, request.production_confirmed),
         )
         .await
     } else {
@@ -1640,7 +1738,8 @@ async fn run_control(entry: &Entry, request: &PlDebugOperation, generation: u64)
             .app
             .upgrade()
             .ok_or_else(|| local_failure("application_closed", "Application state is no longer available", false))?;
-        check_write_protection(&state, entry, request.production_confirmed)
+        let target = entry.lock().target.clone();
+        check_write_protection(&state, entry, &target, request.production_confirmed)
             .await
             .map_err(|error| local_failure("write_protected", error, false))?;
     }

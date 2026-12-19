@@ -19,6 +19,8 @@ type plDebugTargetTestConnector struct {
 	mu                      sync.Mutex
 	objects                 [][]driver.Value
 	objectsByType           map[string][][]driver.Value
+	typedObjects            [][]driver.Value
+	typedSource             [][]driver.Value
 	sourceRows              [][]driver.Value
 	sourceReads             int
 	sourceNext              [][]driver.Value
@@ -32,6 +34,7 @@ type plDebugTargetTestConnector struct {
 	bindings                [][]driver.NamedValue
 	queryError              error
 	queryHook               func(int) error
+	typedSourceHook         func(context.Context) error
 	compileSettings         [][]driver.Value
 	compileSettingsError    error
 	compileSQL              []string
@@ -125,6 +128,15 @@ func (c *plDebugTargetTestConnection) QueryContext(ctx context.Context, query st
 		if s.sourceReads > 1 && s.sourceNext != nil {
 			rows = s.sourceNext
 		}
+	case s.typedSource != nil && strings.Contains(query, "SELECT TYPE,LINE,TEXT FROM SYS.ALL_SOURCE"):
+		if s.typedSourceHook != nil {
+			if err := s.typedSourceHook(ctx); err != nil {
+				return nil, err
+			}
+		}
+		columns, rows = []string{"TYPE", "LINE", "TEXT"}, s.typedSource
+	case s.typedObjects != nil && strings.Contains(query, "FROM SYS.ALL_OBJECTS") && strings.Contains(query, "LAST_DDL_TIME"):
+		columns, rows = []string{"OBJECT_ID", "OBJECT_TYPE", "STATUS", "LAST_DDL_TIME"}, s.typedObjects
 	case strings.Contains(query, "FROM SYS.ALL_OBJECTS"):
 		columns = []string{"OBJECT_ID", "STATUS"}
 		rows = s.objects
@@ -134,6 +146,9 @@ func (c *plDebugTargetTestConnection) QueryContext(ctx context.Context, query st
 	case strings.Contains(query, "FROM SYS.ALL_PROCEDURES"):
 		columns = []string{"SUBPROGRAM_ID"}
 		rows = s.subprograms
+	case s.typedObjects != nil && strings.Contains(query, "SELECT * FROM SYS.ALL_ARGUMENTS"):
+		columns = []string{"ARGUMENT_NAME", "POSITION", "SEQUENCE", "DATA_LEVEL", "IN_OUT", "DATA_TYPE", "TYPE_OWNER", "TYPE_NAME", "TYPE_SUBNAME", "DEFAULTED"}
+		rows = s.arguments[args[2].Value.(int64)]
 	case strings.Contains(query, "FROM SYS.ALL_ARGUMENTS"):
 		columns = []string{"NAME", "POSITION", "SEQUENCE", "LEVEL", "MODE", "TYPE", "OWNER", "TYPE_NAME", "SUBNAME", "DEFAULTED"}
 		rows = s.arguments[args[2].Value.(int64)]
@@ -180,6 +195,76 @@ func plDebugOpenTargetFixture(t *testing.T, c *plDebugTargetTestConnector) *runt
 }
 func plDebugTargetRequest() map[string]interface{} {
 	return map[string]interface{}{"agentSessionId": "a", "objectType": "FUNCTION", "packageName": " Pkg.\"\n ", "objectName": " f.x "}
+}
+
+func TestPLDebugLegacyInspectShowsOnlyStableParameterDefaultSource(t *testing.T) {
+	for _, scenario := range []string{"stable", "changed", "unavailable", "no-default", "old-caller", "baseline-late", "source-blocked", "typed"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := plDebugTargetFixture()
+			if scenario != "no-default" {
+				c.arguments[1][1][9], c.arguments[2][1][9] = "Y", "Y"
+			}
+			c.typedObjects = [][]driver.Value{{c.objects[0][0], "PACKAGE", "VALID", nil}}
+			const declaration = "package \" Pkg.\"\"\n \" as function \" f.x \"(X NUMBER DEFAULT 5, Y OUT NUMBER) return NUMBER; end;"
+			c.typedSource = [][]driver.Value{{"PACKAGE", "1", declaration}}
+			reads := 0
+			var cutoff time.Time
+			c.queryHook = func(number int) error {
+				query := c.queries[number-1]
+				if scenario == "baseline-late" && strings.Contains(query, "FROM SYS.ALL_ARGUMENTS") && c.bindings[number-1][2].Value == int64(2) {
+					// Deliver the last baseline result with just under the required optional budget remaining.
+					time.Sleep(time.Until(cutoff.Add(-1900 * time.Millisecond)))
+				}
+				if !strings.Contains(query, "SELECT TYPE,LINE,TEXT FROM SYS.ALL_SOURCE") {
+					return nil
+				}
+				reads++
+				if scenario == "unavailable" {
+					return errors.New("source read not permitted")
+				}
+				if scenario == "changed" && reads == 2 {
+					c.typedSource = [][]driver.Value{{"PACKAGE", "1", "changed declaration"}}
+				}
+				return nil
+			}
+			if scenario == "source-blocked" {
+				c.typedSourceHook = func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
+				}
+			}
+			r := plDebugOpenTargetFixture(t, c)
+			request := plDebugTargetRequest()
+			delete(request, "agentSessionId")
+			params := map[string]interface{}{"agentSessionId": "a", "target": request}
+			cutoff = time.Now().Add(10 * time.Second)
+			if scenario == "baseline-late" {
+				cutoff = time.Now().Add(2100 * time.Millisecond)
+			}
+			if scenario != "old-caller" {
+				params["parameterDefaultsDeadlineUnixMs"] = cutoff.UnixMilli()
+			}
+			if scenario == "typed" {
+				request["metadataPreparation"] = "type_only"
+			}
+			value := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_inspect", params))
+			preview := value["targetPreview"].(map[string]interface{})
+			if len(preview["candidates"].([]map[string]interface{})) != 2 || c.base.execs != 0 || len(r.plNativeEntries) != 0 {
+				t.Fatalf("inspection changed the legacy preview or executed a target: %+v", preview)
+			}
+			source, ok := preview["_parameterDefaultSource"].(map[string]interface{})
+			if ok != (scenario == "stable") {
+				t.Fatalf("unexpected declaration source: %+v", source)
+			}
+			if ok && (source["owner"] != c.owner || source["name"] != request["packageName"] || source["targetVersion"].(plDebugNativeTypeVersion).Source[0].text("TEXT") != declaration) {
+				t.Fatalf("declaration identity or source changed: %+v", source)
+			}
+			expectedReads := map[string]int{"stable": 2, "changed": 2, "unavailable": 1, "no-default": 0, "old-caller": 0, "baseline-late": 0, "source-blocked": 1, "typed": 4}
+			if reads != expectedReads[scenario] {
+				t.Fatalf("read declaration %d times", reads)
+			}
+		})
+	}
 }
 
 func TestPLDebugNativeTargetDoesNotSilentlyDropTypedInput(t *testing.T) {

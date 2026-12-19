@@ -19,6 +19,7 @@ import type { SqlSemanticBuildOptions } from "./semantic/types";
 export interface SqlCompletionAnalysisRequest {
   sql: string;
   cursor: number;
+  cursorSyntax?: SqlSemanticBuildOptions["cursorSyntax"];
   databaseType?: DatabaseType;
   dialect?: SqlSemanticBuildOptions["dialect"];
   semanticCompletionEnabled: boolean;
@@ -60,6 +61,9 @@ export class SqlCompletionAnalysisEngine {
   private dialectKey = "";
 
   analyze(request: SqlCompletionAnalysisRequest, changes?: ChangeSet, doc?: Text): SqlCompletionAnalysisResult {
+    // Once a worker owns a tree it must consume every delta, even when the
+    // editor can answer this particular request from its own tree.
+    if (!this.state && request.cursorSyntax) return analyzeSqlCompletion(request);
     return analyzeSqlCompletion(request, this.editorStateFor(request, changes, doc));
   }
 
@@ -100,6 +104,7 @@ export class SqlCompletionAnalysisEngine {
 
 export function analyzeSqlCompletion(request: SqlCompletionAnalysisRequest, editorState?: EditorState): SqlCompletionAnalysisResult {
   const options = {
+    cursorSyntax: editorState ? undefined : request.cursorSyntax,
     databaseType: request.databaseType,
     dialect: request.dialect,
     driverProfile: request.driverProfile,

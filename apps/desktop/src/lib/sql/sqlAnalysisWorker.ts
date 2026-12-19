@@ -1,6 +1,10 @@
 import type { Text } from "@codemirror/state";
 import { SqlDocumentSender } from "./sqlWorkerDocument";
 
+// Keep incremental parsing warm across typing pauses, but not while the user
+// is reading results. Each worker owns a separate document and parser heap.
+export const SQL_ANALYSIS_WORKER_IDLE_MS = 15_000;
+
 export interface SqlAnalysisWorker<Input, Result> {
   analyze: (input: Input, fallback?: () => Result, doc?: Text) => Promise<Result | null>;
   cancel: () => void;
@@ -23,6 +27,20 @@ export function createSqlAnalysisWorker<Input, Result>(createWorker: () => Worke
   let nextId = 0;
   let active: Request | null = null;
   let queued: Request | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function cancelIdleRelease() {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+  }
+
+  function releaseWorker() {
+    cancelIdleRelease();
+    // A replacement has no revision to which we could apply an edit delta.
+    sender.reset();
+    worker?.terminate();
+    worker = null;
+  }
 
   function fallback(request: Request) {
     if (request.cancelled) return;
@@ -39,12 +57,11 @@ export function createSqlAnalysisWorker<Input, Result>(createWorker: () => Worke
     const next = queued;
     queued = null;
     if (next) start(next);
+    else if (worker) idleTimer = setTimeout(releaseWorker, SQL_ANALYSIS_WORKER_IDLE_MS);
   }
 
   function fail() {
-    sender.reset();
-    worker?.terminate();
-    worker = null;
+    releaseWorker();
     unavailable = true;
     if (active && !queued) fallback(active);
     finish(null);
@@ -55,6 +72,7 @@ export function createSqlAnalysisWorker<Input, Result>(createWorker: () => Worke
       fallback(request);
       return;
     }
+    cancelIdleRelease();
     active = request;
     try {
       if (!worker) {
@@ -99,9 +117,7 @@ export function createSqlAnalysisWorker<Input, Result>(createWorker: () => Worke
     cancel,
     dispose() {
       cancel();
-      sender.reset();
-      worker?.terminate();
-      worker = null;
+      releaseWorker();
       active = null;
     },
   };

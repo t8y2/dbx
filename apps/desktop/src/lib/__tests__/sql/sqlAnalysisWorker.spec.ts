@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { recordSqlDocumentChange, SqlDocumentSender, SqlWorkerDocument } from "@/lib/sql/sqlWorkerDocument";
-import { createSqlAnalysisWorker } from "@/lib/sql/sqlAnalysisWorker";
+import { createSqlAnalysisWorker, SQL_ANALYSIS_WORKER_IDLE_MS } from "@/lib/sql/sqlAnalysisWorker";
 
 class ControlledWorker {
   onmessage: Worker["onmessage"] = null;
@@ -19,7 +19,10 @@ class ControlledWorker {
   }
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function harness() {
   vi.stubGlobal("Worker", ControlledWorker);
@@ -31,6 +34,57 @@ function harness() {
 }
 
 describe("SQL background analysis scheduling", () => {
+  it("restarts from a full snapshot after idle release and resumes sending deltas", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Worker", ControlledWorker);
+    const first = new ControlledWorker();
+    const replacement = new ControlledWorker();
+    const create = vi.fn(() => replacement as unknown as Worker).mockReturnValueOnce(first as unknown as Worker);
+    const service = createSqlAnalysisWorker(create, (input: { sql: string }) => input.sql);
+    const state = EditorState.create({ doc: "SELECT 1" });
+    const edit = state.update({ changes: { from: state.doc.length, insert: ";" } });
+    recordSqlDocumentChange(state.doc, edit.newDoc, edit.changes);
+    const initial = service.analyze({ sql: "SELECT 1" }, undefined, state.doc);
+    first.reply(1, "first");
+    await expect(initial).resolves.toBe("first");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    expect(first.terminate).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+
+    const resumed = service.analyze({ sql: "SELECT 1;" }, undefined, edit.newDoc);
+    expect(replacement.postMessage).toHaveBeenCalledWith({ id: 2, input: { sql: "SELECT 1;" } });
+    first.fail();
+    first.reply(2, "obsolete");
+    replacement.reply(2, "resumed");
+    await expect(resumed).resolves.toBe("resumed");
+    const next = service.analyze({ sql: "SELECT 1;" }, undefined, edit.newDoc);
+    expect(replacement.postMessage.mock.calls[1][0].delta.base).toBe(2);
+    replacement.reply(3, "next");
+    await expect(next).resolves.toBe("next");
+    service.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(replacement.terminate).toHaveBeenCalledOnce();
+  });
+
+  it("measures idle time only after all running and queued work has finished", async () => {
+    vi.useFakeTimers();
+    const { worker, service, create } = harness();
+    const initial = service.analyze("initial");
+    worker.reply(1, "initial");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS - 1);
+    const running = service.analyze("running");
+    const queued = service.analyze("queued");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    worker.reply(2, "cancelled");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.reply(3, "latest");
+    expect(await Promise.all([initial, running, queued])).toEqual(["initial", null, "latest"]);
+    expect(create).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
   it("does not run analysis on the UI thread and reuses the worker", async () => {
     const { worker, create, fallback, service } = harness();
     const first = service.analyze("first");

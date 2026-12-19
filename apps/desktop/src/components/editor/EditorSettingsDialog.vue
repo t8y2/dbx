@@ -4352,6 +4352,7 @@ const appSupportInfoLabels = computed<AppSupportInfoLabels>(() => ({
   runtimeWeb: t("settings.supportInfoRuntimeWeb"),
   operatingSystem: t("settings.supportInfoOperatingSystem"),
   architecture: t("settings.supportInfoArchitecture"),
+  desktopEnvironment: t("settings.supportInfoDesktopEnvironment"),
   userAgent: t("settings.supportInfoUserAgent"),
   databaseTypes: t("settings.supportInfoDatabaseTypes"),
   localDriverVersions: t("settings.supportInfoLocalDriverVersions"),
@@ -4370,6 +4371,7 @@ const appSupportInfoRows = computed(() => {
       }
     }
     if (row.key === "operatingSystem") {
+      if (info.desktopEnvironment !== undefined) details.push(`${appSupportInfoLabels.value.desktopEnvironment}: ${info.desktopEnvironment?.trim() || appSupportInfoLabels.value.unknown}`);
       if (info.userAgent?.trim()) details.push(`${appSupportInfoLabels.value.userAgent}: ${info.userAgent.trim()}`);
       if (info.aiProviders?.length) details.push(`${appSupportInfoLabels.value.aiProviders}: ${info.aiProviders.join(", ")}`);
     }

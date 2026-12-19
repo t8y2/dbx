@@ -12942,6 +12942,7 @@ export default {
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Operating System",
     supportInfoArchitecture: "Architecture",
+    supportInfoDesktopEnvironment: "Desktop Environment",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Database Types",
     supportInfoLocalDriverVersions: "Local Driver Versions",

@@ -8,6 +8,7 @@ export interface AppSupportInfoLabels {
   runtimeWeb: string;
   operatingSystem: string;
   architecture: string;
+  desktopEnvironment: string;
   userAgent: string;
   databaseTypes: string;
   localDriverVersions: string;
@@ -52,6 +53,24 @@ export function windowsMarketingName(version: string | null | undefined): string
   return build >= 22000 ? "Windows 11" : "Windows 10";
 }
 
+// Linux PRETTY_NAME and VERSION_ID can differ in patch precision in either
+// direction. Compare whole components (4.1 != 4.10) and allow a VERSION codename.
+function osNameIncludesVersion(name: string, version: string): boolean {
+  const id = version
+    .toLowerCase()
+    .replace(/^v(?=\d)/, "")
+    .split(/\s+/, 1)[0];
+  return name
+    .toLowerCase()
+    .split(/[\s(),/]+/)
+    .some((token) => {
+      const release = token.replace(/^v(?=\d)/, "");
+      // A name like Alpine Linux v3.21 can omit the patch. A bare major alone
+      // doesn't identify the minor release we need for diagnostics.
+      return release === id || release.startsWith(`${id}.`) || release.startsWith(`${id}-`) || (release.includes(".") && id.startsWith(`${release}.`));
+    });
+}
+
 export function formatSupportInfoOperatingSystem(info: AppSupportInfo, unknownLabel: string): string {
   const name = info.osName?.trim();
   const version = info.osVersion?.trim();
@@ -60,6 +79,7 @@ export function formatSupportInfoOperatingSystem(info: AppSupportInfo, unknownLa
     const marketing = windowsMarketingName(version);
     if (marketing) return version ? `${marketing} (${version})` : marketing;
   }
+  if (name && version && osNameIncludesVersion(name, version)) return name;
   return [name, version].filter(Boolean).join(" ");
 }
 
@@ -101,6 +121,7 @@ export function formatAppSupportInfoForClipboard(info: AppSupportInfo, labels: A
     return `${row.label}: ${showsBuild ? `${row.value} (${buildVersion})` : row.value}`;
   });
   const extraRows: Array<[string, string | null | undefined]> = [];
+  if (info.desktopEnvironment !== undefined) extraRows.push([labels.desktopEnvironment, info.desktopEnvironment]);
   if (info.userAgent?.trim()) extraRows.push([labels.userAgent, info.userAgent]);
   if (info.databaseTypes?.length) extraRows.push([labels.databaseTypes, info.databaseTypes.join(", ")]);
   if (info.localDriverVersions?.length) {

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch, type CSSProperties } from "vue";
 import { ChevronDown, X } from "@lucide/vue";
+import CompletionFieldLabel from "@/components/ui/CompletionFieldLabel.vue";
 import KeyCap from "@/components/ui/KeyCap.vue";
 import { completeDataGridConditionQuote, useDataGridConditionEditor, type DataGridConditionColumnOption, type DataGridConditionSuggestion, type DataGridConditionSuggestionProvider } from "@/composables/useDataGridConditionEditor";
 import { tokenizeDataGridCondition, type DataGridConditionTokenType } from "@/lib/dataGrid/dataGridConditionHighlight";
-import { getDataGridConditionSuggestionPosition, getDataGridConditionSuggestionPreferredWidth } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
+import { CONDITION_SUGGESTION_MAX_WIDTH, getDataGridConditionSuggestionPosition, getDataGridConditionSuggestionPreferredWidth } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import type { DataGridConditionHistoryKind, DataGridConditionHistoryScope } from "@/lib/dataGrid/dataGridConditionHistory";
 import type { DatabaseType } from "@/types/database";
 
@@ -259,7 +260,7 @@ function updateSuggestionPosition() {
     suggestionPosition.value = getDataGridConditionSuggestionPosition(suggestionAnchor, {
       viewportWidth: window.innerWidth,
       preferredWidth: suggestionPreferredWidth.value,
-      maxWidth: suggestionPreferredWidth.value === undefined ? undefined : 520,
+      maxWidth: suggestionPreferredWidth.value === undefined ? undefined : CONDITION_SUGGESTION_MAX_WIDTH,
     });
   });
 }
@@ -548,7 +549,13 @@ function acceptSuggestion(index: number) {
 function onSuggestionPointerMove(index: number, suggestion: DataGridConditionSuggestion, event: MouseEvent) {
   pointerMovedSuggestionIndex.value = index;
   editor.highlightedIndex.value = index;
-  if (suggestion.kind === "history") showHistoryPreview(suggestion.value, event);
+  if (suggestion.kind === "history") {
+    // Measure overflow after the Tab hint has moved to this row.
+    const target = event.currentTarget;
+    void nextTick(() => {
+      if (pointerMovedSuggestionIndex.value === index) showHistoryPreview(suggestion.value, target);
+    });
+  }
 }
 
 function onSuggestionPointerLeave() {
@@ -571,10 +578,10 @@ function onViewportResize() {
   resizeEditor();
 }
 
-function showHistoryPreview(value: string, event: MouseEvent) {
-  const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-  const text = target?.querySelector<HTMLElement>("[data-condition-history-text]");
-  if (!target || !text || text.scrollWidth <= text.clientWidth + 1) return hideHistoryPreview();
+function showHistoryPreview(value: string, target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return hideHistoryPreview();
+  const text = target.querySelector<HTMLElement>("[data-condition-history-text]");
+  if (!text || text.scrollWidth <= text.clientWidth + 1) return hideHistoryPreview();
   const rect = target.getBoundingClientRect();
   const gap = 10;
   const availableRight = window.innerWidth - rect.right - gap - 8;
@@ -762,20 +769,21 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
           :id="`${suggestionListId}-${index}`"
           role="option"
           :aria-selected="index === editor.highlightedIndex.value"
+          :aria-label="suggestion.kind === 'column' ? [suggestion.value, suggestion.comment].filter(Boolean).join(' ') : undefined"
           class="flex cursor-pointer items-center px-3 py-1.5 text-xs"
           :class="index === editor.highlightedIndex.value ? 'bg-accent text-accent-foreground' : pointerMovedSuggestionIndex === index ? 'bg-gray-200 dark:bg-gray-800' : ''"
           @mousedown.prevent="acceptSuggestion(index)"
           @mousemove="onSuggestionPointerMove(index, suggestion, $event)"
           @mouseleave="onSuggestionPointerLeave"
         >
-          <span data-condition-history-text class="data-grid-condition-suggestion-field min-w-0 truncate" :class="suggestion.comment ? 'max-w-[75%] shrink-0' : 'flex-1'" :title="suggestion.value">
-            {{ suggestion.value }}
+          <span class="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+            <CompletionFieldLabel v-if="suggestion.kind === 'column'" :label="suggestion.value" :title="suggestion.value" class="data-grid-condition-suggestion-field max-w-full shrink-0" />
+            <span v-else data-condition-history-text class="data-grid-condition-suggestion-field min-w-0 truncate" :class="suggestion.comment ? 'max-w-[75%] shrink-0' : 'flex-1'" :title="suggestion.value">
+              {{ suggestion.value }}
+            </span>
+            <span v-if="suggestion.comment" class="min-w-0 flex-1 truncate text-right text-muted-foreground" :title="suggestion.comment">{{ suggestion.comment }}</span>
           </span>
-          <span v-if="suggestion.comment" class="ml-3 min-w-0 flex-1 truncate text-right text-muted-foreground" :title="suggestion.comment">{{ suggestion.comment }}</span>
-          <!-- The slot keeps its width on every row so the hint never shifts the text. -->
-          <span class="ml-2 flex w-7 shrink-0 justify-end">
-            <KeyCap v-if="index === acceptTargetIndex" label="Tab" />
-          </span>
+          <KeyCap v-if="index === acceptTargetIndex" class="ml-2" label="Tab" />
           <button v-if="suggestion.kind === 'history'" type="button" class="ml-2 shrink-0 text-muted-foreground hover:text-foreground" @mousedown.stop.prevent="editor.deleteHistory(suggestion.value)">
             <X class="h-3 w-3" />
           </button>

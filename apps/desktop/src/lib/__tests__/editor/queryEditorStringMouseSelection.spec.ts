@@ -1,7 +1,8 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createQueryEditorStringMouseSelection } from "@/lib/editor/queryEditorStringMouseSelection";
+import * as semanticSelectionRanges from "@/lib/editor/sqlSemanticSelectionRanges";
 import { sqlStringContentRangeAt, trimSqlStringWildcardBoundaries, type SqlSemanticSelectionOptions } from "@/lib/editor/sqlSemanticSelectionRanges";
 
 function eventAt(position: number, assoc: -1 | 1 = 1, overrides: Partial<MouseEvent> = {}): MouseEvent {
@@ -86,6 +87,21 @@ describe("query editor SQL string mouse selection", () => {
     expect(createQueryEditorStringMouseSelection(view, eventAt(position), { composing: true })).toBeNull();
     expect(createQueryEditorStringMouseSelection(view, eventAt(position), { language: "text" })).toBeNull();
     expect(createQueryEditorStringMouseSelection(view, eventAt(doc.indexOf("'")))).toBeNull();
+  });
+
+  it("skips the whole-document analysis for a double click on a table name", () => {
+    const doc = "select 'hello world' from users;";
+    const state = EditorState.create({ doc });
+    const view = fakeView(state).view;
+    const analyze = vi.spyOn(semanticSelectionRanges, "analyzeSqlSemanticSelectionRanges");
+
+    expect(createQueryEditorStringMouseSelection(view, eventAt(doc.indexOf("users") + 2))).toBeNull();
+    expect(analyze).not.toHaveBeenCalled();
+
+    expect(createQueryEditorStringMouseSelection(view, eventAt(doc.indexOf("world") + 2))).not.toBeNull();
+    expect(analyze).toHaveBeenCalled();
+
+    analyze.mockRestore();
   });
 
   it("selects string content in editable and read-only states", () => {

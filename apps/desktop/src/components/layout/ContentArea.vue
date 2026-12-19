@@ -2700,7 +2700,7 @@ defineExpose({
                   @cursor-change="emit('editorCursorChange', activeTab.id, $event)"
                   @preview-changes-available="emit('previewChangesAvailable', activeTab.id, $event)"
                   @viewport-change="(viewport, tabId) => emit('editorViewportChange', tabId ?? activeTab.id, viewport)"
-                  @selection-state-change="emit('editorSelectionStateChange', activeTab.id, $event)"
+                  @selection-state-change="(selection, tabId) => emit('editorSelectionStateChange', tabId ?? activeTab.id, selection)"
                   @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines, 'editor')"
                   @folds-change="(folds, tabId, document) => queryStore.updateEditorFolds(tabId, folds, document)"
                   @editor-state-flushed="emit('editorStateFlushed', activeTab.id)"
@@ -4190,7 +4190,17 @@ defineExpose({
     <!-- Document mode: MongoDB collections and Elasticsearch indices -->
     <template v-else-if="activeTab.mode === 'mongo'">
       <div class="flex-1 min-h-0">
-        <DocumentBrowser ref="documentBrowserRef" :key="`${activeTab.id}:${activeTab.sql}`" :connection-id="activeTab.connectionId" :database="activeTab.database" :collection="activeTab.sql" :database-type="activeEffectiveDatabaseType" :table-meta="activeTab.tableMeta" :state-key="activeTab.id" />
+        <DocumentBrowser
+          ref="documentBrowserRef"
+          :key="`${activeTab.id}:${activeTab.sql}`"
+          :connection-id="activeTab.connectionId"
+          :database="activeTab.database"
+          :collection="activeTab.sql"
+          :database-type="activeEffectiveDatabaseType"
+          :table-meta="activeTab.tableMeta"
+          :reveal-column-request="activeTab.gridRevealColumnRequest"
+          :state-key="activeTab.id"
+        />
       </div>
     </template>
 

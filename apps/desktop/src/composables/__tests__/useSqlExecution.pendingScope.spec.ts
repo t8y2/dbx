@@ -89,6 +89,31 @@ describe("useSqlExecution", () => {
     expect(execution.sqlParameterExecutionScope.value).toBe("selection");
   });
 
+  it("captures disjoint editor selections for both multi-database execution and Explain", async () => {
+    const fullSql = "SELECT :one;\nSELECT :skipped;\nSELECT :two;";
+    const selectedSql = "SELECT :one;\nSELECT :two;";
+    const tab = { ...queryTab("app"), sql: fullSql };
+    const captureExecutionSnapshot = vi.fn(() => ({ fullSql, selectedSql, cursorPos: 20, selectionFrom: 0, selectionTo: fullSql.length, disjointSelection: true as const, executionScope: "selection" as const }));
+    const execution = useSqlExecution({
+      activeTab: computed(() => tab),
+      activeConnection: computed(() => connection("mysql")),
+      executableSql: computed(() => fullSql),
+      captureExecutionSnapshot,
+      activeOutputView: ref("result"),
+    });
+    const onReady = vi.fn();
+    expect(await execution.prepareMultiExecute(onReady)).toBe(true);
+    expect(captureExecutionSnapshot).toHaveBeenCalledExactlyOnceWith(tab.id);
+    expect(execution.sqlParameterSourceSql.value).toBe(selectedSql);
+    expect(execution.sqlParameterExecutionScope.value).toBe("selection");
+    await execution.onSqlParametersConfirm("SELECT 1;\nSELECT 2;");
+    expect(onReady).toHaveBeenCalledWith("SELECT 1;\nSELECT 2;", undefined);
+    await execution.tryExplain();
+    expect(captureExecutionSnapshot).toHaveBeenCalledTimes(2);
+    expect(execution.sqlParameterSourceSql.value).toBe(selectedSql);
+    expect(execution.sqlParameterExecutionScope.value).toBe("selection");
+  });
+
   it.each(["selection", "cursor", "all"] as const)("keeps the resolved %s scope for Explain and multi-database requests", async (executionScope) => {
     const sql = "SELECT :id";
     const tab = queryTab("app");

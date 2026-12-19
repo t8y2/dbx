@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
@@ -86,7 +87,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
   async function resolveSqlHoverTooltip(currentView: EditorViewType, pos: number) {
     if (!props.connectionId || props.database == null || contextMenuOpen.value) return null;
 
-    const sql = currentView.state.doc.toString();
+    const sql = sqlDocumentText(currentView.state.doc);
     const range = identifierRangeAt(sql, pos);
     if (!range) return null;
 

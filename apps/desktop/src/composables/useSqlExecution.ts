@@ -203,6 +203,7 @@ export function useSqlExecution(deps: {
   activeTab: ComputedRef<QueryTab | undefined>;
   activeConnection: ComputedRef<ConnectionConfig | undefined>;
   executableSql: ComputedRef<string>;
+  captureExecutionSnapshot?: (tabId: string) => SqlExecutionSnapshot | undefined;
   resolveExecutableSql?: (snapshot?: SqlExecutionSnapshot, tab?: QueryTab) => Promise<{ sql: string; executionScope?: SqlExecutionSnapshot["executionScope"] }>;
   activeOutputView: Ref<"result" | "graph" | "summary" | "explain" | "chart" | "messages" | "profile">;
   blockDangerousRedisCommands?: Ref<boolean>;
@@ -346,6 +347,9 @@ export function useSqlExecution(deps: {
     const databaseType = kingbaseSqlDatabaseType(context.connection) ?? effectiveDatabaseTypeForConnection(context.connection) ?? context.connection?.db_type;
     const expand = (sql: string, declarationSql?: string) => (atSetEnabled ? expandSqlVariables(sql, { declarationSql, databaseType }).sql : sql);
     if (typeof source === "string") return { sql: expand(source) };
+    // Explain and multi-database execution enter without an override. Capture
+    // the originating editor before an async lookup or parameter prompt.
+    source ??= deps.captureExecutionSnapshot?.(context.tabId);
     // An explicit whitespace selection must not fall back to the entire script.
     if (source?.executionScope === "selection" && !source.selectedSql.trim()) return { sql: "", editorViewportRequestId: source.editorViewportRequestId };
 

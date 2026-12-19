@@ -1,13 +1,16 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { computed, watch, nextTick } from "vue";
 import { foldEffect, foldedRanges, unfoldEffect } from "@codemirror/language";
 import { Transaction, type StateEffect } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
 import { focusEditorView } from "@/lib/editor/queryEditorFocus";
+import { isAutomaticSearchSelection } from "@/lib/editor/queryEditorExecutionViewport";
 import { restoreQueryEditorBookmarks, queryEditorBookmarkLines } from "@/lib/editor/codemirrorBookmarks";
 import { bookmarkDocumentChange } from "@/lib/editor/workspaceBookmarks";
 import type { ShallowRef, Ref } from "vue";
 import type { QueryEditorProps } from "./queryEditorTypes";
+import type { QueryEditorSelection } from "@/types/database";
 import { restoreSavedSqlEditorFoldSnapshot, savedSqlFoldDocument, type SavedSqlEditorFold } from "@/lib/app/savedSqlEditorPosition";
 
 const BEFORE_TAB_SWITCH_EVENT = "dbx:before-tab-switch";
@@ -25,7 +28,7 @@ interface QueryEditorDocumentStateOptions {
   previewContextSql: Readonly<Ref<string>>;
   runtime: QueryEditorDocumentStateRuntime;
   emit: {
-    (event: "selectionStateChange", selection: { anchor: number; head: number }): void;
+    (event: "selectionStateChange", selection: QueryEditorSelection, tabId?: string): void;
     (event: "bookmarksChange", lines: number[], tabId?: string): void;
     (event: "foldsChange", folds: SavedSqlEditorFold[], tabId: string, document: string): void;
     (event: "viewportChange", viewport: { scrollTop: number; scrollLeft: number }, tabId?: string): void;
@@ -142,7 +145,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
   let latestViewport: { scrollTop: number; scrollLeft: number } | undefined = props.initialViewport;
   let lastEmittedViewport: { scrollTop: number; scrollLeft: number } | undefined = props.initialViewport;
   let tabSwitchStateCaptured = false;
-  let latestSelection: { anchor: number; head: number } | undefined = props.initialSelection;
+  let latestSelection = props.initialSelection;
 
   // A single editor instance serves every tab, so the document swap on tab
   // switches must not push "previous tab's content → new content" onto a shared
@@ -162,7 +165,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
   function swapEditorDocument(doc: string) {
     const currentView = view.value;
     if (!currentView || !runtime.historyResetComp || !runtime.codeMirrorHistory) return;
-    if (doc !== currentView.state.doc.toString()) {
+    if (doc !== sqlDocumentText(currentView.state.doc)) {
       currentView.dispatch({
         changes: { from: 0, to: currentView.state.doc.length, insert: doc },
         annotations: Transaction.addToHistory.of(false),
@@ -201,9 +204,14 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
       flushEditorViewport();
       flushEditorSelection();
     }
+    tabSwitchStateCaptured = false;
     viewportOwnerTabId = tabId;
     lastEmittedViewport = undefined;
     clearScheduledPreviewContextRefresh();
+    // Take the incoming state out before evicting. The active view owns it
+    // now, and its old snapshot must not displace an inactive tab's undo stack.
+    const cached = tabId === undefined ? undefined : tabStateCache.get(tabId);
+    if (tabId !== undefined) tabStateCache.delete(tabId);
     if (prevTabId !== undefined) {
       tabStateCache.set(prevTabId, {
         state: currentView.state,
@@ -214,7 +222,6 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
         if (!oldest.done) tabStateCache.delete(oldest.value);
       }
     }
-    const cached = tabId === undefined ? undefined : tabStateCache.get(tabId);
     if (!cached) {
       swapEditorDocument(lfModelValue.value);
       restoreBookmarks();
@@ -245,7 +252,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     applyEditorShortcutKeymaps();
     applyEditorIndentExtension();
     applyEditorCompletionExtension();
-    const previousDoc = currentView.state.doc.toString();
+    const previousDoc = sqlDocumentText(currentView.state.doc);
     const documentChanged = lfModelValue.value !== previousDoc;
     const hydrating = !previousDoc.length && !!props.bookmarkLines?.length;
     if (documentChanged) {
@@ -358,24 +365,29 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     return a?.scrollTop === b.scrollTop && a.scrollLeft === b.scrollLeft;
   }
 
-  function normalizedEditorSelection(selection: { anchor: number; head: number } | undefined, docLength: number) {
+  function normalizedEditorSelection(selection: QueryEditorSelection | undefined, docLength = lfModelValue.value.length) {
     if (!selection) return undefined;
-    return {
-      anchor: Math.min(Math.max(0, selection.anchor), docLength),
-      head: Math.min(Math.max(0, selection.head), docLength),
-    };
+    const clamp = (offset: number) => Math.min(Math.max(0, offset), docLength);
+    const EditorSelection = runtime.codeMirrorEditorSelection;
+    if (!EditorSelection || !selection.ranges?.length) return { anchor: clamp(selection.anchor), head: clamp(selection.head) };
+    const ranges = selection.ranges.map(({ anchor, head }) => EditorSelection.range(clamp(anchor), clamp(head)));
+    const mainIndex = Math.min(Math.max(0, selection.mainIndex ?? 0), ranges.length - 1);
+    return EditorSelection.create(ranges, mainIndex);
   }
 
-  function readEditorSelection(currentView: EditorViewType) {
-    const selection = currentView.state.selection.main;
-    return {
-      anchor: selection.anchor,
-      head: selection.head,
-    };
+  function readEditorSelection(currentView: EditorViewType): QueryEditorSelection {
+    const { main, mainIndex, ranges } = currentView.state.selection;
+    const selection: QueryEditorSelection = { anchor: main.anchor, head: main.head };
+    if (ranges.length > 1) {
+      selection.ranges = ranges.map(({ anchor, head }) => ({ anchor, head }));
+      selection.mainIndex = mainIndex;
+    }
+    if (isAutomaticSearchSelection(currentView)) selection.automaticSearch = true;
+    return selection;
   }
 
-  function emitEditorSelection(selection: { anchor: number; head: number }) {
-    emit("selectionStateChange", selection);
+  function emitEditorSelection(selection: QueryEditorSelection) {
+    emit("selectionStateChange", selection, viewportOwnerTabId);
   }
 
   function flushEditorSelection() {
@@ -385,9 +397,13 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
   }
 
   function restoreEditorSelection(selection = props.initialSelection ?? latestSelection, scrollIntoView = false) {
-    const normalizedSelection = normalizedEditorSelection(selection, props.modelValue.length);
-    if (!view.value || !normalizedSelection) return;
-    view.value.dispatch({ selection: normalizedSelection, scrollIntoView });
+    if (!view.value || !selection) return;
+    // Restoring a Find match must not turn navigation into a manual SQL selection.
+    view.value.dispatch({
+      selection: normalizedEditorSelection(selection, view.value.state.doc.length),
+      userEvent: selection.automaticSearch ? "select.search" : undefined,
+      scrollIntoView,
+    });
   }
 
   /** Move cursor/scroll to a 1-based line/column, e.g. from a global content-search match. */

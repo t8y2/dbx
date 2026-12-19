@@ -6,5 +6,24 @@
   <string>DBX needs local network access to connect to database servers on your LAN.</string>
   <key>ApplePressAndHoldEnabled</key>
   <false/>
+  <!-- Declare web UI locales so macOS can localize native dialogs. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>ja</string>
+    <string>ko</string>
+    <string>fr</string>
+    <string>es</string>
+    <string>it</string>
+    <string>pt-BR</string>
+    <string>ru</string>
+    <string>tr</string>
+    <string>th</string>
+    <string>pl</string>
+    <string>id</string>
+    <string>az</string>
+  </array>
 </dict>
 </plist>

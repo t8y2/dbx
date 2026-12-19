@@ -81,7 +81,7 @@ export function hasMultipleExecutionTargets(sql: string, databaseType?: Database
   return splitSqlStatementRanges(sql, databaseType, parameterOptions).length > 1;
 }
 
-interface RawStatement {
+export interface RawStatement {
   /** Start offset (inclusive) of whitespace that can still target this statement. */
   hitFrom: number;
   /** Start offset (inclusive) of the statement's first non-whitespace char. */
@@ -855,6 +855,18 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
   return statements;
 }
 
+/** Upper bound in a list sorted by statement start. */
+export function firstStatementStartingAfter(ranges: readonly { from: number }[], pos: number): number {
+  let lo = 0,
+    hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ranges[mid].from <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * Returns the statement that contains `cursorPos`, or `null` when the cursor
  * sits on a blank line or no statement can be resolved.
@@ -862,13 +874,15 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
  * The returned range covers only the statement's own text (no trailing `;`),
  * which lets the editor highlight a tight preview range.
  */
-export function statementRangeAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange | null {
+export function statementRangeAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[]): SqlTextRange | null {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   const pos = clampCursor(sql, cursorPos);
   if (isCursorOnBlankLine(sql, pos)) return null;
 
-  const statements = splitSqlStatementRanges(sql, databaseType, parameterOptions);
-  for (let index = 0; index < statements.length; index += 1) {
+  const statements = parsed ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
+  // Only the preceding statement and its successor can own a gap.
+  const start = Math.max(0, firstStatementStartingAfter(statements, pos) - 1);
+  for (let index = start; index < statements.length && index <= start + 1; index += 1) {
     const statement = statements[index];
     const softRanges = splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
     // Cursor inside the statement body, including the exact start/end.
@@ -3384,7 +3398,11 @@ export function executableStatementRanges(sql: string, databaseType?: DatabaseTy
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (databaseType === "redis") return redisExecutableCommandRanges(sql);
   if (databaseType === "mongodb") return splitMongoCommandRanges(sql).map(({ from, to, text }) => ({ from, to, sql: text }));
-  return splitSqlStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions).map((range) => rangeFor(range, sql)));
+  return executableRangesFromStatements(sql, splitSqlStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands), databaseType, parameterOptions);
+}
+
+export function executableRangesFromStatements(sql: string, statements: RawStatement[], databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange[] {
+  return statements.flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions).map((range) => rangeFor(range, sql)));
 }
 
 export function currentExecutableStatementRange(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange | null {
@@ -3411,6 +3429,10 @@ export function nestedQueryCandidateRanges(sql: string, cursorPos: number, datab
   if (databaseType === "redis" || databaseType === "mongodb") return [];
   const statement = currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions);
   if (!statement) return [];
+  return nestedRangesInStatement(statement, cursorPos, databaseType);
+}
+
+function nestedRangesInStatement(statement: SqlTextRange, cursorPos: number, databaseType?: DatabaseType): SqlTextRange[] {
   // Oracle-style anonymous blocks mix procedural control flow with embedded
   // queries; a bracket peel there easily changes what actually runs, so the
   // whole class stays out of the picker.
@@ -3436,7 +3458,7 @@ export function nestedQueryCandidateRanges(sql: string, cursorPos: number, datab
       // own SELECT counts) and before or on the closing paren.
       if (cursor >= open.openEnd && cursor <= closeStart && NESTED_QUERY_STARTERS.has(open.firstWordNormalized ?? "")) {
         const from = open.firstWordStart;
-        groups.push({ from, to: closeStart, sql: sql.slice(from, closeStart) });
+        groups.push({ from, to: closeStart, sql: statement.sql.slice(from - statement.from, closeStart - statement.from) });
       }
       continue;
     }
@@ -3453,20 +3475,22 @@ export function nestedQueryCandidateRanges(sql: string, cursorPos: number, datab
   return groups;
 }
 
-export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlExecutionCandidate[] {
+export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[], includeNested = true): SqlExecutionCandidate[] {
   const full = fullSqlRange(sql);
-  const cursorStatement = currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions);
+  const command = databaseType === "redis" || databaseType === "mongodb";
+  const cursorStatement = command ? currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions) : statementRangeAtCursor(sql, cursorPos, databaseType, parameterOptions, parsed);
 
   if (!full && !cursorStatement) return [];
   // Nested queries sort innermost-first so the picker reads like DataGrip's
   // "statement at cursor" list: peel the innermost query, then its parent,
   // then the statement itself, then the whole document.
-  const nestedCandidates = cursorStatement
-    ? nestedQueryCandidateRanges(sql, cursorPos, databaseType, parameterOptions)
-        .filter((range) => normalizeSql(range.sql) !== normalizeSql(cursorStatement.sql))
-        .sort((a, b) => a.to - a.from - (b.to - b.from))
-        .map((range, index) => ({ ...candidateFromRange(range, "nested", databaseType), level: index + 1 }))
-    : [];
+  const nestedCandidates =
+    cursorStatement && includeNested && !command
+      ? nestedRangesInStatement(cursorStatement, cursorPos, databaseType)
+          .filter((range) => normalizeSql(range.sql) !== normalizeSql(cursorStatement.sql))
+          .sort((a, b) => a.to - a.from - (b.to - b.from))
+          .map((range, index) => ({ ...candidateFromRange(range, "nested", databaseType), level: index + 1 }))
+      : [];
   if (!full) {
     return cursorStatement ? [...nestedCandidates, candidateFromRange(cursorStatement, "cursor", databaseType)] : [];
   }
@@ -3474,7 +3498,9 @@ export function buildExecutionCandidates(sql: string, cursorPos: number, databas
     return [candidateFromRange(full, "all", databaseType)];
   }
 
-  const sameContent = normalizeSql(cursorStatement.sql) === normalizeSql(full.sql);
+  // A proper SQL substring with other tokens before or after it cannot
+  // normalize to the whole script. Commands may synthesize their own text.
+  const sameContent = command ? normalizeSql(cursorStatement.sql) === normalizeSql(full.sql) : cursorStatement.from === full.from && (cursorStatement.to === full.to || (full.sql.endsWith(";") && !cursorStatement.sql.trimEnd().endsWith(";") && !sql.slice(cursorStatement.to, full.to - 1).trim()));
   if (sameContent) {
     return [...nestedCandidates, candidateFromRange(full, "all", databaseType, ["cursor", "all"])];
   }

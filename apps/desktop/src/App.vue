@@ -1292,19 +1292,13 @@ async function resolveActiveExecutableSql(snapshot?: SqlExecutionSnapshot, execu
   const tab = executionTab ?? activeTab.value;
   if (!tab) return { sql: "" };
   const connection = connectionStore.getConfig(tab.connectionId) ?? activeConnection.value;
-  const selection = tab.editorSelection;
-  const fallbackSelectedSql = tab.id === activeTab.value?.id ? selectedSql.value : selection && selection.anchor !== selection.head ? tab.sql.slice(Math.min(selection.anchor, selection.head), Math.max(selection.anchor, selection.head)) : "";
-  // Explain and multi-database runs can start without an editor snapshot.
-  // Capture their scope alongside the SQL before the cursor lookup awaits.
+  // Only the editor snapshot distinguishes a manual selection from a Find
+  // match. The primary selection text alone can also miss secondary ranges.
   const mode = settingsStore.editorSettings.executeMode;
-  let executionScope = snapshot?.executionScope;
-  if (!snapshot) {
-    executionScope = mode === "current" ? "cursor" : "all";
-    if (/\S/.test(fallbackSelectedSql)) executionScope = "selection";
-  }
-  const sql = await resolveExecutableSqlWithBackend(snapshot?.fullSql ?? tab.sql, snapshot?.selectedSql ?? fallbackSelectedSql, {
+  const executionScope: SqlExecutionSnapshot["executionScope"] = snapshot ? snapshot.executionScope : mode === "current" ? "cursor" : "all";
+  const sql = await resolveExecutableSqlWithBackend(snapshot?.fullSql ?? tab.sql, snapshot?.selectedSql ?? "", {
     mode,
-    cursorPos: snapshot?.cursorPos ?? (tab.id === activeTab.value?.id ? cursorPos.value : (selection?.head ?? 0)),
+    cursorPos: snapshot?.cursorPos ?? (tab.id === activeTab.value?.id ? cursorPos.value : (tab.editorSelection?.head ?? 0)),
     databaseType: connection?.db_type,
     syntaxDialect: snapshot?.syntaxDialect ?? (connection?.db_type === "jdbc" ? codeMirrorSqlDialectForConnection(connection) : undefined),
     mongoQueryLanguage: tab.mongoQueryLanguage,
@@ -1371,6 +1365,7 @@ const {
   activeTab,
   activeConnection,
   executableSql,
+  captureExecutionSnapshot: (tabId) => contentAreaRef.value?.captureQueryEditorExecutionSnapshot?.(tabId),
   resolveExecutableSql: resolveActiveExecutableSql,
   activeOutputView,
   blockDangerousRedisCommands,
@@ -6250,7 +6245,7 @@ onUnmounted(() => {
                 @mousedown="rememberSidebarSearchSurface"
                 @focusin="rememberSidebarSearchSurface"
               />
-              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 overflow-hidden border-t bg-background" />
+              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 [contain:inline-size] overflow-hidden border-t bg-background" />
             </div>
           </SidebarReveal>
 
@@ -6439,7 +6434,7 @@ onUnmounted(() => {
                       }
                     "
                     @editor-viewport-change="(tabId: string, viewport: { scrollTop: number; scrollLeft: number }) => queryStore.updateEditorViewport(tabId, viewport)"
-                    @editor-selection-state-change="(tabId: string, selection: { anchor: number; head: number }) => queryStore.updateEditorSelection(tabId, selection)"
+                    @editor-selection-state-change="queryStore.updateEditorSelection"
                     @editor-state-flushed="(tabId: string) => void queryStore.flushEditorState(tabId)"
                     @format-error="handleSqlFormatError"
                     @save-sql="(tabId: string) => void openSaveSqlDialog(tabId)"

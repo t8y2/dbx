@@ -4,12 +4,14 @@ import { createApp, h, nextTick, reactive, shallowRef } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { EditorSelection } from "@codemirror/state";
+import { findNext, SearchQuery, setSearchQuery } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { setActiveTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
@@ -40,6 +42,7 @@ async function mountEditor(overrides: Partial<QueryEditorProps> = {}, vimEnabled
   const editor = shallowRef<InstanceType<typeof QueryEditor>>();
   const onExecute = vi.fn();
   const onExecuteInNewResultTab = vi.fn();
+  const onSelectionStateChange = vi.fn();
   const onClickTable = vi.fn();
   const host = document.createElement("div");
   document.body.append(host);
@@ -50,6 +53,7 @@ async function mountEditor(overrides: Partial<QueryEditorProps> = {}, vimEnabled
         ref: editor,
         onExecute,
         onExecuteInNewResultTab,
+        onSelectionStateChange,
         onClickTable,
         "onUpdate:modelValue": (value: string) => {
           props.modelValue = value;
@@ -72,10 +76,54 @@ async function mountEditor(overrides: Partial<QueryEditorProps> = {}, vimEnabled
   cleanups.push(unmount);
   await vi.waitFor(() => expect(host.querySelector(".cm-editor")).not.toBeNull(), { timeout: 5000 });
   const view = EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
-  return { editor: editor.value!, props, view, host, settingsStore, connectionStore, onExecute, onExecuteInNewResultTab, onClickTable, unmount };
+  return { editor: editor.value!, props, view, host, settingsStore, connectionStore, onExecute, onExecuteInNewResultTab, onSelectionStateChange, onClickTable, unmount };
+}
+
+async function switchAwayAndBack({ props, onSelectionStateChange }: Awaited<ReturnType<typeof mountEditor>>) {
+  const { tabId, modelValue } = props;
+  const store = useQueryStore();
+  const id = store.createTab("conn", "db", "source");
+  const tab = store.tabs.find((item) => item.id === id)!;
+  if (props.initialSelection) store.updateEditorSelection(id, props.initialSelection);
+  window.dispatchEvent(new CustomEvent("dbx:before-tab-switch", { detail: { fromTabId: tabId } }));
+  const [selection, owner] = onSelectionStateChange.mock.lastCall!;
+  expect.soft(owner).toBe(tabId);
+  store.updateEditorSelection(id, selection);
+  Object.assign(props, { tabId: "split-b", modelValue: "SELECT 99;", initialSelection: undefined });
+  await nextTick();
+  Object.assign(props, { tabId, modelValue, initialSelection: tab.editorSelection });
+  await nextTick();
 }
 
 describe("QueryEditor component split integration", () => {
+  it("restores secondary ranges and an empty main caret before running the script shortcut", async () => {
+    const modelValue = "SELECT :one;\nSELECT :skipped;\nSELECT :two;";
+    const caret = modelValue.indexOf(":skipped");
+    const mounted = await mountEditor({ modelValue, initialSelection: { anchor: caret, head: caret } });
+    const { view, onExecute } = mounted;
+    const selection = EditorSelection.create([EditorSelection.range(0, 12), EditorSelection.cursor(caret), EditorSelection.range(modelValue.length, modelValue.lastIndexOf("SELECT"))], 1);
+    view.dispatch({ selection });
+    await switchAwayAndBack(mounted);
+    expect(view.state.selection.toJSON()).toEqual(selection.toJSON());
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: "SELECT :one;\nSELECT :two;", executionScope: "selection", cursorPos: caret, disjointSelection: true }));
+  });
+
+  it("keeps Find navigation separate from manually reselecting the same text after switching tabs", async () => {
+    const mounted = await mountEditor({ initialSelection: { anchor: 7, head: 8 } });
+    const { editor, view, onExecute, props } = mounted;
+    view.dispatch({ selection: { anchor: 0 }, effects: setSearchQuery.of(new SearchQuery({ search: "1" })) });
+    expect(findNext(view)).toBe(true);
+    await switchAwayAndBack(mounted);
+    expect(view.state.selection.main).toMatchObject({ from: 7, to: 8 });
+    expect(editor.captureExecutionSnapshot()).toBeUndefined();
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ selectedSql: props.modelValue, executionScope: "all" }));
+    view.dispatch({ selection: view.state.selection, userEvent: "select.pointer" });
+    await switchAwayAndBack(mounted);
+    expect(editor.captureExecutionSnapshot()?.selectedSql).toBe("1");
+  });
+
   it("only advertises the script shortcut for Execute All when every range is empty", async () => {
     const { host, view, settingsStore } = await mountEditor();
     settingsStore.editorSettings.sidebarMenuLayout = "full";
@@ -148,7 +196,7 @@ describe("QueryEditor component split integration", () => {
     expect(onExecute).toHaveBeenCalledTimes(3);
     expect(onExecute).toHaveBeenLastCalledWith(snapshot);
     expect(editor.requestExecuteAll()).toBe(true);
-    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue }));
+    expect(onExecute).toHaveBeenLastCalledWith(expect.objectContaining({ selectedSql: props.modelValue, executionScope: "all" }));
   });
 
   it.each(["current", "all"] as const)("runs the selection or the entire script with Alt+X in %s mode", async (executeMode) => {

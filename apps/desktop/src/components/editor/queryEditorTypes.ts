@@ -1,5 +1,5 @@
 import type { SqlCompletionScope } from "@/lib/sql/sqlCompletionLookupTarget";
-import type { DatabaseType, QueryResult } from "@/types/database";
+import type { DatabaseType, QueryEditorSelection, QueryResult } from "@/types/database";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
@@ -49,7 +49,7 @@ export interface QueryEditorProps {
   canExplain?: boolean;
   isExecuting?: boolean;
   initialViewport?: { scrollTop: number; scrollLeft: number };
-  initialSelection?: { anchor: number; head: number };
+  initialSelection?: QueryEditorSelection;
   rememberFolds?: boolean;
   initialFolds?: SavedSqlEditorFoldSnapshot;
   revealRequest?: { id: number; line: number; column?: number };

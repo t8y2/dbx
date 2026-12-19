@@ -2740,6 +2740,16 @@ export interface DatabaseSearchTabState {
   activePerTableLimit: number;
 }
 
+export interface QueryEditorSelection {
+  /** Primary range, also used by cursor-only consumers and older saved tabs. */
+  anchor: number;
+  head: number;
+  /** All ranges in document order, including empty carets, for multi-selection. */
+  ranges?: { anchor: number; head: number }[];
+  mainIndex?: number;
+  automaticSearch?: boolean;
+}
+
 export interface QueryTab {
   isDefaultQuery?: boolean;
   id: string;
@@ -2881,10 +2891,7 @@ export interface QueryTab {
   editorBookmarksUpdatedAt?: number;
   /** Runtime-only document associated with mapped bookmark lines; not session data. */
   editorBookmarksDocument?: string;
-  editorSelection?: {
-    anchor: number;
-    head: number;
-  };
+  editorSelection?: QueryEditorSelection;
   editorFolds?: SavedSqlEditorFoldSnapshot;
   /** Ephemeral request to move the cursor/scrolling to a specific line/column (e.g. global content search jump). */
   editorRevealRequest?: {

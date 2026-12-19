@@ -16,6 +16,7 @@ async fn postgres_column_collations_round_trip_through_single_and_partition_tree
         .batch_execute(&format!(
             "BEGIN; SET LOCAL statement_timeout = '5s';
              CREATE SCHEMA {namespace};
+             CREATE COLLATION {namespace}.\"C\" FROM pg_catalog.\"POSIX\";
              CREATE COLLATION {custom} FROM \"C\";
              CREATE DOMAIN {namespace}.code AS text COLLATE \"C\";
              CREATE TABLE {table} (
@@ -38,7 +39,13 @@ async fn postgres_column_collations_round_trip_through_single_and_partition_tree
     let tree = dbx_core::schema::pg_ddl_with_partitions(&pool, &schema, "items").await.unwrap();
     let client = pool.get().await.unwrap();
     for ddl in [single, tree] {
-        client.batch_execute(&format!("SAVEPOINT src; DROP TABLE {table}; {ddl}")).await.unwrap();
+        // A different search_path at replay must not redirect pg_catalog."C".
+        client
+            .batch_execute(&format!(
+                "SAVEPOINT src; SET LOCAL search_path = {namespace}, pg_catalog; DROP TABLE {table}; {ddl}"
+            ))
+            .await
+            .unwrap();
         let restored: Vec<i64> = client.query_one(&columns, &[]).await.unwrap().get(0);
         assert_eq!(restored, expected, "{ddl}");
         assert_eq!(ddl.matches(" COLLATE ").count(), 3, "{ddl}");

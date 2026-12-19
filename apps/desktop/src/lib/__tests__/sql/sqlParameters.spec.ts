@@ -778,6 +778,65 @@ describe("extractSqlParameters", () => {
     expect(extractSqlParameters(sql)).toEqual(["tenant_id"]);
   });
 
+  it.each(["oracle", "oceanbase-oracle", "sqlserver", "mysql"] as const)("keeps %s UPDATE predicates separate from SET assignments", (databaseType) => {
+    for (const sql of ["UPDATE t SET n=1 WHERE@id=1", "UPDATE t SET n=1 WHERE @id = 1", "UPDATE t SET\nn=1 WHERE@id=1", "UPDATE t SET n=1, m=2 WHERE@id=1", "UPDATE t SET n=(SELECT count(*) FROM u WHERE@id=1) WHERE@id=1"]) {
+      expect(extractSqlParameters(sql, { databaseType })).toEqual(["id"]);
+      expect(substituteSqlParameters(sql, { id: { kind: "raw", value: "(2)" } }, { databaseType })).toBe(sql.replaceAll("@id", "(2)"));
+    }
+    const values = { id: { kind: "number", value: "2" } } as const;
+    expect(substituteSqlParameters("UPDATE t SET n=1 WHERE@id=1", values, { databaseType })).toBe("UPDATE t SET n=1 WHERE 2=1");
+    expect(substituteSqlParameters("UPDATE t SET n=1 WHERE@id IS NOT NULL", values, { databaseType })).toBe("UPDATE t SET n=1 WHERE 2 IS NOT NULL");
+    for (const predicate of ["IN (1,2)", "BETWEEN 1 AND 3", "LIKE '2%'"]) {
+      expect(substituteSqlParameters(`UPDATE t SET n=1 WHERE@id ${predicate}`, values, { databaseType })).toBe(`UPDATE t SET n=1 WHERE 2 ${predicate}`);
+    }
+    expect(substituteSqlParameters("UPDATE t SET n=@id WHERE @id = 1 AND NOT@id=3", values, { databaseType })).toBe("UPDATE t SET n=2 WHERE 2 = 1 AND NOT 2=3");
+  });
+
+  it("separates numeric comparisons without changing existing token boundaries", () => {
+    const sql = "IF@id=1 SELECT 'where@id.test', prefix@id FROM t WHERE@id = 2";
+    expect(substituteSqlParameters(sql, { id: { kind: "number", value: "2" } })).toBe("IF 2=1 SELECT 'where@id.test', prefix2 FROM t WHERE 2 = 2");
+    expect(substituteSqlParameters("WHILE@id=1", { id: { kind: "string", value: "x" } })).toBe("WHILE'x'=1");
+    expect(substituteSqlParameters("WHILE@id=1", { id: { kind: "raw", value: "(2)" } })).toBe("WHILE(2)=1");
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("preserves pasted %s fields after a value spelled SET", (databaseType) => {
+    const fields = "key=set,tag=demo where@id=east";
+    for (const parameter of ["@id", ":id"]) {
+      const sql = fields + "; SELECT * FROM t WHERE n=" + parameter;
+      expect(extractSqlParameters(fields, { databaseType })).toEqual([]);
+      expect(substituteSqlParameters(sql, { id: { kind: "number", value: "2" } }, { databaseType })).toBe(fields + "; SELECT * FROM t WHERE n=2");
+    }
+  });
+
+  it.each(["SET @a = 1\n/* second statement */ SET @b=2; SELECT @a, @b;", "SET @a=1 SET @b=2; SELECT @a,@b;", "SET @a=1 SET@b=2; SELECT @a,@b;", "SET @a=1 DECLARE @b int; SELECT @a,@b;", "SET NOCOUNT ON\n/* next */ EXEC dbo.p @id=1;", "UPDATE t SET n=1 EXEC dbo.p @id=1;"])(
+    "keeps native SQL Server variables and arguments across adjacent statements in %s",
+    (sql) => {
+      const options = { databaseType: "sqlserver" } as const;
+      expect(extractSqlParameters(sql, options)).toEqual([]);
+      expect(substituteSqlParameters(sql, { b: { kind: "number", value: "3" }, id: { kind: "number", value: "2" } }, options)).toBe(sql);
+    },
+  );
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("distinguishes pasted %s fields from wrapped UPDATE predicates in the same script", (databaseType) => {
+    const sql = "tag=demo-where@id=west,tag=demo where@id=east;\nUPDATE t SET n=1,\n  m=2 WHERE@id=1";
+    expect(extractSqlParameters(sql, { databaseType })).toEqual(["id"]);
+    expect(substituteSqlParameters(sql, { id: { kind: "raw", value: "(2)" } }, { databaseType })).toBe("tag=demo-where@id=west,tag=demo where@id=east;\nUPDATE t SET n=1,\n  m=2 WHERE(2)=1");
+  });
+
+  it("preserves native SQL Server assignment targets without hiding parameters elsewhere in the batch", () => {
+    const sql = "DECLARE @local int;\nSET /* target */ @n = @input\nUPDATE t SET n=@n, @saved=n WHERE@id=1 AND @local=2;\nSELECT @saved, @id, @local, @n;";
+    const options = { databaseType: "sqlserver" } as const;
+    expect(extractSqlParameters(sql, options)).toEqual(["input", "id"]);
+    expect(substituteSqlParameters(sql, { input: { kind: "number", value: "3" }, id: { kind: "raw", value: "(4)" } }, options)).toBe("DECLARE @local int;\nSET /* target */ @n = 3\nUPDATE t SET n=@n, @saved=n WHERE(4)=1 AND @local=2;\nSELECT @saved, (4), @local, @n;");
+  });
+
+  it("distinguishes comparisons in MySQL SET expressions from nested and comma-separated assignments", () => {
+    const sql = "SET @a = IF(1, @flag=1, 0), /* target */ @b := (@c := 1); SELECT @a, @b, @c, @flag;";
+    const options = { databaseType: "mysql" } as const;
+    expect(extractSqlParameters(sql, options)).toEqual(["flag"]);
+    expect(substituteSqlParameters(sql, { flag: { kind: "number", value: "2" } }, options)).toBe("SET @a = IF(1, 2=1, 0), /* target */ @b := (@c := 1); SELECT @a, @b, @c, 2;");
+  });
+
   it("ignores variables assigned by SELECT statements", () => {
     const sql = `
       select @date_start := min(created_at), @date_end = max(created_at) from orders;

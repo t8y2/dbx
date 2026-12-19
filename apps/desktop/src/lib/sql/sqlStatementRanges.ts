@@ -1567,6 +1567,16 @@ function isInsertUpsertActionContinuation(sql: string, statementFrom: number, li
   let duplicateKey = false;
   for (let index = words.length - 1; index >= 0; index -= 1) {
     if (words[index] === "CONFLICT" && words[index - 1] === "ON") {
+      // A JOIN predicate such as ON conflict.id = x.id has the same first
+      // two words. Check the original tokens before suppressing a boundary.
+      if (skipSqlTrivia(sql, ends[index - 1], ends[index], databaseType, parameterOptions) !== ends[index] - words[index].length) continue;
+      const target = skipSqlTrivia(sql, ends[index], sql.length, databaseType, parameterOptions);
+      if (
+        sql[target] !== "(" &&
+        !startsWithSqlWords(sql, target, ["ON", "CONSTRAINT"], databaseType, parameterOptions) &&
+        !startsWithSqlWords(sql, target, ["DO", "NOTHING"], databaseType, parameterOptions) &&
+        !startsWithSqlWords(sql, target, ["DO", "UPDATE"], databaseType, parameterOptions)
+      ) continue;
       markerIndex = index;
       break;
     }

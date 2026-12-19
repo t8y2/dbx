@@ -48,5 +48,35 @@
     "name": "paren_assignment_target_splits_next_set",
     "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET (a, b) = ROW(1, 2)\n\n\nSET statement_timeout = 0;",
     "statements": 2
+  },
+  {
+    "name": "join_conflict_alias_splits_next_set",
+    "sql": "INSERT INTO dst(id) SELECT conflict.id FROM src AS conflict JOIN x ON conflict.id = x.id\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "join_conflict_column_splits_next_set",
+    "sql": "INSERT INTO dst(id) SELECT src.id FROM src JOIN x ON /* join */ conflict /* column */ = x.id\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "join_conflict_boolean_splits_next_set",
+    "sql": "INSERT INTO dst(id) SELECT src.id FROM src JOIN x ON conflict\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "commented_conflict_target_keeps_update",
+    "sql": "INSERT INTO dst(id) VALUES (1) ON /* upsert */ CONFLICT /* index */ (id) DO\n\n\nUPDATE SET id = excluded.id;",
+    "statements": 1
+  },
+  {
+    "name": "named_conflict_target_keeps_set",
+    "sql": "INSERT INTO dst(id) VALUES (1) ON CONFLICT ON /* name */ CONSTRAINT dst_pkey DO UPDATE\n\n\nSET id = excluded.id;",
+    "statements": 1
+  },
+  {
+    "name": "targetless_conflict_keeps_do",
+    "sql": "INSERT INTO dst(id) VALUES (1) ON CONFLICT -- no target\n\n\nDO NOTHING;",
+    "statements": 1
   }
 ]

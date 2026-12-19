@@ -1353,7 +1353,7 @@ SET name = excluded.name;`;
         const expected = sql.slice(0, -1);
         expect(rangeSqlTexts(splitSqlStatementRanges(sql, databaseType))).toEqual([expected]);
         expect(rangeSqlTexts(executableStatementRanges(sql, databaseType))).toEqual([expected]);
-        expect(statementRangeAtCursor(sql, indexOf(sql, "ON CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
+        expect(statementRangeAtCursor(sql, indexOf(sql, "CONFLICT"), databaseType)?.sql.trim()).toBe(expected);
       }
     }
   });

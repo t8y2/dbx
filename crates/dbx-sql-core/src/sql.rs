@@ -1826,6 +1826,13 @@ fn keeps_insert_upsert_action_together(
     let mut duplicate_key = false;
     for index in (0..words.len()).rev() {
         if index > 0 && words[index].0 == "CONFLICT" && words[index - 1].0 == "ON" {
+            // The top-level word list also matches JOIN ... ON conflict.id = x.id.
+            // Keep punctuation significant, but allow comments between keywords.
+            let marker = leading_executable_sql_with_options(&segment[words[index - 1].1..words[index].1], options);
+            let target = leading_executable_sql_with_options(&sql[segment_start + words[index].1..], options);
+            if !marker.eq_ignore_ascii_case("CONFLICT") || !starts_conflict_target_or_action(target, options) {
+                continue;
+            }
             marker_index = Some(index);
             break;
         }
@@ -1878,6 +1885,20 @@ fn keeps_insert_upsert_action_together(
         return !action_set_seen;
     }
     phase == 0 && !action_set_seen
+}
+
+fn starts_conflict_target_or_action(sql: &str, options: SqlParsingOptions) -> bool {
+    if sql.starts_with('(') {
+        return true;
+    }
+    if starts_with_keyword(sql, "ON") {
+        return starts_with_keyword(leading_executable_sql_with_options(&sql[2..], options), "CONSTRAINT");
+    }
+    if starts_with_keyword(sql, "DO") {
+        let action = leading_executable_sql_with_options(&sql[2..], options);
+        return starts_with_keyword(action, "NOTHING") || starts_with_keyword(action, "UPDATE");
+    }
+    false
 }
 
 /// Whether the word at `from` opens an assignment (`SET col = ...`). The token

@@ -7,8 +7,13 @@ import ts from "typescript";
 import { AlertTriangle, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import SettingsRow from "@/components/ui/SettingsRow.vue";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { HelpTooltip } from "@/components/ui/tooltip";
+import ToolbarSettingsList from "../ToolbarSettingsList.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { initialMcpCapabilityBrowserState, type McpCapabilityNavigator } from "@/lib/mcp/mcpCapabilitySearch";
@@ -16,7 +21,8 @@ import type { McpToolCatalog } from "@/types/mcpCatalog";
 import dialogSource from "../EditorSettingsDialog.vue?raw";
 
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
-import { SETTINGS_SEARCH_DEFINITIONS, resolveSettingsSearchEntries, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
+import { SETTINGS_SEARCH_DEFINITIONS, TOOLBAR_VISIBILITY_ITEMS, resolveSettingsSearchEntries, visibleToolbarVisibilityItems, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
+import { DEFAULT_TOOLBAR_ITEM_ORDER, TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, type ToolbarSettingsGroup } from "@/lib/settings/toolbarCustomization";
 
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
@@ -67,21 +73,26 @@ const catalog: McpToolCatalog = {
   })),
 };
 
-// Compile the real settings template fragment, including the component ref,
-// model binding and advanced input. This avoids a duplicate placeholder UI.
+// Compile production fragments so the tests exercise the dialog's actual search targets.
+function compileSettingsFragment(source: string): RenderFunction {
+  const compiled = compileTemplate({ source, filename: "EditorSettingsDialog.vue", id: "settings-navigation" });
+  if (!source || compiled.errors.length) throw new Error("Could not compile the settings fragment");
+  const template = {} as { render: RenderFunction };
+  new Function("require", "exports", ts.transpileModule(compiled.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)((name: string) => {
+    if (name === "vue") return Vue;
+    throw new Error(`Unexpected template dependency: ${name}`);
+  }, template);
+  return template.render;
+}
+
 const browserStart = dialogSource.indexOf("<McpCapabilityBrowser\n");
 const browserEnd = dialogSource.indexOf("</McpCapabilityBrowser>", browserStart);
-const compiledBrowser = compileTemplate({
-  source: dialogSource.slice(browserStart, browserEnd + "</McpCapabilityBrowser>".length),
-  filename: "EditorSettingsDialog.vue",
-  id: "settings-navigation",
-});
-if (browserStart < 0 || browserEnd < 0 || compiledBrowser.errors.length) throw new Error("Could not compile the settings capability browser");
-const browserExports = {} as { render: RenderFunction };
-new Function("require", "exports", ts.transpileModule(compiledBrowser.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)((name: string) => {
-  if (name === "vue") return Vue;
-  throw new Error(`Unexpected template dependency: ${name}`);
-}, browserExports);
+if (browserStart < 0 || browserEnd < 0) throw new Error("Missing settings capability browser");
+const renderBrowser = compileSettingsFragment(dialogSource.slice(browserStart, browserEnd + "</McpCapabilityBrowser>".length));
+const toolbarStart = dialogSource.lastIndexOf("<div", dialogSource.indexOf('data-settings-search-id="appearance-toolbar"'));
+const toolbarEnd = dialogSource.indexOf("</TabsContent>", toolbarStart);
+if (toolbarStart < 0 || toolbarEnd < 0) throw new Error("Missing toolbar settings");
+const renderToolbar = compileSettingsFragment(dialogSource.slice(toolbarStart, toolbarEnd));
 
 const apps: App[] = [];
 afterEach(() => {
@@ -93,7 +104,7 @@ afterEach(() => {
 
 // Compile the real navigation functions; rendering only the relevant views avoids booting
 // database services. Unexpected saves or other business calls fail as unresolved bindings.
-function navigationHarness(initialCategory = "appearance") {
+function navigationHarness(initialCategory = "appearance", isWeb = false) {
   const mutatePolicy = vi.fn();
   const savePlugin = vi.fn();
   const state = {
@@ -155,7 +166,27 @@ function navigationHarness(initialCategory = "appearance") {
       ensureMcpToolCatalog: vi.fn(),
       loadMcpPluginViews: vi.fn(),
     }),
-    render: browserExports.render,
+    render: renderBrowser,
+  });
+  const toolbarItems = visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, isWeb);
+  const Toolbar = defineComponent({
+    components: { ToolbarSettingsList, SettingsRow, Switch, Label, HelpTooltip, Select, SelectContent, SelectItem, SelectTrigger, SelectValue },
+    setup: () => ({
+      t: (key: string) => key,
+      isWeb,
+      settingsSearchTargetClass: () => "",
+      editWebLogoPosition: "left",
+      editToolbarItems: { newQuery: false, pinnedMenuItems: [] },
+      editToolbarItemOrder: DEFAULT_TOOLBAR_ITEM_ORDER,
+      TOOLBAR_SETTINGS_GROUPS,
+      toolbarGroupOrder,
+      toolbarGroupItems(group: ToolbarSettingsGroup) {
+        const keys = toolbarGroupOrder(DEFAULT_TOOLBAR_ITEM_ORDER, group);
+        return toolbarItems.filter((item) => keys.includes(item.key));
+      },
+      toggleToolbarMenuPin: vi.fn(),
+    }),
+    render: renderToolbar,
   });
   const start = dialogSource.indexOf("function applySettingsSearchRoute(");
   const end = dialogSource.indexOf("function onSettingsSearchKeydown(", start);
@@ -235,6 +266,7 @@ function navigationHarness(initialCategory = "appearance") {
                       {
                         default: () => [
                           h(TabsContent, { value: "display" }, { default: () => h("section", { "data-settings-search-id": "appearance-settings" }, "Settings") }),
+                          h(TabsContent, { value: "windows" }, { default: () => h(Toolbar) }),
                           h(
                             TabsContent,
                             { value: "tabs" },
@@ -274,6 +306,39 @@ function indexedMcpEntry(id: string) {
 }
 
 describe("settings search navigation", () => {
+  it.each([false, true])("locates toolbar switches and their ordering controls without changing visibility (isWeb=%s)", async (isWeb) => {
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const harness = navigationHarness("appearance", isWeb);
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb, visibleCategories: new Set(["appearance"]) }, (key) => key, { appearance: "Appearance" } as Record<SettingsSearchEntry["category"], string>);
+    const order = entries.find((entry) => entry.id === "appearance-toolbar-order")!;
+    await harness.selectSettingsSearchResult(order);
+    await flush();
+    const grid = harness.root.querySelector(".settings-toolbar-visibility-grid");
+    expect(grid).not.toBeNull();
+    expect(document.activeElement).toBe(grid);
+    expect(grid?.classList.contains("settings-search-highlight-breathe")).toBe(true);
+    const help = harness.root.querySelector('[data-settings-search-id="appearance-toolbar"] button.cursor-help [hidden]');
+    expect(help?.textContent).toContain("settings.toolbarHiddenHint");
+    expect(help?.textContent).toContain("settings.toolbarOrderHint");
+
+    for (const item of TOOLBAR_VISIBILITY_ITEMS) {
+      const result = entries.find((entry) => entry.id === `appearance-toolbar-${item.key}`);
+      const row = grid?.querySelector(`[data-toolbar-setting-key="${item.key}"]`);
+      if (isWeb ? item.desktopOnly : item.webOnly) {
+        expect(result).toBeUndefined();
+        expect(row).toBeNull();
+        continue;
+      }
+      expect(result?.route?.appearanceTheme).toBe("windows");
+      expect(row?.getAttribute("data-settings-search-id")).toBe(result?.targetId);
+    }
+    await harness.selectSettingsSearchResult(entries.find((entry) => entry.id === "appearance-toolbar-newQuery")!);
+    await flush();
+    const hidden = harness.root.querySelector("#toolbar-newQuery");
+    expect(document.activeElement).toBe(hidden?.closest("[data-toolbar-setting-key]"));
+    expect(hidden?.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("waits through catalog loading and failure, then reveals the requested tool after recovery", async () => {
     vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     const harness = navigationHarness();

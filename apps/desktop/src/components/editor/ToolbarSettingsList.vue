@@ -89,7 +89,14 @@ onBeforeUnmount(cancelDrag);
 
 <template>
   <div ref="listRef" :data-toolbar-setting-group="group" class="rounded-md border p-1">
-    <div v-for="item in orderedItems" :key="item.key" :data-toolbar-setting-key="item.key" class="relative flex min-h-9 select-none items-center gap-2 rounded px-2 py-1 hover:bg-muted/40" :class="{ 'opacity-40': drag?.active && drag.key === item.key }">
+    <div
+      v-for="item in orderedItems"
+      :key="item.key"
+      :data-toolbar-setting-key="item.key"
+      :data-settings-search-id="`appearance-toolbar-${item.key}`"
+      class="relative flex min-h-9 select-none items-center gap-2 rounded px-2 py-1 hover:bg-muted/40"
+      :class="{ 'opacity-40': drag?.active && drag.key === item.key }"
+    >
       <span v-if="target?.key === item.key" class="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary" :class="target.after ? 'bottom-0' : 'top-0'" />
       <Switch :id="`toolbar-${item.key}`" :model-value="visibility[item.key] !== false" @update:model-value="(visible: boolean) => emit('toggle', item.key, visible)" />
       <Label :for="`toolbar-${item.key}`" class="min-w-0 flex-1 cursor-pointer text-sm">{{ getToolbarVisibilityItemLabel(item) }}</Label>

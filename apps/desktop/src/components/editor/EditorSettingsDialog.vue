@@ -10176,6 +10176,7 @@ onUnmounted(() => {
                       <Label>{{ t("settings.toolbarTitle") }}</Label>
                       <HelpTooltip :label="t('settings.toolbarTitle')" content-class="max-w-64">
                         <p>{{ t("settings.toolbarHiddenHint") }}</p>
+                        <p class="mt-2">{{ t("settings.toolbarOrderHint") }}</p>
                       </HelpTooltip>
                     </div>
                     <div class="settings-row-group">
@@ -10195,7 +10196,7 @@ onUnmounted(() => {
                         <Switch id="exclusive-right-sidebar-panels" v-model="editToolbarItems.exclusiveRightSidebarPanels" />
                       </SettingsRow>
                     </div>
-                    <div class="settings-toolbar-visibility-grid grid gap-3 px-4 py-2">
+                    <div data-settings-search-id="appearance-toolbar-order" class="settings-toolbar-visibility-grid grid gap-3 px-4 py-2">
                       <div v-for="group in TOOLBAR_SETTINGS_GROUPS" :key="group" class="min-w-0 space-y-1.5">
                         <div class="text-xs font-medium">{{ t(`settings.toolbarGroup_${group}`) }}</div>
                         <ToolbarSettingsList

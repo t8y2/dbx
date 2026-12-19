@@ -1,4 +1,6 @@
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
+import { normalizeTabOverflowScope, type TabOverflowScope } from "@/lib/tabs/tabListScope";
+export type { TabOverflowScope };
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
@@ -1216,6 +1218,8 @@ export interface EditorSettings {
   /** 分组标签在水平标签栏中的行数：single 为分组与标签混排一行，two-row 为分组独占一行。 */
   tabGroupRows: TabGroupRowMode;
   tabGroupFollowsSidebar: boolean;
+  /** 右上角标签页列表在两行分组布局下显示的范围：当前分组、当前分组加全部 SQL 标签页、整个窗格。 */
+  tabOverflowScope: TabOverflowScope;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
   pageSize: number;
@@ -1711,6 +1715,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabDoubleClickAction: "default",
   tabGroupRows: "single",
   tabGroupFollowsSidebar: false,
+  tabOverflowScope: "group",
   appLayout: "classic",
   webLogoPosition: "left",
   pageSize: 100,
@@ -2576,6 +2581,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
     tabGroupRows: normalizeTabGroupRows(settings.tabGroupRows),
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
+    tabOverflowScope: normalizeTabOverflowScope(settings.tabOverflowScope),
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
     pageSize: normalizeResultPageSize(settings.pageSize),
@@ -3668,6 +3674,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
     if (partial.tabGroupRows !== undefined) editorSettings.value.tabGroupRows = normalizeTabGroupRows(partial.tabGroupRows);
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
+    if (partial.tabOverflowScope !== undefined) editorSettings.value.tabOverflowScope = normalizeTabOverflowScope(partial.tabOverflowScope);
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
     if (partial.pageSize !== undefined) editorSettings.value.pageSize = normalizeResultPageSize(partial.pageSize);

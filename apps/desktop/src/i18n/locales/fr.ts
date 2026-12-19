@@ -12378,6 +12378,13 @@ export default withEnglishFallback({
     tabDoubleClickActionNone: "Ne rien faire",
     tabGroupRows: "Regrouper les lignes",
     tabGroupRowsDescription: "S'applique uniquement à une barre d'onglets en haut ou en bas avec le regroupement activé : les groupes ont leur propre ligne et les onglets du groupe sélectionné apparaissent à la ligne suivante.",
+    tabOverflowScope: "Portée de la liste des onglets",
+    tabOverflowScopeDescription:
+      "S'applique uniquement à la barre d'onglets groupée sur deux lignes : quels onglets la liste affiche — le groupe sélectionné, le groupe sélectionné plus les onglets SQL (hors procédures, fonctions, déclencheurs, événements et autre SQL d'objets de base de données ouverts via Modifier l'objet dans d'autres groupes), le groupe sélectionné plus tous les onglets de requête, ou tous les onglets du panneau.",
+    tabOverflowScopeGroup: "Groupe",
+    tabOverflowScopeGroupAndSql: "Groupe & SQL",
+    tabOverflowScopeGroupAndQuery: "Groupe & Requête",
+    tabOverflowScopeAll: "Tous",
     tabGroupRowsSingle: "Une seule ligne",
     tabGroupRowsTwoRow: "Deux lignes (les groupes sur leur propre ligne)",
     tabWrapMaxRows: "Nombre maximal de lignes d'onglets enveloppées",

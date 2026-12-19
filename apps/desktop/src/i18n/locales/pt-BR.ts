@@ -12016,6 +12016,13 @@ export default withEnglishFallback({
     tabGroupRowsSingle: "Uma linha",
     tabGroupRowsTwoRow: "Duas linhas (grupos em linha própria)",
     tabGroupRowsDescription: "Aplica-se apenas a uma barra de abas no topo ou na base com agrupamento ativado: os grupos ocupam uma linha própria e as abas do grupo selecionado aparecem na linha seguinte.",
+    tabOverflowScope: "Escopo da lista de abas",
+    tabOverflowScopeDescription:
+      "Aplica-se apenas à barra de abas agrupada em duas linhas: quais abas a lista mostra — o grupo selecionado, o grupo selecionado mais as abas SQL (exceto procedimentos, funções, gatilhos, eventos e outro SQL de objetos de banco abertos por Editar objeto em outros grupos), o grupo selecionado mais todas as abas de consulta ou todas as abas do painel.",
+    tabOverflowScopeGroup: "Grupo",
+    tabOverflowScopeGroupAndSql: "Grupo & SQL",
+    tabOverflowScopeGroupAndQuery: "Grupo & Consulta",
+    tabOverflowScopeAll: "Todas",
     linuxFloatingFrame: "Efeito de transparência da janela",
     linuxFloatingFrameDescription: "Ativa automaticamente bordas transparentes em desktops compatíveis. Pode ser desativado se a janela piscar; entra em vigor após aplicar e reiniciar o DBX. As configurações de variáveis de ambiente têm prioridade.",
     shortcutExecuteAllSql: "Executar todo o SQL",

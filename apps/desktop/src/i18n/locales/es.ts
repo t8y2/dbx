@@ -11910,6 +11910,13 @@ export default withEnglishFallback({
     tabGroupRowsSingle: "Una fila",
     tabGroupRowsTwoRow: "Dos filas (grupos en su propia fila)",
     tabGroupRowsDescription: "Solo se aplica a una barra de pestañas superior o inferior con la agrupación activada: los grupos ocupan su propia fila y las pestañas del grupo seleccionado aparecen en la fila siguiente.",
+    tabOverflowScope: "Alcance de la lista de pestañas",
+    tabOverflowScopeDescription:
+      "Solo se aplica a la barra de pestañas agrupada en dos filas: qué pestañas muestra la lista — el grupo seleccionado, el grupo seleccionado más las pestañas SQL (excepto procedimientos, funciones, disparadores, eventos y otro SQL de objetos de base de datos abiertos con Editar objeto en otros grupos), el grupo seleccionado más todas las pestañas de consulta o todas las pestañas del panel.",
+    tabOverflowScopeGroup: "Grupo",
+    tabOverflowScopeGroupAndSql: "Grupo & SQL",
+    tabOverflowScopeGroupAndQuery: "Grupo & Consulta",
+    tabOverflowScopeAll: "Todas",
     linuxFloatingFrame: "Efecto de transparencia de ventana",
     linuxFloatingFrameDescription: "Habilita automáticamente bordes transparentes en escritorios compatibles. Si la ventana parpadea, se puede desactivar; surte efecto tras aplicar y reiniciar DBX. La configuración de las variables de entorno tiene prioridad.",
     shortcutExecuteAllSql: "Ejecutar todo el SQL",

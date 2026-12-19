@@ -4364,9 +4364,8 @@ async fn list_tables_filtered_by_kind(
     let offset_param = offset.and_then(|value| i64::try_from(value).ok()).unwrap_or(0);
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
-        &[(&schema, Type::VARCHAR), (&filter_pattern, Type::VARCHAR), (&fuzzy_filter_pattern, Type::VARCHAR)];
-    if page_table_roots && filter.is_empty() {
+    let has_filter = !filter.is_empty();
+    if page_table_roots && !has_filter {
         if let Some(limit) = limit_param {
             let roots_sql = postgres_table_roots_page_sql(limit, offset_param, table_objects_only);
             // The roots query only takes the schema: PostgreSQL rejects a bind
@@ -4390,14 +4389,22 @@ async fn list_tables_filtered_by_kind(
             return Ok(tables);
         }
     }
-    let sql = if table_objects_only {
-        postgres_table_objects_sql(limit_param, offset_param)
-    } else {
-        postgres_tables_sql(limit_param, offset_param)
+    let sql = match (table_objects_only, has_filter) {
+        (true, true) => postgres_table_objects_sql(limit_param, offset_param),
+        (true, false) => postgres_table_objects_sql_unfiltered(limit_param, offset_param),
+        (false, true) => postgres_tables_sql(limit_param, offset_param),
+        (false, false) => postgres_tables_sql_unfiltered(limit_param, offset_param),
     };
     // The pagination literals make this SQL vary by page. Use an unnamed typed
     // query so each load stays one round trip without growing the statement cache.
-    let rows = client.query_typed(&sql, params).await.map_err(pg_error_to_string_plain)?;
+    let rows = if has_filter {
+        let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+            &[(&schema, Type::VARCHAR), (&filter_pattern, Type::VARCHAR), (&fuzzy_filter_pattern, Type::VARCHAR)];
+        client.query_typed(&sql, params).await.map_err(pg_error_to_string_plain)?
+    } else {
+        let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 1] = [(&schema, Type::VARCHAR)];
+        client.query_typed(&sql, &params).await.map_err(pg_error_to_string_plain)?
+    };
 
     Ok(rows.iter().map(postgres_table_info_from_row).collect())
 }
@@ -4443,7 +4450,7 @@ async fn completion_assistant_search_inner(
             client,
             "SELECT nspname FROM pg_catalog.pg_namespace \
              WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema' \
-               AND ($1 = '%%' OR nspname ILIKE $1 ESCAPE '~') \
+               AND ($1 = '%%' OR LOWER(nspname) LIKE LOWER($1) ESCAPE '~') \
              ORDER BY nspname LIMIT $2",
             &[&pattern, &(limit as i64)],
         )
@@ -4658,7 +4665,7 @@ fn postgres_completion_tables_sql() -> &'static str {
                 OR $5::bool AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' \
                    AND pg_catalog.has_schema_privilege(n.oid, 'USAGE'))) \
        AND c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
-       AND ($2 = '%%' OR c.relname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(c.relname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY c.relname LIMIT $4"
 }
 
@@ -4670,7 +4677,7 @@ fn postgres_completion_routines_sql(has_proc_prokind: bool) -> &'static str {
      FROM pg_catalog.pg_proc p \
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
      WHERE n.nspname = $1 AND p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
-       AND ($2 = '%%' OR p.proname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(p.proname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY p.proname LIMIT $4";
     }
 
@@ -4680,7 +4687,7 @@ fn postgres_completion_routines_sql(has_proc_prokind: bool) -> &'static str {
      FROM pg_catalog.pg_proc p \
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
      WHERE n.nspname = $1 \
-       AND ($2 = '%%' OR p.proname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(p.proname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY p.proname LIMIT $3"
 }
 
@@ -4704,7 +4711,7 @@ fn opengauss_completion_packages_sql() -> &'static str {
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pkgnamespace \
      WHERE n.nspname = $1 \
        AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname = current_database() AND d.datcompatibility::text = 'A') \
-       AND ($2 = '%%' OR p.pkgname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(p.pkgname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY p.pkgname LIMIT $3"
 }
 
@@ -4720,7 +4727,7 @@ fn postgres_completion_sequences_sql() -> &'static str {
                 THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE') \
                 ELSE FALSE END \
        AND ($2 = '%%' OR CASE WHEN $3 THEN c.relname LIKE $2 ESCAPE '~' \
-                              ELSE c.relname ILIKE $2 ESCAPE '~' END) \
+                              ELSE LOWER(c.relname) LIKE LOWER($2) ESCAPE '~' END) \
      ORDER BY c.relname LIMIT $4"
 }
 
@@ -4730,7 +4737,7 @@ fn postgres_completion_columns_sql() -> &'static str {
      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
-       AND ($3 = '%%' OR a.attname ILIKE $3 ESCAPE '~') \
+       AND ($3 = '%%' OR LOWER(a.attname) LIKE LOWER($3) ESCAPE '~') \
      ORDER BY a.attnum LIMIT $4"
 }
 
@@ -7104,11 +7111,19 @@ fn postgres_table_comment_sql() -> &'static str {
 }
 
 fn postgres_tables_sql(limit: Option<i64>, offset: i64) -> String {
-    postgres_tables_sql_with_kind(limit, offset, false)
+    postgres_tables_sql_with_kind(limit, offset, false, true)
+}
+
+fn postgres_tables_sql_unfiltered(limit: Option<i64>, offset: i64) -> String {
+    postgres_tables_sql_with_kind(limit, offset, false, false)
 }
 
 fn postgres_table_objects_sql(limit: Option<i64>, offset: i64) -> String {
-    postgres_tables_sql_with_kind(limit, offset, true)
+    postgres_tables_sql_with_kind(limit, offset, true, true)
+}
+
+fn postgres_table_objects_sql_unfiltered(limit: Option<i64>, offset: i64) -> String {
+    postgres_tables_sql_with_kind(limit, offset, true, false)
 }
 
 /// Sidebar table paging counts top-level relations, not every relation in the
@@ -7190,17 +7205,32 @@ fn postgres_partition_descendants_sql(table_objects_only: bool) -> String {
     )
 }
 
-fn postgres_tables_sql_with_kind(limit: Option<i64>, offset: i64, table_objects_only: bool) -> String {
+fn postgres_tables_sql_with_kind(
+    limit: Option<i64>,
+    offset: i64,
+    table_objects_only: bool,
+    has_filter: bool,
+) -> String {
     // PostgreSQL-compatible servers do not agree on the inferred wire types
     // or accepted expression grammar for LIMIT/OFFSET parameters. These values
     // originate as usize and are converted to non-negative i64 literals.
-    // Omitting an explicit ESCAPE keeps compatibility with servers that expose
-    // only two-argument ILIKE; bound patterns use the default backslash escape.
+    // Case-insensitive matching uses LOWER(...) LIKE LOWER(...) instead of
+    // ILIKE, which GaussDB M-compatibility mode rejects at parse time. Omitting
+    // an explicit ESCAPE keeps compatibility with servers that only accept
+    // two-argument LIKE; bound patterns use the default backslash escape.
+    // When no search text is present the predicate is omitted entirely so the
+    // unfiltered listing does not touch case-folding functions at all.
     let pagination = match limit {
         Some(limit) => format!("LIMIT {limit} OFFSET {offset}"),
         None => format!("OFFSET {offset}"),
     };
     let relation_kinds = if table_objects_only { "'r','f','p'" } else { "'r','v','m','f','p'" };
+    let filter_clause = if has_filter {
+        "AND ($2 = '%%' OR LOWER(c.relname) LIKE LOWER($2) OR ($3 <> '' AND LOWER(c.relname) LIKE LOWER($3))) \
+         "
+    } else {
+        ""
+    };
     format!(
         "SELECT c.relname AS table_name, \
          CASE c.relkind WHEN 'r' THEN 'BASE TABLE' WHEN 'v' THEN 'VIEW' \
@@ -7215,8 +7245,7 @@ fn postgres_tables_sql_with_kind(limit: Option<i64>, offset: i64, table_objects_
          LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
          LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
          WHERE n.nspname = $1 AND c.relkind IN ({relation_kinds}) \
-           AND ($2 = '%%' OR c.relname ILIKE $2 OR ($3 <> '' AND c.relname ILIKE $3)) \
-         ORDER BY CASE WHEN pc.relkind = 'p' THEN 1 ELSE 0 END, c.relname \
+         {filter_clause}ORDER BY CASE WHEN pc.relkind = 'p' THEN 1 ELSE 0 END, c.relname \
          {pagination}"
     )
 }
@@ -8262,7 +8291,7 @@ fn opengauss_package_members_sql() -> &'static str {
      WHERE f.propackageid = $1 \
        AND f.prokind IN ('f','p','v','b','i') \
        AND COALESCE(f.proisprivate, false) = false \
-       AND ($2 = '%%' OR f.proname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(f.proname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY f.proname, f.oid LIMIT $3"
 }
 
@@ -20112,9 +20141,9 @@ cat >&3"#,
     #[test]
     fn postgres_tables_sql_uses_literal_pagination_without_escape_clause() {
         let paged_sql = postgres_tables_sql(Some(500), 200);
-        assert!(paged_sql.contains("ILIKE $2 OR"));
+        assert!(paged_sql.contains("LOWER(c.relname) LIKE LOWER($2) OR"));
         assert!(paged_sql.contains("$3 <> ''"));
-        assert!(paged_sql.contains("ILIKE $3"));
+        assert!(paged_sql.contains("LOWER(c.relname) LIKE LOWER($3)"));
         assert!(!paged_sql.contains("ESCAPE"));
         assert!(paged_sql.contains("ORDER BY CASE WHEN pc.relkind = 'p' THEN 1 ELSE 0 END, c.relname"));
         assert!(paged_sql.contains("LIMIT 500 OFFSET 200"));
@@ -20124,6 +20153,28 @@ cat >&3"#,
         let unbounded_sql = postgres_tables_sql(None, 0);
         assert!(unbounded_sql.ends_with("OFFSET 0"));
         assert!(!unbounded_sql.contains("LIMIT"));
+    }
+
+    #[test]
+    fn postgres_unfiltered_relation_sql_omits_ilike_for_m_compatibility() {
+        let all = postgres_tables_sql_unfiltered(None, 0);
+        assert!(!all.contains("ILIKE"), "unfiltered SQL must not parse ILIKE: {all}");
+        assert!(!all.contains("$2"), "unfiltered SQL must not bind filter params: {all}");
+        assert!(all.contains("c.relkind IN ('r','v','m','f','p')"));
+        assert!(all.ends_with("OFFSET 0"));
+
+        let objects = postgres_table_objects_sql_unfiltered(Some(101), 0);
+        assert!(!objects.contains("ILIKE"), "unfiltered SQL must not parse ILIKE: {objects}");
+        assert!(!objects.contains("$2"), "unfiltered SQL must not bind filter params: {objects}");
+        assert!(objects.contains("c.relkind IN ('r','f','p')"));
+        assert!(objects.contains("LIMIT 101 OFFSET 0"));
+
+        let filtered = postgres_tables_sql(Some(500), 0);
+        assert!(
+            filtered.contains("LOWER(c.relname) LIKE LOWER($2)"),
+            "search keeps the case-insensitive filter without parsing ILIKE: {filtered}"
+        );
+        assert!(!filtered.contains("ILIKE"), "filtered SQL must not parse ILIKE: {filtered}");
     }
 
     #[test]
@@ -20144,12 +20195,12 @@ cat >&3"#,
             postgres_completion_candidate_kind("MATERIALIZED_VIEW"),
             CompletionAssistantCandidateKind::MaterializedView
         );
-        assert!(postgres_completion_tables_sql().contains("c.relname ILIKE $2 ESCAPE '~'"));
+        assert!(postgres_completion_tables_sql().contains("LOWER(c.relname) LIKE LOWER($2) ESCAPE '~'"));
         assert!(postgres_completion_tables_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
         assert!(postgres_completion_tables_sql().contains("c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[])"));
         assert!(postgres_completion_tables_sql().contains("WHEN 'm' THEN 'MATERIALIZED_VIEW'"));
         assert!(postgres_completion_tables_sql().contains("ORDER BY c.relname LIMIT $4"));
-        assert!(postgres_completion_routines_sql(true).contains("p.proname ILIKE $2 ESCAPE '~'"));
+        assert!(postgres_completion_routines_sql(true).contains("LOWER(p.proname) LIKE LOWER($2) ESCAPE '~'"));
         assert!(
             postgres_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
         );
@@ -20167,9 +20218,9 @@ cat >&3"#,
         assert!(postgres_completion_sequences_sql()
             .contains("THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE')"));
         assert!(postgres_completion_sequences_sql().contains("CASE WHEN $3 THEN c.relname LIKE $2 ESCAPE '~'"));
-        assert!(postgres_completion_sequences_sql().contains("ELSE c.relname ILIKE $2 ESCAPE '~' END"));
+        assert!(postgres_completion_sequences_sql().contains("ELSE LOWER(c.relname) LIKE LOWER($2) ESCAPE '~' END"));
         assert!(postgres_completion_sequences_sql().contains("ORDER BY c.relname LIMIT $4"));
-        assert!(postgres_completion_columns_sql().contains("a.attname ILIKE $3 ESCAPE '~'"));
+        assert!(postgres_completion_columns_sql().contains("LOWER(a.attname) LIKE LOWER($3) ESCAPE '~'"));
         assert!(postgres_visible_table_schema_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
     }
 
@@ -20178,7 +20229,7 @@ cat >&3"#,
         let sql = opengauss_completion_packages_sql();
         assert!(sql.contains("FROM pg_catalog.gs_package"));
         assert!(sql.contains("d.datcompatibility::text = 'A'"));
-        assert!(sql.contains("p.pkgname ILIKE $2 ESCAPE '~'"));
+        assert!(sql.contains("LOWER(p.pkgname) LIKE LOWER($2) ESCAPE '~'"));
         assert!(sql.contains("ORDER BY p.pkgname LIMIT $3"));
     }
 
@@ -20193,7 +20244,7 @@ cat >&3"#,
             assert!(sql.contains("COALESCE(p.proisprivate, false) = false"));
             assert!(sql.contains("WHERE n.nspname = $1"));
             // The prefix mask still applies before the LIMIT.
-            assert!(sql.contains("$2 = '%%' OR p.proname ILIKE $2 ESCAPE '~'"));
+            assert!(sql.contains("$2 = '%%' OR LOWER(p.proname) LIKE LOWER($2) ESCAPE '~'"));
         }
         assert!(
             opengauss_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")

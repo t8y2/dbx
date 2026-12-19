@@ -12686,7 +12686,8 @@ async fn get_table_ddl_once(
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
             match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
-                Err(_) => pg_ddl_for_options(p, schema, table, options.include_partitions).await,
+                Err(_) if options.include_partitions => pg_ddl_with_partitions(p, schema, table).await,
+                Err(_) => pg_ddl_compat_first(p, schema, table).await,
             }
         }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_questdb_config) => {
@@ -18612,6 +18613,153 @@ mod ddl_tests {
     }
 
     #[test]
+    fn opengauss_table_ddl_appends_missing_table_and_column_comments() {
+        let ddl = "SET search_path = public;\nCREATE TABLE \"public\".\"orders\" (\n  \"id\" integer NOT NULL,\n  \"title\" varchar(64)\n)\nWITH (orientation=row, compression=no);";
+        let mut id = column("id", "integer");
+        id.is_nullable = false;
+        id.is_primary_key = true;
+        id.comment = Some("owner's 主键".to_string());
+        let mut title = column("title", "varchar(64)");
+        title.comment = Some("   ".to_string());
+        let columns = vec![id, title];
+
+        let enriched =
+            append_opengauss_missing_comments_to_ddl(ddl, "public", "orders", Some("table's 订单表"), &columns);
+
+        assert_eq!(
+            enriched,
+            format!(
+                "{ddl}\nCOMMENT ON TABLE \"public\".\"orders\" IS 'table''s 订单表';\nCOMMENT ON COLUMN \"public\".\"orders\".\"id\" IS 'owner''s 主键';"
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_does_not_duplicate_existing_or_inline_comments() {
+        let with_comment_on = concat!(
+            "SET search_path = public;\n",
+            "CREATE TABLE \"public\".\"orders\" (\"id\" integer);\n",
+            "COMMENT ON TABLE \"public\".\"orders\" IS '已有表注释';\n",
+            "COMMENT ON COLUMN \"public\".\"orders\".\"id\" IS '已有列注释';"
+        );
+        let with_inline_comments = concat!(
+            "CREATE TABLE \"public\".\"orders\" (\n",
+            "  \"id\" integer COMMENT '内联列注释'\n",
+            ") COMMENT = '内联表注释';"
+        );
+        let mut id = column("id", "integer");
+        id.comment = Some("目录列注释".to_string());
+        let columns = vec![id];
+
+        assert_eq!(
+            append_opengauss_missing_comments_to_ddl(with_comment_on, "public", "orders", Some("目录表注释"), &columns),
+            with_comment_on
+        );
+        assert_eq!(
+            append_opengauss_missing_comments_to_ddl(
+                with_inline_comments,
+                "public",
+                "orders",
+                Some("目录表注释"),
+                &columns
+            ),
+            with_inline_comments
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_appends_only_the_missing_comment_kind_and_ignores_comment_literals() {
+        let table_comment_only = concat!(
+            "CREATE TABLE \"public\".\"notes\" (\n",
+            "  comment text DEFAULT 'COMMENT ON COLUMN \"public\".\"notes\".\"comment\" IS ''fake'''\n",
+            ");\n",
+            "-- COMMENT ON COLUMN \"public\".\"notes\".\"comment\" IS 'commented out';\n",
+            "COMMENT ON TABLE \"public\".\"notes\" IS '已有表注释';"
+        );
+        let mut col = column("comment", "text");
+        col.comment = Some("真实列注释".to_string());
+        let columns = vec![col];
+
+        let enriched = append_opengauss_missing_comments_to_ddl(
+            table_comment_only,
+            "public",
+            "notes",
+            Some("不应重复的表注释"),
+            &columns,
+        );
+
+        assert_eq!(enriched.matches("COMMENT ON TABLE").count(), 1, "{enriched}");
+        assert!(
+            enriched.ends_with("\nCOMMENT ON COLUMN \"public\".\"notes\".\"comment\" IS '真实列注释';"),
+            "{enriched}"
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_merges_partial_column_comments_by_qualified_name() {
+        let ddl = r#"SET search_path = "app.prod";
+CREATE TABLE "app.prod"."Order" ("Case" numeric(5,2), "case" text, "a.b" text, "it""s" text)
+WITH (orientation=row, compression=no);
+COMMENT ON COLUMN "app.prod"."Order"."Case" IS 'keep';
+COMMENT ON COLUMN "Order"."it""s" IS 'keep this too';
+COMMENT ON COLUMN other."Order"."case" IS 'other schema';
+COMMENT ON TABLE "app.prod".other IS 'other table';"#;
+        let columns = ["Case", "case", "a.b", "it\"s"].map(|name| {
+            let mut col = column(name, "text");
+            col.comment = Some(format!("catalog {name}"));
+            col
+        });
+        let result = append_opengauss_missing_comments_to_ddl(ddl, "app.prod", "Order", Some("orders"), &columns);
+        assert_eq!(
+            result,
+            format!(
+                r#"{ddl}
+COMMENT ON TABLE "app.prod"."Order" IS 'orders';
+COMMENT ON COLUMN "app.prod"."Order"."case" IS 'catalog case';
+COMMENT ON COLUMN "app.prod"."Order"."a.b" IS 'catalog a.b';"#
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_tracks_inline_comments_across_nested_defaults_and_quoted_identifiers() {
+        let ddl = r#"CREATE TABLE IF NOT EXISTS `app`.`orders` (
+  `my``key` numeric(8, 2) COMMENT 'first',
+  `a.b` text DEFAULT 'COMMENT text',
+  LABEL text COMMENT = 'third'
+) COMMENT='orders';"#;
+        let columns = ["my`key", "a.b", "label"].map(|name| {
+            let mut col = column(name, "text");
+            col.comment = Some("catalog".into());
+            col
+        });
+        let result = append_opengauss_missing_comments_to_ddl(ddl, "app", "orders", Some("other"), &columns);
+        assert_eq!(
+            result,
+            format!(
+                r#"{ddl}
+COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_foreign_table_ddl_uses_foreign_table_comment_syntax_and_unqualified_fallback() {
+        let foreign_ddl = "CREATE FOREIGN TABLE \"ext_orders\" (\n  \"id\" integer\n) SERVER fs_srv";
+        let mut id = column("id", "integer");
+        id.comment = Some("外表主键".to_string());
+        let columns = vec![id];
+
+        let enriched =
+            append_opengauss_missing_comments_to_ddl(foreign_ddl, "", "ext_orders", Some("外部表说明"), &columns);
+
+        assert_eq!(
+            enriched,
+            "CREATE FOREIGN TABLE \"ext_orders\" (\n  \"id\" integer\n) SERVER fs_srv;\nCOMMENT ON FOREIGN TABLE \"ext_orders\" IS '外部表说明';\nCOMMENT ON COLUMN \"ext_orders\".\"id\" IS '外表主键';"
+        );
+    }
+
+    #[test]
     fn mysql_display_ddl_gets_statement_terminator() {
         let ddl = "CREATE TABLE `users` (\n  `id` int NOT NULL\n) ENGINE=InnoDB";
 
@@ -19346,10 +19494,33 @@ macro_rules! postgres_metadata_batch {
 /// duplicate every partition's `CREATE TABLE` (once from the parent's DDL,
 /// once from the caller's own loop over that same child relation).
 pub async fn pg_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
+    pg_ddl_with_column_tier(pool, schema, table, false).await
+}
+
+pub(in crate::schema) async fn pg_ddl_compat_first(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+) -> Result<String, String> {
+    pg_ddl_with_column_tier(pool, schema, table, true).await
+}
+
+async fn pg_ddl_with_column_tier(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    compat_first: bool,
+) -> Result<String, String> {
     let (columns, indexes, fkeys, constraints, table_comment, partition_info, trigger_definitions, check_constraints) =
         postgres_metadata_batch!(
             pool,
-            ("columns", db::postgres::get_columns(pool, schema, table)),
+            ("columns", async {
+                if compat_first {
+                    db::postgres::get_columns_compat_first(pool, schema, table).await
+                } else {
+                    db::postgres::get_columns(pool, schema, table).await
+                }
+            }),
             ("indexes", db::postgres::list_indexes(pool, schema, table)),
             ("foreign keys", db::postgres::list_foreign_keys(pool, schema, table)),
             ("constraints", db::postgres::list_constraints(pool, schema, table)),
@@ -19800,7 +19971,8 @@ fn append_postgres_grant_statement(
 }
 
 pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
-    let (ddl, trigger_definitions) = tokio::try_join!(
+    let (ddl, trigger_definitions) = postgres_metadata_batch!(
+        pool,
         async { first_string_cell(db::postgres::execute_query(pool, &opengauss_table_ddl_sql(schema, table)).await?) },
         db::postgres::list_trigger_definitions(pool, schema, table),
     )?;
@@ -19809,7 +19981,228 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
     // this DDL: every consumer (transfer table creation, export, UI display)
     // must receive executable SQL, not the raw pg_get_tabledef output.
     let ddl = normalize_opengauss_table_ddl_comments(&ddl);
+    // Some openGauss-derived kernels (e.g. PanWeiDB or older openGauss builds)
+    // return CREATE TABLE from pg_get_tabledef without COMMENT ON statements.
+    // Query only the missing comment metadata and fall back cleanly if catalog
+    // access is restricted so DDL viewing never breaks.
+    let presence = opengauss_ddl_comment_presence(&ddl, schema, table);
+    let table_comment = if presence.has_table_comment {
+        None
+    } else {
+        db::postgres::get_table_comment(pool, schema, table).await.ok().flatten()
+    };
+    let columns = if !presence.declared.is_empty() && presence.declared.is_subset(&presence.commented) {
+        Vec::new()
+    } else {
+        db::postgres::get_columns_compat_first(pool, schema, table).await.unwrap_or_default()
+    };
+    let ddl = append_opengauss_missing_comments_with_presence(
+        &ddl,
+        presence,
+        schema,
+        table,
+        table_comment.as_deref(),
+        &columns,
+    );
     Ok(append_opengauss_trigger_definitions(ddl, &trigger_definitions))
+}
+
+#[derive(Default)]
+struct OpengaussDdlCommentPresence {
+    has_table_comment: bool,
+    declared: HashSet<String>,
+    commented: HashSet<String>,
+    is_foreign_table: bool,
+}
+
+fn opengauss_ddl_comment_presence(ddl: &str, schema: &str, table: &str) -> OpengaussDdlCommentPresence {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    fn keyword(token: Option<&Token>, expected: &str) -> bool {
+        matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(expected))
+    }
+
+    fn identifier(token: Option<&Token>) -> Option<String> {
+        let Token::Word(word) = token? else { return None };
+        Some(if word.quote_style.is_some() { word.value.clone() } else { word.value.to_ascii_lowercase() })
+    }
+
+    fn qualified_name(tokens: &[Token], cursor: &mut usize) -> Vec<String> {
+        let mut names = Vec::new();
+        while let Some(name) = identifier(tokens.get(*cursor)) {
+            names.push(name);
+            *cursor += 1;
+            if tokens.get(*cursor) != Some(&Token::Period) {
+                break;
+            }
+            *cursor += 1;
+        }
+        names
+    }
+
+    fn inline_comment(tokens: &[Token], index: usize) -> bool {
+        if !keyword(tokens.get(index), "COMMENT") {
+            return false;
+        }
+        let literal = index + if tokens.get(index + 1) == Some(&Token::Eq) { 2 } else { 1 };
+        matches!(
+            tokens.get(literal),
+            Some(
+                Token::SingleQuotedString(_)
+                    | Token::EscapedStringLiteral(_)
+                    | Token::NationalStringLiteral(_)
+                    | Token::DollarQuotedString(_)
+            )
+        )
+    }
+
+    let matches_table = |names: &[String]| match names {
+        [name] => name == table,
+        [owner, name] => name == table && (schema.is_empty() || owner == schema),
+        _ => false,
+    };
+    let mut presence = OpengaussDdlCommentPresence::default();
+    // Vendor CREATE TABLE tails are not portable ASTs. Retain quoted dots,
+    // case, and both identifier styles when matching the catalog names.
+    for statement in crate::sql::split_sql_statements_for_database(ddl, DatabaseType::OpenGauss) {
+        let Ok(mut tokens) = Tokenizer::new(&GenericDialect {}, &statement).tokenize() else { continue };
+        tokens.retain(|token| !matches!(token, Token::Whitespace(_)));
+        if keyword(tokens.first(), "COMMENT") && keyword(tokens.get(1), "ON") {
+            let mut cursor = 2;
+            if keyword(tokens.get(cursor), "FOREIGN") {
+                cursor += 1;
+            }
+            let column = keyword(tokens.get(cursor), "COLUMN");
+            if !column && !keyword(tokens.get(cursor), "TABLE") {
+                continue;
+            }
+            cursor += 1;
+            let mut names = qualified_name(&tokens, &mut cursor);
+            if !keyword(tokens.get(cursor), "IS") {
+                continue;
+            }
+            if column {
+                if let Some(name) = names.pop().filter(|_| matches_table(&names)) {
+                    presence.commented.insert(name);
+                }
+            } else if matches_table(&names) {
+                presence.has_table_comment = true;
+            }
+            continue;
+        }
+        if !keyword(tokens.first(), "CREATE") {
+            continue;
+        }
+        let mut cursor = 1;
+        let mut foreign = false;
+        while ["OR", "REPLACE", "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL", "PARTITIONED", "FOREIGN"]
+            .iter()
+            .any(|modifier| keyword(tokens.get(cursor), modifier))
+        {
+            foreign |= keyword(tokens.get(cursor), "FOREIGN");
+            cursor += 1;
+        }
+        if !keyword(tokens.get(cursor), "TABLE") {
+            continue;
+        }
+        cursor += 1;
+        if keyword(tokens.get(cursor), "IF")
+            && keyword(tokens.get(cursor + 1), "NOT")
+            && keyword(tokens.get(cursor + 2), "EXISTS")
+        {
+            cursor += 3;
+        }
+        if !matches_table(&qualified_name(&tokens, &mut cursor)) {
+            continue;
+        }
+        presence.is_foreign_table = foreign;
+        if tokens.get(cursor) != Some(&Token::LParen) {
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut field_start = cursor + 1;
+        for (index, token) in tokens.iter().enumerate().skip(field_start) {
+            match token {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+                Token::Comma if depth == 1 => field_start = index + 1,
+                _ if depth == 1 && index == field_start => {
+                    if let Some(name) = identifier(Some(token)) {
+                        presence.declared.insert(name);
+                    }
+                }
+                _ if depth == 1 && inline_comment(&tokens, index) => {
+                    if let Some(name) = identifier(tokens.get(field_start)) {
+                        presence.commented.insert(name);
+                    }
+                }
+                _ if depth == 0 && inline_comment(&tokens, index) => presence.has_table_comment = true,
+                _ => {}
+            }
+        }
+    }
+    presence
+}
+
+#[cfg(test)]
+fn append_opengauss_missing_comments_to_ddl(
+    ddl: &str,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
+    let presence = opengauss_ddl_comment_presence(ddl, schema, table);
+    append_opengauss_missing_comments_with_presence(ddl, presence, schema, table, table_comment, columns)
+}
+
+fn append_opengauss_missing_comments_with_presence(
+    ddl: &str,
+    presence: OpengaussDdlCommentPresence,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
+    if ddl.trim().is_empty() {
+        return ddl.to_string();
+    }
+    let table_ref =
+        if schema.trim().is_empty() { pg_ident(table) } else { format!("{}.{}", pg_ident(schema), pg_ident(table)) };
+
+    let mut extra = Vec::new();
+    if !presence.has_table_comment {
+        if let Some(comment) = table_comment.filter(|comment| !comment.trim().is_empty()) {
+            let target_kind = if presence.is_foreign_table { "FOREIGN TABLE" } else { "TABLE" };
+            extra.push(format!("COMMENT ON {target_kind} {table_ref} IS {};", sql_string(comment)));
+        }
+    }
+    for column in columns {
+        if !presence.commented.contains(&column.name) {
+            if let Some(comment) = column.comment.as_deref().filter(|comment| !comment.trim().is_empty()) {
+                extra.push(format!(
+                    "COMMENT ON COLUMN {table_ref}.{} IS {};",
+                    pg_ident(&column.name),
+                    sql_string(comment)
+                ));
+            }
+        }
+    }
+
+    if extra.is_empty() {
+        return ddl.to_string();
+    }
+
+    let mut result = ddl.trim_end().to_string();
+    if !result.ends_with(';') {
+        result.push(';');
+    }
+    for statement in extra {
+        result.push('\n');
+        result.push_str(&statement);
+    }
+    result
 }
 
 pub fn opengauss_table_ddl_sql(schema: &str, table: &str) -> String {

@@ -71,4 +71,34 @@ class DdlBuilderDefaultTest {
         Assertions.assertFalse(ddl.contains("USING SEARCH"), "Spanner has no CREATE INDEX ... USING clause: " + ddl);
         Assertions.assertTrue(ddl.contains("CREATE UNIQUE INDEX \"idx_unique\""), ddl);
     }
+
+    @Test
+    void inlineCommentsRenderMySqlStyleClausesWithoutCommentOnStatements() {
+        ColumnInfo id = new ColumnInfo("id", "INT", false, null, true, null, "order's 主键", null, null, null);
+        ColumnInfo note = new ColumnInfo("note", "VARCHAR", true, null, false, null, "   ", null, null, 64);
+
+        String ddl = DdlBuilder.buildTableDdl(
+            "app`db",
+            "orders`tab",
+            List.of(id, note),
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            true,
+            "table's 注释",
+            false,
+            true
+        );
+
+        Assertions.assertEquals(
+            "CREATE TABLE `app``db`.`orders``tab` (\n"
+                + "  `id` INT NOT NULL COMMENT 'order''s 主键',\n"
+                + "  `note` VARCHAR(64),\n"
+                + "  PRIMARY KEY (`id`)\n"
+                + ") COMMENT='table''s 注释';\n",
+            ddl
+        );
+        Assertions.assertFalse(ddl.contains("COMMENT ON"), ddl);
+    }
 }

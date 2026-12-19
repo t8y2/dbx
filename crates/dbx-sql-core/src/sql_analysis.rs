@@ -310,13 +310,41 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
     Ok(analysis)
 }
 
+/// sqlparser treats every CUBE/ROLLUP at the start of a grouping item as an
+/// operator, even without '('. Keep bare column names and their original spans
+/// intact, without changing legacy WITH ROLLUP or function calls.
+fn tokenize_grouping_sql(sql: &str, dialect: &dyn Dialect) -> Result<Vec<TokenWithSpan>, ParserError> {
+    let mut tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
+    if dialect.supports_group_by_expr() {
+        let mut item_start = false;
+        for index in 0..tokens.len() {
+            if matches!(tokens[index].token, Token::Whitespace(_)) {
+                continue;
+            }
+            let keyword = unquoted_token_keyword(&tokens[index]);
+            if item_start
+                && matches!(keyword, Some(Keyword::CUBE | Keyword::ROLLUP))
+                && !next_significant_token_index(&tokens, index + 1)
+                    .is_some_and(|next| matches!(tokens[next].token, Token::LParen))
+            {
+                if let Token::Word(word) = &mut tokens[index].token {
+                    word.keyword = Keyword::NoKeyword;
+                }
+            }
+            item_start = keyword == Some(Keyword::BY) || matches!(tokens[index].token, Token::Comma);
+        }
+    }
+    Ok(tokens)
+}
+
 /// Recover MySQL syntax gaps after normal parsing fails. Keep original token
 /// spans so diagnostics still point into the user's unchanged SQL.
 fn parse_mysql(sql: &str, dialect: &dyn Dialect) -> Result<Vec<Statement>, ParserError> {
-    match Parser::parse_sql(dialect, sql) {
+    let tokens = tokenize_grouping_sql(sql, dialect)?;
+    match Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements() {
         Ok(statements) => Ok(statements),
         Err(original_error) => {
-            let tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
+            let tokens = tokenize_grouping_sql(sql, dialect)?;
             let mut remaining = Vec::with_capacity(tokens.len());
             let mut start = 0;
             let mut changed = false;
@@ -585,12 +613,12 @@ fn is_mysql_table_comment(tokens: &[TokenWithSpan]) -> bool {
 
 fn parse_sqlserver(sql: &str) -> Result<Vec<Statement>, ParserError> {
     let dialect = GroupingDialect(MsSqlDialect {});
-    let mut tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+    let mut tokens = tokenize_grouping_sql(sql, &dialect)?;
     normalize_sqlserver_create_proc_tokens(&mut tokens);
     match Parser::new(&dialect).with_tokens_with_locations(tokens).parse_statements() {
         Ok(statements) => Ok(statements),
         Err(error) => {
-            let mut fallback_tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+            let mut fallback_tokens = tokenize_grouping_sql(sql, &dialect)?;
             normalize_sqlserver_create_proc_tokens(&mut fallback_tokens);
             let mut changed = normalize_sqlserver_cursor_tokens(&mut fallback_tokens);
             changed |= normalize_sqlserver_alter_table_add_tokens(&mut fallback_tokens);

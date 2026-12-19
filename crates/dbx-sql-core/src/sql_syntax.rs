@@ -330,6 +330,22 @@ mod tests {
     }
 
     #[test]
+    fn grouping_operators_do_not_capture_bare_column_names() {
+        for dialect in ["sqlserver", "mssql", "doris", "starrocks"] {
+            let bare = "SELECT cube, COUNT(*) FROM t GROUP BY cube";
+            assert!(analyze_sql_syntax(bare, Some(dialect)).is_empty(), "{dialect}");
+            let mixed = "SELECT COUNT(*) FROM t GROUP BY cube, /* column */ rollup, GROUPING SETS ((a), ()), CUBE /* op */ (b), ROLLUP(c)";
+            let analysis = analyze_sql_references(mixed, Some(dialect)).unwrap();
+            let names: Vec<_> = analysis.columns.iter().map(|column| column.name.as_str()).collect();
+            assert_eq!(names, ["cube", "rollup", "a", "b", "c"], "{dialect}");
+            let broken = "SELECT COUNT(*) FROM t GROUP BY cube, ROLLUP(";
+            assert!(!analyze_sql_syntax(broken, Some(dialect)).is_empty(), "{dialect}");
+        }
+        let with_hint = "SELECT rollup FROM t GROUP BY rollup OPTION (RECOMPILE)";
+        assert!(analyze_sql_references(with_hint, Some("sqlserver")).is_ok());
+    }
+
+    #[test]
     fn grouping_expressions_collect_all_column_references() {
         let sql = "SELECT COUNT(*) FROM t GROUP BY GROUPING SETS ((a), ()), CUBE(b), ROLLUP(c)";
         let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();

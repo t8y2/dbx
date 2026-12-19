@@ -3936,6 +3936,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "REPLACE INTO 사용(키 충돌 시 기존 레코드 대체)",
     filterBuilderLikePattern: "LIKE 패턴과 일치",
     filterBuilderNotLikePattern: "LIKE 패턴과 일치하지 않음",
+    tableInfoInlineColumnComments: "열 이름과 주석을 같은 줄에 표시",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

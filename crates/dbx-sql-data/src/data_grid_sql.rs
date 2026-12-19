@@ -13006,8 +13006,8 @@ mod tests {
             "1bb9ebcf-e598-4c48-b9ea-0931cebdee97"
         );
         assert_eq!(
-            format_grid_sql_literal(&json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"), Some(DatabaseType::Cassandra), Some(&timeuuid_col)),
-            "1bb9ebcf-e598-4c48-b9ea-0931cebdee97"
+            format_grid_sql_literal(&json!("f47ac10b-58cc-11cf-a447-001122334455"), Some(DatabaseType::Cassandra), Some(&timeuuid_col)),
+            "f47ac10b-58cc-11cf-a447-001122334455"
         );
         // Non-uuid columns and malformed values stay quoted.
         assert_eq!(

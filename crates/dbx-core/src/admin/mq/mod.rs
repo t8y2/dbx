@@ -151,6 +151,18 @@ impl MqAdminRegistry {
         self.build_transient_config(mqc, None).await
     }
 
+    /// Desktop and web connection dialogs probe drafts without touching cached adapters.
+    pub async fn test_transient_config(
+        &self,
+        mqc: MqAdminConfig,
+        agent_launch: Option<AgentLaunchSpec>,
+    ) -> Result<MqClusterInfo, String> {
+        if mqc.system_kind == MqSystemKindInternal::RabbitMq && mqc.management_auth.is_some() {
+            return RabbitMqAdmin::test_endpoints(mqc, rabbitmq_launch(agent_launch)?).await;
+        }
+        self.build_transient_config(mqc, agent_launch).await?.test_connection().await
+    }
+
     pub async fn build_transient_config(
         &self,
         mqc: MqAdminConfig,
@@ -198,6 +210,13 @@ fn adapter_fingerprint(mqc: &MqAdminConfig, agent_launch: Option<&AgentLaunchSpe
     hasher.finish()
 }
 
+fn rabbitmq_launch(launch: Option<AgentLaunchSpec>) -> Result<AgentLaunchSpec, String> {
+    launch.ok_or_else(|| {
+        "RabbitMQ adapter requires an agent launch spec. The RabbitMQ agent driver is not installed or not configured."
+            .to_string()
+    })
+}
+
 async fn build_adapter(
     mqc: MqAdminConfig,
     agent_launch: Option<AgentLaunchSpec>,
@@ -221,10 +240,7 @@ async fn build_adapter(
             Ok(Arc::new(adapter))
         }
         MqSystemKindInternal::RabbitMq => {
-            let launch = agent_launch.ok_or(
-                "RabbitMQ adapter requires an agent launch spec. The RabbitMQ agent driver is not installed or not configured.",
-            )?;
-            let adapter = RabbitMqAdmin::new(mqc, launch).await?;
+            let adapter = RabbitMqAdmin::new(mqc, rabbitmq_launch(agent_launch)?).await?;
             Ok(Arc::new(adapter))
         }
     }
@@ -233,6 +249,20 @@ async fn build_adapter(
 #[cfg(test)]
 mod proxy_config_tests {
     use super::*;
+
+    #[test]
+    fn rabbitmq_management_password_rotation_invalidates_the_cached_adapter() {
+        let mut cfg: MqAdminConfig = serde_json::from_value(serde_json::json!({
+            "systemKind": "rabbitmq", "adminUrl": "",
+            "managementAuth": {"username": "viewer", "password": "first"}
+        }))
+        .unwrap();
+        let original = adapter_fingerprint(&cfg, None);
+        cfg.management_auth.as_mut().unwrap().password = "replacement".into();
+        assert_ne!(adapter_fingerprint(&cfg, None), original);
+        cfg.management_auth = None;
+        assert_ne!(adapter_fingerprint(&cfg, None), original);
+    }
 
     #[test]
     fn rocketmq_transport_changes_invalidate_adapter_fingerprint() {

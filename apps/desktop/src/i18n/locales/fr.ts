@@ -12285,6 +12285,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Colonne de clé primaire",
     dataGridNotNullColumnColor: "Colonne non nulle (NOT NULL)",
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
+    duplicateTabTitleModeNone: "Aucune distinction",
+    duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

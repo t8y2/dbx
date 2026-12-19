@@ -10615,6 +10615,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "在資料表資料頁和已解析欄位中繼資料的查詢結果中，依欄位定義為整欄著色。同時符合兩條規則時，以主鍵顏色為準。",
     dataGridPrimaryKeyColumnColor: "主鍵欄",
     dataGridNotNullColumnColor: "非空（NOT NULL）欄",
+    duplicateTabTitleModeNone: "不區分",
+    duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

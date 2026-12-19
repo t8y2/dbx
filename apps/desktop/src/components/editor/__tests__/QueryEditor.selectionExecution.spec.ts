@@ -12,6 +12,8 @@ import QueryEditor from "../QueryEditor.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
+import { __resetSavedSqlEditorPositionsForTests, createSavedSqlEditorPosition, restoreSavedSqlEditorPosition } from "@/lib/app/savedSqlEditorPosition";
 import { setActiveTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
 import type { QueryEditorProps } from "../queryEditorTypes";
 
@@ -96,6 +98,36 @@ async function switchAwayAndBack({ props, onSelectionStateChange }: Awaited<Retu
 }
 
 describe("QueryEditor component split integration", () => {
+  it.each(["SELECT :skipped;\nSELECT :kept;", "SELECT :kept;\nSELECT :skipped;"])("executes only secondary SQL after restoring a zero main caret in %s", async (modelValue) => {
+    const original = await mountEditor({ modelValue });
+    const store = useQueryStore();
+    const tabId = store.createTab("conn", "db", "reopen", "query", undefined, modelValue);
+    const start = modelValue.indexOf("SELECT :kept;");
+    original.view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.range(start + "SELECT :kept;".length, start)], 0) });
+    window.dispatchEvent(new CustomEvent("dbx:before-tab-switch", { detail: { fromTabId: original.props.tabId } }));
+    store.updateEditorSelection(tabId, original.onSelectionStateChange.mock.lastCall![0]);
+    const saved = JSON.stringify(serializeOpenTabs(store.tabs));
+    original.unmount();
+    const restored = restoreOpenTabsPayload({ tabs: JSON.parse(saved) }).tabs.find((tab) => tab.id === tabId)!;
+    const { view, onExecute } = await mountEditor({ tabId, modelValue: restored.sql, initialSelection: restored.editorSelection });
+    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "x", code: "KeyX", altKey: true, bubbles: true, cancelable: true }));
+    expect(onExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cursorPos: 0, executionScope: "selection", selectedSql: "SELECT :kept;" }));
+  });
+
+  it("restores Find as navigation when a saved file loads after the empty editor mounts", async () => {
+    const sql = "SELECT 1;\nSELECT 2;";
+    const position = createSavedSqlEditorPosition({ savedSqlId: "find", sql, selection: { anchor: 7, head: 8, automaticSearch: true } });
+    __resetSavedSqlEditorPositionsForTests([JSON.parse(JSON.stringify(position))]);
+    cleanups.push(() => __resetSavedSqlEditorPositionsForTests());
+    const { props, editor, view } = await mountEditor({ modelValue: "" });
+    Object.assign(props, { modelValue: sql, initialSelection: restoreSavedSqlEditorPosition("find", sql).selection });
+    await nextTick();
+    expect(view.state.selection.main).toMatchObject({ from: 7, to: 8 });
+    expect(editor.captureExecutionSnapshot()).toBeUndefined();
+    view.dispatch({ selection: view.state.selection, userEvent: "select.pointer" });
+    expect(editor.captureExecutionSnapshot()?.selectedSql).toBe("1");
+  });
+
   it("restores secondary ranges and an empty main caret before running the script shortcut", async () => {
     const modelValue = "SELECT :one;\nSELECT :skipped;\nSELECT :two;";
     const caret = modelValue.indexOf(":skipped");

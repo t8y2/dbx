@@ -427,6 +427,47 @@ it("merges file saves and deletes after IndexedDB is unavailable", async () => {
   expect(fallback.has("dbx-app-state-updates:saved_sql_editor_positions")).toBe(false);
 });
 
+it.each(["reopen", "save as"] as const)("persists secondary selections even when the first active caret stays at zero on %s", async (action) => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  installSharedLocalStorage();
+  const api = await import("@/lib/backend/api");
+  vi.spyOn(api, "closeClientConnectionSession").mockResolvedValue(true);
+  const { createPinia, setActivePinia } = await import("pinia");
+  const { useQueryStore } = await import("@/stores/queryStore");
+  const positions = await import("@/lib/app/savedSqlEditorPosition");
+  const { serializeOpenTabs, restoreOpenTabsPayload } = await import("@/lib/app/openTabsPersistence");
+  setActivePinia(createPinia());
+  const query = useQueryStore();
+  const sql = "SELECT 1;\nSELECT 2;";
+  const file = { id: "multi", sql, name: "multi.sql", connectionId: "sqlite", database: "main", createdAt: "", updatedAt: "" };
+  await positions.initSavedSqlEditorPositions();
+  const tabId = action === "reopen" ? query.openSavedSql(file) : query.createTab("sqlite", "main", "multi", "query", undefined, sql);
+  const main = { anchor: 0, head: 0 };
+  const selection = { ...main, ranges: [main, { anchor: 19, head: 10 }], mainIndex: 0 };
+  query.updateEditorSelection(tabId, selection);
+  if (action === "save as") query.linkSavedSql(tabId, file.id);
+  // Closing the application can flush the workspace before the separate
+  // saved-file position debounce has fired.
+  await query.flushPendingPersist();
+  expect(await api.loadSavedSqlEditorPositions()).toMatchObject([{ savedSqlId: file.id, selection }]);
+  const saved = serializeOpenTabs(query.tabs);
+  expect(saved.find((tab) => tab.id === tabId)?.sql).toBe("");
+  query.closeTab(tabId, { force: true });
+
+  positions.__resetSavedSqlEditorPositionsForTests();
+  await positions.refreshSavedSqlEditorPositions();
+  setActivePinia(createPinia());
+  const reopened = useQueryStore();
+  const restoredTab = restoreOpenTabsPayload({ tabs: saved }).tabs.find((tab) => tab.id === tabId)!;
+  reopened.tabs.push(restoredTab);
+  reopened.updateEditorSelection(tabId, main);
+  expect(reopened.openSavedSql(file)).toBe(tabId);
+  expect(reopened.tabs.find((tab) => tab.id === tabId)?.editorSelection).toEqual(selection);
+  reopened.closeTab(tabId, { force: true });
+  const newTabId = reopened.openSavedSql(file);
+  expect(reopened.tabs.find((tab) => tab.id === newTabId)?.editorSelection).toEqual(selection);
+});
+
 it("reopens a saved SQL file with folds saved by another window after startup", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   installSharedLocalStorage();

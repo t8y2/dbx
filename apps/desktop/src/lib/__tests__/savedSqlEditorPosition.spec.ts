@@ -19,6 +19,34 @@ beforeEach(() => {
 });
 
 describe("savedSqlEditorPosition", () => {
+  it("round-trips backward ranges around an empty main caret across CRLF and LF", async () => {
+    const sql = "SELECT 1;\r\nSELECT 2;\r\nSELECT 3;";
+    const main = { anchor: 13, head: 13 };
+    const selection = { ...main, ranges: [{ anchor: 0, head: 9 }, main, { anchor: 29, head: 20 }], mainIndex: 1 };
+    const position = createSavedSqlEditorPosition({ savedSqlId: "multi", sql, selection });
+    await saveSavedSqlEditorPosition(position);
+    expect(restoreSavedSqlEditorPosition("multi", sql).selection).toEqual(selection);
+    expect(restoreSavedSqlEditorPosition("multi", sql.replaceAll("\r\n", "\n")).selection).toEqual(selection);
+  });
+
+  it("keeps Find navigation separate from a manual selection of the same text", async () => {
+    const sql = "SELECT 1;";
+    const selection = { anchor: 7, head: 8, automaticSearch: true };
+    await saveSavedSqlEditorPosition(createSavedSqlEditorPosition({ savedSqlId: "find", sql, selection }));
+    expect(restoreSavedSqlEditorPosition("find", sql).selection).toEqual(selection);
+    const legacy = createSavedSqlEditorPosition({ savedSqlId: "legacy", sql, selection: { anchor: 8, head: 7 } });
+    __resetSavedSqlEditorPositionsForTests([legacy]);
+    expect(restoreSavedSqlEditorPosition("legacy", "-- hi\n" + sql).selection).toEqual({ anchor: 14, head: 13 });
+  });
+
+  it("does not select stale secondary SQL after a same-length edit outside the main anchor", async () => {
+    const sql = "SELECT 1;" + " ".repeat(200) + "SELECT 2;";
+    const main = { anchor: 2, head: 2 };
+    const selection = { ...main, ranges: [main, { anchor: sql.length - 9, head: sql.length }], mainIndex: 0 };
+    await saveSavedSqlEditorPosition(createSavedSqlEditorPosition({ savedSqlId: "changed", sql, selection }));
+    expect(restoreSavedSqlEditorPosition("changed", sql.replace("2", "3")).selection).toEqual(main);
+  });
+
   it("keeps fold offsets when line endings change and drops them when the SQL changes", () => {
     const sql = "SELECT\n  1;";
     const folds = createSavedSqlEditorFoldSnapshot(sql, [{ from: 6, to: 10 }]);

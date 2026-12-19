@@ -1,16 +1,14 @@
 import * as api from "@/lib/backend/api";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
 import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
+import type { QueryEditorSelection } from "@/types/database";
 
 export const SAVED_SQL_EDITOR_POSITIONS_STORAGE_KEY = "dbx-saved-sql-editor-positions";
 
 const MAX_SAVED_SQL_EDITOR_POSITIONS = 200;
 const ANCHOR_CONTEXT_CHARS = 80;
 
-export interface SavedSqlEditorSelection {
-  anchor: number;
-  head: number;
-}
+export type SavedSqlEditorSelection = QueryEditorSelection;
 
 export interface SavedSqlEditorViewport {
   scrollTop: number;
@@ -30,6 +28,8 @@ export interface SavedSqlEditorFoldSnapshot {
 export interface SavedSqlEditorPosition {
   savedSqlId: string;
   selection: SavedSqlEditorSelection;
+  /** Only the primary range has a text anchor for relocation after an edit. */
+  selectionDocumentFingerprint?: string;
   viewport?: SavedSqlEditorViewport;
   folds?: SavedSqlEditorFoldSnapshot;
   anchor: {
@@ -67,11 +67,30 @@ function clampOffset(value: number, docLength: number) {
   return Math.min(Math.max(0, Math.trunc(value)), docLength);
 }
 
-function normalizeSelection(selection: SavedSqlEditorSelection | undefined, docLength: number): SavedSqlEditorSelection {
-  return {
+export function normalizeSavedSqlEditorSelection(selection: SavedSqlEditorSelection | undefined, docLength: number): SavedSqlEditorSelection {
+  const primary: SavedSqlEditorSelection = {
     anchor: clampOffset(selection?.anchor ?? selection?.head ?? 0, docLength),
     head: clampOffset(selection?.head ?? selection?.anchor ?? 0, docLength),
   };
+  if (selection?.automaticSearch === true) primary.automaticSearch = true;
+  const ranges = selection?.ranges;
+  const mainIndex = selection?.mainIndex;
+  if (!Array.isArray(ranges) || ranges.length < 2 || mainIndex === undefined || !Number.isInteger(mainIndex) || mainIndex < 0 || mainIndex >= ranges.length) return primary;
+
+  // CodeMirror stores sorted, non-overlapping ranges. Never merge malformed
+  // persisted offsets into a larger selection or silently change its owner.
+  const main = ranges[mainIndex];
+  if (main?.anchor !== primary.anchor || main.head !== primary.head) return primary;
+  let previousEnd = -1;
+  for (const range of ranges) {
+    if (!range || !Number.isInteger(range.anchor) || !Number.isInteger(range.head)) return primary;
+    const from = Math.min(range.anchor, range.head);
+    const to = Math.max(range.anchor, range.head);
+    // A caret can precede a non-empty range starting at the same offset.
+    if (from < 0 || to > docLength || from < previousEnd || (from === previousEnd && from === to)) return primary;
+    previousEnd = to;
+  }
+  return { ...primary, ranges: ranges.map(({ anchor, head }) => ({ anchor, head })), mainIndex };
 }
 
 function normalizeViewport(viewport: SavedSqlEditorViewport | undefined): SavedSqlEditorViewport | undefined {
@@ -252,18 +271,20 @@ function writeSavedPosition(update: SavedSqlEditorPositionsUpdate) {
 }
 
 export function createSavedSqlEditorPosition(input: { savedSqlId: string; sql: string; selection?: SavedSqlEditorSelection; viewport?: SavedSqlEditorViewport; folds?: SavedSqlEditorFoldSnapshot; now?: number }): SavedSqlEditorPosition {
-  const selection = normalizeSelection(input.selection, input.sql.length);
+  const document = savedSqlFoldDocument(input.sql);
+  const selection = normalizeSavedSqlEditorSelection(input.selection, document.length);
   const head = selection.head;
   return {
     savedSqlId: input.savedSqlId,
     selection,
+    ...(selection.ranges ? { selectionDocumentFingerprint: sqlTextFingerprint(document) } : {}),
     viewport: normalizeViewport(input.viewport),
     folds: restoreSavedSqlEditorFoldSnapshot(input.folds, input.sql),
     anchor: {
-      before: input.sql.slice(Math.max(0, head - ANCHOR_CONTEXT_CHARS), head),
-      after: input.sql.slice(head, Math.min(input.sql.length, head + ANCHOR_CONTEXT_CHARS)),
+      before: document.slice(Math.max(0, head - ANCHOR_CONTEXT_CHARS), head),
+      after: document.slice(head, Math.min(document.length, head + ANCHOR_CONTEXT_CHARS)),
       head,
-      docLength: input.sql.length,
+      docLength: document.length,
     },
     updatedAt: input.now ?? Date.now(),
   };
@@ -273,20 +294,25 @@ export function saveSavedSqlEditorPosition(position: SavedSqlEditorPosition) {
   return writeSavedPosition({ type: "save", position });
 }
 
+export function flushSavedSqlEditorPositions() {
+  return savedPositionsWrite;
+}
+
 export function restoreSavedSqlEditorPosition(savedSqlId: string, sql: string): { selection?: SavedSqlEditorSelection; viewport?: SavedSqlEditorViewport; folds?: SavedSqlEditorFoldSnapshot } {
   const position = savedPositions.find((item) => item.savedSqlId === savedSqlId);
   if (!position) return {};
 
-  const restoredHead = restoredHeadFromAnchor(position, sql);
-  const originalSelection = normalizeSelection(position.selection, position.anchor.docLength);
+  const document = savedSqlFoldDocument(sql);
+  const restoredHead = restoredHeadFromAnchor(position, document);
+  const originalSelection = normalizeSavedSqlEditorSelection(position.selection, position.anchor.docLength);
   const anchorOffsetFromHead = originalSelection.anchor - originalSelection.head;
-  const canReuseViewport = sql.length === position.anchor.docLength && restoredHead === originalSelection.head;
+  const canReuseViewport = document.length === position.anchor.docLength && restoredHead === originalSelection.head;
+  const canRestoreRanges = originalSelection.ranges && canReuseViewport && position.selectionDocumentFingerprint === sqlTextFingerprint(document);
+  const relocated: SavedSqlEditorSelection = { anchor: clampOffset(restoredHead + anchorOffsetFromHead, document.length), head: restoredHead };
+  if (originalSelection.automaticSearch) relocated.automaticSearch = true;
   return {
     folds: restoreSavedSqlEditorFoldSnapshot(position.folds, sql),
-    selection: {
-      anchor: clampOffset(restoredHead + anchorOffsetFromHead, sql.length),
-      head: restoredHead,
-    },
+    selection: canRestoreRanges ? originalSelection : relocated,
     viewport: canReuseViewport ? normalizeViewport(position.viewport) : undefined,
   };
 }

@@ -2295,7 +2295,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       tables,
       objects: completionObjects,
       columnsByTable,
-      foreignKeysByTable,
+      // Reverse JOIN suggestions need the candidate table's cached constraints,
+      // even when that table has not been typed into the query yet.
+      foreignKeysByTable: oracle && tableNameCompletion ? cachedForeignKeysByTable : foreignKeysByTable,
       schemas: schemaNames,
       translations: completionTranslations.value,
       snippets: settingsStore.editorSettings.snippets,

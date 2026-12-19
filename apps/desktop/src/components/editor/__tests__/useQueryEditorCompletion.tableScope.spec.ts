@@ -277,6 +277,21 @@ it.each(["oracle", "oceanbase-oracle"] as const)("uses the verified %s owner for
 });
 
 describe.each(["oracle", "oceanbase-oracle"] as const)("%s JOIN references", (databaseType) => {
+  it("keeps reverse JOIN suggestions when table names are loaded remotely", async () => {
+    const sql = "SELECT * FROM ORDERS o JOIN CUSTOMERS c ON ";
+    const { provide, store, currentView } = createHarness({ databaseType, dialect: "oracle", database: "DB", schema: "APP", modelValue: sql });
+    const key = { name: "FK_ORDERS", column: "BUYER", ref_schema: "APP", ref_table: "CUSTOMERS", ref_column: "CODE" };
+    store.listCompletionForeignKeys.mockImplementation(async (_connection, _database, table) => (table === "ORDERS" ? [key] : []));
+    await provide();
+    await vi.advanceTimersByTimeAsync(1);
+
+    const next = "SELECT * FROM CUSTOMERS c JOIN ORD";
+    currentView.dispatch({ changes: { from: 0, to: sql.length, insert: next }, selection: { anchor: next.length } });
+    store.listCompletionTables.mockResolvedValue([{ name: "ORDERS", schema: "APP", type: "table" }]);
+    const result = await provide();
+    expect(result?.options[0]).toMatchObject({ label: "ORDERS", detail: "related by APP.ORDERS.BUYER → CODE" });
+  });
+
   it.each([
     { target: "customers", matches: false },
     { target: "sales.customers", matches: false },

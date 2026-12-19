@@ -6812,19 +6812,21 @@ function buildForeignKeyRelatedTableItems(
 ): SqlCompletionItem[] {
   if (!foreignKeysByTable || context.referencedTables.length === 0) return [];
   const candidates = new Map<string, { table: SqlCompletionTable; detail: string }>();
+  const candidateKey = (table: SqlCompletionTable) => (isOracleCompletionDatabase(databaseType) ? JSON.stringify([table.schema, table.name]) : `${table.schema ?? ""}.${table.name}`.toLowerCase());
   for (const ref of context.referencedTables) {
     for (const [ownerKey, foreignKeys] of foreignKeysByTable.entries()) {
-      const owner = foreignKeyOwnerFromKey(ownerKey);
+      const owner = foreignKeyOwnerFromKey(ownerKey, databaseType, currentSchema);
+      if (!owner) continue;
       for (const foreignKey of foreignKeys) {
         if (referencedTableMatchesName(ref, owner.name, owner.schema, databaseType, currentSchema)) {
-          const target = findCompletionTable(tables, foreignKey.ref_table, foreignKey.ref_schema);
+          const target = findCompletionTable(tables, foreignKey.ref_table, foreignKey.ref_schema, databaseType);
           if (target && matchesTableSearch(target, context.prefix, matchMode)) {
-            candidates.set(`${target.schema ?? ""}.${target.name}`.toLowerCase(), { table: target, detail: `related by ${foreignKey.column} → ${qualifiedCompletionName(foreignKey.ref_table, foreignKey.ref_schema)}.${foreignKey.ref_column}` });
+            candidates.set(candidateKey(target), { table: target, detail: `related by ${foreignKey.column} → ${qualifiedCompletionName(foreignKey.ref_table, foreignKey.ref_schema)}.${foreignKey.ref_column}` });
           }
         } else if (referencedTableMatchesName(ref, foreignKey.ref_table, foreignKey.ref_schema, databaseType, currentSchema)) {
-          const target = findCompletionTable(tables, owner.name, owner.schema);
+          const target = findCompletionTable(tables, owner.name, owner.schema, databaseType);
           if (target && matchesTableSearch(target, context.prefix, matchMode)) {
-            candidates.set(`${target.schema ?? ""}.${target.name}`.toLowerCase(), { table: target, detail: `related by ${qualifiedCompletionName(owner.name, owner.schema)}.${foreignKey.column} → ${foreignKey.ref_column}` });
+            candidates.set(candidateKey(target), { table: target, detail: `related by ${qualifiedCompletionName(owner.name, owner.schema)}.${foreignKey.column} → ${foreignKey.ref_column}` });
           }
         }
       }
@@ -6868,7 +6870,25 @@ function buildForeignKeyRelatedTableItems(
     .sort(compareCompletionItems);
 }
 
-function foreignKeyOwnerFromKey(ownerKey: string): { name: string; schema?: string } {
+function foreignKeyOwnerFromKey(ownerKey: string, databaseType?: DatabaseType, currentSchema?: string): { name: string; schema?: string } | null {
+  if (ownerKey.startsWith("oracle:[") || ownerKey.startsWith("oceanbase-oracle:[")) {
+    if (!isOracleCompletionDatabase(databaseType) || !ownerKey.startsWith(`${databaseType}:`)) return null;
+    // The reference is a JSON array followed by the session owner. Match the
+    // suffix first so dots and delimiters inside quoted identifiers stay intact.
+    const explicitOracleOwner = databaseType === "oracle" && ownerKey.endsWith(":null");
+    const suffix = explicitOracleOwner ? ":null" : `:${JSON.stringify(currentSchema ?? null)}`;
+    if (!ownerKey.endsWith(suffix)) return null;
+    try {
+      const reference = JSON.parse(ownerKey.slice(databaseType.length + 1, -suffix.length));
+      if (!Array.isArray(reference)) return null;
+      const [schema, name] = reference;
+      if (typeof name !== "string" || (schema !== null && typeof schema !== "string")) return null;
+      if (!schema && (explicitOracleOwner || !currentSchema)) return null;
+      return { name, schema: schema ?? currentSchema };
+    } catch {
+      return null;
+    }
+  }
   const parts = ownerKey.split(".").filter(Boolean);
   const name = parts.pop() ?? ownerKey;
   const schema = parts.pop();
@@ -6879,7 +6899,12 @@ function qualifiedCompletionName(name: string, schema?: string | null): string {
   return schema ? `${schema}.${name}` : name;
 }
 
-function findCompletionTable(tables: SqlCompletionTable[], name: string, schema?: string | null): SqlCompletionTable | undefined {
+function findCompletionTable(tables: SqlCompletionTable[], name: string, schema?: string | null, databaseType?: DatabaseType): SqlCompletionTable | undefined {
+  if (isOracleCompletionDatabase(databaseType)) {
+    if (schema) return tables.find((table) => table.name === name && table.schema === schema);
+    const matches = tables.filter((table) => table.name === name);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
   const normalizedName = normalizeIdentifierPart(name);
   const normalizedSchema = schema ? normalizeIdentifierPart(schema) : undefined;
   return tables.find((table) => normalizeIdentifierPart(table.name) === normalizedName && (!normalizedSchema || !table.schema || normalizeIdentifierPart(table.schema) === normalizedSchema));
@@ -8177,7 +8202,7 @@ function lookupUnambiguousTableMetadata<T>(table: SqlCompletionReferencedTable, 
   let matchSchema: string | undefined;
   for (const [key, value] of metadataByTable.entries()) {
     const owner = foreignKeyOwnerFromKey(key);
-    if (normalizeIdentifierPart(owner.name) !== targetName) continue;
+    if (!owner || normalizeIdentifierPart(owner.name) !== targetName) continue;
     const ownerSchema = owner.schema ? normalizeIdentifierPart(owner.schema) : undefined;
     if (tableSchema && ownerSchema && ownerSchema !== tableSchema) continue;
     if (match === undefined) {

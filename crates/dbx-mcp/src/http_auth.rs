@@ -22,6 +22,7 @@ pub struct HttpAuth {
 #[derive(Clone)]
 struct HttpAuthConfig {
     token: Option<Arc<[u8]>>,
+    token_generation: u64,
     allowed_hosts: Vec<HostRule>,
     allowed_origins: HashSet<String>,
     allow_loopback_origins: bool,
@@ -50,6 +51,7 @@ impl HttpAuth {
     ) -> Result<Self, String> {
         let config = HttpAuthConfig {
             token: validate_token(token)?.map(|token| Arc::from(token.into_bytes())),
+            token_generation: 0,
             allowed_hosts: normalize_hosts(allowed_hosts)?,
             allowed_origins: normalize_origins(allowed_origins)?,
             allow_loopback_origins,
@@ -66,18 +68,27 @@ impl HttpAuth {
         allowed_hosts: impl IntoIterator<Item = String>,
         allowed_origins: impl IntoIterator<Item = String>,
     ) -> Result<(), String> {
-        let next = HttpAuthConfig {
-            token: validate_token(token)?.map(|token| Arc::from(token.into_bytes())),
-            allowed_hosts: normalize_hosts(allowed_hosts)?,
-            allowed_origins: normalize_origins(allowed_origins)?,
-            allow_loopback_origins: self
-                .config
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .allow_loopback_origins,
+        let next_token = validate_token(token)?.map(|token| Arc::from(token.into_bytes()));
+        let allowed_hosts = normalize_hosts(allowed_hosts)?;
+        let allowed_origins = normalize_origins(allowed_origins)?;
+        let mut guard = self.config.write().unwrap_or_else(|error| error.into_inner());
+        let token_generation =
+            if guard.token != next_token { guard.token_generation.wrapping_add(1) } else { guard.token_generation };
+        *guard = HttpAuthConfig {
+            token: next_token,
+            token_generation,
+            allowed_hosts,
+            allowed_origins,
+            allow_loopback_origins: guard.allow_loopback_origins,
         };
-        *self.config.write().unwrap_or_else(|error| error.into_inner()) = next;
         Ok(())
+    }
+
+    /// Monotonic counter incremented whenever the HTTP bearer token changes.
+    /// Stateful MCP query cursors record this generation so rotating or
+    /// revoking the token invalidates previously issued cursors immediately.
+    pub fn token_generation(&self) -> u64 {
+        self.config.read().unwrap_or_else(|error| error.into_inner()).token_generation
     }
 
     pub fn set_allowed_hosts(&self, allowed_hosts: impl IntoIterator<Item = String>) -> Result<(), String> {

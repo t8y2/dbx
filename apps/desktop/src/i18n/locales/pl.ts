@@ -10867,6 +10867,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Na stronie danych tabeli oraz w wynikach zapytań z rozpoznanymi metadanymi kolumn koloruj całe kolumny zgodnie z definicją kolumny. W przypadku jednoczesnego spełnienia obu reguł pierwszeństwo ma kolor klucza głównego.",
     dataGridPrimaryKeyColumnColor: "Kolumna klucza głównego",
     dataGridNotNullColumnColor: "Kolumna NOT NULL",
+    duplicateTabTitleModeNone: "Bez rozróżniania",
+    duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

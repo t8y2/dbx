@@ -1296,7 +1296,16 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
 
   return "deepLinkConnectionConfirmModeAlwaysDescription";
 });
-const duplicateTabTitleModeDescriptionKey = computed(() => (editDuplicateTabTitleMode.value === "connection" ? "duplicateTabTitleModeConnectionDescription" : "duplicateTabTitleModeOrdinalDescription"));
+const duplicateTabTitleModeDescriptionKey = computed(() => {
+  switch (editDuplicateTabTitleMode.value) {
+    case "connection":
+      return "duplicateTabTitleModeConnectionDescription";
+    case "none":
+      return "duplicateTabTitleModeNoneDescription";
+  }
+
+  return "duplicateTabTitleModeOrdinalDescription";
+});
 const connectionTabTitleFormatDescriptionKey = computed(() => (editConnectionTabTitleFormat.value === "user-at-connection" ? "connectionTabTitleFormatUserAtConnectionDescription" : "connectionTabTitleFormatConnectionDescription"));
 const normalizedEditTableColumnTemplateFields = computed(() => tableColumnTemplateRowsToSettings(editTableColumnTemplateRows.value));
 const presetHiddenCommonColumnNames = computed(() => resolveHiddenCommonColumnNames({ tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value }).join("\n"));
@@ -10638,6 +10647,7 @@ onUnmounted(() => {
                         <SelectContent>
                           <SelectItem value="ordinal">{{ t("settings.duplicateTabTitleModeOrdinal") }}</SelectItem>
                           <SelectItem value="connection">{{ t("settings.duplicateTabTitleModeConnection") }}</SelectItem>
+                          <SelectItem value="none">{{ t("settings.duplicateTabTitleModeNone") }}</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>

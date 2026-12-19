@@ -12011,6 +12011,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "テーブルデータページおよび列メタデータが解決されたクエリ結果で、列定義に従って列全体を色付けします。両方のルールに該当する場合は、主キーの色が優先されます。",
     dataGridPrimaryKeyColumnColor: "主キー列",
     dataGridNotNullColumnColor: "NOT NULL 列",
+    duplicateTabTitleModeNone: "区別しない",
+    duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

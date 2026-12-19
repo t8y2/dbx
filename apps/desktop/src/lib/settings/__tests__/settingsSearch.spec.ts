@@ -565,4 +565,25 @@ describe("settings search", () => {
     const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
     expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
   });
+
+  it.each([
+    ["zh-CN", "重名标签页的区分方式", "不区分", "不自动添加序号或连接名后缀"],
+    ["en", "Duplicate tab titles", "Do not distinguish", "Keeps the plain title without automatic numeric or connection suffixes"],
+  ])("locates duplicate tab title mode by its 'none' option label and help in %s", (locale, title, label, description) => {
+    const entries = resolveSettingsSearchEntries(
+      SETTINGS_SEARCH_DEFINITIONS,
+      { isWeb: false, visibleCategories: allCategories },
+      (key) =>
+        ({
+          "settings.duplicateTabTitleMode": title,
+          "settings.duplicateTabTitleModeNone": label,
+          "settings.duplicateTabTitleModeNoneDescription": description,
+        })[key] ?? key,
+      categoryLabels,
+    );
+    const id = "navigation-duplicate-tab-title-mode";
+    for (const query of [label, description]) {
+      expect(searchSettings(entries, query, locale)).toContainEqual(expect.objectContaining({ id, category: "navigation", targetId: id, route: { navigationTheme: "tabs" }, rowTarget: true }));
+    }
+  });
 });

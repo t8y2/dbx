@@ -9866,6 +9866,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Tablo verileri sayfasında ve çözümlenmiş sütun meta verilerine sahip sorgu sonuçlarında, sütun tanımına göre tüm sütunu renklendirin. İki kural aynı anda karşılanırsa birincil anahtar rengi esas alınır.",
     dataGridPrimaryKeyColumnColor: "Birincil anahtar sütunu",
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
+    duplicateTabTitleModeNone: "Ayrım yok",
+    duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

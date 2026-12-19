@@ -10803,6 +10803,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Pada halaman data tabel dan hasil kueri dengan metadata kolom yang telah diurai, warnai seluruh kolom sesuai definisi kolom. Jika dua aturan terpenuhi sekaligus, warna kunci utama yang berlaku.",
     dataGridPrimaryKeyColumnColor: "Kolom kunci utama",
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
+    duplicateTabTitleModeNone: "Tidak dibedakan",
+    duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

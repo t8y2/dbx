@@ -122,6 +122,14 @@ export interface PersistedEditorGroup {
   id: string;
   tabIds: string[];
   activeTabId: string | null;
+  /** Tab-bar group ids collapsed in this pane. Absent means every group is expanded. */
+  collapsedTabGroupIds?: string[];
+}
+
+/** Keep only real group ids. Anything else in a saved snapshot is ignored. */
+export function collapsedTabGroupIdsFrom(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
 /** Shared open-tabs transport payload — the single definition both backend adapters persist. */

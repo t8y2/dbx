@@ -275,10 +275,14 @@ impl MessageQueueAdmin for KafkaAdmin {
     }
 
     async fn create_topic(&self, topic: &TopicRef, partitions: Option<u32>) -> Result<(), String> {
+        let replication_factor = topic.replication_factor.unwrap_or(1);
+        if replication_factor < 1 {
+            return Err("Kafka replication factor must be positive".to_string());
+        }
         let params = serde_json::json!({
             "name": topic.topic,
             "partitions": partitions.unwrap_or(1),
-            "replicationFactor": 1,
+            "replicationFactor": replication_factor,
         });
         self.call_ok("mq_create_topic", params).await
     }

@@ -11922,6 +11922,7 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Colore a coluna inteira conforme a definição da coluna na página de dados da tabela e nos resultados de consulta com metadados de colunas resolvidos. Quando duas regras se aplicam ao mesmo tempo, a cor da chave primária prevalece.",
     dataGridPrimaryKeyColumnColor: "Coluna de chave primária",
     dataGridNotNullColumnColor: "Coluna não nula (NOT NULL)",
+    showQueryTabDatabaseIcon: "Mostrar ícone do banco de dados na aba de consulta",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

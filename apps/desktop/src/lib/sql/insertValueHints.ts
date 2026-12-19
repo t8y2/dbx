@@ -120,9 +120,11 @@ function parseColumnList(tokens: readonly SqlSemanticToken[], openIndex: number)
     if (item.text === ")" && item.depth === open.depth) {
       return { columns, nextIndex: index + 1 };
     }
-    if (tokenIsIdentifier(item) && item.depth === open.depth + 1) {
-      columns.push(unquoteSqlSemanticIdentifier(item));
-      index += 1;
+    // A qualified target such as orders.id consumes just one value.
+    const column = item.depth === open.depth + 1 ? readQualifiedName(tokens, index) : null;
+    if (column) {
+      columns.push(column.name);
+      index = column.nextIndex;
       continue;
     }
     index += 1;

@@ -94,6 +94,20 @@ test("findEnclosingDollarQuoteStart does not reopen a tag after chunk-extension 
   assert.equal(findEnclosingDollarQuoteStart(sql, sql.length), null);
 });
 
+test("Oracle INSERT maps each qualified target to one value and keeps the next column aligned", () => {
+  const sql = "INSERT INTO orders (orders.id, orders.total, status) VALUES (42, 19.50, 'paid')";
+  assert.deepEqual(buildInsertValueHints(parseInsertValuesClauses(sql, "oracle")), [
+    { column: "id", from: sql.indexOf("42") },
+    { column: "total", from: sql.indexOf("19.50") },
+    { column: "status", from: sql.indexOf("'paid'") },
+  ]);
+});
+
+test("qualified INSERT targets preserve quoted dots and match SELECT aliases by column name", () => {
+  const sql = 'INSERT INTO hr.people p (p.id, p /* target */ . "full.name") SELECT person_id AS id, display_name FROM src';
+  assert.deepEqual(buildInsertValueHints(parseInsertValuesClauses(sql, "oracle")), [{ column: "full.name", from: sql.indexOf("display_name") }]);
+});
+
 test("maps explicit column list to single-row VALUES", () => {
   const sql = "INSERT INTO auth_user (id, password, last_login) VALUES (5, 'hash', NULL)";
   const hints = parseInsertValueHints(sql);

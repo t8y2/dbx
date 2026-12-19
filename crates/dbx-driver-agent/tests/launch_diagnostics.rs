@@ -37,7 +37,14 @@ async fn launch_diagnostics_hide_configured_arguments_in_log_spawn_and_handshake
     std::fs::write(
         working_dir.join("agent.py"),
         r#"import json, sys
-assert sys.argv[1:] == ['-pfixturepassword', '-jar', 'fixturevalue.jar', '--add-opens=java.base/fixturepackage=ALL-UNNAMED']
+assert sys.argv[2:] == [
+    '-pfixturepassword', '-jar', 'fixturevalue.jar', '--add-opens=java.base/fixturepackage=ALL-UNNAMED',
+    '--key', 'fixturekey', '-Dservice.key=fixtureproperty', '--token=fixturetoken',
+    'jdbc:example://user:fixtureuri@host/db?mode=read',
+]
+if sys.argv[1] == 'startup':
+    print(json.dumps({'ready': False}), flush=True)
+    sys.exit(1)
 print(json.dumps({'ready': True}), flush=True)
 request = json.loads(sys.stdin.readline())
 print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -32000, 'message': 'fixture handshake rejected'}}), flush=True)
@@ -46,20 +53,27 @@ print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -3200
     .unwrap();
 
     let python = if cfg!(windows) { "python" } else { "python3" };
-    for (program, expected_error) in
-        [("./no-such-agent", "Failed to spawn agent process"), (python, "fixture handshake rejected")]
-    {
+    for (program, stage, expected_error) in [
+        ("./no-such-agent", "spawn", "Failed to spawn agent process"),
+        (python, "startup", "Agent did not send ready signal"),
+        (python, "handshake", "fixture handshake rejected"),
+    ] {
         std::fs::write(
             manager.driver_launch_config_path("oracle"),
             json!({
                 "command": program,
-                "args": ["agent.py", "-pfixturepassword", "-jar", "fixturevalue.jar", "--add-opens=java.base/fixturepackage=ALL-UNNAMED"],
+                "args": [
+                    "agent.py", stage, "-pfixturepassword", "-jar", "fixturevalue.jar",
+                    "--add-opens=java.base/fixturepackage=ALL-UNNAMED", "--key", "fixturekey",
+                    "-Dservice.key=fixtureproperty", "--token=fixturetoken", "jdbc:example://user:fixtureuri@host/db?mode=read",
+                ],
                 "working_dir": "{driver_dir}"
             })
             .to_string(),
         )
         .unwrap();
         let launch = manager.resolve_agent_launch_spec(&AgentState::default(), "oracle", DEFAULT_JRE_KEY).unwrap();
+        LAUNCH_LOG.0.lock().unwrap().clear();
         let error = AgentRuntimeClient::spawn(launch, "test").await.err().expect("startup must fail");
         assert!(error.contains(expected_error), "{error}");
         let line = LAUNCH_LOG
@@ -74,8 +88,17 @@ print(json.dumps({'jsonrpc': '2.0', 'id': request['id'], 'error': {'code': -3200
             .expect("spawn must write a debug launch diagnostic");
         for diagnostic in [line, error] {
             assert!(diagnostic.contains(program.trim_start_matches("./")), "{diagnostic}");
-            assert!(diagnostic.contains(&*working_dir.to_string_lossy()), "{diagnostic}");
-            for secret in ["fixturepassword", "fixturevalue", "fixturepackage"] {
+            let cwd = format!(r#"(working directory: "{}")"#, working_dir.display());
+            assert!(diagnostic.contains(&cwd), "{diagnostic}");
+            for secret in [
+                "fixturepassword",
+                "fixturevalue",
+                "fixturepackage",
+                "fixturekey",
+                "fixtureproperty",
+                "fixturetoken",
+                "fixtureuri",
+            ] {
                 assert!(!diagnostic.contains(secret), "configured argv leaked: {diagnostic}");
             }
         }

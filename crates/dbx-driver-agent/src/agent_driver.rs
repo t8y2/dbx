@@ -2291,7 +2291,7 @@ async fn spawn_ready_agent_process_once_internal(
             // Drain first: the veto and the report must read the same tail, and
             // `startup_error` only waits for the collector when no deadline is
             // armed.
-            let retryable = agent_startup_is_retryable_after_draining(&cause, &stderr_tail).await;
+            let retryable = agent_startup_is_retryable_after_draining(&cause, &stderr_tail, deadline).await;
             let message = child.startup_error(cause, &stderr_tail);
             return Err(startup_failure(retryable, message, launch));
         }
@@ -2363,7 +2363,11 @@ fn agent_startup_is_retryable(cause: &str, stderr_tail: &Arc<Mutex<StderrTail>>)
 /// veto exists to prevent. The collector marks the tail finished at EOF, so this
 /// waits for that signal rather than for a fixed grace period, and yields to the
 /// executor while it waits.
-async fn agent_startup_is_retryable_after_draining(cause: &str, stderr_tail: &Arc<Mutex<StderrTail>>) -> bool {
+async fn agent_startup_is_retryable_after_draining(
+    cause: &str,
+    stderr_tail: &Arc<Mutex<StderrTail>>,
+    deadline: Option<Instant>,
+) -> bool {
     // A cause that can never be retried does not need the tail: a live agent keeps
     // its stderr open, so waiting would burn the whole grace period for a `false`
     // that is already known.
@@ -2371,8 +2375,15 @@ async fn agent_startup_is_retryable_after_draining(cause: &str, stderr_tail: &Ar
         return false;
     }
     let grace_deadline = Instant::now() + Duration::from_millis(AGENT_STDERR_DRAIN_GRACE_MS);
-    while !stderr_tail_finished(stderr_tail) && Instant::now() < grace_deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    // A child can close stdout while keeping stderr open. The diagnostic
+    // grace period must share the caller's budget with startup and retries.
+    let drain_deadline = deadline.map_or(grace_deadline, |end| end.min(grace_deadline));
+    while !stderr_tail_finished(stderr_tail) {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
     }
     agent_startup_is_retryable(cause, stderr_tail)
 }
@@ -4871,13 +4882,13 @@ mod tests {
         is_retryable_agent_startup_error, is_unsupported_handshake_error, launch_display, legacy_agent_call_error,
         mongo_collection_params, mongo_database_params, mongo_document_id_params, parse_agent_java_opts,
         read_agent_json_response, read_agent_line, read_agent_line_with_limit, start_stderr_collector,
-        stderr_tail_finished, validate_dameng_java_system_properties, with_launch_command, AgentCallError,
-        AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext, AgentErrorStage, AgentHandshake,
-        AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome, AgentRuntimeClient,
-        AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams, AgentTableReadStartParams,
-        MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
-        AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES, STDERR_TAIL_LINES,
-        with_agent_startup_trust_hint, AGENT_STARTUP_TRUST_DIR_MARKER,
+        stderr_tail_finished, validate_dameng_java_system_properties, with_agent_startup_trust_hint,
+        with_launch_command, AgentCallError, AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext,
+        AgentErrorStage, AgentHandshake, AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome,
+        AgentRuntimeClient, AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams,
+        AgentTableReadStartParams, MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
+        AGENT_STARTUP_TRUST_DIR_MARKER, AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        STDERR_TAIL_LINES,
     };
     use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
     use std::io::Cursor;
@@ -6124,6 +6135,30 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn dedicated_startup_deadline_bounds_stderr_drain_after_stdout_eof() {
+        // The process is still alive when the ready reader sees EOF. Waiting
+        // the full one-second stderr grace would overrun the original deadline.
+        let launch =
+            AgentLaunchSpec::new(test_python()).with_args(["-u", "-c", "import os, time; os.close(1); time.sleep(30)"]);
+        let (startup, cleanup) = crate::startup_cleanup::StartupCleanup::new_pair();
+        let deadline = Instant::now() + Duration::from_millis(350);
+        let result = tokio::time::timeout(
+            Duration::from_millis(900),
+            AgentRuntimeClient::spawn_before_observed(launch, "test", deadline, &startup),
+        )
+        .await;
+        drop(startup);
+        tokio::time::timeout(Duration::from_secs(3), cleanup.wait_until_settled()).await.unwrap();
+        assert_eq!(cleanup.snapshot().children_started, 1);
+        assert_eq!(cleanup.snapshot().children_exited, 1);
+
+        let error = result.expect("stderr drain exceeded the startup budget").err().expect("agent never sent ready");
+        assert!(error.starts_with("Agent startup deadline exceeded"), "{error}");
+        assert!(error.contains("launch command:"), "{error}");
+        assert!(!error.contains("time.sleep"), "{error}");
+    }
+
+    #[tokio::test]
     async fn dedicated_startup_expired_deadline_never_launches() {
         let error = AgentRuntimeClient::spawn_before(
             AgentLaunchSpec::new("dbx-nonexistent-startup-test"),
@@ -6260,9 +6295,8 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn startup_failure_does_not_retry_because_the_command_contains_the_marker() {
-        // The command is appended to a startup failure only for display. A jar
-        // path that a custom launch config fills with the retry marker must not
-        // turn a non-retryable cause into a retried spawn.
+        // A custom argument is masked. On Unix the same marker (including
+        // the colon) can also appear in a visible working directory.
         let test_id = uuid::Uuid::new_v4();
         let script_path = std::env::temp_dir().join(format!("dbx-agent-startup-marker-{test_id}.py"));
         let counter_path = std::env::temp_dir().join(format!("dbx-agent-startup-marker-{test_id}.count"));
@@ -6284,13 +6318,24 @@ sys.stdin.read()
             "-jar".to_string(),
             "Failed to read startup line from agent: end of stream.jar".to_string(),
         ]);
+        #[cfg(unix)]
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let launch = {
+            let cwd = directory.path().join(agent_eof_error("startup line"));
+            std::fs::create_dir(&cwd).unwrap();
+            launch.with_working_dir(cwd)
+        };
 
         let error = match AgentDriverClient::spawn(launch).await {
             Ok(_) => panic!("the launch should fail: the agent never reports ready"),
             Err(error) => error,
         };
 
-        assert!(error.contains("launch command:"), "{error}");
+        let (_, command) = error.split_once("launch command: ").expect("startup must report the command");
+        assert!(!command.contains("end of stream.jar"), "{error}");
+        #[cfg(unix)]
+        assert!(command.contains(&agent_eof_error("startup line")), "{error}");
         assert_eq!(
             std::fs::read_to_string(&counter_path).unwrap(),
             "1",

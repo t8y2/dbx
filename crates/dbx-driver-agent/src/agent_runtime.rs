@@ -5,8 +5,8 @@ use crate::agent_manager::{AgentManager, DEFAULT_JRE_KEY};
 use crate::agent_recovery::{RecoveryPolicy, RecoveryScope};
 use crate::database_capabilities;
 use crate::db::agent_driver::{
-    AgentCallError, AgentDriverClient, AgentLaunchSpec, AgentMethod, AgentRuntimeClient, AgentRuntimeStartupError,
-        with_agent_startup_trust_hint,
+    with_agent_startup_trust_hint, AgentCallError, AgentDriverClient, AgentLaunchSpec, AgentMethod, AgentRuntimeClient,
+    AgentRuntimeStartupError,
 };
 use crate::models::connection::DatabaseType;
 pub use crate::pl_debug_channel::PlDebugAgentChannel;

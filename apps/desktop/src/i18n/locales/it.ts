@@ -3622,6 +3622,7 @@ export default withEnglishFallback({
     copyColumnComment: "Copia Commento Colonna",
     columnDragChipMany: "{names} ({count} colonne)",
     copyAlterColumnSql: "Copia come SQL ALTER",
+    copyAddColumnSql: "Copia come SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copiato negli appunti",
     alterSqlCopiedWithWarnings: "SQL ALTER copiato negli appunti ({count} avviso/i)",
     noAlterSqlAvailable: "Nessun SQL ALTER disponibile per questa colonna",

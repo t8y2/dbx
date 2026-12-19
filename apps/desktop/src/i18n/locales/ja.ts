@@ -3879,6 +3879,7 @@ export default withEnglishFallback({
     copyColumnComment: "列コメントをコピー",
     columnDragChipMany: "{names}（全{count}列）",
     copyAlterColumnSql: "SQL ALTERとしてコピー",
+    copyAddColumnSql: "SQL ADD COLUMNとしてコピー",
     alterSqlCopied: "SQL ALTERをクリップボードにコピーしました",
     alterSqlCopiedWithWarnings: "SQL ALTERをクリップボードにコピーしました（{count}件の警告）",
     noAlterSqlAvailable: "この列に適用できる ALTER 文はありません。",

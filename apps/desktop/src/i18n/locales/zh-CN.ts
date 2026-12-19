@@ -4195,6 +4195,7 @@ export default withEnglishFallback({
     copyColumnComment: "复制列注释",
     columnDragChipMany: "{names} 等 {count} 列",
     copyAlterColumnSql: "复制为SQL ALTER",
+    copyAddColumnSql: "复制为 SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER 已复制到剪贴板",
     alterSqlCopiedWithWarnings: "SQL ALTER 已复制到剪贴板（含 {count} 条警告）",
     noAlterSqlAvailable: "该列无 ALTER SQL 可复制",

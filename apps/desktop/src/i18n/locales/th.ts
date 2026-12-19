@@ -4038,6 +4038,7 @@ export default withEnglishFallback({
     copyColumnComment: "คัดลอกคอมเมนต์คอลัมน์",
     columnDragChipMany: "{names} ({count} คอลัมน์)",
     copyAlterColumnSql: "คัดลอกเป็น SQL ALTER",
+    copyAddColumnSql: "คัดลอกเป็น SQL ADD COLUMN",
     alterSqlCopied: "คัดลอก SQL ALTER ไปยัง Clipboard แล้ว",
     alterSqlCopiedWithWarnings: "คัดลอก SQL ALTER ไปยัง Clipboard แล้ว (คำเตือน {count} รายการ)",
     noAlterSqlAvailable: "ไม่มี SQL ALTER สำหรับคอลัมน์นี้",

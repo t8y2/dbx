@@ -3745,6 +3745,7 @@ export default withEnglishFallback({
     openSqlInNewQuery: "Abrir en una nueva pestaña de consulta",
     copyExecutableSql: "Copiar SQL (sin comentarios)",
     copyAlterColumnSql: "Copiar como SQL ALTER",
+    copyAddColumnSql: "Copiar como SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copiado al portapapeles",
     alterSqlCopiedWithWarnings: "SQL ALTER copiado al portapapeles ({count} advertencia(s))",
     noAlterSqlAvailable: "No hay SQL ALTER disponible para esta columna",

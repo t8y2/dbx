@@ -3720,6 +3720,7 @@ export default withEnglishFallback({
     copyColumnComment: "Copiar Comentário da Coluna",
     columnDragChipMany: "{names} ({count} colunas)",
     copyAlterColumnSql: "Copiar como SQL ALTER",
+    copyAddColumnSql: "Copiar como SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copiado para a área de transferência",
     alterSqlCopiedWithWarnings: "SQL ALTER copiado para a área de transferência ({count} aviso(s))",
     noAlterSqlAvailable: "Nenhum SQL ALTER disponível para esta coluna",

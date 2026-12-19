@@ -14691,7 +14691,6 @@ async function copyColumnHeaderComment(column: string, actualIdx: number) {
 }
 
 const contextAlterTargetColumns = computed(() => {
-  if (tableStructureCapabilities.value.alterStrategy !== "direct") return [];
   return resolveDataGridAlterTargetColumns({
     contextHeaderColumn: contextHeaderColumn.value,
     contextHeaderColumnIndex: contextHeaderColumnIndex.value,
@@ -14704,11 +14703,12 @@ const contextAlterTargetColumns = computed(() => {
   });
 });
 
-const canCopyAlterColumnSql = computed(() => contextAlterTargetColumns.value.length > 0);
+const canCopyAlterColumnSql = computed(() => tableStructureCapabilities.value.alterStrategy === "direct" && contextAlterTargetColumns.value.length > 0);
+const canCopyAddColumnSql = computed(() => isResultsContext.value && tableStructureCapabilities.value.addColumn && contextAlterTargetColumns.value.length > 0);
 
-async function copyAlterColumnSql() {
+async function copyAlterColumnSql(operation: "alter" | "add") {
+  if (!(operation === "add" ? canCopyAddColumnSql.value : canCopyAlterColumnSql.value) || !props.tableMeta) return;
   const targetColumns = contextAlterTargetColumns.value;
-  if (targetColumns.length === 0 || !props.tableMeta) return;
 
   const tableMeta = props.tableMeta;
   const databaseType = resolvedDatabaseType.value;
@@ -14719,6 +14719,7 @@ async function copyAlterColumnSql() {
   const sqlPromise = (async () => {
     const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
     return buildDataGridMultiColumnAlterSql({
+      operation,
       columns: targetColumns,
       databaseType,
       driverProfile,
@@ -16970,6 +16971,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       headerColumn: !!contextHeaderColumn.value,
       contextColumn: !!contextColumn.value,
       canCopyAlterSql: canCopyAlterColumnSql.value,
+      copyAddColumnItem: canCopyAddColumnSql.value ? { label: t("grid.copyAddColumnSql"), action: () => copyAlterColumnSql("add"), icon: CopyPlus } : undefined,
       canCopyMetadata: true,
       canCopyComment: contextCopyableColumnComments.value.length > 0,
       canFilter: canUseWhereSearch.value || canClientFilterResult.value,
@@ -17028,7 +17030,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         copyComment: copyContextColumnComment,
         copyNames: openCopyAllColumnNamesDialog,
         details: openContextColumnDetailDialog,
-        copyAlterSql: copyAlterColumnSql,
+        copyAlterSql: () => copyAlterColumnSql("alter"),
         copyMetadata: copyContextColumnMetadata,
         sort: applyContextSort,
         clearRememberedColumnWidths: () => {

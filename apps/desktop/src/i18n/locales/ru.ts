@@ -3885,6 +3885,7 @@ export default withEnglishFallback({
     copyColumnComment: "Копировать комментарий столбца",
     columnDragChipMany: "{names} ({count} столбцов)",
     copyAlterColumnSql: "Копировать как SQL ALTER",
+    copyAddColumnSql: "Копировать как SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER скопирован в буфер обмена",
     alterSqlCopiedWithWarnings: "SQL ALTER скопирован в буфер обмена (предупреждений: {count})",
     noAlterSqlAvailable: "Для этого столбца нет доступного SQL ALTER",

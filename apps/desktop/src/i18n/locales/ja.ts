@@ -11944,6 +11944,9 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "テーブルデータページおよび列メタデータが解決されたクエリ結果で、列定義に従って列全体を色付けします。両方のルールに該当する場合は、主キーの色が優先されます。",
     dataGridPrimaryKeyColumnColor: "主キー列",
     dataGridNotNullColumnColor: "NOT NULL 列",
+    syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
+    syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
+    syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

@@ -11520,6 +11520,9 @@ export default withEnglishFallback({
       "Nella pagina dei dati della tabella e nei risultati delle query con metadati delle colonne risolti, colora l'intera colonna in base alla definizione della colonna. Quando due regole sono soddisfatte contemporaneamente, prevale il colore della chiave primaria.",
     dataGridPrimaryKeyColumnColor: "Colonna chiave primaria",
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
+    syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
+    syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
+    syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

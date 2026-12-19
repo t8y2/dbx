@@ -13124,6 +13124,9 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "На страницах данных таблицы и в результатах запросов с проанализированными метаданными столбцов окрашивайте весь столбец в соответствии с его определением. Если одновременно выполняются оба правила, используется цвет первичного ключа.",
     dataGridPrimaryKeyColumnColor: "Столбец первичного ключа",
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
+    syncSnippetRememberTokenWeb: "Шифруется и хранится на текущем сервере DBX",
+    syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
+    syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

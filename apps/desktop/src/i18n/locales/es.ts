@@ -11805,6 +11805,9 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Ir a la última ubicación de edición",
     shortcutToggleLineCommentAndAdvance: "Alternar comentario de línea y pasar a la línea siguiente",
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
+    syncSnippetRememberTokenWeb: "Se guarda cifrado en el servidor DBX actual",
+    syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
+    syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

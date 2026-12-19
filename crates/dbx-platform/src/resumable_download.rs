@@ -1298,6 +1298,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retries_a_stalled_part_after_the_stall_timeout() {
+        let payload: Vec<u8> = (0..20_u8).collect();
+        let dir = temp_resume_dir("stalled-part");
+        let body = payload.clone();
+        let (url, server) = spawn_server(3, move |index, request| {
+            if index == 1 {
+                thread::sleep(Duration::from_millis(2500));
+            }
+            let (start, end) = parse_requested_range(request, body.len());
+            partial_response(&body, start, end, "\"v1\"")
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, cancel_rx) = watch::channel(false);
+        let bytes = resumable_download_bytes(
+            &client,
+            config(&url, &dir, "installer:stable:test", payload.len() as u64, 10),
+            cancel_rx,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(bytes, payload);
+        assert!(!dir.exists());
+        assert_eq!(requests.len(), 3);
+        let ranges: Vec<String> = requests.iter().map(|request| header_value(request, "range").unwrap()).collect();
+        assert_eq!(ranges.iter().filter(|range| range.as_str() == "bytes=10-19").count(), 2);
+    }
+
+    #[tokio::test]
     async fn resumes_a_part_after_the_initial_response_is_cut_off() {
         let payload: Vec<u8> = (0..10_u8).collect();
         let dir = temp_resume_dir("cut-off");

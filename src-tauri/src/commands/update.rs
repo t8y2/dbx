@@ -1082,23 +1082,17 @@ async fn download_update_inner(
                     stall_timeout: DOWNLOAD_STALL_TIMEOUT,
                 };
                 let mut progress_gate = UpdateDownloadProgressGate::default();
-                let (progress_tx, progress_rx) = tokio::sync::mpsc::channel::<()>(16);
-                let download_fut = async {
-                    let bytes =
-                        resumable_download_bytes(&client, config, cancellation.subscribe(), |downloaded, total| {
-                            if progress_gate.should_emit(downloaded, total) {
-                                cancellation.emit_progress(app, &route, downloaded, total);
-                            }
-                            let _ = progress_tx.try_send(());
-                        })
-                        .await
-                        .map_err(map_resumable_download_error)?;
-                    candidate_update
-                        .verify(&bytes)
-                        .map_err(|error| AssetError::Other(format!("Failed to download update: {error}")))?;
-                    Ok(bytes)
-                };
-                wait_for_progressing_download(download_fut, progress_rx, cancellation, DOWNLOAD_STALL_TIMEOUT).await
+                let bytes = resumable_download_bytes(&client, config, cancellation.subscribe(), |downloaded, total| {
+                    if progress_gate.should_emit(downloaded, total) {
+                        cancellation.emit_progress(app, &route, downloaded, total);
+                    }
+                })
+                .await
+                .map_err(map_resumable_download_error)?;
+                candidate_update
+                    .verify(&bytes)
+                    .map_err(|error| AssetError::Other(format!("Failed to download update: {error}")))?;
+                Ok(bytes)
             },
         )
         .await;
@@ -1288,34 +1282,6 @@ async fn download_bounded_bytes(
     Ok(bytes)
 }
 
-async fn wait_for_progressing_download<T>(
-    download: impl Future<Output = Result<T, AssetError>>,
-    mut progress: tokio::sync::mpsc::Receiver<()>,
-    cancellation: &DownloadCancellation,
-    stall_timeout: Duration,
-) -> Result<T, AssetError> {
-    tokio::pin!(download);
-    let stall = tokio::time::sleep(stall_timeout);
-    tokio::pin!(stall);
-    let mut progress_open = true;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancellation.canceled() => return Err(DOWNLOAD_CANCELED_ERROR.to_string().into()),
-            result = &mut download => return result,
-            update = progress.recv(), if progress_open => {
-                if update.is_some() {
-                    stall.as_mut().reset(tokio::time::Instant::now() + stall_timeout);
-                } else {
-                    progress_open = false;
-                }
-            }
-            _ = &mut stall => return Err("Download stalled: no data received for 15 seconds".to_string().into()),
-        }
-    }
-}
-
 async fn wait_for_download_step<T>(
     step: impl Future<Output = T>,
     cancellation: &DownloadCancellation,
@@ -1389,11 +1355,10 @@ fn schedule_portable_update_exit(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        requires_manual_update, tag_version, wait_for_download_step, wait_for_progressing_download,
-        DownloadCancellation, PendingUpdateState, UpdateChannel, UpdateDownloadProgressGate, UpdateDownloadSource,
-        CNB_RELEASE_DOWNLOAD_PREFIX, DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX,
-        OFFICIAL_UPDATE_ENDPOINTS, R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX,
-        R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
+        requires_manual_update, tag_version, wait_for_download_step, DownloadCancellation, PendingUpdateState,
+        UpdateChannel, UpdateDownloadProgressGate, UpdateDownloadSource, CNB_RELEASE_DOWNLOAD_PREFIX,
+        DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX, OFFICIAL_UPDATE_ENDPOINTS,
+        R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX, R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
     };
     use semver::Version;
     use std::{future::pending, sync::Arc, time::Duration};
@@ -2022,28 +1987,6 @@ mod tests {
         let error = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap_err();
         assert_eq!(error.to_string(), DOWNLOAD_CANCELED_ERROR);
         assert_eq!(attempts, 1);
-    }
-
-    #[tokio::test]
-    async fn cancel_wakes_installer_download_without_waiting_for_stall_timeout() {
-        let cancellation = Arc::new(DownloadCancellation::default());
-        let task_cancellation = Arc::clone(&cancellation);
-        let (_progress_tx, progress_rx) = tokio::sync::mpsc::channel(1);
-        let task = tokio::spawn(async move {
-            wait_for_progressing_download(
-                pending::<Result<(), super::AssetError>>(),
-                progress_rx,
-                &task_cancellation,
-                Duration::from_secs(30),
-            )
-            .await
-        });
-
-        tokio::task::yield_now().await;
-        cancellation.cancel();
-
-        let result = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
-        assert_eq!(result.unwrap_err().to_string(), DOWNLOAD_CANCELED_ERROR);
     }
 
     #[tokio::test]

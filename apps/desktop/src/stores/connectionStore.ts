@@ -1,3 +1,4 @@
+import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
 import type { SqlFilePreview } from "@/lib/backend/api";
@@ -162,7 +163,7 @@ import { createSidebarActionTarget, findSidebarActionTarget } from "@/lib/sideba
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { invalidateSidebarTableSearchBuild, loadOrBuildSidebarTableSearchIndex } from "@/lib/sidebar/sidebarTableSearchIndex";
 import { findDatabaseTreeNode } from "@/lib/sidebar/treeRefreshTarget";
-import { simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
+import { isTableDetailGroupNode, simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
 import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
 import { notifyConnectionStateChanged } from "@/lib/connection/connectionStateEvents";
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
@@ -2387,6 +2388,37 @@ export const useConnectionStore = defineStore("connection", () => {
           if (old?.isExpanded) {
             return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
           }
+          // A partitioned table is rebuilt with its fresh `group-partitions`
+          // child even while the collapsed table keeps loaded detail groups
+          // such as columns and indexes. Preserve those loaded groups instead
+          // of replacing the table with only the fresh partition placeholder.
+          if (old && child.type === "table" && child.children?.some((item) => item.type === "group-partitions")) {
+            const freshChildIds = new Set(child.children.map((item) => item.id));
+            const preservedChildren = old.children?.filter((item) => !freshChildIds.has(item.id) && loadedTreeNodeChildrenIds.value.has(item.id));
+            if (preservedChildren?.length) {
+              return {
+                ...child,
+                children: [...child.children, ...preservedChildren],
+                objectCount: child.objectCount ?? old.objectCount,
+              };
+            }
+          }
+          // Preserve loaded children on collapsed same-id placeholders whose
+          // loaded marker is intentionally kept (table detail groups, tables/views,
+          // object groups, extensions/event-triggers, packages). Dropping
+          // `old.children` while keeping `loadedTreeNodeChildrenIds` turns a
+          // collapsed loaded node into a "loaded with 0 children" shell and hides
+          // its expander on the next parent re-expand (#17458).
+          const isCollapsedShellType = old && (old.type === "database" || old.type === "schema" || old.type === "linked-server-schema");
+          if (old && !isCollapsedShellType && loadedTreeNodeChildrenIds.value.has(old.id) && !filteredObjectGroupChildrenIds.has(old.id) && (child.children?.length ?? 0) === 0) {
+            const preservedHiddenChildren = child.hiddenChildren ?? old.hiddenChildren;
+            return {
+              ...child,
+              children: old.children ?? [],
+              ...(preservedHiddenChildren !== undefined ? { hiddenChildren: preservedHiddenChildren } : {}),
+              objectCount: child.objectCount ?? old.objectCount,
+            };
+          }
           if (old && objectTypesForGroupNode(old.type)) {
             return { ...child, objectCount: child.objectCount ?? old.objectCount };
           }
@@ -2394,7 +2426,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // prior confirmed-empty markers belong to the discarded instance and must not skip
           // the next expand reload. Do not do this for tables/groups — load-more and list
           // refresh must preserve nested loaded markers (columns, etc.).
-          if (old && !options?.reprojectingPagedList && (old.type === "database" || old.type === "schema" || old.type === "linked-server-schema")) {
+          if (old && !options?.reprojectingPagedList && isCollapsedShellType) {
             forgetTreeNodeLoadState(child.id, { deletePersisted: false });
             discardedIds.push(child.id);
           }
@@ -2440,6 +2472,32 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function setTableDetailChildren(parent: TreeNode, children: TreeNode[]) {
     if (findSidebarSearchDetailNode(parent) === parent) {
+      if (parent.children?.length) {
+        const oldMap = new Map(parent.children.map((child) => [child.id, child] as const));
+        children = children.map((child) => {
+          const old = oldMap.get(child.id);
+          if (!old) return child;
+          if (old.isLoading) {
+            const isExpanded = old.isExpanded;
+            const isLoading = old.isLoading;
+            const oldChildren = old.children;
+            const objectCount = child.objectCount ?? old.objectCount;
+            Object.assign(old, child);
+            old.isExpanded = isExpanded;
+            old.isLoading = isLoading;
+            old.children = oldChildren;
+            old.objectCount = objectCount;
+            return old;
+          }
+          if (old.isExpanded) {
+            return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
+          }
+          if (isTableDetailGroupNode(old) && ((old.children?.length ?? 0) > 0 || old.objectCount !== undefined) && (child.children?.length ?? 0) === 0) {
+            return { ...child, children: old.children ?? [], objectCount: child.objectCount ?? old.objectCount };
+          }
+          return child;
+        });
+      }
       parent.children = markRawLeafTreeNodes(children);
     } else {
       setChildren(parent, children);
@@ -12739,6 +12797,8 @@ export const useConnectionStore = defineStore("connection", () => {
     return path.replace(/[^\\/]+$/, credentialsFile);
   }
 
+  const { pick: pickImportFiles } = createBrowserFilePicker();
+
   async function readDbeaverImportFile(): Promise<{ content: string; encrypted: boolean } | null> {
     let dataSources: string;
     let credentialsBase64 = "";
@@ -12759,21 +12819,8 @@ export const useConnectionStore = defineStore("connection", () => {
         credentialsBase64 = "";
       }
     } else {
-      const files = await new Promise<FileList>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json";
-        input.multiple = true;
-        input.onchange = () => {
-          if (!input.files?.length) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          resolve(input.files);
-        };
-        input.click();
-      });
-      const fileList = Array.from(files);
+      const fileList = await pickImportFiles(".json", true);
+      if (!fileList.length) return null;
       const dataSourcesFile = fileList.find((file) => /^data-sources.*\.json$/i.test(file.name)) || fileList.find((file) => !/^credentials-config.*\.json$/i.test(file.name));
       const credentialsFile = fileList.find((file) => /^credentials-config.*\.json$/i.test(file.name));
       if (!dataSourcesFile) throw new Error("Select DBeaver data-sources.json");
@@ -12838,21 +12885,8 @@ export const useConnectionStore = defineStore("connection", () => {
         }
       }
     } else {
-      const files = await new Promise<FileList>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".xml";
-        input.multiple = true;
-        input.onchange = () => {
-          if (!input.files?.length) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          resolve(input.files);
-        };
-        input.click();
-      });
-      const fileList = Array.from(files);
+      const fileList = await pickImportFiles(".xml", true);
+      if (!fileList.length) return null;
       const dsFile = fileList.find((f) => /^dataSources\.xml$/i.test(f.name));
       const localFile = fileList.find((f) => /^dataSources\.local\.xml$/i.test(f.name));
       const forestFile = fileList.find((f) => /^db-forest-config\.xml$/i.test(f.name));
@@ -12889,25 +12923,10 @@ export const useConnectionStore = defineStore("connection", () => {
       // regardless of UTF-8 BOM or UTF-16 encoding.
       bytes = await readFile(fileName);
     } else {
-      const picked = await new Promise<{ bytes: Uint8Array; name: string }>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".zip,.xml";
-        input.onchange = () => {
-          const file = input.files?.[0];
-          if (!file) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          file
-            .arrayBuffer()
-            .then((buffer) => resolve({ bytes: new Uint8Array(buffer), name: file.name }))
-            .catch(reject);
-        };
-        input.click();
-      });
-      bytes = picked.bytes;
-      fileName = picked.name;
+      const [file] = await pickImportFiles(".zip,.xml");
+      if (!file) return null;
+      bytes = new Uint8Array(await file.arrayBuffer());
+      fileName = file.name;
     }
 
     const isZipMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
@@ -12944,24 +12963,10 @@ export const useConnectionStore = defineStore("connection", () => {
       // readTextFile would reject as invalid UTF-8.
       content = decodeImportFileText(await readFile(path as string));
     } else {
+      const [file] = await pickImportFiles(source === "another-redis" ? ".ano" : source === "navicat" ? ".ncx,.xml" : ".json");
+      if (!file) return null;
       const { decodeImportFileText } = await import("@/lib/common/decodeText");
-      content = await new Promise<string>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = source === "another-redis" ? ".ano" : source === "navicat" ? ".ncx,.xml" : ".json";
-        input.onchange = () => {
-          const file = input.files?.[0];
-          if (!file) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          file
-            .arrayBuffer()
-            .then((buffer) => resolve(decodeImportFileText(buffer)))
-            .catch(reject);
-        };
-        input.click();
-      });
+      content = decodeImportFileText(await file.arrayBuffer());
     }
 
     if (source === "rdm") return { content: JSON.stringify({ format: "rdm-import", content }), encrypted: false };

@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, computed, type ShallowRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { EditorView as EditorViewType } from "@codemirror/view";
@@ -185,7 +186,7 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     if (!currentView || !EditorSelection) return false;
 
     const state = currentView.state;
-    const documentText = state.doc.toString();
+    const documentText = sqlDocumentText(state.doc);
     const transaction = state.changeByRange((range) => {
       if (range.empty) return { range };
 
@@ -308,7 +309,7 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     if (!currentView) return;
     const selection = currentView.state.selection.main;
     const selectionOnly = !selection.empty;
-    const editorText = selectionOnly ? currentView.state.sliceDoc(selection.from, selection.to) : currentView.state.doc.toString();
+    const editorText = selectionOnly ? currentView.state.sliceDoc(selection.from, selection.to) : sqlDocumentText(currentView.state.doc);
     let clipboardText: string;
     try {
       clipboardText = await readTextFromClipboard();

@@ -46,6 +46,8 @@ describe("settings search", () => {
       ["editor-qualify-columns", { editorTheme: "completion" }],
       ["navigation-column-double-click", { navigationTheme: "opening" }],
       ["navigation-connection-tab-title-format", { navigationTheme: "tabs" }],
+      ["navigation-sidebar-group-connection-counts", { navigationTheme: "sidebar" }],
+      ["navigation-sidebar-pinned-objects", { navigationTheme: "sidebar" }],
       ["editor-block-ddl-execution", { editorTheme: "execution" }],
       ["navigation-auto-expand-on-database-activation", { navigationTheme: "opening" }],
       ["data-data-grid-order-by-visible", { dataTheme: "results" }],

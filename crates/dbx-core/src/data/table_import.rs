@@ -5560,12 +5560,20 @@ fn textual_source_columns_for_import(
         .collect()
 }
 
-/// Numeric and temporal columns have no empty-string value: PostgreSQL and strict MySQL
+/// On strongly typed targets numeric and temporal columns have no empty-string value: PostgreSQL and strict MySQL
 /// reject `''`, and SQL Server silently stores `0` for numeric columns. Delimited imports keep
 /// empty fields as `""` by default (only `\N` means NULL), so an empty cell bound for one
 /// of these columns is written as NULL instead (#17222). Text columns keep the empty string.
-fn is_empty_string_for_non_text_target(value: &serde_json::Value, data_type: Option<&str>) -> bool {
-    value.as_str().is_some_and(str::is_empty) && data_type.is_some_and(is_numeric_or_temporal_import_target_type)
+fn is_empty_string_for_non_text_target(
+    value: &serde_json::Value,
+    data_type: Option<&str>,
+    db_type: &DatabaseType,
+) -> bool {
+    // SQLite affinity permits empty text even in INTEGER/DATE columns. Preserve
+    // the source's distinction between empty text and an explicit NULL.
+    value.as_str().is_some_and(str::is_empty)
+        && sql_import_dialect_family(*db_type) != SqlImportDialectFamily::Sqlite
+        && data_type.is_some_and(is_numeric_or_temporal_import_target_type)
 }
 
 /// Covers the numeric and temporal spellings of the supported dialects, including the types
@@ -5621,7 +5629,7 @@ fn normalize_import_value_cow<'a>(
     kingbase_oracle_mode: bool,
     date_time_format: Option<&str>,
 ) -> Cow<'a, serde_json::Value> {
-    if is_empty_string_for_non_text_target(value, data_type) {
+    if is_empty_string_for_non_text_target(value, data_type, db_type) {
         return Cow::Owned(serde_json::Value::Null);
     }
     let normalized =
@@ -13466,6 +13474,18 @@ second</t></si>
                 format!("INSERT INTO `issue_6491` (`amount`) VALUES\n({expected})"),
                 "{value} -> {data_type}"
             );
+        }
+    }
+
+    #[test]
+    fn sqlite_affinity_preserves_empty_text_and_explicit_nulls_on_import() {
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            let rows = vec![
+                vec![serde_json::json!(""), serde_json::json!("")],
+                vec![serde_json::Value::Null, serde_json::Value::Null],
+            ];
+            let batches = import_batches_for(rows, &[("n", "INTEGER"), ("d", "DATE")], &db);
+            assert!(batches[0].sql.ends_with("('', ''),\n(NULL, NULL)"), "{db:?}: {}", batches[0].sql);
         }
     }
 

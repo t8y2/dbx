@@ -8,16 +8,16 @@ use std::{
 use async_trait::async_trait;
 use dbx_core::{
     agent_events::{ToolCall, ToolResult},
-    agent_tools::{self, AgentSqlPermissions, QueryCellWindow, format_query_result_as_text},
-    connection::{AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser, connection_configs_pool_equivalent},
-    db::{ColumnInfo, TableInfo, mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult},
+    agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
+    connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
+    db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
     history::HistoryEntry,
-    mcp_policy::{McpConnectionGroupPath, connection_group_paths},
+    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -4409,13 +4409,11 @@ mod tests {
     #[test]
     fn malformed_sidebar_layout_is_rejected() {
         assert!(connection_group_paths(&json!({ "groups": "invalid", "order": [] })).is_err());
-        assert!(
-            connection_group_paths(&json!({
-                "groups": [],
-                "order": [{ "type": "group", "id": "missing-group", "children": [] }]
-            }))
-            .is_err()
-        );
+        assert!(connection_group_paths(&json!({
+            "groups": [],
+            "order": [{ "type": "group", "id": "missing-group", "children": [] }]
+        }))
+        .is_err());
     }
 
     #[tokio::test]
@@ -4553,9 +4551,9 @@ mod tests {
 
     #[tokio::test]
     async fn web_backend_enforces_run_scoped_read_only() {
-        use axum::{Json, Router, extract::Request, response::IntoResponse};
+        use axum::{extract::Request, response::IntoResponse, Json, Router};
         use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy};
-        use rmcp::{ServiceExt, model::CallToolRequestParams};
+        use rmcp::{model::CallToolRequestParams, ServiceExt};
         const CHILD: &str = "DBX_MCP_WEB_READ_ONLY_TEST_CHILD";
         // Never mutate the test runner's process-wide environment: exercise the
         // real env reader in isolated children, as the CLI launches MCP.
@@ -5984,11 +5982,9 @@ mod tests {
         assert!(error.starts_with("DATA_MIGRATION_REQUIRED"));
         assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_contents);
         assert!(!data_dir.path().join("secrets.json.bak").exists());
-        assert!(
-            std::fs::read_dir(data_dir.path())
-                .unwrap()
-                .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with("dbx-secret-migration-") })
-        );
+        assert!(std::fs::read_dir(data_dir.path())
+            .unwrap()
+            .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with("dbx-secret-migration-") }));
         let storage = Storage::open_unmigrated(&database_path).await.unwrap();
         assert!(storage.inspect_data_migration().await.unwrap().needs_migration);
         assert!(storage.load_connections().await.unwrap().is_empty());

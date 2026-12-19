@@ -25,14 +25,14 @@ pub struct Numeric {
 }
 
 impl Numeric {
+    pub(crate) const MAX_SCALE: u8 = 38;
+
     /// Creates a new Numeric value.
     ///
-    /// # Panic
-    /// It will panic if the scale exceed 37.
+    /// # Panics
+    /// Panics if the scale exceeds 38.
     pub fn new_with_scale(value: i128, scale: u8) -> Self {
-        // scale cannot exceed 37 since a
-        // max precision of 38 is possible here.
-        assert!(scale < 38);
+        assert!(scale <= Self::MAX_SCALE);
 
         Numeric { value, scale }
     }
@@ -76,7 +76,7 @@ impl Numeric {
         }
 
         if result == 0 {
-            1 + self.scale()
+            (1 + self.scale()).min(Self::MAX_SCALE)
         } else {
             result + self.scale()
         }
@@ -372,6 +372,7 @@ mod tests {
     fn calculates_precision_correctly() {
         let n = Numeric::new_with_scale(57705, 2);
         assert_eq!(5, n.precision());
+        assert_eq!(38, Numeric::new_with_scale(1, 38).precision());
     }
 
     #[test]

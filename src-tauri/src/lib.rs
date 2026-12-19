@@ -1,6 +1,7 @@
 mod background_backup;
 mod commands;
 mod data_dir;
+mod frontend_logs;
 pub use background_backup::run_if_requested as run_backup_worker_if_requested;
 mod db;
 #[cfg(target_os = "linux")]
@@ -2813,6 +2814,10 @@ pub fn run() {
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
+            commands::app_settings::append_frontend_debug_logs,
+            commands::app_settings::export_frontend_debug_logs,
+            commands::app_settings::read_frontend_debug_logs,
+            commands::app_settings::clear_frontend_debug_logs,
             commands::app_settings::load_native_debug_logs,
             commands::diagnostics::get_process_memory_info,
             commands::support_info::get_app_support_info,
@@ -2958,6 +2963,9 @@ pub fn run() {
             commands::schema_cache::load_schema_cache,
             commands::schema_cache::delete_schema_cache_prefix,
             commands::tab_runtime_cache::save_tab_runtime_cache,
+            commands::tab_runtime_cache::save_tab_runtime_cache_bytes,
+            commands::tab_runtime_cache::load_tab_runtime_cache_bytes,
+            commands::tab_runtime_cache::save_open_tab_recovery,
             commands::tab_runtime_cache::load_tab_runtime_cache,
             commands::tab_runtime_cache::list_tab_runtime_cache_metadata,
             commands::tab_runtime_cache::prune_tab_runtime_cache,

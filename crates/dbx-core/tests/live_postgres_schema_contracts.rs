@@ -2,6 +2,60 @@ use dbx_core::db::postgres::*;
 use std::time::Duration;
 
 #[tokio::test]
+#[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL 12+ database"]
+async fn postgres_column_collations_round_trip_through_single_and_partition_tree_ddl() {
+    let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+    // Keep the schema and both replays inside one transaction on the session pool.
+    let pool = connect_with_max_connections(&url, Duration::from_secs(5), 1).await.unwrap();
+    let schema = format!("dbx.17266_{}", uuid::Uuid::new_v4().simple());
+    let namespace = pg_quote_ident(&schema);
+    let table = format!("{namespace}.items");
+    let custom = format!("{namespace}.\"sort\"\"order\"");
+    let client = pool.get().await.unwrap();
+    client
+        .batch_execute(&format!(
+            "BEGIN; SET LOCAL statement_timeout = '5s';
+             CREATE SCHEMA {namespace};
+             CREATE COLLATION {namespace}.\"C\" FROM pg_catalog.\"POSIX\";
+             CREATE COLLATION {custom} FROM \"C\";
+             CREATE DOMAIN {namespace}.code AS text COLLATE \"C\";
+             CREATE TABLE {table} (
+                 id integer, sort_key varchar(10) COLLATE \"C\" NOT NULL, plain text,
+                 label text COLLATE {custom}, inherited {namespace}.code,
+                 overridden {namespace}.code COLLATE \"default\"
+             ) PARTITION BY RANGE (id);
+             CREATE TABLE {namespace}.other PARTITION OF {table} DEFAULT;"
+        ))
+        .await
+        .unwrap();
+    let columns = format!(
+        "SELECT array_agg(attcollation::bigint ORDER BY attnum)
+         FROM pg_catalog.pg_attribute WHERE attrelid = '{table}'::regclass AND attnum > 0 AND NOT attisdropped"
+    );
+    let expected: Vec<i64> = client.query_one(&columns, &[]).await.unwrap().get(0);
+    drop(client);
+
+    let single = dbx_core::schema::pg_ddl(&pool, &schema, "items").await.unwrap();
+    let tree = dbx_core::schema::pg_ddl_with_partitions(&pool, &schema, "items").await.unwrap();
+    let client = pool.get().await.unwrap();
+    for ddl in [single, tree] {
+        // A different search_path at replay must not redirect pg_catalog."C".
+        client
+            .batch_execute(&format!(
+                "SAVEPOINT src; SET LOCAL search_path = {namespace}, pg_catalog; DROP TABLE {table}; {ddl}"
+            ))
+            .await
+            .unwrap();
+        let restored: Vec<i64> = client.query_one(&columns, &[]).await.unwrap().get(0);
+        assert_eq!(restored, expected, "{ddl}");
+        assert_eq!(ddl.matches(" COLLATE ").count(), 3, "{ddl}");
+        assert!(ddl.contains(&format!(" COLLATE {custom}")), "{ddl}");
+        client.batch_execute("ROLLBACK TO src").await.unwrap();
+    }
+    client.batch_execute("ROLLBACK").await.unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
 async fn postgres_owned_serial_table_ddl_round_trips_without_external_sequences() {
     let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");

@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
@@ -37,7 +38,7 @@ interface QueryEditorHoverOptions {
 
 export function useQueryEditorHover(options: QueryEditorHoverOptions) {
   const { props, contextMenuOpen, settingsStore, connectionStore, metadata: completionMetadata, createHoverDom } = options;
-  const { ensureColumnsForTable, cachedColumnsByTable, completionCacheKey, getEditorSemanticModel, completionMetadataTarget, mergeCompletionTables, usesLocalOnlyCompletionMetadata, getEditorSqlCompletionContext } = completionMetadata;
+  const { ensureColumnsForTable, getEditorSemanticModel, completionMetadataTarget, mergeCompletionTables, usesLocalOnlyCompletionMetadata, getEditorSqlCompletionContext } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
   function identifierRangeAt(sql: string, pos: number): { from: number; to: number; text: string } | null {
@@ -72,8 +73,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       const matched = await Promise.all(
         origins.map(async (origin) => {
           const reference = referencedTableLikeFromSemanticSource(origin.source);
-          await ensureColumnsForTable(reference, reference);
-          const columns = cachedColumnsByTable.get(completionCacheKey(reference));
+          const columns = await ensureColumnsForTable(reference, reference);
           return columns?.find((candidate) => candidate.name.toLowerCase() === origin.column.toLowerCase()) ?? null;
         }),
       );
@@ -84,9 +84,10 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
   }
 
   async function resolveSqlHoverTooltip(currentView: EditorViewType, pos: number) {
+    const generation = completionMetadata.generation;
     if (!props.connectionId || props.database == null || contextMenuOpen.value) return null;
 
-    const sql = currentView.state.doc.toString();
+    const sql = sqlDocumentText(currentView.state.doc);
     const range = identifierRangeAt(sql, pos);
     if (!range) return null;
 
@@ -189,6 +190,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
 
       if (!table && !usesLocalOnlyCompletionMetadata() && !lookup.preferGlobalFirst) {
         const remoteHoverTables = await searchRemote(hoverScope.schema, false);
+        if (generation !== completionMetadata.generation) return null;
         hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
         completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
         table = matchHoverTable(hoverTables);
@@ -196,6 +198,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
 
       if (!table && !usesLocalOnlyCompletionMetadata() && lookup.preferGlobalFirst) {
         const remoteHoverTables = await searchRemote(undefined, true);
+        if (generation !== completionMetadata.generation) return null;
         hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
         completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
         table = matchHoverTable(hoverTables);
@@ -208,6 +211,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         table = matchHoverTable(hoverTables);
         if (!table && !usesLocalOnlyCompletionMetadata()) {
           const remoteHoverTables = await searchRemote(undefined, true);
+          if (generation !== completionMetadata.generation) return null;
           hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
           completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
           table = matchHoverTable(hoverTables);
@@ -328,8 +332,8 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             ...(refTable.schema ? { schema: refTable.schema } : {}),
           })) ?? [];
         if (columns.length === 0) {
-          await ensureColumnsForTable(refTable);
-          columns.push(...(cachedColumnsByTable.get(completionCacheKey(refTable)) ?? []));
+          columns.push(...(await ensureColumnsForTable(refTable)));
+          if (generation !== completionMetadata.generation) return null;
         }
         const column = columns.find((col) => col.name.toLowerCase() === name.toLowerCase());
         if (!column) continue;

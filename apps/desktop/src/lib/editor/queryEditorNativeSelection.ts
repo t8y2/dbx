@@ -317,7 +317,7 @@ interface NativeSelectionParkConfig {
   suppressWrites?: boolean;
   insideContent?: boolean;
   /**
-   * Restore the browser selection on the next frame instead of inside
+   * For long selections, restore on the next frame instead of inside
    * `release()`, and skip the restore when the browser selection is no longer
    * parked by then.
    *
@@ -415,7 +415,9 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
         if (live && isDisplacedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
       };
       if (restoreSelection) {
-        if (deferReleaseRestore) win.requestAnimationFrame(restore);
+        // WebKit can insert at the parked offset zero before the next frame.
+        // Only long selections need to avoid the cost of restoring on mouseup.
+        if (deferReleaseRestore && isLargeEditorSelection(currentView)) win.requestAnimationFrame(restore);
         else restore();
       }
       if (parkedOnce) {

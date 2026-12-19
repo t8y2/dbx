@@ -2755,6 +2755,7 @@ export default withEnglishFallback({
     sqlTruncatedNoPath: "(fichier de récupération indisponible — la partie tronquée n'a pas été enregistrée)",
     sqlTruncatedOnRestore: "{count} onglet(s) contenaient un SQL plus grand que la limite de restauration de session, seule la première partie a été conservée. Le texte complet a été enregistré dans :\n{detail}",
     ungroupedTabs: "Non groupés",
+    recentTabsTitle: "Onglets récents",
   },
   databaseBrowser: {
     search: "Rechercher des bases de données...",

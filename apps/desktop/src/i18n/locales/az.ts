@@ -1940,6 +1940,7 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Şəkilçini dəyiş",
     suffixDuplicateUseAnyway: "Yenə də istifadə et",
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
+    recentTabsTitle: "Son tablar",
   },
   databaseBrowser: {
     search: "Verilənlər bazalarını axtar...",

@@ -2887,6 +2887,7 @@ export default withEnglishFallback({
     minimizeWindow: "Minimizar",
     maximizeWindow: "Maximizar",
     closeWindow: "Fechar",
+    recentTabsTitle: "Abas recentes",
   },
   executionSummary: {
     empty: "Nenhum resumo",

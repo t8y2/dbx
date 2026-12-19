@@ -1937,6 +1937,7 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Son eki değiştir",
     suffixDuplicateUseAnyway: "Yine de kullan",
     settingsSaveFailed: "Sekme ayarları kaydedilemedi: {message}",
+    recentTabsTitle: "Son Sekmeler",
   },
   databaseBrowser: {
     search: "Veritabanlarında ara...",

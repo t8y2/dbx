@@ -2787,6 +2787,7 @@ export default withEnglishFallback({
     recentTablesSearch: "Cerca tabelle aperte di recente",
     recentTableOpen: "Aperta",
     recentTableClosed: "Chiusa di recente",
+    recentTabsTitle: "Schede recenti",
   },
   executionSummary: {
     empty: "Nessun riepilogo",

@@ -9997,6 +9997,8 @@ export default withEnglishFallback({
     emptyStringAsNull: "Пустая строка как NULL",
     emptyStringAsNullHint: "Если включено, пустые поля импортируются как NULL, а \\N считается обычным текстом; иначе пустые поля остаются пустыми строками, а \\N импортируется как NULL.",
     emptyStringAsNullExcelHint: "Если включено, пустые строки импортируются как NULL; иначе сохраняются как пустые строки.",
+    updateExistingNonNull: "Обновить строки (при NULL сохранить прежние значения)",
+    updateExistingNonNullHint: "Пустые строки пропускаются, только если распознаны как NULL. Новые записи добавляются как обычно.",
     jsonShape: "Строки JSON",
     jsonShapeAuto: "Автоопределение",
     jsonShapeObjects: "Объекты",

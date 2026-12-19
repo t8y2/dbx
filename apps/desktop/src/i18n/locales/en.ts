@@ -9826,6 +9826,8 @@ export default {
     failedRowsCopied: "Failed rows copied",
     successWithFailures: "Imported {count} rows, {failed} failed",
     updateExistingRows: "Update the existing row",
+    updateExistingNonNull: "Update existing rows (keep previous values for NULL)",
+    updateExistingNonNullHint: "Empty strings are skipped only when parsed as NULL. New rows are inserted as usual.",
     updateExistingRequiresExistingTable: "Updating conflicts requires an existing target table.",
     updateExistingUnsupportedDialect: "Updating conflicts is not supported for this database.",
     updateExistingRequiresPrimaryKey: "Updating conflicts requires primary-key metadata for the target table.",

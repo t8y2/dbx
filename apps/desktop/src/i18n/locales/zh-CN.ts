@@ -9783,6 +9783,8 @@ export default withEnglishFallback({
     failedRowsCopied: "已复制失败行",
     successWithFailures: "已导入 {count} 行，失败 {failed} 行",
     updateExistingRows: "更新已有行",
+    updateExistingNonNull: "更新已有行（遇到 NULL 保留原值）",
+    updateExistingNonNullHint: "空字符串只有解析为 NULL 时才会跳过。新行照常插入。",
     updateExistingRequiresExistingTable: "冲突更新仅适用于已有目标表。",
     updateExistingUnsupportedDialect: "当前数据库不支持冲突更新。",
     updateExistingRequiresPrimaryKey: "冲突更新需要目标表的主键元数据。",

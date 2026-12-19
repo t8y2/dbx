@@ -7796,6 +7796,8 @@ export default withEnglishFallback({
     conflictError: "Hentikan dengan galat",
     skipDuplicateRows: "Lewati baris duplikat",
     updateExistingRows: "Perbarui baris yang sudah ada",
+    updateExistingNonNull: "Perbarui baris yang ada (pertahankan nilai lama jika NULL)",
+    updateExistingNonNullHint: "String kosong hanya dilewati jika dibaca sebagai NULL. Baris baru disisipkan seperti biasa.",
     updateExistingRequiresExistingTable: "Memperbarui konflik memerlukan tabel target yang sudah ada.",
     updateExistingUnsupportedDialect: "Memperbarui konflik tidak didukung untuk database ini.",
     updateExistingRequiresPrimaryKey: "Memperbarui konflik memerlukan metadata kunci utama untuk tabel target.",

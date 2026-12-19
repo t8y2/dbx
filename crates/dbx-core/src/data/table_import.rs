@@ -373,6 +373,13 @@ pub enum TableImportConflictPolicy {
     Error,
     Skip,
     UpdateExisting,
+    UpdateExistingNonNull,
+}
+
+impl TableImportConflictPolicy {
+    fn updates_existing(self) -> bool {
+        matches!(self, Self::UpdateExisting | Self::UpdateExistingNonNull)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -476,11 +483,16 @@ fn validate_update_existing_target(
     db_type: &DatabaseType,
     create_table: bool,
 ) -> Result<(), String> {
-    if conflict_policy != TableImportConflictPolicy::UpdateExisting {
+    if !conflict_policy.updates_existing() {
         return Ok(());
     }
     if create_table {
         return Err("Update-existing import requires an existing target table".to_string());
+    }
+    if conflict_policy == TableImportConflictPolicy::UpdateExistingNonNull
+        && !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::Sqlite)
+    {
+        return Err(format!("Non-null conflict updates are not supported for {}", db_type.as_str()));
     }
     if !supports_primary_key_upsert(db_type) {
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
@@ -494,7 +506,7 @@ fn update_existing_primary_key_columns(
     target_columns: &[crate::db::ColumnInfo],
     db_type: &DatabaseType,
 ) -> Result<Vec<String>, String> {
-    if conflict_policy != TableImportConflictPolicy::UpdateExisting {
+    if !conflict_policy.updates_existing() {
         return Ok(Vec::new());
     }
 
@@ -5262,14 +5274,14 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let value_rows =
-        import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset);
     let limits = SqlBatchLimits::for_database(db_type, rows.len()).with_hard_sql_bytes(hard_sql_bytes);
+    let value_rows =
+        || import_value_rows_sql(rows, plan, db_type, kingbase_oracle_mode, date_time_format, start_row_offset);
     let batches = match conflict_policy {
         TableImportConflictPolicy::Error | TableImportConflictPolicy::Skip => {
             crate::data::transfer::generate_insert_typed_sql_batches_from_value_rows_with_options(
                 &plan.target_columns,
-                &value_rows,
+                &value_rows(),
                 table,
                 schema,
                 db_type,
@@ -5282,11 +5294,33 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
         TableImportConflictPolicy::UpdateExisting => {
             crate::data::transfer::generate_primary_key_upsert_sql_batches_from_value_rows(
                 &plan.target_columns,
-                &value_rows,
+                &value_rows(),
                 table,
                 schema,
                 db_type,
                 None,
+                limits,
+                primary_key_columns,
+            )?
+        }
+        TableImportConflictPolicy::UpdateExistingNonNull => {
+            let value_rows = rows.iter().enumerate().map(|(index, row)| {
+                import_row_sql_values(
+                    row,
+                    plan,
+                    db_type,
+                    kingbase_oracle_mode,
+                    date_time_format,
+                    (start_row_offset + index + 1) as u64,
+                )
+                .collect::<Vec<_>>()
+            });
+            crate::data::transfer::generate_null_preserving_import_upsert_batches(
+                &plan.target_columns,
+                value_rows,
+                table,
+                schema,
+                db_type,
                 limits,
                 primary_key_columns,
             )?
@@ -5308,67 +5342,59 @@ fn import_value_rows_sql(
         let row_sequence = (start_row_offset + row_idx + 1) as u64;
         let mut values = String::with_capacity(plan.column_sources.len().saturating_mul(16).saturating_add(2));
         values.push('(');
-        for (target_index, source) in plan.column_sources.iter().enumerate() {
-            if target_index > 0 {
+        for (index, value) in
+            import_row_sql_values(row, plan, db_type, kingbase_oracle_mode, date_time_format, row_sequence).enumerate()
+        {
+            if index > 0 {
                 values.push_str(", ");
             }
-            let data_type = plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref());
-            match source {
-                ImportColumnSource::SourceIndex(source_index) => {
-                    let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
-                    if sql_import_is_current_timestamp_value(source_value) {
-                        values.push_str(sql_import_current_timestamp_sql(db_type));
-                        continue;
-                    }
-                    let normalized = normalize_import_value_cow(
-                        source_value,
-                        data_type,
-                        db_type,
-                        kingbase_oracle_mode,
-                        date_time_format,
-                    );
-                    values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
-                }
-                ImportColumnSource::Generator(generator) => match generator {
-                    TableImportGenerator::Uuid => {
-                        let uuid_str = uuid::Uuid::new_v4().to_string();
-                        let owned = serde_json::Value::String(uuid_str);
-                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
-                    }
-                    TableImportGenerator::UuidSimple => {
-                        let uuid_str = uuid::Uuid::new_v4().simple().to_string();
-                        let owned = serde_json::Value::String(uuid_str);
-                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
-                    }
-                    TableImportGenerator::CurrentTimestamp => {
-                        values.push_str(sql_import_current_timestamp_sql(db_type));
-                    }
-                    TableImportGenerator::CurrentDate => {
-                        let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
-                        let owned = serde_json::Value::String(date_str);
-                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
-                    }
-                    TableImportGenerator::Sequence => {
-                        values.push_str(&row_sequence.to_string());
-                    }
-                    TableImportGenerator::Fixed(value) => {
-                        let owned = serde_json::Value::String(value.clone());
-                        let normalized = normalize_import_value_cow(
-                            &owned,
-                            data_type,
-                            db_type,
-                            kingbase_oracle_mode,
-                            date_time_format,
-                        );
-                        values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
-                    }
-                },
-            }
+            values.push_str(&value);
         }
         values.push(')');
         value_rows.push(values);
     }
     value_rows
+}
+
+fn import_row_sql_values<'a>(
+    row: &'a [serde_json::Value],
+    plan: &'a CompiledImportPlan,
+    db_type: &'a DatabaseType,
+    kingbase_oracle_mode: bool,
+    date_time_format: Option<&'a str>,
+    row_sequence: u64,
+) -> impl Iterator<Item = String> + 'a {
+    plan.column_sources.iter().enumerate().map(move |(target_index, source)| {
+        let data_type = plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref());
+        let value = match source {
+            ImportColumnSource::SourceIndex(source_index) => {
+                let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
+                if sql_import_is_current_timestamp_value(source_value) {
+                    return sql_import_current_timestamp_sql(db_type).to_string();
+                }
+                normalize_import_value_cow(source_value, data_type, db_type, kingbase_oracle_mode, date_time_format)
+            }
+            ImportColumnSource::Generator(generator) => match generator {
+                TableImportGenerator::Uuid => Cow::Owned(serde_json::Value::String(uuid::Uuid::new_v4().to_string())),
+                TableImportGenerator::UuidSimple => {
+                    Cow::Owned(serde_json::Value::String(uuid::Uuid::new_v4().simple().to_string()))
+                }
+                TableImportGenerator::CurrentTimestamp => return sql_import_current_timestamp_sql(db_type).to_string(),
+                TableImportGenerator::CurrentDate => {
+                    Cow::Owned(serde_json::Value::String(chrono::Local::now().format("%Y-%m-%d").to_string()))
+                }
+                TableImportGenerator::Sequence => return row_sequence.to_string(),
+                TableImportGenerator::Fixed(value) => Cow::Owned(normalize_import_value(
+                    &serde_json::Value::String(value.clone()),
+                    data_type,
+                    db_type,
+                    kingbase_oracle_mode,
+                    date_time_format,
+                )),
+            },
+        };
+        escape_value_typed(value.as_ref(), db_type, data_type)
+    })
 }
 
 fn map_import_row_with_plan(
@@ -5429,7 +5455,7 @@ fn build_import_execution_batches(
             start_row_offset,
         );
     }
-    if *db_type == DatabaseType::CloudflareD1 && conflict_policy != TableImportConflictPolicy::UpdateExisting {
+    if *db_type == DatabaseType::CloudflareD1 && !conflict_policy.updates_existing() {
         return crate::db::cloudflare_d1::build_import_insert_batches(
             rows,
             columns,
@@ -8258,7 +8284,7 @@ where
     .await
     {
         Ok(columns) => columns,
-        Err(error) if conflict_policy == TableImportConflictPolicy::UpdateExisting => {
+        Err(error) if conflict_policy.updates_existing() => {
             return Err(emit_import_error(
                 &mut progress_callback,
                 request,

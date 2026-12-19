@@ -10331,6 +10331,8 @@ export default withEnglishFallback({
     conflictError: "หยุดพร้อม Error",
     skipDuplicateRows: "ข้าม Rows ซ้ำ",
     updateExistingRows: "อัปเดต Row ที่มีอยู่",
+    updateExistingNonNull: "อัปเดตแถวที่มีอยู่ (คงค่าเดิมเมื่อพบ NULL)",
+    updateExistingNonNullHint: "ข้ามสตริงว่างเฉพาะเมื่ออ่านเป็น NULL เท่านั้น เพิ่มแถวใหม่ตามปกติ",
     updateExistingRequiresExistingTable: "การอัปเดตเมื่อขัดแย้งต้องมี Table เป้าหมายอยู่แล้ว",
     updateExistingUnsupportedDialect: "ฐานข้อมูลนี้ไม่รองรับการอัปเดตเมื่อขัดแย้ง",
     updateExistingRequiresPrimaryKey: "การอัปเดตเมื่อขัดแย้งต้องมี Metadata ของ Primary Key สำหรับ Table เป้าหมาย",

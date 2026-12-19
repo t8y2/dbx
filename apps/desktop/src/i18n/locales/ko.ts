@@ -11627,6 +11627,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "테이블 데이터 페이지와 구문 분석된 열 메타데이터의 쿼리 결과에서 열 정의에 따라 전체 열에 색을 적용합니다. 두 규칙을 동시에 만족하는 경우 기본 키 색상이 우선합니다.",
     dataGridPrimaryKeyColumnColor: "기본 키 열",
     dataGridNotNullColumnColor: "비어 있지 않은(NOT NULL) 열",
+    duplicateTabTitleModeNone: "구분 안 함",
+    duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

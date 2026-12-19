@@ -11520,6 +11520,8 @@ export default {
     duplicateTabTitleModeOrdinalDescription: "Shows users 1, users 2 ... The number stays with the tab until it is closed, even when other duplicate tabs are closed first.",
     duplicateTabTitleModeConnection: "Object name + connection name",
     duplicateTabTitleModeConnectionDescription: "Shows users prod-db, users staging-db ... Falls back to numbers when duplicate tabs belong to the same connection or the title already contains the connection name.",
+    duplicateTabTitleModeNone: "Do not distinguish",
+    duplicateTabTitleModeNoneDescription: "Keeps the plain title without automatic numeric or connection suffixes (custom suffixes still appear).",
     connectionTabTitleFormat: "Connection tab title format",
     connectionTabTitleFormatDescription: "Choose how the connection name is formatted in database connection tabs to distinguish connections with the same name and different users.",
     connectionTabTitleFormatConnection: "Connection name",

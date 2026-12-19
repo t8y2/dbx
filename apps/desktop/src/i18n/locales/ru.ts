@@ -13126,6 +13126,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "На страницах данных таблицы и в результатах запросов с проанализированными метаданными столбцов окрашивайте весь столбец в соответствии с его определением. Если одновременно выполняются оба правила, используется цвет первичного ключа.",
     dataGridPrimaryKeyColumnColor: "Столбец первичного ключа",
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
+    duplicateTabTitleModeNone: "Не различать",
+    duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

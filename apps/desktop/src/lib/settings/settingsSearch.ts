@@ -491,7 +491,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     titleKey: "settings.duplicateTabTitleMode",
     descriptionKey: "settings.duplicateTabTitleModeDescription",
     targetId: "navigation",
-    keywordKeys: ["settings.duplicateTabTitleModeOrdinal", "settings.duplicateTabTitleModeConnection"],
+    keywordKeys: ["settings.duplicateTabTitleModeOrdinal", "settings.duplicateTabTitleModeOrdinalDescription", "settings.duplicateTabTitleModeConnection", "settings.duplicateTabTitleModeConnectionDescription", "settings.duplicateTabTitleModeNone", "settings.duplicateTabTitleModeNoneDescription"],
   },
   {
     id: "navigation-connection-tab-title-format",

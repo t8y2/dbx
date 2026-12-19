@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
@@ -534,7 +535,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     // from the row's *mousedown* (CompletionTooltip's own listener calls
     // applyCompletion), so the mousedown is the event that has to get through.
     if (pressed && isSecondPressOfDoubleClick) {
-      if (currentView && !currentView.state.readOnly && currentView.state.doc.toString() === session.document) {
+      if (currentView && !currentView.state.readOnly && sqlDocumentText(currentView.state.doc) === session.document) {
         return;
       }
     }
@@ -561,7 +562,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
 
   function applyBatchColumnSelection(view: EditorViewType, item: BatchColumnSelectionActionItem, from: number, to: number) {
     const session = batchColumnSelectionSession;
-    if (!session || session.key !== item.sessionKey || session.document !== view.state.doc.toString()) return;
+    if (!session || session.key !== item.sessionKey || session.document !== sqlDocumentText(view.state.doc)) return;
 
     const includeComments = settingsStore.editorSettings.batchColumnSelectionIncludeComments;
     const selected = session.candidates.filter((candidate) => session.selectedKeys.has(candidate.key)).map((candidate) => (includeComments ? candidate : { ...candidate, comment: undefined }));
@@ -612,7 +613,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     }
     if (session.mode === "insert") {
       const replacement = batchColumnSelectionInsertReplacement({
-        document: view.state.doc.toString(),
+        document: sqlDocumentText(view.state.doc),
         to,
         columns,
         valuesKeyword: settingsStore.editorSettings.sqlFormatter.keywordCase === "lower" ? "values" : "VALUES",
@@ -644,7 +645,7 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
 
   function applySelectedBatchColumnSelection(view: EditorViewType): boolean {
     const session = batchColumnSelectionSession;
-    if (!session || !isBatchColumnSelectionCompletionActive(runtime.codeMirrorCompletionStatus?.(view.state) ?? null) || session.document !== view.state.doc.toString() || session.selectedKeys.size === 0) return false;
+    if (!session || !isBatchColumnSelectionCompletionActive(runtime.codeMirrorCompletionStatus?.(view.state) ?? null) || session.document !== sqlDocumentText(view.state.doc) || session.selectedKeys.size === 0) return false;
     applyBatchColumnSelection(
       view,
       {

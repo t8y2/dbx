@@ -1,9 +1,9 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOracleFamilyCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
-import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
-import { scalarPositionToUtf16Offset } from "@/lib/sql/errorPosition";
+import { scalarPositionToUtf16Offset } from "@/lib/sql/sqlDiagnostics";
 import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
 
 export interface SqlSemanticDiagnostic {
@@ -34,16 +34,27 @@ export interface SqlSemanticDiagnosticVisibleRange {
  */
 export const MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH = 100_000;
 
-export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }): SqlTextRange[] {
+export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }, limit = Infinity): SqlTextRange[] {
   const statements = databaseType === "sqlserver" ? sqlServerSemanticDiagnosticRanges(sql) : (cachedStatements ?? executableStatementRanges(sql, databaseType, parameterOptions));
   if (statements.length === 0 || visibleRanges.length === 0) return [];
 
   const selected: SqlTextRange[] = [];
   const seen = new Set<string>();
-  for (const statement of statements) {
+  let from = sql.length,
+    to = 0;
+  for (const visible of visibleRanges) {
+    from = Math.min(from, visible.from);
+    to = Math.max(to, visible.to);
+  }
+  // Executable statements are ordered and disjoint. A statement beginning
+  // before the viewport can extend into it, so include its predecessor.
+  const start = Math.max(0, firstStatementStartingAfter(statements, from) - 1);
+  for (let index = start; index < statements.length && selected.length < limit; index++) {
+    const statement = statements[index];
+    if (statement.from >= to) break;
+    if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     if (statement.to - statement.from > MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH) continue;
     if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) continue;
-    if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     const key = `${statement.from}:${statement.to}`;
     if (seen.has(key)) continue;
     seen.add(key);

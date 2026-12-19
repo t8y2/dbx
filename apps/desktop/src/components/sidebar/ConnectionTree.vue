@@ -158,7 +158,7 @@ const regexMode = ref(false);
 const searchMatchMode = computed(() => settingsStore.editorSettings.sidebarSearchMatchMode);
 store.sidebarSearchQuery = "";
 const showConnectedConnectionsOnly = ref(false);
-const pinnedObjectsOpen = ref(true);
+const pinnedObjectsOpen = ref(false);
 const openingPinnedObjectKey = ref<string | null>(null);
 const { openData: openPinnedTableData } = useSidebarDataOpenRuntime();
 const pinnedSidebarItems = computed(() =>
@@ -3613,7 +3613,7 @@ defineExpose({
         <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
       </div>
     </div>
-    <section v-if="pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
+    <section v-if="settingsStore.editorSettings.sidebarShowPinnedObjects !== false && pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
       <button type="button" class="flex w-full items-center gap-1.5 px-2 py-1 font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground" :aria-expanded="pinnedObjectsOpen" @click="pinnedObjectsOpen = !pinnedObjectsOpen">
         <ChevronRight class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-90': pinnedObjectsOpen }" aria-hidden="true" />
         <Pin class="size-3.5 shrink-0" aria-hidden="true" />

@@ -40,6 +40,7 @@ async function fixture() {
     savePostgresSchemaRenamePreferences,
     listDatabases,
     getColumns,
+    listForeignKeys: vi.fn().mockResolvedValue([{ name: "FK_ORDERS", column: "BUYER", ref_schema: "SALES", ref_table: "CUSTOMERS", ref_column: "CODE" }]),
     getTableDisplayDdl,
     saveSchemaCache: vi.fn().mockResolvedValue(undefined),
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
@@ -256,6 +257,17 @@ describe("navigation visibility coordinated saves", () => {
     await saving;
     expect(await store.listCompletionDatabases("a")).toEqual(["B"]);
     expect(listDatabases).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("keeps %s foreign key lookups isolated by exact owner and table", async (databaseType) => {
+    const { store } = await fixture();
+    store.connections[0] = { ...store.connections[0], db_type: databaseType };
+    store.connectedIds.add("a");
+    const keys = await store.listCompletionForeignKeys("a", "app", "ORDERS", "SALES");
+    expect(keys).toHaveLength(1);
+    expect(store.lookupLocalCompletionForeignKeys("a", "app", "ORDERS", "SALES")).toEqual(keys);
+    expect(store.lookupLocalCompletionForeignKeys("a", "app", "ORDERS", "Sales")).toEqual([]);
+    expect(store.lookupLocalCompletionForeignKeys("a", "app", "Orders", "SALES")).toEqual([]);
   });
 
   it("refreshes visible navigation without discarding unrelated column or DDL caches", async () => {

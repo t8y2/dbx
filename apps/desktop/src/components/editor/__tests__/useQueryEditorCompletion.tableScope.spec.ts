@@ -9,7 +9,7 @@ import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "../queryEditorTypes";
 import type { RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
-import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
 vi.mock("@/stores/connectionStore", () => ({ COMPLETION_METADATA_CONCURRENCY: 4 }));
 const completionApi = vi.hoisted(() => ({ executeQuery: vi.fn() }));
@@ -48,10 +48,11 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
     lookupLocalCompletionObjects: vi.fn((): SqlCompletionObject[] => []),
     lookupLocalCompletionDatabases: vi.fn((): string[] => []),
     lookupLocalCompletionSchemas: vi.fn((): string[] => []),
-    lookupLocalCompletionForeignKeys: vi.fn(() => []),
+    lookupLocalCompletionForeignKeys: vi.fn<Options["connectionStore"]["lookupLocalCompletionForeignKeys"]>(() => []),
     listCompletionTables: vi.fn(async (): Promise<SqlCompletionTable[]> => []),
     listCompletionObjects: vi.fn(async (): Promise<SqlCompletionObject[]> => []),
     listCompletionColumns: vi.fn<Options["connectionStore"]["listCompletionColumns"]>(async () => []),
+    listCompletionForeignKeys: vi.fn<Options["connectionStore"]["listCompletionForeignKeys"]>(async () => []),
     listCompletionSchemas: vi.fn(async (): Promise<string[]> => []),
     listCompletionDatabases: vi.fn(async (): Promise<string[]> => []),
     refreshCompletionTables: vi.fn(async () => []),
@@ -243,6 +244,56 @@ it.each(["oracle", "oceanbase-oracle"] as const)("completes a cold %s alias with
   expect(store.listCompletionColumns).toHaveBeenCalledExactlyOnceWith("connection", "DB", "employees", databaseType === "oracle" ? "SALES" : undefined, context, undefined, expect.objectContaining({ onRemote: expect.any(Function) }));
   expect(settled.mock.calls[0]?.[0]?.options.map((option: { label: string }) => option.label)).toContain("SALES_ID");
   expect(completion.metadataLoading.value).toBe(false);
+});
+
+it.each(["oracle", "oceanbase-oracle"] as const)("uses the verified %s owner for JOIN keys and ignores an older response for the same tables", async (databaseType) => {
+  const sql = "SELECT * FROM ORDERS o JOIN CUSTOMERS c ON ";
+  const { provide, store, metadata, runtime, currentView } = createHarness({ databaseType, dialect: "oracle", database: "DB", schema: "APP", clientSessionId: "session", modelValue: sql });
+  completionApi.executeQuery.mockResolvedValue({ rows: [["SALES"]] });
+  runtime.codeMirrorCompletionStatus = () => "active";
+  const dispatch = vi.spyOn(currentView, "dispatch");
+  const key = { name: "FK_ORDERS", column: "BUYER", ref_table: "CUSTOMERS", ref_column: "CODE" };
+  let resolveOlder!: (keys: SqlCompletionForeignKey[]) => void;
+  const older = new Promise<SqlCompletionForeignKey[]>((resolve) => {
+    resolveOlder = resolve;
+  });
+  store.listCompletionForeignKeys.mockImplementation(async (_connection, _database, table) => (table === "ORDERS" ? older : []));
+  const firstCompletion = provide();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(store.listCompletionForeignKeys).toHaveBeenCalledWith("connection", "DB", "ORDERS", "SALES");
+
+  store.listCompletionForeignKeys.mockImplementation(async (_connection, _database, table) => (table === "ORDERS" ? [key] : []));
+  await provide();
+  await vi.advanceTimersByTimeAsync(1);
+  const cacheKey = metadata.completionCacheKey({ name: "ORDERS" }, { database: "DB", schema: "SALES" });
+  expect(metadata.cachedForeignKeysByTable.get(cacheKey)).toEqual([key]);
+  dispatch.mockClear();
+  resolveOlder([{ ...key, column: "OBSOLETE" }]);
+  await firstCompletion;
+  await vi.advanceTimersByTimeAsync(1);
+  expect(metadata.cachedForeignKeysByTable.get(cacheKey)).toEqual([key]);
+  expect(dispatch).not.toHaveBeenCalledWith({ userEvent: "input.type.dbxCompletionRefresh" });
+  expect((await provide())?.options.map((option) => option.label)).toContain("o.BUYER = c.CODE");
+});
+
+describe.each(["oracle", "oceanbase-oracle"] as const)("%s JOIN references", (databaseType) => {
+  it.each([
+    { target: "customers", matches: false },
+    { target: "sales.customers", matches: false },
+    { target: "other.customers", matches: true },
+    { target: '"Other".customers', matches: false },
+    { target: 'other."Customers"', matches: false },
+  ])("matches the foreign key to OTHER.CUSTOMERS against $target", async ({ target, matches }) => {
+    const sql = `SELECT * FROM orders o JOIN ${target} c ON `;
+    const { provide, store } = createHarness({ databaseType, dialect: "oracle", database: "DB", schema: "APP", clientSessionId: "session", modelValue: sql });
+    completionApi.executeQuery.mockResolvedValue({ rows: [["SALES"]] });
+    const key = { name: "FK_ORDERS", column: "BUYER", ref_schema: "OTHER", ref_table: "CUSTOMERS", ref_column: "CODE" };
+    store.lookupLocalCompletionForeignKeys.mockImplementation((_connection, _database, table) => (table === "ORDERS" ? [key] : []));
+
+    const result = await provide();
+    expect(store.lookupLocalCompletionForeignKeys).toHaveBeenCalledWith("connection", "DB", "ORDERS", "SALES");
+    expect(result?.options.some((option) => option.label === "o.BUYER = c.CODE")).toBe(matches);
+  });
 });
 
 it("does not apply the Oracle owner lookup after invalidating its completion", async () => {

@@ -2890,6 +2890,7 @@ export function isSqlCommentContext(sql: string, cursor: number, options: SqlSem
 
 function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticBuildOptions): { inLineComment: boolean; inBlockComment: boolean; inStringLiteral: boolean } {
   const end = Math.max(0, Math.min(cursor, sql.length));
+  if (options.cursorSyntax?.cursor === end) return options.cursorSyntax.lexical;
   const editorState = options.editorState;
   if (editorState && isEditorStatePlausibleFor(editorState, sql)) {
     const treeContext = resolveLexicalLeafFromSyntaxTree(editorState, end);
@@ -3020,7 +3021,7 @@ function activeSqlCompletionStatementSpan(sql: string, cursor: number, options: 
   // resolveSqlStatementWindow) and translate spans back. Pass dialectId through so the
   // window boundary agrees with tokenizeSqlSemantic below on dialect-sensitive lexing
   // (e.g. '#' as a MySQL comment vs a PostgreSQL operator) when falling back to the scanner.
-  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
+  const window = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.window : resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const windowCursor = safeCursor - window.from;
   const tokens = tokenizeSqlSemantic(windowSql, dialectId, { parameterOptions: options.parameterOptions });
@@ -6815,12 +6816,12 @@ function buildForeignKeyRelatedTableItems(
     for (const [ownerKey, foreignKeys] of foreignKeysByTable.entries()) {
       const owner = foreignKeyOwnerFromKey(ownerKey);
       for (const foreignKey of foreignKeys) {
-        if (referencedTableMatchesName(ref, owner.name, owner.schema)) {
+        if (referencedTableMatchesName(ref, owner.name, owner.schema, databaseType, currentSchema)) {
           const target = findCompletionTable(tables, foreignKey.ref_table, foreignKey.ref_schema);
           if (target && matchesTableSearch(target, context.prefix, matchMode)) {
             candidates.set(`${target.schema ?? ""}.${target.name}`.toLowerCase(), { table: target, detail: `related by ${foreignKey.column} → ${qualifiedCompletionName(foreignKey.ref_table, foreignKey.ref_schema)}.${foreignKey.ref_column}` });
           }
-        } else if (referencedTableMatchesName(ref, foreignKey.ref_table, foreignKey.ref_schema)) {
+        } else if (referencedTableMatchesName(ref, foreignKey.ref_table, foreignKey.ref_schema, databaseType, currentSchema)) {
           const target = findCompletionTable(tables, owner.name, owner.schema);
           if (target && matchesTableSearch(target, context.prefix, matchMode)) {
             candidates.set(`${target.schema ?? ""}.${target.name}`.toLowerCase(), { table: target, detail: `related by ${qualifiedCompletionName(owner.name, owner.schema)}.${foreignKey.column} → ${foreignKey.ref_column}` });
@@ -8074,7 +8075,7 @@ const JOIN_SHARED_KEY_BOOST = 2700;
 const JOIN_NAMED_KEY_BOOST = 2800;
 
 function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, input: SqlCompletionProviderInput, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
-  const { foreignKeysByTable, keywordCase, currentSchema, completionMatchMode: matchMode = "fuzzy" } = input;
+  const { keywordCase, currentSchema, completionMatchMode: matchMode = "fuzzy" } = input;
   const refs = context.referencedTables;
   if (refs.length < 2) return [];
 
@@ -8092,7 +8093,7 @@ function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: 
   const latestColumns = columnsForReferencedTable(latest, columnsByTable, currentSchema);
   for (const previous of previousRefs) {
     const previousColumns = columnsForReferencedTable(previous, columnsByTable, currentSchema);
-    const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, foreignKeysByTable, prefix, dialect, keywordCase, currentSchema, matchMode);
+    const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, input, prefix, dialect);
     const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode);
     items.push(...foreignKeys, ...(foreignKeys.length ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST) : inferred));
   }
@@ -8108,9 +8109,14 @@ export function oracleCompletionCacheKey(table: CompletionCacheTableReference, c
   return oracleFamilyCompletionCacheKey("oracle", table, currentSchema);
 }
 
-function oracleFamilyCompletionReferenceKey(databaseType: "oracle" | "oceanbase-oracle", table: CompletionCacheTableReference): string {
-  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : null;
+export function oracleCompletionReference(table: CompletionCacheTableReference, currentSchema?: string) {
+  const schema = table.schema ? (table.schemaQuoted ? table.schema : table.schema.toUpperCase()) : currentSchema;
   const name = table.nameQuoted ? table.name : table.name.toUpperCase();
+  return { schema, name };
+}
+
+function oracleFamilyCompletionReferenceKey(databaseType: "oracle" | "oceanbase-oracle", table: CompletionCacheTableReference): string {
+  const { schema, name } = oracleCompletionReference(table);
   const reference = databaseType === "oceanbase-oracle" ? [schema, name, !!table.schemaQuoted, !!table.nameQuoted] : [schema, name];
   return `${databaseType}:${JSON.stringify(reference)}:`;
 }
@@ -8184,33 +8190,18 @@ function lookupUnambiguousTableMetadata<T>(table: SqlCompletionReferencedTable, 
   return match;
 }
 
-function buildForeignKeyJoinConditionItemsForPair(
-  left: SqlCompletionReferencedTable,
-  right: SqlCompletionReferencedTable,
-  foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
-  prefix = "",
-  dialect?: SqlCompletionApplyDialect,
-  keywordCase?: SqlKeywordCase,
-  currentSchema?: string,
-  matchMode: SqlCompletionMatchMode = "fuzzy",
-): SqlCompletionItem[] {
+function buildForeignKeyJoinConditionItemsForPair(left: SqlCompletionReferencedTable, right: SqlCompletionReferencedTable, input: SqlCompletionProviderInput, prefix: string, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+  const { foreignKeysByTable, currentSchema } = input;
   if (!foreignKeysByTable) return [];
   return [
-    ...buildDirectionalForeignKeyJoinConditionItems(left, right, foreignKeysForReferencedTable(left, foreignKeysByTable, currentSchema), prefix, dialect, keywordCase, matchMode),
-    ...buildDirectionalForeignKeyJoinConditionItems(right, left, foreignKeysForReferencedTable(right, foreignKeysByTable, currentSchema), prefix, dialect, keywordCase, matchMode),
+    ...buildDirectionalForeignKeyJoinConditionItems(left, right, foreignKeysForReferencedTable(left, foreignKeysByTable, currentSchema), input, prefix, dialect),
+    ...buildDirectionalForeignKeyJoinConditionItems(right, left, foreignKeysForReferencedTable(right, foreignKeysByTable, currentSchema), input, prefix, dialect),
   ];
 }
 
-function buildDirectionalForeignKeyJoinConditionItems(
-  owner: SqlCompletionReferencedTable,
-  referenced: SqlCompletionReferencedTable,
-  foreignKeys: SqlCompletionForeignKey[],
-  prefix: string,
-  dialect?: SqlCompletionApplyDialect,
-  keywordCase?: SqlKeywordCase,
-  matchMode: SqlCompletionMatchMode = "fuzzy",
-): SqlCompletionItem[] {
-  const matchingForeignKeys = foreignKeys.filter((foreignKey) => referencedTableMatchesName(referenced, foreignKey.ref_table, foreignKey.ref_schema));
+function buildDirectionalForeignKeyJoinConditionItems(owner: SqlCompletionReferencedTable, referenced: SqlCompletionReferencedTable, foreignKeys: SqlCompletionForeignKey[], input: SqlCompletionProviderInput, prefix: string, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+  const { databaseType, currentSchema, keywordCase, completionMatchMode: matchMode = "fuzzy" } = input;
+  const matchingForeignKeys = foreignKeys.filter((foreignKey) => referencedTableMatchesName(referenced, foreignKey.ref_table, foreignKey.ref_schema, databaseType, currentSchema));
   const groups = groupForeignKeysByConstraint(matchingForeignKeys);
   const items: SqlCompletionItem[] = [];
 
@@ -8253,7 +8244,11 @@ function groupForeignKeysByConstraint(foreignKeys: SqlCompletionForeignKey[]): S
   return [...groups.values()];
 }
 
-function referencedTableMatchesName(table: SqlCompletionReferencedTable, candidate: string, candidateSchema?: string | null): boolean {
+function referencedTableMatchesName(table: SqlCompletionReferencedTable, candidate: string, candidateSchema?: string | null, databaseType?: DatabaseType, currentSchema?: string): boolean {
+  if (isOracleCompletionDatabase(databaseType)) {
+    const { name, schema } = oracleCompletionReference(table, currentSchema);
+    return name === candidate && (!candidateSchema || schema === candidateSchema);
+  }
   const normalizedCandidate = normalizeTableName(candidate);
   if (normalizeTableName(table.name) !== normalizedCandidate) return false;
   if (!candidateSchema || !table.schema) return true;

@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { type RoutineCompletionTarget } from "./useQueryEditorCompletionMetadata";
 import { computed, ref } from "vue";
 import { currentCompletions, pickedCompletion, selectedCompletion, setSelectedCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
@@ -196,6 +197,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     completionColumnRequestContext,
     isVirtualCompletionTableReference,
     cachedForeignKeysByTable,
+    completionForeignKeyTarget,
     usesLocalOnlyCompletionMetadata,
     usesOnDemandOnlyCompletionColumns,
     mergeCompletionTables,
@@ -699,7 +701,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           }
           if (props.databaseType === "mongodb") {
             const position = view.state.selection.main.head;
-            if (getMongoCompletionContext(view.state.doc.toString(), position).mode === "collectionRef") {
+            if (getMongoCompletionContext(sqlDocumentText(view.state.doc), position).mode === "collectionRef") {
               scheduleSqlCompletionStart(view, 50);
             }
           }
@@ -745,7 +747,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         // Picking a table can insert both an alias and a trailing space. The
         // normal acceptance guard suppresses that edit's typing notification.
         if (item.type === "table" && insert.endsWith(" ") && settingsStore.editorSettings.completionTriggerMode === "positional") {
-          const slot = sqlWhitespaceCompletionContext(view.state.doc.toString(), view.state.selection.main.head, sqlCompletionDialectOptions());
+          const slot = sqlWhitespaceCompletionContext(sqlDocumentText(view.state.doc), view.state.selection.main.head, sqlCompletionDialectOptions());
           if (slot === "join-condition" || slot === "update-target") scheduleDeferredCompletionTrigger(view, " ");
         }
       },
@@ -755,7 +757,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   async function provideElasticsearchCompletions(currentState: import("@codemirror/state").EditorState, position: number, explicit: boolean) {
     if (!props.connectionId) return null;
     const epoch = ++completionEpoch;
-    const fullDoc = currentState.doc.toString();
+    const fullDoc = sqlDocumentText(currentState.doc);
     if (!explicit && !shouldAutoOpenElasticsearchCompletion(fullDoc, position)) return null;
 
     const completionContext = getElasticsearchCompletionContext(fullDoc, position);
@@ -784,7 +786,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   async function provideRedisCompletions(currentState: import("@codemirror/state").EditorState, position: number, explicit: boolean) {
     if (!props.connectionId) return null;
     const epoch = ++completionEpoch;
-    const fullDoc = currentState.doc.toString();
+    const fullDoc = sqlDocumentText(currentState.doc);
     if (!explicit && !shouldAutoOpenRedisCompletion(fullDoc, position)) return null;
 
     let commands;
@@ -830,7 +832,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   async function provideMongoCompletions(currentState: import("@codemirror/state").EditorState, position: number, explicit: boolean) {
     if (!props.connectionId) return null;
     const epoch = ++completionEpoch;
-    const fullDoc = currentState.doc.toString();
+    const fullDoc = sqlDocumentText(currentState.doc);
     if (!explicit && !shouldAutoOpenMongoCompletion(fullDoc, position)) return null;
 
     const completionContext = getMongoCompletionContext(fullDoc, position);
@@ -892,7 +894,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   async function provideSoqlCompletions(currentState: import("@codemirror/state").EditorState, position: number, explicit: boolean) {
     if (!props.connectionId) return null;
     const epoch = ++completionEpoch;
-    const fullDoc = currentState.doc.toString();
+    const fullDoc = sqlDocumentText(currentState.doc);
     if (!explicit && !shouldAutoOpenSoqlCompletion(fullDoc, position)) return null;
 
     const completionContext = getSoqlCompletionContext(fullDoc, position);
@@ -945,7 +947,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   async function provideGraphCompletions(context: CompletionContext, databaseType: GraphQueryDatabase) {
     const { connectionId, database } = props;
     if (!connectionId) return null;
-    const fullDoc = context.state.doc.toString();
+    const fullDoc = sqlDocumentText(context.state.doc);
     const completionContext = getGraphCompletionContext(fullDoc, context.pos, databaseType);
     if (completionContext.mode === "none") return null;
     if (!context.explicit) {
@@ -1001,7 +1003,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (runtime.imeCompositionActive || view.value?.compositionStarted || view.value?.composing) return null;
     if (!props.connectionId) return null;
     if (isGraphQueryDatabase(props.databaseType)) return provideGraphCompletions(context, props.databaseType);
-    const fullDoc = currentState.doc.toString();
+    const fullDoc = sqlDocumentText(currentState.doc);
     if (props.databaseType === "mongodb") {
       if (props.mongoQueryLanguage === "sql") return null;
       return provideMongoCompletions(currentState, position, explicit);
@@ -1043,10 +1045,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const whitespaceOnlyInput = whitespaceOnlyInputDoc === currentState.doc;
       if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || confirmedKeywordDoc === currentState.doc || isSqlIndentation(currentState.doc, position))) return null;
       if (origin !== "explicit" && whitespaceOnlyInput && settingsStore.editorSettings.completionTriggerMode === "require-prefix") return null;
-      if (origin !== "explicit" && whitespaceOnlyInput && !sqlWhitespaceCompletionContext(fullDoc, position, sqlCompletionDialectOptions())) return null;
       const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentState);
       if (!analysis || context.aborted || epoch !== completionEpoch) return null;
       const localSchema = analysis.localSchema;
+      if (origin !== "explicit" && whitespaceOnlyInput && !analysis.whitespaceContext) return null;
       analyzedCtes = { sql: fullDoc, definitions: analysis.cteDefinitions };
       const sequenceLiteralContext = settingsStore.editorSettings.sequenceCompletionEnabled ? analysis.sequenceLiteralContext : null;
       const { databaseLinkContext, useDatabaseCompletion } = analysis;
@@ -1364,7 +1366,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       async () => {
         deferredCompletionTriggerTimer = null;
         if (!stillCurrent() || alreadyCompleting()) return;
-        const canStart = compositionEnded ? await shouldTriggerSqlCompletionForPosition(expectedDoc.toString(), expectedSelection.main.head) : await shouldStartSqlCompletionAfterInput(insertedText, removedText, currentView);
+        const canStart = compositionEnded ? await shouldTriggerSqlCompletionForPosition(sqlDocumentText(expectedDoc), expectedSelection.main.head) : await shouldStartSqlCompletionAfterInput(insertedText, removedText, currentView);
         if (canStart && stillCurrent() && !alreadyCompleting()) startTypedSqlCompletion(currentView);
       },
       Math.max(COMPLETION_TRIGGER_DEFER_DELAY_MS, delay),
@@ -1382,13 +1384,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       return (mode !== "require-prefix" || !!context.prefix) && shouldAutoOpenGraphCompletion(fullDoc, position, props.databaseType);
     }
     const currentView = view.value;
-    if (props.databaseType !== "salesforce" && whitespaceOnlyInputDoc === currentView?.state.doc) {
-      if (!sqlWhitespaceCompletionContext(fullDoc, position, sqlCompletionDialectOptions())) return false;
-    }
     const expectedDoc = currentView?.state.doc;
     const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentView?.state);
     if (!analysis || view.value !== currentView || currentView?.state.doc !== expectedDoc || settingsStore.editorSettings.completionTriggerMode !== mode) return false;
     const sequenceLiteralContext = settingsStore.editorSettings.sequenceCompletionEnabled ? analysis.sequenceLiteralContext : null;
+    if (props.databaseType !== "salesforce" && whitespaceOnlyInputDoc === expectedDoc && !analysis.whitespaceContext) return false;
     const { databaseLinkContext, useDatabaseCompletion } = analysis;
     if (analysis.suppressed && !sequenceLiteralContext) return false;
     const context = databaseLinkContext ?? sequenceLiteralContext ?? analysis.completionContext;
@@ -1408,7 +1408,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   async function shouldStartSqlCompletionAfterInput(insertedText: string, removedText: string, currentView: EditorViewType): Promise<boolean> {
     const position = currentView.state.selection.main.head;
-    const fullDoc = currentView.state.doc.toString();
+    const fullDoc = sqlDocumentText(currentView.state.doc);
 
     // Non-SQL providers: keep existing behavior (trigger mode policy does not apply).
     if (props.databaseType === "mongodb") {
@@ -1626,7 +1626,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       if (localColumns.length > 0) {
         columnsByTable.set(cacheKey, localColumns);
       }
-      const localForeignKeys = target ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId, target.database, refTable.name, target.schema) : [];
+      const foreignKeyTarget = completionForeignKeyTarget(refTable, scope);
+      const localForeignKeys = foreignKeyTarget ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId, foreignKeyTarget.database, foreignKeyTarget.name, foreignKeyTarget.schema) : [];
       if (localForeignKeys.length > 0) {
         cachedForeignKeysByTable.set(cacheKey, localForeignKeys);
       }
@@ -1725,7 +1726,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             const scopedTables = (oracleScope ? oracleCompletionTablesForScope(tables, oracleScope) : tables).map((table) => ({ ...table, database: table.database ?? tableLookupTarget.database }));
             completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, scopedTables);
             if (completionContext.suggestJoinConditions && completionContext.referencedTables.length > 0) {
-              void ensureForeignKeysForTables(completionContext.referencedTables);
+              void ensureForeignKeysForTables(completionContext.referencedTables, scope, () => refreshEpoch === completionEpoch);
             }
             // Only refresh if the same local lookup can now supply a new candidate.
             // A remote row outside that lookup's limit must not restart it repeatedly.
@@ -1835,7 +1836,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!tableNameCompletion && completionContext.suggestJoinConditions && completionContext.referencedTables.length > 0) {
       const refs = completionContext.referencedTables;
       const missing = refs.filter((ref) => !cachedForeignKeysByTable.has(completionCacheKey(ref, scope)));
-      void ensureForeignKeysForTables(refs).then(() => {
+      void ensureForeignKeysForTables(refs, scope, () => refreshEpoch === completionEpoch).then(() => {
         if (missing.some((ref) => cachedForeignKeysByTable.get(completionCacheKey(ref, scope))?.length)) refreshActiveSqlCompletion(refreshEpoch);
       });
     }
@@ -2225,7 +2226,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (epoch !== completionEpoch) return null;
 
     if (!tableNameCompletion && completionContext.suggestJoinConditions && refs.length > 0) {
-      await ensureForeignKeysForTables(refs.filter((table) => !("columns" in table) || !table.columns || table.columns.length === 0));
+      const physicalTables = refs.filter((table) => !("columns" in table) || !table.columns || table.columns.length === 0);
+      await ensureForeignKeysForTables(physicalTables, scope, () => epoch === completionEpoch);
       if (epoch !== completionEpoch) return null;
     }
 
@@ -2267,8 +2269,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         }
         let cachedForeignKeys = cachedForeignKeysByTable.get(cacheKey);
         if (!cachedForeignKeys) {
-          const target = completionMetadataTarget(refTable, scope);
-          cachedForeignKeys = target ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId!, target.database, refTable.name, target.schema) : [];
+          const target = completionForeignKeyTarget(refTable, scope);
+          cachedForeignKeys = target ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId!, target.database, target.name, target.schema) : [];
           if (cachedForeignKeys.length > 0) cachedForeignKeysByTable.set(cacheKey, cachedForeignKeys);
         }
         if (cachedForeignKeys) {

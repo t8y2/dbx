@@ -11597,6 +11597,8 @@ export default {
     sidebarAllowHorizontalScrollDescription: "Show long table, view, and collection names in full by allowing horizontal sidebar scrolling.",
     sidebarShowGroupConnectionCounts: "Show connection counts in sidebar groups",
     sidebarShowGroupConnectionCountsDescription: "Show how many connections each group contains, including subgroups. Counts follow the active sidebar filter.",
+    sidebarShowPinnedObjects: "Show pinned objects at top of sidebar",
+    sidebarShowPinnedObjectsDescription: "Show a collapsible summary of pinned databases and tables at the top of the sidebar (collapsed by default). Turning this off hides the summary without affecting pinning inside each connection or database list.",
     sidebarShowConnectionEndpoints: "Show server and account after connection names",
     sidebarShowConnectionEndpointsDescription: "Append server:port{'@'}account after each connection name in the sidebar to tell connections apart.",
     sidebarHoverEnabled: "Auto-expand sidebar on edge hover",

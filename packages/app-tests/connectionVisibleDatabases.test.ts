@@ -165,3 +165,30 @@ test("visible schema filters reset when the connection target changes", () => {
   assert.equal(visibleObjectFiltersNeedReset(previous, config({ host: "db2.internal", visible_schemas: { "": ["APP"] } })), true);
   assert.equal(visibleObjectFiltersNeedReset(previous, config({ host: "db2.internal" })), false);
 });
+
+test("visible database filters survive compatible driver profile switches on the same server (#17400)", () => {
+  const previous = config({ db_type: "mysql", driver_profile: "mysql", host: "db.internal", visible_databases: ["app", "billing"] });
+  for (const driver_profile of ["polardb", "oceanbase", "tidb", "doris", "starrocks", "mariadb", "custom_mysql"]) {
+    const current = config({ db_type: "mysql", driver_profile, host: "db.internal", visible_databases: ["app", "billing"] });
+    assert.equal(visibleDatabaseSelectionIsStale(previous, current), false, driver_profile);
+    assert.equal(visibleObjectFiltersNeedReset(previous, current), false, driver_profile);
+  }
+
+  // Non-JDBC profile variants that keep the same namespace family also keep schema filters.
+  const oracle = config({ db_type: "oracle", driver_profile: "oracle", host: "ora.internal", visible_schemas: { "": ["APP"] } });
+  assert.equal(visibleObjectFiltersNeedReset(oracle, config({ db_type: "oracle", driver_profile: "oci", host: "ora.internal", visible_schemas: { "": ["APP"] } })), false);
+  const gauss = config({ db_type: "gaussdb", driver_profile: "gaussdb", host: "gauss.internal", visible_databases: ["app"] });
+  assert.equal(visibleObjectFiltersNeedReset(gauss, config({ db_type: "gaussdb", driver_profile: "gaussdb-m", host: "gauss.internal", visible_databases: ["app"] })), false);
+
+  // A changed database family still resets the filter, as does a changed target.
+  assert.equal(visibleDatabaseSelectionIsStale(previous, config({ db_type: "postgres", driver_profile: "postgres", host: "db.internal", visible_databases: ["app", "billing"] })), true);
+  assert.equal(visibleObjectFiltersNeedReset(previous, config({ db_type: "mysql", driver_profile: "polardb", host: "db2.internal", visible_databases: ["app", "billing"] })), true);
+  assert.equal(visibleObjectFiltersNeedReset(previous, config({ db_type: "mysql", driver_profile: "polardb", username: "readonly", visible_databases: ["app", "billing"] })), true);
+});
+
+test("visible filters still reset when a generic JDBC driver profile changes", () => {
+  const previous = config({ db_type: "jdbc", driver_profile: "jdbc", host: "db.internal", visible_databases: ["app"] });
+  const current = config({ db_type: "jdbc", driver_profile: "oceanbase", host: "db.internal", visible_databases: ["app"] });
+  assert.equal(visibleDatabaseSelectionIsStale(previous, current), true);
+  assert.equal(visibleObjectFiltersNeedReset(previous, current), true);
+});

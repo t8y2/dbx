@@ -12083,6 +12083,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "แสดงชื่อตาราง View และ Collection แบบเต็ม โดยอนุญาตให้ Sidebar เลื่อนแนวนอน",
     sidebarShowGroupConnectionCounts: "แสดงจำนวนการเชื่อมต่อในแต่ละกลุ่ม",
     sidebarShowGroupConnectionCountsDescription: "แสดงจำนวนการเชื่อมต่อในกลุ่มบนแถบด้านข้าง รวมถึงกลุ่มย่อย โดยนับตามตัวกรองที่ใช้งานอยู่",
+    sidebarShowPinnedObjects: "แสดงวัตถุที่ปักหมุดไว้ด้านบนของแถบด้านข้าง",
+    sidebarShowPinnedObjectsDescription: "แสดงส่วนสรุปฐานข้อมูลและตารางที่ปักหมุดไว้ด้านบนของแถบด้านข้าง (พับเก็บไว้ตามค่าเริ่มต้น) การปิดจะซ่อนเฉพาะส่วนสรุปนี้โดยไม่กระทบการปักหมุดภายในรายการเชื่อมต่อหรือฐานข้อมูล",
     sidebarShowConnectionEndpoints: "แสดงเซิร์ฟเวอร์และบัญชีหลังชื่อการเชื่อมต่อ",
     sidebarShowConnectionEndpointsDescription: "แสดง เซิร์ฟเวอร์:พอร์ต{'@'}บัญชี ต่อท้ายชื่อการเชื่อมต่อใน Sidebar เพื่อแยกแยะการเชื่อมต่อ",
     sidebarHoverEnabled: "ขยายแถบด้านข้างเมื่อวางเมาส์ที่ขอบ",

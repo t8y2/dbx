@@ -10108,6 +10108,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "Pokazuj długie nazwy tabel, widoków i kolekcji w całości, zezwalając na przewijanie w poziomie.",
     sidebarShowGroupConnectionCounts: "Pokaż liczbę połączeń w grupach",
     sidebarShowGroupConnectionCountsDescription: "Wyświetla liczbę połączeń w każdej grupie na pasku bocznym, łącznie z podgrupami. Liczba uwzględnia aktywny filtr.",
+    sidebarShowPinnedObjects: "Pokazuj przypięte obiekty u góry paska bocznego",
+    sidebarShowPinnedObjectsDescription: "Wyświetla zwijaną listę przypiętych baz danych i tabel u góry paska bocznego (domyślnie zwiniętą). Wyłączenie ukrywa tylko to podsumowanie i nie wpływa na przypinanie wewnątrz poszczególnych połączeń ani baz danych.",
     sidebarShowConnectionEndpoints: "Pokazuj serwer i konto po nazwie połączenia",
     sidebarShowConnectionEndpointsDescription: "Dodaje „serwer:port{'@'}konto” po każdej nazwie połączenia na pasku bocznym, aby łatwo je odróżniać.",
     sidebarHoverEnabled: "Rozwijaj pasek boczny po najechaniu na krawędź",

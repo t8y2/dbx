@@ -2,12 +2,11 @@ import type { EditorState, Text } from "@codemirror/state";
 import type { CompletionMetadataScope } from "./queryEditorTypes";
 import { insertValueHintColumnNames } from "@/lib/sql/insertValueHintColumns";
 import { COMPLETION_METADATA_CONCURRENCY } from "@/stores/connectionStore";
-import { getSqlCompletionContext, oceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, oceanBaseCompletionCacheKey, oracleCompletionCacheKey, oracleCompletionReference } from "@/lib/sql/sqlCompletion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
-import { analyzeSqlCompletion, type SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
+import type { SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
 import { createSqlCompletionAnalysisWorker } from "@/lib/sql/sqlCompletionAnalysisWorker";
-import { shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
 import { oracleCompletionTableIdentity, usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns, isOracleCompletionDatabase, oracleCompletionTablesForScope, type OracleCompletionTableScope } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
@@ -114,7 +113,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   }
 
   function parameterOptionsCacheKey(parameterOptions?: SqlParameterOptions): string {
-    return parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "";
+    return JSON.stringify(parameterOptions ?? null);
   }
 
   function sqlCompletionDialectOptions() {
@@ -176,7 +175,6 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   let editorCompletionAnalysisCache: {
     doc: Text;
-    editorState: EditorState;
     position: number;
     databaseType: DatabaseType | undefined;
     dialect: QueryEditorProps["dialect"];
@@ -196,7 +194,6 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (
       doc &&
       editorCompletionAnalysisCache?.doc === doc &&
-      editorCompletionAnalysisCache.editorState === editorState &&
       editorCompletionAnalysisCache.position === position &&
       editorCompletionAnalysisCache.databaseType === props.databaseType &&
       editorCompletionAnalysisCache.dialect === dialect &&
@@ -217,11 +214,10 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       driverProfile,
       ...(parameterOptions ? { parameterOptions } : {}),
     };
-    const result = editorState && shouldUseQueryEditorLargeDocumentModeForSize(editorState.doc.length, editorState.doc.lines) ? completionAnalysisWorker.analyze(request, editorState) : Promise.resolve(analyzeSqlCompletion(request, editorState));
+    const result = completionAnalysisWorker.analyze(request, editorState);
     if (doc && editorState) {
       editorCompletionAnalysisCache = {
         doc,
-        editorState,
         position,
         databaseType: props.databaseType,
         dialect,
@@ -645,31 +641,46 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     return message.includes("42s02") || message.includes("1146") || message.includes("doesn't exist") || message.includes("does not exist") || message.includes("unknown table");
   }
 
-  async function ensureForeignKeysForTable(table: { name: string; database?: string | null; schema?: string | null }) {
+  function completionForeignKeyTarget(table: SqlCompletionReferencedTable, scope: CompletionMetadataScope) {
+    if (!isOracleCompletionDatabase(props.databaseType)) {
+      const target = completionMetadataTarget(table, scope);
+      return target ? { ...target, name: table.name } : null;
+    }
+    // Unlike column lookup through a synonym, the foreign-key API needs an explicit owner.
+    const { name, schema } = oracleCompletionReference(table, scope.schema);
+    return schema ? { database: scope.database, schema, name } : null;
+  }
+
+  async function ensureForeignKeysForTable(table: SqlCompletionReferencedTable, scope: CompletionMetadataScope, isCurrent: () => boolean) {
     if (isVirtualCompletionTableReference(table)) return;
-    const cacheKey = completionCacheKey(table);
+    const cacheKey = completionCacheKey(table, scope);
     if (cachedForeignKeysByTable.has(cacheKey) || !props.connectionId || props.database == null) return;
-    const target = completionMetadataTarget(table);
+    const target = completionForeignKeyTarget(table, scope);
     if (!target) return;
     try {
-      const foreignKeys = await connectionStore.listCompletionForeignKeys(props.connectionId, target.database, table.name, target.schema);
+      const foreignKeys = await connectionStore.listCompletionForeignKeys(props.connectionId, target.database, target.name, target.schema);
+      if (!isCurrent()) return;
       cachedForeignKeysByTable.set(cacheKey, foreignKeys);
     } catch (e) {
+      if (!isCurrent()) return;
       console.warn(`[DBX] Failed to load foreign keys for ${cacheKey}:`, e);
       cachedForeignKeysByTable.set(cacheKey, []);
     }
   }
 
-  async function ensureForeignKeysForTables(tables: Array<{ name: string; database?: string | null; schema?: string | null }>) {
+  async function ensureForeignKeysForTables(tables: SqlCompletionReferencedTable[], scope: CompletionMetadataScope, isCurrentRequest: () => boolean) {
+    const generation = completionCacheGeneration;
+    const isCurrent = () => generation === completionCacheGeneration && isCurrentRequest();
     const seen = new Set<string>();
     const uniqueTables = tables.filter((table) => {
-      const key = completionCacheKey(table).toLowerCase();
+      const key = completionCacheKey(table, scope);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
     for (let index = 0; index < uniqueTables.length; index += COMPLETION_METADATA_CONCURRENCY) {
-      await Promise.all(uniqueTables.slice(index, index + COMPLETION_METADATA_CONCURRENCY).map((table) => ensureForeignKeysForTable(table)));
+      if (!isCurrent()) return;
+      await Promise.all(uniqueTables.slice(index, index + COMPLETION_METADATA_CONCURRENCY).map((table) => ensureForeignKeysForTable(table, scope, isCurrent)));
     }
   }
 
@@ -865,6 +876,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     completionColumnRequestContext,
     isVirtualCompletionTableReference,
     cachedForeignKeysByTable,
+    completionForeignKeyTarget,
     usesOnDemandOnlyCompletionColumns,
     ensureForeignKeysForTables,
     mergeCompletionObjects,

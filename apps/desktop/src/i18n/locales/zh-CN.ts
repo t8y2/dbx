@@ -4,6 +4,7 @@ import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuZhCN as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogZhCN as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingZhCN as redisGrouping } from "./redisGrouping";
+import { favoritesZhCN as favorites } from "./favorites";
 import { withEnglishFallback } from "./fallback";
 import docs from "./docs/zh-CN";
 import { dataDictionaryZhCN as dataDictionary } from "./dataDictionaryMessages";
@@ -14,6 +15,7 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
+  favorites,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "源码已打开，但无法核实错误位置，请按原行列检查。",

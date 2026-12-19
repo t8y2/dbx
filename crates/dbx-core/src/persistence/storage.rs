@@ -55,6 +55,8 @@ use crate::persistence::task_history::{
 use crate::prompt_template::PromptTemplate;
 use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
 
+#[path = "../favorites/storage.rs"]
+mod favorite_storage;
 #[path = "credential_reset.rs"]
 mod credential_reset;
 pub use credential_reset::{CredentialResetFailure, CredentialResetPreparation, CredentialResetReport};
@@ -166,6 +168,7 @@ fn mqtt_history_message_identity(message: &MqttMessage) -> (String, String, Opti
 const SNIPPET_SYNC_IDS_KEY: &str = "snippet_sync_ids";
 const SNIPPET_PENDING_CLEANUPS_KEY: &str = "snippet_pending_legacy_cleanups";
 const USER_DATA_TABLES: &[&str] = &[
+    "table_favorites",
     "connections",
     "connection_secrets",
     "history",
@@ -1238,6 +1241,9 @@ impl DesktopIconTheme {
 }
 
 const SCHEMA_STATEMENTS: &[&str] = &[
+    crate::favorites::TABLE_SCHEMA,
+    crate::favorites::SEQUENCE_SCHEMA,
+    crate::favorites::SEQUENCE_SEED,
     "CREATE TABLE IF NOT EXISTS data_migrations (
         migration_id TEXT PRIMARY KEY,
         state TEXT NOT NULL,

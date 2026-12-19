@@ -13,6 +13,7 @@ pub mod document_store;
 pub mod etcd;
 pub mod events;
 pub(crate) mod export_download;
+pub mod favorites;
 pub mod hbase;
 pub mod history;
 pub mod jdbc;

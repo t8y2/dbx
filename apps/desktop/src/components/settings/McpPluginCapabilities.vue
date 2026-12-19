@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { AlertTriangle, ChevronDown, ChevronRight, Loader2, Puzzle, RefreshCw } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -228,10 +229,12 @@ function cardSummary(view: PluginMcpView): string {
 
 <template>
   <section ref="rootElement" class="min-w-0 space-y-2" data-mcp-plugins>
-    <div v-if="!inline && !listHidden" class="flex items-center justify-between gap-2">
+    <div v-if="!inline && !listHidden" class="settings-group-header justify-between">
       <div>
-        <p class="text-sm font-semibold">{{ t("settings.mcpPluginsTitle") }}</p>
-        <p class="text-xs text-muted-foreground">{{ t("settings.mcpPluginsDescription") }}</p>
+        <div class="flex items-center gap-1.5">
+          <p class="settings-group-title">{{ t("settings.mcpPluginsTitle") }}</p>
+          <HelpTooltip :label="t('settings.mcpPluginsTitle')" :description="t('settings.mcpPluginsDescription')" />
+        </div>
       </div>
       <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1.5 text-xs" :disabled="loading" data-mcp-plugins-refresh @click="emit('refresh')">
         <Loader2 v-if="loading" class="size-3.5 animate-spin" />
@@ -308,8 +311,10 @@ function cardSummary(view: PluginMcpView): string {
           <p v-if="detail.discoveryError" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">{{ t("settings.mcpPluginDiscoveryError", { error: detail.discoveryError }) }}</p>
 
           <section class="space-y-1.5 rounded-md border p-3" data-mcp-plugin-ceiling>
-            <p class="text-xs font-medium">{{ t("settings.mcpPluginCeilingTitle") }}</p>
-            <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpPluginCeilingDescription") }}</p>
+            <div class="flex items-center gap-1.5">
+              <p class="text-xs font-medium">{{ t("settings.mcpPluginCeilingTitle") }}</p>
+              <HelpTooltip :label="t('settings.mcpPluginCeilingTitle')" :description="t('settings.mcpPluginCeilingDescription')" />
+            </div>
             <div class="flex flex-wrap gap-1.5">
               <button
                 v-for="level in PLUGIN_MCP_ACCESS_LEVELS"

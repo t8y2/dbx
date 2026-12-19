@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { McpGlobalPolicy } from "@/stores/settingsStore";
 
@@ -22,16 +23,18 @@ function updateMode(value: unknown) {
       <span class="ml-2 text-xs font-normal text-muted-foreground" data-mcp-plugin-tools-mode-summary>{{ t(labels[mode]) }}</span>
     </summary>
     <div class="mt-3 space-y-2">
-      <p class="text-xs text-muted-foreground">{{ t("settings.mcpPluginToolsModeDescription") }}</p>
-      <Select :model-value="mode" :disabled="disabled" @update:model-value="updateMode">
-        <SelectTrigger class="h-8 w-full sm:w-56" aria-labelledby="mcp-plugin-tools-mode-label" aria-describedby="mcp-plugin-tools-mode-description" data-mcp-plugin-tools-mode-trigger><SelectValue /></SelectTrigger>
-        <SelectContent>
-          <SelectItem value="flat">{{ t(labels.flat) }}</SelectItem>
-          <SelectItem value="lazy">{{ t(labels.lazy) }}</SelectItem>
-          <SelectItem value="auto">{{ t(labels.auto) }}</SelectItem>
-        </SelectContent>
-      </Select>
-      <p id="mcp-plugin-tools-mode-description" class="text-xs text-muted-foreground">{{ t(description) }}</p>
+      <div class="flex items-center gap-1.5">
+        <Select :model-value="mode" :disabled="disabled" @update:model-value="updateMode">
+          <SelectTrigger class="h-8 w-full sm:w-56" aria-labelledby="mcp-plugin-tools-mode-label" aria-describedby="mcp-plugin-tools-mode-description" data-mcp-plugin-tools-mode-trigger><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="flat">{{ t(labels.flat) }}</SelectItem>
+            <SelectItem value="lazy">{{ t(labels.lazy) }}</SelectItem>
+            <SelectItem value="auto">{{ t(labels.auto) }}</SelectItem>
+          </SelectContent>
+        </Select>
+        <HelpTooltip :label="t('settings.mcpPluginToolsMode')">{{ t("settings.mcpPluginToolsModeDescription") }}<br />{{ t(description) }}</HelpTooltip>
+      </div>
+      <p id="mcp-plugin-tools-mode-description" class="sr-only">{{ t(description) }}</p>
     </div>
   </details>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { ChevronDown, ChevronRight, Database, Folder, History, Search, Server } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -200,10 +201,12 @@ function openResourceHistory(row: McpTreeRow) {
 
 <template>
   <section class="space-y-3" data-mcp-access-tree>
-    <header class="flex flex-wrap items-start justify-between gap-3">
+    <header class="settings-group-header justify-between">
       <div class="min-w-0">
-        <p class="text-sm font-semibold">{{ t("settings.mcpAccessTreeTitle") }}</p>
-        <p class="text-xs text-muted-foreground">{{ t("settings.mcpAccessTreeDescription") }}</p>
+        <div class="flex items-center gap-1.5">
+          <p class="settings-group-title">{{ t("settings.mcpAccessTreeTitle") }}</p>
+          <HelpTooltip :label="t('settings.mcpAccessTreeTitle')" :description="t('settings.mcpAccessTreeDescription')" />
+        </div>
         <p class="mt-1 text-[11px] text-muted-foreground" data-mcp-access-tree-summary>
           {{ t("settings.mcpAccessTreeSummary", { visible: visibleConnectionCount, total: connections.length, groups: exceptionCounts.groups, connections: exceptionCounts.connections, databases: exceptionCounts.databases }) }}
         </p>

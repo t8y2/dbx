@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, type EditorSettings } from "@/stores/settingsStore";
+import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings, type EditorSettings } from "@/stores/settingsStore";
 import { EDITOR_SETTINGS_DRAFT_KEYS } from "../editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, mergeToolbarItemOrder, type ToolbarItemKey } from "../toolbarCustomization";
 import { buildSettingsTransferFilename, collectTransferCategories, parseSettingsTransferFile, pickTransferableDesktopSettings, serializeSettingsTransfer, SETTINGS_TRANSFER_FORMAT_VERSION, transferCategoryForKey } from "../settingsTransfer";
@@ -59,6 +59,16 @@ describe("settingsTransfer", () => {
     if (legacyFalse.ok) expect(legacyFalse.value.editorSettings.sidebarTableDoubleClickAction).toBe("default");
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: "open" })).ok).toBe(false);
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
+  });
+
+  it("keeps pinned objects available for older settings and transfers an explicit opt-out", () => {
+    expect(normalizeEditorSettings({}).sidebarShowPinnedObjects).toBe(true);
+    const settings = normalizeEditorSettings({ sidebarShowPinnedObjects: false, sidebarShowGroupConnectionCounts: true });
+    const imported = parseSettingsTransferFile(serializeSettingsTransfer(settings));
+    expect(imported).toMatchObject({ ok: true, value: { editorSettings: { sidebarShowPinnedObjects: false, sidebarShowGroupConnectionCounts: true } } });
+    expect(transferCategoryForKey("sidebarShowPinnedObjects")).toBe("navigation");
+    expect(transferCategoryForKey("sidebarShowGroupConnectionCounts")).toBe("navigation");
+    expect(parseSettingsTransferFile(fileWith({ sidebarShowPinnedObjects: "false" })).ok).toBe(false);
   });
 
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {

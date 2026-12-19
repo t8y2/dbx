@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 type SectionId = "overrides" | "connections" | "databases" | "capabilities";
@@ -19,9 +20,11 @@ const currentSection = defineModel<SectionId>({ default: "overrides" });
 
 <template>
   <section class="space-y-3">
-    <header class="space-y-1">
-      <p class="text-sm font-semibold">{{ t("settings.mcpAuthTitle") }}</p>
-      <p class="text-xs text-muted-foreground">{{ t("settings.mcpAuthDescription") }}</p>
+    <header class="settings-group-header">
+      <div class="flex items-center gap-1.5">
+        <p class="settings-group-title">{{ t("settings.mcpAuthTitle") }}</p>
+        <HelpTooltip :label="t('settings.mcpAuthTitle')" :description="t('settings.mcpAuthDescription')" />
+      </div>
     </header>
 
     <!-- The sections are independent views over one staged policy draft (persisted by the settings

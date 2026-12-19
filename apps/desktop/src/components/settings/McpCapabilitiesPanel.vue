@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
 import { ChevronDown, ChevronRight, Loader2, Minus, Search } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
@@ -64,6 +64,9 @@ const expandedToolNames = ref(new Set<string>());
 const detailSaving = ref(false);
 const detailSaveError = ref("");
 let detailTrigger: HTMLElement | null = null;
+const detailRows = new Map<string, HTMLElement>();
+let pendingDetailRow: { name: string; finish: (row: HTMLElement | null) => void } | undefined;
+let searchDetailTool: string | undefined;
 
 const userConnectionTypes = computed(() => new Set(props.connections.map((connection) => connection.dbType)));
 
@@ -129,10 +132,11 @@ const detailCoverageRows = computed(() => {
     .filter((row) => row.types.length > 0);
 });
 
-function openDetail(toolsetId: string, view: "tools" | "coverage" = "tools", toolName?: string, trigger?: EventTarget | null) {
+function openDetail(toolsetId: string, view: "tools" | "coverage" = "tools", toolName?: string, trigger?: EventTarget | null, focusTool = true) {
   if (detailSaving.value) return;
   const card = allCards.value.find((entry) => entry.toolset.id === toolsetId);
   if (!card) return;
+  searchDetailTool = focusTool ? undefined : toolName;
   const source = trigger ?? (typeof document === "undefined" ? null : document.activeElement);
   detailTrigger = source && "focus" in source && typeof source.focus === "function" ? (source as HTMLElement) : null;
   detailTitlePath.value = props.titlePath ?? "";
@@ -141,7 +145,7 @@ function openDetail(toolsetId: string, view: "tools" | "coverage" = "tools", too
   detailView.value = view === "coverage" && !card.hasCoverage ? "tools" : view;
   coverageSearch.value = "";
   expandedToolNames.value = new Set(card.toolset.tools.some((tool) => tool.name === toolName) ? [toolName!] : []);
-  if (toolName)
+  if (toolName && focusTool)
     void nextTick(() => {
       if (typeof document === "undefined") return;
       const rows = document.querySelectorAll<HTMLElement>("[data-mcp-toolset-detail] [data-mcp-tool]");
@@ -151,7 +155,43 @@ function openDetail(toolsetId: string, view: "tools" | "coverage" = "tools", too
     });
 }
 
-defineExpose({ openDetail });
+function focusSearchDetailRow(event: Event) {
+  const row = searchDetailTool ? detailRows.get(searchDetailTool) : undefined;
+  if (!row?.isConnected) return;
+  event.preventDefault();
+  row.tabIndex = -1;
+  row.focus({ preventScroll: true });
+}
+
+function setDetailRow(name: string, row: Element | ComponentPublicInstance | null) {
+  if (row instanceof HTMLElement) {
+    detailRows.set(name, row);
+    if (pendingDetailRow?.name === name) pendingDetailRow.finish(row);
+  } else {
+    detailRows.delete(name);
+  }
+}
+
+function revealToolRow(toolsetId: string, name: string, signal: AbortSignal): Promise<HTMLElement | null> {
+  pendingDetailRow?.finish(null);
+  if (signal.aborted || detailSaving.value || !allCards.value.some(({ toolset }) => toolset.id === toolsetId && toolset.tools.some((tool) => tool.name === name))) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const cancel = () => finish(null);
+    const finish = (row: HTMLElement | null) => {
+      signal.removeEventListener("abort", cancel);
+      pendingDetailRow = undefined;
+      resolve(row);
+    };
+    pendingDetailRow = { name, finish };
+    signal.addEventListener("abort", cancel, { once: true });
+    openDetail(toolsetId, "tools", name, null, false);
+    const row = detailRows.get(name);
+    if (row?.isConnected) finish(row);
+  });
+}
+
+defineExpose({ openDetail, revealToolRow });
+onBeforeUnmount(() => pendingDetailRow?.finish(null));
 
 function toggleToolExpanded(name: string) {
   const next = new Set(expandedToolNames.value);
@@ -175,6 +215,8 @@ function parameterDefault(value: unknown): string {
 
 function closeDetail(open: boolean) {
   if (open || detailSaving.value) return;
+  pendingDetailRow?.finish(null);
+  searchDetailTool = undefined;
   detailToolsetId.value = null;
   void nextTick(restoreDetailFocus);
 }
@@ -268,6 +310,7 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
         class="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-3xl"
         :show-close-button="!detailSaving"
         data-mcp-toolset-detail
+        @open-auto-focus="focusSearchDetailRow"
         @close-auto-focus="restoreDetailFocus"
         @escape-key-down="detailSaving && $event.preventDefault()"
         @interact-outside="detailSaving && $event.preventDefault()"
@@ -287,7 +330,7 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
 
         <div class="min-h-0 flex-1 overflow-y-auto" data-mcp-toolset-scroll>
           <ul v-if="detailView === 'tools'" class="divide-y rounded-md border">
-            <li v-for="tool in detail.toolset.tools" :key="tool.name" :data-mcp-tool="tool.name">
+            <li v-for="tool in detail.toolset.tools" :key="tool.name" :ref="(row) => setDetailRow(tool.name, row)" :data-mcp-tool="tool.name">
               <div class="flex items-center gap-3 px-3 py-2">
                 <button type="button" class="flex min-w-0 flex-1 items-start gap-1.5 text-left" :aria-expanded="expandedToolNames.has(tool.name)" data-mcp-tool-toggle @click="toggleToolExpanded(tool.name)">
                   <ChevronDown v-if="expandedToolNames.has(tool.name)" class="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />

@@ -395,6 +395,7 @@ const {
   checkingUpdates,
   updateInfo,
   visibleUpdateInfo,
+  appUpdateCheckOutcome,
   updateCheckMessage,
   updateCheckFailed,
   showUpdateDialog,
@@ -1869,8 +1870,7 @@ async function checkAllUpdates() {
   manualCheckingAllUpdates.value = true;
   const startedAt = Date.now();
   try {
-    // A user-triggered check must replace any in-flight background snapshot that may predate the update,
-    // and must keep running even when the toolbar update entry is hidden (without forcing the modal open).
+    // Settings can start a manual check even when the toolbar update entry is hidden.
     const [, componentRefresh] = await Promise.allSettled([checkUpdates({ openDialog: false }), componentUpdates.refresh({ force: true })]);
     if (componentRefresh.status === "fulfilled" && componentRefresh.value) syncToolbarComponentUpdateState();
     const remaining = 500 - (Date.now() - startedAt);
@@ -6309,9 +6309,10 @@ onUnmounted(() => {
                   :updating-all-updates="updatingAllUpdates || componentUpdates.updating.value"
                   :app-update-available="hasUpdateAvailable"
                   :app-update-version="updateInfo?.latest_version"
-                  :driver-update-count="toolbarDriverUpdateCount"
-                  :jdbc-update-available="toolbarJdbcUpdateAvailable"
-                  :mcp-update-available="toolbarMcpUpdateAvailable"
+                  :update-check-outcomes="{ ...componentUpdates.checkOutcomes.value, app: appUpdateCheckOutcome }"
+                  :driver-update-count="componentUpdates.driverUpdateCount.value"
+                  :jdbc-update-available="componentUpdates.jdbcUpdateAvailable.value"
+                  :mcp-update-available="componentUpdates.mcpUpdateAvailable.value"
                   :plugin-update-count="componentUpdates.pluginUpdateCount.value"
                   class="flex-1 min-h-0"
                   @update:open="(open: boolean) => (open ? activateSettingsPage() : finishCloseSettingsPage())"

@@ -1,8 +1,8 @@
 use crate::models::connection::DatabaseType;
 
 use super::capabilities::{
-    firebird_rows_clause, table_pagination_strategy, uses_oracle_row_id, uses_postgres_ctid, uses_xugu_row_id,
-    TablePaginationStrategy,
+    firebird_rows_clause, sqlserver_select_top_clause, table_pagination_strategy, uses_oracle_row_id,
+    uses_postgres_ctid, uses_xugu_row_id, TablePaginationStrategy,
 };
 use super::identifiers::{
     normalize_where_input, parse_sqlserver_linked_schema_ref, qualified_table_name, qualified_table_name_with_catalog,
@@ -800,11 +800,8 @@ pub fn build_table_select_sql(options: TableSelectSqlOptions<'_>) -> String {
         TablePaginationStrategy::TeradataTop => {
             format!("SELECT TOP {limit} {select_columns} FROM {table}{order_by}")
         }
-        // Omit parentheses around literal integer TOP counts so SQL Server 2000
-        // (where `TOP (expression)` is a syntax error) accepts the statement
-        // alongside every newer SQL Server release (#17386).
         TablePaginationStrategy::SqlServerTop => {
-            format!("SELECT TOP {limit} {select_columns} FROM {table}{order_by}")
+            format!("SELECT {} {select_columns} FROM {table}{order_by}", sqlserver_select_top_clause(limit))
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT {select_columns} FROM {table}{order_by};"),
         TablePaginationStrategy::Unbounded => format!("SELECT {select_columns} FROM {table}{order_by}"),
@@ -1055,10 +1052,10 @@ pub(super) fn build_sqlserver_table_select_sql(
         return format!("SELECT {columns_sql} FROM {table}{where_clause}{order}");
     }
     if offset == 0 {
-        // Literal `SELECT TOP N` is valid across SQL Server 2000 and all newer
-        // releases; `SELECT TOP (N)` was added in SQL Server 2005 and fails on
-        // SQL Server 2000 with `Line 1: Incorrect syntax near '('` (#17386).
-        return format!("SELECT TOP {limit} {columns_sql} FROM {table}{where_clause}{order}");
+        return format!(
+            "SELECT {} {columns_sql} FROM {table}{where_clause}{order}",
+            sqlserver_select_top_clause(limit)
+        );
     }
 
     let page_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_page");

@@ -8986,6 +8986,8 @@ export default withEnglishFallback({
     templateApplied: "テンプレート「{name}」を適用しました: {total} 列中 {matched} 列をマッピングしました",
     templateInUse: "テンプレート: {name}",
     templateDelete: "テンプレートを削除",
+    previewCreateTableSql: "テーブル作成SQLをプレビュー",
+    copyCreateTableSql: "SQLをコピー",
   },
   dataGenerate: {
     title: "データ生成",

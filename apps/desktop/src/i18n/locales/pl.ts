@@ -7887,6 +7887,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "To połączenie jest tylko do odczytu. Odblokuj dostęp do zapisu przed importem danych.",
     editorTargetUnsupported: "Import danych nie jest obsługiwany dla tego połączenia.",
     editorTargetVerifyFailed: "Nie udało się zweryfikować tabeli docelowej: {message}",
+    previewCreateTableSql: "Podgląd SQL tworzenia tabeli",
+    copyCreateTableSql: "Kopiuj SQL",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

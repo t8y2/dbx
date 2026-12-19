@@ -547,9 +547,36 @@ function splitTopLevelByComma(tokens: readonly SqlSemanticToken[]): SqlSemanticT
   return groups;
 }
 
+function stripLeadingSelectModifiers(tokens: readonly SqlSemanticToken[]): readonly SqlSemanticToken[] {
+  let start = 0;
+  while (start < tokens.length && tokens[start]?.kind === "word" && (tokens[start]!.normalized === "distinct" || tokens[start]!.normalized === "all")) {
+    start += 1;
+  }
+  return start > 0 ? tokens.slice(start) : tokens;
+}
+
+function isStarProjectionTokens(useful: readonly SqlSemanticToken[]): boolean {
+  if (useful.length === 0) return false;
+  const last = useful[useful.length - 1];
+  if (last?.text !== "*") return false;
+  if (useful.length === 1) return true;
+  if (useful[useful.length - 2]?.text !== ".") return false;
+  // Every pair before `.*` must be `<identifier> .`
+  let index = useful.length - 3;
+  if (index < 0) return false;
+  while (index >= 0) {
+    if (!tokenIsIdentifier(useful[index])) return false;
+    index -= 1;
+    if (index < 0) return true;
+    if (useful[index]?.text !== ".") return false;
+    index -= 1;
+  }
+  return false;
+}
+
 function projectionNameFromTokens(tokens: readonly SqlSemanticToken[], dialect: SqlSemanticDialectAdapter): SqlSemanticProjection | null {
-  const useful = tokens.filter((item) => item.kind !== "comment");
-  if (useful.length === 0) return null;
+  const useful = stripLeadingSelectModifiers(tokens.filter((item) => item.kind !== "comment"));
+  if (useful.length === 0 || isStarProjectionTokens(useful)) return null;
   let asIndex = -1;
   for (let index = useful.length - 1; index >= 0; index -= 1) {
     if (useful[index]?.kind === "word" && useful[index]?.normalized === "as") {
@@ -596,7 +623,7 @@ function parseSelectProjections(tokens: readonly SqlSemanticToken[], dialect: Sq
  * a bare/qualified star or a named output with an optional plain-column origin.
  */
 function cteBodyProjectionShape(state: ParseState, group: readonly SqlSemanticToken[]): { output?: SqlSemanticCteOutputColumn; star?: SqlSemanticCteStar } | null {
-  const useful = group.filter((item) => item.kind !== "comment");
+  const useful = stripLeadingSelectModifiers(group.filter((item) => item.kind !== "comment"));
   if (useful.length === 0) return null;
   const dialect = state.dialect;
 

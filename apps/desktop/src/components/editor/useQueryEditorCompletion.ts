@@ -1476,8 +1476,24 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
     }
 
+    const collectStarSourceRefs = (refs: readonly SqlCompletionContext["referencedTables"][number][]) => {
+      const seen = new Set<string>();
+      const result: SqlCompletionContext["referencedTables"][number][] = [];
+      for (const refTable of refs) {
+        if (!refTable.starSources?.length) continue;
+        for (const starSource of refTable.starSources) {
+          const key = completionCacheKey(starSource, scope);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          result.push(starSource);
+        }
+      }
+      return result;
+    };
+
     const cteDefs = analyzedCtes?.sql === fullDoc ? analyzedCtes.definitions : extractCteDefinitions(fullDoc, props.databaseType);
-    for (const refTable of completionContext.referencedTables) {
+    const localColumnRefs = [...completionContext.referencedTables, ...collectStarSourceRefs(completionContext.referencedTables)];
+    for (const refTable of localColumnRefs) {
       if (localSchemaIncludesReference(localSchema, refTable, scope)) continue;
       if (refTable.columns?.length) {
         columnsByTable.set(
@@ -1677,7 +1693,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     }
     if (!onDemandOnlyColumns && !tableNameCompletion) {
       const refreshEpoch = completionEpoch;
+      const refreshColumnRefs = [...completionContext.referencedTables];
       for (const refTable of completionContext.referencedTables) {
+        if (refTable.starSources?.length) refreshColumnRefs.push(...refTable.starSources);
+      }
+      for (const refTable of refreshColumnRefs) {
         if (localSchemaIncludesReference(localSchema, refTable, scope)) continue;
         if (isVirtualCompletionTableReference(refTable)) continue;
         if (refTable.columns && refTable.columns.length > 0) continue;
@@ -2066,9 +2086,13 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const columnRefs = hasQualifiedColumnPrefix
       ? refs.filter((refTable) => refTable.alias?.toLowerCase() === completionContext.qualifier!.toLowerCase() || refTable.name.toLowerCase() === completionContext.qualifier!.toLowerCase() || (!!qualifiedColumnTarget && completionTablesMatch(refTable, qualifiedColumnTarget)))
       : refs.slice(0, 4);
+    const columnRefsWithStarSources = [...columnRefs];
+    for (const refTable of columnRefs) {
+      if (refTable.starSources?.length) columnRefsWithStarSources.push(...refTable.starSources);
+    }
     if (shouldFetchColumnsForCompletion) {
       await Promise.all(
-        columnRefs.map(async (refTable) => {
+        columnRefsWithStarSources.map(async (refTable) => {
           if (localSchemaIncludesReference(localSchema, refTable, scope)) return;
           if (isVirtualCompletionTableReference(refTable)) return;
           if (refTable.columns && refTable.columns.length > 0) return;
@@ -2105,9 +2129,15 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         columnsByTable.set(key, cols);
       }
     } else {
+      const populateColumnRefs = [...refs];
       for (const refTable of refs) {
+        if (refTable.starSources?.length && (!hasQualifiedColumnPrefix || columnRefs.includes(refTable))) {
+          populateColumnRefs.push(...refTable.starSources);
+        }
+      }
+      for (const refTable of populateColumnRefs) {
         if (localSchemaIncludesReference(localSchema, refTable, scope)) continue;
-        if (hasQualifiedColumnPrefix && !columnRefs.includes(refTable)) continue;
+        if (hasQualifiedColumnPrefix && !columnRefsWithStarSources.includes(refTable)) continue;
         if (refTable.columns && refTable.columns.length > 0) {
           const key = refTable.name;
           columnsByTable.set(

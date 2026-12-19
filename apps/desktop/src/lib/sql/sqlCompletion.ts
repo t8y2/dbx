@@ -1948,6 +1948,13 @@ function sqlCompletionApplyDialect(databaseType: DatabaseType | undefined, fallb
   return fallback;
 }
 
+export interface SqlCompletionStarSource {
+  name: string;
+  database?: string;
+  schema?: string;
+  columns?: string[];
+}
+
 export interface SqlCompletionReferencedTable {
   name: string;
   /** Set when the reference is a WITH CTE rather than a physical table. */
@@ -1960,6 +1967,8 @@ export interface SqlCompletionReferencedTable {
   aliasSql?: string;
   columns?: string[];
   columnAliases?: string[];
+  /** Physical/upstream row sources whose columns flow into this CTE via `*` or `alias.*`. */
+  starSources?: SqlCompletionStarSource[];
 }
 
 export type SqlStatementKind = "select" | "insert" | "update" | "delete" | "create" | "alter" | "drop" | "unknown";
@@ -2226,16 +2235,58 @@ export function buildSqlCompletionItemsFromContext(context: SqlCompletionContext
 function ensureReferencedTableColumns(columnsByTable: Map<string, SqlCompletionColumn[]>, referencedTables: readonly SqlCompletionReferencedTable[]): Map<string, SqlCompletionColumn[]> {
   let map = columnsByTable;
   for (const table of referencedTables) {
-    if (!table.columns || table.columns.length === 0) continue;
+    const explicitNames = table.columns ?? [];
+    const expandedStarCols: SqlCompletionColumn[] = [];
+    if (table.starSources?.length) {
+      for (const starSource of table.starSources) {
+        const sourceCols = columnsForReferencedTable(starSource, columnsByTable);
+        if (sourceCols.length > 0) {
+          for (const col of sourceCols) {
+            expandedStarCols.push({ ...col, table: table.name, schema: table.schema });
+          }
+        } else if (starSource.columns?.length) {
+          for (const name of starSource.columns) {
+            expandedStarCols.push({ name, table: table.name, schema: table.schema });
+          }
+        }
+      }
+    }
+    if (explicitNames.length === 0 && expandedStarCols.length === 0) continue;
     const key = table.name;
-    if (!map.has(key)) {
+    const existing = map.get(key);
+    if (!existing) {
       if (map === columnsByTable) {
         map = new Map(columnsByTable);
       }
-      map.set(
-        key,
-        table.columns.map((name) => ({ name, table: key, schema: table.schema })),
-      );
+      const seen = new Set<string>();
+      const combined: SqlCompletionColumn[] = [];
+      for (const name of explicitNames) {
+        const norm = normalizeIdentifierPart(name);
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        combined.push({ name, table: key, schema: table.schema });
+      }
+      for (const col of expandedStarCols) {
+        const norm = normalizeIdentifierPart(col.name);
+        if (seen.has(norm)) continue;
+        seen.add(norm);
+        combined.push(col);
+      }
+      map.set(key, combined);
+    } else if (expandedStarCols.length > 0) {
+      const seen = new Set(existing.map((col) => normalizeIdentifierPart(col.name)));
+      const missing = expandedStarCols.filter((col) => {
+        const norm = normalizeIdentifierPart(col.name);
+        if (seen.has(norm)) return false;
+        seen.add(norm);
+        return true;
+      });
+      if (missing.length > 0) {
+        if (map === columnsByTable) {
+          map = new Map(columnsByTable);
+        }
+        map.set(key, [...existing, ...missing]);
+      }
     }
   }
   return map;

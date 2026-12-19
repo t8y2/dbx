@@ -15,13 +15,14 @@ use crate::fs_retry::{retry_transient_lock, TRANSIENT_LOCK_RETRY_DELAYS};
 use reqwest::header::{HeaderMap, ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tokio::{
+    io::AsyncWriteExt,
     sync::{mpsc, watch, Semaphore},
     task::JoinSet,
 };
@@ -269,18 +270,12 @@ async fn create_resume_dir_async(dir: &Path) -> Result<(), ResumableDownloadErro
         })
 }
 
-async fn open_part_append_async(path: &Path) -> std::io::Result<File> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || OpenOptions::new().create(true).append(true).open(&path))
-        .await
-        .map_err(|error| std::io::Error::other(error.to_string()))?
+async fn open_part_append_async(path: &Path) -> std::io::Result<tokio::fs::File> {
+    tokio::fs::OpenOptions::new().create(true).append(true).open(path).await
 }
 
-async fn create_new_part_async(path: &Path) -> std::io::Result<File> {
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || OpenOptions::new().create(true).truncate(true).write(true).open(&path))
-        .await
-        .map_err(|error| std::io::Error::other(error.to_string()))?
+async fn create_new_part_async(path: &Path) -> std::io::Result<tokio::fs::File> {
+    tokio::fs::OpenOptions::new().create(true).truncate(true).write(true).open(path).await
 }
 
 fn write_state(dir: &Path, state: &ResumeState) -> Result<(), ResumableDownloadError> {
@@ -518,6 +513,7 @@ async fn download_part(
         }
         let have = file
             .metadata()
+            .await
             .map_err(|error| DownloadFailure::Fatal(format!("Failed to inspect update part: {error}")))?
             .len();
         if have == expected {
@@ -644,7 +640,7 @@ async fn download_part(
             if received.saturating_add(chunk.len() as u64) > response_len {
                 return Err(DownloadFailure::Restart);
             }
-            file.write_all(&chunk).map_err(|error| {
+            file.write_all(&chunk).await.map_err(|error| {
                 DownloadFailure::Fatal(format!("Failed to write update part ({}): {error}", part_path.display()))
             })?;
             received += chunk.len() as u64;
@@ -652,6 +648,7 @@ async fn download_part(
         }
         let have_after = file
             .metadata()
+            .await
             .map_err(|error| DownloadFailure::Fatal(format!("Failed to inspect update part: {error}")))?
             .len();
         if have_after == expected {
@@ -990,7 +987,7 @@ pub async fn resumable_download_bytes(
                     config.label
                 )));
             }
-            file.write_all(&chunk).map_err(|error| {
+            file.write_all(&chunk).await.map_err(|error| {
                 ResumableDownloadError::Other(format!("Failed to write update part ({}): {error}", part_path.display()))
             })?;
             received += chunk.len() as u64;
@@ -1505,5 +1502,123 @@ mod tests {
         let result = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
         assert!(matches!(result, Err(ResumableDownloadError::Canceled)));
         let _ = clear_resume_dir(&dir);
+    }
+
+    #[tokio::test]
+    async fn discards_invalid_resume_state_and_redownloads_from_zero() {
+        let payload: Vec<u8> = (0..20_u8).collect();
+        for case in ["malformed-state", "asset-key-mismatch", "oversized-part", "unknown-entry"] {
+            let dir = temp_resume_dir(case);
+            fs::create_dir_all(&dir).unwrap();
+            let body = payload.clone();
+            let (url, server) = spawn_server(2, move |_, request| {
+                let (start, end) = parse_requested_range(request, body.len());
+                partial_response(&body, start, end, "\"v1\"")
+            });
+            let state = ResumeState {
+                schema_version: RESUME_SCHEMA_VERSION,
+                asset_key: "installer:stable:test".into(),
+                url: url.clone(),
+                total: payload.len() as u64,
+                chunk_size: 10,
+                chunk_count: 2,
+                strong_etag: Some("\"v1\"".into()),
+                last_modified: None,
+            };
+            match case {
+                "malformed-state" => fs::write(dir.join("state.json"), b"{broken").unwrap(),
+                "asset-key-mismatch" => {
+                    write_state(&dir, &ResumeState { asset_key: "portable:stable:other".into(), ..state.clone() })
+                        .unwrap();
+                    fs::write(dir.join("part-000000"), &payload[0..10]).unwrap();
+                }
+                "oversized-part" => {
+                    write_state(&dir, &state).unwrap();
+                    fs::write(dir.join("part-000000"), vec![0_u8; 11]).unwrap();
+                }
+                "unknown-entry" => {
+                    write_state(&dir, &state).unwrap();
+                    fs::write(dir.join("stale-part"), b"x").unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (_, cancel_rx) = watch::channel(false);
+            let bytes = resumable_download_bytes(
+                &client,
+                config(&url, &dir, "installer:stable:test", 1024, 10),
+                cancel_rx,
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+            let requests = server.join().unwrap();
+            assert_eq!(bytes, payload, "{case}");
+            assert!(!dir.exists(), "{case}");
+            assert_eq!(requests.len(), 2, "{case}");
+            let mut ranges: Vec<String> =
+                requests.iter().map(|request| header_value(request, "range").unwrap()).collect();
+            ranges.sort();
+            assert_eq!(ranges, ["bytes=0-9", "bytes=10-19"], "{case}");
+        }
+    }
+
+    #[tokio::test]
+    async fn assembles_completed_parts_without_requesting_the_network() {
+        let payload: Vec<u8> = (0..20_u8).collect();
+        let dir = temp_resume_dir("completed-parts");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("part-000000"), &payload[0..10]).unwrap();
+        fs::write(dir.join("part-000001"), &payload[10..20]).unwrap();
+        let url = "http://127.0.0.1:1/unreachable".to_string();
+        let state = ResumeState {
+            schema_version: RESUME_SCHEMA_VERSION,
+            asset_key: "installer:stable:test".into(),
+            url: url.clone(),
+            total: payload.len() as u64,
+            chunk_size: 10,
+            chunk_count: 2,
+            strong_etag: Some("\"v1\"".into()),
+            last_modified: None,
+        };
+        write_state(&dir, &state).unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, cancel_rx) = watch::channel(false);
+        let bytes = resumable_download_bytes(
+            &client,
+            config(&url, &dir, "installer:stable:test", 1024, 10),
+            cancel_rx,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes, payload);
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn assembles_a_single_part_payload_after_the_fresh_probe() {
+        let payload: Vec<u8> = (0..7_u8).collect();
+        let dir = temp_resume_dir("single-part");
+        let body = payload.clone();
+        let (url, server) = spawn_server(1, move |_, request| {
+            let (start, end) = parse_requested_range(request, body.len());
+            partial_response(&body, start, end, "\"v1\"")
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, cancel_rx) = watch::channel(false);
+        let bytes = resumable_download_bytes(
+            &client,
+            config(&url, &dir, "installer:stable:test", 1024, 10),
+            cancel_rx,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(bytes, payload);
+        assert!(!dir.exists());
+        assert_eq!(requests.len(), 1);
+        assert_eq!(header_value(&requests[0], "range").as_deref(), Some("bytes=0-9"));
     }
 }

@@ -1151,7 +1151,6 @@ async fn download_portable_update_inner(
                     &client,
                     &candidate.signature_url,
                     MAX_PORTABLE_SIGNATURE_BYTES,
-                    None,
                     cancellation,
                 )
                 .await?;
@@ -1214,7 +1213,6 @@ async fn download_bounded_bytes(
     client: &reqwest::Client,
     url: &str,
     max_bytes: usize,
-    progress: Option<(&AppHandle, &DownloadRoute)>,
     cancellation: &DownloadCancellation,
 ) -> Result<Vec<u8>, AssetError> {
     if cancellation.is_canceled() {
@@ -1242,11 +1240,6 @@ async fn download_bounded_bytes(
         return Err(format!("Update asset exceeds the {max_bytes} byte limit.").into());
     }
 
-    if let Some((app, route)) = progress {
-        cancellation.emit_progress(app, route, 0, total);
-    }
-    let mut progress_gate = UpdateDownloadProgressGate::default();
-    progress_gate.should_emit(0, total);
     let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(max_bytes as u64) as usize);
 
     loop {
@@ -1273,11 +1266,6 @@ async fn download_bounded_bytes(
             return Err(format!("Update asset exceeds the {max_bytes} byte limit.").into());
         }
         bytes.extend_from_slice(&chunk);
-        if progress_gate.should_emit(bytes.len() as u64, total) {
-            if let Some((app, route)) = progress {
-                cancellation.emit_progress(app, route, bytes.len() as u64, total);
-            }
-        }
     }
     Ok(bytes)
 }
@@ -1917,7 +1905,7 @@ mod tests {
             &route,
             &cancellation,
             |status| reports.push(status.retry.map(|retry| (retry.attempt, retry.seconds))),
-            || super::download_bounded_bytes(&client, &url, 32, None, &cancellation),
+            || super::download_bounded_bytes(&client, &url, 32, &cancellation),
         )
         .await
         .unwrap();

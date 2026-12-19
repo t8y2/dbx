@@ -348,7 +348,7 @@ public final class Gbase8aAgent extends ConfiguredJdbcAgent {
     }
 
     private static QueryPageOptions withoutFetchSize(QueryPageOptions options) {
-        return new QueryPageOptions(options.getPageSize(), null, options.getMaxRows(), options.getTimeoutSecs());
+        return options.withFetchSize(null);
     }
 
     public static void main(String[] args) {

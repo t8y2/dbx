@@ -8,7 +8,7 @@ describe("web table export", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it.each(["Done", "Error", "Cancelled"] as const)("starts before opening the progress stream and handles an immediate %s", async (status) => {
-    const post = vi.fn().mockResolvedValue(Response.json({ exportId: request.exportId }));
+    const post = vi.fn().mockResolvedValue(Response.json({ exportId: request.exportId, generation: "current" }));
     vi.stubGlobal("fetch", post);
     const link = { href: "", click: vi.fn() };
     vi.stubGlobal("document", { createElement: () => link });
@@ -31,7 +31,7 @@ describe("web table export", () => {
     const [source] = streams;
     expect(source.url).toBe("/api/export/table/progress/export-1");
 
-    const progress = { exportId: request.exportId, tableName: request.tableName, status, rowsExported: 12, totalRows: 12, errorMessage: status === "Error" ? "export interrupted" : undefined };
+    const progress = { exportId: request.exportId, generation: "current", tableName: request.tableName, status, rowsExported: 12, totalRows: 12, errorMessage: status === "Error" ? "export interrupted" : undefined };
     source.onmessage?.({ data: JSON.stringify(progress) });
     if (status === "Error") {
       await expect(result).rejects.toThrow("export interrupted");
@@ -42,7 +42,7 @@ describe("web table export", () => {
     expect(onProgress).toHaveBeenCalledWith(progress);
     expect(source.close).toHaveBeenCalledOnce();
     expect(link.click).toHaveBeenCalledTimes(status === "Done" ? 1 : 0);
-    if (status === "Done") expect(link.href).toBe("/api/export/table/download/export-1");
+    if (status === "Done") expect(link.href).toBe("/api/export/table/download/export-1?generation=current");
   });
 
   it("does not subscribe when the server rejects the export", async () => {

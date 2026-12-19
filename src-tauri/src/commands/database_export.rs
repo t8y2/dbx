@@ -29,7 +29,16 @@ async fn finalize_export(
     close_session: impl std::future::Future<Output = Result<(), String>>,
     emit: impl FnOnce(ExportProgress),
 ) -> Result<(), String> {
-    close_session.await?;
+    if let Err(cleanup_error) = close_session.await {
+        let cancellation_detail = terminal
+            .as_ref()
+            .filter(|progress| matches!(progress.status, ExportStatus::Cancelled))
+            .and_then(|progress| progress.error.as_deref());
+        return Err(match cancellation_detail {
+            Some(detail) => format!("{detail}\n{cleanup_error}"),
+            None => cleanup_error,
+        });
+    }
     dbx_core::database_export::clear_export_cancelled(export_id).await;
     if let Err(error) = result {
         emit(ExportProgress {
@@ -65,6 +74,14 @@ pub async fn begin_database_backup_snapshot(
         export_id.as_deref(),
     )
     .await
+}
+
+#[tauri::command]
+pub async fn plan_database_object_export(
+    state: State<'_, Arc<AppState>>,
+    request: DatabaseExportRequest,
+) -> Result<Vec<dbx_core::data::database_export_files::PlannedExportFile>, String> {
+    dbx_core::database_export::plan_database_object_export_core(&state, &request).await
 }
 
 #[tauri::command]
@@ -239,5 +256,21 @@ mod tests {
         .await;
         assert_eq!(result.unwrap_err(), "session close unknown");
         assert!(!emitted.get());
+    }
+
+    #[tokio::test]
+    async fn close_failure_preserves_the_published_file_count_on_cancellation() {
+        let mut cancelled = progress(ExportStatus::Cancelled);
+        let detail = "Export cancelled after publishing 2 files";
+        cancelled.error = Some(detail.into());
+        let result = finalize_export(
+            "queued-database",
+            Ok(()),
+            Some(cancelled),
+            async { Err("session close unknown".to_string()) },
+            |_| panic!("an unconfirmed close must not emit a releasable terminal"),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), format!("{detail}\nsession close unknown"));
     }
 }

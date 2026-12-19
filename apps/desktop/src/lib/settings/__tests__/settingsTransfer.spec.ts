@@ -24,6 +24,12 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it("retains the cap value in old exports and restores an explicitly enabled current cap", () => {
+    const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
+    expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: { ...cap, exportRowLimitEnabled: false } } });
+    expect(parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, ...cap }))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+  });
+
   it("round-trips common column visibility with $names", () => {
     for (const { names } of [{ names: null }, { names: [] }, { names: ["created_at"] }]) {
       const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));

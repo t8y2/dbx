@@ -15,6 +15,7 @@ vi.mock("@/lib/backend/api", () => ({
   listDatabases: mocks.listDatabases,
   listSchemas: mocks.listSchemas,
   listTables: mocks.listTables,
+  listObjects: vi.fn(async () => []),
   exportDatabaseSql: vi.fn(),
   beginDatabaseBackupSnapshot: vi.fn(),
   rollbackManualTransaction: vi.fn(),
@@ -29,7 +30,7 @@ vi.mock("@/stores/connectionStore", () => ({
   }),
 }));
 vi.mock("@/stores/settingsStore", () => ({
-  useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate" } }),
+  useSettingsStore: () => ({ editorSettings: { defaultExportMode: "immediate", exportBatchSize: 1000 } }),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/export/exportPath", () => ({
@@ -58,22 +59,12 @@ vi.mock("@/components/ui/dialog", () => {
     DialogContent: passthrough("dialog-content"),
   };
 });
-vi.mock("@/components/ui/select", () => {
-  const passthrough = (slotName: string) =>
-    defineComponent({
-      inheritAttrs: false,
-      setup(_, { attrs, slots }) {
-        return () => h("div", { "data-slot": slotName, ...attrs }, slots.default?.());
-      },
-    });
-  return {
-    Select: passthrough("select"),
-    SelectContent: passthrough("select-content"),
-    SelectItem: passthrough("select-item"),
-    SelectTrigger: passthrough("select-trigger"),
-    SelectValue: passthrough("select-value"),
-  };
-});
+vi.mock("@/components/connection/ConnectionTreeSelect.vue", () => ({
+  default: defineComponent({ props: { triggerClass: String }, setup: (props) => () => h("button", { "data-slot": "select-trigger", class: props.triggerClass }) }),
+}));
+vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({
+  default: defineComponent({ props: { triggerClass: String }, setup: (props) => () => h("button", { "data-slot": "select-trigger", class: props.triggerClass }) }),
+}));
 
 const mysqlConnection = {
   id: "conn-mysql",
@@ -142,7 +133,7 @@ it("renders with a widened responsive dialog container and full-width select tri
   const dialogContent = host.querySelector<HTMLElement>('[data-slot="dialog-content"]');
   expect(dialogContent).not.toBeNull();
   expect(dialogContent!.classList.contains("w-full")).toBe(true);
-  expect(dialogContent!.classList.contains("max-w-[min(720px,calc(100vw-2rem))]")).toBe(true);
+  expect(dialogContent!.classList.contains("max-w-[min(960px,calc(100vw-2rem))]")).toBe(true);
   expect(dialogContent!.classList.contains("sm:max-w-[480px]")).toBe(false);
 
   const triggers = [...host.querySelectorAll<HTMLElement>('[data-slot="select-trigger"]')];
@@ -174,18 +165,17 @@ it("avoids an orphan second column for single-level databases and keeps option i
   const radioGroup = batchRadio!.closest("div");
   expect(radioGroup?.classList.contains("flex-wrap")).toBe(true);
 
-  // Toggle ZIP split and row-limit options; numeric inputs stay paired with their toggles instead of stretched with justify-between.
-  const splitToggle = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("databaseExport.splitSqlOutput"))!;
-  splitToggle.click();
-  const limitToggle = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("databaseExport.limitRowsPerTable"))!;
-  limitToggle.click();
+  const splitMode = host.querySelector<HTMLInputElement>('input[name="database-export-output"][value="split"]')!;
+  splitMode.click();
+  const limitToggle = [...host.querySelectorAll("label")].find((label) => label.textContent?.includes("databaseExport.limitRowsPerTable"))!;
+  limitToggle.querySelector("input")!.click();
   await nextTick();
 
-  const splitRow = splitToggle.parentElement!;
+  const splitSize = host.querySelector('input[aria-label="databaseExport.splitSqlPartMaxMb"]');
+  expect(splitSize).not.toBeNull();
+  const splitRow = splitSize!.closest("label")!;
   expect(splitRow.classList.contains("flex-wrap")).toBe(true);
   expect(splitRow.classList.contains("justify-between")).toBe(false);
-  expect(host.querySelector('input[aria-label="databaseExport.splitSqlPartMaxMb"]')).not.toBeNull();
-
   const limitRow = limitToggle.parentElement!;
   expect(limitRow.classList.contains("flex-wrap")).toBe(true);
   expect(limitRow.classList.contains("justify-between")).toBe(false);

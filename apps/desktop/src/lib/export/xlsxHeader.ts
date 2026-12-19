@@ -1,9 +1,10 @@
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
+import type { ExportReadOptions } from "./exportReadOptions";
 
 export type XlsxHeaderMode = "name" | "comment" | "name-comment" | "name-comment-rows";
 export type XlsxExportScope = "all" | "loaded";
 
-export interface XlsxExportOptions {
+export interface XlsxExportOptions extends ExportReadOptions {
   headerMode: XlsxHeaderMode;
   autoFilter: boolean;
   executionMode?: ManualExportMode;

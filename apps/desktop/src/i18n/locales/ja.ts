@@ -1459,6 +1459,8 @@ export default withEnglishFallback({
     locateActiveTab: "サイドバーで表示",
     importSqlark: "SQLark 設定をインポート",
     searchAllDatabases: "すべてのデータベースを検索",
+    searchSelectedDatabaseOnly: "選択したデータベースのみを検索",
+    searchInSelectedDatabase: "{name} を検索",
   },
   savedSql: {
     openDefaultQuery: "既定のクエリを開く",

@@ -1286,6 +1286,8 @@ export default withEnglishFallback({
     locateActiveTab: "Localizar na barra lateral",
     importSqlark: "Importar configuração do SQLark",
     searchAllDatabases: "Pesquisar todos os bancos de dados",
+    searchSelectedDatabaseOnly: "Pesquisar somente no banco de dados selecionado",
+    searchInSelectedDatabase: "Pesquisar {name}",
   },
   savedSql: {
     openDefaultQuery: "Abrir consulta padrão",

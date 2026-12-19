@@ -580,6 +580,8 @@ export default withEnglishFallback({
     locateTargetNotFound: "Öğe kenar çubuğunda bulunamıyor. Silinmiş veya gizlenmiş olabilir.",
     locateSqlFile: "SQL dosya listesinde bul",
     locateActiveTab: "Kenar çubuğunda bul",
+    searchSelectedDatabaseOnly: "Yalnızca seçili veritabanında ara",
+    searchInSelectedDatabase: "{name} içinde ara",
   },
   savedSql: {
     openDefaultQuery: "Varsayılan sorguyu aç",

@@ -2600,12 +2600,20 @@ fn cleanup_export_temp(path: &Path, evidence: Option<&MongoExportEvidence>) -> R
     }
 }
 
+fn export_filter_matches_all(filter: Option<&str>) -> bool {
+    let Some(text) = filter.map(str::trim).filter(|text| !text.is_empty()) else {
+        return true;
+    };
+    // An empty document matches the whole collection, including when pretty-printed.
+    text.starts_with('{') && text.ends_with('}') && text[1..text.len() - 1].trim().is_empty()
+}
+
 async fn count_export_documents(
     state: &AppState,
     request: &MongoExportRequest,
     evidence: Option<&MongoExportEvidence>,
 ) -> Option<u64> {
-    if request.filter.as_deref().is_some_and(|filter| !filter.trim().is_empty() && filter.trim() != "{}") {
+    if !export_filter_matches_all(request.filter.as_deref()) {
         return None;
     }
     let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await.ok()?;
@@ -2709,19 +2717,10 @@ fn agent_keyset_base_filter(request: &MongoExportRequest) -> Option<serde_json::
     if request.sort.is_some() || request.collation.is_some() || !projection_keeps_id(request.projection.as_deref()) {
         return None;
     }
-    match request.filter.as_deref() {
-        None => Some(serde_json::Map::new()),
-        Some(filter) => {
-            let trimmed = filter.trim();
-            if trimmed.is_empty() || trimmed == "{}" {
-                return Some(serde_json::Map::new());
-            }
-            match serde_json::from_str::<serde_json::Value>(trimmed) {
-                Ok(serde_json::Value::Object(object)) => Some(object),
-                _ => None,
-            }
-        }
+    if export_filter_matches_all(request.filter.as_deref()) {
+        return Some(serde_json::Map::new());
     }
+    serde_json::from_str(request.filter.as_deref()?).ok()
 }
 
 /// A keyset export has to read each page's last `_id`, so an unparseable projection counts as
@@ -3051,7 +3050,7 @@ where
         // Nonempty exports create the namespace on the first insert. An empty
         // whole-collection export must create it explicitly; a filter with no
         // matches should still replay without modifying the destination.
-        if documents_read == 0 && request.filter.as_deref().is_none_or(|filter| filter.trim().is_empty()) {
+        if documents_read == 0 && export_filter_matches_all(request.filter.as_deref()) {
             bytes_written += write_export_line(
                 &mut writer,
                 "  try {\n    targetDb.createCollection(collection.getName());\n  } catch (error) {\n    if (error.code !== 48) throw error; // NamespaceExists\n  }\n",
@@ -4724,6 +4723,61 @@ def handle(request):
         assert_eq!(summary.documents_exported, 1);
         assert!(body.contains("507f1f77bcf86cd799439011"));
         assert!(body.contains("Ada"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_agent_empty_js_export_recreates_only_unfiltered_collections() {
+        let (state, directory) = legacy_mongo_import_export_state(
+            r#"
+def handle(request):
+    method = request.get("method")
+    if method == "handshake":
+        return {"protocolVersion": 1, "agentProtocolVersion": 1, "capabilities": CAPABILITIES}
+    if method in ("validate_connection", "connect"):
+        return {"ok": True}
+    if method == "count_documents":
+        return 0
+    if method == "find_documents_extended_json":
+        return {"documents": [], "total": 0}
+    return None
+"#,
+            &["mongo_insert_documents"],
+        )
+        .await;
+        for (index, (filter, recreate)) in [
+            (None, true),
+            (Some("   "), true),
+            (Some("{}"), true),
+            (Some(" { \n } "), true),
+            (Some(r#"{"absent":true}"#), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target = directory.path().join(format!("empty-{index}.js"));
+            let request = MongoExportRequest {
+                export_id: format!("empty-{index}"),
+                connection_id: "legacy".to_string(),
+                database: "app".to_string(),
+                collection: "users".to_string(),
+                filter: filter.map(str::to_owned),
+                sort: None,
+                projection: None,
+                collation: None,
+                format: MongoExportFormat::Js,
+                include_header: true,
+                gzip: false,
+                file_path: target.to_string_lossy().to_string(),
+                execution_id: None,
+            };
+            let summary =
+                export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+            assert_eq!(summary.documents_exported, 0);
+            let script = std::fs::read_to_string(&target).unwrap();
+            assert_eq!(script.contains("targetDb.createCollection(collection.getName())"), recreate, "{filter:?}");
+            assert!(!script.contains("insertOne("));
+        }
     }
 
     #[cfg(unix)]

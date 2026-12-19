@@ -95,6 +95,88 @@ describe("queryStore default transaction mode", () => {
     delete editorSettings.defaultTransactionMode;
   });
 
+  async function startManualRoutineWithLostReply() {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { useRoutineExecutionStore } = await import("@/stores/routineExecutionStore");
+    const query = useQueryStore();
+    const routine = useRoutineExecutionStore();
+    mocks.plRoutineInspect.mockResolvedValue(inspection());
+    mocks.beginManualTransaction.mockResolvedValue("original-txn");
+    mocks.plRoutineExecute.mockRejectedValueOnce(new Error("Lost routine reply"));
+
+    const tabId = query.openRoutineExecution({ ...target, connectionId: "oracle-1", database: "ORCL" });
+    const tab = query.tabs.find((entry) => entry.id === tabId)!;
+    query.setAutoCommit(tabId, false);
+    await routine.inspect(tabId);
+    await routine.start(tabId);
+    return { routine, tabId, tab, workspace: routine.workspaces[tabId]! };
+  }
+
+  it.each([
+    { executionOutcome: "succeeded", executionError: undefined, dirty: true },
+    { executionOutcome: "failed", executionError: "Routine raised an exception", dirty: true },
+    { executionOutcome: "not_started", executionError: "Admission rejected", dirty: false },
+  ] as const)("uses the recovered $executionOutcome receipt after a lost routine reply", async ({ executionOutcome, executionError, dirty }) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    try {
+      mocks.plRoutineStatus.mockImplementationOnce(async (_connection, executionId) => ended(executionId, { executionOutcome, executionError }));
+      const { tabId, tab, workspace } = await startManualRoutineWithLostReply();
+
+      expect(mocks.beginManualTransaction).toHaveBeenCalledExactlyOnceWith("oracle-1", "ORCL", "App", undefined, tabId);
+      expect(mocks.plRoutineExecute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ executionId: workspace.executionId, txnSessionId: "original-txn" }));
+      expect(mocks.plRoutineStatus).toHaveBeenCalledExactlyOnceWith("oracle-1", workspace.executionId);
+      expect(workspace.phase).toBe("ready");
+      expect(workspace.snapshot?.executionOutcome).toBe(executionOutcome);
+      expect(workspace.snapshot?.executionError).toBe(executionError);
+      expect(workspace.error).toBeNull();
+      expect(tab.isExecuting).toBe(false);
+      expect(tab.txnSessionId).toBe("original-txn");
+      expect(tab.txnStatus).toBe("active");
+      expect(Boolean(tab.txnPossiblyDirty)).toBe(dirty);
+    } finally {
+      disposePinia(pinia);
+    }
+  });
+
+  it.each(["unavailable", "unknown", "running"] as const)("polls the original execution without replaying an unconfirmed routine (status %s)", async (status) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    try {
+      vi.useFakeTimers();
+      if (status === "unavailable") mocks.plRoutineStatus.mockRejectedValueOnce(new Error("Status unavailable"));
+      else mocks.plRoutineStatus.mockImplementationOnce(async (_connection, executionId) => ({ executionId, state: status, executionOutcome: "unknown" }));
+      const { routine, tabId, tab, workspace } = await startManualRoutineWithLostReply();
+      const executionId = workspace.executionId!;
+
+      expect(workspace.phase).toBe(status === "running" ? "running" : "unknown");
+      if (status === "unavailable") {
+        expect(workspace.snapshot).toBeNull();
+        expect(workspace.error).toContain("Lost routine reply");
+      } else {
+        expect(workspace.snapshot?.state).toBe(status);
+        expect(workspace.error).toBeNull();
+      }
+      expect(tab.txnSessionId).toBe("original-txn");
+      expect(tab.txnPossiblyDirty).not.toBe(true);
+      expect(mocks.plRoutineStatus).toHaveBeenCalledExactlyOnceWith("oracle-1", executionId);
+      await routine.start(tabId);
+      mocks.plRoutineStatus.mockResolvedValueOnce(ended(executionId));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(mocks.plRoutineStatus).toHaveBeenNthCalledWith(2, "oracle-1", executionId);
+      expect(mocks.plRoutineExecute).toHaveBeenCalledOnce();
+      expect(mocks.beginManualTransaction).toHaveBeenCalledOnce();
+      expect(workspace.phase).toBe("ready");
+      expect(workspace.snapshot?.executionOutcome).toBe("succeeded");
+      expect(workspace.error).toBeNull();
+      expect(tab.txnSessionId).toBe("original-txn");
+      expect(tab.txnPossiblyDirty).toBe(true);
+    } finally {
+      disposePinia(pinia);
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["cancel", "status", "rollback", "release", "begin"] as const)("keeps the routine open when quit is cancelled while awaiting %s", async (step) => {
     const pinia = createPinia();
     setActivePinia(pinia);

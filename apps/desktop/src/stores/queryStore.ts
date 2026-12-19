@@ -1,3 +1,4 @@
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
 import { createQueryRequestTiming } from "@/lib/queryRequestTiming";
@@ -3259,7 +3260,6 @@ export const useQueryStore = defineStore("query", () => {
       connectionId: t.connectionId,
       database: t.database,
       schema: t.schema,
-      sql: t.sql,
       editorViewport: t.editorViewport,
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
@@ -3325,23 +3325,23 @@ export const useQueryStore = defineStore("query", () => {
   );
 
   const storePersistGeneration = ++persistGeneration;
-  watch(
-    [_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts],
-    () => {
-      if (storePersistGeneration !== persistGeneration) return;
-      if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
-      if (persistTimer) clearTimeout(persistTimer);
-      persistTimer = setTimeout(() => {
-        if (isDetachedWindow()) {
-          void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
-        } else {
-          void saveWorkspaceTabs().catch(() => {});
-        }
-        persistTimer = null;
-      }, 300);
-    },
-    { flush: "post", deep: true },
-  );
+  function scheduleTabPersistence() {
+    if (storePersistGeneration !== persistGeneration) return;
+    if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      if (isDetachedWindow()) {
+        void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
+      } else {
+        void saveWorkspaceTabs().catch(() => {});
+      }
+      persistTimer = null;
+    }, 300);
+  }
+  // A text edit should only track the SQL strings. Traversing nested metadata
+  // for every open tab belongs to metadata changes, not to each keystroke.
+  watch(() => tabs.value.map((tab) => tab.sql), scheduleTabPersistence, { flush: "post" });
+  watch([_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts], scheduleTabPersistence, { flush: "post", deep: true });
 
   // Group invariants are maintained by the atomic store operations themselves
   // (registerOpenTab / activateTab / split / move / close); there is
@@ -7423,8 +7423,9 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab || tab.mode !== "query") return;
     if (!tab.savedSqlId && (tab.ddlViewer || tab.objectSource || tab.externalSqlPath)) return;
-    if (savedSqlFoldDocument(tab.sql) !== document) return;
     const previous = tab.editorFolds?.ranges ?? [];
+    if (!previous.length && !folds.length) return;
+    if (savedSqlFoldDocument(tab.sql) !== document) return;
     if (previous.length === folds.length && previous.every((range, index) => range.from === folds[index].from && range.to === folds[index].to)) return;
     tab.editorFolds = createSavedSqlEditorFoldSnapshot(document, folds);
     queueSavedSqlEditorPositionPersist(tab);
@@ -13024,7 +13025,7 @@ export const useQueryStore = defineStore("query", () => {
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
         csvWithoutBom: settings.csvWithoutBom,
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         clientSessionId,
         ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
@@ -13075,7 +13076,7 @@ export const useQueryStore = defineStore("query", () => {
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
       csvWithoutBom: settings.csvWithoutBom,
-      csvQuoteMode: settings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
       nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),

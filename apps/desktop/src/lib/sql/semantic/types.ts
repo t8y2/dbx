@@ -190,6 +190,12 @@ export interface SqlSemanticBuildOptions {
    * the bounded heuristic scanner in insertValueHints.ts, which remains the fallback.
    */
   editorState?: EditorState;
+  /** Cloneable facts for a single completion request when the editor tree is already complete. */
+  cursorSyntax?: {
+    cursor: number;
+    window: { from: number; to: number };
+    lexical: { inLineComment: boolean; inBlockComment: boolean; inStringLiteral: boolean };
+  };
   /** Enabled client-side SQL parameter syntaxes; omitting keeps default dialect comment rules. */
   parameterOptions?: SqlBracedParameterOptions;
 }

@@ -263,7 +263,8 @@ export const useRoutineExecutionStore = defineStore("routine-execution", () => {
               }
               if (workspaces.value[id] !== workspace || workspace.executionId !== executionId) return;
             }
-            workspace.error = formatError(error);
+            // A recovered status carries the actual routine outcome, including any execution error.
+            if (!workspaces.value[id]?.snapshot) workspace.error = formatError(error);
           }
           scheduleStatus(id, workspace, executionId);
         },

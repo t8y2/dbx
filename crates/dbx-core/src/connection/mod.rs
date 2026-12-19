@@ -1622,7 +1622,18 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
-fn metadata_pool_database<'a>(config: Option<&ConnectionConfig>, database: Option<&'a str>) -> Option<&'a str> {
+fn metadata_pool_database<'a>(
+    config: Option<&ConnectionConfig>,
+    database: Option<&'a str>,
+    client_session_id: Option<&str>,
+) -> Option<&'a str> {
+    // Native MySQL metadata names its target in the query. Reuse the database
+    // list pool across catalogs, but keep explicit sessions on their own pools.
+    if client_session_id.is_none_or(|id| id.trim().is_empty())
+        && config.is_some_and(crate::schema::is_native_mysql_browser_config)
+    {
+        return None;
+    }
     if config.is_some_and(sqlserver_uses_legacy_driver) {
         // The legacy SQL Server Agent switches catalogs on the borrowed JDBC connection for
         // each metadata request. Reuse the connection-level pool so expanding a database does
@@ -2103,9 +2114,14 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         }?;
-        let pool_database = metadata_pool_database(Some(&config), database);
+        let pool_database = metadata_pool_database(Some(&config), database, client_session_id);
         let mut base_pool_keys =
             vec![base_pool_key_for_config(Some(&config), connection_id, pool_database, None, false)];
+        // A native MySQL workload may already have opened just the target
+        // database. A read-only lookup must not create the shared pool.
+        if config.db_type == DatabaseType::Mysql && pool_database != database {
+            base_pool_keys.push(base_pool_key_for_config(Some(&config), connection_id, database, None, false));
+        }
         // MongoDB document operations use a connection-level pool and send the
         // requested database in the command. A host connection can therefore
         // legitimately be registered either under the selected database or
@@ -2434,17 +2450,22 @@ impl AppState {
         db_type: DatabaseType,
         client_session_id: Option<&str>,
     ) -> Result<OwnedSemaphorePermit, String> {
-        let key = metadata_gate_key(connection_id, database, db_type, client_session_id);
+        let (key, acquire_timeout) = {
+            let configs = self.configs.read().await;
+            let config = configs.get(connection_id);
+            let scope = if db_type == DatabaseType::Mysql {
+                metadata_pool_database(config, database, client_session_id)
+            } else {
+                database
+            };
+            (metadata_gate_key(connection_id, scope, db_type, client_session_id), metadata_pool_acquire_timeout(config))
+        };
         let has_session = client_session_id.map(str::trim).is_some_and(|session| !session.is_empty());
         let max_connections = if has_session { metadata_gate_session_allowance(db_type) } else { 10 };
         let limit = metadata_concurrency_limit(db_type, max_connections);
         let gate = {
             let mut gates = self.metadata_gates.lock().await;
             gates.entry(key.clone()).or_insert_with(|| Arc::new(Semaphore::new(limit))).clone()
-        };
-        let acquire_timeout = {
-            let configs = self.configs.read().await;
-            metadata_pool_acquire_timeout(configs.get(connection_id))
         };
         let started = Instant::now();
         let queued = gate.available_permits() == 0;
@@ -3598,7 +3619,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
         self.get_or_create_pool_for_session_inner(
             connection_id,
             pool_database,
@@ -6626,7 +6647,7 @@ impl AppState {
         };
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
         let pool_database = if session_role == AgentSessionRole::Metadata {
-            metadata_pool_database(config.as_ref(), database)
+            metadata_pool_database(config.as_ref(), database, client_session_id)
         } else {
             database
         };
@@ -6700,7 +6721,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, Some(client_session_id));
         let Some((pool_key, pool)) = self
             .take_client_session_pool(connection_id, pool_database, client_session_id, AgentSessionRole::Metadata)
             .await?
@@ -6753,7 +6774,7 @@ impl AppState {
             configs.get(connection_id).cloned()
         };
         let pool_database = if session_role == AgentSessionRole::Metadata {
-            metadata_pool_database(config.as_ref(), database)
+            metadata_pool_database(config.as_ref(), database, Some(client_session_id))
         } else {
             database
         };
@@ -6795,7 +6816,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -6814,7 +6835,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -7258,6 +7279,14 @@ impl AppState {
         drop(conns);
         let closed = !removed.is_empty();
         self.clear_metadata_gate_for_database(connection_id, database).await;
+        // Closing the default database can also remove the pool used to browse
+        // every database. Other database closes must leave its budget intact.
+        if database.is_some()
+            && config.as_ref().is_some_and(crate::schema::is_native_mysql_browser_config)
+            && removed.iter().any(|(key, _)| key == connection_id)
+        {
+            self.clear_metadata_gate_for_database(connection_id, None).await;
+        }
         for (key, pool) in removed {
             self.pool_routing_control().close_pool_with_timeout(key, pool).await;
         }
@@ -7345,6 +7374,11 @@ impl AppState {
             .get(connection_id)
             .cloned()
             .ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
+        // Native MySQL has no runtime quote override. In particular, reading
+        // view DDL must not open a workload pool just to discover this.
+        if crate::schema::is_native_mysql_browser_config(&config) {
+            return Ok(None);
+        }
         let pool_key = self.get_or_create_pool(connection_id, database).await?;
         enum IdentifierQuoteSource {
             NativeGaussdb(deadpool_postgres::Pool),
@@ -10869,13 +10903,24 @@ mod tests {
     }
 
     #[test]
+    fn only_sessionless_native_mysql_metadata_shares_the_database_list_pool() {
+        let mut config = mysql_config(Some("other"));
+        for session in [None, Some(""), Some("  ")] {
+            assert_eq!(metadata_pool_database(Some(&config), Some("app"), session), None);
+        }
+        assert_eq!(metadata_pool_database(Some(&config), Some("app"), Some("tab")), Some("app"));
+        config.driver_profile = Some("mariadb".into());
+        assert_eq!(metadata_pool_database(Some(&config), Some("app"), None), Some("app"));
+    }
+
+    #[test]
     fn legacy_sqlserver_metadata_reuses_connection_pool_across_databases() {
         let mut config = mysql_config(Some("master"));
         config.db_type = DatabaseType::SqlServer;
         let legacy = sqlserver_legacy_agent_config(&config);
 
-        assert_eq!(metadata_pool_database(Some(&legacy), Some("app")), None);
-        assert_eq!(metadata_pool_database(Some(&config), Some("app")), Some("app"));
+        assert_eq!(metadata_pool_database(Some(&legacy), Some("app"), None), None);
+        assert_eq!(metadata_pool_database(Some(&config), Some("app"), None), Some("app"));
     }
 
     #[test]
@@ -13924,7 +13969,7 @@ sleep 30
         let legacy = sqlserver_legacy_agent_config(&config);
 
         let metadata_key = |database: Option<&str>, client_session_id: Option<&str>| {
-            let pool_database = super::metadata_pool_database(Some(&legacy), database);
+            let pool_database = super::metadata_pool_database(Some(&legacy), database, client_session_id);
             let base_pool_key = super::base_pool_key_for(Some(legacy.db_type), "conn", pool_database, false);
             super::pool_key_for_session_role(
                 Some(&legacy),
@@ -16024,7 +16069,7 @@ for line in sys.stdin:
         state.configs.write().await.insert(legacy.id.clone(), legacy.clone());
 
         let metadata_pool_key = {
-            let pool_database = super::metadata_pool_database(Some(&legacy), Some("a"));
+            let pool_database = super::metadata_pool_database(Some(&legacy), Some("a"), Some("metadata-session"));
             let base_pool_key = super::base_pool_key_for(Some(legacy.db_type), "conn", pool_database, false);
             super::pool_key_for_session_role(
                 Some(&legacy),

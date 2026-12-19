@@ -2538,7 +2538,8 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
   if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
   if (isSqlCompletionSuppressedContext(sql, safeCursor, options)) return null;
   const dialectId = resolveSqlDialectId(options);
-  const window = resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
+  const whitespaceWindow = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.whitespaceWindow : undefined;
+  const window = whitespaceWindow ?? resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const statementPrefix = sql.slice(window.from, safeCursor);
   if (showCreateTableTarget(statementPrefix, statementPrefix.length, options) === "table") return "show-create-table";

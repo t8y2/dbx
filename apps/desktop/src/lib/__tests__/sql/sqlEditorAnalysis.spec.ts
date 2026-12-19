@@ -23,22 +23,25 @@ describe("background SQL completion parity", () => {
     return { state, request };
   }
 
-  it.each(["SELECT o.id FROM orders o WHERE o.", "WITH recent(id) AS (SELECT 1) SELECT recent.id FROM recent", "SELECT 'literal;still open", "SELECT 1 /* ; comment */ FROM users"])("reuses complete cursor syntax on a cold worker for %s", (tail) => {
-    const { state, request } = parsedScript(tail);
-    const cursorSyntax = completionCursorSyntax(request, state);
-    expect(cursorSyntax).toBeDefined();
-    const expected = new SqlCompletionAnalysisEngine().analyze(request);
-    const create = vi.spyOn(EditorState, "create");
-    try {
-      const actual = new SqlCompletionAnalysisEngine().analyze(structuredClone({ ...request, cursorSyntax }));
-      expect(create).not.toHaveBeenCalled();
-      expect(actual).toEqual(expected);
-    } finally {
-      create.mockRestore();
-    }
-  });
+  it.each(["SELECT ", "SELECT id FROM ", "SELECT id FROM orders WHERE ", "SELECT 1 /* ; comment */ FROM orders o JOIN users u ", "SELECT o.id FROM orders o WHERE o.", "WITH recent(id) AS (SELECT 1) SELECT recent.id FROM recent", "SELECT 'literal;still open", "SELECT 1 /* ; comment */ FROM users"])(
+    "reuses complete cursor syntax on a cold worker for %s",
+    (tail) => {
+      const { state, request } = parsedScript(tail);
+      const cursorSyntax = completionCursorSyntax(request, state);
+      expect(cursorSyntax).toBeDefined();
+      const expected = new SqlCompletionAnalysisEngine().analyze(request);
+      const create = vi.spyOn(EditorState, "create");
+      try {
+        const actual = new SqlCompletionAnalysisEngine().analyze(structuredClone({ ...request, cursorSyntax }));
+        expect(create).not.toHaveBeenCalled();
+        expect(actual).toEqual(expected);
+      } finally {
+        create.mockRestore();
+      }
+    },
+  );
 
-  it("requires a matching SQL tree and leaves whitespace and oversized statements to the worker", () => {
+  it("requires a matching SQL tree and leaves UPDATE continuations and oversized statements to the worker", () => {
     const { state, request } = parsedScript("UPDATE orders ");
     expect(completionCursorSyntax(request, state)).toBeUndefined();
     const { state: parsed, request: input } = parsedScript("SELECT o.id FROM orders o WHERE o.");
@@ -57,7 +60,7 @@ describe("background SQL completion parity", () => {
       current = edit.state;
       const input = { ...request, sql: current.doc.toString(), cursor: current.doc.length };
       const cursorSyntax = completionCursorSyntax(input, current);
-      expect(!!cursorSyntax).toBe(insert !== " ");
+      expect(cursorSyntax).toBeDefined();
       expect(worker.analyze({ ...input, cursorSyntax }, edit.changes, current.doc)).toEqual(new SqlCompletionAnalysisEngine().analyze(input));
     }
   });

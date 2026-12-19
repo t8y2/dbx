@@ -5791,6 +5791,13 @@ async function initApp() {
     }
     void restoreExportTasksFromStorage();
     markStartupPhase("tabs-restored");
+    if (typeof requestAnimationFrame === "function" && typeof document !== "undefined" && !document.hidden) {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (!document.hidden) markStartupPhase("tabs-next-frame");
+        }),
+      );
+    }
     console.log(`[STARTUP]   queryStore.initOpenTabs: ${(performance.now() - t0).toFixed(0)}ms`);
   };
 

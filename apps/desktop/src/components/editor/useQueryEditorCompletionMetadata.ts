@@ -321,21 +321,16 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   }
 
   function lookupCachedPrefixColumns(table: { name: string; catalog?: string | null; database?: string | null; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean }, scope: CompletionMetadataScope | undefined, prefix: string): SqlCompletionColumn[] | undefined {
-    const normalizedPrefix = prefix.trim().toLowerCase();
-    const exactKey = completionPrefixCacheKey(table, scope, normalizedPrefix);
-    const exact = cachedPrefixColumnsByTable.get(exactKey);
-    if (exact) return exact;
+    // Only the shared connection index knows whether the server truncated
+    // a prefix. Reuse a shorter prefix there, never from this editor's response.
+    return cachedPrefixColumnsByTable.get(completionPrefixCacheKey(table, scope, prefix));
+  }
 
-    const marker = `${completionCacheKey(table, scope)}:prefix:`;
-    let best: { prefix: string; columns: SqlCompletionColumn[] } | undefined;
-    for (const [key, columns] of cachedPrefixColumnsByTable) {
-      if (!key.startsWith(marker)) continue;
-      const cachedPrefix = key.slice(marker.length);
-      if (!normalizedPrefix.startsWith(cachedPrefix) || (best && cachedPrefix.length <= best.prefix.length)) continue;
-      best = { prefix: cachedPrefix, columns };
-    }
-    if (!best) return undefined;
-    return best.columns.filter((column) => column.name.toLowerCase().startsWith(normalizedPrefix));
+  function cachePrefixColumns(key: string, columns: SqlCompletionColumn[]) {
+    // Keep the editor view bounded like the shared completion index.
+    cachedPrefixColumnsByTable.delete(key);
+    cachedPrefixColumnsByTable.set(key, columns);
+    if (cachedPrefixColumnsByTable.size > 50) cachedPrefixColumnsByTable.delete(cachedPrefixColumnsByTable.keys().next().value!);
   }
 
   const pendingInsertValueHintColumnLoads = new Set<string>();
@@ -784,7 +779,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     prefetchCompletionTables,
     allowsOnDemandQualifiedTableCompletion,
     completionPrefixCacheKey,
-    cachedPrefixColumnsByTable,
+    cachePrefixColumns,
     getInsertValueHintTableColumns,
     requestInsertValueHintTableColumns,
     refreshCompletionCache,

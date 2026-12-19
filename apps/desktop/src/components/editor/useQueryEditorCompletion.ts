@@ -211,7 +211,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     listCompletionTablesWithLatencyBudget,
     allowsOnDemandQualifiedTableCompletion,
     completionPrefixCacheKey,
-    cachedPrefixColumnsByTable,
+    cachePrefixColumns,
   } = completionMetadata;
   const { clearBatchColumnSelectionSession, prepareBatchColumnSelectionSession, batchColumnSelectionAllSelected, isBatchColumnSelectionAction, toggleAllBatchColumnSelection, applyBatchColumnSelection, batchColumnSelectionMarkerForItem, cacheBatchColumnSelectionOption } = options.batchSelection;
   const COMPLETION_DEBOUNCE_DELAY_MS = options.debounceDelayMs;
@@ -2081,7 +2081,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             const columns = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog, refTable, prefixCompletion);
             if (epoch !== completionEpoch) return;
             if (columns.length === 0) return;
-            if (prefixCacheKey) cachedPrefixColumnsByTable.set(prefixCacheKey, columns);
+            if (prefixCacheKey) cachePrefixColumns(prefixCacheKey, columns);
             else cachedColumnsByTable.set(cacheKey, columns);
           } catch (e) {
             console.error(`[DBX] Failed to load columns for ${cacheKey}:`, e);

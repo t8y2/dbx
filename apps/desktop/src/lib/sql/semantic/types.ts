@@ -194,6 +194,7 @@ export interface SqlSemanticBuildOptions {
   cursorSyntax?: {
     cursor: number;
     window: { from: number; to: number };
+    whitespaceWindow?: { from: number; to: number };
     lexical: { inLineComment: boolean; inBlockComment: boolean; inStringLiteral: boolean };
   };
   /** Enabled client-side SQL parameter syntaxes; omitting keeps default dialect comment rules. */

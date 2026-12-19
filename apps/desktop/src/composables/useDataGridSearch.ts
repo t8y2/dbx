@@ -58,16 +58,14 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
   // always available in their original casing.
   const effectiveCaseSensitive = computed(() => !!toValue(options.caseSensitive) && (toValue(options.searchTarget) === "columns" || !!toValue(options.literalQuery) || !!options.getCellRawSearchText));
 
-  const matchState = computed(() => {
+  const matchKeys = computed(() => {
     const query = deferredSearchText.value;
     const keys: number[] = [];
-    const matchSet = new Set<number>();
-    if (!query) return { keys, matchSet };
+    if (!query) return keys;
 
     const addMatch = (displayRow: number, col: number) => {
       const key = dataGridSearchMatchKey(displayRow, col);
       keys.push(key);
-      matchSet.add(key);
     };
     const columns = toValue(options.columns);
     const sensitive = effectiveCaseSensitive.value;
@@ -98,7 +96,8 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
         columns.forEach((_, col) => {
           if (options.isCellSearchable && !options.isCellSearchable(row, col)) return;
           const text = (pattern || sensitive) && options.getCellRawSearchText ? options.getCellRawSearchText(row, col) : options.getCellSearchText(row, col);
-          if (includes(text)) {
+          // Ordinary cell search already reads normalized text from the row cache.
+          if (pattern || sensitive ? includes(text) : text.includes(query)) {
             addMatch(displayRow, col);
             return;
           }
@@ -112,10 +111,9 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
         });
       });
     }
-    return { keys, matchSet };
+    return keys;
   });
-  const matchKeys = computed(() => matchState.value.keys);
-  const matchSet = computed(() => matchState.value.matchSet);
+  const matchSet = computed(() => new Set(matchKeys.value));
   const matches = computed<DataGridSearchMatch[]>(() => matchKeys.value.map(dataGridSearchMatchFromKey));
   const matchCount = computed(() => matchKeys.value.length);
 
@@ -262,7 +260,7 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
   /**
    * Must be called from onMounted, never from the setup body: watch(matchKeys)
    * eagerly evaluates its source, and seeding a non-empty query would push
-   * matchState past its empty-query early return into `options.rows`, which the
+   * matchKeys past its empty-query early return into `options.rows`, which the
    * host declares later in its own setup (#8524).
    */
   function restorePersistedState(): boolean {

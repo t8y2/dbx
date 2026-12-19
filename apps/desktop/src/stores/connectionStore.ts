@@ -784,6 +784,7 @@ export const useConnectionStore = defineStore("connection", () => {
     allDatabases?: boolean;
   } | null>(null);
   const sidebarLayout = ref<SidebarLayout>(emptyLayout());
+  const sidebarLayoutJson = computed(() => JSON.stringify(sidebarLayout.value));
   const tableVGroupLayouts = ref<Record<string, TableVGroupLayout>>({});
   /** Child lists too large for the tree, by parent node id; only their projected page lives in treeNodes. */
   const pagedTreeLists = new Map<string, PagedTreeList>();
@@ -12329,7 +12330,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function syncSidebarLayoutOnce(): Promise<void> {
     if (sidebarLayoutSyncInFlight || sidebarLayoutDeletionEdits.size || layoutPersistTimer || sidebarLayoutPersistInFlight) return;
     const revision = sidebarLayoutRevision;
-    const local = JSON.stringify(sidebarLayout.value);
+    const local = sidebarLayoutJson.value;
     if (sidebarLayoutPersisted !== null && local !== sidebarLayoutPersisted) return;
     sidebarLayoutSyncInFlight = true;
     try {
@@ -13148,11 +13149,17 @@ export const useConnectionStore = defineStore("connection", () => {
         // 整体覆盖内存布局前，先落盘窗口内未写盘的分组编辑（防止 300ms 防抖窗口
         // 内的编辑被备份轮询/重载带回的旧快照静默回滚）。
         await flushTableVGroupPersist();
-        const [pinnedOrder, saved, , loadedTableVGroups] = await Promise.all([loadPinnedTreeNodeOrder(), api.loadConnections(settingsStore.editorSettings.sidebarShowUserAdmin !== false), tunnelProfileStore.init(), api.loadTableVGroups()]);
+        // A save pending at the start can finish before the read returns
+        // without bumping the revision. Protect that local edit as well.
+        const layoutRevisionBeforeRead = sidebarLayoutRevision;
+        const layoutWritePending = () => sidebarLayoutDeletionEdits.size > 0 || layoutPersistTimer !== null || sidebarLayoutPersistInFlight !== null;
+        const writingAtStart = layoutWritePending();
+        const [pinnedOrder, saved, , loadedTableVGroups, savedLayout] = await Promise.all([loadPinnedTreeNodeOrder(), api.loadConnections(settingsStore.editorSettings.sidebarShowUserAdmin !== false), tunnelProfileStore.init(), api.loadTableVGroups(), api.loadSidebarLayout()]);
         setPinnedTreeNodeOrder(pinnedOrder);
         await migrateTimeoutInheritance(saved);
+        const currentById = new Map(connections.value.map((connection) => [connection.id, connection]));
         const loadedConnections = saved.map(normalizeConnection).map((loadedConfig) => {
-          const currentConfig = connections.value.find((connection) => connection.id === loadedConfig.id);
+          const currentConfig = currentById.get(loadedConfig.id);
           const startingFingerprint = startingConfigFingerprints.get(loadedConfig.id);
           if (currentConfig && (startingFingerprint === undefined || connectionConfigFingerprint(currentConfig) !== startingFingerprint)) {
             return currentConfig;
@@ -13180,12 +13187,8 @@ export const useConnectionStore = defineStore("connection", () => {
         syncTimeoutInheritanceBackup();
         // 旧版本写下的行可能缺字段（如 version），一律归一化后再进内存，避免脏数据被原样写回。
         tableVGroupLayouts.value = Object.fromEntries(Object.entries(loadedTableVGroups ?? {}).map(([scopeKey, layout]) => [scopeKey, normalizeTableVGroupLayoutOp(layout)]));
-        // The read below can span an edit and its save; capture the revision so a
-        // snapshot that predates either is not adopted as the truth on disk.
-        const layoutRevisionBeforeRead = sidebarLayoutRevision;
-        const savedLayout = await api.loadSidebarLayout();
         const currentLayout = sidebarLayout.value.groups.length || sidebarLayout.value.order.length ? sidebarLayout.value : null;
-        const hasPendingLayoutWrite = sidebarLayoutDeletionEdits.size > 0 || layoutPersistTimer !== null || sidebarLayoutPersistInFlight !== null;
+        const hasPendingLayoutWrite = writingAtStart || layoutWritePending();
         const editedWhileReading = layoutRevisionBeforeRead !== sidebarLayoutRevision;
         sidebarLayout.value =
           hasPendingLayoutWrite || editedWhileReading
@@ -13203,7 +13206,7 @@ export const useConnectionStore = defineStore("connection", () => {
           sidebarLayoutRevision += 1;
         } else {
           sidebarLayoutRevision += 1;
-          sidebarLayoutPersisted = JSON.stringify(sidebarLayout.value);
+          sidebarLayoutPersisted = sidebarLayoutJson.value;
         }
         rebuildTreeNodes();
         // Reloaded layouts must also replace projections retained by connection state merging.

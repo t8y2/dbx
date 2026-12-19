@@ -60,6 +60,9 @@ pub(super) async fn prepare_table_ddl(
             request.strip_not_null,
         );
     }
+    if oracle_mysql::is_pair(source_db_type, target_db_type) {
+        oracle_mysql::validate_schema(columns).map_err(|e| format!("Table '{table}': {e}"))?;
+    }
     let source_columns = if request.has_package_selection() {
         Some(serde_json::to_value(columns).map_err(|error| error.to_string())?)
     } else {

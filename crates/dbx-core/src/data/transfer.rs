@@ -37,6 +37,7 @@ mod mysql_local_copy;
 mod mysql_remote_read;
 mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
+mod oracle_mysql;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
 mod overwrite_clear;
@@ -5203,6 +5204,14 @@ fn duckdb_decimal_type(lowered_source_type: &str) -> String {
 pub fn map_column_type(source_type: &str, source_db: &DatabaseType, target_db: &DatabaseType) -> String {
     if source_db == target_db {
         return source_type.to_string();
+    }
+    if oracle_mysql::is_pair(source_db, target_db) {
+        // The shared planner rejects unsupported declarations before rendering.
+        match oracle_mysql::mapped_type(source_type) {
+            Ok(Some(mapped)) => return mapped,
+            Err(_) => return source_type.to_owned(),
+            Ok(None) => {}
+        }
     }
     if *target_db == DatabaseType::Db2 {
         if let Some(mapped) = db2::map_column_type(source_type, source_db) {
@@ -14557,7 +14566,9 @@ where
     // whether the batch needs the `SET IDENTITY_INSERT` wrapper, and without the
     // target metadata it stays false — SQL Server then rejects the explicit
     // identity values with 544.
-    let needs_target_columns = mysql_to_xugu
+    let oracle_to_mysql = oracle_mysql::is_pair(source_db_type, target_db_type);
+    let needs_target_columns = oracle_to_mysql
+        || mysql_to_xugu
         || oracle_to_xugu
         || default_rows_only
         || target_table_preexisting
@@ -14651,6 +14662,12 @@ where
         resolve_transfer_target_column_names_or(&col_names, &target_columns, &target_col_names)
     } else {
         target_col_names
+    };
+
+    let oracle_mysql_projection = if oracle_to_mysql {
+        Some(oracle_mysql::projection(&writable_columns, &write_col_names, &target_columns)?)
+    } else {
+        None
     };
 
     // PostgreSQL computes generated expressions at the target. Filter the
@@ -15267,7 +15284,9 @@ where
                         request.source_catalog.as_deref(),
                     )
                 };
-                let (sql, mysql_spatial_markers) = if mysql_to_xugu {
+                let (sql, mysql_spatial_markers) = if let Some(projection) = &oracle_mysql_projection {
+                    (format!("SELECT {} FROM ({sql})", projection.sql), false)
+                } else if mysql_to_xugu {
                     (mysql_xugu::project_page(&sql, &writable_columns)?, false)
                 } else {
                     mysql_spatial_transfer_select_sql(sql, &col_names, &col_types, source_db_type, target_db_type)
@@ -15295,6 +15314,9 @@ where
             }
             let has_more = result.has_more;
             let row_count = result.rows.len();
+            if let Some(projection) = &oracle_mysql_projection {
+                projection.normalize(&mut result.rows, offset)?;
+            }
             normalize_xugu_transfer_clobs(&mut result.rows, &writable_columns, &xugu_clob_indexes)?;
             if mysql_to_xugu {
                 mysql_xugu::validate_rows(&writable_columns, &result.rows)?;

@@ -8081,6 +8081,9 @@ export default withEnglishFallback({
       formatCsv: "CSV (tabla plana)",
       success: "Guardado",
     },
+    keyDetailPreview: "Vista previa",
+    openKeyDetailTab: "Ver en una pestaña nueva",
+    closeKeyDetailTab: "Cerrar la pestaña {key}",
   },
   mongo: {
     documents: "{count} documentos",

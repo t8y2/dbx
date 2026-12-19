@@ -7104,6 +7104,9 @@ export default withEnglishFallback({
         scriptingEngines: "Silniki skryptowe",
       },
     },
+    keyDetailPreview: "Podgląd",
+    openKeyDetailTab: "Zobacz w nowej karcie",
+    closeKeyDetailTab: "Zamknij kartę {key}",
   },
   mongoDump,
   mongo: {

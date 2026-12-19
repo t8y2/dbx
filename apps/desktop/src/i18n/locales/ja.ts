@@ -8236,6 +8236,9 @@ export default withEnglishFallback({
       formatCsv: "CSV（フラットテーブル）",
       success: "保存しました",
     },
+    keyDetailPreview: "プレビュー",
+    openKeyDetailTab: "新しいタブで表示",
+    closeKeyDetailTab: "{key} タブを閉じる",
   },
   mongo: {
     documents: "{count}ドキュメント",

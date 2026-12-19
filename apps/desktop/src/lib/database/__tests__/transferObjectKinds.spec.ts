@@ -64,7 +64,7 @@ describe("transferObjectKinds", () => {
     expect(isSameTransferFamily("sqlserver", "mysql")).toBe(false);
   });
 
-  it("allows native MySQL to Xugu tables without opening other Xugu directions", () => {
+  it("allows the native cross-engine directions into Xugu without opening reverse or compatible-engine directions", () => {
     expect(isTransferPairSupported("xugu", "xugu")).toBe(true);
     expect(isTransferPairSupported("xugu", "postgres")).toBe(false);
     expect(isTransferPairSupported("mysql", "xugu")).toBe(true);
@@ -72,6 +72,8 @@ describe("transferObjectKinds", () => {
     expect(isTransferPairSupported("xugu", "oracle")).toBe(false);
     expect(isTransferPairSupported("oceanbase-oracle", "xugu")).toBe(false);
     expect(isTransferPairSupported("dameng", "xugu")).toBe(false);
+    expect(isTransferPairSupported("postgres", "xugu")).toBe(true);
+    for (const engine of ["kingbase", "opengauss", "gaussdb", "highgo", "vastbase"] as const) expect(isTransferPairSupported(engine, "xugu")).toBe(false);
     expect(isTransferPairSupported("xugu", "mysql")).toBe(false);
     expect(isTransferPairSupported("doris", "xugu")).toBe(false);
     expect(isTransferPairSupported("starrocks", "xugu")).toBe(false);

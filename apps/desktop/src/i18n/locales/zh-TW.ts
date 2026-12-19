@@ -9182,6 +9182,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "透過啟用側邊欄的水平捲動功能，完整顯示長表格、檢視和集合的名稱",
     sidebarShowGroupConnectionCounts: "在側邊欄群組中顯示連線數",
     sidebarShowGroupConnectionCountsDescription: "顯示每個群組及其子群組包含的連線數。計數會隨目前的側邊欄篩選更新。",
+    sidebarShowPinnedObjects: "在側邊欄頂部顯示置頂項目",
+    sidebarShowPinnedObjectsDescription: "開啟後，在左側側邊欄頂部彙總顯示已置頂的資料庫與資料表（預設摺疊）；關閉後隱藏此彙總區域，不影響各連線或資料庫清單內的節點置頂。",
     sidebarShowConnectionEndpoints: "在連線名稱後顯示伺服器與帳號",
     sidebarShowConnectionEndpointsDescription: "在側邊欄連線名稱後顯示「伺服器:連接埠{'@'}帳號」，便於區分不同伺服器或帳號的連線。",
     sidebarHoverEnabled: "滑鼠貼邊自動展開側邊欄",

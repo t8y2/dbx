@@ -9513,7 +9513,7 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
         } else {
             statements
                 .into_iter()
-                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement))
+                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement, db_type))
                 .filter(|statement| {
                     !is_postgres_post_table_index_statement(statement)
                         && !is_postgres_post_table_foreign_key_alter_statement(statement)
@@ -9558,14 +9558,13 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
 /// Strips inline `CONSTRAINT ... FOREIGN KEY ... REFERENCES ...` lines from a
 /// `CREATE TABLE` statement, fixing up a trailing comma only when removing the
 /// foreign key leaves one immediately before the table's closing parenthesis.
-/// Dialect-agnostic: relies only on the definition-line shape shared by Postgres
-/// and MySQL-family DDL dumps.
+/// Quoted defaults and comments follow the dialect that produced the DDL.
 ///
 /// Only genuine constraint definition lines match (`CONSTRAINT <name> FOREIGN
 /// KEY (` / bare `FOREIGN KEY (`); a column line whose COMMENT or DEFAULT text
 /// merely mentions the words must survive (#7660).
-fn strip_inline_foreign_key_constraint_lines(statement: &str) -> String {
-    strip_inline_foreign_key_constraint_lines_collecting(statement).0
+fn strip_inline_foreign_key_constraint_lines(statement: &str, ddl_dialect: &DatabaseType) -> String {
+    strip_inline_foreign_key_constraint_lines_collecting(statement, ddl_dialect).0
 }
 
 fn skip_create_table_leading_trivia(sql: &str, mut i: usize) -> usize {
@@ -9605,8 +9604,19 @@ struct CreateTableDefinitionBody {
 /// and splits it into top-level comma-separated `(start, end)` byte spans.
 /// Returns `None` for non-`CREATE TABLE` statements, `CREATE TABLE ... AS (...)`,
 /// or malformed/unbalanced parentheses.
-fn split_create_table_definition_items(statement: &str) -> Option<CreateTableDefinitionBody> {
+fn split_create_table_definition_items(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> Option<CreateTableDefinitionBody> {
     let bytes = statement.as_bytes();
+    let mysql = is_mysql_family_target(ddl_dialect);
+    let skip_quoted = |pos: usize| {
+        if mysql && bytes[pos] == b'\'' {
+            scan_single_quoted(bytes, pos, true)
+        } else {
+            crate::db::ddl_scan::skip_quoted(statement, pos, char::from(bytes[pos]))
+        }
+    };
     let mut i = skip_create_table_leading_trivia(statement, 0);
 
     let read_word = |pos: usize| -> Option<(&str, usize)> {
@@ -9654,9 +9664,9 @@ fn split_create_table_definition_items(statement: &str) -> Option<CreateTableDef
     while i < bytes.len() {
         match bytes[i] {
             b'\'' | b'"' | b'`' => {
-                i = crate::db::ddl_scan::skip_quoted(statement, i, char::from(bytes[i]));
+                i = skip_quoted(i);
             }
-            b'$' => {
+            b'$' if !mysql => {
                 if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
                     i = end;
                 } else {
@@ -9706,10 +9716,10 @@ fn split_create_table_definition_items(statement: &str) -> Option<CreateTableDef
     while i < bytes.len() {
         match bytes[i] {
             b'\'' | b'"' | b'`' => {
-                i = crate::db::ddl_scan::skip_quoted(statement, i, char::from(bytes[i]));
+                i = skip_quoted(i);
                 continue;
             }
-            b'$' => {
+            b'$' if !mysql => {
                 if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
                     i = end;
                     continue;
@@ -9762,9 +9772,12 @@ fn split_create_table_definition_items(statement: &str) -> Option<CreateTableDef
 /// rather than matching whole lines, so dialects like Dameng whose
 /// `DBMS_METADATA.GET_DDL` places `) STORAGE(...) ;` on the same line as the
 /// final constraint keep their closing parenthesis and table options intact.
-pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(statement: &str) -> (String, Vec<String>) {
+pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> (String, Vec<String>) {
     let Some(CreateTableDefinitionBody { open_paren, close_paren, items }) =
-        split_create_table_definition_items(statement)
+        split_create_table_definition_items(statement, ddl_dialect)
     else {
         return (statement.to_string(), Vec::new());
     };
@@ -18705,10 +18718,32 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn strips_inline_foreign_keys_using_the_ddl_string_dialect() {
+            for dialect in [DatabaseType::Mysql, DatabaseType::Goldendb, DatabaseType::Sundb] {
+                for clause in [r"DEFAULT 'it\'s'", r"COMMENT 'it\'s, (ok)'", r"DEFAULT 'it''s'"] {
+                    let ddl = format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}, CONSTRAINT `fk` FOREIGN KEY (`id`) REFERENCES `p`(`id`)) ENGINE=InnoDB");
+                    let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &dialect);
+                    assert_eq!(
+                        stripped,
+                        format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}) ENGINE=InnoDB"),
+                        "{dialect:?}"
+                    );
+                }
+            }
+            for literal in [r"'\'", r"E'it\'s, (ok)'"] {
+                let ddl = format!(
+                    "CREATE TABLE child (id int, label text DEFAULT {literal}, FOREIGN KEY (id) REFERENCES p(id))"
+                );
+                let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &DatabaseType::Postgres);
+                assert_eq!(stripped, format!("CREATE TABLE child (id int, label text DEFAULT {literal})"));
+            }
+        }
+
+        #[test]
         fn strips_inline_foreign_keys_from_mysql_create_table() {
             let ddl = "CREATE TABLE `child` (\n  `id` int NOT NULL,\n  `parent_id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  KEY `fk_child_parent` (`parent_id`),\n  CONSTRAINT `fk_child_parent` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(!stripped.to_ascii_uppercase().contains("FOREIGN KEY"), "{stripped}");
             assert!(stripped.contains("KEY `fk_child_parent` (`parent_id`)"), "{stripped}");
@@ -18722,7 +18757,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // created target table.
             let ddl = "CREATE TABLE `title_task` (\n  `id` varchar(32) NOT NULL,\n  `review_result` varchar(100) DEFAULT NULL,\n  `review_mode` tinyint NOT NULL DEFAULT '0' COMMENT 'foreign key of review flow',\n  `score_snapshot_json` text COMMENT 'snapshot json, see foreign key docs',\n  `task_status` int DEFAULT '0',\n  PRIMARY KEY (`id`),\n  KEY `idx_task_status` (`task_status`),\n  CONSTRAINT `fk_title_task_org` FOREIGN KEY (`org_id`) REFERENCES `org` (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("`review_mode` tinyint NOT NULL DEFAULT '0'"), "{stripped}");
             assert!(stripped.contains("`score_snapshot_json` text"), "{stripped}");
@@ -18737,7 +18772,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // dialects emit it) is still stripped.
             let ddl = "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `kind` varchar(10) NOT NULL,\n  CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key'),\n  FOREIGN KEY (`id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key')"), "{stripped}");
             assert!(!stripped.contains("REFERENCES"), "{stripped}");
@@ -18757,7 +18792,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
             );
 
-            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ddl);
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ddl, &DatabaseType::Dameng);
 
             assert!(!stripped.contains("ACT_FK_DJOB_EXECUTION"), "{stripped}");
             assert!(!stripped.contains("ACT_FK_DJOB_EXCEPTION"), "{stripped}");
@@ -18778,7 +18813,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         #[test]
         fn strips_multiline_and_single_line_inline_foreign_keys_without_touching_ctas() {
             let single_line = "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT, FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")) STORAGE(ON \"MAIN\");";
-            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(single_line);
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(single_line, &DatabaseType::Dameng);
             assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT) STORAGE(ON \"MAIN\");");
             assert_eq!(removed, vec!["FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")".to_string()]);
 
@@ -18791,13 +18827,14 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 "    REFERENCES \"S\".\"PARENT\"(\"ID\") ON DELETE CASCADE\n",
                 ");"
             );
-            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(multiline_fk);
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(multiline_fk, &DatabaseType::Dameng);
             assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\n  \"ID\" INT,\n  \"PID\" INT\n);");
             assert_eq!(removed.len(), 1);
             assert!(removed[0].contains("ON DELETE CASCADE"), "{removed:?}");
 
             let ctas = "CREATE TABLE \"S\".\"SNAPSHOT\" AS (SELECT \"ID\" FROM \"S\".\"SRC\");";
-            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ctas);
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ctas, &DatabaseType::Dameng);
             assert_eq!(stripped, ctas);
             assert!(removed.is_empty());
         }

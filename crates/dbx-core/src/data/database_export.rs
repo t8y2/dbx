@@ -2913,7 +2913,8 @@ fn extract_deferred_foreign_keys(ddl: &str, schema: &str, table: &str, db_type: 
         if statement.is_empty() {
             continue;
         }
-        let (stripped, removed) = crate::transfer::strip_inline_foreign_key_constraint_lines_collecting(statement);
+        let (stripped, removed) =
+            crate::transfer::strip_inline_foreign_key_constraint_lines_collecting(statement, &db_type);
         if !removed.is_empty() {
             // Qualify the ALTER from the statement's own relation name: whole-
             // database exports leave `schema` empty and rely on each statement

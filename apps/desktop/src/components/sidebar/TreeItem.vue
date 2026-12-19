@@ -125,7 +125,7 @@ import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiv
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
+import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy, rowOpensObjectBrowser } from "@/lib/sidebar/treeNodeClick";
 
 const { t } = useI18n();
 
@@ -1021,6 +1021,10 @@ const connectionIconStyle = computed(() => settingsStore.editorSettings.sidebarC
 const treeIconSize = computed(() => sidebarTreeIconSize(activeNode.value.type, iconConnection.value, connectionIconStyle.value));
 
 const isConnectionReadonly = computed(() => activeNode.value.type === "connection" && !!activeNode.value.connectionId && (mysqlDataCharsetEnabled(connectionStore.getConfig(activeNode.value.connectionId)) || (connectionStore.getConfig(activeNode.value.connectionId)?.read_only ?? false)));
+
+function showsObjectBrowserButton(node: TreeNode): boolean {
+  return rowOpensObjectBrowser(node.type, node.tableName);
+}
 
 const databaseOpenVisual = computed(() => {
   const databaseOpen = isSidebarDatabaseOpenForVisual(activeNode.value, connectionStore.isTreeNodeChildrenLoaded, queryStore.openDatabaseKeys);
@@ -1929,7 +1933,7 @@ function onKeydown(event: KeyboardEvent) {
                   node.type === 'type-methods') &&
                 node.objectCount != null
               "
-              class="text-muted-foreground text-[10px] shrink-0"
+              class="ml-auto text-muted-foreground text-[10px] shrink-0 tabular-nums text-right"
               >{{ node.objectCount }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
             >
             <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-[10px]">
@@ -1981,11 +1985,31 @@ function onKeydown(event: KeyboardEvent) {
         >
           <X class="h-3 w-3" />
         </button>
+        <!-- 行内「浏览对象」按钮：连接行放在勾选框内侧，使勾选框始终占据最外侧右边缘；
+             其余行贴住行尾，与右侧信息（计数/大小）共用同一条右对齐列。
+             tabindex=-1：键盘用户按行上的 Enter 触发，避免每个对象行都多一个 Tab 停点。 -->
+        <button
+          v-if="showsObjectBrowserButton(node)"
+          type="button"
+          tabindex="-1"
+          data-sidebar-open-object-browser="true"
+          class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-0 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
+          :class="{
+            'ml-auto': node.type === 'connection' ? !isConnecting : node.objectCount == null && !formattedObjectStorage() && !showProductionRowMarker,
+            'opacity-100': node.type === 'database' && databaseOpenVisual.showsIndicator,
+          }"
+          :aria-label="t('contextMenu.openObjectBrowser')"
+          :title="t('contextMenu.openObjectBrowser')"
+          @mousedown.stop
+          @click.stop="treeRuntime.openObjectBrowserForNode?.(node)"
+        >
+          <TableProperties class="h-3 w-3" />
+        </button>
         <button
           v-if="node.type === 'connection'"
           type="button"
           class="flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/55 opacity-0 transition-colors transition-opacity hover:bg-secondary/45 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/sidebar-row:opacity-100"
-          :class="[{ 'opacity-100': isConnectionSelectionChecked || isConnectionMultiSelectActive() }, isConnecting ? '' : 'ml-auto']"
+          :class="{ 'opacity-100': isConnectionSelectionChecked || isConnectionMultiSelectActive() }"
           :aria-label="isConnectionSelectionChecked ? t('connectionGroup.deselectConnection') : t('connectionGroup.selectConnection')"
           @mousedown.stop
           @click="toggleConnectionMultiSelection"

@@ -1,4 +1,6 @@
 use dbx_core::data_grid_extractors::DataGridTransposedMarkdownLabels;
+use dbx_core::dbf_export::{format_dbf, DbfExportData};
+use dbx_core::query_result_export::StagedExportTarget;
 use dbx_core::text_export::{
     format_html, format_json, format_markdown, format_transposed_markdown_with_comments, MarkdownColumnComments,
     QueryResultTextExportData,
@@ -53,6 +55,18 @@ pub async fn export_query_result_markdown(
             None => format_markdown(&data),
         };
         std::fs::write(file_path, format!("\u{FEFF}{content}")).map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_query_result_dbf(file_path: String, request: DbfExportData) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = format_dbf(request)?;
+        let target = StagedExportTarget::new(&file_path)?;
+        std::fs::write(target.path(), bytes).map_err(|err| err.to_string())?;
+        target.commit()
     })
     .await
     .map_err(|err| err.to_string())?

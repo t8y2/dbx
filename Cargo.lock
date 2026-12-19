@@ -2602,6 +2602,7 @@ version = "0.1.0"
 dependencies = [
  "calamine",
  "chrono",
+ "encoding_rs",
  "hex",
  "png 0.18.1",
  "serde",

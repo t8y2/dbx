@@ -7533,6 +7533,10 @@ export async function exportQueryResultMarkdown(filePath: string, columns: strin
   });
 }
 
+export async function exportQueryResultDbf(filePath: string, columns: string[], columnTypes: string[], rows: readonly (readonly XlsxCellValue[])[]): Promise<void> {
+  return invoke("export_query_result_dbf", { filePath, request: { columns, columnTypes, rows } });
+}
+
 export async function exportQueryResultHtml(filePath: string, title: string | undefined, columns: string[], rows: readonly (readonly XlsxCellValue[])[]): Promise<void> {
   return invoke("export_query_result_html", {
     request: {

@@ -4347,6 +4347,21 @@ export async function exportQueryResultMarkdown(filePath: string, columns: strin
   downloadTextFile(filePath, "export.md", result.content, "text/markdown;charset=utf-8");
 }
 
+export async function exportQueryResultDbf(filePath: string, columns: string[], columnTypes: string[], rows: readonly (readonly XlsxCellValue[])[]): Promise<void> {
+  const response = await fetch(apiUrl("/api/export/query-result-dbf"), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ columns, columnTypes, rows }),
+  });
+  if (!response.ok) throw await backendResponseError(response);
+  const url = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filePath.split(/[\\/]/).pop() || "export.dbf";
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
 export async function exportQueryResultHtml(filePath: string, title: string | undefined, columns: string[], rows: readonly (readonly XlsxCellValue[])[]): Promise<void> {
   const result = await post<{ content: string }>("/api/export/query-result-html", { title, columns, rows });
   downloadTextFile(filePath, "export.html", result.content, "text/html;charset=utf-8");

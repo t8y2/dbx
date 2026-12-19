@@ -69,17 +69,6 @@
 ## ❤️ 赞助商
 
 <p align="center">
-  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
-    <img src="docs/public/sponsors/modelflare-banner-zh.jpg" alt="Modelflare" width="900" />
-  </a>
-</p>
-
-<p align="center">
-  Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，稳定不掺水、低成本，支持全球（含中国大陆）正规商务合作、企业咨询与开票。部分 OpenAI 价格的优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，未达标由平台补偿差额。单笔充值 US$20 解锁 0.015 倍价格的 GPT 特惠分组，单笔充值 US$50 解锁 0.03 倍价格的 Claude 特惠分组。使用此链接注册领 0.25 美金。
-  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">访问 Modelflare</a>
-</p>
-
-<p align="center">
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">
     <img src="docs/public/sponsors/apinebula-banner.jpg" alt="APINebula" width="900" />
   </a>
@@ -88,6 +77,17 @@
 <p align="center">
   APINebula 是银河录像局旗下的企业级 AI 聚合平台，聚合 Claude、GPT、Gemini 等主流满血模型，一个接口接入全球顶尖 AI 大模型，价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票。使用此链接注册，并在充值时填写 "DBX" 优惠码可享九折优惠。
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">访问 APINebula</a>
+</p>
+
+<p align="center">
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
+    <img src="docs/public/sponsors/modelflare-banner-zh.jpg" alt="Modelflare" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，稳定不掺水、低成本，支持全球（含中国大陆）正规商务合作、企业咨询与开票。部分 OpenAI 价格的优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，未达标由平台补偿差额。单笔充值 US$20 解锁 0.015 倍价格的 GPT 特惠分组，单笔充值 US$50 解锁 0.03 倍价格的 Claude 特惠分组。使用此链接注册领 0.25 美金。
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">访问 Modelflare</a>
 </p>
 
 <table>

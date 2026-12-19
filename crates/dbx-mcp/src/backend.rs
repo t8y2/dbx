@@ -1,6 +1,6 @@
 use std::time::Duration;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -8,16 +8,16 @@ use std::{
 use async_trait::async_trait;
 use dbx_core::{
     agent_events::{ToolCall, ToolResult},
-    agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
-    connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
-    db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
+    agent_tools::{self, AgentSqlPermissions, QueryCellWindow, format_query_result_as_text},
+    connection::{AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser, connection_configs_pool_equivalent},
+    db::{ColumnInfo, TableInfo, mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult},
     history::HistoryEntry,
-    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
+    mcp_policy::{McpConnectionGroupPath, connection_group_paths},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -882,6 +882,32 @@ fn plugin_lacks_mcp_surface(err: &str) -> bool {
 /// aligned with the AI surface's discovery timeout so one hung sidecar
 /// cannot stall `tools/list` beyond a few seconds.
 const PLUGIN_TOOLS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+fn legacy_readonly_plugin_ids(value: Option<&str>) -> Result<HashSet<String>, String> {
+    value
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            if id.len() > 128
+                || !id.as_bytes()[0].is_ascii_alphanumeric()
+                || !id.bytes().all(|byte| {
+                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+                })
+            {
+                return Err(
+                    "DBX_MCP_READONLY_PLUGIN_IDS requires comma-separated exact plugin ids. Wildcards are not allowed."
+                        .to_string(),
+                );
+            }
+            Ok(id.to_string())
+        })
+        .collect()
+}
+
+fn is_legacy_readonly_plugin(manifest: &dbx_core::plugins::PluginManifest, ids: &HashSet<String>) -> bool {
+    manifest.mcp_contribution().is_none() && ids.contains(&manifest.id)
+}
 
 impl LocalBackend {
     async fn notify_connections_changed(&self) {
@@ -1133,13 +1159,21 @@ impl LocalBackend {
             log::warn!("[mcp] cannot read plugin MCP grants: {error}");
             format!("Plugin MCP grants are unavailable: {error}")
         })?;
+        let legacy_readonly_ids = legacy_readonly_plugin_ids(
+            std::env::var("DBX_MCP_READONLY_PLUGIN_IDS").ok().as_deref(),
+        )
+        .unwrap_or_else(|error| {
+            log::warn!("{error}");
+            HashSet::new()
+        });
         let candidates: Vec<dbx_core::plugins::PluginManifest> = plugins
             .into_iter()
             .filter(|plugin| {
                 plugin.compatibility.compatible
                     && plugin.manifest.backend_entrypoint().is_some()
-                    && dbx_core::plugin_mcp::author_allows_external(&plugin.manifest)
-                    && grants.get(&plugin.manifest.id).is_none_or(|grant| grant.external)
+                    && ((dbx_core::plugin_mcp::author_allows_external(&plugin.manifest)
+                        && grants.get(&plugin.manifest.id).is_none_or(|grant| grant.external))
+                        || is_legacy_readonly_plugin(&plugin.manifest, &legacy_readonly_ids))
             })
             .map(|plugin| plugin.manifest)
             .collect();
@@ -1161,11 +1195,19 @@ impl LocalBackend {
             let plugin_name = manifest.name.clone();
             match listing {
                 Ok(value) => {
-                    let tools = dbx_core::plugin_mcp::exposed_tools(
-                        &manifest,
-                        grants.get(&plugin_id),
-                        dbx_core::ai::plugin_tools::parse_tool_list(&value),
-                    );
+                    let legacy_readonly = is_legacy_readonly_plugin(&manifest, &legacy_readonly_ids);
+                    let mut tools = if legacy_readonly {
+                        dbx_core::ai::plugin_tools::parse_tool_list(&value)
+                            .into_iter()
+                            .filter(|tool| tool.read_only)
+                            .collect()
+                    } else {
+                        dbx_core::plugin_mcp::exposed_tools(
+                            &manifest,
+                            grants.get(&plugin_id),
+                            dbx_core::ai::plugin_tools::parse_tool_list(&value),
+                        )
+                    };
                     if tools.is_empty() {
                         log::debug!("[mcp] plugin {plugin_id} exposes no MCP tools");
                     } else {
@@ -4155,6 +4197,31 @@ mod tests {
     }
 
     #[test]
+    fn legacy_readonly_plugin_ids_require_exact_lowercase_ids() {
+        let ids = legacy_readonly_plugin_ids(Some(" com.astergaze.nats, vendor.metrics,com.astergaze.nats ")).unwrap();
+        assert_eq!(ids.len(), 2);
+        for invalid in ["*", "vendor.*", "../plugin", ".hidden", "Vendor.Plugin"] {
+            assert!(legacy_readonly_plugin_ids(Some(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn legacy_readonly_plugin_ids_do_not_override_author_opt_out() {
+        let ids = legacy_readonly_plugin_ids(Some("vendor.metrics")).unwrap();
+        let manifest = |contribution: Option<bool>| {
+            let mut value = serde_json::json!({"id":"vendor.metrics","name":"Metrics","version":"1.0.0"});
+            if let Some(external_tools) = contribution {
+                value["contributions"] =
+                    serde_json::json!([{"type":"mcp","id":"vendor.metrics.mcp","external_tools":external_tools}]);
+            }
+            serde_json::from_value::<dbx_core::plugins::PluginManifest>(value).unwrap()
+        };
+        assert!(is_legacy_readonly_plugin(&manifest(None), &ids));
+        assert!(!is_legacy_readonly_plugin(&manifest(Some(false)), &ids));
+        assert!(!is_legacy_readonly_plugin(&manifest(Some(true)), &ids));
+    }
+
+    #[test]
     fn plugin_lacks_mcp_surface_skips_unknown_method_but_keeps_real_errors() {
         // The exact error a plugin that never implemented the optional mcp/tools bridge returns
         // (e.g. com.yiqiui.leetcode-cn's JSON-RPC -32601 fallback). Discovery must skip these.
@@ -4342,11 +4409,13 @@ mod tests {
     #[test]
     fn malformed_sidebar_layout_is_rejected() {
         assert!(connection_group_paths(&json!({ "groups": "invalid", "order": [] })).is_err());
-        assert!(connection_group_paths(&json!({
-            "groups": [],
-            "order": [{ "type": "group", "id": "missing-group", "children": [] }]
-        }))
-        .is_err());
+        assert!(
+            connection_group_paths(&json!({
+                "groups": [],
+                "order": [{ "type": "group", "id": "missing-group", "children": [] }]
+            }))
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -4484,9 +4553,9 @@ mod tests {
 
     #[tokio::test]
     async fn web_backend_enforces_run_scoped_read_only() {
-        use axum::{extract::Request, response::IntoResponse, Json, Router};
+        use axum::{Json, Router, extract::Request, response::IntoResponse};
         use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy};
-        use rmcp::{model::CallToolRequestParams, ServiceExt};
+        use rmcp::{ServiceExt, model::CallToolRequestParams};
         const CHILD: &str = "DBX_MCP_WEB_READ_ONLY_TEST_CHILD";
         // Never mutate the test runner's process-wide environment: exercise the
         // real env reader in isolated children, as the CLI launches MCP.
@@ -5915,9 +5984,11 @@ mod tests {
         assert!(error.starts_with("DATA_MIGRATION_REQUIRED"));
         assert_eq!(std::fs::read(&legacy_path).unwrap(), legacy_contents);
         assert!(!data_dir.path().join("secrets.json.bak").exists());
-        assert!(std::fs::read_dir(data_dir.path())
-            .unwrap()
-            .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with("dbx-secret-migration-") }));
+        assert!(
+            std::fs::read_dir(data_dir.path())
+                .unwrap()
+                .all(|entry| { !entry.unwrap().file_name().to_string_lossy().starts_with("dbx-secret-migration-") })
+        );
         let storage = Storage::open_unmigrated(&database_path).await.unwrap();
         assert!(storage.inspect_data_migration().await.unwrap().needs_migration);
         assert!(storage.load_connections().await.unwrap().is_empty());

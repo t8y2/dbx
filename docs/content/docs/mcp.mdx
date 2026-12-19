@@ -235,6 +235,14 @@ DBX plugins whose sidecar implements the `mcp/tools` bridge can be served by the
 
 The count on a plugin card reflects that plugin's grants only. After applying changes, request `tools/list` again to see what the current session can discover. DBX rebuilds the list using the current policy but does not send `notifications/tools/list_changed`. If your client only fetches the list at startup, reconnect it.
 
+For older plugins that predate the `mcp` contribution, an operator can set
+`DBX_MCP_READONLY_PLUGIN_IDS=com.astergaze.nats` on the MCP host process.
+Values are comma-separated exact plugin ids. Wildcards and uppercase ids are
+rejected. Only tools explicitly annotated read-only are exposed. Connection
+scope, the MCP tool allowlist, and an author's explicit `external_tools: false`
+opt-out still apply. The setting is process-scoped and does not change the
+plugin package or saved grants.
+
 ### Lazy discovery (`DBX_MCP_PLUGIN_TOOLS`)
 
 With many plugins, one flat `tools/list` spends a lot of context on argument schemas. Set `DBX_MCP_PLUGIN_TOOLS=lazy` to expose only three meta tools — `dbx_plugin_list` (filterable plugin catalog), `dbx_plugin_tools` (one plugin's tools and schemas), and `dbx_plugin_call` (call by **plugin id** + tool) — so schemas enter the context on demand. `both` advertises the flat tools and the meta tools at once. Without the environment variable, new configurations list tools directly and saved modes remain unchanged. **Automatic (compatibility)** counts only plugin tools the current session can list after applying the tool allowlist and resource permissions. It lists up to 40 tools directly and switches to on-demand discovery above 40.

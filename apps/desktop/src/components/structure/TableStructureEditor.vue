@@ -112,6 +112,7 @@ import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut"
 import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { useSettingsStore, type StructureEditorDensity } from "@/stores/settingsStore";
+import { normalizeTypographySize, TYPOGRAPHY_CATEGORIES } from "@/lib/app/appFonts";
 import { useTheme } from "@/composables/useTheme";
 import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
@@ -1650,14 +1651,20 @@ function loadSqlPreviewCollapsed(): boolean {
 
 const structureDensity = computed(() => settingsStore.editorSettings.structureEditorDensity);
 const localStructureDensity = ref<StructureEditorDensity>(structureDensity.value);
-const structureDensityMetric = computed(() => metricsForDensity(localStructureDensity.value));
+function renderedDensityMetric(role: "operation" | "data", size: number) {
+  const base = metricsForDensity(localStructureDensity.value);
+  const fontSize = (base.fontSize * normalizeTypographySize(role, size)) / TYPOGRAPHY_CATEGORIES[role].size;
+  const controlHeight = Math.max(base.controlHeight, Math.ceil(fontSize * base.lineHeight) + 4);
+  return { ...base, fontSize, controlHeight };
+}
+const structureDensityMetric = computed(() => renderedDensityMetric("operation", settingsStore.editorSettings.sidebarFontSize));
+const structureGridMetric = computed(() => renderedDensityMetric("data", settingsStore.editorSettings.tableFontSize));
 const structureDensityOptions = computed(() => [
   { value: "compact", label: t("structureEditor.densityCompact") },
   { value: "standard", label: t("structureEditor.densityStandard") },
   { value: "comfortable", label: t("structureEditor.densityComfortable") },
 ]);
-const structureDensityStyle = computed(() => {
-  const metric = structureDensityMetric.value;
+function structureMetricStyle(metric: ReturnType<typeof renderedDensityMetric>) {
   return {
     "--structure-font-size": `${metric.fontSize}px`,
     "--structure-shell-padding": `${metric.shellPadding}px`,
@@ -1671,10 +1678,13 @@ const structureDensityStyle = computed(() => {
     "--structure-checkbox-size": `${metric.checkboxSize}px`,
     "--structure-line-height": String(metric.lineHeight),
   };
-});
+}
+const structureDensityStyle = computed(() => structureMetricStyle(structureDensityMetric.value));
+const structureGridStyle = computed(() => structureMetricStyle(structureGridMetric.value));
 const structureControlClass =
   "structure-grid-control h-[var(--structure-control-height)] min-w-0 rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] md:text-[length:var(--structure-font-size)] leading-[var(--structure-control-height)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25";
 const structureMonoControlClass = `${structureControlClass} font-mono`;
+const structureGridOptionClass = "dbx-data-grid-value-font h-auto min-h-8 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]";
 const structureToolbarButtonClass = "h-[var(--structure-control-height)] gap-1 px-[var(--structure-control-px)] text-[length:var(--structure-font-size)]";
 const structureIconButtonClass = "h-[var(--structure-control-height)] w-[var(--structure-control-height)]";
 const structureIconClass = "h-[var(--structure-icon-size)] w-[var(--structure-icon-size)]";
@@ -2142,19 +2152,19 @@ const columnOrdinalIndicatorGap = 4;
 const columnOrdinalIndicatorTrailingChrome = 3;
 const columnActionButtonCount = computed(() => (canShowColumnDragControls.value ? 3 : 2));
 const columnOrdinalIndicatorWidth = computed(() => {
-  const metric = structureDensityMetric.value;
+  const metric = structureGridMetric.value;
   const digitCount = String(Math.max(1, columns.value.length)).length;
   // Reserve a full em per digit plus the primary-key icon, its gap, padding,
   // and divider. The indicator is shared by every row, so it must fit the
   // largest ordinal even when that row is a primary-key column.
   const iconCount = Math.max(1, ...columns.value.map((column) => columnIndexIndicators(column).length));
   const requiredWidth = metric.fontSize * digitCount + (metric.iconSize + columnOrdinalIndicatorGap) * iconCount + columnOrdinalIndicatorTrailingChrome;
-  return Math.max(metric.columns[0], requiredWidth);
+  return Math.max(metric.columns[0], Math.ceil(requiredWidth));
 });
 const columnActionsWidth = computed(() => {
-  const metric = structureDensityMetric.value;
+  const metric = structureGridMetric.value;
   const count = columnActionButtonCount.value;
-  return columnOrdinalIndicatorWidth.value + metric.actionButtonWidth * count + actionButtonGap * count + metric.cellPaddingX * 2;
+  return columnOrdinalIndicatorWidth.value + Math.max(metric.actionButtonWidth, metric.controlHeight) * count + actionButtonGap * count + metric.cellPaddingX * 2;
 });
 const visibleColumnIndexes = computed(() => colLabels.value.map((column) => column.widthIndex));
 const visibleColWidths = computed(() =>
@@ -2541,14 +2551,14 @@ watch(
   { flush: "sync" },
 );
 
-const structureColumnRowHeight = computed(() => structureDensityMetric.value.controlHeight + structureDensityMetric.value.cellPaddingY * 2 + 1);
+const structureColumnRowHeight = computed(() => structureGridMetric.value.controlHeight + structureGridMetric.value.cellPaddingY * 2 + 1);
 const columnTableWidth = computed(() => visibleColWidths.value.reduce((total, width) => total + width, 0));
 function columnNeedsVariableGeometryHeight(column: EditableStructureColumn): boolean {
   return isPostgresGeometryDataType(databaseType.value, column.dataType) && !postgresGeometryTypeValue(column.dataType) && !!postgresGeometrySridValue(column.dataType);
 }
 const columnVirtualItemSize = computed(() => (columns.value.some(columnNeedsVariableGeometryHeight) ? null : structureColumnRowHeight.value));
 const columnVirtualRows = computed(() => {
-  const geometryHintHeight = Math.ceil(structureDensityMetric.value.fontSize * structureDensityMetric.value.lineHeight) + 2;
+  const geometryHintHeight = Math.ceil(structureGridMetric.value.fontSize * structureGridMetric.value.lineHeight) + 2;
   return visibleColumnEntries.value.map(({ column, index }) => ({
     id: column.id,
     column,
@@ -8823,20 +8833,20 @@ watch(activeTab, () => {
 
 watch([activeTab, loading, indexesLoading, visibleColWidths, indexColWidths], observeStructureHorizontalScroller, { deep: true, flush: "post", immediate: true });
 
-// Tab availability, density and translations all change the space the actions
-// need. Re-measure the full layout instead of keeping widths from another view.
-watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, localStructureDensity, structureDensityOptions], () => {
+// Re-measure action widths when available tabs, density, typography or translations change.
+watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, structureDensityMetric, structureDensityOptions, () => settingsStore.editorSettings.uiFontFamily], () => {
   structureToolbarRequiredWidths = {};
   structureToolbarCondensedAtWidth = 0;
   structureToolbarTier.value = 0;
   void nextTick(scheduleStructureToolbarMeasurement);
 });
 
-// Font sizes change with density, so start measuring again instead of keeping a stale maximum.
-watch(localStructureDensity, () => {
+// A typography change invalidates widths measured using the previous font.
+const structureGridWidthInputs = [structureGridMetric, () => settingsStore.editorSettings.tableFontFamily];
+watch(structureGridWidthInputs, () => {
   extendedPropertiesContentWidth.value = 0;
 });
-watch([columns, localStructureDensity], updateExtendedPropertiesContentWidth, { deep: true, flush: "post" });
+watch([columns, ...structureGridWidthInputs], updateExtendedPropertiesContentWidth, { deep: true, flush: "post" });
 
 watch(
   visibleColumns,
@@ -9331,7 +9341,7 @@ watch(
                     <span v-if="commonColumnFilterEnabled" class="tabular-nums text-[length:calc(var(--structure-font-size)-1px)] text-muted-foreground" data-common-column-filter-count>{{ hiddenCommonColumnCount }}</span>
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent align="end" class="w-80 p-3" data-common-column-filter-panel>
+                <PopoverContent align="end" class="w-80 max-w-[calc(100vw-1rem)] max-h-[var(--reka-popover-content-available-height)] overflow-auto p-3" :style="structureGridStyle" data-common-column-filter-panel>
                   <div class="flex items-start gap-3">
                     <div class="min-w-0 flex-1">
                       <p class="font-medium">{{ t("structureEditor.hideCommonColumns") }}</p>
@@ -9362,7 +9372,7 @@ watch(
                         role="checkbox"
                         :aria-checked="isCommonColumnHidden(column)"
                         :data-common-column-filter-column="column.name"
-                        class="flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left text-[length:var(--structure-font-size)] hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        class="dbx-data-text flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left text-[length:var(--structure-font-size)] hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
                         :disabled="!column.name.trim()"
                         @click="toggleCommonColumnFilterColumn(column)"
                       >
@@ -9528,10 +9538,10 @@ watch(
               <CustomContextMenu :items="activeColumnContextMenuItems" @close="clearColumnContextMenuTarget" v-slot="columnContextMenuSlot">
                 <RecycleScroller
                   ref="columnsScrollerRef"
-                  class="structure-column-virtual-scroller structure-table-scroller h-full overflow-auto outline-none"
+                  class="dbx-data-text structure-column-virtual-scroller structure-table-scroller h-full overflow-auto outline-none"
                   :style="{
+                    ...structureGridStyle,
                     '--structure-column-table-width': columnTableWidth + 'px',
-                    '--structure-column-row-height': structureColumnRowHeight + 'px',
                   }"
                   :items="columnVirtualRows"
                   :item-size="columnVirtualItemSize"
@@ -9561,7 +9571,8 @@ watch(
                           <th
                             v-for="(columnLabel, i) in colLabels"
                             :key="columnLabel.key"
-                            :class="[structureHeaderCellClass, 'bg-background-solid select-none', { 'text-center': columnLabel.key === 'primaryKey' || columnLabel.key === 'nullable' }]"
+                            :class="[structureHeaderCellClass, 'truncate bg-background-solid select-none', { 'text-center': columnLabel.key === 'primaryKey' || columnLabel.key === 'nullable' }]"
+                            :title="columnLabel.label"
                             :data-column-selected="columnLabel.key === 'actions' ? undefined : selectedStructureColumnKeys.has(columnLabel.key)"
                             :style="{
                               width: visibleColWidths[i] + 'px',
@@ -9763,8 +9774,8 @@ watch(
                               :option-tooltip="dataTypeTooltip"
                               :display-name="gaussdbMDataTypeDisplayName"
                               :trigger-class="[structureControlClass, 'w-full']"
-                              :content-style="structureDensityStyle"
-                              item-class="text-[length:var(--structure-font-size)]"
+                              :content-style="structureGridStyle"
+                              :item-class="structureGridOptionClass"
                               @update:model-value="(v: string) => updateColumnDataType(column, v)"
                             >
                               <template #option-label="{ option, label }">
@@ -9871,8 +9882,8 @@ watch(
                                     <ChevronDown :class="structureIconClass" />
                                   </Button>
                                 </template>
-                                <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureDensityStyle">
-                                  <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" @click="column.defaultValue = preset.value">
+                                <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureGridStyle">
+                                  <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" class="dbx-data-text" @click="column.defaultValue = preset.value">
                                     <code :class="['structure-data-type-option block truncate [font-family:inherit] text-[length:var(--structure-font-size)]', structureDefaultValueToneClass(preset.value, preset.dataType)]">{{ preset.label }}</code>
                                   </DropdownMenuItem>
                                 </DropdownMenuContent>
@@ -9888,18 +9899,18 @@ watch(
                                     <Maximize2 :class="structureIconClass" />
                                   </Button>
                                 </template>
-                                <PopoverContent align="end" class="w-[420px] p-2.5">
+                                <PopoverContent align="end" class="w-[420px] max-w-[calc(100vw-1rem)] p-2.5" :style="structureGridStyle">
                                   <div class="mb-2 flex items-center justify-between gap-2">
                                     <span class="min-w-0 truncate text-xs font-medium">
                                       {{ t("structureEditor.editComment") }}
                                     </span>
-                                    <span class="max-w-44 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground">
+                                    <span class="dbx-data-text max-w-44 truncate text-[length:var(--structure-font-size)] text-muted-foreground">
                                       {{ column.name || t("structureEditor.columnName") }}
                                     </span>
                                   </div>
                                   <textarea
                                     v-model="column.comment"
-                                    class="min-h-36 w-full resize-y rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
+                                    class="dbx-data-grid-value-font min-h-36 w-full resize-y rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)] outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
                                     :placeholder="t('structureEditor.commentPlaceholder')"
                                     :disabled="isColumnCommentDisabled(column)"
                                   />
@@ -9918,6 +9929,8 @@ watch(
                               :allow-custom="true"
                               :disabled="isColumnCharsetDisabled(column)"
                               :trigger-class="[structureMonoControlClass, 'w-full']"
+                              :content-style="structureGridStyle"
+                              :item-class="structureGridOptionClass"
                               @update:model-value="(v: string) => onCharsetChange(column, v)"
                             />
                           </td>
@@ -9932,6 +9945,8 @@ watch(
                               :allow-custom="true"
                               :disabled="isColumnCharsetDisabled(column)"
                               :trigger-class="[structureMonoControlClass, 'w-full']"
+                              :content-style="structureGridStyle"
+                              :item-class="structureGridOptionClass"
                               @update:model-value="(v: string) => (column.collation = v)"
                             />
                           </td>
@@ -10185,7 +10200,12 @@ watch(
             <div v-else-if="secondaryMetadataErrors.indexes || indexMetadataReadError" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.indexes || indexMetadataReadError }}
             </div>
-            <table v-else ref="indexesTableRef" class="structure-edit-grid dbx-data-grid-font-family border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }">
+            <table
+              v-else
+              ref="indexesTableRef"
+              class="structure-edit-grid dbx-data-grid-font-family border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]"
+              :style="{ ...structureGridStyle, '--dbx-data-font-size': 'var(--structure-font-size)', minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }"
+            >
               <thead class="sticky top-0 z-10 bg-background-solid">
                 <tr>
                   <th
@@ -10201,7 +10221,7 @@ watch(
                   >
                     <span class="inline-flex items-center gap-1">
                       {{ label }}
-                      <span v-if="i === 1" class="text-[10px] text-muted-foreground">{{ indexColumnSort === "asc" ? "▲" : indexColumnSort === "desc" ? "▼" : "↕" }}</span>
+                      <span v-if="i === 1" class="text-px-10 text-muted-foreground">{{ indexColumnSort === "asc" ? "▲" : indexColumnSort === "desc" ? "▼" : "↕" }}</span>
                     </span>
                     <div v-if="i < indexColLabels.length - 1" class="absolute right-0 top-0 z-20 h-full w-1 cursor-col-resize hover:bg-primary/30" :class="resizing?.col === i ? 'bg-primary/30' : ''" @mousedown="onIndexColResize($event, i)" @click.stop />
                   </th>
@@ -11025,7 +11045,7 @@ watch(
         <div class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
           <div class="flex items-center gap-1.5">
             <span>{{ t("structureEditor.sqlPreview") }}</span>
-            <Badge v-if="!saving && pendingStatements.length && warnings.length === 0" variant="outline" :class="['h-4 px-1 text-[10px]', sqlPreviewPending || sqlPreviewLoading ? 'invisible' : '']" :aria-hidden="sqlPreviewPending || sqlPreviewLoading">
+            <Badge v-if="!saving && pendingStatements.length && warnings.length === 0" variant="outline" :class="['h-4 px-1 text-px-10', sqlPreviewPending || sqlPreviewLoading ? 'invisible' : '']" :aria-hidden="sqlPreviewPending || sqlPreviewLoading">
               <Check class="h-3 w-3" />
               {{ t("structureEditor.ready") }}
             </Badge>
@@ -11082,7 +11102,7 @@ watch(
               <span class="min-w-0 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground" :title="toColumnNames(index.columns)">{{ toColumnNames(index.columns) }}</span>
             </div>
           </div>
-          <pre v-if="pendingStatements.length" class="select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 font-mono text-[calc(var(--structure-font-size)+1px)] leading-5" v-html="highlightedSql" />
+          <pre v-if="pendingStatements.length" class="dbx-code-text select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 leading-[1.5]" v-html="highlightedSql" />
           <div v-else-if="sqlPreviewPending || sqlPreviewLoading" class="flex h-full items-center justify-center text-muted-foreground">
             <Loader2 class="h-4 w-4 animate-spin" />
           </div>
@@ -11270,7 +11290,7 @@ watch(
                     <span v-if="columnEditorControls.comment && details.comment" class="min-w-0 truncate" :title="`${t('structureEditor.comment')}: ${details.comment}`">{{ t("structureEditor.comment") }}: {{ details.comment }}</span>
                   </span>
                 </span>
-                <Badge v-if="alreadyExists" variant="secondary" class="shrink-0 text-[10px]">{{ t("structureEditor.copyColumnsAlreadyExists") }}</Badge>
+                <Badge v-if="alreadyExists" variant="secondary" class="shrink-0 text-px-10">{{ t("structureEditor.copyColumnsAlreadyExists") }}</Badge>
               </label>
             </div>
           </template>
@@ -11598,6 +11618,11 @@ watch(
   vertical-align: middle;
 }
 
+.structure-column-virtual-header-table th,
+.structure-edit-grid :is(th, td) {
+  font-size: inherit;
+}
+
 /* Mirrors `.data-grid-vertical-scrollbar` so both axes thicken the same way (#15585). */
 .structure-vertical-scrollbar {
   position: relative;
@@ -11667,12 +11692,22 @@ watch(
   max-height: var(--structure-control-height);
   padding-top: 0;
   padding-bottom: 0;
+  font-family: var(--dbx-data-font-family, inherit);
   font-size: var(--structure-font-size);
   line-height: var(--structure-control-height);
   border-color: transparent;
   border-radius: 0;
   background-color: transparent;
   box-shadow: none;
+}
+
+.structure-edit-grid :deep(.structure-grid-control.font-mono) {
+  font-family: var(--dbx-code-font-family, monospace);
+}
+
+.structure-edit-grid > tr > td > :deep(.structure-grid-control) {
+  /* Keep a standalone control from adding a descender gap below a virtual row. */
+  display: flex;
 }
 
 .structure-edit-grid :deep(.structure-grid-control[data-slot="select-trigger"]) {

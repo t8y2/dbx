@@ -4,7 +4,6 @@ export const AI_CONVERSATION_FONT_SIZE_MIN = 10;
 export const AI_CONVERSATION_FONT_SIZE_MAX = 24;
 
 const AI_CONVERSATION_FONT_FAMILY_MAX_LENGTH = 512;
-const AI_CODE_FONT_SIZE_MIN = 11;
 
 export interface AiConversationTypography {
   fontFamily: string;
@@ -42,8 +41,6 @@ export function aiConversationTypographyCssVariables(value: Partial<AiConversati
   const typography = normalizeAiConversationTypography(value);
   const variables: Record<string, string> = {
     "--dbx-ai-content-font-size": `${typography.fontSize}px`,
-    "--dbx-ai-code-font-size": `${Math.max(AI_CODE_FONT_SIZE_MIN, typography.fontSize)}px`,
-    "--dbx-ai-inline-code-font-size": `${Math.max(AI_CODE_FONT_SIZE_MIN, typography.fontSize - 1)}px`,
   };
   if (typography.fontFamily) variables["--dbx-ai-content-font-family"] = typography.fontFamily;
   return variables;

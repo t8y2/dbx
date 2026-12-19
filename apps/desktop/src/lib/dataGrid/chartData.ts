@@ -173,6 +173,8 @@ export interface QueryChartOptionConfig {
   groups?: QueryChartGroup[];
   showLabels?: boolean;
   isDark?: boolean;
+  fontFamily?: string;
+  fontSize?: number;
   xAxisType?: XAxisType;
   yAxisType?: YAxisType;
   /** Epoch unit used when the X axis is a time axis. */
@@ -192,14 +194,21 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
   const { chartType, xColumnIndex, yColumnIndexes, groups, showLabels = false, isDark = false, xAxisType = "category", yAxisType = "value", timestampUnit = "auto", smooth: smoothOverride, showSymbol = false, stepLine = false } = config;
   if (xColumnIndex < 0 || yColumnIndexes.length === 0) return null;
 
+  const { fontFamily, fontSize = 13 } = config;
+  const textStyle = { fontFamily, fontSize };
+  const legendText = { ...textStyle, color: isDark ? "#ccc" : "#333" };
+  const tooltipText = { ...textStyle, fontSize: Math.round((fontSize * 14) / 13) };
+  const seriesLabel = { fontFamily, fontSize: Math.round((fontSize * 11) / 13), color: legendText.color };
+  const axisLabel = { fontFamily, fontSize: Math.round((fontSize * 12) / 13), color: isDark ? "#aaa" : "#666", hideOverlap: true };
   const xData = result.rows.map((row) => String(row[xColumnIndex] ?? ""));
 
   if (chartType === "pie") {
     const yIdx = yColumnIndexes[0];
     if (yIdx < 0 || yIdx >= result.columns.length) return null;
     return {
-      tooltip: { trigger: "item" },
-      legend: { bottom: 0, textStyle: { color: isDark ? "#ccc" : "#333" } },
+      textStyle,
+      tooltip: { trigger: "item", textStyle: tooltipText },
+      legend: { bottom: 0, textStyle: legendText },
       series: [
         {
           type: "pie",
@@ -211,8 +220,7 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
           label: {
             show: true,
             formatter: showLabels ? "{b}: {c}" : "{b}",
-            color: isDark ? "#ccc" : "#333",
-            fontSize: 11,
+            ...seriesLabel,
           },
         },
       ],
@@ -227,7 +235,7 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
   // bogus position.
   const timestamps = xAxisType === "time" ? result.rows.map((row) => toChartTimestamp(row[xColumnIndex], timestampUnit)) : null;
   const categories = !timestamps && groups ? groupedCategorySlots(xData, groups) : undefined;
-  const xAxis = timestamps ? { type: "time" as const, axisLabel: { color: isDark ? "#aaa" : "#666" } } : { type: "category" as const, data: categories?.labels ?? xData, axisLabel: { color: isDark ? "#aaa" : "#666" } };
+  const xAxis = timestamps ? { type: "time" as const, axisLabel } : { type: "category" as const, data: categories?.labels ?? xData, axisLabel };
 
   function series(name: string, data: (number | (number | null)[])[], plottedPointCount: number) {
     // ECharts needs symbols to draw value labels and lone points. Hide the
@@ -245,8 +253,7 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       label: {
         show: showLabels,
         position: "top" as const,
-        color: isDark ? "#ccc" : "#333",
-        fontSize: 11,
+        ...seriesLabel,
       },
       ...(showLabels ? { labelLayout: { hideOverlap: true } } : {}),
     };
@@ -276,17 +283,24 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       });
 
   return {
-    tooltip: { trigger: "axis" },
+    textStyle,
+    tooltip: { trigger: "axis", textStyle: tooltipText },
     legend: {
       ...(groups ? { type: "scroll" as const } : {}),
       bottom: 0,
-      textStyle: { color: isDark ? "#ccc" : "#333" },
+      textStyle: legendText,
+      ...(groups ? { pageTextStyle: legendText } : {}),
     },
-    grid: { left: 60, right: 20, top: showLabels ? 28 : 20, bottom: 40 },
+    grid: {
+      left: Math.max(60, Math.ceil((60 * fontSize) / 13)),
+      right: 20,
+      top: showLabels ? fontSize + 15 : Math.max(20, axisLabel.fontSize),
+      bottom: Math.max(40, Math.ceil((40 * fontSize) / 13)),
+    },
     xAxis,
     yAxis: {
       type: yAxisType,
-      axisLabel: { color: isDark ? "#aaa" : "#666" },
+      axisLabel,
     },
     series: chartSeries,
   };

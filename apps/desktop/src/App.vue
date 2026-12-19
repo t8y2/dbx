@@ -1391,9 +1391,17 @@ function requestActiveEditorExecute(source?: "pointer" | "keyboard", tabId?: str
   void tryExecute(undefined, targetTabId ? { tabId: targetTabId } : undefined);
 }
 
-function requestActiveEditorExecuteAll(_source?: "pointer" | "keyboard", tabId?: string) {
+// A pointer press can move focus and collapse the selection before the click
+// lands, so reuse the snapshot the toolbar captured on pointerdown — the same
+// path 「执行」and 「在新结果页执行」already take (#17415).
+function requestActiveEditorExecuteAll(source?: "pointer" | "keyboard", tabId?: string) {
+  const snapshot = pendingToolbarExecutionSnapshot.value;
   pendingToolbarExecutionSnapshot.value = undefined;
-  const targetTabId = tabId ?? activeTab.value?.id;
+  const targetTabId = tabId ?? (source === "pointer" ? snapshot?.tabId : undefined) ?? activeTab.value?.id;
+  if (source === "pointer" && snapshot && snapshot.tabId === targetTabId) {
+    void tryExecute(snapshot, { tabId: targetTabId });
+    return;
+  }
   if (contentAreaRef.value?.requestQueryEditorExecuteAll?.(targetTabId)) return;
   const tab = targetTabId ? queryStore.tabs.find((t) => t.id === targetTabId) : activeTab.value;
   void tryExecute(tab?.sql ?? undefined, targetTabId ? { tabId: targetTabId } : undefined);

@@ -2387,6 +2387,21 @@ export const useConnectionStore = defineStore("connection", () => {
           if (old?.isExpanded) {
             return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
           }
+          // A partitioned table is rebuilt with its fresh `group-partitions`
+          // child even while the collapsed table keeps loaded detail groups
+          // such as columns and indexes. Preserve those loaded groups instead
+          // of replacing the table with only the fresh partition placeholder.
+          if (old && child.type === "table" && child.children?.some((item) => item.type === "group-partitions")) {
+            const freshChildIds = new Set(child.children.map((item) => item.id));
+            const preservedChildren = old.children?.filter((item) => !freshChildIds.has(item.id) && loadedTreeNodeChildrenIds.value.has(item.id));
+            if (preservedChildren?.length) {
+              return {
+                ...child,
+                children: [...child.children, ...preservedChildren],
+                objectCount: child.objectCount ?? old.objectCount,
+              };
+            }
+          }
           // Preserve loaded children on collapsed same-id placeholders whose
           // loaded marker is intentionally kept (table detail groups, tables/views,
           // object groups, extensions/event-triggers, packages). Dropping

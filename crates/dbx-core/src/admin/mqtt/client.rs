@@ -7,12 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rumqttc::tokio_rustls::rustls::{
-    self,
-    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider},
-    pki_types::{CertificateDer, ServerName, UnixTime},
-};
+use rumqttc::tokio_rustls::rustls;
 use rumqttc::v5::{
     mqttbytes::{v5::Filter as MqttV5Filter, QoS as QoSV5},
     AsyncClient as AsyncClientV5, Event as EventV5, Incoming as IncomingV5, MqttOptions as MqttOptionsV5,
@@ -1350,7 +1345,7 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
         let certs = rustls_pemfile::certs(&mut BufReader::new(file))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("解析 MQTT CA 证书失败: {e}"))?;
-        let (added, _) = root_cert_store.add_parsable_certificates(certs);
+        let added = super::tls_cert::add_root_certificates(&mut root_cert_store, certs);
         if added == 0 {
             return Err("MQTT CA 证书文件不包含有效证书".to_string());
         }
@@ -1358,17 +1353,13 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
         root_cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     }
 
-    let builder = match mode {
+    let verifier = match mode {
         MqttTlsVerificationMode::VerifyServerCert => {
-            rustls::ClientConfig::builder().with_root_certificates(root_cert_store)
+            super::tls_cert::build_verified_server_verifier(Arc::new(root_cert_store))?
         }
-        MqttTlsVerificationMode::SkipServerCertVerification => {
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            rustls::ClientConfig::builder()
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
-        }
+        MqttTlsVerificationMode::SkipServerCertVerification => super::tls_cert::build_insecure_server_verifier(),
     };
+    let builder = rustls::ClientConfig::builder().dangerous().with_custom_certificate_verifier(verifier);
     let config = match (client_cert_path, client_key_path) {
         (None, None) => builder.with_no_client_auth(),
         (None, Some(_)) => return Err("MQTT 证书认证缺少客户端证书路径".to_string()),
@@ -1397,59 +1388,23 @@ fn verified_tls_configuration() -> TlsConfiguration {
     static CONFIG: LazyLock<TlsConfiguration> = LazyLock::new(|| {
         let mut root_cert_store = rustls::RootCertStore::empty();
         root_cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder().with_root_certificates(root_cert_store).with_no_client_auth();
+        let verifier = super::tls_cert::build_verified_server_verifier(Arc::new(root_cert_store))
+            .expect("内置根证书应能构建 MQTT TLS 校验器");
+        let config = rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
         TlsConfiguration::from(config)
     });
     CONFIG.clone()
 }
 
 fn insecure_tls_configuration() -> TlsConfiguration {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder()
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(NoCertificateVerification { provider }))
+        .with_custom_certificate_verifier(super::tls_cert::build_insecure_server_verifier())
         .with_no_client_auth();
     TlsConfiguration::from(config)
-}
-
-#[derive(Debug)]
-struct NoCertificateVerification {
-    provider: Arc<CryptoProvider>,
-}
-
-impl ServerCertVerifier for NoCertificateVerification {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
-        _server_name: &ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: UnixTime,
-    ) -> Result<ServerCertVerified, rustls::Error> {
-        Ok(ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &rustls::DigitallySignedStruct,
-    ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        self.provider.signature_verification_algorithms.supported_schemes()
-    }
 }
 
 fn apply_credentials_v4(options: &mut MqttOptionsV4, auth: &MqttAuth) {
@@ -2049,6 +2004,419 @@ mod tests {
             legacy_encrypted_err.starts_with("解析 MQTT 客户端私钥失败:"),
             "unexpected error for legacy encrypted PEM: {legacy_encrypted_err}"
         );
+    }
+
+    #[derive(Debug)]
+    struct TestExactClientCertVerifier {
+        expected_client_cert: Vec<u8>,
+        provider: Arc<rustls::crypto::CryptoProvider>,
+    }
+
+    impl rustls::server::danger::ClientCertVerifier for TestExactClientCertVerifier {
+        fn root_hint_subjects(&self) -> &[rustls::DistinguishedName] {
+            &[]
+        }
+
+        fn verify_client_cert(
+            &self,
+            end_entity: &rustls::pki_types::CertificateDer<'_>,
+            _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+            _now: rustls::pki_types::UnixTime,
+        ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
+            if end_entity.as_ref() == self.expected_client_cert.as_slice() {
+                Ok(rustls::server::danger::ClientCertVerified::assertion())
+            } else {
+                Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))
+            }
+        }
+
+        fn verify_tls12_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            super::super::tls_cert::verify_tls12_signature_with_v1_fallback(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn verify_tls13_signature(
+            &self,
+            message: &[u8],
+            cert: &rustls::pki_types::CertificateDer<'_>,
+            dss: &rustls::DigitallySignedStruct,
+        ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+            super::super::tls_cert::verify_tls13_signature_with_v1_fallback(
+                message,
+                cert,
+                dss,
+                &self.provider.signature_verification_algorithms,
+            )
+        }
+
+        fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+            self.provider.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    async fn spawn_tls_v5_mock_broker(
+        server_cert_der: Vec<u8>,
+        server_key_pkcs8: Vec<u8>,
+        protocol_version: &'static rustls::SupportedProtocolVersion,
+        expected_client_cert: Option<Vec<u8>>,
+        expect_handshake_success: bool,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use rumqttc::tokio_rustls::TlsAcceptor;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[protocol_version])
+            .unwrap();
+        let builder = match expected_client_cert {
+            Some(expected) => builder.with_client_cert_verifier(Arc::new(TestExactClientCertVerifier {
+                expected_client_cert: expected,
+                provider,
+            })),
+            None => builder.with_no_client_auth(),
+        };
+        let server_config = builder
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(server_cert_der)],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(server_key_pkcs8)),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (tcp_stream, _) = listener.accept().await.unwrap();
+            let tls_result = acceptor.accept(tcp_stream).await;
+            if !expect_handshake_success {
+                assert!(tls_result.is_err(), "预期客户端拒绝证书导致 TLS 握手失败，但握手竟然成功了");
+                return;
+            }
+            let mut stream = tls_result.expect("TLS mock broker 握手应成功");
+            let frame = read_mqtt_frame(&mut stream).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            let packet = rumqttc::v5::mqttbytes::v5::Packet::read(&mut bytes, Some(1024 * 1024)).unwrap();
+            assert!(matches!(packet, rumqttc::v5::mqttbytes::v5::Packet::Connect(_, _, _)));
+
+            let connack = rumqttc::v5::mqttbytes::v5::ConnAck {
+                session_present: false,
+                code: rumqttc::v5::mqttbytes::v5::ConnectReturnCode::Success,
+                properties: None,
+            };
+            let mut connack_bytes = BytesMut::new();
+            connack.write(&mut connack_bytes).unwrap();
+            stream.write_all(&connack_bytes).await.unwrap();
+            stream.flush().await.unwrap();
+
+            let disconnect = read_mqtt_frame(&mut stream).await.unwrap();
+            assert_eq!(disconnect, vec![0xe0, 0x00]);
+        });
+
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn mqtt_tls_connects_to_v1_server_cert_with_v1_client_cert_and_custom_ca() {
+        use super::super::tls_cert::test_helpers::*;
+        use super::super::tls_key::test_helpers::encode_pem;
+
+        let temp = tempfile::tempdir().unwrap();
+        let ca_signer = TestSigner::generate_rsa2048();
+        let client_signer = TestSigner::generate_p256();
+        let ca_der = build_signed_cert(
+            &CertSpec {
+                version: CertVersionEncoding::V1Implicit,
+                serial: 1,
+                issuer_name: name_with_cn("emqx-test-ca"),
+                subject_name: name_with_cn("emqx-test-ca"),
+                not_before: utc_time("240101000000Z"),
+                not_after: utc_time("491231235959Z"),
+                subject_spki: &ca_signer.spki_der(),
+                extensions: Vec::new(),
+            },
+            &ca_signer,
+        );
+        let client_v1_der = build_signed_cert(
+            &CertSpec {
+                version: CertVersionEncoding::V1Implicit,
+                serial: 2,
+                issuer_name: name_with_cn("emqx-test-ca"),
+                subject_name: name_with_cn("mqtt-v1-client"),
+                not_before: utc_time("240101000000Z"),
+                not_after: utc_time("491231235959Z"),
+                subject_spki: &client_signer.spki_der(),
+                extensions: Vec::new(),
+            },
+            &ca_signer,
+        );
+
+        let ca_path = temp.path().join("ca.crt");
+        let client_cert_path = temp.path().join("client-v1.crt");
+        let client_key_path = temp.path().join("client-v1.key");
+        std::fs::write(&ca_path, encode_pem("CERTIFICATE", &ca_der)).unwrap();
+        std::fs::write(&client_cert_path, encode_pem("CERTIFICATE", &client_v1_der)).unwrap();
+        std::fs::write(&client_key_path, encode_pem("PRIVATE KEY", &client_signer.pkcs8_der())).unwrap();
+
+        let server_cases = [
+            ("rsa2048-tls13", TestSigner::generate_rsa2048(), &rustls::version::TLS13),
+            ("rsa2048-tls12", TestSigner::generate_rsa2048(), &rustls::version::TLS12),
+            ("ecp256-tls13", TestSigner::generate_p256(), &rustls::version::TLS13),
+            ("ecp256-tls12", TestSigner::generate_p256(), &rustls::version::TLS12),
+        ];
+
+        for (label, server_signer, tls_version) in server_cases {
+            let server_v1_der = build_signed_cert(
+                &CertSpec {
+                    version: CertVersionEncoding::V1Implicit,
+                    serial: 3,
+                    issuer_name: name_with_cn("emqx-test-ca"),
+                    subject_name: name_with_cn("127.0.0.1"),
+                    not_before: utc_time("240101000000Z"),
+                    not_after: utc_time("491231235959Z"),
+                    subject_spki: &server_signer.spki_der(),
+                    extensions: Vec::new(),
+                },
+                &ca_signer,
+            );
+            let (port, broker) = spawn_tls_v5_mock_broker(
+                server_v1_der,
+                server_signer.pkcs8_der(),
+                tls_version,
+                Some(client_v1_der.clone()),
+                true,
+            )
+            .await;
+
+            let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+            config.tls = true;
+            config.tls_skip_verify = false;
+            config.auth = MqttAuth::Certificate {
+                username: String::new(),
+                password: String::new(),
+                ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+                client_cert_path: Some(client_cert_path.to_string_lossy().into_owned()),
+                client_key_path: Some(client_key_path.to_string_lossy().into_owned()),
+            };
+
+            let info = crate::mqtt::service::test_connection(&config)
+                .await
+                .unwrap_or_else(|e| panic!("mTLS v1+v1 ({label}) 应连接成功: {e}"));
+            assert_eq!(info.protocol_version, "MQTT 5.0");
+            await_broker(broker).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mqtt_tls_rejects_untrusted_expired_and_wrong_cn_v1_server_certs_when_verifying() {
+        use super::super::tls_cert::test_helpers::*;
+        use super::super::tls_key::test_helpers::encode_pem;
+
+        let temp = tempfile::tempdir().unwrap();
+        let trusted_ca = TestSigner::generate_p256();
+        let untrusted_ca = TestSigner::generate_p256();
+        let server_signer = TestSigner::generate_p256();
+
+        let ca_der = build_signed_cert(
+            &CertSpec {
+                version: CertVersionEncoding::V3,
+                serial: 1,
+                issuer_name: name_with_cn("trusted-ca"),
+                subject_name: name_with_cn("trusted-ca"),
+                not_before: utc_time("240101000000Z"),
+                not_after: utc_time("491231235959Z"),
+                subject_spki: &trusted_ca.spki_der(),
+                extensions: vec![ext_basic_constraints(true, None, true), ext_key_usage(0x04, 2, true)],
+            },
+            &trusted_ca,
+        );
+        let ca_path = temp.path().join("trusted-ca.crt");
+        std::fs::write(&ca_path, encode_pem("CERTIFICATE", &ca_der)).unwrap();
+
+        let bad_certs = [
+            (
+                "untrusted-ca",
+                build_signed_cert(
+                    &CertSpec {
+                        version: CertVersionEncoding::V1Implicit,
+                        serial: 10,
+                        issuer_name: name_with_cn("untrusted-ca"),
+                        subject_name: name_with_cn("127.0.0.1"),
+                        not_before: utc_time("240101000000Z"),
+                        not_after: utc_time("491231235959Z"),
+                        subject_spki: &server_signer.spki_der(),
+                        extensions: Vec::new(),
+                    },
+                    &untrusted_ca,
+                ),
+            ),
+            (
+                "expired-v1",
+                build_signed_cert(
+                    &CertSpec {
+                        version: CertVersionEncoding::V1Implicit,
+                        serial: 11,
+                        issuer_name: name_with_cn("trusted-ca"),
+                        subject_name: name_with_cn("127.0.0.1"),
+                        not_before: utc_time("200101000000Z"),
+                        not_after: utc_time("240101000000Z"),
+                        subject_spki: &server_signer.spki_der(),
+                        extensions: Vec::new(),
+                    },
+                    &trusted_ca,
+                ),
+            ),
+            (
+                "wrong-cn-v1",
+                build_signed_cert(
+                    &CertSpec {
+                        version: CertVersionEncoding::V1Implicit,
+                        serial: 12,
+                        issuer_name: name_with_cn("trusted-ca"),
+                        subject_name: name_with_cn("192.0.2.1"),
+                        not_before: utc_time("240101000000Z"),
+                        not_after: utc_time("491231235959Z"),
+                        subject_spki: &server_signer.spki_der(),
+                        extensions: Vec::new(),
+                    },
+                    &trusted_ca,
+                ),
+            ),
+        ];
+
+        for (label, server_cert_der) in bad_certs {
+            let (port, broker) = spawn_tls_v5_mock_broker(
+                server_cert_der,
+                server_signer.pkcs8_der(),
+                &rustls::version::TLS13,
+                None,
+                false,
+            )
+            .await;
+
+            let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+            config.tls = true;
+            config.tls_skip_verify = false;
+            config.connect_timeout_secs = 2;
+            config.auth = MqttAuth::Certificate {
+                username: String::new(),
+                password: String::new(),
+                ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+                client_cert_path: None,
+                client_key_path: None,
+            };
+
+            let err = crate::mqtt::service::test_connection(&config)
+                .await
+                .expect_err(&format!("安全回归失败：{label} 在严格校验模式下必须被拒绝"));
+            assert!(err.contains("TLS"), "expected TLS error for {label}, got: {err}");
+            await_broker(broker).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mqtt_tls_skip_verify_connects_to_untrusted_v1_server_cert_over_tls12_and_tls13() {
+        use super::super::tls_cert::test_helpers::*;
+
+        let rogue_signer = TestSigner::generate_p256();
+        let self_signed_v1 = build_signed_cert(
+            &CertSpec {
+                version: CertVersionEncoding::V1Implicit,
+                serial: 20,
+                issuer_name: name_with_cn("untrusted-self-signed-v1"),
+                subject_name: name_with_cn("mismatched.host.invalid"),
+                not_before: utc_time("200101000000Z"),
+                not_after: utc_time("220101000000Z"),
+                subject_spki: &rogue_signer.spki_der(),
+                extensions: Vec::new(),
+            },
+            &rogue_signer,
+        );
+
+        for tls_version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            let (port, broker) =
+                spawn_tls_v5_mock_broker(self_signed_v1.clone(), rogue_signer.pkcs8_der(), tls_version, None, true)
+                    .await;
+
+            let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+            config.tls = true;
+            config.tls_skip_verify = true;
+
+            let info = crate::mqtt::service::test_connection(&config)
+                .await
+                .unwrap_or_else(|e| panic!("tls_skip_verify 在 {tls_version:?} 下应兼容 v1 服务端证书: {e}"));
+            assert_eq!(info.protocol_version, "MQTT 5.0");
+            await_broker(broker).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn mqtt_tls_v3_server_cert_continues_working_with_custom_ca() {
+        use super::super::tls_cert::test_helpers::*;
+        use super::super::tls_key::test_helpers::encode_pem;
+
+        let temp = tempfile::tempdir().unwrap();
+        let ca_signer = TestSigner::generate_p256();
+        let server_signer = TestSigner::generate_p256();
+
+        let ca_der = build_signed_cert(
+            &CertSpec {
+                version: CertVersionEncoding::V3,
+                serial: 1,
+                issuer_name: name_with_cn("v3-test-ca"),
+                subject_name: name_with_cn("v3-test-ca"),
+                not_before: utc_time("240101000000Z"),
+                not_after: utc_time("491231235959Z"),
+                subject_spki: &ca_signer.spki_der(),
+                extensions: vec![ext_basic_constraints(true, None, true), ext_key_usage(0x04, 2, true)],
+            },
+            &ca_signer,
+        );
+        let server_v3_der = build_signed_cert(
+            &CertSpec {
+                version: CertVersionEncoding::V3,
+                serial: 2,
+                issuer_name: name_with_cn("v3-test-ca"),
+                subject_name: name_with_cn("127.0.0.1"),
+                not_before: utc_time("240101000000Z"),
+                not_after: utc_time("491231235959Z"),
+                subject_spki: &server_signer.spki_der(),
+                extensions: vec![ext_san_ipv4([127, 0, 0, 1])],
+            },
+            &ca_signer,
+        );
+
+        let ca_path = temp.path().join("v3-ca.crt");
+        std::fs::write(&ca_path, encode_pem("CERTIFICATE", &ca_der)).unwrap();
+
+        let (port, broker) =
+            spawn_tls_v5_mock_broker(server_v3_der, server_signer.pkcs8_der(), &rustls::version::TLS13, None, true)
+                .await;
+
+        let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+        config.tls = true;
+        config.tls_skip_verify = false;
+        config.auth = MqttAuth::Certificate {
+            username: String::new(),
+            password: String::new(),
+            ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+            client_cert_path: None,
+            client_key_path: None,
+        };
+
+        let info = crate::mqtt::service::test_connection(&config).await.expect("标准 v3 服务端证书连接不应回归");
+        assert_eq!(info.protocol_version, "MQTT 5.0");
+        await_broker(broker).await;
     }
 
     #[tokio::test]
@@ -2788,7 +3156,7 @@ mod tests {
         assert_eq!(bytes_read, 0, "unexpected MQTT data after client cleanup");
     }
 
-    async fn read_mqtt_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+    async fn read_mqtt_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Vec<u8>> {
         use tokio::io::AsyncReadExt;
 
         let mut first = [0u8; 1];

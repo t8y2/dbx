@@ -57,6 +57,15 @@ test("round-trips completion selection behavior through the editor settings draf
   assert.equal(editorSettingsDraftFromSettings({ ...DEFAULT_EDITOR_SETTINGS, ...patch }).selectFirstCompletionOnOpen, false);
 });
 
+test("round-trips compact completion sources through the editor settings draft", () => {
+  const base = editorSettingsDraftFromSettings(DEFAULT_EDITOR_SETTINGS);
+  const patch = editorSettingsPatchFromDraft({ ...base, compactSqlCompletionSources: false }, base);
+
+  assert.equal(base.compactSqlCompletionSources, true);
+  assert.deepEqual(patch, { compactSqlCompletionSources: false });
+  assert.equal(editorSettingsDraftFromSettings({ ...DEFAULT_EDITOR_SETTINGS, ...patch }).compactSqlCompletionSources, false);
+});
+
 test("round-trips the column header hover tooltip toggle through the editor settings draft", () => {
   const base = editorSettingsDraftFromSettings(DEFAULT_EDITOR_SETTINGS);
   assert.equal(base.showColumnHeaderTooltips, true);

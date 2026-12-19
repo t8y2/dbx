@@ -7,6 +7,8 @@ import {
   getPostgresSequenceLiteralCompletionContext,
   getSqlCompletionContext,
   isSqlCompletionSuppressedContext,
+  oceanBaseCompletionCacheKey,
+  oracleCompletionCacheKey,
   prepareSqlCompletionReplacement,
   quotedCompletionFilterPrefix,
   selectStarResultColumnsMatch,
@@ -31,6 +33,81 @@ describe("SQL clause whitespace completion", () => {
   it.each(["SELECT * FROM |orders", "SELECT * FROM orders WHERE |id = 1", "SELECT EXTRACT(YEAR FROM |)", "SELECT a IS DISTINCT FROM |", "SELECT * FROM t -- WHERE |", "SELECT 'FROM |'"])("ignores whitespace in %j", (markedSql) => {
     const cursor = markedSql.indexOf("|");
     expect(sqlWhitespaceCompletionContext(markedSql.replace("|", ""), cursor)).toBeNull();
+  });
+});
+
+describe.each(["oracle", "oceanbase-oracle"] as const)("%s related JOIN tables", (databaseType) => {
+  const cacheKey = databaseType === "oracle" ? oracleCompletionCacheKey : oceanBaseCompletionCacheKey;
+  const foreignKey = { name: "FK_ORDERS", column: "BUYER", ref_schema: "APP", ref_table: "CUSTOMERS", ref_column: "CODE" };
+
+  it.each([
+    { sql: "SELECT * FROM APP.ORDERS o JOIN CUS", expected: "CUSTOMERS", detail: "related by BUYER → APP.CUSTOMERS.CODE" },
+    { sql: "SELECT * FROM CUSTOMERS c JOIN ORD", expected: "ORDERS", detail: "related by APP.ORDERS.BUYER → CODE" },
+  ])("ranks the related table first for $sql", ({ sql, expected, detail }) => {
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      databaseType,
+      currentSchema: "APP",
+      tables: ["CUSTOMER_ACCOUNTS", "ORDER_ITEMS", "ORDERS", "CUSTOMERS"].map((name) => ({ name, schema: "APP", type: "table" as const })),
+      columnsByTable: new Map(),
+      foreignKeysByTable: new Map([[cacheKey({ schema: "APP", name: "orders" }, "APP"), [foreignKey]]]),
+    }).filter((item) => item.type === "table");
+    expect(items[0]).toMatchObject({ label: expected, detail });
+    expect(items.filter((item) => item.label === expected)).toHaveLength(1);
+    expect(items[0]!.boost).toBeGreaterThan(items[1]!.boost);
+  });
+
+  it.each([
+    { sql: 'SELECT * FROM "Shop.App"."Order.Items" o JOIN Cus', expected: "Customers.V" },
+    { sql: 'SELECT * FROM "Shop.App"."Customers.V" c JOIN Ord', expected: "Order.Items" },
+  ])("preserves case and dots in quoted owner and table names for $sql", ({ sql, expected }) => {
+    const currentSchema = "Shop.App";
+    const owner = { name: "Order.Items", nameQuoted: true, schema: currentSchema, schemaQuoted: true };
+    const key = { ...foreignKey, ref_schema: currentSchema, ref_table: "Customers.V" };
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      databaseType,
+      currentSchema,
+      tables: ["ORDER.ITEMS", "CUSTOMERS.V", "Order.Items", "Customers.V"].map((name) => ({ name, schema: currentSchema, type: "table" as const })),
+      columnsByTable: new Map(),
+      foreignKeysByTable: new Map([[cacheKey(owner, currentSchema), [key]]]),
+    }).filter((item) => item.type === "table");
+    expect(items.filter((item) => item.detail?.startsWith("related by")).map((item) => item.label)).toEqual([expected]);
+  });
+
+  it("does not choose an arbitrary owner when the foreign key omits its target schema", () => {
+    const sql = "SELECT * FROM ORDERS o JOIN CUS";
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      databaseType,
+      currentSchema: "APP",
+      tables: ["OTHER", "APP"].map((schema) => ({ name: "CUSTOMERS", schema, type: "table" as const })),
+      columnsByTable: new Map(),
+      foreignKeysByTable: new Map([[cacheKey({ name: "ORDERS" }, "APP"), [{ ...foreignKey, ref_schema: null }]]]),
+    });
+    expect(items.some((item) => item.detail?.startsWith("related by"))).toBe(false);
+  });
+
+  it("honors the engine's session scope for an explicitly qualified owner", () => {
+    const sql = "SELECT * FROM APP.ORDERS o JOIN CUS";
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      databaseType,
+      currentSchema: "APP",
+      tables: [{ name: "CUSTOMERS", schema: "APP", type: "table" }],
+      columnsByTable: new Map(),
+      foreignKeysByTable: new Map([[cacheKey({ name: "ORDERS", schema: "APP" }, "OTHER"), [foreignKey]]]),
+    });
+    expect(items.some((item) => item.detail?.startsWith("related by"))).toBe(databaseType === "oracle");
+  });
+
+  it("ignores unqualified keys cached for a different session owner", () => {
+    const sql = "SELECT * FROM CUSTOMERS c JOIN ORD";
+    const items = buildSqlCompletionItems(sql, sql.length, {
+      databaseType,
+      currentSchema: "APP",
+      tables: ["OTHER", "APP"].map((schema) => ({ name: "ORDERS", schema, type: "table" as const })),
+      columnsByTable: new Map(),
+      foreignKeysByTable: new Map([[cacheKey({ name: "ORDERS" }, "OTHER"), [foreignKey]]]),
+    });
+    expect(items.find((item) => item.label === "ORDERS")).toBeDefined();
+    expect(items.some((item) => item.detail?.startsWith("related by"))).toBe(false);
   });
 });
 
@@ -63,6 +140,37 @@ describe("SHOW CREATE TABLE completion", () => {
     expect(buildSqlCompletionItems(sql, sql.length, { ...metadata, ...options })).toEqual([]);
     const ddl = "CREATE TABLE ";
     expect(getSqlCompletionContext(ddl, ddl.length, options).showCreateTableTarget).toBeUndefined();
+  });
+});
+
+describe("completion for an entire column list", () => {
+  const names = ["id", "ID", ...Array.from({ length: 300 }, (_, index) => `column_${index}`)];
+  const columns = [...names, "id"].map((name) => ({ name, table: "example", schema: "public" }));
+  const columnsByTable = new Map([
+    ["public.example", columns],
+    ["example", columns],
+  ]);
+
+  it("deduplicates repeated metadata and preserves distinct quoted columns in SELECT", () => {
+    const sql = "SELECT  FROM public.example";
+    const items = buildSqlCompletionItems(sql, "SELECT ".length, { databaseType: "postgres", dialect: "postgres", tables: [], columnsByTable });
+    expect(items.filter((item) => item.type === "column" && item.label === "id")).toHaveLength(0);
+    expect(items.filter((item) => item.type === "column" && item.label === "example.id")).toHaveLength(1);
+    const expansion = items.find((item) => item.label === "example.*")?.apply;
+    expect(expansion?.split(", ")).toHaveLength(names.length);
+    expect(expansion).toContain('"ID"');
+    expect(expansion).toContain("column_299");
+  });
+
+  it("includes all INSERT columns and values, including the tail of a wide table", () => {
+    const sql = "INSERT INTO public.example (";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "postgres", dialect: "postgres", tables: [], columnsByTable });
+    const expansion = items.find((item) => item.label === "example.*")?.apply;
+    const [fields, values] = expansion?.split(") VALUES (") ?? [];
+    expect(fields?.split(", ")).toHaveLength(names.length);
+    expect(values?.split(", ")).toHaveLength(names.length);
+    expect(fields).toContain('"ID"');
+    expect(fields).toContain("column_299");
   });
 });
 

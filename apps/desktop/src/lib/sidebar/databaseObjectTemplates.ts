@@ -1,6 +1,8 @@
 import type { ConnectionConfig, ObjectSourceKind, TreeNode } from "@/types/database";
 import { quotePostgresIdentifier } from "@/lib/database/databaseUserAdmin";
 import type { JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { qualifiedTableName } from "@/lib/table/tableSelectSql";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { isSqlServerLinkedNode, quoteSqlServerIdentifier } from "@/lib/database/sqlServerLinkedServers";
 import { mysqlObjectTemplateForGroup, type MysqlObjectTemplate } from "@/lib/sidebar/mysqlObjectTemplates";
@@ -67,4 +69,10 @@ export function sidebarObjectTemplateSource(connection: Partial<Pick<ConnectionC
   const template = mysqlObjectTemplateForGroup(connection, node);
   if (!template) return null;
   return { schema, name: templateObjectNameByKind[template.kind], objectType: template.kind.toUpperCase() as ObjectSourceKind, draft: true };
+}
+
+export function sidebarViewTemplateSql(connection: JdbcDialectConnection | undefined, node: Pick<TreeNode, "schema">, options: { identifierQuote?: string; includeDatabaseName: boolean; quoteIdentifiers: boolean }): string {
+  const databaseType = effectiveDatabaseTypeForConnection(connection);
+  const name = databaseType === "informix" || !node.schema ? "new_view" : qualifiedTableName({ databaseType, schema: node.schema, tableName: "new_view", ...options });
+  return `CREATE VIEW ${name} AS\nSELECT\n  *\nFROM table_name;\n`;
 }

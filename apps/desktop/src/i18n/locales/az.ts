@@ -10039,6 +10039,13 @@ export default withEnglishFallback({
     mcpManualCommands: "Əl ilə quraşdırma əmri (yalnız kopyalayın)",
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",
     mcpVersionMismatch: "MCP {target} yoxlanıla bilmədi, {actual} aşkar edildi. Yeniləyib yenidən cəhd edin.",
+    tabOverflowScope: "Tab siyahısı əhatəsi",
+    tabOverflowScopeDescription:
+      "Yalnız iki sətirli qrup düzülüşündə tətbiq olunur: tab siyahısı cari qrupu, cari qrup və SQL tablarını (digər qrupların redaktə obyekti vasitəsilə açılan saxlanılan prosedurlar, funksiyalar, triggerlər, hadisələr və digər verilənlər bazası obyektlərinin SQL-i daxil deyil), cari qrup və bütün sorğu tablarını və ya bütün paneldəki bütün tabları göstərir.",
+    tabOverflowScopeGroup: "Qrup",
+    tabOverflowScopeGroupAndSql: "Qrup & SQL",
+    tabOverflowScopeGroupAndQuery: "Qrup & Sorğu",
+    tabOverflowScopeAll: "Hamısı",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

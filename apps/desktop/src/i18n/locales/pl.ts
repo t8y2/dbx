@@ -10933,6 +10933,13 @@ export default withEnglishFallback({
     mcpManualCommands: "Polecenie instalacji ręcznej (tylko kopiuj)",
     mcpCmdUnavailable: "CMD obsługuje tylko Windows x64; najpierw pobierz stabilny numer wersji.",
     mcpVersionMismatch: "Nie można zweryfikować MCP {target}; wykryto {actual}. Odśwież i spróbuj ponownie.",
+    tabOverflowScope: "Zakres listy kart",
+    tabOverflowScopeDescription:
+      "Działa tylko w dwurzędowym układzie grupowym: lista kart pokazuje bieżącą grupę, bieżącą grupę plus karty SQL (z wyłączeniem SQL obiektów bazy danych, takich jak procedury składowane, funkcje, wyzwalacze i zdarzenia, otwieranych przez edycję obiektów z innych grup), bieżącą grupę plus wszystkie karty zapytań albo wszystkie karty w całym okienku.",
+    tabOverflowScopeGroup: "Grupowanie",
+    tabOverflowScopeGroupAndSql: "Grupowanie i SQL",
+    tabOverflowScopeGroupAndQuery: "Grupowanie i zapytania",
+    tabOverflowScopeAll: "Wszystko",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

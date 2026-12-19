@@ -140,7 +140,7 @@ import { dataGridExecutedQueryConditions } from "@/lib/dataGrid/dataGridExecuted
 import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
 import { MONGO_DOCUMENT_GRID_NULL, mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue, mongoDocumentGridInputValue, mongoDocumentGridNumericValue, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
-import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
+import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
@@ -1376,7 +1376,11 @@ watch(replaceOpen, (open) => {
 const dataGridSearch = useDataGridSearch({
   columns: () => props.result.columns,
   suggestionColumns: () => props.tableMeta?.columns.map((column) => column.name) ?? props.result.columns,
-  rows: () => displayItems.value,
+  // A search can scan the page without pinning a second RowItem[] in a
+  // computed value. Resolve each display ref with the same edit/preview rules.
+  rows: function* () {
+    for (const ref of displayRowRefs.value) yield rowItemFromDisplayRef(ref);
+  },
   getCellSearchText: (row, columnIndex) => {
     if (row.data[columnIndex] === null) return "";
     const preview = props.context === "table-data" && !replaceOpen.value && !row.isDirtyCol[columnIndex] ? largeValueRuntime?.visibleLargeValuePreviewSearchText(row.sourceIndex, columnIndex) : undefined;
@@ -1410,7 +1414,7 @@ const {
   suggestionIndex,
   matchCount: searchMatchCount,
   matchAt: searchMatchAt,
-  matchSet: searchMatchSet,
+  matchLookup: searchMatchSet,
   currentMatch: currentSearchMatch,
 } = dataGridSearch;
 
@@ -3124,6 +3128,9 @@ const allColumnTypes = computed(() =>
     }),
   ),
 );
+// Only binary columns and UUIDs can produce a special binary display.
+// Resolve the type once per column, outside the full-page search loop.
+const binaryDisplayColumns = computed(() => allColumnTypes.value.map((type) => isBinaryCellColumnType(type) || isUuidColumnType(type)));
 const visibleColumnTypes = computed(() => visibleColumnIndexes.value.map((index) => allColumnTypes.value[index]));
 const allColumnTypeVisualKinds = computed(() => allColumnTypes.value.map((type) => resolveDataGridTypeVisualKind(type, resolvedDatabaseType.value)));
 const visibleColumnTypeVisualKinds = computed(() => visibleColumnIndexes.value.map((index) => allColumnTypeVisualKinds.value[index] ?? "unknown"));
@@ -5975,9 +5982,15 @@ function tableColumnForGridColumn(columnIndex: number): ColumnInfo | undefined {
   return tableColumnsByResultIndex.value[columnIndex];
 }
 
+const resultColumnInfoByIndex = computed(() =>
+  props.result.column_types?.map((type) => {
+    const dataType = type?.trim();
+    return dataType ? { data_type: dataType } : undefined;
+  }),
+);
+
 function resultColumnInfoForGridColumn(columnIndex: number): Pick<ColumnInfo, "data_type"> | undefined {
-  const dataType = props.result.column_types?.[columnIndex]?.trim();
-  return dataType ? { data_type: dataType } : undefined;
+  return resultColumnInfoByIndex.value?.[columnIndex];
 }
 
 function filterColumnInfoForGridColumn(columnIndex: number, columnName: string): DataGridColumnInfo | undefined {
@@ -9443,7 +9456,13 @@ const primitiveCellFormatCache = new Map<string, string>();
 let objectCellFormatCache = new WeakMap<object, Map<number, string>>();
 // 搜索用小写文本缓存：按行数组身份挂 WeakMap（工作集=当前结果行，GC 回收），
 // 不用固定容量 LRU——搜索是全量顺序扫描，超限修剪会导致第二遍零命中抖动
-const rowLowerTextCache = createRowLowerTextCache(formatCellCached);
+// The row cache already stores the formatted, normalized search text.
+// A full scan through the display cache evicts the viewport and builds a
+// composite string key for every cell, even when all values are distinct.
+const rowLowerTextCache = createRowLowerTextCache(formatCell);
+watch(deferredClientSearchText, (query) => {
+  if (!query) rowLowerTextCache.clear();
+});
 
 function formatterSignature(formatter: ColumnFormatterConfig | undefined): string {
   return formatter ? JSON.stringify(formatter) : "";
@@ -9492,7 +9511,7 @@ function formatCell(value: CellValue, columnIndex?: number, originalBytes?: numb
         columnInfo: displayColumnInfo,
       });
   if (arrayDisplay !== undefined) return arrayDisplay;
-  const binaryDisplay = formatter ? null : binaryCellDisplayText(value, columnIndex === undefined ? undefined : allColumnTypes.value[columnIndex], originalBytes, resolvedDatabaseType.value);
+  const binaryDisplay = !formatter && columnIndex !== undefined && binaryDisplayColumns.value[columnIndex] ? binaryCellDisplayText(value, allColumnTypes.value[columnIndex], originalBytes, resolvedDatabaseType.value) : null;
   if (binaryDisplay !== null) return binaryDisplay;
   const booleanDisplay = formatter ? undefined : booleanCellDisplayText(value, booleanCellValueStyle.value);
   if (booleanDisplay !== undefined) return booleanDisplay;

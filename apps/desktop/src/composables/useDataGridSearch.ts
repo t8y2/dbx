@@ -15,7 +15,7 @@ const SEARCH_MATCH_KEY_BASE = 65536;
 export type UseDataGridSearchOptions<Row> = {
   columns: MaybeRefOrGetter<readonly string[]>;
   suggestionColumns?: MaybeRefOrGetter<readonly string[]>;
-  rows: MaybeRefOrGetter<readonly Row[]>;
+  rows: MaybeRefOrGetter<Iterable<Row>>;
   /** 必须返回小写文本（查询词已小写）。调用方可据此缓存小写副本，
    * 避免每次按键对全部单元格重新分配 toLowerCase 字符串。 */
   getCellSearchText: (row: Row, columnIndex: number) => string;
@@ -92,14 +92,15 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
       }
     }
     if (includeCells) {
-      toValue(options.rows).forEach((row, displayRow) => {
-        columns.forEach((_, col) => {
-          if (options.isCellSearchable && !options.isCellSearchable(row, col)) return;
+      let displayRow = 0;
+      for (const row of toValue(options.rows)) {
+        for (let col = 0; col < columns.length; col++) {
+          if (options.isCellSearchable && !options.isCellSearchable(row, col)) continue;
           const text = (pattern || sensitive) && options.getCellRawSearchText ? options.getCellRawSearchText(row, col) : options.getCellSearchText(row, col);
           // Ordinary cell search already reads normalized text from the row cache.
           if (pattern || sensitive ? includes(text) : text.includes(query)) {
             addMatch(displayRow, col);
-            return;
+            continue;
           }
           // The cached display text may be truncated (hosts cap cell display
           // length), so a plain miss can hide a match that sits past the cut.
@@ -108,12 +109,23 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
           if (!pattern && text.endsWith(TRUNCATED_CELL_SUFFIX) && options.getCellRawSearchText && includes(options.getCellRawSearchText(row, col))) {
             addMatch(displayRow, col);
           }
-        });
-      });
+        }
+        displayRow++;
+      }
     }
     return keys;
   });
   const matchSet = computed(() => new Set(matchKeys.value));
+  const matchLookup = computed(() => {
+    const keys = matchKeys.value;
+    // Column hits follow visual order. Cell-only hits are already sorted by
+    // (displayRow, actualColumn), so a second full-size hash table is redundant.
+    if (keys.length && keys[0] < SEARCH_MATCH_KEY_BASE) return matchSet.value;
+    return {
+      size: keys.length,
+      has: (key: number) => cellMatchIndex(keys, key) >= 0,
+    };
+  });
   const matches = computed<DataGridSearchMatch[]>(() => matchKeys.value.map(dataGridSearchMatchFromKey));
   const matchCount = computed(() => matchKeys.value.length);
 
@@ -212,7 +224,7 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
     // retain the current match position and do not navigate/scroll the viewport (#13241).
     if (lastMatchKeys.length > 0 && currentMatchIndex.value >= 0 && currentMatchIndex.value < lastMatchKeys.length) {
       const prevKey = lastMatchKeys[currentMatchIndex.value];
-      const nextIndex = value.indexOf(prevKey);
+      const nextIndex = value[0] < SEARCH_MATCH_KEY_BASE ? value.indexOf(prevKey) : cellMatchIndex(value, prevKey);
       if (nextIndex >= 0) {
         currentMatchIndex.value = nextIndex;
         lastMatchKeys = value;
@@ -336,7 +348,20 @@ export function useDataGridSearch<Row>(options: UseDataGridSearchOptions<Row>) {
 
   if (getCurrentScope()) onScopeDispose(clearTimer);
 
-  return { searchText, deferredSearchText, overlayVisible, currentMatchIndex, suggestions, suggestionIndex, matches, matchKeys, matchCount, matchAt, matchSet, currentMatch, acceptSuggestion, navigateSuggestion, navigateMatch, close, onKeydown, restorePersistedState };
+  return { searchText, deferredSearchText, overlayVisible, currentMatchIndex, suggestions, suggestionIndex, matches, matchKeys, matchCount, matchAt, matchSet, matchLookup, currentMatch, acceptSuggestion, navigateSuggestion, navigateMatch, close, onKeydown, restorePersistedState };
+}
+
+function cellMatchIndex(keys: readonly number[], key: number) {
+  let low = 0;
+  let high = keys.length - 1;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const value = keys[middle];
+    if (value === key) return middle;
+    if (value < key) low = middle + 1;
+    else high = middle - 1;
+  }
+  return -1;
 }
 
 function dataGridSearchMatchFromKey(key: number): DataGridSearchMatch {

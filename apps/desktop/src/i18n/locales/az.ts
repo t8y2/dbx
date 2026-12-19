@@ -4484,6 +4484,7 @@ export default withEnglishFallback({
     createCollection: "Kolleksiya yarat",
     createCollectionNamePlaceholder: "Kolleksiya adı",
     createCollectionSuccess: '"{name}" kolleksiyası yaradıldı',
+    elasticsearchViewByAlias: "Məlumatlara təxəllüslə bax",
     elasticsearchViewMapping: "Sahə uyğunlaşdırmasına bax",
     elasticsearchViewSettings: "İndeks parametrlərinə bax",
     elasticsearchViewStats: "İndeks statistikasına bax",

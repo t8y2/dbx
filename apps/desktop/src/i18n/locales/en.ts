@@ -6121,6 +6121,7 @@ export default {
     createCollection: "Create Collection",
     createCollectionNamePlaceholder: "Collection name",
     createCollectionSuccess: 'Collection "{name}" created',
+    elasticsearchViewByAlias: "View Data by Alias",
     elasticsearchViewMapping: "View Mapping",
     elasticsearchViewSettings: "View Index Settings",
     elasticsearchViewStats: "View Index Stats",

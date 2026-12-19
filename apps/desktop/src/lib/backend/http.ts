@@ -1824,6 +1824,8 @@ export async function executeMulti(
     preserveExplicitTransaction?: boolean;
     /** Oracle SQL editor: fail a statement whose PL/SQL object stays INVALID. */
     reportCompilationErrors?: boolean;
+    /** Command-console submissions keep SQL*Plus/DM8 PROMPT lines as client commands with output. */
+    consoleMode?: boolean;
   },
 ): Promise<QueryResult[]> {
   return postQueryWithDiagnostics(
@@ -1880,6 +1882,8 @@ export async function executeMultiWithProgress(
     preserveExplicitTransaction?: boolean;
     /** Oracle SQL editor: fail a statement whose PL/SQL object stays INVALID. */
     reportCompilationErrors?: boolean;
+    /** Command-console submissions keep SQL*Plus/DM8 PROMPT lines as client commands with output. */
+    consoleMode?: boolean;
     executionId?: string;
   },
 ): Promise<QueryResult[]> {

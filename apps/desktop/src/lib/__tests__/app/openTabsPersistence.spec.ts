@@ -21,6 +21,22 @@ function roundTrip(tabs: QueryTab[]) {
 }
 
 describe("openTabsPersistence originalSql round-trip", () => {
+  it("preserves the single-statement console buffer independently of the batch history", () => {
+    const [restored] = roundTrip([queryTab({ lastExecutedSql: "INSERT INTO t VALUES (1); SELECT 1;", lastConsoleSql: "SELECT 1" })]);
+    expect(restored.lastExecutedSql).toBe("INSERT INTO t VALUES (1); SELECT 1;");
+    expect(restored.lastConsoleSql).toBe("SELECT 1");
+  });
+
+  it("drops an invalid console buffer while restoring", () => {
+    const [restored] = restoreOpenTabsPayload({ tabs: [{ id: "t1", title: "query_1", connectionId: "c1", database: "db", sql: "", lastConsoleSql: 1 }] }).tabs;
+    expect(restored.lastConsoleSql).toBeUndefined();
+  });
+
+  it("does not persist console tabs (terminal history is session-scoped)", () => {
+    const saved = serializeOpenTabs([queryTab({ id: "c1-tab", mode: "console", title: "10.0.0.9 - console" })]);
+    expect(saved).toEqual([]);
+  });
+
   it("persists bookmarks for drafts and clean files before file content hydrates", () => {
     const tabs = [queryTab({ sql: "a\nb\nc", editorBookmarks: [2, 3] }), queryTab({ id: "file", sql: "a\nb\nc", originalSql: "a\nb\nc", savedSqlId: "saved-example", editorBookmarks: [3] })];
     const saved = serializeOpenTabs(tabs);
@@ -512,6 +528,7 @@ describe("openTabsPersistence oversized SQL", () => {
       queryTab({
         sql: "SELECT 1",
         lastExecutedSql: oversizedSql,
+        lastConsoleSql: oversizedSql,
         resultBaseSql: oversizedSql,
         resultSortedSql: oversizedSql,
         resultRuns: [{ id: "run-1", title: "Result", sequence: 1, sql: oversizedSql, createdAt: 1 }],
@@ -519,6 +536,7 @@ describe("openTabsPersistence oversized SQL", () => {
     ]);
 
     expect(saved.lastExecutedSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
+    expect(saved.lastConsoleSql).toBe(oversizedSql.slice(0, MAX_PERSISTED_TAB_SQL_CHARS));
     expect(saved.resultBaseSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(saved.resultSortedSql?.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(saved.resultRuns?.[0]?.sql.length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);

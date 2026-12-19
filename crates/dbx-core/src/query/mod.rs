@@ -1,5 +1,6 @@
 pub mod batch_progress;
 pub use dbx_drivers::query_messages;
+mod console_commands;
 pub mod document_ops;
 pub mod hbase_ops;
 pub mod mongo_ops;
@@ -1381,6 +1382,9 @@ pub struct QueryExecutionOptions {
     /// INVALID. Imports and transfers leave this off, because forward references
     /// legitimately stay invalid until their dependencies exist.
     pub report_compilation_errors: bool,
+    /// Command-console submissions keep SQL*Plus/DM8 `PROMPT` lines as client
+    /// commands with output instead of skipping them as script directives.
+    pub console_commands: bool,
     /// Marks a statement DBX issues on its own (never SQL a user typed) whose DBMS_OUTPUT
     /// nobody reads. The Oracle agent honours it for two shapes only:
     /// - plain SELECT/WITH dictionary reads: no DBMS_OUTPUT capture, and the session's
@@ -3478,6 +3482,45 @@ pub(crate) async fn execute_sql_statement_with_options_typed_with_outcome(
     options: QueryExecutionOptions,
 ) -> Result<(db::QueryResult, Option<MysqlAutoCommitTransaction>), QueryExecutionError> {
     let db_type = connection_database_type(state, connection_id).await;
+    // Console client commands (SQL*Plus, psql) execute client-side even on the
+    // single-statement entry, so refreshes of a DESC result and external
+    // callers behave exactly like the batch path.
+    if let Some(family) = db_type.and_then(dbx_sql::sql::console_command_family_for_database) {
+        if let Some(command) =
+            db_type.and_then(|db| dbx_sql::console_command::parse_console_command_for_database(sql, db))
+        {
+            return match console_commands::execute_console_command(
+                state,
+                connection_id,
+                database,
+                schema,
+                command,
+                family,
+                // There is no batch context here; a lone `RUN` cannot rerun.
+                None,
+            )
+            .await
+            {
+                // Rewritten SQL (EXEC, SHOW USER, `\d`) goes back through this
+                // entry so object-cache invalidation and timing apply to it.
+                console_commands::ConsoleExecution::Sql(sql) => {
+                    Box::pin(execute_sql_statement_with_options_typed_with_outcome(
+                        state,
+                        connection_id,
+                        database,
+                        &sql,
+                        schema,
+                        cancel_token,
+                        options,
+                    ))
+                    .await
+                }
+                console_commands::ConsoleExecution::Result(result) => Ok((result, None)),
+                console_commands::ConsoleExecution::Stop(result) => Ok((result, None)),
+                console_commands::ConsoleExecution::Error(message) => Err(QueryExecutionError::Legacy(message)),
+            };
+        }
+    }
     let invalidate = crate::object_cache::sql_may_change_object_metadata(sql, db_type);
     let mut transaction = None;
     // Same contract as the multi-statement entry point: a single statement is
@@ -4709,12 +4752,35 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     let complete_sqlserver_agent_batch =
         is_sqlserver_agent && sqlserver_agent_batch::requires_complete_results(sql, &options);
     let split_db_type = connection_statement_split_database_type(state, connection_id).await;
-    let execution_plan =
-        query_execution_plan_with_compatibility(sql, split_db_type, is_sqlserver_agent, compatibility_mode.as_deref());
+    let execution_plan = query_execution_plan_with_compatibility_and_console(
+        sql,
+        split_db_type,
+        is_sqlserver_agent,
+        compatibility_mode.as_deref(),
+        options.console_commands,
+    );
     let continue_on_error = options.continue_on_error && !execution_plan.stop_on_error;
     let statements = execution_plan.statements;
     if statements.is_empty() {
         return Ok(vec![empty_query_result(0).into()]);
+    }
+
+    // Console client commands (SQL*Plus, psql) are client-side: they can never
+    // join a server transaction, so reject the combination up front instead of
+    // executing half the batch.
+    let console_command_family = split_db_type.and_then(dbx_sql::sql::console_command_family_for_database);
+    if options.use_transaction == Some(true)
+        && console_command_family.is_some()
+        && statements.iter().any(|statement| {
+            split_db_type
+                .is_some_and(|db| dbx_sql::console_command::parse_console_command_for_database(statement, db).is_some())
+        })
+    {
+        return Err(
+            "use_transaction cannot be combined with console client commands (DESC, EXEC, SET, PROMPT, \\d, ...): they execute client-side and cannot join a server transaction. Run the batch without use_transaction."
+                .to_string()
+                .into(),
+        );
     }
 
     // Check the transaction request before database-specific fast paths. Otherwise
@@ -4926,6 +4992,8 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         // therefore reads a bounded first page without retaining those cursors.
         let statement_options = options_for_sequential_statements(&options, statements.len(), db_type);
         let mut results = Vec::with_capacity(statements.len());
+        // Text of the last statement that actually executed, for `RUN` reruns.
+        let mut last_executed_statement: Option<String> = None;
         let mut duckdb_context_overridden = false;
         for (statement_index, stmt) in statements.iter().enumerate() {
             if is_canceled(&cancel_token) {
@@ -4937,6 +5005,89 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 ));
                 break;
             }
+            // Console client commands (SQL*Plus, psql) resolve client-side; EXEC,
+            // SHOW USER, `\d` and `\dt` rewrite to SQL that then runs through the
+            // normal statement path below.
+            let resolved_statement: String;
+            let effective_stmt: &str = match (console_command_family, split_db_type) {
+                (Some(family), Some(console_db_type)) => {
+                    match dbx_sql::console_command::parse_console_command_for_database(stmt, console_db_type) {
+                        None => stmt,
+                        Some(command) => {
+                            match console_commands::execute_console_command(
+                                state,
+                                connection_id,
+                                database,
+                                schema,
+                                command,
+                                family,
+                                last_executed_statement.as_deref(),
+                            )
+                            .await
+                            {
+                                console_commands::ConsoleExecution::Sql(sql) => {
+                                    resolved_statement = sql;
+                                    &resolved_statement
+                                }
+                                console_commands::ConsoleExecution::Result(result) => {
+                                    report_execute_multi_progress(
+                                        progress.as_ref(),
+                                        statement_index,
+                                        statements.len(),
+                                        &result,
+                                        true,
+                                        None,
+                                    );
+                                    results.push(
+                                        ExecuteMultiResult::success_with_index_and_optional_server_large_values(
+                                            result,
+                                            statement_index,
+                                            options.table_data_preview,
+                                        ),
+                                    );
+                                    continue;
+                                }
+                                console_commands::ConsoleExecution::Error(message) => {
+                                    let result = error_query_result(message.clone());
+                                    report_execute_multi_progress(
+                                        progress.as_ref(),
+                                        statement_index,
+                                        statements.len(),
+                                        &result,
+                                        false,
+                                        None,
+                                    );
+                                    results.push(ExecuteMultiResult::execution_error_with_backend(
+                                        result,
+                                        Some(statement_index),
+                                        QueryExecutionError::Legacy(message).into_backend_error(),
+                                    ));
+                                    continue;
+                                }
+                                console_commands::ConsoleExecution::Stop(result) => {
+                                    report_execute_multi_progress(
+                                        progress.as_ref(),
+                                        statement_index,
+                                        statements.len(),
+                                        &result,
+                                        true,
+                                        None,
+                                    );
+                                    results.push(
+                                        ExecuteMultiResult::success_with_index_and_optional_server_large_values(
+                                            result,
+                                            statement_index,
+                                            options.table_data_preview,
+                                        ),
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => stmt,
+            };
             let (stmt_database, stmt_schema) = if db_type == Some(DatabaseType::DuckDb) && duckdb_context_overridden {
                 ("", None)
             } else {
@@ -4947,7 +5098,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     state,
                     &pool_key,
                     stmt_database,
-                    stmt,
+                    effective_stmt,
                     stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
@@ -4958,7 +5109,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     state,
                     connection_id,
                     stmt_database,
-                    stmt,
+                    effective_stmt,
                     stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
@@ -4968,6 +5119,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             };
             match execution {
                 Ok(batch_results) => {
+                    last_executed_statement = Some(effective_stmt.to_string());
                     if db_type == Some(DatabaseType::DuckDb)
                         && db::duckdb_sql::statement_changes_duckdb_session_namespace(stmt)
                     {
@@ -4999,7 +5151,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     }
                 }
                 Err(error) => {
-                    let action = query_execution_error_action(db_type, stmt, &error);
+                    let action = query_execution_error_action(db_type, effective_stmt, &error);
                     let result = error_query_result(error.clone().into_legacy_string());
                     let backend_error = error.into_backend_error();
                     report_execute_multi_progress(
@@ -5029,7 +5181,6 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     }
     outcome
 }
-
 /// Split a batch script into the statements the core will execute, using the
 /// same dialect-aware splitter for every caller. SQL Server agent pools split on
 /// `GO` batch separators (`split_sql_batches`); everything else uses the
@@ -5053,13 +5204,36 @@ pub fn query_execution_plan_with_compatibility(
     preserve_sqlserver_batches: bool,
     compatibility_mode: Option<&str>,
 ) -> crate::sql::SqlExecutionPlan {
+    query_execution_plan_with_compatibility_and_console(
+        sql,
+        db_type,
+        preserve_sqlserver_batches,
+        compatibility_mode,
+        false,
+    )
+}
+
+pub fn query_execution_plan_with_compatibility_and_console(
+    sql: &str,
+    db_type: Option<DatabaseType>,
+    preserve_sqlserver_batches: bool,
+    compatibility_mode: Option<&str>,
+    console_commands: bool,
+) -> crate::sql::SqlExecutionPlan {
     if preserve_sqlserver_batches && db_type == Some(DatabaseType::SqlServer) {
         return crate::sql::SqlExecutionPlan { statements: split_sql_batches(sql), stop_on_error: false };
     }
 
     db_type.map_or_else(
         || crate::sql::SqlExecutionPlan { statements: split_sql_statements(sql), stop_on_error: false },
-        |db_type| crate::sql::sql_execution_plan_for_database_with_compatibility(sql, db_type, compatibility_mode),
+        |db_type| {
+            crate::sql::sql_execution_plan_for_database_with_compatibility_and_console(
+                sql,
+                db_type,
+                compatibility_mode,
+                console_commands,
+            )
+        },
     )
 }
 
@@ -17004,6 +17178,400 @@ for line in sys.stdin:
         });
 
         assert!(!mysql_error_is_syntax_error(&polardbx_non_parser_error));
+    }
+
+    mod console_command_integration_tests {
+        use super::*;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        /// Fake PostgreSQL wire server (same duplex pattern as the manual
+        /// transaction snapshot tests) that records every executed statement and
+        /// answers each with an empty completion. Console-command rewrites can
+        /// then be verified through the real driver path without a server.
+        struct RecordingConnect {
+            commands: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl deadpool_postgres::Connect for RecordingConnect {
+            fn connect(
+                &self,
+                config: &tokio_postgres::Config,
+            ) -> futures::future::BoxFuture<
+                '_,
+                Result<(tokio_postgres::Client, tokio::task::JoinHandle<()>), tokio_postgres::Error>,
+            > {
+                let mut config = config.clone();
+                config.user("test").ssl_mode(tokio_postgres::config::SslMode::Disable);
+                let commands = Arc::clone(&self.commands);
+                Box::pin(async move {
+                    let (client_socket, mut server_socket) = tokio::io::duplex(8192);
+                    tokio::spawn(async move {
+                        let startup_length = server_socket.read_u32().await.unwrap();
+                        let mut startup = vec![0; startup_length as usize - 4];
+                        server_socket.read_exact(&mut startup).await.unwrap();
+                        server_socket.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").await.unwrap();
+                        let mut statement = String::new();
+                        while let Ok(message_type) = server_socket.read_u8().await {
+                            let length = server_socket.read_u32().await.unwrap();
+                            let mut payload = vec![0; length as usize - 4];
+                            server_socket.read_exact(&mut payload).await.unwrap();
+                            let (response_type, response) = match message_type {
+                                b'P' => {
+                                    statement =
+                                        String::from_utf8(payload.split(|byte| *byte == 0).nth(1).unwrap().to_vec())
+                                            .unwrap();
+                                    (b'1', Vec::new())
+                                }
+                                b'B' => (b'2', Vec::new()),
+                                b'D' => {
+                                    if payload.first() == Some(&b'S') {
+                                        server_socket.write_all(b"t\0\0\0\x06\0\0").await.unwrap();
+                                    }
+                                    (b'n', Vec::new())
+                                }
+                                b'E' => {
+                                    commands.lock().unwrap().push(statement.clone());
+                                    let tag = if statement.starts_with("SELECT") { "SELECT 0" } else { "OK" };
+                                    (b'C', format!("{tag}\0").into_bytes())
+                                }
+                                b'S' => (b'Z', vec![b'I']),
+                                b'C' => (b'3', Vec::new()),
+                                b'X' => break,
+                                other => panic!("unexpected PostgreSQL message: {other}"),
+                            };
+                            server_socket.write_u8(response_type).await.unwrap();
+                            server_socket.write_u32((response.len() + 4) as u32).await.unwrap();
+                            server_socket.write_all(&response).await.unwrap();
+                        }
+                    });
+                    let (client, connection) = config.connect_raw(client_socket, tokio_postgres::NoTls).await?;
+                    let task = tokio::spawn(async move {
+                        let _ = connection.await;
+                    });
+                    Ok((client, task))
+                })
+            }
+        }
+
+        /// State with a Postgres connection whose pool is backed by the fake
+        /// server. `db_type` picks the console family: Postgres exercises the
+        /// psql rewrites through the driver; Oracle exercises the fully
+        /// client-side SQL*Plus commands, which never touch the pool.
+        async fn console_state(db_type: DatabaseType) -> (AppState, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
+            let directory = tempfile::tempdir().unwrap();
+            let state = AppState::new(
+                crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap(),
+            );
+            let config = test_connection_config(db_type);
+            state.configs.write().await.insert(config.id.clone(), config);
+            let commands = Arc::new(Mutex::new(Vec::new()));
+            let manager = deadpool_postgres::Manager::from_connect(
+                tokio_postgres::Config::new(),
+                RecordingConnect { commands: Arc::clone(&commands) },
+                deadpool_postgres::ManagerConfig::default(),
+            );
+            let pool = deadpool_postgres::Pool::builder(manager).max_size(1).build().unwrap();
+            state
+                .update_connection_pools(|connections| {
+                    connections.insert("conn-1".to_string(), PoolKind::Postgres(pool));
+                })
+                .await;
+            (state, commands, directory)
+        }
+
+        #[tokio::test]
+        async fn psql_console_commands_rewrite_to_catalog_sql_through_the_driver() {
+            let (state, commands, _directory) = console_state(DatabaseType::Postgres).await;
+            let results = execute_multi_core_with_options_for_client_and_progress_typed(
+                &state,
+                "conn-1",
+                "",
+                "\\timing on\n\\d emp\n\\dt t*\nSELECT 1;",
+                None,
+                None,
+                QueryExecutionOptions::default(),
+                None,
+            )
+            .await
+            .unwrap();
+
+            let recorded = commands.lock().unwrap().join(";\n");
+            assert!(recorded.contains("pg_attribute"), "describe rewrite missing: {recorded}");
+            assert!(recorded.contains("c.relname = 'emp'"), "describe rewrite missing: {recorded}");
+            assert!(recorded.contains("pg_class"), "list rewrite missing: {recorded}");
+            assert!(recorded.contains("LIKE 't%'"), "list pattern missing: {recorded}");
+            assert!(!recorded.contains("\\timing"), "ignorable controls must be blanked: {recorded}");
+            assert!(!recorded.contains("\\d "), "console commands must not reach the server: {recorded}");
+            // `\d emp`, `\dt t*` and `SELECT 1` each produced one result.
+            assert_eq!(results.len(), 3);
+            assert!(results.iter().all(|result| !result.execution_error), "{recorded}");
+        }
+
+        #[tokio::test]
+        async fn sqlplus_server_statements_keep_their_sql_semantics() {
+            let (state, commands, _directory) = console_state(DatabaseType::Oracle).await;
+            let results = execute_multi_core_with_options_for_client_and_progress_typed(
+                &state,
+                "conn-1",
+                "",
+                "SET CONSTRAINTS ALL DEFERRED;\nEXEC p(1); -- note\nSELECT 1;",
+                None,
+                None,
+                QueryExecutionOptions::default(),
+                None,
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(results.len(), 3);
+            assert!(results.iter().all(|result| !result.execution_error));
+            let recorded = commands.lock().unwrap();
+            assert!(recorded.iter().any(|sql| sql == "SET CONSTRAINTS ALL DEFERRED"), "{recorded:?}");
+            assert!(recorded.iter().any(|sql| sql == "BEGIN\np(1);\nEND; -- note"), "{recorded:?}");
+        }
+
+        #[tokio::test]
+        async fn sqlplus_client_side_commands_resolve_without_touching_the_pool() {
+            let (state, commands, _directory) = console_state(DatabaseType::Oracle).await;
+            let results = execute_multi_core_with_options_for_client_and_progress_typed(
+                &state,
+                "conn-1",
+                "",
+                "PROMPT step 1\nSET TIMING ON\nSPOOL out.txt\nRUN\nEXIT\nSELECT 1;",
+                None,
+                None,
+                QueryExecutionOptions { console_commands: true, ..Default::default() },
+                None,
+            )
+            .await
+            .unwrap();
+
+            // EXIT stops the batch, so the trailing SELECT never executes and
+            // nothing ever reaches the (fake) server.
+            assert_eq!(results.len(), 5);
+            let indexes = results.iter().map(|result| result.statement_index).collect::<Vec<_>>();
+            assert_eq!(indexes, vec![Some(0), Some(1), Some(2), Some(3), Some(4)]);
+            assert_eq!(results[0].result.columns, vec!["Message"]);
+            assert_eq!(results[0].result.rows[0][0], serde_json::json!("step 1"));
+            let set_text = results[1].result.rows[0][0].as_str().unwrap().to_string();
+            assert!(set_text.contains("SET TIMING ON"), "{set_text}");
+            let spool_text = results[2].result.rows[0][0].as_str().unwrap().to_string();
+            assert!(spool_text.contains("SPOOL") && spool_text.contains("not supported"), "{spool_text}");
+            // RUN without a previously executed statement is a reported error
+            // that does not abort the script.
+            assert!(results[3].execution_error);
+            assert!(results[3].result.rows[0][0].as_str().unwrap().contains("RUN"));
+            assert_eq!(results[4].result.columns, vec!["Message"]);
+            assert!(commands.lock().unwrap().is_empty(), "client-side commands must not reach the server");
+        }
+
+        #[tokio::test]
+        async fn disql_commands_share_dispatch_without_swallowing_native_set() {
+            let (state, commands, _directory) = console_state(DatabaseType::Dameng).await;
+            let results = execute_multi_core_with_options_for_client_and_progress_typed(
+                &state,
+                "conn-1",
+                "",
+                "PROMPT DM8\nSET TIMING ON\nSET SCHEMA DBX_TEST;\nEXEC p(1); -- note\nRUN\nSHOW USER\nEXIT\nSELECT 99;",
+                None,
+                None,
+                QueryExecutionOptions { console_commands: true, ..Default::default() },
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(results.len(), 7);
+            assert!(results.iter().all(|result| !result.execution_error));
+            assert_eq!(results[0].result.rows[0][0], "DM8");
+            let warning = results[1].result.rows[0][0].as_str().unwrap();
+            assert!(warning.contains("not implemented") && warning.contains("not applied"), "{warning}");
+            let recorded = commands.lock().unwrap();
+            assert!(recorded.iter().any(|sql| sql == "SET SCHEMA DBX_TEST"), "{recorded:?}");
+            assert_eq!(recorded.iter().filter(|sql| sql.as_str() == "BEGIN\np(1);\nEND; -- note").count(), 2);
+            assert!(recorded.iter().any(|sql| sql == "SELECT USER FROM DUAL"));
+            assert!(!recorded.iter().any(|sql| sql.contains("SELECT 99")));
+        }
+
+        #[tokio::test]
+        async fn disql_console_batches_keep_the_transaction_guard() {
+            let (state, commands, _directory) = console_state(DatabaseType::Dameng).await;
+            let error = execute_multi_core_with_options_for_client_and_progress_typed(
+                &state,
+                "conn-1",
+                "",
+                "PROMPT DM8\nSELECT 1;",
+                None,
+                None,
+                QueryExecutionOptions { use_transaction: Some(true), console_commands: true, ..Default::default() },
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(error.into_legacy_string().contains("use_transaction"));
+            assert!(commands.lock().unwrap().is_empty());
+        }
+
+        #[tokio::test]
+        async fn single_statement_entry_resolves_console_commands() {
+            let (state, _commands, _directory) = console_state(DatabaseType::Oracle).await;
+            let result = execute_sql_statement_with_options_typed(
+                &state,
+                "conn-1",
+                "",
+                "PROMPT solo",
+                None,
+                None,
+                QueryExecutionOptions::default(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.columns, vec!["Message"]);
+            assert_eq!(result.rows[0][0], serde_json::json!("solo"));
+
+            let error = execute_sql_statement_with_options_typed(
+                &state,
+                "conn-1",
+                "",
+                "RUN",
+                None,
+                None,
+                QueryExecutionOptions::default(),
+            )
+            .await
+            .unwrap_err();
+            assert!(error.into_legacy_string().contains("RUN"), "unexpected error");
+        }
+    }
+}
+
+#[cfg(test)]
+mod batch_observation_tests {
+    use super::*;
+
+    fn observing_bus() -> crate::observability::HostObservationBus {
+        let bus = crate::observability::HostObservationBus::new();
+        bus.interest().acquire("test", &[dbx_types::models::observability::OBSERVE_QUERIES_PERMISSION.to_string()]);
+        bus
+    }
+
+    fn progress(statement_index: usize, total: usize) -> ExecuteMultiProgress {
+        ExecuteMultiProgress {
+            statement_index,
+            completed: statement_index + 1,
+            total,
+            success: true,
+            execution_time_ms: 5,
+            affected_rows: 0,
+            error: None,
+        }
+    }
+
+    /// A batch that fails before the driver reports anything (read-only
+    /// rejection, pool start failure, cancel) must still close its execution,
+    /// otherwise observers keep a `query.started` open forever.
+    #[tokio::test]
+    async fn batch_terminal_is_published_when_no_statement_reported() {
+        let bus = observing_bus();
+        let mut receiver = bus.subscribe();
+        let observation = BatchObservation::start(
+            &bus,
+            "conn-1",
+            "db",
+            "insert into t values (1); delete from t",
+            Some("public"),
+            2,
+            Some("exec-1".into()),
+        );
+        observation.finish("error", 0, Some("read-only connection".into()));
+
+        let started = receiver.recv().await.expect("query.started");
+        assert_eq!(started.kind, KIND_QUERY_STARTED);
+        assert_eq!(started.payload["batch"], true);
+        assert_eq!(started.payload["scope"], "batch");
+        assert_eq!(started.payload["statementCount"], 2);
+        assert_eq!(started.payload["sql"], "insert into t values (1); delete from t");
+
+        let terminal = receiver.recv().await.expect("batch terminal");
+        assert_eq!(terminal.kind, KIND_QUERY_FINISHED);
+        assert_eq!(terminal.payload["batchComplete"], true);
+        assert_eq!(terminal.payload["scope"], "batch");
+        assert_eq!(terminal.payload["status"], "error");
+        assert_eq!(terminal.payload["completedStatements"], 0);
+        assert_eq!(terminal.payload["error"], "read-only connection");
+    }
+
+    #[tokio::test]
+    async fn batch_terminal_counts_reported_statements() {
+        let bus = observing_bus();
+        let mut receiver = bus.subscribe();
+        let observation = BatchObservation::start(&bus, "conn-1", "db", "select 1; select 2", None, 2, None);
+        let callback = observation.progress_callback(vec!["select 1".into(), "select 2".into()], None);
+        callback(progress(0, 2));
+        callback(progress(1, 2));
+        observation.finish("ok", 0, None);
+
+        let _started = receiver.recv().await.expect("query.started");
+        for index in 0..2 {
+            let statement = receiver.recv().await.expect("statement finished");
+            assert_eq!(statement.kind, KIND_QUERY_FINISHED);
+            assert_eq!(statement.payload["batch"], true);
+            assert_eq!(statement.payload["scope"], "statement");
+            assert_eq!(statement.payload["statementIndex"], index);
+            assert_eq!(statement.payload["status"], "ok");
+        }
+        let terminal = receiver.recv().await.expect("batch terminal");
+        assert_eq!(terminal.payload["batchComplete"], true);
+        assert_eq!(terminal.payload["status"], "ok");
+        assert_eq!(terminal.payload["completedStatements"], 2);
+        assert_eq!(terminal.payload["failedStatements"], 0);
+        assert!(terminal.payload.get("error").is_none());
+    }
+
+    /// MySQL connection acquisition returns `Ok` with one `execution_error`
+    /// result and never reaches the progress callback, so the outer `Result`
+    /// alone would report a failed batch as successful.
+    #[test]
+    fn batch_status_treats_execution_error_results_as_failure() {
+        let outcome = Ok(vec![ExecuteMultiResult::execution_error(error_query_result("connect failed".into()))]);
+        let (status, failed, error) = batch_terminal_status(&outcome, false);
+        assert_eq!(status, "error");
+        assert_eq!(failed, 1);
+        assert!(error.is_some());
+    }
+
+    /// A cancel delivered as an error (for example during the MySQL catalog
+    /// switch) must report `cancelled`; a plain error stays an error.
+    #[test]
+    fn batch_status_reports_cancelled_for_error_outcomes() {
+        let canceled: Result<Vec<ExecuteMultiResult>, QueryExecutionError> = Err(canceled_query_execution_error());
+        assert_eq!(batch_terminal_status(&canceled, false).0, "cancelled");
+
+        let failed: Result<Vec<ExecuteMultiResult>, QueryExecutionError> = Err("boom".to_string().into());
+        assert_eq!(batch_terminal_status(&failed, false).0, "error");
+
+        // A string-converted cancel is only visible through the token.
+        assert_eq!(batch_terminal_status(&failed, true).0, "cancelled");
+    }
+
+    #[test]
+    fn batch_status_reports_partial_failures_and_cancellation() {
+        let outcome = Ok(vec![
+            ExecuteMultiResult::success_with_index(error_query_result("ok".into()), 0),
+            ExecuteMultiResult::execution_error_with_index(error_query_result("syntax error".into()), 1),
+        ]);
+        let (status, failed, error) = batch_terminal_status(&outcome, false);
+        assert_eq!(status, "error");
+        assert_eq!(failed, 1);
+        assert!(error.is_some());
+
+        // Cancellation wins over statement errors, but the failed count is kept
+        // so consumers can still see that a statement had failed.
+        let (status, failed, _) = batch_terminal_status(&outcome, true);
+        assert_eq!(status, "cancelled");
+        assert_eq!(failed, 1);
+
+        let all_ok = Ok(vec![ExecuteMultiResult::success_with_index(error_query_result("ok".into()), 0)]);
+        assert_eq!(batch_terminal_status(&all_ok, false).0, "ok");
     }
 }
 

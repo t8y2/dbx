@@ -760,10 +760,16 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             // This copy option controls every namespace prefix, including
             // SQLite's main schema and external catalogs.
             if !options.include_database_name {
-                return data_grid_identifier(
-                    options.database_type,
+                return if options.database_type == Some(DatabaseType::SapHana) {
+                    crate::sql_dialect::quote_saphana_insert_identifier(&meta.table_name)
+                } else {
+                    data_grid_identifier(options.database_type, &meta.table_name, options.identifier_quote.as_deref())
+                };
+            }
+            if options.database_type == Some(DatabaseType::SapHana) {
+                return crate::sql_dialect::qualified_saphana_insert_table_name(
+                    meta.schema.as_deref(),
                     &meta.table_name,
-                    options.identifier_quote.as_deref(),
                 );
             }
             // MySQL-compatible engines can store the database in either field.
@@ -812,11 +818,16 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     let columns = insert_columns
         .iter()
         .map(|(_, index, _)| {
-            format_reference(data_grid_identifier(
-                options.database_type,
-                &options.columns[*index],
-                options.identifier_quote.as_deref(),
-            ))
+            let column = if options.database_type == Some(DatabaseType::SapHana) {
+                crate::sql_dialect::quote_saphana_insert_identifier(&options.columns[*index])
+            } else {
+                data_grid_identifier(
+                    options.database_type,
+                    &options.columns[*index],
+                    options.identifier_quote.as_deref(),
+                )
+            };
+            format_reference(column)
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -8111,7 +8122,29 @@ mod tests {
 
     #[test]
     fn copy_insert_statement_uses_one_statement_per_row_for_limited_dialects() {
-        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::SapHana] {
+        for (database_type, expected) in [
+            (
+                DatabaseType::Oracle,
+                concat!(
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n",
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');"
+                ),
+            ),
+            (
+                DatabaseType::OceanbaseOracle,
+                concat!(
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n",
+                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');"
+                ),
+            ),
+            (
+                DatabaseType::SapHana,
+                concat!(
+                    "INSERT INTO APP.USERS (ID, NAME) VALUES (1, 'Ada');\n",
+                    "INSERT INTO APP.USERS (ID, NAME) VALUES (2, 'Linus');"
+                ),
+            ),
+        ] {
             let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
@@ -8135,15 +8168,86 @@ mod tests {
                 spatial_values: None,
             });
 
-            assert_eq!(
-                statement.as_deref(),
-                Some(concat!(
-                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n",
-                    "INSERT INTO \"APP\".\"USERS\" (\"ID\", \"NAME\") VALUES (2, 'Linus');"
-                )),
-                "{database_type:?}"
-            );
+            assert_eq!(statement.as_deref(), Some(expected), "{database_type:?}");
         }
+    }
+
+    #[test]
+    fn saphana_copy_insert_omits_safe_quotes_and_preserves_unsafe_identifiers() {
+        let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::SapHana),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".to_string()),
+                table_name: "USERS".to_string(),
+                primary_keys: vec!["MANDT".to_string()],
+                columns: None,
+            }),
+            columns: vec![
+                "MANDT".to_string(),
+                "_SYS_COL".to_string(),
+                "AMT$1".to_string(),
+                "TAG#1".to_string(),
+                "MixedCase".to_string(),
+                "lower_col".to_string(),
+                "ORDER".to_string(),
+                "/BIC/COL".to_string(),
+                "A\"B".to_string(),
+            ],
+            column_types: None,
+            source_columns: None,
+            rows: vec![vec![
+                json!("100"),
+                json!(1),
+                json!(2),
+                json!(3),
+                json!("a"),
+                json!("b"),
+                json!("c"),
+                json!("d"),
+                json!("e"),
+            ]],
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: false,
+            include_database_name: true,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+
+        assert_eq!(
+            statement.as_deref(),
+            Some(
+                "INSERT INTO APP.USERS (MANDT, _SYS_COL, AMT$1, TAG#1, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 1, 2, 3, 'a', 'b', 'c', 'd', 'e');"
+            )
+        );
+
+        let unqualified = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::SapHana),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".to_string()),
+                table_name: "MixedTable".to_string(),
+                primary_keys: vec![],
+                columns: None,
+            }),
+            columns: vec!["MANDT".to_string()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![vec![json!("100")]],
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+
+        assert_eq!(unqualified.as_deref(), Some("INSERT INTO \"MixedTable\" (MANDT) VALUES ('100');"));
     }
 
     fn sqlserver_identity_copy_insert_options(

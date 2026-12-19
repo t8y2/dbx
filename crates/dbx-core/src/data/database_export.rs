@@ -2224,6 +2224,8 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         .map(|(_, column, _)| {
             if insert_dialect == SqlInsertDialect::Standard {
                 standard_export_identifier(options.database_type, column, options.identifier_quote.as_deref())
+            } else if options.database_type == Some(DatabaseType::SapHana) {
+                crate::sql_dialect::quote_saphana_insert_identifier(column)
             } else {
                 crate::sql_dialect::quote_table_data_identifier(
                     options.database_type,
@@ -2753,6 +2755,15 @@ fn export_qualified_table_name(
             .filter(|schema| !schema.is_empty())
             .map(|schema| format!("{}.{}", standard_export_identifier(database_type, schema, identifier_quote), table))
             .unwrap_or(table));
+    }
+    if database_type == Some(DatabaseType::SapHana) {
+        if let Some(name) = qualified_name.filter(|name| !name.trim().is_empty()) {
+            return Ok(crate::sql_dialect::unquote_optional_saphana_qualified_name(name));
+        }
+        let table_name = table_name
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| "tableName is required when qualifiedTableName is not provided".to_string())?;
+        return Ok(crate::sql_dialect::qualified_saphana_insert_table_name(schema, table_name));
     }
     if let Some(name) = qualified_name.filter(|name| !name.trim().is_empty()) {
         return Ok(name.to_string());
@@ -13519,5 +13530,68 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         })
         .unwrap();
         assert_eq!(statements, vec!["INSERT INTO `audit-schema`.`events` (`id`, `event_type`) VALUES (1, 'login');"]);
+    }
+
+    #[test]
+    fn saphana_source_dialect_export_insert_omits_safe_quotes_while_standard_keeps_ansi_quotes() {
+        let base_options = || BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::SapHana),
+            identifier_quote: None,
+            schema: Some("APP".to_string()),
+            table_name: Some("USERS".to_string()),
+            qualified_table_name: None,
+            columns: vec![
+                "MANDT".to_string(),
+                "ID".to_string(),
+                "MixedCase".to_string(),
+                "lower_col".to_string(),
+                "ORDER".to_string(),
+                "/BIC/COL".to_string(),
+                "A\"B".to_string(),
+            ],
+            column_types: vec![None; 7],
+            column_extras: vec![None; 7],
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![
+                vec![json!("100"), json!(1), json!("Ada"), json!("a"), json!("o"), json!("s"), json!("q")],
+                vec![json!("100"), json!(2), json!("Linus"), json!("b"), json!("p"), json!("t"), json!("r")],
+            ],
+            batch_size: Some(100),
+            preserve_original_language: false,
+        };
+
+        let source_statements =
+            build_export_insert_statements_excluding_with_dialect(base_options(), &[], SqlInsertDialect::Source)
+                .unwrap();
+        assert_eq!(
+            source_statements,
+            vec![
+                "INSERT INTO APP.USERS (MANDT, ID, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 1, 'Ada', 'a', 'o', 's', 'q');",
+                "INSERT INTO APP.USERS (MANDT, ID, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 2, 'Linus', 'b', 'p', 't', 'r');",
+            ]
+        );
+
+        let mut pre_qualified = base_options();
+        pre_qualified.qualified_table_name = Some("\"APP\".\"MixedTable\"".to_string());
+        let pre_qualified_statements =
+            build_export_insert_statements_excluding_with_dialect(pre_qualified, &[], SqlInsertDialect::Source)
+                .unwrap();
+        assert_eq!(
+            pre_qualified_statements[0],
+            "INSERT INTO APP.\"MixedTable\" (MANDT, ID, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 1, 'Ada', 'a', 'o', 's', 'q');"
+        );
+
+        let standard_statements =
+            build_export_insert_statements_excluding_with_dialect(base_options(), &[], SqlInsertDialect::Standard)
+                .unwrap();
+        assert_eq!(
+            standard_statements,
+            vec![concat!(
+                "INSERT INTO \"APP\".\"USERS\" (\"MANDT\", \"ID\", \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES\n",
+                "('100', 1, 'Ada', 'a', 'o', 's', 'q'),\n",
+                "('100', 2, 'Linus', 'b', 'p', 't', 'r');"
+            )]
+        );
     }
 }

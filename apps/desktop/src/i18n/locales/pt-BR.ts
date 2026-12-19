@@ -4113,6 +4113,10 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Usar REPLACE INTO (substitui o registro original em caso de conflito de chave)",
     filterBuilderLikePattern: "Corresponde ao padrão LIKE",
     filterBuilderNotLikePattern: "Não corresponde ao padrão LIKE",
+    postgresTablePrivileges: "Privilégios da tabela",
+    postgresTablePrivilegesChooseRole: "Selecionar função",
+    postgresTablePrivilegesDirect: "Concessões diretas visíveis",
+    postgresTablePrivilegesReview: "Confirme as alterações de privilégios que serão aplicadas à tabela atual.",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

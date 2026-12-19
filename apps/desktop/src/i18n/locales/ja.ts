@@ -4287,6 +4287,10 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "REPLACE INTO を使用（キー衝突時に元のレコードを置換）",
     filterBuilderLikePattern: "LIKE パターンに一致",
     filterBuilderNotLikePattern: "LIKE パターンに一致しない",
+    postgresTablePrivileges: "テーブル権限",
+    postgresTablePrivilegesChooseRole: "ロールを選択",
+    postgresTablePrivilegesDirect: "表示される直接付与",
+    postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

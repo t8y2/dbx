@@ -4065,6 +4065,10 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Использовать REPLACE INTO (заменять исходную запись при конфликте ключа)",
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
+    postgresTablePrivileges: "Привилегии таблицы",
+    postgresTablePrivilegesChooseRole: "Выберите роль",
+    postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
+    postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

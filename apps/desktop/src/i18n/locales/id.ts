@@ -3274,6 +3274,10 @@ export default withEnglishFallback({
     truncatedHint: "Hasil dipotong setelah memuat {count} baris. Gunakan paginasi footer untuk menelusuri data yang dimuat; mengekspor hasil penuh akan menjalankan ulang kueri database.",
     victoriaMetricsTruncatedHint: "Hasil melebihi batas pemuatan, sehingga hanya {count} baris pertama yang dimuat. Baris per halaman hanya memaginasi data yang dimuat; persempit rentang waktu atau tambahkan filter untuk mendapatkan hasil lengkap.",
     cut: "Potong",
+    postgresTablePrivileges: "Hak akses tabel",
+    postgresTablePrivilegesChooseRole: "Pilih peran",
+    postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
+    postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

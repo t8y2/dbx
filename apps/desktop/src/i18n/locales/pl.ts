@@ -3329,6 +3329,10 @@ export default withEnglishFallback({
     truncatedHint: "Wyniki zostały obcięte po wczytaniu {count} wierszy. Użyj stronicowania w stopce, aby przeglądać załadowane dane; wyeksportowanie pełnego wyniku uruchomi zapytanie ponownie.",
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",
+    postgresTablePrivileges: "Uprawnienia tabeli",
+    postgresTablePrivilegesChooseRole: "Wybierz rolę",
+    postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
+    postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

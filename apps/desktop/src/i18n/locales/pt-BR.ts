@@ -9307,6 +9307,7 @@ export default withEnglishFallback({
     warnings: "Avisos",
   },
   diff: {
+    findInResults: "Buscar nomes de objetos, colunas ou comentários",
     additionalSchemas: "Comparar também estes esquemas",
     additionalSchemasHint: "Cada um é comparado com o esquema de mesmo nome no destino e depois revisado e implantado separadamente.",
     schemaResults: "Resultados por esquema",

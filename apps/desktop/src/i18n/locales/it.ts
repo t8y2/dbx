@@ -8945,6 +8945,7 @@ export default withEnglishFallback({
     mysqlDisableAutocommitHint: "Accelera le scritture in blocco. Al termine dell'esecuzione, DBX esegue il commit delle modifiche non ancora sottoposte a commit. Le istruzioni DDL e COMMIT nel file potrebbero comunque eseguire il commit in anticipo.",
   },
   diff: {
+    findInResults: "Cerca nomi di oggetti, colonne o commenti",
     additionalSchemas: "Confronta anche questi schemi",
     additionalSchemasHint: "Ognuno viene confrontato con lo schema omonimo sulla destinazione, poi rivisto e distribuito separatamente.",
     schemaResults: "Risultati per schema",

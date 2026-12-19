@@ -9081,6 +9081,7 @@ export default withEnglishFallback({
     changeConnectionCapacity: "저장하면 {count}개 파일의 데이터 소스 기록 상한을 초과하게 됩니다. 데이터 소스에 아직 연결되지 않은 파일을 줄여 주세요.",
   },
   diff: {
+    findInResults: "개체 이름, 열 이름 또는 주석 찾기",
     additionalSchemas: "다음 스키마도 비교",
     additionalSchemasHint: "각 스키마는 대상의 같은 이름 스키마와 비교한 뒤 개별적으로 검토하고 배포합니다.",
     schemaResults: "스키마별 결과",

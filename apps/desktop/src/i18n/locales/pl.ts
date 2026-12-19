@@ -8331,6 +8331,7 @@ export default withEnglishFallback({
     warnings: "Ostrzeżenia",
   },
   diff: {
+    findInResults: "Szukaj nazw obiektów, kolumn lub komentarzy",
     additionalSchemas: "Porównaj także te schematy",
     additionalSchemasHint: "Każdy jest porównywany ze schematem o tej samej nazwie w celu, a następnie sprawdzany i wdrażany osobno.",
     schemaResults: "Wyniki schematów",

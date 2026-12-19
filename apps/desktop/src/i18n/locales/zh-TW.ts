@@ -5136,6 +5136,15 @@ export default withEnglishFallback({
     testErrorServer: "伺服器端傳回了錯誤狀態碼（多為 5xx），通常來自自建閘道或代理——請檢查閘道是否正常轉發、是否傳回了錯誤頁面，以及後端服務是否可用。",
     schemaRefreshFailed: "重新整理 schema 失敗，已顯示上一次的結果。",
   },
+  sqlServerReplicaHealth: {
+    title: "Always On 複本健康狀態",
+    unsupported: "此執行個體未啟用或不支援 Always On 可用性群組。",
+    permission: "目前帳號沒有讀取此執行個體複本健康狀態的權限。",
+    empty: "目前連線沒有可見的可用性群組。",
+    partial: "目前連線無法像主要複本一樣查看所有複本的完整狀態。",
+    limited: "只顯示前 5,000 列。",
+    columns: { group: "可用性群組", primary: "主要複本", replica: "複本", role: "角色", connected: "連線狀態", database: "資料庫", synchronization: "同步狀態", health: "健康狀態", sendQueue: "記錄傳送 (KiB)", redoQueue: "重做 (KiB)" },
+  },
   contextMenu: {
     splitTab: "分割",
     batchCloseTabs: "批次關閉",

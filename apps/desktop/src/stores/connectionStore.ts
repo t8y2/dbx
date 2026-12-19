@@ -1,3 +1,4 @@
+import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
 import type { SqlFilePreview } from "@/lib/backend/api";
@@ -12739,6 +12740,8 @@ export const useConnectionStore = defineStore("connection", () => {
     return path.replace(/[^\\/]+$/, credentialsFile);
   }
 
+  const { pick: pickImportFiles } = createBrowserFilePicker();
+
   async function readDbeaverImportFile(): Promise<{ content: string; encrypted: boolean } | null> {
     let dataSources: string;
     let credentialsBase64 = "";
@@ -12759,21 +12762,8 @@ export const useConnectionStore = defineStore("connection", () => {
         credentialsBase64 = "";
       }
     } else {
-      const files = await new Promise<FileList>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".json";
-        input.multiple = true;
-        input.onchange = () => {
-          if (!input.files?.length) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          resolve(input.files);
-        };
-        input.click();
-      });
-      const fileList = Array.from(files);
+      const fileList = await pickImportFiles(".json", true);
+      if (!fileList.length) return null;
       const dataSourcesFile = fileList.find((file) => /^data-sources.*\.json$/i.test(file.name)) || fileList.find((file) => !/^credentials-config.*\.json$/i.test(file.name));
       const credentialsFile = fileList.find((file) => /^credentials-config.*\.json$/i.test(file.name));
       if (!dataSourcesFile) throw new Error("Select DBeaver data-sources.json");
@@ -12838,21 +12828,8 @@ export const useConnectionStore = defineStore("connection", () => {
         }
       }
     } else {
-      const files = await new Promise<FileList>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".xml";
-        input.multiple = true;
-        input.onchange = () => {
-          if (!input.files?.length) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          resolve(input.files);
-        };
-        input.click();
-      });
-      const fileList = Array.from(files);
+      const fileList = await pickImportFiles(".xml", true);
+      if (!fileList.length) return null;
       const dsFile = fileList.find((f) => /^dataSources\.xml$/i.test(f.name));
       const localFile = fileList.find((f) => /^dataSources\.local\.xml$/i.test(f.name));
       const forestFile = fileList.find((f) => /^db-forest-config\.xml$/i.test(f.name));
@@ -12889,25 +12866,10 @@ export const useConnectionStore = defineStore("connection", () => {
       // regardless of UTF-8 BOM or UTF-16 encoding.
       bytes = await readFile(fileName);
     } else {
-      const picked = await new Promise<{ bytes: Uint8Array; name: string }>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".zip,.xml";
-        input.onchange = () => {
-          const file = input.files?.[0];
-          if (!file) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          file
-            .arrayBuffer()
-            .then((buffer) => resolve({ bytes: new Uint8Array(buffer), name: file.name }))
-            .catch(reject);
-        };
-        input.click();
-      });
-      bytes = picked.bytes;
-      fileName = picked.name;
+      const [file] = await pickImportFiles(".zip,.xml");
+      if (!file) return null;
+      bytes = new Uint8Array(await file.arrayBuffer());
+      fileName = file.name;
     }
 
     const isZipMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
@@ -12944,24 +12906,10 @@ export const useConnectionStore = defineStore("connection", () => {
       // readTextFile would reject as invalid UTF-8.
       content = decodeImportFileText(await readFile(path as string));
     } else {
+      const [file] = await pickImportFiles(source === "another-redis" ? ".ano" : source === "navicat" ? ".ncx,.xml" : ".json");
+      if (!file) return null;
       const { decodeImportFileText } = await import("@/lib/common/decodeText");
-      content = await new Promise<string>((resolve, reject) => {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = source === "another-redis" ? ".ano" : source === "navicat" ? ".ncx,.xml" : ".json";
-        input.onchange = () => {
-          const file = input.files?.[0];
-          if (!file) {
-            reject(new Error("No file selected"));
-            return;
-          }
-          file
-            .arrayBuffer()
-            .then((buffer) => resolve(decodeImportFileText(buffer)))
-            .catch(reject);
-        };
-        input.click();
-      });
+      content = decodeImportFileText(await file.arrayBuffer());
     }
 
     if (source === "rdm") return { content: JSON.stringify({ format: "rdm-import", content }), encrypted: false };

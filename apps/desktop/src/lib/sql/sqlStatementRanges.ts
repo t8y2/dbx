@@ -1585,12 +1585,8 @@ function isInsertUpsertActionContinuation(sql: string, statementFrom: number, li
       // two words. Check the original tokens before suppressing a boundary.
       if (skipSqlTrivia(sql, ends[index - 1], ends[index], databaseType, parameterOptions) !== ends[index] - words[index].length) continue;
       const target = skipSqlTrivia(sql, ends[index], sql.length, databaseType, parameterOptions);
-      if (
-        sql[target] !== "(" &&
-        !startsWithSqlWords(sql, target, ["ON", "CONSTRAINT"], databaseType, parameterOptions) &&
-        !startsWithSqlWords(sql, target, ["DO", "NOTHING"], databaseType, parameterOptions) &&
-        !startsWithSqlWords(sql, target, ["DO", "UPDATE"], databaseType, parameterOptions)
-      ) continue;
+      if (sql[target] !== "(" && !startsWithSqlWords(sql, target, ["ON", "CONSTRAINT"], databaseType, parameterOptions) && !startsWithSqlWords(sql, target, ["DO", "NOTHING"], databaseType, parameterOptions) && !startsWithSqlWords(sql, target, ["DO", "UPDATE"], databaseType, parameterOptions))
+        continue;
       markerIndex = index;
       break;
     }

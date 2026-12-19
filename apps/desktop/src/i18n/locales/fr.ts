@@ -4031,6 +4031,7 @@ export default withEnglishFallback({
     warnIncompleteExport: "Avertir des exports incomplets",
     filterBuilderLikePattern: "Correspond au motif LIKE",
     filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
+    queryCanceled: "Requête annulée",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

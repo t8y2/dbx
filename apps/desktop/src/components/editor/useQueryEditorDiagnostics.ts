@@ -64,7 +64,7 @@ interface QueryEditorDiagnosticMetadata {
   usesOracleSessionCompletionColumns: (schema?: string | null) => boolean;
   findExactSemanticDiagnosticTable: (table: SqlTableReference, scope?: CompletionMetadataScope) => Promise<SqlCompletionTable | null>;
   completionCacheKey: (table: SqlTableReference, scope?: CompletionMetadataScope) => string;
-  ensureColumnsForTable: (table: SqlTableReference, reference: undefined, scope?: CompletionMetadataScope) => Promise<boolean>;
+  ensureColumnsForTable: (table: SqlTableReference, reference: undefined, scope?: CompletionMetadataScope) => Promise<SqlCompletionColumn[]>;
   isMissingTableMetadataError: (error: unknown) => boolean;
 }
 

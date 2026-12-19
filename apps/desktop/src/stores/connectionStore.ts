@@ -1,10 +1,11 @@
+import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
-import { ref, computed, watch, markRaw, reactive } from "vue";
+import { ref, computed, watch, markRaw, reactive, toRaw } from "vue";
 import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
@@ -690,6 +691,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const completionColumnPrefixIndex = new Map<string, { touched: number; columns: SqlCompletionColumn[]; complete: boolean }>();
   const completionForeignKeyIndex = new Map<string, { touched: number; foreignKeys: SqlCompletionForeignKey[] }>();
   const completionInFlight = new Map<string, Promise<unknown>>();
+  const editorCompletionCaches = createEditorCompletionCachePool();
   const completionCacheRevisions = ref<Record<string, number>>({});
   const completionMetadataLimiter = new MetadataTaskLimiter(COMPLETION_METADATA_CONCURRENCY, (event) => {
     console.debug("[DBX][completion-metadata:limit]", event);
@@ -5292,6 +5294,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function bumpCompletionCacheRevision(connectionId: string, database?: string) {
+    editorCompletionCaches.invalidate(connectionId, database);
     const key = database == null ? connectionId : `${connectionId}:${database}`;
     completionCacheRevisions.value[key] = (completionCacheRevisions.value[key] ?? 0) + 1;
   }
@@ -9645,11 +9648,14 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
       const querySchema = metadataQuerySchema(connectionId, database, schema);
+      const revision = completionCacheRevision(connectionId, database);
       const fkeys = await api.listForeignKeys(connectionId, database, querySchema, table, catalog);
-      const cacheKey = `${connectionId}:${database}:${schema || ""}:${table}`;
-      completionForeignKeysCache.value[cacheKey] = fkeys;
-      evictOldestCacheEntries(completionForeignKeysCache.value, COMPLETION_CACHE_MAX);
-      indexCompletionForeignKeys(connectionId, database, table, schema, sqlCompletionForeignKeys(fkeys));
+      if (revision === completionCacheRevision(connectionId, database)) {
+        const cacheKey = completionForeignKeysKey(connectionId, database, table, schema, catalog);
+        completionForeignKeysCache.value[cacheKey] = fkeys;
+        evictOldestCacheEntries(completionForeignKeysCache.value, COMPLETION_CACHE_MAX);
+        indexCompletionForeignKeys(connectionId, database, table, schema, sqlCompletionForeignKeys(fkeys), catalog);
+      }
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
@@ -10332,8 +10338,8 @@ export const useConnectionStore = defineStore("connection", () => {
     return `${completionColumnsKey(connectionId, database, table, schema, catalog, context)}:prefix:${prefix.trim().toLowerCase()}`;
   }
 
-  function completionForeignKeysKey(connectionId: string, database: string, table: string, schema?: string): string {
-    return `${completionScopeKey(connectionId, database, schema)}:${table.toLowerCase()}:fkeys`;
+  function completionForeignKeysKey(connectionId: string, database: string, table: string, schema?: string, catalog?: string): string {
+    return `${connectionId}:${database}:${catalog ?? ""}:${schema ?? ""}:${table}:fkeys`;
   }
 
   function completionTableCacheKeyMatches(key: string, connectionId: string, database: string, tableName: string, schema?: string, catalog?: string): boolean {
@@ -10833,12 +10839,6 @@ export const useConnectionStore = defineStore("connection", () => {
       .filter(Boolean);
   }
 
-  function completionNameAcronym(name: string): string {
-    return completionNameSegments(name)
-      .map((segment) => segment[0])
-      .join("");
-  }
-
   function orderedSubsequenceScore(text: string, filter: string): number {
     let index = 0;
     let gaps = 0;
@@ -10857,7 +10857,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (text.startsWith(normalized)) return 7_500 - text.length;
     const segments = completionNameSegments(text);
     if (segments.some((segment) => segment.startsWith(normalized))) return 7_200 - text.length;
-    const acronym = completionNameAcronym(text);
+    const acronym = segments.map((segment) => segment[0]).join("");
     if (acronym === normalized) return 7_100 - text.length;
     if (acronym.startsWith(normalized)) return 6_900 - text.length;
     // DataGrip-style pinyin initials for Han names, e.g. "zzj" → 总租金,
@@ -10950,8 +10950,8 @@ export const useConnectionStore = defineStore("connection", () => {
     }));
   }
 
-  function indexCompletionForeignKeys(connectionId: string, database: string, table: string, schema: string | undefined, foreignKeys: SqlCompletionForeignKey[]) {
-    touchCompletionIndex(completionForeignKeyIndex, completionForeignKeysKey(connectionId, database, table, schema), {
+  function indexCompletionForeignKeys(connectionId: string, database: string, table: string, schema: string | undefined, foreignKeys: SqlCompletionForeignKey[], catalog?: string) {
+    touchCompletionIndex(completionForeignKeyIndex, completionForeignKeysKey(connectionId, database, table, schema, catalog), {
       foreignKeys,
     });
   }
@@ -10978,15 +10978,19 @@ export const useConnectionStore = defineStore("connection", () => {
       const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
       indexedTables = scopes.flatMap((entry) => entry.tables);
     }
-    const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog, { matchAnyDatabase });
-    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, schema);
+    // This synchronous snapshot is consumed by an editor event. Tracking
+    // every property in a large tree would retain a dependency per field.
+    const treeTables = completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase });
+    return rankCompletionTables(indexedTables.length ? indexedTables.concat(treeTables) : treeTables, filter, limit ?? 200, schema);
   }
 
   function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
-    const ranked = tables
-      .map((table) => ({ table, score: tableMatchScore(table, filter, schema) }))
-      .filter((entry) => entry.score >= 0)
-      .sort((a, b) => b.score - a.score || a.table.name.localeCompare(b.table.name));
+    const ranked: Array<{ table: SqlCompletionTable; score: number }> = [];
+    for (const table of tables) {
+      const score = tableMatchScore(table, filter, schema);
+      if (score >= 0) ranked.push({ table, score });
+    }
+    ranked.sort((a, b) => b.score - a.score || a.table.name.localeCompare(b.table.name));
     return dedupeCompletionTables(ranked.map((entry) => entry.table)).slice(0, limit);
   }
 
@@ -11064,8 +11068,8 @@ export const useConnectionStore = defineStore("connection", () => {
     return completionColumnPrefixEntry(connectionId, database, table, schema, prefix, catalog, context)?.columns ?? [];
   }
 
-  function lookupLocalCompletionForeignKeys(connectionId: string, database: string, table: string, schema?: string): SqlCompletionForeignKey[] {
-    return completionForeignKeyIndex.get(completionForeignKeysKey(connectionId, database, table, schema))?.foreignKeys ?? [];
+  function lookupLocalCompletionForeignKeys(connectionId: string, database: string, table: string, schema?: string, catalog?: string): SqlCompletionForeignKey[] {
+    return completionForeignKeyIndex.get(completionForeignKeysKey(connectionId, database, table, schema, catalog))?.foreignKeys ?? [];
   }
 
   async function listCompletionColumnsByPrefix(connectionId: string, database: string, table: string, schema: string | undefined, prefix: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): Promise<SqlCompletionColumn[]> {
@@ -11480,8 +11484,8 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     const requestRevision = completionCacheRevision(connectionId, database);
 
-    return withCompletionInFlight(
-      `${cacheKey}:tables`,
+    const result = await withCompletionInFlight(
+      `${cacheKey}:tables:${requestRevision}`,
       async () => {
         if (options.allowConnection === false) {
           if (!connectedIds.value.has(connectionId)) return lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
@@ -11542,7 +11546,7 @@ export const useConnectionStore = defineStore("connection", () => {
               }
             }
             const limitedTables = limit ? dedupeCompletionTables(results).slice(0, limit) : results;
-            if (requestRevision !== completionCacheRevision(connectionId, database)) return listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
+            if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
             completionTablesCache.value[cacheKey] = limitedTables;
             indexCompletionTables(connectionId, database, undefined, limitedTables, catalog);
             evictOldestCacheEntries(completionTablesCache.value, COMPLETION_CACHE_MAX);
@@ -11556,7 +11560,7 @@ export const useConnectionStore = defineStore("connection", () => {
           } else {
             scopedTables = lookupLocalCompletionTables(connectionId, database, normalizedFilter, limit, undefined, catalog);
           }
-          if (requestRevision !== completionCacheRevision(connectionId, database)) return listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
+          if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
           completionTablesCache.value[cacheKey] = scopedTables;
           indexCompletionTables(connectionId, database, undefined, completionTablesCache.value[cacheKey], catalog);
           evictOldestCacheEntries(completionTablesCache.value, COMPLETION_CACHE_MAX);
@@ -11582,7 +11586,7 @@ export const useConnectionStore = defineStore("connection", () => {
         if (tables.length === 0 && relaxedFilter) {
           tables = await listCompletionTableMetadata(connectionId, database, querySchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
         }
-        if (requestRevision !== completionCacheRevision(connectionId, database)) return listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
+        if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
         const broadMatches = tableInfosToCompletionTables(tables, undefined, catalog);
         const matches = leadingMatches.length > 0 ? dedupeCompletionTables([...leadingMatches, ...broadMatches]) : broadMatches;
         completionTablesCache.value[cacheKey] = limit ? matches.slice(0, limit) : matches;
@@ -11592,6 +11596,9 @@ export const useConnectionStore = defineStore("connection", () => {
       },
       { scope: completionLimiterScope(connectionId, database), kind: "tables" },
     );
+    // Retry outside the limiter and the in-flight promise. A table-only
+    // invalidation can change the revision while the listing is still queued.
+    return result ?? listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
   }
 
   function relaxedCompletionTableFilter(filter: string): string | undefined {
@@ -11798,6 +11805,11 @@ export const useConnectionStore = defineStore("connection", () => {
     return { table: context?.tableQuoted === false ? table.toUpperCase() : table, schema: owner };
   }
 
+  // Concurrent callers await one raw load. Reuse its projection too without
+  // retaining any raw entries after eviction or a metadata refresh.
+  const projectedColumns = new WeakMap<ColumnInfo[], { table: string; schema?: string; columns: SqlCompletionColumn[] }>();
+  const projectedForeignKeys = new WeakMap<ForeignKeyInfo[], SqlCompletionForeignKey[]>();
+
   async function listCompletionColumns(
     connectionId: string,
     database: string,
@@ -11892,7 +11904,13 @@ export const useConnectionStore = defineStore("connection", () => {
       }
     }
 
-    const columns = completionColumnsCache.value[cacheKey].map((column) => ({
+    const raw = completionColumnsCache.value[cacheKey];
+    const projection = projectedColumns.get(raw);
+    if (projection && projection.table === completionTable && projection.schema === completionSchema) {
+      if (!usesCurrentSchema) indexCompletionColumns(connectionId, database, completionTable, completionSchema, projection.columns, catalog, context);
+      return projection.columns;
+    }
+    const columns = raw.map((column) => ({
       name: column.name,
       table: completionTable,
       schema: completionSchema,
@@ -11900,26 +11918,27 @@ export const useConnectionStore = defineStore("connection", () => {
       isNullable: column.is_nullable,
       comment: column.comment,
     }));
+    projectedColumns.set(raw, { table: completionTable, schema: completionSchema, columns });
     if (!usesCurrentSchema) indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, context);
     return columns;
   }
 
-  async function listCompletionForeignKeys(connectionId: string, database: string, table: string, schema?: string): Promise<SqlCompletionForeignKey[]> {
+  async function listCompletionForeignKeys(connectionId: string, database: string, table: string, schema?: string, catalog?: string): Promise<SqlCompletionForeignKey[]> {
     if (isSchemaAwareDatabase(connectionId) && !connectionUsesDatabaseObjectTreeMode(getConfig(connectionId)) && !schema) {
       return [];
     }
     const metadataCapabilities = getTableMetadataCapabilities(effectiveDatabaseTypeForConnection(getConfig(connectionId)));
     if (!metadataCapabilities.foreignKeys) return [];
 
-    const cacheKey = `${connectionId}:${database}:${schema || ""}:${table}`;
+    const cacheKey = completionForeignKeysKey(connectionId, database, table, schema, catalog);
     if (!completionForeignKeysCache.value[cacheKey]) {
       const requestRevision = completionCacheRevision(connectionId, database);
       await withCompletionInFlight(
-        `${cacheKey}:fkeys`,
+        `${cacheKey}:${requestRevision}`,
         async () => {
           await ensureConnected(connectionId);
           const querySchema = metadataQuerySchema(connectionId, database, schema);
-          const foreignKeys = await api.listForeignKeys(connectionId, database, querySchema, table);
+          const foreignKeys = await api.listForeignKeys(connectionId, database, querySchema, table, catalog);
           if (requestRevision !== completionCacheRevision(connectionId, database)) return;
           completionForeignKeysCache.value[cacheKey] = foreignKeys;
           evictOldestCacheEntries(completionForeignKeysCache.value, COMPLETION_CACHE_MAX);
@@ -11927,10 +11946,13 @@ export const useConnectionStore = defineStore("connection", () => {
         { scope: completionLimiterScope(connectionId, database), kind: "foreignKeys" },
       );
     }
-    if (!completionForeignKeysCache.value[cacheKey]) return listCompletionForeignKeys(connectionId, database, table, schema);
+    if (!completionForeignKeysCache.value[cacheKey]) return listCompletionForeignKeys(connectionId, database, table, schema, catalog);
 
-    const foreignKeys = sqlCompletionForeignKeys(completionForeignKeysCache.value[cacheKey]);
-    indexCompletionForeignKeys(connectionId, database, table, schema, foreignKeys);
+    const raw = completionForeignKeysCache.value[cacheKey];
+    const previous = projectedForeignKeys.get(raw);
+    const foreignKeys = previous ?? sqlCompletionForeignKeys(raw);
+    if (!previous) projectedForeignKeys.set(raw, foreignKeys);
+    indexCompletionForeignKeys(connectionId, database, table, schema, foreignKeys, catalog);
     return foreignKeys;
   }
 
@@ -11954,8 +11976,8 @@ export const useConnectionStore = defineStore("connection", () => {
     return listCompletionColumns(connectionId, database, table, schema, context, catalog);
   }
 
-  function refreshCompletionForeignKeys(connectionId: string, database: string, table: string, schema?: string): Promise<SqlCompletionForeignKey[]> {
-    return listCompletionForeignKeys(connectionId, database, table, schema);
+  function refreshCompletionForeignKeys(connectionId: string, database: string, table: string, schema?: string, catalog?: string): Promise<SqlCompletionForeignKey[]> {
+    return listCompletionForeignKeys(connectionId, database, table, schema, catalog);
   }
 
   function findNode(nodes: TreeNode[], id: string, matches?: (node: TreeNode) => boolean): TreeNode | null {
@@ -13457,6 +13479,7 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionCache,
     invalidateCompletionTableCache,
     completionCacheRevision,
+    acquireEditorCompletionCache: editorCompletionCaches.acquire,
     invalidateMetadataCache,
     invalidateOracleTriggerLists,
     syncOracleTriggerNodeState,

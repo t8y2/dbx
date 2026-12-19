@@ -9595,41 +9595,6 @@ fn skip_create_table_leading_trivia(sql: &str, mut i: usize) -> usize {
     i
 }
 
-fn skip_create_table_quoted(sql: &str, pos: usize, quote: u8) -> usize {
-    let bytes = sql.as_bytes();
-    let mut i = pos + 1;
-    while i < bytes.len() {
-        if quote == b'\'' && bytes[i] == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == quote {
-            if i + 1 < bytes.len() && bytes[i + 1] == quote {
-                i += 2;
-                continue;
-            }
-            return i + 1;
-        }
-        i += 1;
-    }
-    bytes.len()
-}
-
-fn skip_create_table_dollar_quoted(sql: &str, pos: usize) -> Option<usize> {
-    let tag_end_offset = sql.get(pos + 1..)?.find('$')?;
-    let tag_end = pos + 1 + tag_end_offset;
-    let tag = &sql[pos + 1..tag_end];
-    let valid_tag = tag.is_empty()
-        || (tag.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-            && tag.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_'));
-    if !valid_tag {
-        return None;
-    }
-    let delimiter = &sql[pos..=tag_end];
-    let content_start = tag_end + 1;
-    sql.get(content_start..)?.find(delimiter).map(|offset| content_start + offset + delimiter.len())
-}
-
 struct CreateTableDefinitionBody {
     open_paren: usize,
     close_paren: usize,
@@ -9689,10 +9654,10 @@ fn split_create_table_definition_items(statement: &str) -> Option<CreateTableDef
     while i < bytes.len() {
         match bytes[i] {
             b'\'' | b'"' | b'`' => {
-                i = skip_create_table_quoted(statement, i, bytes[i]);
+                i = crate::db::ddl_scan::skip_quoted(statement, i, char::from(bytes[i]));
             }
             b'$' => {
-                if let Some(end) = skip_create_table_dollar_quoted(statement, i) {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
                     i = end;
                 } else {
                     i += 1;
@@ -9741,11 +9706,11 @@ fn split_create_table_definition_items(statement: &str) -> Option<CreateTableDef
     while i < bytes.len() {
         match bytes[i] {
             b'\'' | b'"' | b'`' => {
-                i = skip_create_table_quoted(statement, i, bytes[i]);
+                i = crate::db::ddl_scan::skip_quoted(statement, i, char::from(bytes[i]));
                 continue;
             }
             b'$' => {
-                if let Some(end) = skip_create_table_dollar_quoted(statement, i) {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
                     i = end;
                     continue;
                 }

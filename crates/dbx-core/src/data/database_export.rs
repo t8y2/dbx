@@ -7285,26 +7285,25 @@ mod tests {
         build_export_insert_statements, build_export_insert_statements_excluding,
         build_export_insert_statements_excluding_with_dialect, build_export_object_source_sql, build_export_sql_insert,
         create_database_export_writer, database_export_query_options_for_timeout, database_export_select_sql,
-        database_export_total_objects, decode_unicode_escapes_for_export, defers_export_inline_foreign_keys,
-        drop_table_if_exists_sql, ensure_export_destination_dir, export_destination_identity_mismatch,
-        extract_deferred_foreign_keys, extract_postgres_deferred_foreign_keys, filter_export_table_infos,
-        format_export_sql_literal, format_export_table_ddl, format_mysql_spatial_export_literal,
-        format_postgres_spatial_export_literal_with_srid, format_sqlserver_spatial_export_literal,
-        format_xugu_spatial_export_literal, generate_postgres_enum_ddl, generate_postgres_extension_ddl,
-        generate_postgres_sequence_create_ddl, generate_postgres_sequence_post_table_ddl,
-        generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl, is_postgres_extension_member_routine,
-        linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo, linux_mount_source_from_proc,
-        linux_network_file_identity_from_mountinfo, mysql_database_export_preamble, mysql_view_dependencies_from_rows,
-        mysql_view_dependencies_sql, normalize_export_table_ddl, postgres_restore_cleanup_sql,
-        record_export_destination_identity, record_export_error, remaining_rows_under_limit,
-        replace_database_export_select_list, sort_export_views_by_dependencies, sorted_cap_order_expression,
-        split_postgres_export_table_ddl, write_database_export_rows, write_database_export_rows_with_mode,
-        write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions,
-        BuildExportSqlInsertOptions, DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter,
-        DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
-        PostgresExportSequence, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
-        DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
-        POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
+        database_export_total_objects, decode_unicode_escapes_for_export, drop_table_if_exists_sql,
+        ensure_export_destination_dir, export_destination_identity_mismatch, extract_postgres_deferred_foreign_keys,
+        filter_export_table_infos, format_export_sql_literal, format_export_table_ddl,
+        format_mysql_spatial_export_literal, format_postgres_spatial_export_literal_with_srid,
+        format_sqlserver_spatial_export_literal, format_xugu_spatial_export_literal, generate_postgres_enum_ddl,
+        generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
+        generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl,
+        is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
+        linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, mysql_database_export_preamble,
+        mysql_view_dependencies_from_rows, mysql_view_dependencies_sql, normalize_export_table_ddl,
+        postgres_restore_cleanup_sql, record_export_destination_identity, record_export_error,
+        remaining_rows_under_limit, replace_database_export_select_list, sort_export_views_by_dependencies,
+        sorted_cap_order_expression, split_postgres_export_table_ddl, write_database_export_rows,
+        write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions,
+        BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, DatabaseExportObjectCounts,
+        DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql,
+        PostgresExportEnum, PostgresExportExtension, PostgresExportSequence, PostgresExtensionMembers,
+        SqlInsertDialect, SqlInsertMode, DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT,
+        POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
         POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
     };
     use super::{
@@ -8636,10 +8635,29 @@ mod tests {
     }
 
     #[test]
+    fn postgres_export_defers_foreign_keys_after_standard_and_escape_strings() {
+        for literal in [r"'\'", r"E'it\'s, (here);'"] {
+            let ddl = format!(
+                r#"CREATE TABLE "s"."t" (
+  id int PRIMARY KEY,
+  pid int,
+  path text DEFAULT {literal},
+  FOREIGN KEY (pid) REFERENCES "s"."t"(id)
+);
+COMMENT ON TABLE "s"."t" IS 'kept';"#
+            );
+            let (stripped, deferred) = extract_postgres_deferred_foreign_keys(&ddl, "s", "t");
+            assert!(stripped.contains(&format!("path text DEFAULT {literal}\n);")), "{stripped}");
+            assert!(stripped.ends_with(r#"COMMENT ON TABLE "s"."t" IS 'kept';"#));
+            assert_eq!(deferred, [r#"ALTER TABLE "s"."t" ADD FOREIGN KEY (pid) REFERENCES "s"."t"(id);"#]);
+        }
+    }
+
+    #[test]
     fn dameng_export_defers_inline_foreign_keys_preserving_storage_comments_and_indexes() {
-        assert!(defers_export_inline_foreign_keys(DatabaseType::Dameng));
-        assert!(defers_export_inline_foreign_keys(DatabaseType::Postgres));
-        assert!(!defers_export_inline_foreign_keys(DatabaseType::Mysql));
+        assert!(super::defers_export_inline_foreign_keys(DatabaseType::Dameng));
+        assert!(super::defers_export_inline_foreign_keys(DatabaseType::Postgres));
+        assert!(!super::defers_export_inline_foreign_keys(DatabaseType::Mysql));
 
         let ddl = concat!(
             "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
@@ -8655,7 +8673,7 @@ mod tests {
         );
 
         let (stripped, deferred) =
-            extract_deferred_foreign_keys(ddl, "SECRECY_DB2", "ACT_RU_DEADLETTER_JOB", DatabaseType::Dameng);
+            super::extract_deferred_foreign_keys(ddl, "SECRECY_DB2", "ACT_RU_DEADLETTER_JOB", DatabaseType::Dameng);
 
         assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
         assert!(
@@ -8683,7 +8701,7 @@ mod tests {
     fn dameng_export_defers_unnamed_and_self_referencing_foreign_keys_and_leaves_plain_tables_intact() {
         let plain = "CREATE TABLE \"SECRECY_DB2\".\"ACT_RE_DEPLOYMENT\"\n(\n\"ID_\" NVARCHAR2(64) NOT NULL,\nNOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;";
         let (stripped, deferred) =
-            extract_deferred_foreign_keys(plain, "SECRECY_DB2", "ACT_RE_DEPLOYMENT", DatabaseType::Dameng);
+            super::extract_deferred_foreign_keys(plain, "SECRECY_DB2", "ACT_RE_DEPLOYMENT", DatabaseType::Dameng);
         assert_eq!(stripped, plain);
         assert!(deferred.is_empty());
 
@@ -8696,7 +8714,7 @@ mod tests {
             "FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
         );
         let (stripped, deferred) =
-            extract_deferred_foreign_keys(self_ref, "", "ACT_RU_EXECUTION", DatabaseType::Dameng);
+            super::extract_deferred_foreign_keys(self_ref, "", "ACT_RU_EXECUTION", DatabaseType::Dameng);
         assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
         assert!(
             stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),

@@ -65,7 +65,7 @@ use crate::sql_dialect::type_rewrite::{
 };
 use crate::sql_dialect::{
     build_iris_table_select_sql, normalize_len_params, qualified_transfer_table, quote_transfer_identifier,
-    transfer_column_identifier,
+    sqlserver_select_top_clause, transfer_column_identifier,
 };
 
 static CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
@@ -8443,7 +8443,10 @@ pub fn keyset_pagination_sql_with_identifier_quote(
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
         }
         DatabaseType::SqlServer => {
-            format!("SELECT TOP ({limit}) {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
+            format!(
+                "SELECT {} {col_list} FROM {full_table}{where_clause} ORDER BY {order}",
+                sqlserver_select_top_clause(limit)
+            )
         }
         DatabaseType::Dameng => {
             format!(
@@ -23046,7 +23049,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             100,
         );
 
-        assert_eq!(sql, "SELECT TOP (100) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
+        assert_eq!(sql, "SELECT TOP 100 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
     }
 
     #[test]
@@ -23147,7 +23150,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
         assert_eq!(
             sql,
-            "SELECT TOP (100) [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
+            "SELECT TOP 100 [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
         );
     }
 

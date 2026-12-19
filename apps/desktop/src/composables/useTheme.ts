@@ -28,6 +28,7 @@ import {
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { persistAppAppearancePatch, type AppAppearanceSettingsPatch } from "@/lib/app/appAppearance";
+import { APP_UI_SHELL_STORAGE_KEY, resolveInitialUiShell } from "@/lib/app/uiShell";
 
 function isLinuxTauriRuntime() {
   return isTauriRuntime() && typeof navigator !== "undefined" && /linux/i.test(navigator.userAgent);
@@ -35,8 +36,11 @@ function isLinuxTauriRuntime() {
 
 const savedThemeMode = safeLocalStorageGet(APP_THEME_STORAGE_KEY);
 const themeMode = ref<AppThemeMode>(normalizeAppThemeMode(savedThemeMode));
-const savedThemePalette = safeLocalStorageGet(APP_THEME_PALETTE_STORAGE_KEY);
-const savedThemePaletteValue = ref<AppThemePalette>(normalizeAppThemePalette(savedThemePalette));
+const storedThemePalette = safeLocalStorageGet(APP_THEME_PALETTE_STORAGE_KEY);
+const storedUiShell = safeLocalStorageGet(APP_UI_SHELL_STORAGE_KEY);
+const initialUiShell = resolveInitialUiShell(storedUiShell, storedThemePalette);
+const savedThemePaletteValue = ref<AppThemePalette>(storedThemePalette === null && initialUiShell === "navicat" ? "navicat" : normalizeAppThemePalette(storedThemePalette));
+const savedThemePalette = computed<AppThemePalette>(() => savedThemePaletteValue.value);
 const previewedThemePalette = ref<AppThemePalette | null>(null);
 // Consumers use the effective palette so editor and canvas surfaces preview in
 // lockstep with the document-level theme classes.
@@ -271,6 +275,7 @@ export function useTheme() {
     isDark,
     themeMode,
     themePalette,
+    savedThemePalette,
     customUiColors,
     customUiColorsDark,
     activeCustomUiColors,

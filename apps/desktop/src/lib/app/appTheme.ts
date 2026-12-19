@@ -8,7 +8,7 @@ export const APP_CORNER_STYLE_STORAGE_KEY = "dbx-corner-style";
 
 export type AppThemeMode = "light" | "dark" | "system";
 export type AppThemeAppearance = "light" | "dark";
-export type AppThemePalette = "pearl" | "mist" | "graphite" | "cobalt" | "sage" | "amber" | "blush" | "vscode" | "idea" | "xcode" | "jetbrains" | "cursor" | "claude" | "custom";
+export type AppThemePalette = "pearl" | "mist" | "graphite" | "cobalt" | "sage" | "amber" | "blush" | "navicat" | "vscode" | "idea" | "xcode" | "jetbrains" | "cursor" | "claude" | "custom";
 export type AppCornerStyle = "none" | "small" | "large";
 
 export interface AppCustomUiColors {
@@ -166,6 +166,7 @@ export const APP_THEME_PALETTES: AppThemePaletteOption[] = [
   { value: "sage", labelKey: "settings.themePaletteSage", className: "theme-sage", previewColor: "#dbe9e2" },
   { value: "amber", labelKey: "settings.themePaletteAmber", className: "theme-amber", previewColor: "#f4e4b8" },
   { value: "blush", labelKey: "settings.themePaletteBlush", className: "theme-blush", previewColor: "#f4d9e6" },
+  { value: "navicat", labelKey: "settings.themePaletteNavicat", className: "theme-navicat", previewColor: "#005ba8" },
   { value: "vscode", labelKey: "settings.themePaletteVscode", className: "theme-vscode", previewColor: "#007acc" },
   { value: "idea", labelKey: "settings.themePaletteIdea", className: "theme-idea", previewColor: "#4b6eaf" },
   { value: "xcode", labelKey: "settings.themePaletteXcode", className: "theme-xcode", previewColor: "#0a84ff" },
@@ -193,6 +194,7 @@ export function normalizeAppThemePalette(value: string | null): AppThemePalette 
     value === "sage" ||
     value === "amber" ||
     value === "blush" ||
+    value === "navicat" ||
     value === "vscode" ||
     value === "idea" ||
     value === "xcode" ||

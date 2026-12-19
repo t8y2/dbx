@@ -9923,6 +9923,7 @@ export default withEnglishFallback({
     configName: "Nom de la configuration",
     tableFilter: "Filtre de tables",
     tableFilterHelp: "Aide sur le filtre de tables",
+    tableFilterLines: "Une règle par ligne. Il suffit qu’une des règles du champ corresponde.",
     tableFilterHelpRule: "Correspond aux noms de table complets. Ne saisissez pas /.../.",
     tableFilterHelpBlank: "Une inclusion vide signifie toutes les tables. Une exclusion vide signifie aucune exclusion.",
     tableFilterHelpExample: "^user_ signifie commence par user_ ; _bak$ signifie finit par _bak ; a|b signifie a ou b. Séparez les règles d'exclusion par des virgules ; échappez une virgule littérale avec \\,.",

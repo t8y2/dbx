@@ -9656,6 +9656,7 @@ export default withEnglishFallback({
     configName: "設定名",
     tableFilter: "テーブルフィルター",
     tableFilterHelp: "テーブルフィルターのヘルプ",
+    tableFilterLines: "1 行に 1 つずつ入力します。各欄でいずれかの行に一致すれば対象になります。",
     tableFilterHelpRule: "完全なテーブル名に一致します。/.../ は入力しません。",
     tableFilterHelpBlank: "包含が空なら全テーブル、スキップが空なら除外なしです。",
     tableFilterHelpExample: "^user_ は user_ で始まる名前、_bak$ は _bak で終わる名前、a|b は a または b を表します。除外ルールはカンマで区切り、文字としてのカンマは \\, とエスケープしてください。",

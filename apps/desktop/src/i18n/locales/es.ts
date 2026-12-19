@@ -9510,6 +9510,7 @@ export default withEnglishFallback({
     configName: "Config Name",
     tableFilter: "Table filter",
     tableFilterHelp: "Table filter help",
+    tableFilterLines: "Una regla por línea. Basta con que coincida una línea del campo.",
     tableFilterHelpRule: "Matches full table names. Do not type /.../.",
     tableFilterHelpBlank: "Blank include means all tables. Blank skip means no exclusions.",
     tableFilterHelpExample: "^user_ means starts with user_; _bak$ means ends with _bak; a|b means a or b.",

@@ -10854,6 +10854,7 @@ export default withEnglishFallback({
     configName: "Имя конфигурации",
     tableFilter: "Фильтр таблиц",
     tableFilterHelp: "Справка по фильтру таблиц",
+    tableFilterLines: "По одному правилу на строку. В каждом поле достаточно одного совпадения.",
     tableFilterHelpRule: "Сопоставляет полные имена таблиц. Не вводите /.../.",
     tableFilterHelpBlank: "Пустое поле включения — все таблицы. Пустое поле исключения — без исключений.",
     tableFilterHelpExample: "^user_ означает начало с user_; _bak$ — конец на _bak; a|b — a или b.",

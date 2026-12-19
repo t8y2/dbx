@@ -1979,7 +1979,7 @@ async function flashSidebarNode(nodeId: string) {
   highlightedNodeId.value = nodeId;
   highlightTimer = window.setTimeout(() => {
     if (highlightedNodeId.value === nodeId) highlightedNodeId.value = null;
-  }, 1800);
+  }, 2200);
 }
 
 function topOcclusionHeightForSidebarNode(nodeId: string): number {

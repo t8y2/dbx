@@ -18570,6 +18570,11 @@ mod ddl_tests {
             self.selected_database == Some(database)
         }
 
+        async fn execute_isolated(&mut self, database: &str, sql: &str) -> Result<String, MysqlDdlQueryError> {
+            self.executed.push(format!("isolated:{database}"));
+            self.execute(sql).await
+        }
+
         async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
             self.executed.push(sql.to_string());
             self.outcomes.pop_front().expect("test outcome for DDL query")
@@ -18740,6 +18745,29 @@ mod ddl_tests {
     }
 
     #[tokio::test]
+    async fn mysql_ddl_retries_unsupported_qualified_show_only_in_target_database() {
+        for code in [1046, 1064, 1235] {
+            let mut executor = FakeMysqlDdlExecutor {
+                selected_database: Some("other"),
+                outcomes: [
+                    Err(mysql_server_error(code, "qualified SHOW unsupported")),
+                    Ok("CREATE TABLE `users` (id int)".into()),
+                ]
+                .into(),
+                executed: Vec::new(),
+            };
+            assert_eq!(
+                mysql_ddl_with_executor(&mut executor, "app", "users").await.unwrap(),
+                "CREATE TABLE `users` (id int);"
+            );
+            assert_eq!(
+                executor.executed,
+                ["SHOW CREATE TABLE `app`.`users`", "isolated:app", "SHOW CREATE TABLE `users`"]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn mysql_ddl_does_not_retry_other_server_errors() {
         let first_error = mysql_server_error(1044, "access denied");
         let expected = first_error.to_string();
@@ -18828,6 +18856,7 @@ impl std::fmt::Display for MysqlDdlQueryError {
 
 trait MysqlDdlQueryExecutor {
     fn targets_database(&self, database: &str) -> bool;
+    async fn execute_isolated(&mut self, database: &str, sql: &str) -> Result<String, MysqlDdlQueryError>;
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError>;
 }
 
@@ -18838,6 +18867,15 @@ struct MysqlDdlConnection<'a> {
 impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
     fn targets_database(&self, database: &str) -> bool {
         db::mysql::metadata_connection_targets_database(self.conn, database)
+    }
+
+    async fn execute_isolated(&mut self, database: &str, sql: &str) -> Result<String, MysqlDdlQueryError> {
+        let mut isolated = db::mysql::open_show_fallback_connection(self.conn.opts(), database)
+            .await
+            .map_err(MysqlDdlQueryError::Result)?;
+        let result = MysqlDdlConnection { conn: &mut isolated }.execute(sql).await;
+        db::mysql::disconnect_conn_best_effort(isolated).await;
+        result
     }
 
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
@@ -18871,14 +18909,26 @@ async fn mysql_ddl_with_executor(
         let name = mysql_qualified_name(database, table);
         return mysql_materialized_view_ddl(executor, &name, qualified_error).await;
     }
-    if database.trim().is_empty() || !qualified_error.is_no_such_table() || !executor.targets_database(database) {
+    if database.trim().is_empty() {
         return Err(qualified_error.to_string());
     }
 
-    // Mycat 1.x routes by the logical qualifier but forwards it unchanged to a
-    // physical schema; the metadata pool has already selected the logical database.
+    // Mycat may report 1146 for a logical qualifier. Only retry that response
+    // on an already selected target. A syntax refusal also permits an isolated
+    // retry for proxies that cannot address a database in SHOW at all.
+    let selected = executor.targets_database(database);
+    let unsupported =
+        matches!(&qualified_error, MysqlDdlQueryError::Query(err) if db::mysql::qualified_show_unsupported(err));
+    if !(unsupported || selected && qualified_error.is_no_such_table()) {
+        return Err(qualified_error.to_string());
+    }
     let fallback_sql = format!("SHOW CREATE TABLE {}", mysql_ident(table));
-    match executor.execute(&fallback_sql).await {
+    let retry = if selected {
+        executor.execute(&fallback_sql).await
+    } else {
+        executor.execute_isolated(database, &fallback_sql).await
+    };
+    match retry {
         Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
         Err(_) => Err(qualified_error.to_string()),
     }

@@ -64,6 +64,7 @@ import {
   elasticsearchStructuredFilter,
   formatDocumentQueryInput,
   searchElasticsearchFieldPathTree,
+  walkDocumentFieldPaths,
   type DocumentFieldPathNode,
   type DocumentFilterMode,
   type DocumentFilterRule,
@@ -1028,12 +1029,11 @@ function handleDocumentFilterValueKeydown(event: KeyboardEvent, ruleId: string) 
 
 function visibleDocumentFilterFieldRows(nodes: readonly DocumentFieldPathNode[], depth = 0): DocumentFilterFieldTreeRow[] {
   const rows: DocumentFilterFieldTreeRow[] = [];
-  for (const node of nodes) {
-    rows.push({ ...node, depth });
-    if (node.children.length > 0 && expandedDocumentFilterFieldPaths.value.has(node.path)) {
-      rows.push(...visibleDocumentFilterFieldRows(node.children, depth + 1));
-    }
-  }
+  walkDocumentFieldPaths(
+    nodes,
+    (node, relativeDepth) => rows.push({ ...node, depth: depth + relativeDepth }),
+    (node) => expandedDocumentFilterFieldPaths.value.has(node.path),
+  );
   return rows;
 }
 

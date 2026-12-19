@@ -88,6 +88,7 @@ const messageListRef = ref<HTMLElement | null>(null);
 const contextMenuMessage = ref<MqttMessagePreview | null>(null);
 const messagesPaused = ref(restoredUiState.messagesPaused ?? false);
 const displayEncoding = ref<PayloadEncoding>(restoredUiState.displayEncoding ?? "plaintext");
+const encodingOptions = PAYLOAD_ENCODINGS.map((value) => ({ value, label: PAYLOAD_ENCODING_LABELS[value], role: "menuitemradio" as const }));
 const topicSearch = ref(restoredUiState.topicSearch ?? "");
 const payloadSearch = ref(restoredUiState.payloadSearch ?? "");
 const messageDirectionFilter = ref<MqttMessageDirectionFilter>(restoredUiState.messageDirectionFilter ?? "all");
@@ -734,9 +735,14 @@ onUnmounted(stopPolling);
                 <template v-if="payloadSearch.trim() || messageDirectionFilter !== 'all'">{{ filteredMessages.length }} / {{ messages.length }}</template>
                 <template v-else>{{ messages.length }}</template>
               </span>
-              <select v-model="displayEncoding" class="h-6 rounded border bg-transparent px-1.5 text-[11px] text-muted-foreground outline-none">
-                <option v-for="enc in PAYLOAD_ENCODINGS" :key="enc" :value="enc">{{ PAYLOAD_ENCODING_LABELS[enc] }}</option>
-              </select>
+              <LightDropdown
+                :model-value="displayEncoding"
+                :items="encodingOptions"
+                :aria-label="t('connection.mqttPayloadEncoding')"
+                trigger-class="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-1.5 text-[11px] font-normal normal-case text-muted-foreground hover:bg-muted"
+                :match-trigger-width="false"
+                @update:model-value="displayEncoding = $event as PayloadEncoding"
+              />
               <select
                 v-model.number="pollingIntervalMs"
                 data-testid="mqtt-refresh-interval"

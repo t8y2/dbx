@@ -5879,6 +5879,8 @@ export default withEnglishFallback({
     createCollectionSuccess: "コレクション「{name}」を作成しました",
     elasticsearchViewMapping: "マッピングを表示",
     elasticsearchViewSettings: "インデックス設定を表示",
+    elasticsearchNewFieldHint: "先頭は英数字とし、以降は英数字、_、- を使用できます。エディターでリクエストを確認して実行してください。",
+    elasticsearchFieldExists: "同名のフィールドがあります。別の名前を指定してください。",
     elasticsearchViewStats: "インデックス統計を表示",
     elasticsearchClearIndex: "インデックスデータをクリア",
     elasticsearchClearIndexMessage: "インデックス {index} の全ドキュメントを削除します。マッピング・設定・エイリアスは保持されます。続行しますか？",

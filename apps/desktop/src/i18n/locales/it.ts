@@ -5550,6 +5550,8 @@ export default withEnglishFallback({
     createCollectionSuccess: 'Collection "{name}" creata',
     elasticsearchViewMapping: "Visualizza mapping",
     elasticsearchViewSettings: "Visualizza impostazioni indice",
+    elasticsearchNewFieldHint: "Inizia con una lettera o un numero. Puoi poi usare anche _ e -. Verifica ed esegui la richiesta nell’editor.",
+    elasticsearchFieldExists: "Questo campo esiste già. Scegli un altro nome.",
     elasticsearchViewStats: "Visualizza statistiche indice",
     elasticsearchClearIndex: "Svuota dati dell'indice",
     elasticsearchClearIndexMessage: "Verranno eliminati tutti i documenti dell'indice {index}. Mapping, impostazioni e alias vengono mantenuti. Continuare?",

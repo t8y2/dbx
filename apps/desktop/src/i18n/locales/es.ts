@@ -5750,6 +5750,8 @@ export default withEnglishFallback({
     createCollectionSuccess: 'Se creó la colección "{name}"',
     elasticsearchViewMapping: "Ver mapping",
     elasticsearchViewSettings: "Ver configuración del índice",
+    elasticsearchNewFieldHint: "Empieza con una letra o un número. Después también se permiten _ y -. Revisa y ejecuta la solicitud en el editor.",
+    elasticsearchFieldExists: "Este campo ya existe. Elige otro nombre.",
     elasticsearchViewStats: "Ver estadísticas del índice",
     elasticsearchClearIndex: "Vaciar datos del índice",
     elasticsearchClearIndexMessage: "Se eliminarán todos los documentos del índice {index}. Se conservan el mapping, la configuración y los alias. ¿Continuar?",

@@ -6043,6 +6043,8 @@ export default withEnglishFallback({
     createCollectionSuccess: "已创建集合「{name}」",
     elasticsearchViewMapping: "查看 Mapping",
     elasticsearchViewSettings: "查看索引配置",
+    elasticsearchNewFieldHint: "字段名以字母或数字开头，可含下划线和连字符。请在编辑器中检查并执行请求。",
+    elasticsearchFieldExists: "字段已存在，请使用新名称。",
     elasticsearchViewStats: "查看索引统计",
     elasticsearchClearIndex: "清空索引数据",
     elasticsearchClearIndexMessage: "将删除索引 {index} 中的全部文档，保留 mapping、配置与别名。是否继续？",

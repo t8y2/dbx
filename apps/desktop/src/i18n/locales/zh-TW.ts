@@ -5528,6 +5528,8 @@ export default withEnglishFallback({
     createCollectionSuccess: "已建立集合「{name}」",
     elasticsearchViewMapping: "檢視 Mapping",
     elasticsearchViewSettings: "檢視索引設定",
+    elasticsearchNewFieldHint: "欄位名稱以字母或數字開頭，可含底線和連字號。請在編輯器中檢查並執行請求。",
+    elasticsearchFieldExists: "欄位已存在，請使用新名稱。",
     elasticsearchViewStats: "檢視索引統計",
     elasticsearchClearIndex: "清空索引資料",
     elasticsearchClearIndexMessage: "將刪除索引 {index} 中的所有文件，保留 mapping、設定與別名。是否繼續？",

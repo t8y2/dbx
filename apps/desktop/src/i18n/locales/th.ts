@@ -5899,6 +5899,8 @@ export default withEnglishFallback({
     createCollectionSuccess: 'สร้าง Collection "{name}" แล้ว',
     elasticsearchViewMapping: "ดู Mapping",
     elasticsearchViewSettings: "ดู Settings ของ Index",
+    elasticsearchNewFieldHint: "เริ่มต้นด้วยตัวอักษรหรือตัวเลข หลังจากนั้นใช้ _ และ - ได้ด้วย ตรวจสอบและเรียกใช้คำขอในตัวแก้ไข",
+    elasticsearchFieldExists: "มีฟิลด์นี้อยู่แล้ว โปรดใช้ชื่ออื่น",
     elasticsearchViewStats: "ดู Stats ของ Index",
     elasticsearchClearIndex: "ล้างข้อมูล Index",
     elasticsearchClearIndexMessage: "การดำเนินการนี้จะลบ Document ทุกรายการใน Index {index} Mapping, Settings และ Alias จะยังคงอยู่ ดำเนินการต่อหรือไม่",

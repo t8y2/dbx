@@ -5686,6 +5686,8 @@ export default withEnglishFallback({
     dropCollection: "Supprimer la collection",
     elasticsearchViewMapping: "Afficher le mapping",
     elasticsearchViewSettings: "Afficher les paramètres de l'index",
+    elasticsearchNewFieldHint: "Commencez par une lettre ou un chiffre. Les caractères _ et - sont aussi admis ensuite. Vérifiez et exécutez la requête dans l’éditeur.",
+    elasticsearchFieldExists: "Ce champ existe déjà. Choisissez un autre nom.",
     elasticsearchViewStats: "Afficher les statistiques de l'index",
     elasticsearchClearIndex: "Effacer les données de l'index",
     elasticsearchClearIndexMessage: "Cela supprime tous les documents de l'index {index}. Le mapping, les paramètres et les alias sont conservés. Continuer ?",

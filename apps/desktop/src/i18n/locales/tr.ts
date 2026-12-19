@@ -687,6 +687,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    parameterEditor: {
+      hiveJdbcSemicolon: "Bu JDBC sürücüsü noktalı virgül içeren parametre değerlerini keser. Değerden noktalı virgülü veya %3B ifadesini kaldırın.",
+    },
     defaultSqlSaveDirectory: "Varsayılan SQL kayıt klasörü",
     chooseSqlSaveDirectory: "SQL kayıt klasörünü seç",
     clearSqlSaveDirectory: "SQL kayıt klasörünü temizle",

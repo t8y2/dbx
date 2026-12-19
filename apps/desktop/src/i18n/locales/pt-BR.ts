@@ -2461,6 +2461,7 @@ export default withEnglishFallback({
       addAnother: "Adicionar outro valor",
       noMatches: "Nenhum parâmetro correspondente. Use o botão acima para adicionar parâmetros personalizados.",
       opaqueHint: "Alguns parâmetros existentes contêm escapes ou formatos não reconhecidos e serão preservados como estão; para modificá-los, use o texto original.",
+      hiveJdbcSemicolon: "Este driver JDBC trunca valores de parâmetros que contêm ponto e vírgula. Remova os pontos e vírgulas ou %3B do valor.",
       serializationError: "Verifique o nome e o valor do parâmetro. O driver atual pode exigir outro formato de escape; use o texto original para preservar a sintaxe.",
       integerError: "Insira um número inteiro dentro do intervalo suportado.",
       booleanError: "Selecione um valor booleano suportado.",

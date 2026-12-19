@@ -10800,6 +10800,12 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Na stronie danych tabeli oraz w wynikach zapytań z rozpoznanymi metadanymi kolumn koloruj całe kolumny zgodnie z definicją kolumny. W przypadku jednoczesnego spełnienia obu reguł pierwszeństwo ma kolor klucza głównego.",
     dataGridPrimaryKeyColumnColor: "Kolumna klucza głównego",
     dataGridNotNullColumnColor: "Kolumna NOT NULL",
+    tabOverflowScope: "Zakres listy kart",
+    tabOverflowScopeDescription: "Działa tylko w dwurzędowym układzie grupowym: lista kart pokazuje bieżącą grupę, bieżącą grupę plus karty SQL (z wyłączeniem SQL obiektów bazy danych, takich jak procedury składowane, funkcje, wyzwalacze i zdarzenia, otwieranych przez edycję obiektów z innych grup), bieżącą grupę plus wszystkie karty zapytań albo wszystkie karty w całym okienku.",
+    tabOverflowScopeGroup: "Grupowanie",
+    tabOverflowScopeGroupAndSql: "Grupowanie i SQL",
+    tabOverflowScopeGroupAndQuery: "Grupowanie i zapytania",
+    tabOverflowScopeAll: "Wszystko",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

@@ -11896,6 +11896,13 @@ export default withEnglishFallback({
     tabGroupRowsSingle: "1行",
     tabGroupRowsTwoRow: "2行（グループを独立した行に表示）",
     tabGroupRowsDescription: "タブバーが上または下に配置されていて、グループ化が有効な場合にのみ適用されます。グループは専用の行に表示され、選択したグループのタブは次の行に表示されます。",
+    tabOverflowScope: "タブ一覧の範囲",
+    tabOverflowScopeDescription:
+      "2行のグループ化されたタブバーでのみ有効です。タブ一覧に表示するタブ — 選択中のグループ、選択中のグループと SQL タブ（他のグループでオブジェクト編集から開いたプロシージャ、関数、トリガー、イベントなどのデータベースオブジェクト SQL を除く）、選択中のグループとすべてのクエリタブ、またはペイン内のすべてのタブ。",
+    tabOverflowScopeGroup: "グループ",
+    tabOverflowScopeGroupAndSql: "グループ & SQL",
+    tabOverflowScopeGroupAndQuery: "グループ & クエリ",
+    tabOverflowScopeAll: "すべて",
     linuxFloatingFrame: "ウィンドウの透明効果",
     linuxFloatingFrameDescription: "サポートされているデスクトップで透明な枠線を自動的に有効にします。ウィンドウがちらつく場合は無効にでき、適用して DBX を再起動すると反映されます。環境変数の設定が優先されます。",
     shortcutExecuteAllSql: "すべての SQL を実行",

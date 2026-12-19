@@ -75,6 +75,7 @@ const nonSyncableEditorSettingIds = new Set(["updateNotificationsEnabled", "auto
 const desktopSettingCategories: Record<string, BackupSettingsCategoryId> = {
   app_theme_mode: "appearance",
   show_tray_icon: "appearance",
+  minimize_to_tray_on_start: "appearance",
   linux_floating_frame_enabled: "appearance",
   icon_theme: "appearance",
   quit_on_close: "appearance",

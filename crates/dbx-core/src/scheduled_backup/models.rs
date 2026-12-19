@@ -104,6 +104,8 @@ pub struct BackupRun {
     pub destination_directory: String,
     pub trigger: String,
     pub source: String,
+    #[serde(default)]
+    pub desktop_fallback: bool,
     pub status: String,
     pub started_at: String,
     #[serde(default)]

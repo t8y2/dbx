@@ -152,9 +152,9 @@ async fn recovery_preserves_queued_jobs_and_marks_orphaned_running_jobs_failed()
     let store = BackupStore::new(dir.path());
     let run = store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
     store.recover().await.unwrap();
-    assert_eq!(store.claim().await.unwrap().unwrap().run.id, run.id);
+    assert_eq!(store.claim(false).await.unwrap().unwrap().run.id, run.id);
     store.recover().await.unwrap();
-    assert!(store.claim().await.unwrap().is_none());
+    assert!(store.claim(false).await.unwrap().is_none());
     let recovered = &store.snapshot().await.unwrap().runs[0];
     assert_eq!(recovered.status, "failed");
     assert!(recovered.error.as_ref().unwrap().contains("interrupted"));
@@ -192,7 +192,7 @@ async fn deletion_only_removes_recorded_files_within_the_backup_root() {
     let outside = dir.path().join("outside.sql");
     std::fs::write(&outside, "keep").unwrap();
     let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
-    service.store.claim().await.unwrap();
+    service.store.claim(false).await.unwrap();
     run.status = "success".into();
     run.files = vec![BackupFile {
         database: "app".into(),
@@ -310,7 +310,7 @@ async fn deletion_removes_emptied_run_directories_but_keeps_shared_ones_and_the_
     }
     let service = service(dir.path(), Some(root.clone())).await;
     let mut run = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
-    service.store.claim().await.unwrap();
+    service.store.claim(false).await.unwrap();
     run.status = "success".into();
     run.files = files
         .iter()
@@ -394,9 +394,25 @@ async fn desktop_can_pick_up_a_queued_job_when_the_child_never_started() {
     service.try_desktop_standby(&CancellationToken::new()).await.unwrap();
     let snapshot = service.store.snapshot().await.unwrap();
     assert!(snapshot.queued_run_ids.is_empty());
+    assert!(snapshot.heartbeat.is_none(), "desktop work must not impersonate the background worker");
+    assert!(snapshot.runs[0].desktop_fallback);
     assert_eq!(snapshot.runs[0].status, "failed");
     assert_eq!(snapshot.runs[0].error.as_deref(), Some("Saved backup connection is unavailable"));
-    assert!(service.store.claim().await.unwrap().is_none());
+    assert!(service.store.claim(false).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn desktop_drains_a_batch_before_the_next_idle_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    for _ in 0..2 {
+        service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
+    }
+    service.try_desktop_standby(&CancellationToken::new()).await.unwrap();
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert!(snapshot.queued_run_ids.is_empty());
+    assert_eq!(snapshot.runs.len(), 2);
+    assert!(snapshot.runs.iter().all(|run| run.error.as_deref() == Some("Saved backup connection is unavailable")));
 }
 
 #[tokio::test]
@@ -470,7 +486,7 @@ async fn desktop_standby_respects_the_worker_lock_and_queued_cancellation() {
     let active = service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
     let lock = std::fs::File::create(service.store.directory.join("worker.lock")).unwrap();
     fs2::FileExt::try_lock_exclusive(&lock).unwrap();
-    assert_eq!(service.store.claim().await.unwrap().unwrap().run.id, active.id);
+    assert_eq!(service.store.claim(false).await.unwrap().unwrap().run.id, active.id);
     let queued = service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
     let stop = CancellationToken::new();
     service.try_desktop_standby(&stop).await.unwrap();
@@ -552,7 +568,7 @@ async fn stopped_or_drained_startup_does_not_consume_existing_jobs() {
         assert_eq!(snapshot.runs[0].id, queued.id);
         assert_eq!(snapshot.runs[0].status, queued.status);
     }
-    assert_eq!(service.store.claim().await.unwrap().unwrap().run.id, queued.id);
+    assert_eq!(service.store.claim(false).await.unwrap().unwrap().run.id, queued.id);
 }
 
 #[tokio::test]
@@ -563,7 +579,7 @@ async fn upgrade_reopen_recovers_interrupted_work_without_losing_queued_jobs_or_
     disabled.enabled = false;
     store.save_schedule(disabled).await.unwrap();
     let interrupted = store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
-    assert_eq!(store.claim().await.unwrap().unwrap().run.id, interrupted.id);
+    assert_eq!(store.claim(false).await.unwrap().unwrap().run.id, interrupted.id);
     let queued = store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
     let cancelled = store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
     store.cancel(cancelled.id.clone()).await.unwrap();
@@ -577,8 +593,8 @@ async fn upgrade_reopen_recovers_interrupted_work_without_losing_queued_jobs_or_
     assert_eq!(snapshot.runs.len(), 3);
     assert_eq!(snapshot.runs.iter().find(|run| run.id == interrupted.id).unwrap().status, "failed");
     assert_eq!(snapshot.runs.iter().find(|run| run.id == cancelled.id).unwrap().status, "cancelled");
-    assert_eq!(reopened.claim().await.unwrap().unwrap().run.id, queued.id);
-    assert!(reopened.claim().await.unwrap().is_none());
+    assert_eq!(reopened.claim(false).await.unwrap().unwrap().run.id, queued.id);
+    assert!(reopened.claim(false).await.unwrap().is_none());
 }
 
 #[test]

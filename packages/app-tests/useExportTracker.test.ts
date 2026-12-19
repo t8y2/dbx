@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { test, vi } from "vitest";
 
 const apiMock = vi.hoisted(() => ({
+  databaseBackupCommand: vi.fn(),
   cancelDatabaseExport: vi.fn(),
   cancelSqlFileExecution: vi.fn(),
   cancelTableExport: vi.fn(),
@@ -10,6 +11,11 @@ const apiMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/backend/api", () => apiMock);
+vi.mock("vue", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("vue")>()),
+  onMounted: vi.fn(),
+  onUnmounted: vi.fn(),
+}));
 
 const { useExportTracker } = await import("../../apps/desktop/src/composables/useExportTracker.ts");
 
@@ -43,6 +49,90 @@ test("tracks database export progress and cancels through database export API", 
     tracker.tasks.value.some((item) => item.exportId === "db-export-1"),
     true,
   );
+});
+
+test("queued backups start timing only when claimed and stay cancelling across late polls", () => {
+  const tracker = useExportTracker();
+  const task = tracker.addDatabaseExportTask("queued-backup", "DB", "/tmp/backup.sql");
+  const pending = { exportId: task.exportId, currentObject: "DB", objectIndex: 0, totalObjects: 0, rowsExported: 0, totalRows: null, status: "Queued", error: null } as const;
+  tracker.updateDatabaseExportTask(task.exportId, pending);
+  assert.equal(task.status, "Queued");
+  assert.equal(task.startedAt, undefined);
+  tracker.markDatabaseExportTaskCancelling(task.exportId);
+  tracker.updateDatabaseExportTask(task.exportId, pending);
+  assert.equal(task.status, "Cancelling");
+  tracker.updateDatabaseExportTask(task.exportId, { ...pending, status: "Cancelled" });
+  assert.equal(task.status, "Cancelled");
+  assert.equal(task.startedAt, undefined);
+
+  const claimed = tracker.addDatabaseExportTask("claimed-backup", "DB", "/tmp/next.sql");
+  const progress = { ...pending, exportId: claimed.exportId };
+  tracker.updateDatabaseExportTask(claimed.exportId, progress);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(12345);
+  try {
+    tracker.updateDatabaseExportTask(claimed.exportId, { ...progress, status: "Running" });
+    clock.mockReturnValue(23456);
+    tracker.updateDatabaseExportTask(claimed.exportId, { ...progress, status: "Running" });
+    assert.equal(claimed.startedAt, 12345);
+  } finally {
+    clock.mockRestore();
+    tracker.updateDatabaseExportTask(claimed.exportId, { ...progress, status: "Cancelled" });
+  }
+});
+
+test("confirmed quit waits for queued backup cancellation and reports failures", async () => {
+  const { useScheduledDatabaseBackups } = await import("../../apps/desktop/src/composables/useScheduledDatabaseBackups.ts");
+  const backups = useScheduledDatabaseBackups();
+  const tracker = useExportTracker();
+  const run = { id: "waiting", scheduleId: "daily", scheduleName: "Daily", connectionId: "pg", connectionName: "PG", trigger: "manual", status: "running", startedAt: "2026-08-18T00:00:00Z", files: [], progressPercent: 0 } as const;
+  const snapshot = { schedules: [], runs: [run, { ...run, id: "claimed", scheduleId: "weekly" }], queuedRunIds: [run.id], migrated: true };
+  apiMock.databaseBackupCommand.mockResolvedValueOnce(snapshot);
+  await backups.processDueSchedules();
+  const task = tracker.tasks.value.find((item) => item.exportId === run.id)!;
+  assert.equal(task.status, "Queued");
+  assert.equal(backups.runStatus(backups.runs.value[0]), "queued");
+  assert.equal(backups.runStatus(backups.runs.value[1]), "running");
+  assert.equal(backups.activeRunIds.has(run.id), true);
+  assert.equal(backups.activeScheduleIds.has("daily"), true);
+
+  apiMock.databaseBackupCommand.mockRejectedValueOnce(new Error("offline"));
+  await assert.rejects(backups.cancelQueuedBackups(), /offline/);
+  assert.equal(task.status, "Queued");
+  const accepted = Promise.withResolvers<boolean>();
+  apiMock.databaseBackupCommand.mockReturnValueOnce(accepted.promise);
+  const quit = backups.cancelQueuedBackups();
+  assert.deepEqual(apiMock.databaseBackupCommand.mock.calls.slice(1), [[{ action: "cancel", id: run.id }], [{ action: "cancel", id: run.id }]]);
+  assert.equal(task.status, "Queued");
+  accepted.resolve(true);
+  await quit;
+  assert.equal(task.status, "Cancelling");
+
+  apiMock.databaseBackupCommand.mockResolvedValueOnce({ ...snapshot, queuedRunIds: [], runs: snapshot.runs.map((item) => ({ ...item, status: "cancelled" })) });
+  await backups.processDueSchedules();
+  assert.equal(task.status, "Cancelled");
+});
+
+test("reuses the tracked task when a queued one-shot backup starts and forwards cancellation", async () => {
+  const { useScheduledDatabaseBackups } = await import("../../apps/desktop/src/composables/useScheduledDatabaseBackups.ts");
+  const backups = useScheduledDatabaseBackups();
+  const tracker = useExportTracker();
+  const run = { id: "one-shot", scheduleName: "Backup", source: "one-shot", status: "running", files: [] };
+  const snapshot = { schedules: [], runs: [run], migrated: true };
+  apiMock.databaseBackupCommand.mockResolvedValueOnce({ ...snapshot, queuedRunIds: [run.id] });
+  await backups.processDueSchedules();
+  const task = tracker.tasks.value.find((item) => item.exportId === run.id)!;
+  assert.equal(task.status, "Queued");
+  assert.equal(task.startedAt, undefined);
+  apiMock.databaseBackupCommand.mockResolvedValueOnce(snapshot);
+  await backups.processDueSchedules();
+  assert.equal(task.status, "Running");
+  assert.ok(task.startedAt);
+  apiMock.databaseBackupCommand.mockResolvedValueOnce(true);
+  await tracker.cancelTask(task.exportId);
+  assert.deepEqual(apiMock.databaseBackupCommand.mock.calls.at(-1), [{ action: "cancel", id: run.id }]);
+  assert.equal(task.status, "Cancelling");
+  apiMock.databaseBackupCommand.mockResolvedValueOnce({ ...snapshot, runs: [{ ...run, status: "cancelled" }] });
+  await backups.processDueSchedules();
 });
 
 test("tracks byte-based SQL file progress and clears terminal tasks", () => {

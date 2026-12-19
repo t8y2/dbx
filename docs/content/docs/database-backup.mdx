@@ -119,13 +119,13 @@ Backup runs appear in the shared export task area and show:
 - Generated file list
 - Error details and timestamps
 
-You can cancel a **Queued** backup while it waits for a worker. The progress bar appears when the backup starts.
+You can cancel a **Queued** backup while it waits for a worker. The progress bar and timer appear in the export panel when the backup starts. If you confirm that DBX should quit and interrupt tasks, it waits for queued backups to be cancelled before exiting.
 
 ![A queued one-time backup and its cancel button in DBX Web backup history](/screenshots/database-backup-queued.png)
 
 If the background worker cannot start or exits unexpectedly, DBX Desktop checks for queued jobs and due schedules every 10 seconds while idle. Enabled schedules can run even when the queue is empty. Each overdue schedule runs once, even if it missed several intervals.
 
-Keep DBX open until any backup taken over by the desktop finishes. Quitting cancels backups running in the desktop process even when background backups are enabled.
+When DBX Desktop takes over, the backup settings page prompts you to keep DBX open. The next queued backup can start as soon as the previous one finishes. Quitting cancels backups running in the desktop process even when background backups are enabled.
 
 Cancellation stops remaining exports. On failure or cancellation, DBX attempts to remove partial files from the run so incomplete output is not mistaken for a successful backup.
 

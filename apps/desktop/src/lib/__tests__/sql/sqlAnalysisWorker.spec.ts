@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EditorState } from "@codemirror/state";
+import { recordSqlDocumentChange, SqlDocumentSender, SqlWorkerDocument } from "@/lib/sql/sqlWorkerDocument";
 import { createSqlAnalysisWorker } from "@/lib/sql/sqlAnalysisWorker";
 
 class ControlledWorker {
@@ -121,4 +123,46 @@ describe("SQL background analysis scheduling", () => {
     ).resolves.toBeNull();
     expect(create).not.toHaveBeenCalled();
   });
+});
+
+it("sends edits relative to the last posted version even when a queued request was replaced", async () => {
+  const { worker } = harness();
+  const service = createSqlAnalysisWorker(
+    () => worker as unknown as Worker,
+    (input: { sql: string }) => input.sql,
+  );
+  const receiver = new SqlWorkerDocument();
+  const first = EditorState.create({ doc: "SELECT 1;\n".repeat(5000) });
+  const second = first.update({ changes: { from: 0, insert: "-- comment\n" } });
+  const third = second.state.update({ changes: { from: second.newDoc.length, insert: "SELECT '中文😄';" } });
+  recordSqlDocumentChange(first.doc, second.newDoc, second.changes);
+  recordSqlDocumentChange(second.newDoc, third.newDoc, third.changes);
+  const request = (state: EditorState) => service.analyze({ sql: state.doc.toString() }, undefined, state.doc);
+  const pending = [request(first), request(second.state), request(third.state)];
+  receiver.receive(worker.postMessage.mock.calls[0][0]);
+  worker.reply(1, "stale");
+  const message = worker.postMessage.mock.calls[1][0];
+  expect(message.delta.base).toBe(1);
+  expect(message.input).not.toHaveProperty("sql");
+  expect(receiver.receive(message).doc.eq(third.newDoc)).toBe(true);
+  expect(() => receiver.receive(message)).toThrow(/revision/);
+  worker.reply(3, "latest");
+  expect(await Promise.all(pending)).toEqual([null, null, "latest"]);
+  service.dispose();
+});
+
+it("resynchronizes after a tab swap, a masked statement or a reset", () => {
+  const sender = new SqlDocumentSender();
+  const receiver = new SqlWorkerDocument();
+  const first = EditorState.create({ doc: "SELECT 1" }).doc;
+  const other = EditorState.create({ doc: "SELECT 2" }).doc;
+  receiver.receive(sender.encode(1, { sql: first.toString() }, first));
+  const swapped = sender.encode(2, { sql: other.toString() }, other);
+  expect(swapped).not.toHaveProperty("delta");
+  expect(receiver.receive(swapped).doc.eq(other)).toBe(true);
+  expect(receiver.receive(sender.encode(3, { sql: other.toString() }, other)).changes?.empty).toBe(true);
+  expect(sender.encode(4, { sql: "SELECT ?" }, other)).not.toHaveProperty("delta");
+  expect(sender.encode(5, { sql: other.toString() }, other)).not.toHaveProperty("delta");
+  sender.reset();
+  expect(sender.encode(6, { sql: other.toString() }, other)).not.toHaveProperty("delta");
 });

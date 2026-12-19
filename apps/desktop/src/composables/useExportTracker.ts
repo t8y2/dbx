@@ -919,6 +919,8 @@ export function useExportTracker() {
     task.rowsExported = progress.rowsExported;
     task.totalRows = progress.totalRows;
     const nextStatus = progress.status === "Queued" ? "Queued" : normalizeExportStatus(progress.status);
+    if (nextStatus === "Queued") task.startedAt = undefined;
+    if (nextStatus === "Running") task.startedAt ??= Date.now();
     task.status = task.status === "Cancelling" && (nextStatus === "Running" || nextStatus === "Queued") ? "Cancelling" : nextStatus;
     task.errorMessage = progress.error || null;
     task.objectIndex = progress.objectIndex;

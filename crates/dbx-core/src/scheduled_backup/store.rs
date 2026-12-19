@@ -79,6 +79,7 @@ fn insert_job(
         destination_directory: config.destination_directory.clone(),
         trigger: trigger.into(),
         source: if schedule.is_some() { "scheduled" } else { "one-shot" }.into(),
+        desktop_fallback: false,
         status: "running".into(),
         started_at: Utc::now().to_rfc3339(),
         completed_at: None,
@@ -333,16 +334,22 @@ impl BackupStore {
         .await
     }
 
-    pub(crate) async fn claim(&self) -> Result<Option<Job>, String> {
-        self.access(|conn| {
+    pub(crate) async fn claim(&self, desktop_fallback: bool) -> Result<Option<Job>, String> {
+        self.access(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
             let payload: Option<String> = tx
                 .query_row("SELECT job FROM runs WHERE state='queued' ORDER BY created_at,id LIMIT 1", [], |r| r.get(0))
                 .optional()
                 .map_err(sql_error)?;
-            let job: Option<Job> = payload.map(decode).transpose()?;
-            if let Some(job) = &job {
-                tx.execute("UPDATE runs SET state='running' WHERE id=?", [&job.run.id]).map_err(sql_error)?;
+            let mut job: Option<Job> = payload.map(decode).transpose()?;
+            if let Some(job) = &mut job {
+                // 领取和执行端标记同时提交，首次轮询即可判断退出是否会中断备份
+                job.run.desktop_fallback = desktop_fallback;
+                tx.execute(
+                    "UPDATE runs SET state='running',payload=? WHERE id=?",
+                    params![encode(&job.run)?, job.run.id],
+                )
+                .map_err(sql_error)?;
             }
             tx.commit().map_err(sql_error)?;
             Ok(job)

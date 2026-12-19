@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -57,7 +57,8 @@ impl BackgroundBackup {
             use std::os::unix::process::CommandExt;
             command.process_group(0);
         }
-        let mut child = spawn_ui_worker(&mut command);
+        let mut child = UiWorker { command, child: None, retry_at: None };
+        child.ensure_running(Instant::now());
         let heartbeat_lease = lease.clone();
         let heartbeat_stop = stop.clone();
         let supervise_child = async move {
@@ -66,9 +67,7 @@ impl BackgroundBackup {
                 if let Err(error) = tokio::fs::write(&heartbeat_lease, b"1").await {
                     log::error!("[database-backup] UI lease failed: {error}");
                 }
-                if child.as_mut().is_none_or(|process| process.try_wait().is_ok_and(|exit| exit.is_some())) {
-                    child = spawn_ui_worker(&mut command);
-                }
+                child.ensure_running(Instant::now());
             }
         };
         let standby = service.clone();
@@ -93,8 +92,37 @@ impl BackgroundBackup {
     }
 }
 
-fn spawn_ui_worker(command: &mut Command) -> Option<std::process::Child> {
-    command.spawn().map_err(|error| log::error!("[database-backup] worker startup failed: {error}")).ok()
+struct UiWorker {
+    command: Command,
+    child: Option<std::process::Child>,
+    retry_at: Option<Instant>,
+}
+
+impl UiWorker {
+    fn ensure_running(&mut self, now: Instant) {
+        if self.retry_at.is_some_and(|retry| now < retry) {
+            return;
+        }
+        if let Some(child) = &mut self.child {
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+        }
+        match self.command.spawn() {
+            Ok(child) => {
+                self.child = Some(child);
+                self.retry_at = None;
+            }
+            Err(error) => {
+                // 续租仍每两秒执行，启动失败时降低重试频率，每次故障只记录一次
+                if self.retry_at.is_none() {
+                    log::error!("[database-backup] worker startup failed: {error}");
+                }
+                self.child = None;
+                self.retry_at = Some(now + Duration::from_secs(30));
+            }
+        }
+    }
 }
 
 fn resume_registration(data_dir: &Path, register: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
@@ -442,6 +470,20 @@ pub fn run_if_requested() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_worker_spawn_backs_off_without_delaying_the_lease() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = Command::new(directory.path().join("missing-worker"));
+        let mut worker = UiWorker { command, child: None, retry_at: None };
+        let now = Instant::now();
+        worker.ensure_running(now);
+        let retry = worker.retry_at.unwrap();
+        worker.ensure_running(now + Duration::from_secs(2));
+        assert_eq!(worker.retry_at, Some(retry));
+        worker.ensure_running(retry);
+        assert!(worker.retry_at.unwrap() > retry);
+    }
 
     #[test]
     fn launch_agent_is_associated_with_its_registering_app_bundle() {

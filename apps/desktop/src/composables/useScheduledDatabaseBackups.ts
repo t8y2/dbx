@@ -24,6 +24,10 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
   const tracker = useExportTracker();
   const activeRuns = computed(() => runs.value.filter((run) => run.status === "running"));
 
+  function runStatus(run: DatabaseBackupRun) {
+    return run.status === "running" && queuedRunIds.has(run.id) ? "queued" : run.status;
+  }
+
   function update(snapshot: DatabaseBackupSnapshot) {
     schedules.value = snapshot.schedules;
     runs.value = snapshot.runs;
@@ -49,6 +53,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
         tracker.unregisterTaskCancelHandler(run.id);
       }
       if (tracked.has(run.id)) {
+        const status = runStatus(run);
         tracker.updateDatabaseExportTask(run.id, {
           exportId: run.id,
           currentObject: run.displayName || run.scheduleName,
@@ -56,7 +61,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
           totalObjects: run.files.length,
           rowsExported: 0,
           totalRows: null,
-          status: queuedRunIds.has(run.id) ? "Queued" : run.status === "running" ? "Running" : run.status === "success" ? "Done" : run.status === "cancelled" ? "Cancelled" : "Error",
+          status: status === "queued" ? "Queued" : status === "running" ? "Running" : status === "success" ? "Done" : status === "cancelled" ? "Cancelled" : "Error",
           error: run.error || null,
           overallPercent: run.progressPercent || 0,
         });
@@ -141,6 +146,14 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     return accepted;
   }
 
+  async function cancelQueuedBackups() {
+    // 退出确认后必须等队列取消落盘，轮询可能在等待期间更新集合
+    const pending = Array.from(queuedRunIds);
+    for (const id of pending) {
+      if (!cancellingRunIds.has(id)) await cancelRun(id);
+    }
+  }
+
   async function waitForRun(run: DatabaseBackupRun): Promise<DatabaseBackupRun | null> {
     await refreshAfterMutation();
     while (true) {
@@ -203,7 +216,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     runs,
     activeScheduleIds,
     activeRunIds,
-    queuedRunIds,
+    runStatus,
     cancellingRunIds,
     activeRuns,
     heartbeat,
@@ -220,6 +233,7 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
     runOneShot,
     runOneShotBatch,
     cancelRun,
+    cancelQueuedBackups,
     processDueSchedules: refresh,
   };
 }

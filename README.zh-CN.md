@@ -79,18 +79,18 @@
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">访问 APINebula</a>
 </p>
 
+<p align="center">
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
+    <img src="docs/public/sponsors/modelflare-banner-zh.jpg" alt="Modelflare" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，稳定不掺水、低成本，支持全球（含中国大陆）正规商务合作、企业咨询与开票。部分 OpenAI 价格的优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，未达标由平台补偿差额。单笔充值 US$20 解锁 0.015 倍价格的 GPT 特惠分组，单笔充值 US$50 解锁 0.03 倍价格的 Claude 特惠分组。使用此链接注册领 0.25 美金。
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">访问 Modelflare</a>
+</p>
+
 <table>
-  <tr>
-    <td align="center" valign="middle" width="200">
-      <a href="https://www.jumpserver.org/" target="_blank">
-        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
-      </a>
-    </td>
-    <td>
-      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
-      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
-    </td>
-  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://www.rainyun.com/MTE5Mjc4Ng==_" target="_blank">
@@ -151,6 +151,17 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://sass.huamiangan.ai/" target="_blank">
+        <img src="docs/public/sponsors/workaider-card.png" alt="WorkAider" width="175" />
+      </a>
+    </td>
+    <td>
+      WorkAider AI API 中转站，模型绝不掺水、倍率明明白白，国内直连无需翻墙。一个 API 入口轻松调用 GPT、Claude、Gemini、Grok 四大主流模型系列：GPT 计费倍率低至 0.08×，Claude 缓存命中率高达 99.9%，首次充值额外赠送 5 元额度。
+      <a href="https://sass.huamiangan.ai/" target="_blank">访问 WorkAider</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
         <img src="docs/public/sponsors/shengsuanyun-card.png" alt="胜算云" width="175" />
       </a>
@@ -187,6 +198,17 @@
 ## 🤝 合作伙伴
 
 <table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.jumpserver.org/" target="_blank">
+        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
+      </a>
+    </td>
+    <td>
+      JumpServer 是具备 AI 能力的开源特权访问管理（PAM）平台，为 DevOps 和 IT 团队提供统一的工作空间，安全访问 SSH、RDP、Kubernetes、数据库、网站、RemoteApp、VirtualApp 等资源。
+      <a href="https://www.jumpserver.org/" target="_blank">访问 JumpServer</a>
+    </td>
+  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://1panel.cn/" target="_blank">

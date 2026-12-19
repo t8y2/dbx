@@ -20,7 +20,9 @@ It takes over only when data migration is ready and it holds the exclusive
 worker lock. Both processes use the same scheduler. It queues one catch-up
 job per overdue schedule and saves the next run time in the same transaction.
 
-Keep DBX open until any backup taken over by the desktop finishes. Quitting
+DBX Desktop releases the lock between jobs and checks for more work without
+waiting another ten seconds. Only the independent worker updates its heartbeat.
+The settings page asks you to keep DBX open during desktop backups. Quitting
 cancels backups running inside the desktop process even when background
 backups are enabled. After DBX quits, only the independent worker can run
 scheduled backups.

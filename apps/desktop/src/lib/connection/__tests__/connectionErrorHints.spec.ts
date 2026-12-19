@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure, takeAgentStartupTrustDirHint } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -40,6 +40,7 @@ const t = (key: string, named?: Record<string, unknown>) => {
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
   if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
+  if (key === "connection.agentStartupTrustDirHint") return `Add ${named?.dir} to the trusted list.`;
   return key;
 };
 
@@ -245,5 +246,34 @@ describe("appendConnectionErrorHints", () => {
     const error = "Missing Java class com.alibaba.fastjson.JSONException. Install the required runtime dependency.";
 
     expect(appendConnectionErrorHints(mysqlConfig(undefined), error, t)).toBe(error);
+  });
+
+  it("turns the agent startup trust-dir marker into a localized hint with the real directory", () => {
+    const config = { ...mysqlConfig(undefined), db_type: "mongodb" as const, port: 27017 };
+    const error = "Agent startup timed out (15s)";
+    const dir = "C:\\Users\\张三\\$dbx dir\\.dbx\\agents";
+    const message = appendConnectionErrorHints(config, `${error}\nDBX_AGENT_STARTUP_TRUST_DIR:${dir}`, t);
+
+    expect(message).toContain(error);
+    expect(message).toContain(`Add ${dir} to the trusted list.`);
+    expect(message).not.toContain("DBX_AGENT_STARTUP_TRUST_DIR");
+    expect(appendConnectionErrorHints(config, message, t)).toBe(message);
+  });
+
+  it("keeps the trust-dir hint for non-MySQL configs and unknown configs", () => {
+    const raw = "Failed to spawn agent process java: Access is denied\nDBX_AGENT_STARTUP_TRUST_DIR:/home/alice/.dbx/agents";
+
+    for (const config of [jdbcConfig(), undefined]) {
+      const message = appendConnectionErrorHints(config, raw, t);
+      expect(message).toContain("Failed to spawn agent process java: Access is denied");
+      expect(message).toContain("Add /home/alice/.dbx/agents to the trusted list.");
+      expect(message).not.toContain("DBX_AGENT_STARTUP_TRUST_DIR");
+    }
+  });
+
+  it("strips an empty trust-dir marker without inventing a directory", () => {
+    const parsed = takeAgentStartupTrustDirHint("Agent startup timed out (15s)\r\nDBX_AGENT_STARTUP_TRUST_DIR:  \r\n");
+
+    expect(parsed).toEqual({ message: "Agent startup timed out (15s)", agentDir: null });
   });
 });

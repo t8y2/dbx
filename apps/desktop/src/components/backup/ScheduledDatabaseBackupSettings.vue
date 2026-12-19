@@ -50,7 +50,7 @@ const {
   runs,
   activeScheduleIds,
   activeRunIds,
-  queuedRunIds,
+  runStatus,
   cancellingRunIds,
   activeRuns,
   heartbeat,
@@ -68,6 +68,7 @@ const {
   cancelRun,
 } = useScheduledDatabaseBackups();
 const desktop = isTauriRuntime();
+const desktopBackupRunning = computed(() => desktop && activeRuns.value.some((run) => run.desktopFallback));
 const backgroundEnabled = ref(false);
 const backgroundBusy = ref(false);
 onMounted(async () => {
@@ -162,7 +163,7 @@ const filteredRuns = computed(() =>
   sortedRuns.value.filter((run) => {
     if (historyConnectionId.value && run.connectionId !== historyConnectionId.value) return false;
     if (historyBackupMethod.value !== "all" && historyBackupMethod.value !== runBackupMethod(run)) return false;
-    return historyStatus.value === "all" || historyStatus.value === (queuedRunIds.has(run.id) ? "queued" : run.status);
+    return historyStatus.value === "all" || historyStatus.value === runStatus(run);
   }),
 );
 const selectableFilteredRuns = computed(() => filteredRuns.value.filter((run) => !activeRunIds.has(run.id)));
@@ -430,7 +431,8 @@ function runStatusLabel(status: DatabaseBackupRun["status"]): string {
 
 function displayedRunStatusLabel(run: DatabaseBackupRun): string {
   if (cancellingRunIds.has(run.id)) return t("databaseBackup.cancelling");
-  return queuedRunIds.has(run.id) ? t("exportProgress.queued") : runStatusLabel(run.status);
+  const status = runStatus(run);
+  return status === "queued" ? t("exportProgress.queued") : runStatusLabel(status);
 }
 
 function runStatusVariant(status: DatabaseBackupRun["status"]): "default" | "secondary" | "destructive" | "outline" {
@@ -938,7 +940,8 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
     <div class="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
       <div class="min-w-0 space-y-1">
         <Label>{{ t("databaseBackup.backgroundWorker") }}</Label>
-        <p class="text-xs text-muted-foreground">{{ heartbeat ? t("databaseBackup.workerLastSeen", { time: formatDate(heartbeat) }) : t("databaseBackup.workerStarting") }}</p>
+        <p v-if="desktopBackupRunning" class="text-xs font-medium">{{ t("databaseBackup.desktopFallback") }}</p>
+        <p v-else class="text-xs text-muted-foreground">{{ heartbeat ? t("databaseBackup.workerLastSeen", { time: formatDate(heartbeat) }) : t("databaseBackup.workerStarting") }}</p>
         <p v-if="destinationRoot" class="break-all text-xs text-muted-foreground">{{ t("databaseBackup.serverDestination", { path: destinationRoot }) }}</p>
       </div>
       <Switch v-if="desktop" :model-value="backgroundEnabled" :disabled="backgroundBusy" :aria-label="t('databaseBackup.backgroundWorker')" @update:model-value="changeBackground" />
@@ -1096,7 +1099,7 @@ async function restoreBackup(run: DatabaseBackupRun, file: DatabaseBackupFile) {
                 <span>{{ t("databaseBackup.fileCount", { count: run.files.length }) }}</span>
                 <span v-if="run.error" class="break-all text-destructive">{{ translateBackendError(t, run.error) }}</span>
               </div>
-              <div v-if="activeRunIds.has(run.id) && !queuedRunIds.has(run.id)" class="mt-2 flex items-center gap-2">
+              <div v-if="runStatus(run) === 'running'" class="mt-2 flex items-center gap-2">
                 <div class="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-label="t('databaseBackup.progress')" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="run.progressPercent ?? 0">
                   <div class="h-full rounded-full bg-primary transition-[width] duration-300" :style="{ width: `${run.progressPercent ?? 0}%` }" />
                 </div>

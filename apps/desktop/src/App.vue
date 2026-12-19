@@ -400,6 +400,7 @@ const {
   showUpdateDialog,
   isDownloadingUpdate,
   downloadProgress,
+  downloadRoute,
   downloadVersion,
   updateDownloaded,
   updateDownloadedVersion,
@@ -1632,7 +1633,7 @@ useVisibilityChange();
 useWebDavAutoUpload();
 useS3AutoUpload();
 useSnippetAutoUpload();
-useScheduledDatabaseBackups({ scheduler: true });
+const { cancelQueuedBackups } = useScheduledDatabaseBackups({ scheduler: true });
 
 const appVersion = ref("");
 const isClassicLayout = computed(() => settingsStore.editorSettings.appLayout === "classic");
@@ -2834,12 +2835,20 @@ function confirmQuitWithActiveAiRuns() {
   void finishPendingAppClose(action);
 }
 
-// 用户确认退出后：尽力给每个运行中的任务发取消通知（后端有机会清理连接/事务），
-// 随后照常走退出流程——进程终止前收不到回应也不再等待。
-function confirmQuitWithActiveBackgroundTasks() {
+async function confirmQuitWithActiveBackgroundTasks() {
   const action = pendingAppCloseAction.value ?? "quit";
   showBackgroundTasksClosePrompt.value = false;
+  // 排队的备份会跨进程保留，取消失败时保留窗口让用户重试
+  try {
+    await cancelQueuedBackups();
+  } catch (error) {
+    cancelPendingAppClose();
+    toast(translateBackendError(t, error), 8000);
+    return;
+  }
+  if (pendingAppCloseAction.value !== action) return;
   backgroundTasksQuitConfirmed = true;
+  // 对已运行的任务仍然尽力通知，不等待导出清理完成
   for (const task of backgroundTasks.value) {
     if (task.status === "Running" || task.status === "Writing" || (task.kind === "table-copy" && task.canCancel)) void cancelBackgroundTask(task.exportId);
   }
@@ -6234,7 +6243,7 @@ onUnmounted(() => {
                 @mousedown="rememberSidebarSearchSurface"
                 @focusin="rememberSidebarSearchSurface"
               />
-              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 overflow-hidden border-t bg-background" />
+              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 [contain:inline-size] overflow-hidden border-t bg-background" />
             </div>
           </SidebarReveal>
 
@@ -6726,6 +6735,7 @@ onUnmounted(() => {
           :update-download-source="settingsStore.editorSettings.updateDownloadSource"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
+          :download-route="downloadRoute"
           :download-version="downloadVersion"
           :update-downloaded="updateDownloaded"
           :update-downloaded-version="updateDownloadedVersion"

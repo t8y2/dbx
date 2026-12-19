@@ -1889,6 +1889,8 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
     agentStartupTrustDirHint:
       "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
+    disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
+    disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -3820,6 +3822,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Usuń także wszystkie połączenia z zaznaczonych grup i podgrup",
     selectGroup: "Wybierz grupę",
     deselectGroup: "Odznacz grupę",
+    connectionCount: "Połączono {connected} / łącznie {total}",
   },
   databaseSearch: {
     title: "Szukaj w bazie danych",

@@ -2402,6 +2402,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "Обновить пароль и подключиться",
     expiredPasswordSubmitting: "Обновление пароля...",
     agentStartupTrustDirHint: "Сбой запуска агента может быть вызван тем, что программа безопасности сканирует или блокирует файлы агента DBX. Добавьте следующий каталог в доверенную зону (белый список) программы безопасности и повторите попытку: {dir}",
+    disconnectSelectedPartialFailures: "Отключено {succeeded} подключений, {failed} не удалось: {failures}",
+    disconnectAllFailed: "Ошибка отключения: {failures}",
   },
   editor: {
     duckdbDraining: "Предыдущий запрос DuckDB ещё завершается. Повторите попытку чуть позже.",
@@ -4577,6 +4579,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Также удалить все подключения внутри выбранных групп и их подгрупп",
     selectGroup: "Выбрать группу",
     deselectGroup: "Снять выбор с группы",
+    connectionCount: "Подключено {connected} / всего {total}",
   },
   databaseSearch: {
     chooseObjects: "Выбрать таблицы или представления",

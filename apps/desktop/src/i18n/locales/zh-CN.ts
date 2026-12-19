@@ -11800,6 +11800,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "开启后，无选区执行时可在当前语句和全部 SQL 之间临时选择。",
     showStatementRunButtons: "显示左侧执行按钮",
     showStatementRunButtonsDescription: "在 SQL 编辑器左侧显示按语句执行的快捷按钮。关闭后仍可通过快捷键和右键菜单执行。",
+    notifySlowQueryCompletion: "后台慢查询完成提醒",
+    notifySlowQueryCompletionDescription: "查询耗时达到 10 秒且成功时，若窗口未聚焦，显示完成提示。桌面端还会请求系统提醒，Web 端会临时更改标签页标题。",
     locateCursorOnGutterExecute: "左侧执行后光标定位到语句首部",
     locateCursorOnGutterExecuteDescription: "通过编辑器左侧执行按钮运行 SQL 时，将光标移动到该语句的起始位置并聚焦编辑器（若存在重叠选区则保留选区）。",
     showLineNumbers: "显示行号",

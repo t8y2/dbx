@@ -10681,6 +10681,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "有効にすると、選択なしで実行するときに現在の文とすべてのSQLを一時的に選べます。",
     showStatementRunButtons: "左側の実行ボタンを表示",
     showStatementRunButtonsDescription: "SQLエディターのガターに文ごとの実行ボタンを表示します。無効にしてもキーボードショートカットとコンテキストメニューからの実行は引き続き使えます。",
+    notifySlowQueryCompletion: "時間のかかるバックグラウンドクエリの完了通知",
+    notifySlowQueryCompletionDescription: "ウィンドウが非アクティブで、10 秒以上かかったクエリが成功したときに通知します。デスクトップ版は OS にも通知を要求し、Web 版はタブのタイトルを一時的に変更します。",
     locateCursorOnGutterExecute: "ガター実行時にカーソルを文の先頭へ移動",
     locateCursorOnGutterExecuteDescription: "エディターのガターからSQLを実行した際、カーソルを実行した文の先頭に移動しエディターをフォーカスします（重複する選択範囲がある場合は選択を維持）。",
     showLineNumbers: "行番号を表示",

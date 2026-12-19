@@ -10021,6 +10021,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Gdy włączone, uruchomienie bez zaznaczenia pozwala wybrać między bieżącą instrukcją a całym kodem SQL.",
     showStatementRunButtons: "Pokaż przyciski uruchamiania po lewej stronie",
     showStatementRunButtonsDescription: "Wyświetlaj przyciski uruchamiania pojedynczych instrukcji na marginesie edytora SQL. Skróty klawiszowe i menu kontekstowe działają również przy wyłączeniu.",
+    notifySlowQueryCompletion: "Powiadom o zakończeniu długiego zapytania w tle",
+    notifySlowQueryCompletionDescription: "Wyświetl komunikat, gdy okno jest nieaktywne, a zapytanie zakończyło się powodzeniem po co najmniej 10 sekundach. Aplikacja komputerowa prosi system o zwrócenie uwagi na okno. W przeglądarce tytuł karty zmienia się tymczasowo.",
     locateCursorOnGutterExecute: "Przesuń kursor na początek instrukcji przy uruchomieniu z marginesu",
     locateCursorOnGutterExecuteDescription: "Podczas uruchamiania kodu SQL z marginesu edytora ustaw kursor na początku instrukcji i ustaw fokus na edytorze (zachowując nakładające się zaznaczenie).",
     showLineNumbers: "Pokaż numery linii",

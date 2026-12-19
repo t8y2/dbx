@@ -9617,6 +9617,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Jika diaktifkan, menjalankan tanpa seleksi akan memungkinkan Anda memilih antara pernyataan saat ini dan semua SQL.",
     showStatementRunButtons: "Tampilkan tombol jalankan di sisi kiri",
     showStatementRunButtonsDescription: "Tampilkan tombol jalankan per pernyataan pada gutter editor SQL. Pintasan keyboard dan eksekusi melalui menu konteks tetap berfungsi saat dinonaktifkan.",
+    notifySlowQueryCompletion: "Beri tahu saat kueri lambat di latar belakang selesai",
+    notifySlowQueryCompletionDescription: "Tampilkan pesan saat kueri yang memakan waktu minimal 10 detik berhasil dan jendela tidak aktif. Aplikasi desktop juga meminta perhatian sistem. Versi web mengubah judul tab untuk sementara.",
     locateCursorOnGutterExecute: "Pindahkan kursor ke awal pernyataan saat dijalankan dari gutter",
     locateCursorOnGutterExecuteDescription: "Saat menjalankan SQL dari gutter editor, posisikan kursor di awal pernyataan dan fokuskan editor (mempertahankan pilihan yang tumpang tindih).",
     showLineNumbers: "Tampilkan nomor baris",

@@ -211,6 +211,7 @@ import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/
 
 const QUERY_SURFACE_ACTIVATION_EVENT = "dbx:activate-query-surface";
 export const QUERY_TAB_REVEAL_EVENT = "dbx:reveal-query-tab";
+export const QUERY_TAB_GROUP_SELECT_EVENT = "dbx:select-query-tab-group";
 
 const ORACLE_LIKE_METADATA_TYPES = new Set<string>(["oracle", "dameng", "oceanbase-oracle"]);
 const ORACLE_DEFERRED_LOB_TYPES = new Set<string>(["CLOB", "NCLOB", "BLOB", "BFILE", "XMLTYPE", "SYS.XMLTYPE"]);

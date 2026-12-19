@@ -11194,6 +11194,7 @@ export default {
     colorizeConnectionTabsScopeDescription: "Choose whether connection colors apply to all tabs or only the active tab.",
     colorizeConnectionTabsScopeAll: "All tabs",
     colorizeConnectionTabsScopeActive: "Active tab only",
+    tabGroupFollowsSidebar: "Switch to the existing tab group when clicking a sidebar connection",
     tabPlacement: "Tab bar position",
     tabPlacementTop: "Top",
     tabPlacementBottom: "Bottom",

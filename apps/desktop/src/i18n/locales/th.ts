@@ -11715,6 +11715,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "กำหนดว่าจะใช้สีการเชื่อมต่อกับทุกแท็บหรือเฉพาะแท็บที่เปิดใช้งานอยู่",
     colorizeConnectionTabsScopeAll: "ทุกแท็บ",
     colorizeConnectionTabsScopeActive: "เฉพาะแท็บที่เปิดใช้งาน",
+    tabGroupFollowsSidebar: "สลับไปยังกลุ่มแท็บที่มีอยู่เมื่อคลิกการเชื่อมต่อในแถบด้านข้าง",
     tabPlacement: "ตำแหน่งแถบแท็บ",
     crossWindowTabDragPreview: "ตัวอย่างการลากแท็บข้ามหน้าต่าง",
     crossWindowTabDragPreviewDescription: "เมื่อเปิดใช้งาน สามารถลากแท็บไปยังหน้าต่าง DBX อื่น หรือลากออกเพื่อสร้างหน้าต่างใหม่ได้ เมื่อปิดใช้งานจะปิดฟีเจอร์ทดลองนี้",

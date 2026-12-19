@@ -9738,6 +9738,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Scegli se i colori di connessione si applicano a tutte le schede o solo a quella attiva.",
     colorizeConnectionTabsScopeAll: "Tutte le schede",
     colorizeConnectionTabsScopeActive: "Solo scheda attiva",
+    tabGroupFollowsSidebar: "Passa al gruppo di schede esistente quando fai clic su una connessione nella barra laterale",
     tabPlacement: "Posizione barra schede",
     tabPlacementTop: "In alto",
     tabPlacementBottom: "In basso",

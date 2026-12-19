@@ -9992,6 +9992,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Controla si los colores de conexión se aplican a todas las pestañas o solo a la activa.",
     colorizeConnectionTabsScopeAll: "Todas las pestañas",
     colorizeConnectionTabsScopeActive: "Solo pestaña activa",
+    tabGroupFollowsSidebar: "Cambiar al grupo de pestañas existente al hacer clic en una conexión de la barra lateral",
     tabPlacement: "Posición de la barra de pestañas",
     tabPlacementTop: "Arriba",
     tabPlacementBottom: "Abajo",

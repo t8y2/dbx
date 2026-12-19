@@ -8838,6 +8838,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "控制是將連線顏色套用到所有分頁還是僅套用到目前啟用的分頁。",
     colorizeConnectionTabsScopeAll: "所有分頁",
     colorizeConnectionTabsScopeActive: "僅啟用分頁",
+    tabGroupFollowsSidebar: "點選側邊欄的連線時切換到對應的現有分頁群組",
     tabPlacement: "標籤欄位置",
     tabPlacementTop: "上方",
     tabPlacementBottom: "下方",

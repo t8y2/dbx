@@ -14367,6 +14367,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "Funciona durante la sesión del usuario. El equipo debe permanecer activo.",
     serverRuntime: "El servidor ejecuta las copias aunque se cierre el navegador.",
     workerLastSeen: "Última respuesta del proceso: {time}",
+    desktopFallback: "DBX Desktop está realizando esta copia de seguridad. Mantén DBX abierto hasta que termine. Si sales, se cancelará.",
     workerStarting: "Esperando al proceso de copia",
     serverDestination: "Directorio raíz de copias del servidor: {path}",
     timeZone: "Zona horaria (IANA)",

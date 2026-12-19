@@ -13735,6 +13735,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "ทำงานขณะที่คุณเข้าสู่ระบบ คอมพิวเตอร์ต้องยังเปิดอยู่",
     serverRuntime: "Server จะสำรองข้อมูลแม้ปิด Browser",
     workerLastSeen: "Heartbeat ของ Worker ล่าสุด: {time}",
+    desktopFallback: "DBX Desktop กำลังสำรองข้อมูลนี้ โปรดเปิด DBX ไว้จนกว่าจะเสร็จ หากออกจากโปรแกรม การสำรองข้อมูลจะถูกยกเลิก",
     workerStarting: "กำลังรอ Backup Worker",
     serverDestination: "Root ของการสำรองข้อมูล Server: {path}",
     timeZone: "เขตเวลา (IANA)",

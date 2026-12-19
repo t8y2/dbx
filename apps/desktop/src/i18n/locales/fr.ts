@@ -12538,6 +12538,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "S'exécute tant que vous êtes connecté. L'ordinateur doit rester allumé.",
     serverRuntime: "Le serveur exécute les sauvegardes même lorsque le navigateur est fermé.",
     workerLastSeen: "Dernier signal du worker : {time}",
+    desktopFallback: "DBX Desktop effectue cette sauvegarde. Gardez DBX ouvert jusqu’à la fin. Si vous quittez DBX, la sauvegarde sera annulée.",
     workerStarting: "En attente du worker de sauvegarde",
     serverDestination: "Racine des sauvegardes du serveur : {path}",
     timeZone: "Fuseau horaire (IANA)",

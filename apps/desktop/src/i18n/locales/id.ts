@@ -10981,6 +10981,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "Berjalan selagi Anda masih masuk. Komputer harus tetap menyala.",
     serverRuntime: "Server menjalankan pencadangan meski browser ditutup.",
     workerLastSeen: "Heartbeat worker terakhir: {time}",
+    desktopFallback: "DBX Desktop sedang menjalankan pencadangan ini. Biarkan DBX terbuka hingga selesai. Keluar akan membatalkan pencadangan.",
     workerStarting: "Menunggu worker pencadangan",
     serverDestination: "Root pencadangan server: {path}",
     timeZone: "Zona waktu (IANA)",

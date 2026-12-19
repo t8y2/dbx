@@ -13675,6 +13675,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "Funziona durante la sessione utente. Il computer deve restare attivo.",
     serverRuntime: "Il server esegue i backup anche quando il browser è chiuso.",
     workerLastSeen: "Ultima risposta del processo: {time}",
+    desktopFallback: "DBX Desktop sta eseguendo questo backup. Tieni aperto DBX fino al termine. Se esci, il backup verrà annullato.",
     workerStarting: "In attesa del processo di backup",
     serverDestination: "Directory principale dei backup sul server: {path}",
     timeZone: "Fuso orario (IANA)",

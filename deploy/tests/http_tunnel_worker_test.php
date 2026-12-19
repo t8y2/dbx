@@ -15,6 +15,17 @@ assert_same(200000, worker_poll_timeout_us(120), 'idle polling returns to 200ms'
 assert_same(0, next_worker_idle_poll_count(120, true), 'activity resets the idle counter');
 assert_same(10000, worker_poll_timeout_us(next_worker_idle_poll_count(120, true)), 'activity resets polling to 10ms');
 assert_same(120, next_worker_idle_poll_count(120, false), 'the idle counter remains capped');
+assert_same(
+    true,
+    str_ends_with(worker_spawn_command('/usr/bin/php', '/srv/dbx_tunnel.php', '/tmp/s1', '127.0.0.1', 1433, 10, 'Linux'), ' > /dev/null 2>&1 &'),
+    'Unix worker spawn backgrounds with /dev/null'
+);
+assert_same(
+    true,
+    str_starts_with(worker_spawn_command('C:\\php\\php.exe', 'C:\\srv\\dbx_tunnel.php', 'C:\\tmp\\s1', '127.0.0.1', 1433, 10, 'Windows'), 'start "" /B ')
+        && str_ends_with(worker_spawn_command('C:\\php\\php.exe', 'C:\\srv\\dbx_tunnel.php', 'C:\\tmp\\s1', '127.0.0.1', 1433, 10, 'Windows'), ' > NUL 2>&1'),
+    'Windows worker spawn uses start /B and NUL'
+);
 
 $baseDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'dbx-tunnel-test-' . bin2hex(random_bytes(6));
 $sessionDir = $baseDir . DIRECTORY_SEPARATOR . 'session123';
@@ -29,6 +40,20 @@ try {
     }
     touch($sessionDir . DIRECTORY_SEPARATOR . 'in.queue');
     touch($sessionDir . DIRECTORY_SEPARATOR . 'out.queue');
+
+    // Verify queued output is drained before 410/502 termination status is reported.
+    $drainDir = $baseDir . DIRECTORY_SEPARATOR . 'drain-before-close';
+    if (!mkdir($drainDir, 0700, true) && !is_dir($drainDir)) {
+        throw new RuntimeException('Failed to create drain test directory');
+    }
+    touch($drainDir . DIRECTORY_SEPARATOR . 'out.queue');
+    append_chunk($drainDir, 'out', 'FINAL_TDS_ERROR');
+    write_error($drainDir, 'Failed to write target database socket');
+    mark_closed($drainDir);
+    assert_same(['status' => 200, 'body' => 'FINAL_TDS_ERROR'], read_next_session_event($drainDir), 'final queued bytes are delivered before error/closed');
+    assert_same(['status' => 502, 'body' => 'Failed to write target database socket'], read_next_session_event($drainDir), 'worker error is surfaced once queue is empty');
+    unlink($drainDir . DIRECTORY_SEPARATOR . 'error.txt');
+    assert_same(['status' => 410, 'body' => 'Tunnel session closed'], read_next_session_event($drainDir), 'closed session returns 410 once queue is empty');
 
     $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
     if ($server === false) {

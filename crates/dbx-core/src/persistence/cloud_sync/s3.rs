@@ -243,7 +243,11 @@ impl S3Client {
 
     fn url(&self, object_key: Option<&str>) -> Result<Url, String> {
         let bucket = &self.config.bucket;
-        let path_style = self.config.force_path_style || !virtual_host_compatible_bucket(bucket);
+        // Virtual-hosted addressing prefixes the bucket to the endpoint host, which
+        // only works for DNS names: `bucket.192.0.2.10` (or a bare IPv6 literal) is
+        // not a valid host, so IP-literal endpoints fall back to path style (#17455).
+        let ip_literal_endpoint = self.endpoint.host_str().is_some_and(endpoint_host_is_ip_literal);
+        let path_style = self.config.force_path_style || !virtual_host_compatible_bucket(bucket) || ip_literal_endpoint;
         let mut url = self.endpoint.clone();
         if !path_style {
             let host = url.host_str().ok_or_else(|| "S3 endpoint must include a host".to_string())?;
@@ -287,6 +291,15 @@ fn parse_endpoint(endpoint: Option<&str>, region: &str) -> Result<Url, String> {
         return Err("S3 endpoint must be an HTTP or HTTPS URL without credentials, query, or fragment".to_string());
     }
     Ok(url)
+}
+
+/// Virtual-hosted addressing puts the bucket in front of the endpoint host,
+/// which only works for DNS names. An IP-literal endpoint (IPv4, or `[IPv6]`
+/// as `Url::host_str` reports it) has no DNS name to prefix, so it stays
+/// path-style.
+fn endpoint_host_is_ip_literal(host: &str) -> bool {
+    // `Url::host_str` keeps the brackets around IPv6 literals, so drop them first.
+    host.trim_start_matches('[').trim_end_matches(']').parse::<std::net::IpAddr>().is_ok()
 }
 
 /// Mirrors the AWS SDK rule: only DNS-compatible bucket names without dots
@@ -546,6 +559,23 @@ mod tests {
             minio.url(Some("DBX/sync/snapshot.zip")).unwrap().as_str(),
             "http://127.0.0.1:9000/dbx-backup/DBX/sync/snapshot.zip"
         );
+
+        // DNS endpoints still use virtual-hosted addressing.
+        let domain = client(config(Some("https://s3.example.com"), "dbx-backup", false));
+        assert_eq!(domain.url(None).unwrap().as_str(), "https://dbx-backup.s3.example.com/");
+
+        // IP-literal endpoints have no DNS name to prefix, so they fall back
+        // to path style instead of failing with an invalid IPv4 address (#17455).
+        let ipv4 = client(config(Some("http://192.0.2.10:9000"), "dbx-backup", false));
+        assert_eq!(ipv4.url(None).unwrap().as_str(), "http://192.0.2.10:9000/dbx-backup");
+        assert_eq!(
+            ipv4.url(Some(&ipv4.object_key())).unwrap().as_str(),
+            "http://192.0.2.10:9000/dbx-backup/DBX/sync/%E5%BF%AB%E7%85%A7%20a%2Bb.json"
+        );
+
+        // IPv6 literals are IP addresses too, not DNS names.
+        let ipv6 = client(config(Some("http://[fd00::10]:9000"), "dbx-backup", false));
+        assert_eq!(ipv6.url(None).unwrap().as_str(), "http://[fd00::10]:9000/dbx-backup");
 
         // Dotted buckets fall back to path style to keep TLS hostnames valid.
         let dotted = client(config(Some("https://s3.example.com/base"), "my.bucket", false));

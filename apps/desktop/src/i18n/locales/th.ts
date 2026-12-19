@@ -1365,6 +1365,8 @@ export default withEnglishFallback({
     openDefaultQuery: "เปิดคำสั่งค้นหาเริ่มต้น",
     saveToLibrary: "บันทึกไปยังไลบรารี SQL",
     saveToFile: "บันทึกในเครื่อง",
+    saveToDefaultDirectory: "บันทึกลงในโฟลเดอร์เริ่มต้น",
+    saveAsLocalFile: "บันทึกเป็นไฟล์ในเครื่อง",
     saveTo: "บันทึกไปยัง...",
     localFile: "ไฟล์ในเครื่อง",
     sqlLibrary: "ไลบรารี SQL",

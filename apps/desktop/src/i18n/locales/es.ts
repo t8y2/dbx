@@ -1291,6 +1291,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Abrir consulta predeterminada",
     saveToLibrary: "Guardar en biblioteca SQL",
     saveToFile: "Guardar localmente",
+    saveToDefaultDirectory: "Guardar en la carpeta predeterminada",
+    saveAsLocalFile: "Guardar como archivo local",
     saveTo: "Guardar en...",
     localFile: "Archivo local",
     sqlLibrary: "Biblioteca SQL",

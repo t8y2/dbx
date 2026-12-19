@@ -585,6 +585,8 @@ export default withEnglishFallback({
     openDefaultQuery: "Varsayılan sorguyu aç",
     saveToLibrary: "SQL Kitaplığına Kaydet",
     saveToFile: "Yerel Olarak Kaydet",
+    saveToDefaultDirectory: "Varsayılan klasöre kaydet",
+    saveAsLocalFile: "Yerel dosya olarak kaydet",
     saveTo: "Şuraya kaydet...",
     localFile: "Yerel Dosya",
     sqlLibrary: "SQL Kitaplığı",

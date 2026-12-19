@@ -1464,6 +1464,8 @@ export default withEnglishFallback({
     openDefaultQuery: "既定のクエリを開く",
     saveToLibrary: "SQLライブラリに保存",
     saveToFile: "ローカルに保存",
+    saveToDefaultDirectory: "既定のフォルダーに保存",
+    saveAsLocalFile: "ローカルファイルとして保存",
     saveTo: "保存先…",
     localFile: "ローカルファイル",
     sqlLibrary: "SQLライブラリ",

@@ -2341,6 +2341,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls 0.26.4",
  "tokio-util",
  "url",
  "uuid",

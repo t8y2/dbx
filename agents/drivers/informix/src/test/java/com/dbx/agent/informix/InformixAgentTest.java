@@ -610,6 +610,49 @@ class InformixAgentTest {
     }
 
     @Test
+    void stopsLocaleRecoveryOnTargetPermissionOrTimeoutFailure() {
+        for (SQLException failure : List.of(
+            new SQLException("Permission denied", "42000", -387),
+            new java.sql.SQLTimeoutException("Timed out", "HYT00", -908)
+        )) {
+            List<String> attempted = new ArrayList<>();
+            InformixAgent agent = new InformixAgent((url, params) -> {
+                attempted.add(url);
+                if (url.contains("/sysmaster:")) {
+                    return stubConnection("en_US.819");
+                }
+                if (url.contains("DB_LOCALE=en_US.819")) {
+                    throw failure;
+                }
+                throw new SQLException("Locale mismatch", "IX000", -23197);
+            });
+            ConnectParams params = new ConnectParams("10.0.0.1", 9088, "appdb", "informix", "pw", "", "", false);
+            SQLException error = Assertions.assertThrows(SQLException.class, () -> agent.openConnection(params));
+            Assertions.assertSame(failure, error.getCause());
+            Assertions.assertEquals(failure.getErrorCode(), error.getErrorCode());
+            Assertions.assertEquals(failure.getSQLState(), error.getSQLState());
+            Assertions.assertEquals(3, attempted.size(), attempted.toString());
+        }
+    }
+
+    @Test
+    void doesNotRetryIdenticalProbedAndDefaultUtf8Urls() {
+        List<String> attempted = new ArrayList<>();
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attempted.add(url);
+            if (url.contains("/sysmaster:")) {
+                return stubConnection("en_US.utf8");
+            }
+            throw new SQLException("Locale mismatch", "IX000", -23197);
+        });
+        ConnectParams params = new ConnectParams("10.0.0.1", 9088, "appdb", "informix", "pw", "", "", false);
+        SQLException error = Assertions.assertThrows(SQLException.class, () -> agent.openConnection(params));
+        Assertions.assertEquals(-23197, error.getErrorCode());
+        Assertions.assertEquals(3, attempted.size(), attempted.toString());
+        Assertions.assertEquals(3L, attempted.stream().distinct().count());
+    }
+
+    @Test
     void nonLocaleMismatchFailureDoesNotProbeSysmaster() {
         AtomicInteger attempts = new AtomicInteger();
         InformixAgent agent = new InformixAgent((url, params) -> {

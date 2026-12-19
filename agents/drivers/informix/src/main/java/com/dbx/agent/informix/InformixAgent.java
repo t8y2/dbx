@@ -195,43 +195,36 @@ public final class InformixAgent extends AbstractJdbcAgent {
     ) throws SQLException {
         String database = effectiveDatabase(params);
         String candidateLocale = "sysmaster".equalsIgnoreCase(database) ? "" : probeDatabaseLocale(params, database);
+        List<String> candidates = new ArrayList<>();
         if (!candidateLocale.isEmpty()) {
-            ConnectParams retryParams = withLocaleOverride(params, candidateLocale);
-            String retryUrl = jdbcUrl(retryParams);
-            if (!retryUrl.equalsIgnoreCase(failedUrl)) {
-                try {
-                    Connection connection = connectionOpener.open(retryUrl, retryParams);
-                    resolvedLocaleByDatabase.put(cacheKey, candidateLocale);
-                    return connection;
-                } catch (SQLException retryError) {
-                    originalError.addSuppressed(retryError);
-                }
-            }
+            candidates.add(candidateLocale);
         }
-
-        // If a stale cached locale failed and sysmaster could not be probed, retry the raw configured URL.
         if (usedCachedLocale) {
-            String configuredUrl = jdbcUrl(params);
-            if (!configuredUrl.equalsIgnoreCase(failedUrl)) {
-                try {
-                    return connectionOpener.open(configuredUrl, params);
-                } catch (SQLException retryError) {
-                    originalError.addSuppressed(retryError);
-                }
-            }
+            candidates.add(""); // Retry the configured URL without a stale override.
+        }
+        if (!hasExplicitLocaleParams(params)) {
+            candidates.add(DEFAULT_UTF8_LOCALE);
         }
 
-        // Preserve backward compatibility for UTF-8 databases configured without explicit locale parameters
-        // even when sysmaster:sysdbslocale is inaccessible.
-        if (!hasExplicitLocaleParams(params)) {
-            ConnectParams utf8Params = withLocaleOverride(params, DEFAULT_UTF8_LOCALE);
-            String utf8Url = jdbcUrl(utf8Params);
-            if (!utf8Url.equalsIgnoreCase(failedUrl)) {
-                try {
-                    Connection connection = connectionOpener.open(utf8Url, utf8Params);
-                    resolvedLocaleByDatabase.put(cacheKey, DEFAULT_UTF8_LOCALE);
-                    return connection;
-                } catch (SQLException retryError) {
+        Set<String> attemptedUrls = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        attemptedUrls.add(failedUrl);
+        for (String locale : candidates) {
+            ConnectParams retryParams = locale.isEmpty() ? params : withLocaleOverride(params, locale);
+            String retryUrl = jdbcUrl(retryParams);
+            if (!attemptedUrls.add(retryUrl)) {
+                continue;
+            }
+            try {
+                Connection connection = connectionOpener.open(retryUrl, retryParams);
+                if (!locale.isEmpty()) {
+                    resolvedLocaleByDatabase.put(cacheKey, locale);
+                }
+                return connection;
+            } catch (SQLException retryError) {
+                if (!isDatabaseLocaleMismatch(retryError)) {
+                    throw wrapConnectionFailure(retryUrl, retryError);
+                }
+                if (retryError != originalError) {
                     originalError.addSuppressed(retryError);
                 }
             }

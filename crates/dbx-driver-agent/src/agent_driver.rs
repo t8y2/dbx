@@ -4582,16 +4582,16 @@ mod tests {
         agent_java_args_with_extra, agent_java_args_with_extra_opts, agent_object_source_params,
         agent_object_source_params_with_identity, agent_object_source_params_with_relation, agent_process_error_hint,
         agent_proxy_env_vars, agent_schema_params, agent_schema_table_params, agent_supports_capability,
-        agent_transaction_params, append_legacy_error_context, ascii_working_dir_fallback, decode_agent_response,
-        format_agent_process_error, format_agent_startup_error, is_agent_rpc_response_error,
-        is_retryable_agent_startup_error, is_unsupported_handshake_error, legacy_agent_call_error,
-        mongo_collection_params, mongo_database_params, mongo_document_id_params, parse_agent_java_opts,
-        read_agent_json_response, read_agent_line, read_agent_line_with_limit, start_stderr_collector,
-        validate_dameng_java_system_properties, AgentCallError, AgentCapability, AgentDriverClient, AgentErrorCategory,
-        AgentErrorContext, AgentErrorStage, AgentHandshake, AgentKvMethod, AgentLaunchSpec, AgentMethod,
-        AgentOperationOutcome, AgentRuntimeClient, AgentSessionDisposition, AgentTableReadCloseParams,
-        AgentTableReadPageParams, AgentTableReadStartParams, MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE,
-        AGENT_PROTOCOL_VERSION, AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        agent_transaction_params, append_legacy_error_context, decode_agent_response, format_agent_process_error,
+        format_agent_startup_error, is_agent_rpc_response_error, is_retryable_agent_startup_error,
+        is_unsupported_handshake_error, legacy_agent_call_error, mongo_collection_params, mongo_database_params,
+        mongo_document_id_params, parse_agent_java_opts, read_agent_json_response, read_agent_line,
+        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties, AgentCallError,
+        AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext, AgentErrorStage, AgentHandshake,
+        AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome, AgentRuntimeClient,
+        AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams, AgentTableReadStartParams,
+        MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
+        AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
     };
     use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
     use std::io::Cursor;
@@ -5168,12 +5168,13 @@ for line in sys.stdin:
         let parent = PathBuf::from("/Users").join("测试用户").join(".dbx").join("drivers").join("informix");
         let non_ascii_temp = PathBuf::from("/Users").join("测试用户").join("Temp");
 
-        let fallback = ascii_working_dir_fallback(&parent, &[non_ascii_temp]);
+        let fallback = super::ascii_working_dir_fallback(&parent, &[non_ascii_temp]);
         assert_eq!(fallback.as_deref(), Some(Path::new("/Users")));
 
-        let existing_ascii = tempfile::tempdir().expect("tempdir");
-        let preferred = ascii_working_dir_fallback(&parent, &[existing_ascii.path().to_path_buf()]);
-        assert_eq!(preferred.as_deref(), Some(existing_ascii.path()));
+        // The process temp directory can itself contain the affected non-ASCII username.
+        let existing_ascii = Path::new(std::path::MAIN_SEPARATOR_STR);
+        let preferred = super::ascii_working_dir_fallback(&parent, &[existing_ascii.to_path_buf()]);
+        assert_eq!(preferred.as_deref(), Some(existing_ascii));
     }
 
     #[test]

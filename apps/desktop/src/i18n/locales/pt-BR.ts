@@ -9776,6 +9776,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferenças exportadas: {path}",
   },
   settings: {
+    uiAnimations: "Animações da interface",
+    uiAnimationsDescription: "Usa animações em caixas de diálogo, indicadores de carregamento, rolagem, gráficos e mapas.",
     snippetsImport: "Importar",
     snippetsImportSuccess: "Foram importados {count} snippets. Clique em Aplicar para salvar.",
     snippetsImportSuccessRenamed: "Foram importados {count} snippets e renomeados {renamed} prefixos duplicados. Clique em Aplicar para salvar.",

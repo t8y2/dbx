@@ -8703,6 +8703,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
   },
   settings: {
+    uiAnimations: "Animasi antarmuka",
+    uiAnimationsDescription: "Gunakan animasi untuk dialog, indikator pemuatan, pengguliran, grafik, dan peta.",
     historyRetentionLimit: "Retensi riwayat kueri",
     mcpHistoryRetentionLimit: "Retensi riwayat MCP",
     mcpHistoryRetentionDescription: "Mengontrol riwayat panggilan MCP secara independen dari riwayat SQL.",

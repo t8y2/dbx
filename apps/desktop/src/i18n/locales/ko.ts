@@ -9532,6 +9532,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "차이 내보내기 완료: {path}",
   },
   settings: {
+    uiAnimations: "인터페이스 애니메이션",
+    uiAnimationsDescription: "대화 상자, 로딩 표시, 스크롤, 차트 및 지도에 애니메이션을 사용합니다.",
     snippetsImport: "가져오기",
     snippetsImportSuccess: "스니펫 {count}개를 가져왔습니다. 적용을 눌러 저장하세요.",
     snippetsImportSuccessRenamed: "스니펫 {count}개를 가져왔으며 중복된 접두사 {renamed}개의 이름을 바꿨습니다. 적용을 눌러 저장하세요.",

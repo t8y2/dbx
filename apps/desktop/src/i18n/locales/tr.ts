@@ -7837,6 +7837,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
   },
   settings: {
+    uiAnimations: "Arayüz animasyonları",
+    uiAnimationsDescription: "İletişim kutuları, yükleme göstergeleri, kaydırma, grafikler ve haritalar için animasyon kullan.",
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",
     mcpHistoryRetentionLimit: "MCP geçmişi saklama sınırı",
     mcpHistoryRetentionDescription: "MCP çağrı geçmişi miktarını SQL geçmişinden bağımsız olarak denetler.",

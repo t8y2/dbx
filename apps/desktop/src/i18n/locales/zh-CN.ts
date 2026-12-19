@@ -10816,6 +10816,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "差异导出成功：{path}",
   },
   settings: {
+    uiAnimations: "界面动画",
+    uiAnimationsDescription: "启用弹窗、加载提示、平滑滚动及图表和地图的动画。",
     toolbarGroup_primary: "主操作栏",
     toolbarGroup_left: "主操作栏和更多菜单",
     toolbarGroup_menu: "更多菜单",

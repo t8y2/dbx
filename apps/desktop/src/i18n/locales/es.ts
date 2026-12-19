@@ -9658,6 +9658,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferencias exportadas: {path}",
   },
   settings: {
+    uiAnimations: "Animaciones de la interfaz",
+    uiAnimationsDescription: "Usa animaciones en los diálogos, los indicadores de carga, el desplazamiento, los gráficos y los mapas.",
     snippetsImport: "Importar",
     snippetsImportSuccess: "Se importaron {count} fragmentos. Pulsa Aplicar para guardarlos.",
     snippetsImportSuccessRenamed: "Se importaron {count} fragmentos y se renombraron {renamed} prefijos duplicados. Pulsa Aplicar para guardar.",

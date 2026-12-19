@@ -10998,6 +10998,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Различия экспортированы: {path}",
   },
   settings: {
+    uiAnimations: "Анимация интерфейса",
+    uiAnimationsDescription: "Включает анимацию диалогов, индикаторов загрузки, прокрутки, диаграмм и карт.",
     snippetsImport: "Импорт",
     snippetsImportSuccess: "Импортировано фрагментов: {count}. Нажмите «Применить», чтобы сохранить.",
     snippetsImportSuccessRenamed: "Импортировано фрагментов: {count}. Переименовано повторяющихся префиксов: {renamed}. Нажмите «Применить», чтобы сохранить.",

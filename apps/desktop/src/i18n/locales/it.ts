@@ -9404,6 +9404,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "Differenze esportate: {path}",
   },
   settings: {
+    uiAnimations: "Animazioni dell’interfaccia",
+    uiAnimationsDescription: "Usa animazioni per finestre di dialogo, indicatori di caricamento, scorrimento, grafici e mappe.",
     snippetsImport: "Importa",
     snippetsImportSuccess: "Importati {count} snippet. Fai clic su Applica per salvarli.",
     snippetsImportSuccessRenamed: "Importati {count} snippet. Rinominati {renamed} prefissi duplicati. Fai clic su Applica per salvare.",

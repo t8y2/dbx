@@ -11374,6 +11374,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
   },
   settings: {
+    uiAnimations: "ภาพเคลื่อนไหวของอินเทอร์เฟซ",
+    uiAnimationsDescription: "ใช้ภาพเคลื่อนไหวในกล่องโต้ตอบ สถานะการโหลด การเลื่อน แผนภูมิ และแผนที่",
     snippetsImport: "นำเข้า",
     snippetsImportSuccess: "นำเข้าโค้ดสั้น {count} รายการแล้ว กดนำไปใช้เพื่อบันทึก",
     snippetsImportSuccessRenamed: "นำเข้าโค้ดสั้น {count} รายการและเปลี่ยนคำนำหน้าที่ซ้ำกัน {renamed} รายการแล้ว กดนำไปใช้เพื่อบันทึก",

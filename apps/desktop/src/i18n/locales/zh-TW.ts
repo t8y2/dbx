@@ -8504,6 +8504,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "差異匯出成功：{path}",
   },
   settings: {
+    uiAnimations: "介面動畫",
+    uiAnimationsDescription: "啟用對話框、載入提示、平滑捲動以及圖表和地圖的動畫。",
     snippetsImport: "匯入",
     snippetsImportSuccess: "已匯入 {count} 個程式碼片段。請按「套用」儲存。",
     snippetsImportSuccessRenamed: "已匯入 {count} 個程式碼片段，並重新命名 {renamed} 個重複前綴。請按「套用」儲存。",

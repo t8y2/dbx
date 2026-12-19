@@ -44,6 +44,7 @@ import { useToast } from "@/composables/useToast";
 import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
 import { canDownloadAndInstallUpdate, useAppUpdater } from "@/composables/useAppUpdater";
 import { useMcpUpdateBadge } from "@/composables/useMcpUpdateBadge";
@@ -2708,7 +2709,7 @@ async function notifyNewSqlLibrarySaved(origin: { x: number; y: number } | null)
 
   const target = document.querySelector<HTMLElement>("[data-sql-library-trigger]");
   const destination = elementCenter(target);
-  if (!origin || !destination || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (!origin || !destination || !uiMotionEnabled.value) {
     sqlLibrarySaveFeedbackId.value += 1;
     return;
   }
@@ -2731,6 +2732,10 @@ function finishSqlLibraryFlyAnimation(animationId: number) {
   sqlLibraryFlyAnimation.value = null;
   sqlLibrarySaveFeedbackId.value += 1;
 }
+
+watch(uiMotionEnabled, (active) => {
+  if (!active && sqlLibraryFlyAnimation.value) finishSqlLibraryFlyAnimation(sqlLibraryFlyAnimation.value.id);
+});
 
 function closePendingSavedTab() {
   if (!pendingSaveAndCloseTabId.value) return;

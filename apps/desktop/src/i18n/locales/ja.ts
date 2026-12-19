@@ -9804,6 +9804,8 @@ export default withEnglishFallback({
     exportDiffSuccess: "差分のエクスポートが完了しました: {path}",
   },
   settings: {
+    uiAnimations: "画面のアニメーション",
+    uiAnimationsDescription: "ダイアログ、読み込み表示、スクロール、グラフ、地図にアニメーションを使用します。",
     snippetsImport: "インポート",
     snippetsImportSuccess: "スニペットを {count} 件インポートしました。「適用」を押して保存してください。",
     snippetsImportSuccessRenamed: "スニペットを {count} 件インポートし、重複したプレフィックスを {renamed} 件変更しました。「適用」を押して保存してください。",

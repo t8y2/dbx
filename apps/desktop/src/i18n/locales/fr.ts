@@ -10072,6 +10072,8 @@ export default withEnglishFallback({
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
   },
   settings: {
+    uiAnimations: "Animations de l’interface",
+    uiAnimationsDescription: "Anime les boîtes de dialogue, les indicateurs de chargement, le défilement, les graphiques et les cartes.",
     historyRetentionLimit: "Conservation de l'historique des requêtes",
     mcpHistoryRetentionLimit: "Conservation de l'historique MCP",
     mcpHistoryRetentionDescription: "Contrôle l'historique des appels MCP indépendamment de l'historique SQL.",

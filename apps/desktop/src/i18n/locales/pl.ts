@@ -2071,6 +2071,10 @@ export default withEnglishFallback({
       deleteEmptyLines: "Usuń puste wiersze",
       selectAll: "Zaznacz wszystko",
       executeAllWithoutTimeout: "Wykonaj wszystko (tym razem bez limitu czasu po stronie klienta)",
+      executeCodeBlock: "Wykonaj blok kodu",
+      executeCodeBlockNamed: "Wykonaj blok kodu: {name}",
+      defineCodeBlock: "Zdefiniuj jako blok kodu",
+      removeCodeBlock: "Usuń blok kodu",
     },
     delimitedList: {
       title: "Aktualizacja zabezpieczeń danych",
@@ -2130,6 +2134,12 @@ export default withEnglishFallback({
       allCommands: "Wszystkie polecenia",
     },
     scriptExecutionNoTimeout: "Skrypt został uruchomiony; po stronie klienta nie ustawiono limitu czasu; w razie potrzeby kliknij „Stop”, aby anulować.",
+    codeBlock: {
+      execute: "Wykonaj blok kodu",
+      executeNamed: "Wykonaj blok kodu: {name}",
+      defaultName: "Blok kodu",
+      invalidSelection: "Wybierz wiersze, których pozycja początkowa i końcowa znajdują się poza literałami i komentarzami; unikaj przekraczania tylko jednej granicy istniejącego bloku kodu.",
+    },
   },
   tabs: {
     sql: "SQL",

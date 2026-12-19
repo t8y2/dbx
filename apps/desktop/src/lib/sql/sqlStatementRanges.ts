@@ -1043,6 +1043,10 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
       continue;
     }
 
+    if (isInsertUpsertActionContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType, parameterOptions)) {
+      continue;
+    }
+
     if (currentBodyKeyword === "ALTER" && isClickHouseAlterTableUpdateContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
       // ClickHouse mutations use UPDATE as the first ALTER TABLE action, not as
       // a standalone statement. Keep this dialect-specific to preserve soft boundaries elsewhere.
@@ -1563,6 +1567,80 @@ function isMergeActionContinuation(sql: string, statementFrom: number, lineStart
   const words = topLevelWordsBefore(sql, statementFrom, lineStartFrom, 5, databaseType, parameterOptions);
   if (keyword === "SET") return words[words.length - 1] === "UPDATE" && words.includes("THEN") && words.includes("MATCHED");
   return words[words.length - 1] === "THEN" && words.includes("WHEN") && words.includes("MATCHED");
+}
+
+function isInsertUpsertActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
+  // INSERT ... ON CONFLICT / ON DUPLICATE KEY clauses may put SET/DO/UPDATE on
+  // its own line; those lines are part of the INSERT, not a new statement (#17195).
+  if (keyword !== "DO" && keyword !== "UPDATE" && keyword !== "SET") return false;
+  if (!/\b(?:CONFLICT|DUPLICATE)\b/i.test(sql.slice(statementFrom, lineStartFrom))) return false;
+  const { words, ends } = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions);
+  if (!words.includes("INSERT")) return false;
+
+  let markerIndex = -1;
+  let duplicateKey = false;
+  for (let index = words.length - 1; index >= 0; index -= 1) {
+    if (words[index] === "CONFLICT" && words[index - 1] === "ON") {
+      // A JOIN predicate such as ON conflict.id = x.id has the same first
+      // two words. Check the original tokens before suppressing a boundary.
+      if (skipSqlTrivia(sql, ends[index - 1], ends[index], databaseType, parameterOptions) !== ends[index] - words[index].length) continue;
+      const target = skipSqlTrivia(sql, ends[index], sql.length, databaseType, parameterOptions);
+      if (
+        sql[target] !== "(" &&
+        !startsWithSqlWords(sql, target, ["ON", "CONSTRAINT"], databaseType, parameterOptions) &&
+        !startsWithSqlWords(sql, target, ["DO", "NOTHING"], databaseType, parameterOptions) &&
+        !startsWithSqlWords(sql, target, ["DO", "UPDATE"], databaseType, parameterOptions)
+      ) continue;
+      markerIndex = index;
+      break;
+    }
+    if (words[index] === "KEY" && words[index - 1] === "DUPLICATE" && words[index - 2] === "ON") {
+      markerIndex = index;
+      duplicateKey = true;
+      break;
+    }
+  }
+  if (markerIndex === -1) return false;
+
+  const clauseWords = words.slice(markerIndex + 1);
+  if (duplicateKey) return keyword === "UPDATE" && !clauseWords.includes("UPDATE");
+
+  // Only the clause's own DO/UPDATE words advance the phase; identifiers in a
+  // conflict-target WHERE predicate (e.g. `WHERE set IS TRUE`) are ignored.
+  // A `DO` opens the action clause only when an action keyword follows it. The
+  // segment that ends at the line break is not where the token stream ends, so
+  // a bare trailing `DO` counts as the keyword only when the next line starts
+  // with `UPDATE`/`NOTHING` (`ON CONFLICT (id) DO\nUPDATE SET ...`); otherwise
+  // it is the last identifier of the predicate (`WHERE x = do\nDO NOTHING`, #17212).
+  let phase: "target" | "do" | "do_update" | "nothing" = "target";
+  let actionSetSeen = false;
+  // A `SET` in the conflict clause counts only when it opens an assignment
+  // (`SET col = ...`): the token scan crosses line breaks and comments, so a
+  // predicate identifier named `set` never qualifies, and a trailing `set` is
+  // judged by the next line's first token (#17212). A quoted or parenthesized
+  // target list stays classified as the clause keyword as before, because
+  // `identifier =` cannot be verified there without parsing the target.
+  const opensAssignment = (clauseIndex: number): boolean => {
+    const from = ends[markerIndex + 1 + clauseIndex];
+    const next = nextNonWhitespaceChar(sql, from);
+    if (next === "(" || next === '"' || next === "`" || next === "[") return true;
+    const target = nextSqlWordToken(sql, from, databaseType, parameterOptions);
+    return target !== null && nextNonWhitespaceChar(sql, target.end) === "=";
+  };
+  for (let index = 0; index < clauseWords.length; index += 1) {
+    const word = clauseWords[index];
+    if (phase === "target" && word === "DO") {
+      const next = clauseWords[index + 1] ?? keyword;
+      if (next === "UPDATE" || next === "NOTHING") phase = "do";
+    } else if (phase === "do" && word === "UPDATE") phase = "do_update";
+    else if (phase === "do" && word === "NOTHING") phase = "nothing";
+    else if (phase === "do_update" && word === "SET") actionSetSeen = true;
+    else if (phase === "target" && word === "SET" && opensAssignment(index)) actionSetSeen = true;
+  }
+  if (keyword === "DO") return phase === "target";
+  if (keyword === "UPDATE") return phase === "do";
+  if (phase === "do_update") return !actionSetSeen;
+  return phase === "target" && !actionSetSeen;
 }
 
 function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean {

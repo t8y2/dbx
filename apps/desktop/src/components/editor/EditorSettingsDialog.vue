@@ -117,6 +117,7 @@ import {
   type AiSqlApplyTargetMode,
   type TabGroupMode,
   type TabGroupRowMode,
+  type TabOverflowScope,
   type TabPlacement,
   type ConnectionTabColorScope,
   type TabSortMode,
@@ -940,6 +941,7 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editTabOverflowScope = ref<TabOverflowScope>(settingsStore.editorSettings.tabOverflowScope);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const editShowTrayIcon = ref(settingsStore.desktopSettings.show_tray_icon);
 const editQuitOnClose = ref(settingsStore.desktopSettings.quit_on_close);
@@ -1507,6 +1509,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    tabOverflowScope: editTabOverflowScope.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
     showColumnTypesInHeader: editShowColumnTypesInHeader.value,
@@ -2386,6 +2389,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editTabOverflowScope.value = settingsStore.editorSettings.tabOverflowScope;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
   editShowColumnTypesInHeader.value = settingsStore.editorSettings.showColumnTypesInHeader;
@@ -2601,6 +2605,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  tabOverflowScope: editTabOverflowScope,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
   showColumnTypesInHeader: editShowColumnTypesInHeader,
@@ -3324,6 +3329,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editTabOverflowScope.value = DEFAULT_EDITOR_SETTINGS.tabOverflowScope;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
     editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -4264,6 +4270,10 @@ function setTabMaxWidth(value: number) {
 
 function setTabGroupRows(value: TabGroupRowMode) {
   editTabGroupRows.value = value;
+}
+
+function setTabOverflowScope(value: TabOverflowScope) {
+  editTabOverflowScope.value = value;
 }
 
 function setSidebarActivation(value: "single" | "double") {
@@ -10344,6 +10354,19 @@ onUnmounted(() => {
                         <SelectItem value="none">{{ t("settings.tabDoubleClickActionNone") }}</SelectItem>
                       </SelectContent>
                     </Select>
+                  </div>
+                  <div class="space-y-2">
+                    <Label>{{ t("settings.tabOverflowScope") }}</Label>
+                    <Select :model-value="editTabOverflowScope" @update:model-value="setTabOverflowScope($event as TabOverflowScope)">
+                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="group">{{ t("settings.tabOverflowScopeGroup") }}</SelectItem>
+                        <SelectItem value="group-and-sql">{{ t("settings.tabOverflowScopeGroupAndSql") }}</SelectItem>
+                        <SelectItem value="group-and-query">{{ t("settings.tabOverflowScopeGroupAndQuery") }}</SelectItem>
+                        <SelectItem value="all">{{ t("settings.tabOverflowScopeAll") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.tabOverflowScopeDescription") }}</p>
                   </div>
                   <div class="space-y-2">
                     <Label>{{ t("settings.tabMaxWidth") }}</Label>

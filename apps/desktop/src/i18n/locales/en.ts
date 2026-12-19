@@ -11211,6 +11211,13 @@ export default {
     tabGroupRowsSingle: "Single row",
     tabGroupRowsTwoRow: "Two rows (groups on their own row)",
     tabGroupRowsDescription: "Only applies to a top or bottom tab bar with grouping enabled: groups get their own row and the selected group's tabs appear on the next row.",
+    tabOverflowScope: "Tab list scope",
+    tabOverflowScopeDescription:
+      "Only applies to the two-row grouped tab bar: which tabs the tab list shows — the selected group, the selected group plus SQL tabs (excluding procedures, functions, triggers, events and other database-object SQL opened via Edit Object in other groups), the selected group plus all query tabs, or every tab in the pane.",
+    tabOverflowScopeGroup: "Group",
+    tabOverflowScopeGroupAndSql: "Group & SQL",
+    tabOverflowScopeGroupAndQuery: "Group & Query",
+    tabOverflowScopeAll: "All",
     tabSort: "Sort by",
     tabSortManual: "Manual order",
     tabSortCreated: "Creation time",

@@ -161,7 +161,7 @@ import type { CollectionInfo } from "@/types/database";
 import type { SchemaDiffPreparation, SchemaDiffPreparationOptions, SchemaSyncSqlPlan, SelectedSchemaDiffInput, GenerateSchemaSyncPlanOptions, TableDiff, FunctionDiff, SequenceDiff, RuleDiff, OwnerDiff } from "@/lib/schema/schemaDiff";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
 import type { AiConfig, AiTestConnectionResult } from "@/stores/settingsStore";
-import type { AiChatSelectionState, AiEffortCapability } from "@/types/ai";
+import type { AiChatSelectionState, AiEffortCapability, DiscoveredCodexRuntime } from "@/types/ai";
 import type { SalesforceCurrentUser, SalesforceOAuthAuthorizeParams, SalesforceOAuthDevicePollResult, SalesforceOAuthDeviceStartResult, SalesforceOAuthRefreshResult, SalesforceOAuthToken } from "@/types/salesforce";
 import type {
   AgentDriverInfo,
@@ -2581,6 +2581,10 @@ export async function aiListModels(config: AiConfig): Promise<AiModelInfo[]> {
 
 export async function aiResolveModelEffort(config: AiConfig, modelId: string): Promise<AiEffortCapability> {
   return post("/api/ai/model-effort", { config, modelId });
+}
+
+export async function aiDiscoverCodexRuntimes(): Promise<DiscoveredCodexRuntime[]> {
+  return [];
 }
 
 export async function saveAiChatSelection(selection: AiChatSelectionState): Promise<void> {

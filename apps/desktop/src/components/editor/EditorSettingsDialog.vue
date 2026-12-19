@@ -159,6 +159,7 @@ import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatemen
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
+import { codexRuntimeSourceLabelKey, isCodexRuntimeSelected, isValidWslCodexPath, isWslCodexPath, normalizeDiscoveredCodexRuntimes } from "@/lib/ai/codexRuntimeDiscovery";
 import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
 import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxAgentTurnsOutOfRange, normalizeMaxAgentTurns } from "@/lib/ai/maxAgentTurns";
@@ -175,6 +176,7 @@ import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { importClipboardApiKeyAfterConfirmation, type AiConfigDeepLinkDraft } from "@/lib/ai/aiConfigDeepLink";
 import { clearDebugLogs as clearStoredDebugLogs, downloadDebugLogs, getDebugLogBundleText } from "@/lib/backend/debugLog";
 import {
+  aiDiscoverCodexRuntimes,
   aiTestConnection,
   loadCcSwitchAiConfigs,
   loadMagpieAiConfigs,
@@ -359,6 +361,7 @@ import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { combineDataTypeForDatabase, dataTypeLengthInputValue, getDataTypeOptions, getDefaultLengthForType, isDataTypeLengthDisabled, splitDataType } from "@/lib/table/tableStructureEditorState";
 import { useToast } from "@/composables/useToast";
 import type { ConnectionConfig, InstalledPlugin, DatabaseType, SqlShortcutAction, SqlSnippet } from "@/types/database";
+import type { DiscoveredCodexRuntime } from "@/types/ai";
 import { getCcSwitchPluginStatus, isCcSwitchPluginAvailable, isMagpieImportAvailable, MAGPIE_IMPORT_MINIMUM_PLUGIN_VERSION } from "@/lib/ai/ccSwitch";
 import { uuid } from "@/lib/common/utils";
 import { MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES, mergeImportedVscodeSnippets, parseVscodeSnippetsFile, readVscodeSnippetsFile, serializeVscodeSnippetsFile, type VscodeSnippetsImportError, type VscodeSnippetsParseResult } from "@/lib/sql/vscodeSnippetsImport";
@@ -7877,9 +7880,67 @@ const aiHeadersValidationError = computed(() => customHeadersValidationError());
 const aiCliPathError = computed(() => {
   const path = aiEditCliPath.value.trim();
   const firstToken = path.split(/\s+/)[0] || "";
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(firstToken) ? t("ai.cliPathEnvError", { provider: aiCliProviderLabel.value }) : "";
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(firstToken)) {
+    return t("ai.cliPathEnvError", { provider: aiCliProviderLabel.value });
+  }
+  if (aiIsCodexCli.value && isWslCodexPath(path) && !isValidWslCodexPath(path)) {
+    return t("ai.codexWslPathInvalid");
+  }
+  return "";
 });
 const aiCliValidationError = computed(() => (aiIsCliProvider.value ? aiCliPathError.value || aiCliEnvError.value : ""));
+
+const codexDiscoveredRuntimes = ref<DiscoveredCodexRuntime[]>([]);
+const codexRuntimesLoading = ref(false);
+const codexRuntimesLoaded = ref(false);
+const codexRuntimesError = ref("");
+let codexRuntimesRequestId = 0;
+
+async function refreshCodexRuntimes(force = false) {
+  if (isWeb) return;
+  if (!force && (codexRuntimesLoading.value || codexRuntimesLoaded.value)) return;
+  const requestId = ++codexRuntimesRequestId;
+  codexRuntimesLoading.value = true;
+  codexRuntimesError.value = "";
+  try {
+    const detected = await aiDiscoverCodexRuntimes();
+    if (requestId !== codexRuntimesRequestId) return;
+    codexDiscoveredRuntimes.value = normalizeDiscoveredCodexRuntimes(Array.isArray(detected) ? detected : []);
+    codexRuntimesLoaded.value = true;
+  } catch {
+    if (requestId !== codexRuntimesRequestId) return;
+    codexDiscoveredRuntimes.value = [];
+    codexRuntimesError.value = t("ai.codexDiscoverFailed");
+  } finally {
+    if (requestId === codexRuntimesRequestId) {
+      codexRuntimesLoading.value = false;
+    }
+  }
+}
+
+function applyDiscoveredCodexRuntime(runtime: DiscoveredCodexRuntime) {
+  aiEditCodexCliPath.value = runtime.path;
+}
+
+function clearCodexCliPathToAuto() {
+  aiEditCodexCliPath.value = "";
+}
+
+function codexRuntimeSourceBadgeText(runtime: DiscoveredCodexRuntime): string {
+  const key = codexRuntimeSourceLabelKey(runtime.source);
+  if (runtime.source === "wsl") {
+    return t(key, { distro: runtime.distro || "WSL2" });
+  }
+  return t(key);
+}
+
+watch(
+  () => !isWeb && settingsVisible.value && activeSettingsTab.value === "ai" && aiConfigListMode.value === "edit" && aiIsCodexCli.value,
+  (active) => {
+    if (active) void refreshCodexRuntimes();
+  },
+  { immediate: true },
+);
 
 function aiEnvRowsFromConfig(env: unknown): AiEnvRow[] {
   return Object.entries(normalizeAiEnv(env)).map(([key, value]) => ({
@@ -14130,15 +14191,73 @@ LIMIT 100;</pre>
                     <Input v-model="aiEditCliPath" autocomplete="off" class="h-8 text-xs" :placeholder="aiCliCommandName" />
                     <p class="text-[11px] text-muted-foreground">
                       {{
-                        t("ai.cliPathHint", {
-                          command: aiCliCommandName,
-                          loginCommand: aiCliLoginCommand,
-                        })
+                        aiIsCodexCli
+                          ? t("ai.codexCliPathHint", {
+                              loginCommand: aiCliLoginCommand,
+                            })
+                          : t("ai.cliPathHint", {
+                              command: aiCliCommandName,
+                              loginCommand: aiCliLoginCommand,
+                            })
                       }}
                     </p>
                     <p v-if="aiCliPathError" class="text-[11px] text-destructive">
                       {{ aiCliPathError }}
                     </p>
+                    <div v-if="aiIsCodexCli && !isWeb" data-testid="codex-discovered-runtimes" class="rounded-md border border-border/80 bg-muted/25 px-2.5 py-2 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="font-medium text-foreground">{{ t("ai.codexDiscoveredRuntimesTitle") }}</span>
+                        <div class="flex items-center gap-1.5">
+                          <Button v-if="aiEditCodexCliPath.trim()" type="button" size="sm" variant="ghost" class="h-6 px-2 text-[11px]" @click="clearCodexCliPathToAuto">
+                            {{ t("ai.codexRuntimeUseAuto") }}
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" class="h-6 px-2 text-[11px]" :disabled="codexRuntimesLoading" @click="refreshCodexRuntimes(true)">
+                            <Loader2 v-if="codexRuntimesLoading" class="mr-1 h-3 w-3 animate-spin" />
+                            <RefreshCw v-else class="mr-1 h-3 w-3" />
+                            {{ t("ai.codexDiscoverRefresh") }}
+                          </Button>
+                        </div>
+                      </div>
+                      <div v-if="codexRuntimesLoading && codexDiscoveredRuntimes.length === 0" class="mt-2 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <Loader2 class="h-3 w-3 shrink-0 animate-spin" />
+                        <span>{{ t("ai.codexDiscoveringRuntimes") }}</span>
+                      </div>
+                      <p v-else-if="codexRuntimesError" class="mt-1.5 text-[11px] text-destructive">
+                        {{ codexRuntimesError }}
+                      </p>
+                      <div v-else-if="codexDiscoveredRuntimes.length > 0" class="mt-2 space-y-1.5">
+                        <div
+                          v-for="runtime in codexDiscoveredRuntimes"
+                          :key="runtime.path"
+                          class="flex items-center justify-between gap-2 rounded border px-2 py-1.5"
+                          :class="isCodexRuntimeSelected(aiEditCodexCliPath, runtime) ? 'border-primary/50 bg-primary/5' : 'border-border/60 bg-background/70'"
+                        >
+                          <div class="min-w-0 flex-1 space-y-0.5">
+                            <div class="flex flex-wrap items-center gap-1">
+                              <Badge variant="outline" class="h-4.5 rounded px-1.5 text-[10px] font-medium">
+                                {{ codexRuntimeSourceBadgeText(runtime) }}
+                              </Badge>
+                              <Badge v-if="runtime.source === 'wsl' && runtime.isDefaultDistro" variant="secondary" class="h-4.5 rounded px-1.5 text-[10px] font-normal">
+                                {{ t("ai.codexRuntimeDefaultDistro") }}
+                              </Badge>
+                              <Badge v-if="runtime.recommended" variant="secondary" class="h-4.5 rounded px-1.5 text-[10px] font-normal">
+                                {{ t("ai.codexRuntimeRecommended") }}
+                              </Badge>
+                            </div>
+                            <p class="truncate font-mono text-[11px] text-muted-foreground select-text" :title="runtime.path">
+                              {{ runtime.path }}
+                            </p>
+                          </div>
+                          <Button type="button" size="sm" :variant="isCodexRuntimeSelected(aiEditCodexCliPath, runtime) ? 'secondary' : 'outline'" class="h-6 shrink-0 px-2 text-[11px]" :disabled="isCodexRuntimeSelected(aiEditCodexCliPath, runtime)" @click="applyDiscoveredCodexRuntime(runtime)">
+                            <Check v-if="isCodexRuntimeSelected(aiEditCodexCliPath, runtime)" class="mr-1 h-3 w-3" />
+                            {{ isCodexRuntimeSelected(aiEditCodexCliPath, runtime) ? t("ai.codexRuntimeApplied") : t("ai.codexRuntimeUse") }}
+                          </Button>
+                        </div>
+                      </div>
+                      <p v-else class="mt-1.5 text-[11px] text-muted-foreground">
+                        {{ t("ai.codexNoRuntimesDetected") }}
+                      </p>
+                    </div>
                   </div>
                 </div>
 

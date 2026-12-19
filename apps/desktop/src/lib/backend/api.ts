@@ -429,6 +429,7 @@ export const previewPluginAiTools = forward("previewPluginAiTools");
 export const aiTestConnection = forward("aiTestConnection");
 export const aiListModels = forward("aiListModels");
 export const aiResolveModelEffort = forward("aiResolveModelEffort");
+export const aiDiscoverCodexRuntimes = forward("aiDiscoverCodexRuntimes");
 export const saveAiChatSelection = forward("saveAiChatSelection");
 export const loadAiChatSelection = forward("loadAiChatSelection");
 export const saveAiConfig = forward("saveAiConfig");

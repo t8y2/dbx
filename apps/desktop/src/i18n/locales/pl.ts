@@ -10800,6 +10800,8 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Na stronie danych tabeli oraz w wynikach zapytań z rozpoznanymi metadanymi kolumn koloruj całe kolumny zgodnie z definicją kolumny. W przypadku jednoczesnego spełnienia obu reguł pierwszeństwo ma kolor klucza głównego.",
     dataGridPrimaryKeyColumnColor: "Kolumna klucza głównego",
     dataGridNotNullColumnColor: "Kolumna NOT NULL",
+    tabGroupDatabaseConnectionPrefix: "Prefiks nazwy połączenia wyświetlany w grupowaniu baz danych",
+    tabGroupDatabaseConnectionPrefixDescription: "Działa tylko wtedy, gdy karty są grupowane według bazy danych.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

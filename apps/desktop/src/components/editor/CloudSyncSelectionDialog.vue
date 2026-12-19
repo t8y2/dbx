@@ -93,6 +93,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   tabWrapMaxRows: "appearance",
   tabPlacement: "appearance",
   tabGroupMode: "appearance",
+  tabGroupDatabaseConnectionPrefix: "appearance",
   tabGroupCustomizations: "appearance",
   tabGroupOrders: "appearance",
   tabSortMode: "appearance",

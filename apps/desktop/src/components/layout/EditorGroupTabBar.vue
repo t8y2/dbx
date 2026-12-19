@@ -1038,13 +1038,15 @@ function tabGroupDefaultLabel(tab: QueryTab) {
   if (settingsStore.editorSettings.tabGroupMode === "database") {
     const baseLabel = databaseTabGroupBaseLabel(tab);
     const identityDisplays = databaseTabGroupIdentityDisplaysByLabel.value.get(baseLabel);
-    if ((identityDisplays?.size ?? 0) <= 1) return baseLabel;
     const connectionLabel = tabConnectionLabel(tab);
-    const sameNameDisplays = [...identityDisplays!.values()].filter((display) => display.connectionLabel === connectionLabel);
-    if (sameNameDisplays.length <= 1) return `${baseLabel} · ${connectionLabel}`;
+    const useConnectionPrefix = settingsStore.editorSettings.tabGroupDatabaseConnectionPrefix && tab.database && connection?.db_type !== "redis";
+    const qualifiedLabel = useConnectionPrefix ? `${connectionLabel} · ${baseLabel}` : `${baseLabel} · ${connectionLabel}`;
+    if (!identityDisplays || identityDisplays.size <= 1) return useConnectionPrefix ? qualifiedLabel : baseLabel;
+    const sameNameDisplays = [...identityDisplays.values()].filter((display) => display.connectionLabel === connectionLabel);
+    if (sameNameDisplays.length <= 1) return qualifiedLabel;
     const connectionTargetLabel = tabConnectionTargetLabel(tab);
-    if (sameNameDisplays.filter((display) => display.connectionTargetLabel === connectionTargetLabel).length <= 1) return `${baseLabel} · ${connectionLabel} · ${connectionTargetLabel}`;
-    return `${baseLabel} · ${connectionLabel} · ${connectionTargetLabel} · ${tab.connectionId}`;
+    if (sameNameDisplays.filter((display) => display.connectionTargetLabel === connectionTargetLabel).length <= 1) return `${qualifiedLabel} · ${connectionTargetLabel}`;
+    return `${qualifiedLabel} · ${connectionTargetLabel} · ${tab.connectionId}`;
   }
   return connection?.driver_label || connection?.driver_profile || connection?.db_type || tab.connectionId;
 }

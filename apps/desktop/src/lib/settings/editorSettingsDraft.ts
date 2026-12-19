@@ -77,6 +77,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "colorizeConnectionTabs",
   "colorizeConnectionTabsScope",
   "tabGroupMode",
+  "tabGroupDatabaseConnectionPrefix",
   "tabSortMode",
   "tabMaxWidth",
   "tabDoubleClickAction",

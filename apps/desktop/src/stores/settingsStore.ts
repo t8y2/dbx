@@ -1175,6 +1175,7 @@ export interface EditorSettings {
   colorizeConnectionTabs: boolean;
   colorizeConnectionTabsScope: ConnectionTabColorScope;
   tabGroupMode: TabGroupMode;
+  tabGroupDatabaseConnectionPrefix: boolean;
   tabGroupCustomizations: Record<string, TabGroupCustomization>;
   tabGroupOrders: Partial<Record<TabGroupMode, string[]>>;
   tabSortMode: TabSortMode;
@@ -1664,6 +1665,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeConnectionTabs: true,
   colorizeConnectionTabsScope: "all",
   tabGroupMode: "none",
+  tabGroupDatabaseConnectionPrefix: false,
   tabGroupCustomizations: {},
   tabGroupOrders: {},
   tabSortMode: "manual",
@@ -2516,6 +2518,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeConnectionTabs: typeof settings.colorizeConnectionTabs === "boolean" ? settings.colorizeConnectionTabs : DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs,
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
+    tabGroupDatabaseConnectionPrefix: settings.tabGroupDatabaseConnectionPrefix === true,
     tabGroupCustomizations: normalizeTabGroupCustomizations(settings.tabGroupCustomizations),
     tabGroupOrders: normalizeTabGroupOrders(settings.tabGroupOrders),
     tabSortMode: normalizeTabSortMode(settings.tabSortMode),
@@ -3601,6 +3604,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.colorizeConnectionTabs !== undefined) editorSettings.value.colorizeConnectionTabs = partial.colorizeConnectionTabs === true;
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);
+    if (partial.tabGroupDatabaseConnectionPrefix !== undefined) editorSettings.value.tabGroupDatabaseConnectionPrefix = partial.tabGroupDatabaseConnectionPrefix === true;
     if (partial.tabGroupCustomizations !== undefined) editorSettings.value.tabGroupCustomizations = normalizeTabGroupCustomizations(partial.tabGroupCustomizations);
     if (partial.tabGroupOrders !== undefined) editorSettings.value.tabGroupOrders = normalizeTabGroupOrders(partial.tabGroupOrders);
     if (partial.tabSortMode !== undefined) editorSettings.value.tabSortMode = normalizeTabSortMode(partial.tabSortMode);

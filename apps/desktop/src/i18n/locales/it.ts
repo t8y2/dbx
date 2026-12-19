@@ -11520,6 +11520,8 @@ export default withEnglishFallback({
       "Nella pagina dei dati della tabella e nei risultati delle query con metadati delle colonne risolti, colora l'intera colonna in base alla definizione della colonna. Quando due regole sono soddisfatte contemporaneamente, prevale il colore della chiave primaria.",
     dataGridPrimaryKeyColumnColor: "Colonna chiave primaria",
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
+    tabGroupDatabaseConnectionPrefix: "Prefisso del nome della connessione visualizzato nel raggruppamento per database",
+    tabGroupDatabaseConnectionPrefixDescription: "Ha effetto solo quando le schede sono raggruppate per database.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

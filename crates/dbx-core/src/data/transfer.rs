@@ -2232,14 +2232,24 @@ pub(crate) fn normalize_integer_literal(
         _ => None,
     }?;
 
-    // Excel numeric cells arrive as f64; normalize only an explicit zero fraction so real decimals,
-    // scientific notation, and values outside the target integer range stay untouched.
+    // Excel numeric cells arrive as f64. Only collapse a fractional part if it is all
+    // zeroes; keep scientific notation and out-of-range values untouched.
     if value.bytes().any(|byte| matches!(byte, b'e' | b'E')) {
         return None;
     }
-    let (integer, fraction) = value.split_once('.')?;
-    if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
-        return None;
+    let (integer, fraction) = match value.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        // SQL Server stringifies integers above JS' safe range (safe_i64_to_json), and a
+        // multi-row VALUES list unifies each column to the highest-precedence literal type:
+        // int outranks nvarchar, so a bare `89` beside `N'2128...'` makes SQL Server convert
+        // the big value to int and fail with error 248. Keep such values as numeric literals.
+        None if *db_type == DatabaseType::SqlServer => (value, None),
+        None => return None,
+    };
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
     }
     let digits = integer.strip_prefix('-').or_else(|| integer.strip_prefix('+')).unwrap_or(integer);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2544,14 +2554,32 @@ fn resolve_transfer_target_column_names_or(
         .iter()
         .zip(fallbacks)
         .map(|(name, fallback)| {
-            target_columns
-                .iter()
-                .find(|column| column.name == *name)
-                .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+            transfer_target_column(target_columns, name)
                 .map(|column| column.name.clone())
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect()
+}
+
+fn transfer_target_column<'a>(target_columns: &'a [db::ColumnInfo], name: &str) -> Option<&'a db::ColumnInfo> {
+    target_columns
+        .iter()
+        .find(|column| column.name == name)
+        .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+}
+
+// A source type (for example SQLite INTEGER) does not establish the bounds or the
+// literal syntax of the SQL Server destination. Match in write order, not table order.
+fn apply_sqlserver_write_types(
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    target_columns: &[db::ColumnInfo],
+) {
+    for (name, data_type) in write_names.iter().zip(write_types) {
+        if let Some(target) = transfer_target_column(target_columns, name) {
+            *data_type = Some(target.data_type.clone());
+        }
+    }
 }
 
 fn missing_transfer_target_columns(
@@ -4390,6 +4418,13 @@ pub fn escape_value(val: &serde_json::Value, db_type: &DatabaseType) -> String {
     escape_value_typed(val, db_type, None)
 }
 
+fn is_sqlserver_text_type(data_type: &str) -> bool {
+    let base = data_type.trim().split(['(', ' ']).next().unwrap_or_default();
+    ["char", "nchar", "varchar", "nvarchar", "text", "ntext", "sysname"]
+        .iter()
+        .any(|name| base.eq_ignore_ascii_case(name))
+}
+
 pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, column_type: Option<&str>) -> String {
     if *db_type == DatabaseType::H2
         && !val.is_null()
@@ -4400,6 +4435,18 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
     }
     match val {
         serde_json::Value::Null => "NULL".to_string(),
+        // SQL Server resolves a VALUES column's type before assigning it to the target.
+        // A bare 89 would force N'00123' to int even for a varchar destination.
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{n}'")
+        }
+        serde_json::Value::Bool(b)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{}'", u8::from(*b))
+        }
         serde_json::Value::Bool(b) => match db_type {
             DatabaseType::Mysql
             | DatabaseType::Sqlite
@@ -13172,6 +13219,29 @@ where
                     }
                 }
 
+                // MongoDB infers types from the first document batch. Resolve the SQL
+                // destination once after CREATE and before any destructive overwrite.
+                if *target_db_type == DatabaseType::SqlServer {
+                    let target_columns = get_columns_for_transfer(
+                        state,
+                        target_pool_key,
+                        &request.target_connection_id,
+                        &request.target_database,
+                        &request.target_schema,
+                        &target_table,
+                        request.target_catalog.as_deref(),
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("Failed to inspect target table '{target_table}' columns before transfer: {error}")
+                    })?;
+                    apply_sqlserver_write_types(
+                        &sql_target_column_names,
+                        &mut sql_target_column_types,
+                        &target_columns,
+                    );
+                }
+
                 if request.mode == TransferMode::Overwrite {
                     let truncate_sql = transfer_clear_table_sql(
                         &target_table,
@@ -14652,6 +14722,10 @@ where
     } else {
         target_col_names
     };
+
+    if *target_db_type == DatabaseType::SqlServer {
+        apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
 
     // PostgreSQL computes generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
@@ -24756,6 +24830,117 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         );
 
         assert_eq!(sql, "INSERT INTO [dbo].[customers] ([name], [note]) VALUES\n(N'Tiếng Việt', N'O''Brien')");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_js_stringified_bigints_numeric_in_mixed_batches() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("name"), String::from("code")],
+            &[Some(String::from("bigint")), Some(String::from("nvarchar(100)")), Some(String::from("varchar(50)"))],
+            &[
+                vec![json!("2128703114673438721"), json!("a"), json!("00123")],
+                vec![json!(89), json!("b"), json!("00123")],
+            ],
+            "hkkqsj",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO [dbo].[hkkqsj] ([id], [name], [code]) VALUES\n(2128703114673438721, N'a', N'00123'),\n(89, N'b', N'00123')"
+        );
+    }
+
+    #[test]
+    fn sqlserver_transfer_uses_target_types_for_mixed_insert_and_merge_batches() {
+        let names = [String::from("id"), String::from("code"), String::from("payload")];
+        let mut types = [Some("INTEGER".into()), Some("INTEGER".into()), Some("BLOB".into())];
+        let target =
+            [test_column("CODE", "varchar(20)"), test_column("payload", "varbinary(max)"), test_column("ID", "bigint")];
+        let write_names = resolve_transfer_target_column_names_or(&names, &target, &names);
+        apply_sqlserver_write_types(&write_names, &mut types, &target);
+        assert_eq!(write_names, ["ID", "CODE", "payload"]);
+        let rows = [
+            vec![json!("2128703114673438721"), json!("00123"), json!("0x00FF")],
+            vec![json!(89), json!(42), json!(null)],
+        ];
+
+        for mode in [TransferMode::Append, TransferMode::Overwrite, TransferMode::Upsert] {
+            let sql = generate_transfer_write_sql_batches(
+                &mode,
+                &write_names,
+                &types,
+                &rows,
+                "events",
+                "dbo",
+                &DatabaseType::SqlServer,
+                &[String::from("ID")],
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            assert_eq!(sql.len(), 1);
+            assert!(
+                sql[0].contains("VALUES\n(2128703114673438721, N'00123', 0x00FF),\n(89, N'42', NULL)"),
+                "{}",
+                sql[0]
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_transfer_resolves_exact_then_folded_target_types_and_preserves_other_literals() {
+        let names = ["id", "CODE", "flag", "ts", "amount", "unknown"].map(String::from);
+        let mut types = ["INTEGER", "INTEGER", "BOOLEAN", "TEXT", "TEXT", "varchar"].map(|ty| Some(ty.to_string()));
+        let target = [
+            test_column("ID", "bigint"),
+            test_column("id", "int"),
+            test_column("code", "NVARCHAR(64)"),
+            test_column("flag", "bit"),
+            test_column("ts", "datetime"),
+            test_column("amount", "decimal(20,4)"),
+        ];
+        apply_sqlserver_write_types(&names, &mut types, &target);
+        assert_eq!(types[0].as_deref(), Some("int"));
+        assert_eq!(types[1].as_deref(), Some("NVARCHAR(64)"));
+        assert_eq!(types[5].as_deref(), Some("varchar"));
+        let sql = generate_insert_typed(
+            &names,
+            &types,
+            &[vec![
+                json!("2147483648"),
+                json!("00007"),
+                json!(true),
+                json!("2026-06-29 10:11:12.896666666"),
+                json!("12.3400"),
+                json!(false),
+            ]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+        assert!(sql.ends_with("(N'2147483648', N'00007', 1, N'2026-06-29 10:11:12.897', N'12.3400', N'0')"), "{sql}");
+        assert_eq!(escape_value_typed(&json!("00123"), &DatabaseType::Postgres, Some("bigint")), "'00123'");
+        assert_eq!(escape_value_typed(&json!(89), &DatabaseType::Postgres, Some("varchar")), "89");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_out_of_range_integer_strings_as_text() {
+        let sql = generate_insert_typed(
+            &[String::from("id")],
+            &[Some(String::from("int"))],
+            &[vec![json!("2128703114673438721")]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(sql, "INSERT INTO [dbo].[events] ([id]) VALUES\n(N'2128703114673438721')");
     }
 
     #[test]

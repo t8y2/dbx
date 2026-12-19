@@ -2936,11 +2936,13 @@ fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String
     }
 }
 
-fn postgres_sequence_options(sequence: &PostgresExportSequence) -> String {
+fn postgres_sequence_options(sequence: &PostgresExportSequence, as_clause: bool) -> String {
     let cycle = if sequence.cycle { "CYCLE" } else { "NO CYCLE" };
+    // `AS <type>` is PostgreSQL 10 syntax; pre-10 servers and the openGauss family reject it
+    // with `syntax error at or near "as"` (verified on openGauss 3.0 and 7.0, issue #17006).
+    let data_type = if as_clause { format!("  AS {}\n", sequence.data_type) } else { String::new() };
     format!(
-        "  AS {data_type}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
-        data_type = sequence.data_type,
+        "{data_type}  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
         start_value = sequence.start_value,
         increment = sequence.increment,
         min_value = sequence.min_value,
@@ -2949,15 +2951,19 @@ fn postgres_sequence_options(sequence: &PostgresExportSequence) -> String {
     )
 }
 
-fn generate_postgres_sequence_create_ddl(sequence: &PostgresExportSequence, schema: &str) -> String {
+fn generate_postgres_sequence_create_ddl(sequence: &PostgresExportSequence, schema: &str, as_clause: bool) -> String {
     format!(
         "CREATE SEQUENCE IF NOT EXISTS {}\n{}",
         postgres_sequence_qualified_name(schema, &sequence.name),
-        postgres_sequence_options(sequence),
+        postgres_sequence_options(sequence, as_clause),
     )
 }
 
-fn generate_postgres_sequence_post_table_ddl(sequence: &PostgresExportSequence, schema: &str) -> Option<String> {
+fn generate_postgres_sequence_post_table_ddl(
+    sequence: &PostgresExportSequence,
+    schema: &str,
+    as_clause: bool,
+) -> Option<String> {
     let owner_table = sequence.owner_table.as_deref()?;
     let owner_column = sequence.owner_column.as_deref()?;
     let owner_table = crate::transfer::qualified_table(owner_table, schema, &DatabaseType::Postgres, None);
@@ -2970,7 +2976,7 @@ fn generate_postgres_sequence_post_table_ddl(sequence: &PostgresExportSequence, 
             quote_postgres_string_literal(owner_column),
             quote_postgres_string_literal(&format!(
                 "\n{} RESTART WITH {}",
-                postgres_sequence_options(sequence),
+                postgres_sequence_options(sequence, as_clause),
                 sequence.start_value
             )),
         );
@@ -3276,12 +3282,12 @@ async fn list_postgres_export_sequences(
     include_structure: bool,
     include_objects: bool,
     fail_on_error: bool,
-) -> Result<Vec<PostgresExportSequence>, String> {
+) -> Result<(Vec<PostgresExportSequence>, bool), String> {
     let pool = {
         let pool_handle = state.pool_handle(pool_key).await;
         match pool_handle.as_ref() {
             Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
-            _ => return Ok(Vec::new()),
+            _ => return Ok((Vec::new(), true)),
         }
     };
     let client = pool.get().await.map_err(|e| e.to_string())?;
@@ -3336,7 +3342,7 @@ async fn list_postgres_export_sequences(
         .collect::<Vec<_>>();
 
     if sequences.is_empty() {
-        return Ok(sequences);
+        return Ok((sequences, true));
     }
 
     if legacy_parameters {
@@ -3370,7 +3376,7 @@ async fn list_postgres_export_sequences(
                 },
             }
         }
-        return Ok(sequences);
+        return Ok((sequences, false));
     }
 
     let last_values = text_client.query(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL, &[&schema]).await;
@@ -3411,7 +3417,7 @@ async fn list_postgres_export_sequences(
         }
     }
 
-    Ok(sequences)
+    Ok((sequences, true))
 }
 
 pub fn is_export_cancelled_now(export_id: &str) -> bool {
@@ -5814,6 +5820,7 @@ async fn export_database_sql_core_inner_with_phases(
     let lists_standalone_sequences = request.include_objects && exports_whole_schema(request);
     let lists_picked_sequences =
         request.include_objects && selected_sequence_names.as_ref().is_some_and(|names| !names.is_empty());
+    let mut postgres_sequence_as_clause = true;
     let postgres_sequences = if matches!(db_type, DatabaseType::Postgres)
         && (lists_table_sequences || lists_standalone_sequences || lists_picked_sequences)
     {
@@ -5833,7 +5840,13 @@ async fn export_database_sql_core_inner_with_phases(
         )
         .await
         {
-            Ok(sequences) => sequences,
+            Ok((sequences, has_pg_sequence)) => {
+                // PostgreSQL 10 introduced both `pg_sequence` and the `CREATE SEQUENCE ... AS`
+                // clause; old servers and the openGauss family have neither and reject the
+                // clause (issue #17006).
+                postgres_sequence_as_clause = has_pg_sequence;
+                sequences
+            }
             Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
             Err(e) => {
                 record_export_error(
@@ -6211,8 +6224,12 @@ async fn export_database_sql_core_inner_with_phases(
             false,
         );
 
-        writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, &request.schema))
-            .map_err(|e| format!("Failed to write file: {e}"))?;
+        writeln!(
+            file,
+            "{};\n",
+            generate_postgres_sequence_create_ddl(sequence, &request.schema, postgres_sequence_as_clause)
+        )
+        .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
     }
 
@@ -6338,8 +6355,12 @@ async fn export_database_sql_core_inner_with_phases(
                     error_summary: None,
                 });
 
-                writeln!(file, "{};", generate_postgres_sequence_create_ddl(sequence, &request.schema))
-                    .map_err(|e| format!("Failed to write file: {e}"))?;
+                writeln!(
+                    file,
+                    "{};",
+                    generate_postgres_sequence_create_ddl(sequence, &request.schema, postgres_sequence_as_clause)
+                )
+                .map_err(|e| format!("Failed to write file: {e}"))?;
                 object_index += 1;
             }
             let ddl_result = match prefetched_table_metadata
@@ -6818,7 +6839,9 @@ async fn export_database_sql_core_inner_with_phases(
     // Only listed for the table structure or for picked standalone sequences.
     if !postgres_sequences.is_empty() {
         for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, &request.schema) {
+            if let Some(sql) =
+                generate_postgres_sequence_post_table_ddl(sequence, &request.schema, postgres_sequence_as_clause)
+            {
                 writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
@@ -12512,7 +12535,7 @@ mod tests {
 
     #[test]
     fn postgres_sequence_create_ddl_is_importable_before_table_ddl() {
-        let ddl = generate_postgres_sequence_create_ddl(&postgres_sequence("permissions_id_seq"), "public");
+        let ddl = generate_postgres_sequence_create_ddl(&postgres_sequence("permissions_id_seq"), "public", true);
 
         assert_eq!(
             ddl,
@@ -12531,11 +12554,39 @@ mod tests {
     }
 
     #[test]
+    fn postgres_sequence_ddl_omits_the_as_clause_without_pg_sequence() {
+        // Servers without `pg_sequence` (pre-10 PostgreSQL, openGauss) reject
+        // `CREATE SEQUENCE ... AS <type>`; the dump replays there (issue #17006).
+        let sequence = postgres_sequence("permissions_id_seq");
+        let ddl = generate_postgres_sequence_create_ddl(&sequence, "public", false);
+        assert!(!ddl.contains(" AS "), "{ddl}");
+        let lines = ddl.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>();
+        assert_eq!(lines.len(), 7, "{ddl}");
+        for (line, prefix) in lines.iter().zip([
+            "CREATE SEQUENCE IF NOT EXISTS",
+            "START WITH",
+            "INCREMENT BY",
+            "MINVALUE",
+            "MAXVALUE",
+            "CACHE",
+            "NO CYCLE",
+        ]) {
+            assert!(line.starts_with(prefix), "{line} should start with {prefix}");
+        }
+
+        let mut owned = sequence.clone();
+        owned.created_by_table = true;
+        let setval_body = generate_postgres_sequence_post_table_ddl(&owned, "public", false).unwrap();
+        assert!(setval_body.contains("RESTART WITH"), "{setval_body}");
+        assert!(!setval_body.contains(" AS "), "{setval_body}");
+    }
+
+    #[test]
     fn postgres_sequence_owner_and_setval_sql_are_qualified() {
         let sequence = postgres_sequence("permissions_id_seq");
 
         assert_eq!(
-            generate_postgres_sequence_post_table_ddl(&sequence, "public").as_deref(),
+            generate_postgres_sequence_post_table_ddl(&sequence, "public", true).as_deref(),
             Some("ALTER SEQUENCE \"public\".\"permissions_id_seq\" OWNED BY \"public\".\"permissions\".\"id\"")
         );
         assert_eq!(
@@ -12550,7 +12601,7 @@ mod tests {
     fn postgres_table_generated_sequence_restores_the_table_bound_sequence() {
         let mut sequence = postgres_sequence("renamed_identity_sequence");
         sequence.created_by_table = true;
-        let ddl = generate_postgres_sequence_post_table_ddl(&sequence, "public").unwrap();
+        let ddl = generate_postgres_sequence_post_table_ddl(&sequence, "public", true).unwrap();
         assert!(ddl.starts_with("DO "));
         assert!(ddl.contains("ALTER SEQUENCE "));
         assert!(!ddl.contains("OWNED BY"));

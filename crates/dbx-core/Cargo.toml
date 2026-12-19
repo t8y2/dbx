@@ -101,7 +101,11 @@ tempfile = "3"
 # the Windows credential-store key recovery mirror (see secret_codec.rs).
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustls-native-certs = "0.8"
+
 [dev-dependencies]
+rustls-native-certs = "0.8"
 dbx-core = { path = ".", default-features = false, features = ["test-support"] }
 zstd = "0.13"
 dbx-drivers = { path = "../dbx-drivers", default-features = false, features = ["test-support"] }

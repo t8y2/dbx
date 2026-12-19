@@ -12285,6 +12285,7 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Colonne de clé primaire",
     dataGridNotNullColumnColor: "Colonne non nulle (NOT NULL)",
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
+    shortcutGoToObjectDefinition: "Aller à la définition de l'objet",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

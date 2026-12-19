@@ -13482,6 +13482,7 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "ในหน้าแสดงข้อมูลตารางและผลลัพธ์คิวรีที่มีเมทาดาทาคอลัมน์ที่แยกวิเคราะห์แล้ว ให้ระบายสีทั้งคอลัมน์ตามคำจำกัดความของคอลัมน์ เมื่อตรงตามกฎทั้งสองข้อพร้อมกัน ให้ใช้สีของคีย์หลักเป็นหลัก",
     dataGridPrimaryKeyColumnColor: "คอลัมน์คีย์หลัก",
     dataGridNotNullColumnColor: "คอลัมน์ที่ไม่เป็นค่าว่าง (NOT NULL)",
+    shortcutGoToObjectDefinition: "ไปยังคำจำกัดความของอ็อบเจ็กต์",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

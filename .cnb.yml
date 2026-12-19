@@ -2,7 +2,7 @@
 # 镜像由 .ide/Dockerfile 构建；缓存是节点级 best-effort，缺失或过期时会重新生成。
 # 注意：CNB 的 dbxio.com/dbx 是从 GitHub 定期强同步的镜像，不要在云环境里 push 到 origin；
 # 提交/推送请使用 GitHub 远端（可用 gh auth login 配置凭据）。
-$:
+"**":
   vscode:
     - runner:
         cpus: 16

@@ -9799,6 +9799,12 @@ export default withEnglishFallback({
     dataGridStructuralColumnColorsDescription: "Tablo verileri sayfasında ve çözümlenmiş sütun meta verilerine sahip sorgu sonuçlarında, sütun tanımına göre tüm sütunu renklendirin. İki kural aynı anda karşılanırsa birincil anahtar rengi esas alınır.",
     dataGridPrimaryKeyColumnColor: "Birincil anahtar sütunu",
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
+    tabOverflowScope: "Sekme listesi kapsamı",
+    tabOverflowScopeDescription: "Yalnızca iki satırlı gruplama düzeninde geçerlidir: Sekme listesi geçerli grubu, geçerli grup artı SQL sekmelerini (diğer gruplardan düzenlenen nesnelerle açılan saklı yordam, işlev, tetikleyici, olay vb. veritabanı nesnesi SQL'leri hariç), geçerli grup artı tüm sorgu sekmelerini veya tüm bölmenin tüm sekmelerini gösterir.",
+    tabOverflowScopeGroup: "Grup",
+    tabOverflowScopeGroupAndSql: "Grup & SQL",
+    tabOverflowScopeGroupAndQuery: "Grup & Sorgu",
+    tabOverflowScopeAll: "Tümü",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

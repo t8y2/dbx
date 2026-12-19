@@ -896,6 +896,8 @@ pub async fn check_read_only_for_connection(state: &AppState, pool_key: &str, sq
         if !state.write_unlock_windows.is_active(&connection_id).await {
             crate::query_execution_sql::check_read_only(sql, &name, database_type)?;
         }
+    } else if crate::models::connection::is_plugin_temporary_connection_id(pool_key) {
+        return Err("The temporary plugin connection is closed".into());
     }
     Ok(())
 }
@@ -924,6 +926,8 @@ pub async fn check_read_only_for_connection_multi(
                 crate::query_execution_sql::check_read_only(sql.as_ref(), &name, database_type)?;
             }
         }
+    } else if crate::models::connection::is_plugin_temporary_connection_id(pool_key) {
+        return Err("The temporary plugin connection is closed".into());
     }
     Ok(())
 }
@@ -955,6 +959,9 @@ pub async fn unlock_connection_writes_core(
 ) -> Result<u64, String> {
     if !state.configs.read().await.contains_key(connection_id) {
         return Err("Connection not found".into());
+    }
+    if crate::models::connection::is_plugin_temporary_connection_id(connection_id) {
+        return Err("Write protection cannot be unlocked on a temporary plugin connection".into());
     }
     mysql_data_charset_policy::reject_operation(state, connection_id, mysql_data_charset_policy::READ_ONLY).await?;
     state.write_unlock_windows.unlock(connection_id, duration_secs).await
@@ -10814,6 +10821,35 @@ for line in sys.stdin:
             production_badge_scope: None,
             watermark: None,
             database_info: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn temporary_plugin_sessions_use_the_native_read_only_gate_without_unlock() {
+        use crate::models::connection::PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        for (db_type, read) in [
+            (DatabaseType::Mysql, "SELECT 1"),
+            (DatabaseType::Oracle, "SELECT ROW_NUMBER() OVER (ORDER BY dummy) AS rn FROM dual"),
+        ] {
+            let mut config = test_connection_config(db_type);
+            config.id = format!("{PLUGIN_TEMPORARY_CONNECTION_ID_PREFIX}{db_type:?}");
+            config.read_only = true;
+            config.one_time = true;
+            let id = config.id.clone();
+            state.configs.write().await.insert(id.clone(), config);
+
+            assert_eq!(check_read_only_for_connection(&state, &id, read).await, Ok(()));
+            let write = "UPDATE sample_rows SET label = 'changed'";
+            assert!(check_read_only_for_connection(&state, &id, write).await.is_err());
+            assert!(check_read_only_for_connection_multi(&state, &id, &[read, write]).await.is_err());
+            assert!(unlock_connection_writes_core(&state, &id, 60).await.is_err());
+
+            state.configs.write().await.remove(&id);
+            assert!(check_read_only_for_connection(&state, &id, write).await.is_err());
         }
     }
 

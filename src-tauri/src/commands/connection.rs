@@ -17,9 +17,9 @@ use dbx_core::database_capabilities;
 use dbx_core::db;
 use dbx_core::db::agent_driver::{AgentDriverClient, AgentMethod};
 use dbx_core::models::connection::{
-    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionConnectResult,
-    ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
-    OracleConnectVariant,
+    database_info_from_protocol_value, is_plugin_temporary_connection_id, rewrite_jdbc_url_host, ConnectionConfig,
+    ConnectionConnectResult, ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult,
+    DatabaseConnectionInfo, DatabaseType, OracleConnectVariant,
 };
 pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
@@ -340,6 +340,23 @@ mod tests {
         let result = super::test_connection_with_info_impl(&state, config).await;
         assert_eq!(result.unwrap_err(), "Plugin driver 'jdbc' is not installed");
         assert_eq!(state.proxy_tunnels.local_port("jdbc-probe:test:transport:0").await, None);
+    }
+
+    #[tokio::test]
+    async fn both_desktop_connect_commands_reject_plugin_temporary_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let mut config = sqlite_config(&dir.path().join("fixture.db"), "");
+        config.id = "plugin-temporary-fixture".into();
+        let expected = "Open a new temporary connection from its plugin";
+        assert_eq!(connect_db(app.state(), config.clone(), None).await.unwrap_err(), expected);
+        assert_eq!(super::connect_db_with_info(app.state(), config.clone(), None).await.unwrap_err(), expected);
+        assert!(state.pool_handle(&config.id).await.is_none());
     }
 
     #[tokio::test]
@@ -1562,7 +1579,11 @@ pub async fn save_connections(
     configs: Vec<ConnectionConfig>,
     removed_ids: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let configs: Vec<ConnectionConfig> = configs.into_iter().map(|config| config.canonicalized()).collect();
+    let configs: Vec<ConnectionConfig> = configs
+        .into_iter()
+        .filter(|config| !is_plugin_temporary_connection_id(&config.id))
+        .map(|config| config.canonicalized())
+        .collect();
     save_connection_configs(state.inner(), &configs, removed_ids.unwrap_or_default()).await
 }
 
@@ -2561,6 +2582,9 @@ pub async fn connect_db_with_info(
     config: ConnectionConfig,
     client_attempt: Option<u64>,
 ) -> Result<ConnectionConnectResult, String> {
+    if is_plugin_temporary_connection_id(&config.id) {
+        return Err("Open a new temporary connection from its plugin".into());
+    }
     let (config, password) = prepare_rocketmq_runtime_config(config);
     let app = state.inner().clone();
     // Observation context must be captured before `config` moves into the
@@ -2629,7 +2653,7 @@ pub async fn connect_db_with_info(
         .await
 }
 
-async fn connect_db_inner(
+pub(super) async fn connect_db_inner(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
     client_attempt: Option<u64>,
@@ -3139,6 +3163,9 @@ pub async fn connection_final_proxy_port(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
 ) -> Result<u16, String> {
+    if is_plugin_temporary_connection_id(&config.id) {
+        return Err("Temporary plugin connections cannot change transport settings".into());
+    }
     let runtime_config = config.canonicalized();
     if !runtime_config.has_effective_transport_layers() {
         return Err("Connection has no configured transport layers".to_string());

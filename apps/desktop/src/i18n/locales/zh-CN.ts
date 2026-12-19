@@ -772,6 +772,8 @@ export default withEnglishFallback({
     openUrlPrompt: "插件 {name} 请求在浏览器中打开以下网址。",
     dataAccessConsent: "「{name}」请求读取连接「{connection}」中的数据。在该连接打开期间，插件可以对它执行只读查询，直到你在插件中心撤销授权。是否允许？",
     dataAccessConsentTitle: "数据访问请求",
+    temporaryConnectionConsentTitle: "临时数据库访问",
+    temporaryConnectionConsent: "允许插件「{name}」在当前工作台打开临时只读数据库会话吗？",
     mcpToolsBadge: "MCP 工具",
     mcpToolsBadgeHint: "该插件提供 MCP 工具，可在「设置 → MCP → 能力」中启用并授权。",
     mcpToolsFilter: "仅显示提供 MCP 工具的插件（{count}）",

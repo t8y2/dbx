@@ -755,6 +755,8 @@ export default withEnglishFallback({
     sortByInstalls: "Installations",
     updateBlockedByNewerDbx: "Cette version de plugin requiert {requirement} (installé : {current}).",
     upgradeDbx: "Mettre à jour DBX",
+    temporaryConnectionConsentTitle: "Accès temporaire à la base de données",
+    temporaryConnectionConsent: "Autoriser le plugin « {name} » à ouvrir une session de base de données temporaire en lecture seule dans l’espace de travail actuel ?",
   },
   auth: {
     rateLimited: "Veuillez réessayer dans {seconds} s",

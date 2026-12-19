@@ -866,6 +866,8 @@ export default withEnglishFallback({
     pluginIncompatible: "外掛不相容",
     loadingTitle: "正在載入 {title}",
     compatibilityErrors: "相容性檢查失敗",
+    temporaryConnectionConsentTitle: "臨時資料庫存取",
+    temporaryConnectionConsent: "允許外掛「{name}」在目前工作台開啟臨時唯讀資料庫工作階段嗎？",
   },
   auth: {
     rateLimited: "請 {seconds} 秒後再試",

@@ -1058,6 +1058,8 @@ export default withEnglishFallback({
     updateBlockedByOperations: "このプラグインのアクティブな操作が完了するまで待ってから、更新またはロールバックしてください。",
     updateInProgress: "このプラグインは現在更新中です。更新完了後に再試行してください。",
     filePreviewResize: "ドラッグまたは矢印キーでファイルプレビューの幅を調整します。ダブルクリックでリセットします",
+    temporaryConnectionConsentTitle: "一時データベースアクセス",
+    temporaryConnectionConsent: "プラグイン「{name}」が現在のワークベンチで一時的な読み取り専用データベースセッションを開くことを許可しますか？",
   },
   auth: {
     rateLimited: "{seconds} 秒後に再試行してください",

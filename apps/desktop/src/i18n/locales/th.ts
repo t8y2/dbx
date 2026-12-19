@@ -952,6 +952,8 @@ export default withEnglishFallback({
     pluginIncompatible: "Plugin เข้ากันไม่ได้",
     loadingTitle: "กำลังโหลด {title}",
     compatibilityErrors: "การตรวจสอบความเข้ากันได้ล้มเหลว",
+    temporaryConnectionConsentTitle: "การเข้าถึงฐานข้อมูลชั่วคราว",
+    temporaryConnectionConsent: "อนุญาตให้ปลั๊กอิน「{name}」เปิดเซสชันฐานข้อมูลแบบอ่านอย่างเดียวชั่วคราวในเวิร์กเบนช์ปัจจุบันหรือไม่",
   },
   auth: {
     rateLimited: "โปรดลองอีกครั้งใน {seconds} วินาที",

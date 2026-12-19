@@ -1072,6 +1072,20 @@ async function toggle(requestId = beginNavigationRequest()) {
     }
     return;
   }
+  // 从 MQTT 连接行直接打开工作台，不再生成控制台子节点。
+  if (node.type === "connection" && node.connectionId && currentDatabaseType() === "mqtt") {
+    try {
+      await connectionStore.loadMqttTopics(node.connectionId);
+      if (isCurrentNavigationRequest(requestId)) queryStore.openMqttAdmin(node.connectionId);
+    } catch (e: any) {
+      if (!isCurrentNavigationRequest(requestId)) return;
+      const errMsg = e?.message || String(e);
+      if (errMsg.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+      toastConnectFailed(node.connectionId, e);
+      openDriverStoreForInstallError(errMsg, node);
+    }
+    return;
+  }
   // PostgreSQL-family custom types without members (enum/domain/range/base) do
   // not toggle; only composite types expand into their member list.
   if (node.type === "type" && customTypeCapabilities(currentDatabaseType()).details && node.hasMembers === false) return;

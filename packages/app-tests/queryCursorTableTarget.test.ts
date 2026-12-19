@@ -7,6 +7,7 @@ import {
   queryContextObjectActions,
   queryContextTargetFromCandidate,
   queryCursorTableCandidate,
+  querySelectedTableCandidate,
   queryTableCandidateAtSqlPosition,
   queryTableNavigationTargetAtSqlPosition,
   resolveQueryContextCandidateDatabase,
@@ -74,6 +75,103 @@ test("builds SQL Server view candidates from bracket-quoted identifiers", () => 
     database: "app",
     schema: "sales",
     tableName: "v_city_sales",
+  });
+});
+
+test("builds table candidates from an explicitly selected table name", () => {
+  const sql = "select * from reporting.users where id = 1";
+  const anchor = sql.indexOf("reporting.users");
+  const head = anchor + "reporting.users".length;
+  const forward = { ...queryTab(sql, sql.length), editorSelection: { anchor, head } };
+
+  assert.deepEqual(querySelectedTableCandidate(forward, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+  assert.deepEqual(queryCursorTableCandidate(forward, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+  assert.deepEqual(
+    queryCursorTableCandidate({ ...forward, editorSelection: { anchor: head, head: anchor } }, "postgres"),
+    {
+      connectionId: "conn-1",
+      database: "app",
+      schema: "reporting",
+      tableName: "users",
+    },
+  );
+});
+
+test("trims whitespace around a selected quoted table name and ignores non-table selections", () => {
+  const sql = "SELECT * FROM [sales].[v_city_sales]\nWHERE id = 1";
+  const start = sql.indexOf("[sales]");
+  const selectedWithSpace = sql.slice(start, sql.indexOf("\n"));
+  const tab = {
+    ...queryTab(sql, 0, undefined),
+    editorSelection: { anchor: start - 1, head: start + selectedWithSpace.length + 1 },
+  };
+  assert.equal(sql.slice(start - 1, start + selectedWithSpace.length + 1).trim(), selectedWithSpace);
+
+  assert.deepEqual(querySelectedTableCandidate(tab, "sqlserver"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "sales",
+    tableName: "v_city_sales",
+  });
+
+  const keywordSelection = { ...queryTab(sql, 0, undefined), editorSelection: { anchor: 0, head: 6 } };
+  assert.equal(querySelectedTableCandidate(keywordSelection, "sqlserver"), null);
+
+  const noSelection = queryTab(sql, sql.length, undefined);
+  assert.equal(querySelectedTableCandidate(noSelection, "sqlserver"), null);
+});
+
+test("rejects partial selections of a qualified table name and falls back to the full identifier", () => {
+  const sql = "select * from reporting.users where id = 1";
+  const tableStart = sql.indexOf("users");
+  const schemaStart = sql.indexOf("reporting");
+
+  const selectedTable = {
+    ...queryTab(sql, tableStart + "users".length),
+    editorSelection: { anchor: tableStart, head: tableStart + "users".length },
+  };
+  assert.equal(querySelectedTableCandidate(selectedTable, "postgres"), null);
+  assert.deepEqual(queryCursorTableCandidate(selectedTable, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+
+  const selectedSchema = {
+    ...queryTab(sql, schemaStart + "reporting".length),
+    editorSelection: { anchor: schemaStart, head: schemaStart + "reporting".length },
+  };
+  assert.equal(querySelectedTableCandidate(selectedSchema, "postgres"), null);
+  assert.deepEqual(queryCursorTableCandidate(selectedSchema, "postgres"), {
+    connectionId: "conn-1",
+    database: "app",
+    schema: "reporting",
+    tableName: "users",
+  });
+
+  const threePartSql = "select * from warehouse.reporting.users";
+  const partialStart = threePartSql.indexOf("reporting");
+  const partialSelection = {
+    ...queryTab(threePartSql, partialStart),
+    editorSelection: { anchor: partialStart, head: partialStart + "reporting.users".length },
+  };
+  assert.equal(querySelectedTableCandidate(partialSelection, "postgres"), null);
+  assert.deepEqual(queryCursorTableCandidate(partialSelection, "postgres"), {
+    connectionId: "conn-1",
+    database: "warehouse",
+    schema: "reporting",
+    tableName: "users",
   });
 });
 

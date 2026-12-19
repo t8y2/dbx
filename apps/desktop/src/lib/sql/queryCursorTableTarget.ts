@@ -1,6 +1,6 @@
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
-import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
+import { extractIdentifierPartsAt, extractQualifiedIdentifierAt, isSqlKeyword, sqlObjectNavigationTarget, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { ActiveTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
@@ -47,8 +47,43 @@ export function extractQualifiedIdentifierPartsAt(sql: string, pos: number) {
   return parts;
 }
 
+export function querySelectedTableCandidate(tab: QueryTab | undefined | null, databaseType?: DatabaseType): QueryCursorTableCandidate | null {
+  if (!tab || tab.mode !== "query" || !tab.connectionId || !tab.database) return null;
+  const selection = tab.editorSelection;
+  if (!selection) return null;
+
+  const start = Math.max(0, Math.min(tab.sql.length, Math.min(selection.anchor, selection.head)));
+  const end = Math.max(0, Math.min(tab.sql.length, Math.max(selection.anchor, selection.head)));
+  if (start === end) return null;
+
+  const rawSelected = tab.sql.slice(start, end);
+  const selected = rawSelected.trim();
+  if (!selected) return null;
+  const selectedStart = start + (rawSelected.length - rawSelected.trimStart().length);
+  const selectedEnd = selectedStart + selected.length;
+
+  const extracted = extractQualifiedIdentifierAt(tab.sql, selectedStart);
+  if (!extracted || extracted.start !== selectedStart || extracted.end !== selectedEnd) return null;
+  const last = extracted.parts[extracted.parts.length - 1];
+  if (!last || (!last.quoted && isSqlKeyword(last.value))) return null;
+
+  return tableCandidateFromParts(
+    {
+      connectionId: tab.connectionId,
+      database: tab.database,
+      schema: tab.schema,
+      databaseType,
+      ...(tab.catalog ? { catalog: tab.catalog } : {}),
+    },
+    extracted.parts,
+  );
+}
+
 export function queryCursorTableCandidate(tab: QueryTab | undefined | null, databaseType?: DatabaseType): QueryCursorTableCandidate | null {
   if (!tab || tab.mode !== "query" || !tab.connectionId || !tab.database) return null;
+
+  const selectedCandidate = querySelectedTableCandidate(tab, databaseType);
+  if (selectedCandidate) return selectedCandidate;
 
   const cursor = tab.editorSelection?.head ?? tab.editorSelection?.anchor ?? tab.sql.length;
   const candidate = queryTableCandidateAtSqlPosition({
@@ -63,10 +98,15 @@ export function queryCursorTableCandidate(tab: QueryTab | undefined | null, data
 }
 
 export function queryTableCandidateAtSqlPosition(input: QueryTableCandidateAtPositionInput): QueryCursorTableCandidate | null {
+  const parts = extractQualifiedIdentifierPartsAt(input.sql, input.position);
+  if (parts.length === 0) return null;
+  return tableCandidateFromParts(input, parts);
+}
+
+function tableCandidateFromParts(input: Pick<QueryTableCandidateAtPositionInput, "connectionId" | "database" | "schema" | "databaseType"> & { catalog?: string }, rawParts: readonly { value: string; quoted: boolean }[]): QueryCursorTableCandidate | null {
   const dialect = sqlSemanticDialectFor({ databaseType: input.databaseType });
   // View-data SQL quotes resolved names, so fold only unquoted input exactly as the database does before quoting it again.
-  const parts = extractQualifiedIdentifierPartsAt(input.sql, input.position).map((part) => dialect.normalizeIdentifier(part.value, part.quoted));
-  if (parts.length === 0) return null;
+  const parts = rawParts.map((part) => dialect.normalizeIdentifier(part.value, part.quoted));
 
   const tableName = parts[parts.length - 1];
   let database = input.database;
@@ -84,7 +124,7 @@ export function queryTableCandidateAtSqlPosition(input: QueryTableCandidateAtPos
     }
   }
 
-  return { connectionId: input.connectionId, database, schema, tableName };
+  return { ...(input.catalog ? { catalog: input.catalog } : {}), connectionId: input.connectionId, database, schema, tableName };
 }
 
 export function queryTableNavigationTargetAtSqlPosition(input: QueryTableCandidateAtPositionInput, target: SqlObjectNavigationTarget): SqlObjectNavigationTarget {

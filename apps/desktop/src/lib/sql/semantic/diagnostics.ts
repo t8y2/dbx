@@ -332,21 +332,25 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
   for (const column of analysis.columns) {
     if (isUnquotedOracleBuiltinReference(column, schema)) continue;
+    const scope = column.scope_id == null ? undefined : scopesById.get(column.scope_id);
+    if (schema.databaseType === "sqlserver" && !column.qualifier && scope?.direct_table_sources_only === false) continue;
     const table = resolveColumnTable(column, tables, knownTables, schema.sql, scopesById);
-    if (!table) continue;
-    if (schema.missingTables?.has(tableReferenceKey(table))) continue;
+    if (!table) {
+      if (!isMissingSqlServerJoinColumn(column, tables, schema, scope)) continue;
+    } else {
+      if (schema.missingTables?.has(tableReferenceKey(table)) || (schema.databaseType === "sqlserver" && isSqlVirtualTableReference(table, schema.databaseType))) continue;
+      const columns = columnsForTable(table, schema);
+      if (!columns) continue;
 
-    const columns = columnsForTable(table, schema);
-    if (!columns) continue;
-
-    const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
-    if (columnNames.has(normalizeName(column.name))) continue;
-    // Caché/IRIS arrow syntax refers to another table. The base-table
-    // columns cannot establish whether that property exists.
-    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
-    if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
-      tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
-      if (tdengineStableTables.has(tableReferenceKey(table))) continue;
+      const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
+      if (columnNames.has(normalizeName(column.name))) continue;
+      // Caché/IRIS arrow syntax refers to another table. The base-table
+      // columns cannot establish whether that property exists.
+      if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
+      if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
+        tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
+        if (tdengineStableTables.has(tableReferenceKey(table))) continue;
+      }
     }
 
     // SQL engines allow SELECT projection aliases in ORDER BY/GROUP BY (and,
@@ -413,7 +417,21 @@ function isUnquotedOracleBuiltinReference(column: SqlColumnReference, schema: Sq
 }
 
 export function isSqlVirtualTableReference(table: { name: string; schema?: string | null }, databaseType?: DatabaseType): boolean {
+  if (databaseType === "sqlserver") return /^[#@]/.test(table.name);
   return databaseType === "mysql" && !table.schema && normalizeName(table.name) === "dual";
+}
+
+function isMissingSqlServerJoinColumn(column: SqlColumnReference, tables: SqlTableReference[], schema: SqlSemanticDiagnosticSchema, scope?: SqlReferenceScope): boolean {
+  if (schema.databaseType !== "sqlserver" || column.qualifier || !scope?.direct_table_sources_only || scope.parent_id != null) return false;
+  const sources = tables.filter((table) => table.scope_id === scope.id);
+  if (sources.length < 2) return false;
+  const name = normalizeName(column.name);
+  return sources.every((table) => {
+    if (isSqlVirtualTableReference(table, schema.databaseType) || schema.missingTables?.has(tableReferenceKey(table))) return false;
+    const key = displayTableName(table);
+    const columns = schema.columnsByTable.get(key) ?? schema.columnsByTable.get(normalizeName(key));
+    return !!columns?.length && columns.every((item) => normalizeName(item.name) !== name);
+  });
 }
 
 function isVisibleProjectionAlias(sql: string, span: SqlTextSpan, name: string, databaseType?: DatabaseType): boolean {

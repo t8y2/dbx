@@ -1162,8 +1162,6 @@ func TestVastbaseListRoutinesClassifiesByProkind(t *testing.T) {
 	if routines[1].Name != "func_add" || routines[1].ObjectType != "FUNCTION" || routines[1].Comment != nil {
 		t.Fatalf("function row was misclassified or gained a comment: %#v", routines[1])
 	}
-	// Oracle mode first tries to exclude package members; both attempts must
-	// carry the prokind classification and the first successful query wins.
 	if len(queries) != 1 || !strings.Contains(queries[0], "COALESCE(p.propackage, false) = false") {
 		t.Fatalf("expected one package-filtered routine query, got %#v", queries)
 	}
@@ -1415,5 +1413,76 @@ func TestVastbasePackageQueriesJoinExistingCatalogs(t *testing.T) {
 			!strings.Contains(query, "sys_catalog.sys_namespace") {
 			t.Fatalf("sys_catalog candidate must keep the sys_* catalog family: %s", query)
 		}
+	}
+}
+
+func TestVastbaseRoutineSourceExcludesSameNamedPackageMember(t *testing.T) {
+	state := &vastbaseCustomTypesTestState{query: func(query string) (driver.Rows, error) {
+		if !strings.Contains(query, "p.prokind = 'p'") || !strings.Contains(query, "p.proname='run'") {
+			return nil, fmt.Errorf("wrong routine lookup: %s", query)
+		}
+		// The package member has the smaller oid. Without the package predicate
+		// it wins ORDER BY p.oid LIMIT 1 even though the tree shows the standalone one.
+		source := "CREATE PROCEDURE pkg.run()"
+		if strings.Contains(query, "COALESCE(p.propackage, false) = false") {
+			source = "CREATE PROCEDURE app.run()"
+		}
+		return &valueRows{columns: []string{"source"}, rows: [][]driver.Value{{source}}}, nil
+	}}
+	server := newServer()
+	server.mode = vastbaseMode{compatibilityMode: "oracle", postgresCatalog: true}
+	server.db = openVastbaseCustomTypesDB(t, state)
+	got, err := server.getObjectSource("app", "run", "PROCEDURE")
+	if err != nil || got["source"] != "CREATE PROCEDURE app.run()" {
+		t.Fatalf("expected standalone source, got %#v, %v", got, err)
+	}
+}
+
+func TestVastbaseRoutinePackageFallbackSharedBySourceAndList(t *testing.T) {
+	var queries []string
+	state := &vastbaseCustomTypesTestState{query: func(query string) (driver.Rows, error) {
+		queries = append(queries, query)
+		for _, column := range []string{"propackage", "prokind"} {
+			if strings.Contains(query, "p."+column) {
+				return nil, &pq.Error{Code: "42703", Message: "column p." + column + " does not exist"}
+			}
+		}
+		if !strings.Contains(query, "prorettype") {
+			return nil, fmt.Errorf("wrong legacy query: %s", query)
+		}
+		if strings.Contains(query, "sys_get_functiondef") {
+			return &valueRows{columns: []string{"source"}, rows: [][]driver.Value{{"CREATE FUNCTION app.run()"}}}, nil
+		}
+		return &valueRows{columns: []string{"proname", "kind", "comment"}, rows: [][]driver.Value{{"run", "FUNCTION", nil}}}, nil
+	}}
+	server := newServer()
+	server.mode = vastbaseMode{compatibilityMode: "oracle"}
+	server.db = openVastbaseCustomTypesDB(t, state)
+	got, err := server.getObjectSource("app", "run", "FUNCTION")
+	if err != nil || got["source"] != "CREATE FUNCTION app.run()" {
+		t.Fatalf("source failed: %#v %v", got, err)
+	}
+	routines, err := server.listRoutines("app")
+	if err != nil || len(routines) != 1 || len(queries) != 4 || !strings.Contains(queries[1], "p.prokind") {
+		t.Fatalf("fallback should be shared, got %#v %v queries=%v", routines, err, queries)
+	}
+}
+
+func TestVastbaseRoutinePackageFilterSurvivesUnrelatedErrors(t *testing.T) {
+	var calls int
+	state := &vastbaseCustomTypesTestState{query: func(query string) (driver.Rows, error) {
+		calls++
+		if !strings.Contains(query, "p.propackage") {
+			t.Errorf("unexpected unfiltered lookup: %s", query)
+		}
+		return nil, &pq.Error{Code: "42501", Message: "permission denied for pg_proc"}
+	}}
+	server := newServer()
+	server.mode = vastbaseMode{compatibilityMode: "oracle", postgresCatalog: true}
+	server.db = openVastbaseCustomTypesDB(t, state)
+	_, listErr := server.listRoutines("app")
+	_, sourceErr := server.getObjectSource("app", "run", "FUNCTION")
+	if calls != 2 || listErr == nil || sourceErr == nil {
+		t.Fatalf("unexpected fallback on permission error: calls=%d list=%v source=%v", calls, listErr, sourceErr)
 	}
 }

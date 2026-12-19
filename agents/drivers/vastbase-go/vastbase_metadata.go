@@ -1905,11 +1905,10 @@ func (s *server) routineSource(function, catalog, prefix, schema, name, kind str
 			kindFilter = " AND p.prokind = " + quoteLiteral(prokind)
 			order = "ORDER BY p.oid"
 		}
-		query := fmt.Sprintf("SELECT %s(p.oid) FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname=%s%s %s LIMIT 1", function, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(name), kindFilter, order)
+		query := fmt.Sprintf("SELECT %s(p.oid) FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname=%s%s %s LIMIT 1", function, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(name), kindFilter+s.routinePackageFilter(), order)
 		var source string
 		err := s.requireDBQueryRow(query, &source)
-		if err != nil && useProkind && isUndefinedColumn(err, "prokind") {
-			s.routineKindUnsupported = true
+		if s.retryRoutineQuery(err) {
 			continue
 		}
 		return source, err
@@ -2408,80 +2407,72 @@ func vastbaseRoutineKind(useProkind bool) (string, string) {
 	return "CASE WHEN p.prorettype = 2278 THEN 'PROCEDURE' ELSE 'FUNCTION' END", ""
 }
 
-// vastbaseRoutineListQuery builds the function/procedure listing. Oracle
-// compatibility stores package members in the same catalog, so those rows are
-// filtered out to keep them from showing up twice (once under their PACKAGE
-// node, once as a top-level routine); kernels without pg_proc.propackage fall
-// back to the unfiltered variant.
-func vastbaseRoutineListQuery(mode vastbaseMode, schema string, excludePackageMembers, useProkind bool) string {
+// List and source lookups must use the same scope. Otherwise a package
+// member with a smaller oid can shadow the standalone routine in the tree.
+func (s *server) routinePackageFilter() string {
+	if s.mode.compatibilityMode == "oracle" && !s.routinePackageUnsupported {
+		return " AND COALESCE(p.propackage, false) = false"
+	}
+	return ""
+}
+
+// Each retry disables one missing column for this connection. Permission
+// and other catalog errors must not broaden the set of matching routines.
+func (s *server) retryRoutineQuery(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case !s.routineKindUnsupported && isUndefinedColumn(err, "prokind"):
+		s.routineKindUnsupported = true
+	case s.routinePackageFilter() != "" && isUndefinedColumn(err, "propackage"):
+		s.routinePackageUnsupported = true
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *server) routineListQuery(schema string) string {
 	catalog := "sys_catalog"
 	function := "sys"
-	if mode.postgresCatalog {
+	if s.mode.postgresCatalog {
 		catalog, function = "pg_catalog", "pg"
 	}
-	kindExpression, kindFilter := vastbaseRoutineKind(useProkind)
+	kindExpression, kindFilter := vastbaseRoutineKind(!s.routineKindUnsupported)
 	filters := ""
 	if kindFilter != "" {
 		filters += " AND " + kindFilter
 	}
-	if excludePackageMembers {
-		filters += " AND COALESCE(p.propackage, false) = false"
-	}
+	filters += s.routinePackageFilter()
 	return fmt.Sprintf(`SELECT p.proname, %s, d.description
 FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid = p.pronamespace
 LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0
 WHERE n.nspname = %s%s ORDER BY p.proname`, kindExpression, catalog, function, catalog, function, catalog, function, quoteLiteral(schema), filters)
 }
 
-// listRoutines reads the functions and procedures of a schema, excluding
-// package members when the kernel exposes pg_proc.propackage. Routines are
-// classified by pg_proc.prokind when the catalog provides it; catalogs without
-// the column fall back to the pre-prokind prorettype check and remember the
-// missing capability so later listings do not retry the failed query.
 func (s *server) listRoutines(schema string) ([]objectInfo, error) {
 	for {
-		useProkind := !s.routineKindUnsupported
-		queries := make([]string, 0, 2)
-		if s.mode.compatibilityMode == "oracle" {
-			queries = append(queries, vastbaseRoutineListQuery(s.mode, schema, true, useProkind))
-		}
-		queries = append(queries, vastbaseRoutineListQuery(s.mode, schema, false, useProkind))
-		var firstErr error
-		retryWithoutProkind := false
-		for _, query := range queries {
-			rows, queryErr := s.metadataQuery(query)
-			if queryErr != nil {
-				if useProkind && isUndefinedColumn(queryErr, "prokind") {
-					s.routineKindUnsupported = true
-					retryWithoutProkind = true
-					break
-				}
-				if firstErr == nil {
-					firstErr = queryErr
-				}
-				continue
-			}
-			routines := []objectInfo{}
-			for rows.Next() {
-				var name, kind string
-				var comment sql.NullString
-				if rows.Scan(&name, &kind, &comment) == nil {
-					routines = append(routines, objectInfo{Name: name, ObjectType: kind, Schema: schema, Comment: nullStringPtr(comment)})
-				}
-			}
-			readErr := rows.Err()
-			_ = rows.Close()
-			if readErr == nil {
-				return routines, nil
-			}
-			if firstErr == nil {
-				firstErr = readErr
-			}
-		}
-		if retryWithoutProkind {
+		rows, err := s.metadataQuery(s.routineListQuery(schema))
+		if s.retryRoutineQuery(err) {
 			continue
 		}
-		return nil, firstErr
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		routines := []objectInfo{}
+		for rows.Next() {
+			var name, kind string
+			var comment sql.NullString
+			if rows.Scan(&name, &kind, &comment) == nil {
+				routines = append(routines, objectInfo{Name: name, ObjectType: kind, Schema: schema, Comment: nullStringPtr(comment)})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return routines, nil
 	}
 }
 

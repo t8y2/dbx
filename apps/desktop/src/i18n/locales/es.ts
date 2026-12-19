@@ -10354,6 +10354,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "Muestra completos los nombres largos de tablas, vistas y colecciones permitiendo desplazamiento horizontal en la barra lateral.",
     sidebarShowGroupConnectionCounts: "Mostrar el número de conexiones por grupo",
     sidebarShowGroupConnectionCountsDescription: "Muestra cuántas conexiones contiene cada grupo de la barra lateral, incluidos los subgrupos. El recuento sigue el filtro activo.",
+    sidebarShowPinnedObjects: "Mostrar objetos fijados en la parte superior de la barra lateral",
+    sidebarShowPinnedObjectsDescription: "Muestra un resumen plegable de bases de datos y tablas fijadas en la parte superior de la barra lateral (plegado por defecto). Al desactivarlo, se oculta el resumen sin afectar el fijado dentro de cada conexión o base de datos.",
     sidebarShowConnectionEndpoints: "Mostrar servidor y cuenta tras el nombre de la conexión",
     sidebarShowConnectionEndpointsDescription: "Añade servidor:puerto{'@'}cuenta tras cada nombre de conexión en la barra lateral para distinguir las conexiones.",
     sidebarHoverEnabled: "Expandir la barra lateral al pasar por el borde",

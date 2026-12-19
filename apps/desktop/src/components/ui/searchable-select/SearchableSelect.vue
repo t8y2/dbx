@@ -25,6 +25,7 @@ const props = withDefaults(
     loadingText?: string;
     loading?: boolean;
     disabled?: boolean;
+    deferPopup?: boolean;
     allowCustom?: boolean;
     triggerId?: string;
     objectKind?: ObjectIconKind;
@@ -66,7 +67,7 @@ const emit = defineEmits<{
   "option-leave": [];
 }>();
 
-defineSlots<{
+const slots = defineSlots<{
   "trigger-label"?(props: { value: string; label: string; loading: boolean }): any;
   "option-action"?(props: { option: string; label: string }): any;
   "option-label"?(props: { option: string; label: string }): any;
@@ -74,6 +75,16 @@ defineSlots<{
 }>();
 
 const open = ref(false);
+// On dense grids, instantiate the floating layer only for cells that are used.
+// Keep it alive on close for keyboard navigation and focus restoration.
+const popupMounted = ref(!props.deferPopup || props.clearable || !!props.objectKind || !!slots["trigger-label"]);
+watch(
+  open,
+  (value) => {
+    if (value) popupMounted.value = true;
+  },
+  { flush: "sync" },
+);
 const searchText = ref("");
 const searchInput = ref<InstanceType<typeof Input>>();
 const triggerButton = ref<ComponentPublicInstance | HTMLElement>();
@@ -369,7 +380,11 @@ defineExpose({
 </script>
 
 <template>
-  <Popover v-model:open="open">
+  <Button v-if="!popupMounted" ref="triggerButton" type="button" aria-haspopup="dialog" aria-expanded="false" :variant="triggerVariant" :disabled="disabled" :title="selectedLabel" :class="cn('relative', triggerBaseClass, triggerClass)" @keydown="handleTriggerKeydown" @click="open = true">
+    <span class="truncate">{{ loading ? loadingText : selectedLabel }}</span>
+    <ChevronDown :class="cn('shrink-0 opacity-60', triggerIconClass)" />
+  </Button>
+  <Popover v-else v-model:open="open">
     <PopoverTrigger as-child>
       <!--
         Keep the trigger Button as the outermost element: triggerClass carries the layout

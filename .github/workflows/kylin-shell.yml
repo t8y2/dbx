@@ -1,0 +1,35 @@
+name: Kylin shell
+
+# 只编译 GTK3 + WebKitGTK 4.0 外壳（不产出安装包），用于快速迭代。
+# 容器固定 debian:bullseye（glibc 2.31）内构建，双架构各自原生编译，不交叉、不走 QEMU。
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "feat/kylin-*"
+  workflow_call:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build shell inside debian:bullseye (glibc 2.31)
+        run: bash compat/kylin/build-shell.sh ${{ matrix.arch }} out/dbx-desktop
+
+      - name: Upload shell binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbx-desktop-${{ matrix.arch }}
+          path: out/dbx-desktop
+          if-no-files-found: error
+          retention-days: 7

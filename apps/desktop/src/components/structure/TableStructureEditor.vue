@@ -15,6 +15,7 @@ import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/data
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
+import StructureCellPopup from "./StructureCellPopup.vue";
 import StructureColumnFilterPopover from "./StructureColumnFilterPopover.vue";
 import StructureIndexColumnPicker from "./StructureIndexColumnPicker.vue";
 import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
@@ -80,7 +81,7 @@ import {
   UserRound,
   X,
 } from "@lucide/vue";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -282,6 +283,7 @@ const historyStore = useHistoryStore();
 const settingsStore = useSettingsStore();
 const { toast } = useToast();
 const rootRef = ref<HTMLElement>();
+const embeddedShell = typeof window !== "undefined" && !!(window as Window & { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__;
 const useColumnVirtualFlowMode = isTauriRuntime() && isMacOS();
 type StructureScrollerRef =
   | HTMLElement
@@ -1473,8 +1475,10 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
-const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = 320;
-const STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS = 24;
+// WebKitGTK pays for every mounted control, including off-screen rows. Let
+// the scroller measure tall viewports instead of always constructing 24 rows.
+const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = embeddedShell ? 144 : 320;
+const STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS = embeddedShell ? 12 : 24;
 const STRUCTURE_COLUMN_SCROLL_INTERACTION_DELAY_MS = 120;
 const STRUCTURE_SCROLL_DRAFT_SYNC_DELAY_MS = 180;
 const STRUCTURE_COLUMN_WIDTH_COUNT = 12;
@@ -1680,6 +1684,7 @@ const structureGridStyle = computed(() => structureMetricStyle(structureGridMetr
 const structureControlClass =
   "structure-grid-control h-[var(--structure-control-height)] min-w-0 rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] md:text-[length:var(--structure-font-size)] leading-[var(--structure-control-height)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25";
 const structureMonoControlClass = `${structureControlClass} font-mono`;
+const structureGridOptionClass = "dbx-data-grid-value-font h-auto min-h-8 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]";
 const structureToolbarButtonClass = "h-[var(--structure-control-height)] gap-1 px-[var(--structure-control-px)] text-[length:var(--structure-font-size)]";
 const structureIconButtonClass = "h-[var(--structure-control-height)] w-[var(--structure-control-height)]";
 const structureIconClass = "h-[var(--structure-icon-size)] w-[var(--structure-icon-size)]";
@@ -9336,7 +9341,7 @@ watch(
                     <span v-if="commonColumnFilterEnabled" class="tabular-nums text-[length:calc(var(--structure-font-size)-1px)] text-muted-foreground" data-common-column-filter-count>{{ hiddenCommonColumnCount }}</span>
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent align="end" class="w-80 p-3" data-common-column-filter-panel>
+                <PopoverContent align="end" class="w-80 max-w-[calc(100vw-1rem)] max-h-[var(--reka-popover-content-available-height)] overflow-auto p-3" :style="structureGridStyle" data-common-column-filter-panel>
                   <div class="flex items-start gap-3">
                     <div class="min-w-0 flex-1">
                       <p class="font-medium">{{ t("structureEditor.hideCommonColumns") }}</p>
@@ -9367,7 +9372,7 @@ watch(
                         role="checkbox"
                         :aria-checked="isCommonColumnHidden(column)"
                         :data-common-column-filter-column="column.name"
-                        class="flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left text-[length:var(--structure-font-size)] hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        class="dbx-data-text flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left text-[length:var(--structure-font-size)] hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
                         :disabled="!column.name.trim()"
                         @click="toggleCommonColumnFilterColumn(column)"
                       >
@@ -9758,6 +9763,7 @@ watch(
                           <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
                             <SearchableSelect
                               v-if="!isColumnTypeDisabled(column)"
+                              :defer-popup="embeddedShell"
                               :model-value="dataTypeBaseInputValue(databaseType, column.dataType)"
                               :options="dataTypeOptions"
                               :placeholder="t('structureEditor.typePlaceholder')"
@@ -9769,7 +9775,7 @@ watch(
                               :display-name="gaussdbMDataTypeDisplayName"
                               :trigger-class="[structureControlClass, 'w-full']"
                               :content-style="structureGridStyle"
-                              item-class="text-[length:var(--structure-font-size)]"
+                              :item-class="structureGridOptionClass"
                               @update:model-value="(v: string) => updateColumnDataType(column, v)"
                             >
                               <template #option-label="{ option, label }">
@@ -9870,50 +9876,51 @@ watch(
                           <td v-if="columnEditorControls.defaultValue" :class="[structureCellClass, 'structure-column-default-value', structureDefaultValueToneClass(column.defaultValue, column.dataType), structureColumnSelectionClass('defaultValue')]" :title="column.defaultValue || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.defaultValue" :class="[structureControlClass, 'flex-1']" :disabled="isColumnDefaultDisabled(column)" />
-                              <DropdownMenu>
-                                <DropdownMenuTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
+                              <StructureCellPopup :defer="embeddedShell" menu>
+                                <template #trigger="{ attrs }">
+                                  <Button v-bind="attrs" variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
                                     <ChevronDown :class="structureIconClass" />
                                   </Button>
-                                </DropdownMenuTrigger>
+                                </template>
                                 <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureGridStyle">
-                                  <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" @click="column.defaultValue = preset.value">
+                                  <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" class="dbx-data-text" @click="column.defaultValue = preset.value">
                                     <code :class="['structure-data-type-option block truncate [font-family:inherit] text-[length:var(--structure-font-size)]', structureDefaultValueToneClass(preset.value, preset.dataType)]">{{ preset.label }}</code>
                                   </DropdownMenuItem>
                                 </DropdownMenuContent>
-                              </DropdownMenu>
+                              </StructureCellPopup>
                             </div>
                           </td>
                           <td v-if="columnEditorControls.comment" :class="[structureCellClass, structureColumnSelectionClass('comment')]" :title="column.comment || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.comment" :class="[structureControlClass, 'flex-1', columnSearchFieldClass(column, column.comment)]" :disabled="isColumnCommentDisabled(column)" />
-                              <Popover>
-                                <PopoverTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
+                              <StructureCellPopup :defer="embeddedShell">
+                                <template #trigger="{ attrs }">
+                                  <Button v-bind="attrs" variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
                                     <Maximize2 :class="structureIconClass" />
                                   </Button>
-                                </PopoverTrigger>
-                                <PopoverContent align="end" class="w-[420px] p-2.5">
+                                </template>
+                                <PopoverContent align="end" class="w-[420px] max-w-[calc(100vw-1rem)] p-2.5" :style="structureGridStyle">
                                   <div class="mb-2 flex items-center justify-between gap-2">
                                     <span class="min-w-0 truncate text-xs font-medium">
                                       {{ t("structureEditor.editComment") }}
                                     </span>
-                                    <span class="max-w-44 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground">
+                                    <span class="dbx-data-text max-w-44 truncate text-[length:var(--structure-font-size)] text-muted-foreground">
                                       {{ column.name || t("structureEditor.columnName") }}
                                     </span>
                                   </div>
                                   <textarea
                                     v-model="column.comment"
-                                    class="min-h-36 w-full resize-y rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
+                                    class="dbx-data-grid-value-font min-h-36 w-full resize-y rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)] outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
                                     :placeholder="t('structureEditor.commentPlaceholder')"
                                     :disabled="isColumnCommentDisabled(column)"
                                   />
                                 </PopoverContent>
-                              </Popover>
+                              </StructureCellPopup>
                             </div>
                           </td>
                           <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('characterSet')]" :title="columnCharset(column) || undefined">
                             <SearchableSelect
+                              :defer-popup="embeddedShell"
                               :model-value="columnCharset(column)"
                               :options="mysqlCharsetOptions"
                               :placeholder="t('structureEditor.charsetPlaceholder')"
@@ -9922,11 +9929,14 @@ watch(
                               :allow-custom="true"
                               :disabled="isColumnCharsetDisabled(column)"
                               :trigger-class="[structureMonoControlClass, 'w-full']"
+                              :content-style="structureGridStyle"
+                              :item-class="structureGridOptionClass"
                               @update:model-value="(v: string) => onCharsetChange(column, v)"
                             />
                           </td>
                           <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('collation')]" :title="columnCollation(column) || undefined">
                             <SearchableSelect
+                              :defer-popup="embeddedShell"
                               :model-value="columnCollation(column)"
                               :options="collationOptionsForCharset(columnCharset(column))"
                               :placeholder="t('structureEditor.collationPlaceholder')"
@@ -9935,6 +9945,8 @@ watch(
                               :allow-custom="true"
                               :disabled="isColumnCharsetDisabled(column)"
                               :trigger-class="[structureMonoControlClass, 'w-full']"
+                              :content-style="structureGridStyle"
+                              :item-class="structureGridOptionClass"
                               @update:model-value="(v: string) => (column.collation = v)"
                             />
                           </td>

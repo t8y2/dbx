@@ -376,6 +376,7 @@ import {
   resolveSqlShortcutBody,
   SQL_SHORTCUT_TABLE_TOKEN,
   sqlShortcutDisplaySql,
+  sqlShortcutListDisplaySql,
   deriveSqlShortcutDatabaseTypes,
 } from "@/lib/sql/sqlShortcutActions";
 import { applySqlShortcutBodyToAllSelected, buildSqlShortcutBodiesForSave, clearSqlShortcutFormDatabaseTypes as clearSqlShortcutFormBodies, switchSqlShortcutEditingDatabaseType, toggleSqlShortcutFormDatabaseType, type SqlShortcutFormBodies } from "@/lib/sql/sqlShortcutFormBodies";
@@ -2117,7 +2118,7 @@ const sqlShortcutFormPreviewSql = computed(() =>
 );
 
 function sqlShortcutListSql(action: SqlShortcutAction): string {
-  return sqlShortcutDisplaySql(action);
+  return sqlShortcutListDisplaySql(action);
 }
 
 function sqlShortcutDatabaseTypesLabel(action: SqlShortcutAction): string {

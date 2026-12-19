@@ -390,7 +390,6 @@ function refreshObjectSource() {
 }
 const executeShortcutDisplay = computed(() => formatShortcutDisplay(settingsStore.editorSettings.shortcuts.executeSql));
 const executeShortcutTooltip = computed(() => t("toolbar.executeShortcut", { shortcut: executeShortcutDisplay.value }));
-const executeAllShortcutTooltip = computed(() => formatShortcutTooltip(t("toolbar.executeAllSql"), settingsStore.editorSettings.shortcuts.executeAllSql));
 const executeInNewResultTabTooltip = computed(() => formatShortcutTooltip(t("settings.shortcutExecuteSqlInNewResultTab"), settingsStore.editorSettings.shortcuts.executeSqlInNewResultTab));
 const previewButtonVisible = computed(() => props.canPreviewChanges ?? props.executableSqlMayContainDml);
 // DM calls it autotrace, Postgres EXPLAIN ANALYZE, SQL Server the actual execution
@@ -709,7 +708,7 @@ defineExpose({
             <FastForward class="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>
-        <TooltipContent>{{ executeAllShortcutTooltip }}</TooltipContent>
+        <TooltipContent>{{ t("toolbar.executeAllSql") }}</TooltipContent>
       </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>

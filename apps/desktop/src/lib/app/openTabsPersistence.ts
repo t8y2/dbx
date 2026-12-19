@@ -2,7 +2,7 @@ import type { QueryResultSourceLabelKind, QueryTab, TabOutputView } from "@/type
 import { sanitizeTabUiState } from "@/lib/tabs/tabUiState";
 import { restoreOracleTypeManagementDraft } from "@/lib/table/oracleTypeManagement";
 import { normalizePersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
-import { restoreSavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
+import { normalizeSavedSqlEditorSelection, restoreSavedSqlEditorFoldSnapshot, savedSqlFoldDocument } from "@/lib/app/savedSqlEditorPosition";
 
 export const OPEN_TABS_STORAGE_KEY = "dbx-open-tabs";
 export const ACTIVE_TAB_STORAGE_KEY = "dbx-active-tab";
@@ -165,13 +165,10 @@ function restoredOriginalSql(tab: SavedOpenTab, mode: QueryTab["mode"], sql: str
   return "";
 }
 
-function restoredEditorSelection(tab: SavedOpenTab, docLength: number): QueryTab["editorSelection"] {
+function restoredEditorSelection(tab: SavedOpenTab, sql: string): QueryTab["editorSelection"] {
   const selection = tab.editorSelection;
   if (!selection || !Number.isFinite(selection.anchor) || !Number.isFinite(selection.head)) return undefined;
-  return {
-    anchor: Math.min(Math.max(0, Math.trunc(selection.anchor)), docLength),
-    head: Math.min(Math.max(0, Math.trunc(selection.head)), docLength),
-  };
+  return normalizeSavedSqlEditorSelection(selection, savedSqlFoldDocument(sql).length);
 }
 
 function restoredEditorViewport(tab: SavedOpenTab): QueryTab["editorViewport"] {
@@ -402,7 +399,9 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeSourceEditing: false,
         executingResultRunId: undefined,
         editorViewport: restoredEditorViewport(tab),
-        editorSelection: restoredEditorSelection(tab, sql.length),
+        // The saved-file position is restored once the actual document arrives.
+        // Clamping to the empty placeholder would pre-empt the editor's restore.
+        editorSelection: awaitingSavedSql ? undefined : restoredEditorSelection(tab, sql),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
         editorBookmarksUpdatedAt: Number.isSafeInteger(tab.editorBookmarksUpdatedAt) && tab.editorBookmarksUpdatedAt! >= 0 ? tab.editorBookmarksUpdatedAt : undefined,
         editorFolds,

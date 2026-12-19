@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import {
   AlignLeft,
@@ -179,13 +178,16 @@ function contextObjectMenuItem(action: QueryContextObjectAction, target: SqlObje
   }
 }
 
-const contextMenuItems = computed<ContextMenuItem[]>(() => {
+// A secondary CodeMirror selection can change without changing the reactive
+// main selection. Read the current ranges each time the menu opens.
+function contextMenuItems(): ContextMenuItem[] {
   const state = props.getState();
   const actions = props.actions;
   const shortcuts = normalizeShortcutSettings(state.shortcuts);
   const canCopySelectedSql = state.selectedSql.length > 0;
   const canExecuteContextSql = state.executableSql.trim().length > 0;
-  const executeContextMenuLabel = t((state.hasExecutionSelection ?? state.selectedSql.trim().length > 0) ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
+  const hasExecutionSelection = state.hasExecutionSelection ?? canCopySelectedSql;
+  const executeContextMenuLabel = t(hasExecutionSelection ? "editor.contextMenu.executeSelection" : "editor.contextMenu.executeCurrent");
   const canImportTableData = Boolean(state.canImportTableData && !state.readOnly && !state.hideExecutionControls && state.contextObjectTarget?.name && (state.contextObjectTarget.type == null || state.contextObjectTarget.type === "table"));
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
@@ -213,7 +215,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
                   action: actions.executeAllFromContextMenu,
                   disabled: !canExecuteContextSql,
                   icon: FastForward,
-                  shortcut: shortcuts.executeAllSql,
+                  shortcut: hasExecutionSelection ? undefined : shortcuts.executeAllSql,
                 },
               ]
             : []),
@@ -512,10 +514,10 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       shortcut: shortcuts.selectAll,
     },
   ];
-});
+}
 
 function currentContextMenuItems(): ContextMenuItem[] {
-  return presentMenu(contextMenuItems.value, "sql-editor");
+  return presentMenu(contextMenuItems(), "sql-editor");
 }
 </script>
 

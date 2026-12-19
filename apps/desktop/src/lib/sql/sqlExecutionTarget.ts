@@ -12,6 +12,8 @@ export interface SqlExecutionSnapshot {
   cursorPos: number;
   selectionFrom: number;
   selectionTo: number;
+  /** A resolved statement also fills selectedSql, but is not a manual selection. */
+  executionScope?: SqlExecutionTargetKind | "selection";
   /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
   disjointSelection?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;

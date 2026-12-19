@@ -33,6 +33,7 @@ import type {
   ObjectSource,
   ObjectSourceKind,
   PackageMemberFocus,
+  QueryEditorSelection,
   QueryResult,
   QueryResultSourceColumnRef,
   QueryTab,
@@ -177,6 +178,7 @@ import { BackendErrorException, formatError, isManualTransactionSessionExpired, 
 import {
   createSavedSqlEditorFoldSnapshot,
   createSavedSqlEditorPosition,
+  flushSavedSqlEditorPositions,
   initSavedSqlEditorPositions,
   refreshSavedSqlEditorPositions,
   restoreSavedSqlEditorFoldSnapshot,
@@ -3356,6 +3358,12 @@ export const useQueryStore = defineStore("query", () => {
   // deterministically instead of racing the debounce timer.
   async function flushPendingPersist(): Promise<void> {
     await flushDefaultQueries();
+    // Clean saved tabs omit their SQL from the workspace. On shutdown wait
+    // for both pending and in-flight position writes before closing the app.
+    if (storePersistGeneration === persistGeneration) {
+      if (savedSqlEditorPositionTimers.size) tabs.value.forEach(persistSavedSqlEditorPosition);
+      await flushSavedSqlEditorPositions();
+    }
     if (isDetachedWindow()) return flushDetachedTabPersistence(activeTabId.value ?? undefined);
     if (storePersistGeneration !== persistGeneration) return Promise.resolve();
     if (persistTimer) {
@@ -7175,13 +7183,27 @@ export const useQueryStore = defineStore("query", () => {
     scheduleResultCacheTrim();
   }
 
-  function updateEditorSelection(id: string, selection: { anchor: number; head: number }) {
+  function sameEditorSelection(previous: QueryEditorSelection | undefined, selection: QueryEditorSelection) {
+    if (!previous || previous.anchor !== selection.anchor || previous.head !== selection.head) return false;
+    if (previous.automaticSearch !== selection.automaticSearch || previous.mainIndex !== selection.mainIndex) return false;
+    const previousRanges = previous.ranges;
+    const ranges = selection.ranges;
+    if (!previousRanges || !ranges) return previousRanges === ranges;
+    if (previousRanges.length !== ranges.length) return false;
+    return ranges.every(({ anchor, head }, index) => {
+      const range = previousRanges[index];
+      return range?.anchor === anchor && range.head === head;
+    });
+  }
+
+  function updateEditorSelection(id: string, selection: QueryEditorSelection) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    if (tab.savedSqlId && !tab.sql && tab.originalSql === undefined) return;
     const previous = tab.editorSelection;
-    if (previous?.anchor === selection.anchor && previous.head === selection.head) return;
+    if (sameEditorSelection(previous, selection)) return;
     tab.editorSelection = selection;
-    if (previous || selection.anchor !== 0 || selection.head !== 0) queueSavedSqlEditorPositionPersist(tab);
+    if (previous || selection.anchor !== 0 || selection.head !== 0 || selection.ranges?.length) queueSavedSqlEditorPositionPersist(tab);
   }
 
   function updateEditorFolds(id: string, folds: SavedSqlEditorFold[], document: string) {
@@ -7293,7 +7315,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.customTitle = true;
     }
     queueSqlDocumentBookmarks(tab);
-    if (!wasLinkedToSameFile && tab.editorFolds?.ranges.length) {
+    if (!wasLinkedToSameFile && (tab.editorFolds?.ranges.length || tab.editorSelection?.ranges?.length || tab.editorSelection?.automaticSearch)) {
       queueSavedSqlEditorPositionPersist(tab);
     }
   }

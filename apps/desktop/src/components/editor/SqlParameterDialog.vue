@@ -15,6 +15,7 @@ import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import { useToast } from "@/composables/useToast";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { DatabaseType } from "@/types/database";
+import type { SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 
 const { t } = useI18n();
 const { highlight } = useSqlHighlighter();
@@ -25,10 +26,18 @@ const formRef = ref<HTMLFormElement | null>(null);
 
 const props = defineProps<{
   sql: string;
+  executionScope?: SqlExecutionSnapshot["executionScope"];
   parameters: SqlParameterDescriptor[];
   databaseType?: DatabaseType;
   enabledSyntaxes?: SqlParameterSyntax[];
 }>();
+
+const scopeLabels = {
+  selection: "editor.contextMenu.executeSelection",
+  all: "toolbar.executeAllSql",
+  cursor: "editor.executionPicker.currentStatement",
+  nested: "editor.executionPicker.nestedStatement",
+};
 
 const emit = defineEmits<{
   execute: [sql: string];
@@ -186,17 +195,18 @@ async function copyResolvedSql() {
   <Dialog :modal="false" v-model:open="open">
     <DialogContent class="max-h-[86vh] border border-border !bg-background-solid text-foreground shadow-2xl !backdrop-blur-none sm:max-w-[720px]" @open-auto-focus="focusFirstParameterInputOnOpen" @close-auto-focus="onSqlParameterDialogCloseAutoFocus" @interact-outside.prevent>
       <!-- Form wrapper so Enter in any field submits (implicit submission → Execute). -->
-      <form ref="formRef" class="grid grid-cols-[minmax(0,1fr)] gap-4" @submit.prevent="execute">
+      <form ref="formRef" class="grid min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] gap-4" @submit.prevent="execute">
         <DialogHeader>
-          <DialogTitle class="flex items-center gap-2">
+          <DialogTitle class="flex flex-wrap items-center gap-2 pr-6">
             <Braces class="h-5 w-5 text-primary" />
             {{ t("sqlParameters.title") }}
+            <span v-if="executionScope" class="rounded-md bg-muted px-2 py-0.5 text-xs font-medium">{{ t(scopeLabels[executionScope]) }}</span>
           </DialogTitle>
         </DialogHeader>
 
-        <div class="grid max-h-[calc(86vh-8rem)] gap-4 overflow-y-auto pr-1">
+        <div class="grid auto-rows-max gap-4 overflow-y-auto pr-1">
           <div class="flex flex-wrap items-center gap-2">
-            <p class="min-w-0 flex-1 text-sm text-muted-foreground">{{ t("sqlParameters.description") }}</p>
+            <p class="min-w-[min(100%,14rem)] flex-1 text-sm text-muted-foreground">{{ t("sqlParameters.description") }}</p>
             <Button type="button" size="sm" variant="outline" class="shrink-0" data-testid="sql-parameters-clear-values" :disabled="!activeParameters.length" @click="clearParameterValues">
               {{ t("sqlParameters.clearValues") }}
             </Button>
@@ -285,7 +295,7 @@ async function copyResolvedSql() {
           </div>
         </div>
 
-        <DialogFooter>
+        <DialogFooter class="flex-row flex-wrap justify-end">
           <Button type="button" variant="outline" data-testid="sql-parameters-ignore" @click="ignoreParameters">
             {{ t("sqlParameters.ignore") }}
           </Button>

@@ -12128,7 +12128,7 @@ export default withEnglishFallback({
     shortcutCopyResultColumn3: "Copier la colonne 3 de la première ligne de résultat",
     shortcutCopyResultColumn4: "Copier la colonne 4 de la première ligne de résultat",
     shortcutCopyResultColumn5: "Copier la colonne 5 de la première ligne de résultat",
-    shortcutExecuteAllSql: "Exécuter tout le SQL",
+    shortcutExecuteAllSql: "Exécuter la sélection ou tout le SQL si rien n’est sélectionné",
     shortcutFocusResultGrid: "Activer la grille de résultats",
     shortcutFocusSqlEditor: "Activer l'éditeur SQL",
     shortcutGoToLastEditLocation: "Aller à la dernière position d'édition",

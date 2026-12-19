@@ -57,7 +57,7 @@ import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
 import TableStructurePeekDialog from "./TableStructurePeekDialog.vue";
 import type { TableStructurePeekInsertKind } from "./TableStructurePeekDialog.vue";
-import type { ColumnInfo } from "@/types/database";
+import type { ColumnInfo, QueryEditorSelection } from "@/types/database";
 import { createColumnReferencePayload, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { cutQueryEditorLine } from "@/lib/editor/queryEditorCutLine";
 import { clearRememberedFocusedQueryEditorView, focusedQueryEditorView, queryEditorInsertContext, registerQueryEditorInsertContext, rememberFocusedQueryEditorView, rememberedQueryEditorView, unregisterQueryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
@@ -247,7 +247,7 @@ const emit = defineEmits<{
   clickColumn: [columns: Array<{ name: string; table: string; schema?: string }>, error?: string | undefined];
   closeColumnPanel: [];
   viewportChange: [viewport: { scrollTop: number; scrollLeft: number }, tabId?: string];
-  selectionStateChange: [selection: { anchor: number; head: number }];
+  selectionStateChange: [selection: QueryEditorSelection, tabId?: string];
   bookmarksChange: [lines: number[], tabId?: string];
   foldsChange: [ranges: SavedSqlEditorFold[], tabId: string, document: string];
   editorStateFlushed: [];
@@ -1443,7 +1443,7 @@ function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from
   // selection elsewhere in the document must not hijack the click.
   const editorViewportRequestId = executionViewportOwnership.beginRequest();
   const { selectionOverlapsStatement } = locateCursorForGutterExecution(currentView, statementRange, settingsStore.editorSettings.locateCursorOnGutterExecute);
-  const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView, false) : sqlExecutionSnapshotForRange(currentView, statementRange);
+  const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView, false) : sqlExecutionSnapshotForRange(currentView, { ...statementRange, kind: "cursor" });
   emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
   return true;
 }
@@ -1664,7 +1664,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
     ? []
     : createQueryEditorExecutionShortcutBindings(
         shortcuts.executeAllSql,
-        () => requestExecuteAll(),
+        () => requestExecute({ forceExecuteAll: true, bypassPicker: true }),
         (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
         () => !props.isExecuting,
       );
@@ -2536,7 +2536,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
     const tooltipParent = editorElement.closest<HTMLElement>("#root")?.querySelector<HTMLElement>("#dbx-query-editor-tooltip-root") ?? editorElement;
     const state = EditorState.create({
       doc: props.modelValue,
-      selection: normalizedEditorSelection(props.initialSelection, props.modelValue.length),
+      selection: normalizedEditorSelection(props.initialSelection),
       extensions: [
         // Update large-document mode and swap to the stream tokenizer on the very transaction that
         // crosses the budget so Lezer and unbounded extensions never process an oversized paste.

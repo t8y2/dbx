@@ -11900,7 +11900,7 @@ export default withEnglishFallback({
     tabGroupRowsDescription: "タブバーが上または下に配置されていて、グループ化が有効な場合にのみ適用されます。グループは専用の行に表示され、選択したグループのタブは次の行に表示されます。",
     linuxFloatingFrame: "ウィンドウの透明効果",
     linuxFloatingFrameDescription: "サポートされているデスクトップで透明な枠線を自動的に有効にします。ウィンドウがちらつく場合は無効にでき、適用して DBX を再起動すると反映されます。環境変数の設定が優先されます。",
-    shortcutExecuteAllSql: "すべての SQL を実行",
+    shortcutExecuteAllSql: "選択範囲を実行（未選択時はすべての SQL を実行）",
     showConnectionGroupPath: "クエリ接続の完全なグループパスを表示",
     snippetCompletionSingleLine: "補完スニペットを単一行で挿入",
     snippetCompletionSingleLineDescription: "未変更の組み込み SQL スニペットのみを 1 行で挿入します。カスタムおよび編集済みのスニペットの改行は維持されます。",

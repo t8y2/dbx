@@ -21,6 +21,32 @@ function roundTrip(tabs: QueryTab[]) {
 }
 
 describe("openTabsPersistence originalSql round-trip", () => {
+  it("preserves secondary ranges with an empty primary caret and a Find match in separate tabs", () => {
+    const sql = "SELECT 1;\r\nSELECT 2;";
+    const first = { anchor: 0, head: 0 };
+    const multiple = { ...first, mainIndex: 0, ranges: [first, { anchor: 19, head: 10 }] };
+    const search = { anchor: 7, head: 8, automaticSearch: true };
+    const saved = serializeOpenTabs([queryTab({ sql, editorSelection: multiple }), queryTab({ id: "search", sql, editorSelection: search })]);
+    const restored = restoreOpenTabsPayload({ tabs: JSON.parse(JSON.stringify(saved)) }).tabs;
+    expect(restored.map((tab) => tab.editorSelection)).toEqual([multiple, search]);
+  });
+
+  it("keeps legacy positions and rejects malformed secondary ranges without dropping the session", () => {
+    const tab = queryTab({ sql: "SELECT 1;\r\nSELECT 2;" });
+    const main = { anchor: 8, head: 7 };
+    const invalid = [
+      { mainIndex: 1, ranges: [main, null] },
+      { mainIndex: 3, ranges: [main, { anchor: 10, head: 19 }] },
+      { mainIndex: 0, ranges: [main, { anchor: 6, head: 19 }] },
+      { mainIndex: 0, ranges: [main, { anchor: 10, head: 20 }] },
+      { mainIndex: 0, ranges: [main, { anchor: 10, head: 11.5 }] },
+      { mainIndex: 1, ranges: [main, { anchor: 10, head: 19 }] },
+    ];
+    const tabs = invalid.map((extra, index) => ({ ...tab, id: String(index), editorSelection: { ...main, ...extra, automaticSearch: "false" } }));
+    const restored = restoreOpenTabsPayload({ tabs: [...tabs, { ...tab, editorSelection: { anchor: 100, head: -1 } }] }).tabs;
+    expect(restored.map((item) => item.editorSelection)).toEqual([...invalid.map(() => main), { anchor: 19, head: 0 }]);
+  });
+
   it("persists bookmarks for drafts and clean files before file content hydrates", () => {
     const tabs = [queryTab({ sql: "a\nb\nc", editorBookmarks: [2, 3] }), queryTab({ id: "file", sql: "a\nb\nc", originalSql: "a\nb\nc", savedSqlId: "saved-example", editorBookmarks: [3] })];
     const saved = serializeOpenTabs(tabs);

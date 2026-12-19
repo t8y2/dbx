@@ -1,4 +1,4 @@
-import type { ConnectionConfig, ObjectBrowserFilter, ObjectBrowserViewport, QueryTab, TabOutputView, TableInfoTab } from "@/types/database";
+import type { ConnectionConfig, ObjectBrowserFilter, ObjectBrowserViewport, QueryEditorSelection, QueryTab, TabOutputView, TableInfoTab } from "@/types/database";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
@@ -105,7 +105,7 @@ export interface ContentAreaSurfaceEmits {
   editorSelectionChange: [tabId: string, value: string];
   editorCursorChange: [tabId: string, pos: number];
   editorViewportChange: [tabId: string, viewport: { scrollTop: number; scrollLeft: number }];
-  editorSelectionStateChange: [tabId: string, selection: { anchor: number; head: number }];
+  editorSelectionStateChange: [tabId: string, selection: QueryEditorSelection];
   editorStateFlushed: [tabId: string];
   formatError: [tabId: string, detail?: SqlFormatErrorDetail];
   reload: [tabId: string, sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent];

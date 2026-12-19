@@ -11491,7 +11491,7 @@ export default withEnglishFallback({
     tabGroupRowsDescription: "Si applica solo a una barra delle schede superiore o inferiore con raggruppamento attivo: i gruppi occupano una riga dedicata e le schede del gruppo selezionato compaiono nella riga successiva.",
     linuxFloatingFrame: "Effetto di trasparenza della finestra",
     linuxFloatingFrameDescription: "Abilita automaticamente i bordi trasparenti sui desktop supportati. Può essere disattivato se la finestra sfarfalla; ha effetto dopo l'applicazione e il riavvio di DBX. Le impostazioni delle variabili d'ambiente hanno la precedenza.",
-    shortcutExecuteAllSql: "Esegui tutto il SQL",
+    shortcutExecuteAllSql: "Esegui la selezione o tutto il codice SQL se non è selezionato nulla",
     showConnectionGroupPath: "Mostra il percorso completo del gruppo per le connessioni query",
     snippetCompletionSingleLine: "Inserisci i frammenti di completamento su una singola riga",
     snippetCompletionSingleLineDescription: "Inserisci su una sola riga solo i frammenti SQL predefiniti non modificati. I frammenti personalizzati o modificati mantengono le interruzioni di riga.",

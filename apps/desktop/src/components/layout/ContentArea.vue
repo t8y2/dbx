@@ -2700,7 +2700,7 @@ defineExpose({
                   @cursor-change="emit('editorCursorChange', activeTab.id, $event)"
                   @preview-changes-available="emit('previewChangesAvailable', activeTab.id, $event)"
                   @viewport-change="(viewport, tabId) => emit('editorViewportChange', tabId ?? activeTab.id, viewport)"
-                  @selection-state-change="emit('editorSelectionStateChange', activeTab.id, $event)"
+                  @selection-state-change="(selection, tabId) => emit('editorSelectionStateChange', tabId ?? activeTab.id, selection)"
                   @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines, 'editor')"
                   @folds-change="(folds, tabId, document) => queryStore.updateEditorFolds(tabId, folds, document)"
                   @editor-state-flushed="emit('editorStateFlushed', activeTab.id)"

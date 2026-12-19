@@ -47,6 +47,7 @@ import { isObjectDependencySection } from "@/lib/database/objectDependencyDetail
 const DANGER_RE = /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i;
 
 interface SqlExecutionOptions {
+  executionScope?: SqlExecutionSnapshot["executionScope"];
   openInNewResultTab?: boolean;
   editorViewportRequestId?: number;
   syntaxDialect?: SqlExecutionSnapshot["syntaxDialect"];
@@ -202,7 +203,8 @@ export function useSqlExecution(deps: {
   activeTab: ComputedRef<QueryTab | undefined>;
   activeConnection: ComputedRef<ConnectionConfig | undefined>;
   executableSql: ComputedRef<string>;
-  resolveExecutableSql?: (snapshot?: SqlExecutionSnapshot, tab?: QueryTab) => Promise<string>;
+  captureExecutionSnapshot?: (tabId: string) => SqlExecutionSnapshot | undefined;
+  resolveExecutableSql?: (snapshot?: SqlExecutionSnapshot, tab?: QueryTab) => Promise<{ sql: string; executionScope?: SqlExecutionSnapshot["executionScope"] }>;
   activeOutputView: Ref<"result" | "graph" | "summary" | "explain" | "chart" | "messages" | "profile">;
   blockDangerousRedisCommands?: Ref<boolean>;
   onMissingConnection?: (tabId?: string) => void;
@@ -246,6 +248,7 @@ export function useSqlExecution(deps: {
   const explainMode = ref<"explain" | "autotrace">("explain");
   const showSqlParameterDialog = ref(false);
   const sqlParameterSourceSql = ref("");
+  const sqlParameterExecutionScope = ref<SqlExecutionSnapshot["executionScope"]>();
   const sqlParameterNames = ref<SqlParameterDescriptor[]>([]);
   const sqlParameterDatabaseType = ref<DatabaseType | undefined>();
   const sqlParameterEnabledSyntaxes = ref<SqlParameterSyntax[]>([]);
@@ -339,20 +342,26 @@ export function useSqlExecution(deps: {
     return { tabId: tab.id, connection: resolveExecutionConnection(tabId) };
   }
 
-  async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number }> {
+  async function resolvedExecutableSql(source: SqlExecutionOverride | undefined, context: SqlExecutionContext): Promise<{ sql: string; sourceOffset?: number; editorViewportRequestId?: number; executionScope?: SqlExecutionSnapshot["executionScope"] }> {
     const atSetEnabled = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, context.connection?.db_type, settingsStore.editorSettings.sqlVariableSubstitutionEnabled).atSet;
     const databaseType = kingbaseSqlDatabaseType(context.connection) ?? effectiveDatabaseTypeForConnection(context.connection) ?? context.connection?.db_type;
     const expand = (sql: string, declarationSql?: string) => (atSetEnabled ? expandSqlVariables(sql, { declarationSql, databaseType }).sql : sql);
     if (typeof source === "string") return { sql: expand(source) };
+    // Explain and multi-database execution enter without an override. Capture
+    // the originating editor before an async lookup or parameter prompt.
+    source ??= deps.captureExecutionSnapshot?.(context.tabId);
+    // An explicit whitespace selection must not fall back to the entire script.
+    if (source?.executionScope === "selection" && !source.selectedSql.trim()) return { sql: "", editorViewportRequestId: source.editorViewportRequestId };
 
-    const resolved = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value;
+    const target = deps.resolveExecutableSql ? await deps.resolveExecutableSql(source, resolveExecutionTab(context.tabId)) : undefined;
+    const resolved = target?.sql ?? (isSqlExecutionSnapshot(source) ? resolveExecutableSql(source.fullSql, source.selectedSql, { cursorPos: source.cursorPos }) : deps.executableSql.value);
     const declarationSql = isSqlExecutionSnapshot(source) ? (source.disjointSelection ? `${source.fullSql.slice(0, source.selectionFrom)}\n${resolved}` : source.fullSql.slice(0, source.selectionTo)) : resolved;
     const sql = expand(resolved, declarationSql);
-    const editorViewportRequestId = isSqlExecutionSnapshot(source) ? source.editorViewportRequestId : undefined;
-    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return { sql, editorViewportRequestId };
+    const request = { sql, editorViewportRequestId: source?.editorViewportRequestId, executionScope: source?.executionScope ?? target?.executionScope };
+    if (!isSqlExecutionSnapshot(source) || source.disjointSelection || !source.selectedSql.trim() || sql !== resolved) return request;
 
     const leadingWhitespace = source.selectedSql.length - source.selectedSql.trimStart().length;
-    return { sql, sourceOffset: source.selectionFrom + leadingWhitespace, editorViewportRequestId };
+    return { ...request, sourceOffset: source.selectionFrom + leadingWhitespace };
   }
 
   /**
@@ -395,12 +404,13 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("no-tab", options.tabId);
     }
-    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId } = await resolvedExecutableSql(sqlOverride, context);
+    const { sql, sourceOffset, editorViewportRequestId: snapshotRequestId, executionScope } = await resolvedExecutableSql(sqlOverride, context);
     const editorViewportRequestId = snapshotRequestId ?? options.editorViewportRequestId;
     const executionOptions = {
       ...options,
       editorViewportRequestId,
       syntaxDialect: isSqlExecutionSnapshot(sqlOverride) ? sqlOverride.syntaxDialect : options.syntaxDialect,
+      executionScope: executionScope ?? options.executionScope,
       tabId: context.tabId,
     };
     if (!sql.trim()) {
@@ -582,6 +592,7 @@ export function useSqlExecution(deps: {
       return "blocked";
     }
     sqlParameterSourceSql.value = sql;
+    sqlParameterExecutionScope.value = options.executionScope;
     sqlParameterNames.value = parameters;
     sqlParameterDatabaseType.value = parameterDatabaseType;
     sqlParameterEnabledSyntaxes.value = enabledSyntaxes;
@@ -604,10 +615,10 @@ export function useSqlExecution(deps: {
     if (!context) {
       return false;
     }
-    const { sql, sourceOffset } = await resolvedExecutableSql(undefined, context);
+    const { sql, sourceOffset, executionScope } = await resolvedExecutableSql(undefined, context);
     if (!sql.trim()) return false;
     if (supportsSqlTemplateParameters(context.connection, sql)) {
-      const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, onReady);
+      const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, executionScope, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, onReady);
       if (parameterPrompt === "parked") {
         return true;
       }
@@ -1207,7 +1218,7 @@ export function useSqlExecution(deps: {
     if (!context) {
       return;
     }
-    const { sql, sourceOffset } = await resolvedExecutableSql(sqlOverride, context);
+    const { sql, sourceOffset, executionScope } = await resolvedExecutableSql(sqlOverride, context);
     const tab = resolveExecutionTab(context.tabId);
     if (!tab) {
       return;
@@ -1223,7 +1234,9 @@ export function useSqlExecution(deps: {
     // Resolve SQL template variables exactly like tryExecute so EXPLAIN never runs the raw
     // placeholders (e.g. `EXPLAIN (FORMAT JSON) SELECT :var;` fails on PostgreSQL).
     if (supportsSqlTemplateParameters(context.connection, sql)) {
-      const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, (resolvedSql) => runExplain(resolvedSql, context));
+      const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, executionScope: executionScope ?? options.executionScope, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, (resolvedSql) =>
+        runExplain(resolvedSql, context),
+      );
       // "parked": waiting on the dialog; "blocked": the one-pending-request
       // gate refused it and prepare already toasted. Either way, no explain now.
       if (parameterPrompt !== "skip") return;
@@ -1299,6 +1312,7 @@ export function useSqlExecution(deps: {
     }
     showSqlParameterDialog.value = false;
     sqlParameterSourceSql.value = "";
+    sqlParameterExecutionScope.value = undefined;
     sqlParameterNames.value = [];
     sqlParameterDatabaseType.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
@@ -1337,6 +1351,7 @@ export function useSqlExecution(deps: {
     // would wait forever (#11962).
     const abandonedTabId = pendingSqlParameterTabId.value;
     sqlParameterSourceSql.value = "";
+    sqlParameterExecutionScope.value = undefined;
     sqlParameterNames.value = [];
     sqlParameterDatabaseType.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
@@ -1413,6 +1428,7 @@ export function useSqlExecution(deps: {
     onDangerConfirm,
     showSqlParameterDialog,
     sqlParameterSourceSql,
+    sqlParameterExecutionScope,
     sqlParameterNames,
     sqlParameterDatabaseType,
     sqlParameterEnabledSyntaxes,

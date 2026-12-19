@@ -12080,7 +12080,7 @@ export default {
     queryResultExportFileNameSourceTabTitle: "Query tab title (SQL file name)",
     performanceSection: "Performance",
     shortcutExecuteSql: "Execute SQL",
-    shortcutExecuteAllSql: "Execute all SQL",
+    shortcutExecuteAllSql: "Execute selection or all SQL if none selected",
     shortcutExecuteSqlInNewResultTab: "Execute SQL in new result tab",
     shortcutFind: "Find",
     shortcutGotoLine: "Go to Line",

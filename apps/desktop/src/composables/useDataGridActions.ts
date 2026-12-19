@@ -95,15 +95,6 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     return tab.mode === "query" ? { refreshActiveResultRun: true } : {};
   }
 
-  // A local sort is applied to the rows already fetched in the browser. Re-running
-  // the underlying query replaces those rows with the connection's natural order,
-  // so the header sort icon would stay lit while the data is no longer sorted.
-  function reapplyLocalSortAfterRefresh(tab: QueryTab): void {
-    if (tab.resultSortMode !== "local" || !tab.resultSortColumn || !tab.resultSortDirection || tab.resultSortColumnIndex === undefined) return;
-    if (!tab.result) return;
-    queryStore.sortTabResultLocally(tab.id, tab.resultSortColumn, tab.resultSortColumnIndex, tab.resultSortDirection);
-  }
-
   function activeQueryTargetOptions(tab: QueryTab) {
     const executionTarget = queryStore.activeResultExecutionTarget(tab.id);
     if (!executionTarget) return {};
@@ -565,24 +556,17 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           }
           queryStore.updateSql(tab.id, nextSql);
           console.info("[DBX][reloadData:execute:start]", { traceId, elapsed: elapsed() });
+          const executeOptions = {
+            pagination: { limit: pageLimit, offset: pageOffset },
+            preserveResultDuringExecution: true,
+            ...(tab.resultSortMode === "local" && !orderBy?.trim() ? { reapplyLocalSort: true } : {}),
+          };
           // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
           if (nextSql.includes("__DBX_ROWID")) {
-            await executeTableDataSqlWithRowIdFallback(
-              tab,
-              nextSql,
-              {
-                pagination: { limit: pageLimit, offset: pageOffset },
-                preserveResultDuringExecution: true,
-              },
-              () => buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset, includeRowId: false }),
-            );
+            await executeTableDataSqlWithRowIdFallback(tab, nextSql, executeOptions, () => buildTableSql(tab, { whereInput, orderBy: incomingSortMissing ? undefined : orderBy, limit: pageLimit, offset: pageOffset, includeRowId: false }));
           } else {
-            await queryStore.executeTabSql(tab.id, nextSql, {
-              pagination: { limit: pageLimit, offset: pageOffset },
-              preserveResultDuringExecution: true,
-            });
+            await queryStore.executeTabSql(tab.id, nextSql, executeOptions);
           }
-          reapplyLocalSortAfterRefresh(tab);
           console.info("[DBX][reloadData:execute:done]", { traceId, elapsed: elapsed() });
         } catch (e) {
           console.error("[DBX][reloadData:error]", { traceId, elapsed: elapsed(), error: e });
@@ -652,9 +636,9 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         resultBaseSql: sql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
+        ...(tab.resultSortMode === "local" ? { reapplyLocalSort: true } : {}),
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
-      reapplyLocalSortAfterRefresh(tab);
       return;
     }
     if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {
@@ -702,6 +686,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           pagination: { offset: pageOffset, limit, sessionId: pageSessionId, clientSessionId: pageSessionId ? tab.resultClientSessionId : undefined },
           ...(queryResultMaxRowsOverride !== undefined ? { queryResultMaxRowsOverride } : {}),
           ...appendOptions,
+          ...(tab.resultSortMode === "local" ? { reapplyLocalSort: true } : {}),
           preserveResultDuringExecution: true,
           preserveTotalRowCountDuringExecution: true,
           replaceActiveResultInGroup: true,
@@ -805,6 +790,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const reloadOptions = {
       pagination: { offset, limit, sessionId, clientSessionId: sessionId ? tab.resultClientSessionId : undefined },
       ...appendOptions,
+      ...(tab.resultSortMode === "local" ? { reapplyLocalSort: !resolvedOrderBy?.trim() } : {}),
       preserveResultDuringExecution: true,
       preserveTotalRowCountDuringExecution: true,
     };

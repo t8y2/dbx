@@ -2243,16 +2243,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function clearResultNavigationState(tab: QueryTab) {
-    tab.resultSortedSql = undefined;
-    tab.resultSortColumn = undefined;
-    tab.resultSortColumnIndex = undefined;
-    tab.resultSortDirection = undefined;
-    tab.resultSortMode = undefined;
-    tab.resultLocalSortOriginalRows = undefined;
-    tab.resultLocalSortOriginalLargeValueCells = undefined;
-    tab.resultLocalSortOriginalRawKeyCells = undefined;
-    tab.resultLocalSortOriginalMongoDocuments = undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+    clearResultSortState(tab);
     tab.orderByInput = undefined;
     tab.structuredOrderByInput = undefined;
     tab.resultPageSql = undefined;
@@ -2945,28 +2936,42 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function sortTabResultLocally(id: string, column: string, columnIndex: number, direction: DataGridSortDirection | null) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab?.result) return;
+  function clearLocalResultSortSnapshot(tab: QueryTab) {
+    tab.resultLocalSortOriginalRows = undefined;
+    tab.resultLocalSortOriginalLargeValueCells = undefined;
+    tab.resultLocalSortOriginalRawKeyCells = undefined;
+    tab.resultLocalSortOriginalMongoDocuments = undefined;
+    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+  }
 
+  function clearResultSortState(tab: QueryTab) {
+    tab.resultSortedSql = undefined;
+    tab.resultSortColumn = undefined;
+    tab.resultSortColumnIndex = undefined;
+    tab.resultSortDirection = undefined;
+    tab.resultSortMode = undefined;
+    clearLocalResultSortSnapshot(tab);
+  }
+
+  function locallySortedResult(tab: QueryTab, result: QueryResult, column: string, columnIndex: number, direction: DataGridSortDirection | null): QueryResult {
     if (!tab.resultLocalSortOriginalRows) {
-      tab.resultLocalSortOriginalRows = tab.result.rows.slice();
-      tab.resultLocalSortOriginalLargeValueCells = tab.result.large_value_cells?.map((cell) => ({ ...cell }));
-      tab.resultLocalSortOriginalRawKeyCells = tab.result.raw_key_cells?.map((cell) => ({ ...cell }));
-      tab.resultLocalSortOriginalMongoDocuments = tab.result.mongo_documents?.slice();
-      tab.resultLocalSortOriginalMongoCopyDocuments = tab.result.mongo_copy_documents?.slice();
+      tab.resultLocalSortOriginalRows = result.rows.slice();
+      tab.resultLocalSortOriginalLargeValueCells = result.large_value_cells?.map((cell) => ({ ...cell }));
+      tab.resultLocalSortOriginalRawKeyCells = result.raw_key_cells?.map((cell) => ({ ...cell }));
+      tab.resultLocalSortOriginalMongoDocuments = result.mongo_documents?.slice();
+      tab.resultLocalSortOriginalMongoCopyDocuments = result.mongo_copy_documents?.slice();
     }
 
     // Full-value reads may have resolved previews since the previous sort (or
     // after a disk restore, whose original-order rows are separate objects).
     // Reconcile by original keys so clearing a sort cannot resurrect placeholders.
-    const originalOrder = originalResultRowOrder(tab.result, tab.resultLocalSortOriginalRows, tab.resultLocalSortOriginalRawKeyCells);
+    const originalOrder = originalResultRowOrder(result, tab.resultLocalSortOriginalRows, tab.resultLocalSortOriginalRawKeyCells);
     if (originalOrder) {
-      tab.resultLocalSortOriginalRows = originalOrder.map((index) => tab.result!.rows[index]!);
-      tab.resultLocalSortOriginalLargeValueCells = remapLargeValueCells(tab.result.large_value_cells, originalOrder);
+      tab.resultLocalSortOriginalRows = originalOrder.map((index) => result.rows[index]!);
+      tab.resultLocalSortOriginalLargeValueCells = remapLargeValueCells(result.large_value_cells, originalOrder);
     }
     const originalRows = tab.resultLocalSortOriginalRows;
-    const columnType = (tab.result.column_types?.[columnIndex]?.trim() || undefined) ?? (tab.tableMeta?.columns?.find((c) => c.name.toLowerCase() === column.toLowerCase())?.data_type?.trim() || undefined) ?? (tab.resultColumnTypeLabels?.[columnIndex]?.trim() || undefined);
+    const columnType = (result.column_types?.[columnIndex]?.trim() || undefined) ?? (tab.tableMeta?.columns?.find((c) => c.name.toLowerCase() === column.toLowerCase())?.data_type?.trim() || undefined) ?? (tab.resultColumnTypeLabels?.[columnIndex]?.trim() || undefined);
     const rowIndexes = direction ? sortDataGridRowIndexes(originalRows, columnIndex, direction, columnType) : originalRows.map((_, index) => index);
     const rows = rowIndexes.map((index) => originalRows[index]!);
     const originalMongoDocuments = tab.resultLocalSortOriginalMongoDocuments;
@@ -2975,7 +2980,17 @@ export const useQueryStore = defineStore("query", () => {
     const mongo_copy_documents = originalMongoCopyDocuments ? rowIndexes.map((index) => originalMongoCopyDocuments[index]) : undefined;
     const large_value_cells = remapLargeValueCells(tab.resultLocalSortOriginalLargeValueCells, rowIndexes);
     const raw_key_cells = remapIndexedResultCells(tab.resultLocalSortOriginalRawKeyCells, rowIndexes);
-    assignDisplayedResult(tab, { ...tab.result, rows, large_value_cells, raw_key_cells, mongo_documents, mongo_copy_documents });
+    const sortedResult = { ...result, rows, large_value_cells, raw_key_cells, mongo_documents, mongo_copy_documents };
+    const damengSchema = damengResultSchemas.get(toRaw(result));
+    if (damengSchema) damengResultSchemas.set(sortedResult, damengSchema);
+    return sortedResult;
+  }
+
+  function sortTabResultLocally(id: string, column: string, columnIndex: number, direction: DataGridSortDirection | null) {
+    const tab = tabs.value.find((t) => t.id === id);
+    if (!tab?.result) return;
+
+    assignDisplayedResult(tab, locallySortedResult(tab, tab.result, column, columnIndex, direction));
     // Reordering rows invalidates source-index view snapshots.
     publishResultGeneration(tab, "local-sort");
 
@@ -2984,13 +2999,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultSortDirection = direction ?? undefined;
     tab.resultSortMode = direction ? "local" : undefined;
     tab.resultSortedSql = undefined;
-    if (!direction) {
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
-    }
+    if (!direction) clearLocalResultSortSnapshot(tab);
 
     // 本地排序只是重排既有行/文档，字节规模不变，可复用估算值
     touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
@@ -6527,7 +6536,7 @@ export const useQueryStore = defineStore("query", () => {
 
       clearInvalidDataTabSortState(tab, tableMeta.columns);
       const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : tableMeta.primaryKeys;
-      const sortOrder = tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
+      const sortOrder = tab.resultSortMode !== "local" && tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
       const orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;
       const limit = tab.resultPageLimit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize);
       const offset = tab.resultPageOffset ?? 0;
@@ -6568,6 +6577,7 @@ export const useQueryStore = defineStore("query", () => {
       const executeOptions = {
         pagination: { limit, offset },
         preserveResultDuringExecution: true,
+        reapplyLocalSort: tab.resultSortMode === "local" && !orderBy?.trim(),
         publicationOrigin: "refresh" as const,
       };
       let refreshExecuteError: unknown = undefined;
@@ -9160,6 +9170,8 @@ export const useQueryStore = defineStore("query", () => {
       /** Explicit per-query row-cap override confirmed by the user ("For now"). */
       queryResultMaxRowsOverride?: number;
       appendResult?: { maxRows: number };
+      /** Reapply the local sort to replacement rows. Other replacements clear it. */
+      reapplyLocalSort?: boolean;
       /** Logical-result publication origin for the view-snapshot cache. */
       publicationOrigin?: ResultPublicationOrigin;
       mongoSafety?: MongoAggregateSafetyOptions;
@@ -9198,6 +9210,34 @@ export const useQueryStore = defineStore("query", () => {
     }
     if (tab.typeManagementDraft || isOracleFamilyTypeSource(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)), tab.objectSource?.objectType)) throw new Error(t("objects.typeManagementUseSave"));
     if (pendingResultRunPreparations.has(tab)) return false;
+
+    function assignFetchedResults(current: QueryTab, results: QueryResult[], activeIndex?: number) {
+      const resultIndex = activeIndex ?? 0;
+      const result = results[resultIndex];
+      const { resultSortColumn: column, resultSortDirection: direction, resultSortColumnIndex: previousColumnIndex } = current;
+      clearLocalResultSortSnapshot(current);
+      if (current.resultSortMode === "local") {
+        const columnIndex = result && column ? (previousColumnIndex !== undefined && result.columns[previousColumnIndex] === column ? previousColumnIndex : result.columns.indexOf(column)) : -1;
+        if (!options?.reapplyLocalSort || !result || !column || !direction || isQueryExecutionErrorResult(result) || columnIndex < 0 || result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
+          clearResultSortState(current);
+        } else {
+          current.resultSortColumnIndex = columnIndex;
+          results[resultIndex] = markQueryResultRowsRaw(locallySortedResult(current, result, column, columnIndex, direction));
+        }
+      }
+      current.results = activeIndex === undefined ? undefined : results;
+      current.activeResultIndex = activeIndex;
+      current.result = results[resultIndex];
+    }
+
+    function appendFetchedResult(current: QueryTab, previous: QueryResult, segment: QueryResult, maxRows: number) {
+      const appendedResult = appendQueryResultSegment(previous, segment, maxRows);
+      // Appending preserves the displayed row positions and source indices.
+      if (current.resultSortMode === "local" && appendedResult.rows.length > previous.rows.length) {
+        clearResultSortState(current);
+      }
+      return appendedResult;
+    }
 
     const previousMultiResults = tab.results;
     const replacedMultiResultGridKeys = tab.mode === "query" && options?.refreshActiveResultRun === true && options?.replaceActiveResultInGroup !== true && (previousMultiResults?.length ?? 0) > 1 ? resultGroupGridInstanceKeys(tab) : [];
@@ -9306,11 +9346,9 @@ export const useQueryStore = defineStore("query", () => {
       });
     }
     tab.lastExecutedSql = sql;
-    tab.resultLocalSortOriginalRows = undefined;
-    tab.resultLocalSortOriginalLargeValueCells = undefined;
-    tab.resultLocalSortOriginalRawKeyCells = undefined;
-    tab.resultLocalSortOriginalMongoDocuments = undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+    if (!preserveResultDuringExecution || (!options?.appendResult && !options?.retainDisplayedResult)) {
+      clearLocalResultSortSnapshot(tab);
+    }
     if (captureResultRun && tab.result && !tab.activeResultRunId) {
       captureDisplayedResultRun(tab, previousDisplayedSql);
     }
@@ -9500,7 +9538,7 @@ export const useQueryStore = defineStore("query", () => {
             (rows) => {
               const current = findExecutionTab(id);
               if (current?.executionId !== executionId) return;
-              current.result = markQueryResultRowsRaw(
+              const result = markQueryResultRowsRaw(
                 annotateQueryResultSource(
                   {
                     columns: ["MONITOR"],
@@ -9512,8 +9550,7 @@ export const useQueryStore = defineStore("query", () => {
                   "MONITOR",
                 ),
               );
-              current.results = undefined;
-              current.activeResultIndex = undefined;
+              assignFetchedResults(current, [result]);
               current.queryEditabilityReason = undefined;
               current.queryWriteTargets = undefined;
               current.tableMeta = undefined;
@@ -9575,13 +9612,9 @@ export const useQueryStore = defineStore("query", () => {
           if (allResults.length > 1) {
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
-            current.results = allResults;
-            current.activeResultIndex = resultIndex;
-            current.result = allResults[resultIndex];
+            assignFetchedResults(current, allResults, resultIndex);
           } else {
-            current.results = undefined;
-            current.activeResultIndex = undefined;
-            current.result = allResults[0];
+            assignFetchedResults(current, allResults);
           }
           // Redis command batches always replace the visible result.
           publishResultGeneration(current, options?.publicationOrigin ?? "execute");
@@ -10033,28 +10066,24 @@ export const useQueryStore = defineStore("query", () => {
             if (findPageState!.pageOffset !== current.result!.rows.length) {
               throw new Error("Ignoring a stale MongoDB result segment whose offset no longer matches the loaded rows");
             }
-            const appendedResult = appendQueryResultSegment(current.result!, allResults[0]!, options!.appendResult!.maxRows);
+            const appendedResult = appendFetchedResult(current, current.result!, allResults[0]!, options!.appendResult!.maxRows);
             if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
               current.results = activeGroupResults.slice();
               current.results[activeGroupIndex] = appendedResult;
             }
             current.result = appendedResult;
           } else if (shouldReplaceActiveResultInGroup) {
-            current.results = activeGroupResults.slice();
-            current.results[activeGroupIndex] = allResults[0];
-            current.result = allResults[0];
+            const updatedGroup = activeGroupResults.slice();
+            updatedGroup[activeGroupIndex] = allResults[0]!;
+            assignFetchedResults(current, updatedGroup, activeGroupIndex);
           } else if (allResults.length > 1) {
             // Open grouped output on the first non-error result when possible so
             // mixed success/error batches land on the most useful table first.
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
-            current.results = allResults;
-            current.activeResultIndex = resultIndex;
-            current.result = allResults[resultIndex];
+            assignFetchedResults(current, allResults, resultIndex);
           } else {
-            current.results = undefined;
-            current.activeResultIndex = undefined;
-            current.result = allResults[0];
+            assignFetchedResults(current, allResults);
           }
           if (!captureResultRun && previousDisplayedResults.some(Boolean)) {
             releaseReplacedResultLargeValues(current, ...previousDisplayedResults);
@@ -10858,15 +10887,13 @@ export const useQueryStore = defineStore("query", () => {
           const mergedResults = mergeBatchQueryResults(batchResume.previousResults, results);
           const preferredResult = results.find((result) => isQueryExecutionErrorResult(result)) ?? results[results.length - 1] ?? mergedResults[mergedResults.length - 1];
           const resultIndex = preferredResult ? mergedResults.indexOf(preferredResult) : 0;
-          current.results = mergedResults.length > 1 ? mergedResults : undefined;
-          current.activeResultIndex = mergedResults.length > 1 ? Math.max(0, resultIndex) : undefined;
-          current.result = mergedResults[Math.max(0, resultIndex)];
+          assignFetchedResults(current, mergedResults, mergedResults.length > 1 ? Math.max(0, resultIndex) : undefined);
         } else if (shouldAppendResult) {
           if (results.length !== 1) throw new Error("Expected one result while loading the next segment");
           if (options.pagination?.offset !== current.result!.rows.length) {
             throw new Error("Ignoring a stale result segment whose offset no longer matches the loaded rows");
           }
-          const appendedResult = appendQueryResultSegment(current.result!, results[0]!, options.appendResult!.maxRows);
+          const appendedResult = appendFetchedResult(current, current.result!, results[0]!, options.appendResult!.maxRows);
           const damengSchema = damengResultSchemas.get(toRaw(current.result!));
           if (damengSchema) damengResultSchemas.set(toRaw(appendedResult), damengSchema);
           if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
@@ -10876,20 +10903,16 @@ export const useQueryStore = defineStore("query", () => {
           current.result = appendedResult;
         } else if (shouldReplaceActiveResultInGroup) {
           results[0]!.statement_index = current.result?.statement_index ?? results[0]!.statement_index;
-          current.results = activeGroupResults.slice();
-          current.results[activeGroupIndex] = results[0];
-          current.result = results[0];
+          const updatedGroup = activeGroupResults.slice();
+          updatedGroup[activeGroupIndex] = results[0]!;
+          assignFetchedResults(current, updatedGroup, activeGroupIndex);
         } else if (results.length > 1) {
           const errorResultIndex = results.findIndex((result) => isQueryExecutionErrorResult(result));
           const activeResultIndex = results.findIndex((result) => result.columns.length > 0);
           const resultIndex = errorResultIndex >= 0 ? errorResultIndex : (preservedResultIndex(results, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0));
-          current.results = results;
-          current.activeResultIndex = resultIndex;
-          current.result = results[resultIndex];
+          assignFetchedResults(current, results, resultIndex);
         } else {
-          current.results = undefined;
-          current.activeResultIndex = undefined;
-          current.result = results[0];
+          assignFetchedResults(current, results);
         }
         if (!captureResultRun && previousDisplayedResults.some(Boolean)) {
           releaseReplacedResultLargeValues(current, ...previousDisplayedResults);
@@ -11134,13 +11157,11 @@ export const useQueryStore = defineStore("query", () => {
         const previousDisplayedResults = [current.result, ...(current.results ?? [])];
         const shouldReplaceActiveResultInGroup = options?.replaceActiveResultInGroup === true && Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length;
         if (shouldReplaceActiveResultInGroup) {
-          current.results = activeGroupResults.slice();
-          current.results[activeGroupIndex] = errorResult;
-          current.result = errorResult;
+          const updatedGroup = activeGroupResults.slice();
+          updatedGroup[activeGroupIndex] = errorResult;
+          assignFetchedResults(current, updatedGroup, activeGroupIndex);
         } else {
-          current.result = errorResult;
-          current.results = undefined;
-          current.activeResultIndex = undefined;
+          assignFetchedResults(current, [errorResult]);
         }
         if (!captureResultRun && !refreshActiveResultRun && previousDisplayedResults.some(Boolean)) {
           // A failed in-place refresh keeps the retained run's previous dataset, so

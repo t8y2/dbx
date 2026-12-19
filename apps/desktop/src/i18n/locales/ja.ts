@@ -4895,6 +4895,9 @@ export default withEnglishFallback({
     partnerProviders: "優良スポンサー",
     hualongSponsored: "$2相当の無料クレジット",
     hualongDescription: "🐉 ヘビーなAI開発者のための公式直結リレー！Codex/Claudeシリーズは100%公式ソース、トークン単位の明細検証、法人契約・請求書対応。\n🎉プロモコード DBX&HUALONG で登録すると$2クレジット進呈！",
+    modelflareSponsored: "登録で $0.25 進呈",
+    modelflareDescription:
+      "Modelflare は米国 LLC 法人 Havenbyte LLC が運営するフル性能のモデル API プラットフォームです。GPT、Claude、Gemini、Grok、画像・動画など 80+ の世界的 SOTA モデルをひとつの Key で安定・低コストに利用でき、法人提携や請求書発行にも対応します。\n🎁 一部の OpenAI 価格グループでは 65%/75%/85% の日次キャッシュヒット率を保証し、未達分はプラットフォームが差額を補填します。1 回 US$20 のチャージで 0.015 倍の GPT 特典グループ、US$50 で 0.03 倍の Claude 特典グループが解放されます。専用リンクから登録すると $0.25 を進呈します。",
     apinebulaSponsored: "チャージ 10% オフ",
     apinebulaDescription:
       "APINebula は Galaxy Recording Bureau が運営する企業向け AI 集約プラットフォームで、Claude、GPT、Gemini などのフル性能モデルを 1 つの API で安定かつ割安に利用できます（定価の最大 60% まで）。高い同時接続数、正式な契約、法人払い、請求書発行に対応しています。\n🎁 専用リンクから登録し、チャージ時にプロモーションコード DBX を入力すると 10% オフになります。",
@@ -10462,6 +10465,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "サイドバーの横スクロールを許可して、長いテーブル、ビュー、コレクション名を完全に表示します。",
     sidebarShowGroupConnectionCounts: "サイドバーのグループに接続数を表示",
     sidebarShowGroupConnectionCountsDescription: "サブグループを含む接続数を表示します。件数はサイドバーの現在のフィルターに従います。",
+    sidebarShowPinnedObjects: "サイドバー上部にピン留め項目を表示",
+    sidebarShowPinnedObjectsDescription: "ピン留めしたデータベースやテーブルの折りたたみ可能な一覧をサイドバー上部に表示します（既定では折りたたみ）。オフにするとこの一覧のみ非表示になり、各接続やデータベース内のピン留めには影響しません。",
     sidebarShowConnectionEndpoints: "接続名の後にサーバーとアカウントを表示",
     sidebarShowConnectionEndpointsDescription: "サイドバーの接続名の後に「サーバー:ポート{'@'}アカウント」を表示し、接続を区別しやすくします。",
     sidebarHoverEnabled: "画面端のホバーでサイドバーを自動展開",
@@ -10836,6 +10841,8 @@ export default withEnglishFallback({
     autoOpenExportFolder: "エクスポート後に保存先フォルダーを開く",
     autoOpenExportFolderDescription: "データエクスポート完了後、ファイルマネージャーで保存先フォルダーを自動的に開きます。",
     exportSection: "エクスポート",
+    csvLongIntegerAsText: "CSV の長い整数をテキストとして出力（Excel）",
+    csvLongIntegerAsTextDescription: "12 桁以上の整数を文字列の数式にし、指数表記や精度の低下を防ぎます。データベースへの再取込時はオフにしてください。",
     csvWithoutBom: "CSV UTF-8（BOM なし）",
     csvQuoteMode: "CSV フィールドの引用符",
     csvQuoteModeDescription: "CSV フィールドを二重引用符で囲む方法を選択します。",

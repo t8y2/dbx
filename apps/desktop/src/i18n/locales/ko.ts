@@ -4520,6 +4520,9 @@ export default withEnglishFallback({
     partnerProviders: "우수 스폰서",
     hualongSponsored: "$2 무료 크레딧",
     hualongDescription: "🐉 헤비 AI 개발자를 위한 공식 직결 릴레이! Codex/Claude 시리즈 100% 공식 소스, 토큰 단위 명세 검증, 기업 계약 및 인보이스 지원. \n🎉프로모 코드 DBX&HUALONG 로 가입하면 $2 크레딧 증정!",
+    modelflareSponsored: "가입 시 $0.25 크레딧",
+    modelflareDescription:
+      "Modelflare는 미국 LLC 법인 Havenbyte LLC가 운영하는 풀 성능 모델 API 플랫폼입니다. GPT·Claude·Gemini·Grok 및 이미지·비디오 등 80+ 글로벌 SOTA 모델을 하나의 Key로 안정적이고 저렴하게 이용할 수 있으며, 기업 제휴와 인보이스 발행도 지원합니다.\n🎁 일부 OpenAI 가격 그룹은 65%/75%/85% 일일 캐시 적중률을 보장하며, 미달분은 플랫폼이 차액을 보전합니다. 1회 US$20 충전으로 0.015배 GPT 특별 그룹, US$50 충전으로 0.03배 Claude 특별 그룹이 열립니다. 전용 링크로 가입하면 $0.25를 받을 수 있습니다.",
     apinebulaSponsored: "충전 10% 할인",
     apinebulaDescription:
       "APINebula는 Galaxy Recording Bureau가 운영하는 기업용 AI 통합 플랫폼으로, Claude, GPT, Gemini 등 풀 성능 모델을 하나의 API로 안정적이고 합리적인 가격에 제공합니다(정가의 최저 60%). 높은 동시 처리, 정식 계약, 법인 결제와 세금계산서 발행을 지원합니다.\n🎁 전용 링크로 가입하고 충전할 때 프로모션 코드 DBX를 입력하면 10% 할인됩니다.",
@@ -10216,6 +10219,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "사이드바 가로 스크롤을 허용하여 긴 테이블, 뷰, 컬렉션 이름을 전체로 표시합니다.",
     sidebarShowGroupConnectionCounts: "사이드바 그룹에 연결 수 표시",
     sidebarShowGroupConnectionCountsDescription: "하위 그룹을 포함한 연결 수를 표시합니다. 개수는 현재 사이드바 필터를 따릅니다.",
+    sidebarShowPinnedObjects: "사이드바 상단에 고정된 객체 표시",
+    sidebarShowPinnedObjectsDescription: "고정된 데이터베이스와 테이블의 접을 수 있는 요약 목록을 사이드바 상단에 표시합니다(기본적으로 접힘). 끄면 요약 영역만 숨겨지며 각 연결이나 데이터베이스 목록의 고정 상태에는 영향을 주지 않습니다.",
     sidebarShowConnectionEndpoints: "연결 이름 뒤에 서버와 계정 표시",
     sidebarShowConnectionEndpointsDescription: "사이드바의 연결 이름 뒤에 서버:포트{'@'}계정을 표시하여 연결을 구별하기 쉽게 합니다.",
     sidebarHoverEnabled: "가장자리 호버 시 사이드바 자동 펼치기",
@@ -11555,6 +11560,8 @@ export default withEnglishFallback({
     shortcutToggleFold: "접기/펼치기",
     shortcutFoldAll: "모두 접기",
     shortcutUnfoldAll: "모두 펼치기",
+    csvLongIntegerAsText: "CSV 긴 정수를 텍스트로 내보내기(Excel)",
+    csvLongIntegerAsTextDescription: "12자리 이상 정수를 텍스트 수식으로 저장해 지수 표기와 정밀도 손실을 방지합니다. 데이터베이스로 다시 가져올 때는 끄세요.",
     csvWithoutBom: "BOM 없는 UTF-8 CSV",
     csvQuoteMode: "CSV 필드 따옴표",
     csvQuoteModeDescription: "CSV 내보내기 시 필드에 큰따옴표를 사용하는 방식을 선택합니다.",

@@ -3041,12 +3041,30 @@ fn preprocess_psql_control_commands(sql: &str, profile: SqlDialectProfile) -> (S
 pub fn statement_summary(statement: &str) -> String {
     const MAX_LEN: usize = 120;
 
-    let collapsed = statement.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= MAX_LEN {
-        return collapsed;
+    // Stop at the preview boundary even for a multi-megabyte literal.
+    let mut summary = String::with_capacity(MAX_LEN);
+    let mut space = false;
+    let mut remaining = MAX_LEN;
+    for ch in statement.chars() {
+        if ch.is_whitespace() {
+            space = !summary.is_empty();
+            continue;
+        }
+        if space {
+            summary.push(' ');
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+            space = false;
+        }
+        summary.push(ch);
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
     }
-
-    collapsed.chars().take(MAX_LEN).collect()
+    summary
 }
 
 pub fn prepare_sql_file_statement(
@@ -3532,6 +3550,12 @@ pub fn split_oversized_insert_statement(
     driver_profile: Option<&str>,
     max_statement_bytes: usize,
 ) -> Option<Vec<String>> {
+    // Avoid scanning every value in normal-sized INSERTs just to check
+    // whether splitting is needed. Allow for normalizing "VALUE(" to
+    // " VALUES (" with a trailing semicolon, even without surrounding spaces.
+    if sql.len().saturating_add(4) <= max_statement_bytes {
+        return None;
+    }
     let db_type = db_type?;
     if !is_mysql_compatible_import_target(&db_type, driver_profile) {
         return None;
@@ -3992,12 +4016,18 @@ fn is_mysql_key_toggle_statement(statement: &str) -> bool {
 
 fn is_mysql_lock_table_statement(statement: &str) -> bool {
     let executable = leading_executable_sql(statement);
+    if !starts_with_keyword(executable, "LOCK") && !starts_with_keyword(executable, "UNLOCK") {
+        return false;
+    }
     let upper = executable.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
     upper == "UNLOCK TABLES" || (upper.starts_with("LOCK TABLES ") && upper.ends_with(" WRITE"))
 }
 
 fn is_mysql_session_restore_statement(statement: &str) -> bool {
     let executable = leading_executable_sql_with_options(statement, SqlParsingOptions::mysql_compatible());
+    if !starts_with_keyword(executable, "SET") {
+        return false;
+    }
     let upper = executable.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
     if !upper.starts_with("SET ") {
         return false;
@@ -6792,6 +6822,19 @@ END PKG1;"#;
             rejoined.replace(",\n", ","),
             "(1,'a\\'b','x),(y'),(2,'c\\\\d','ef;gh'),(3,'-- no comment','/* nope */'),(4,'多字节','tail')"
         );
+    }
+
+    #[test]
+    fn statement_summary_preserves_unicode_whitespace_and_truncation() {
+        for input in [
+            String::new(),
+            "  SELECT   '表'\t\n FROM t  ".into(),
+            format!("{}  next", "字".repeat(119)),
+            format!("INSERT INTO t VALUES ('{}')", "🙂".repeat(20_000)),
+        ] {
+            let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(super::statement_summary(&input), collapsed.chars().take(120).collect::<String>());
+        }
     }
 
     #[test]

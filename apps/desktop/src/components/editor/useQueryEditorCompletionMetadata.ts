@@ -5,9 +5,8 @@ import { COMPLETION_METADATA_CONCURRENCY } from "@/stores/connectionStore";
 import { getSqlCompletionContext, oceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
-import { analyzeSqlCompletion, type SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
+import type { SqlCompletionAnalysisResult } from "@/lib/sql/sqlCompletionAnalysis";
 import { createSqlCompletionAnalysisWorker } from "@/lib/sql/sqlCompletionAnalysisWorker";
-import { shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
 import { usesOracleSessionCompletionColumns as shouldUseOracleSessionCompletionColumns } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
@@ -73,7 +72,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
   }
 
   function parameterOptionsCacheKey(parameterOptions?: SqlParameterOptions): string {
-    return parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "";
+    return JSON.stringify(parameterOptions ?? null);
   }
 
   function sqlCompletionDialectOptions() {
@@ -135,7 +134,6 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   let editorCompletionAnalysisCache: {
     doc: Text;
-    editorState: EditorState;
     position: number;
     databaseType: DatabaseType | undefined;
     dialect: QueryEditorProps["dialect"];
@@ -155,7 +153,6 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (
       doc &&
       editorCompletionAnalysisCache?.doc === doc &&
-      editorCompletionAnalysisCache.editorState === editorState &&
       editorCompletionAnalysisCache.position === position &&
       editorCompletionAnalysisCache.databaseType === props.databaseType &&
       editorCompletionAnalysisCache.dialect === dialect &&
@@ -176,11 +173,10 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       driverProfile,
       ...(parameterOptions ? { parameterOptions } : {}),
     };
-    const result = editorState && shouldUseQueryEditorLargeDocumentModeForSize(editorState.doc.length, editorState.doc.lines) ? completionAnalysisWorker.analyze(request, editorState) : Promise.resolve(analyzeSqlCompletion(request, editorState));
+    const result = completionAnalysisWorker.analyze(request, editorState);
     if (doc && editorState) {
       editorCompletionAnalysisCache = {
         doc,
-        editorState,
         position,
         databaseType: props.databaseType,
         dialect,

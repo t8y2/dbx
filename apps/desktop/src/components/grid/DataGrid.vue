@@ -10024,7 +10024,7 @@ function shouldAccelerateCanvasWheel(event: WheelEvent): boolean {
 
 function onCanvasWheel(event: WheelEvent) {
   const accelerate = shouldAccelerateCanvasWheel(event);
-  if (!accelerate && !event.shiftKey) return;
+  if (!accelerate && !event.shiftKey && !event.altKey) return;
   const scroller = canvasScrollerElement();
   if (!scroller) return;
 
@@ -10041,8 +10041,7 @@ function onCanvasWheel(event: WheelEvent) {
     accelerationFactor: accelerate ? CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER : 1,
   });
   if (!wheelScroll.moved) {
-    // A vertical wheel delta redirected by Shift must not scroll the rows at the horizontal edge.
-    if (event.shiftKey && event.deltaX === 0 && wheelScroll.scrollDeltaX !== 0 && scroller.scrollWidth > scroller.clientWidth) event.preventDefault();
+    if (wheelScroll.preventDefault) event.preventDefault();
     return;
   }
   event.preventDefault();
@@ -10067,7 +10066,10 @@ function onDomGridWheel(event: WheelEvent) {
     lineSize: gridRowHeight.value,
     metrics: scroller,
   });
-  if (!wheelScroll.moved) return;
+  if (!wheelScroll.moved) {
+    if (wheelScroll.preventDefault) event.preventDefault();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
 

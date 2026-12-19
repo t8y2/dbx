@@ -962,8 +962,9 @@ export type DeepLinkConnectionConfirmMode = (typeof DEEP_LINK_CONNECTION_CONFIRM
  * - `ordinal`：对象名 + 序号（`users 1`、`users 2`），历史默认行为
  * - `connection`：对象名 + 连接名（`users prod-db`）；当同一连接下存在多个同名
  *   标签，或标题本身已带连接名时，整组退回序号，避免仍然无法区分或出现重复文字
+ * - `none`：不区分，不自动添加序号或连接名后缀（手动设置的自定义后缀仍保留）
  */
-const DUPLICATE_TAB_TITLE_MODES = ["ordinal", "connection"] as const;
+const DUPLICATE_TAB_TITLE_MODES = ["ordinal", "connection", "none"] as const;
 export type DuplicateTabTitleMode = (typeof DUPLICATE_TAB_TITLE_MODES)[number];
 
 /**
@@ -1165,7 +1166,7 @@ export interface EditorSettings {
   hideProcedureTabSignatures: boolean;
   compactTabTitleDefaultVersion: number;
   crossWindowTabDragPreviewEnabled: boolean;
-  /** 重名标签页的区分方式：序号或连接名。见 {@link DuplicateTabTitleMode}。 */
+  /** 重名标签页的区分方式：序号、连接名或不区分。见 {@link DuplicateTabTitleMode}。 */
   duplicateTabTitleMode: DuplicateTabTitleMode;
   /** 数据库连接标签页中连接名称的显示格式：连接名或 `用户名@连接名`。见 {@link ConnectionTabTitleFormat}。 */
   connectionTabTitleFormat: ConnectionTabTitleFormat;
@@ -2161,7 +2162,7 @@ function normalizeDeepLinkConnectionConfirmMode(value: unknown, legacyAutoCreate
 }
 
 /** 重名标签页后缀策略：只接受白名单取值，其余一律回落默认（历史行为 = 序号）。 */
-function normalizeDuplicateTabTitleMode(value: unknown): DuplicateTabTitleMode {
+export function normalizeDuplicateTabTitleMode(value: unknown): DuplicateTabTitleMode {
   return DUPLICATE_TAB_TITLE_MODES.includes(value as DuplicateTabTitleMode) ? (value as DuplicateTabTitleMode) : DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
 }
 

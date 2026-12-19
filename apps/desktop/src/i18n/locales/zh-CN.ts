@@ -11477,6 +11477,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeOrdinalDescription: "显示为 users 1、users 2……序号分配后一直保留到标签页关闭，中途关闭其他同名标签页也不会重新编号。",
     duplicateTabTitleModeConnection: "对象名 + 连接名",
     duplicateTabTitleModeConnectionDescription: "显示为 users prod-db、users staging-db……若同名标签页属于同一连接，或标题本身已包含连接名，则整组改用序号区分。",
+    duplicateTabTitleModeNone: "不区分",
+    duplicateTabTitleModeNoneDescription: "不自动添加序号或连接名后缀，保留原始标题（已手动设置的自定义后缀仍会显示）。",
     connectionTabTitleFormat: "连接标签页标题格式",
     connectionTabTitleFormatDescription: "选择数据库连接标签页中连接名称的显示格式，便于区分同名但不同用户的连接。",
     connectionTabTitleFormatConnection: "连接名",

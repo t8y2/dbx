@@ -86,7 +86,7 @@ test("Windows CMD installer with offline release fixtures", { skip: process.plat
       env: { ...process.env, USERPROFILE: home, FIXTURES: root, ...env },
     });
     assert.equal(result.status, success ? 0 : 1, result.error?.message ?? result.stdout + result.stderr);
-    if (existsSync(bin))
+    if (existsSync(bin) && !env.LOCK_HELD)
       assert.deepEqual(
         readdirSync(bin).filter((name) => name.startsWith(".dbx-mcp-install.")),
         [],
@@ -142,6 +142,13 @@ test("Windows CMD installer with offline release fixtures", { skip: process.plat
   }
   const fixture = join(root, "dbx-mcp.exe");
   const oldMarker = readFileSync(marker);
+  const lock = join(bin, ".dbx-mcp-install.lock");
+  writeFileSync(lock, "");
+  await whileLocked(fixture, [lock], () => install("0.4.10", false, { LOCK_HELD: "1" }));
+  assert.deepEqual(readFileSync(exe), original);
+  assert.deepEqual(readFileSync(marker), oldMarker);
+  assert.deepEqual(readdirSync(bin).filter((name) => name.startsWith(".dbx-mcp-install.")), [".dbx-mcp-install.lock"]);
+  rmSync(lock);
   writeFileSync(marker, "0.4.8\r\n0.4.9\r\n");
   install("0.4.10", false, { LEGACY: "1" });
   assert.deepEqual(readFileSync(exe), original);

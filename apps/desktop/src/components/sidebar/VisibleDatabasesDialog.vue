@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Asterisk, Loader2, Search } from "@lucide/vue";
-import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
+import { Asterisk, Loader2 } from "@lucide/vue";
+import VisibleNameTransfer from "@/components/common/VisibleNameTransfer.vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -16,7 +16,6 @@ import {
   MATCH_ALL_VISIBLE_DATABASE_PATTERN,
   normalizeVisibleDatabaseSelection,
   parseVisibleDatabasePatternsInput,
-  visibleNameMatchesSearch,
 } from "@/lib/database/visibleDatabases";
 import { initialVisibleDatabaseDialogSelection, resolveVisibleDatabaseSaveAction, visibleDatabaseFilterShowsNothing, visibleDatabasePatternMatches, visibleDatabasePatternsWithoutMatchAll } from "./visibleDatabasesDialogState";
 import * as api from "@/lib/backend/api";
@@ -41,7 +40,6 @@ type FilterMode = "database" | "schema";
 const objectNames = shallowRef<string[]>([]);
 const selectedNames = shallowRef<Set<string>>(new Set());
 const patternInput = ref("");
-const searchText = ref("");
 const showSystemDatabases = ref(false);
 const isLoading = ref(false);
 const errorMessage = ref("");
@@ -52,32 +50,24 @@ const databaseKey = computed(() => connection.value?.database || "");
 const isSchemaFilterMode = computed(() => filterMode.value === "schema");
 const titleKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.title" : "visibleDatabases.title"));
 const descriptionKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.description" : "visibleDatabases.description"));
-const searchPlaceholderKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.searchPlaceholder" : "visibleDatabases.searchPlaceholder"));
 const emptySelectionKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.emptySelection" : "visibleDatabases.emptySelection"));
 const loadFailedKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.loadFailed" : "visibleDatabases.loadFailed"));
 const showSystemObjectsKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.showSystemSchemas" : "visibleDatabases.showSystemDatabases"));
 const searchHintKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.searchWildcardHint" : "visibleDatabases.searchWildcardHint"));
-const searchMatchCountKey = computed(() => (isSchemaFilterMode.value ? "visibleSchemas.searchMatchCount" : "visibleDatabases.searchMatchCount"));
 const defaultObjectNames = computed(() => {
   if (isSchemaFilterMode.value) return filterSchemaNamesForVisiblePicker(objectNames.value, connection.value);
   return filterDatabaseNamesForVisiblePicker(objectNames.value, connection.value);
 });
 const listedObjectNames = computed(() => (showSystemDatabases.value ? objectNames.value : defaultObjectNames.value));
-const filteredObjectNames = computed(() => {
-  const query = searchText.value;
-  return listedObjectNames.value.filter((name) => visibleNameMatchesSearch(name, query));
-});
 const parsedPatterns = computed(() => parseVisibleDatabasePatternsInput(patternInput.value));
 const patternMatchCount = computed(() => {
   if (parsedPatterns.value.length === 0) return 0;
   return objectNames.value.filter((name) => databaseNameMatchesVisiblePatterns(name, parsedPatterns.value)).length;
 });
 const userPatterns = computed(() => visibleDatabasePatternsWithoutMatchAll(parsedPatterns.value));
-// 通配符与勾选取并集：命中的库无论是否勾选都会显示，列表里画成锁定的勾选，避免看起来"填了通配符没效果"（#14221）。
+// Pattern matches are effective independently of manual selection.
 const patternMatchedNames = computed(() => visibleDatabasePatternMatches(objectNames.value, userPatterns.value));
 const showsNothing = computed(() => visibleDatabaseFilterShowsNothing(selectedNames.value, userPatterns.value, patternMatchedNames.value));
-const selectedCount = computed(() => listedObjectNames.value.filter((name) => selectedNames.value.has(name) || patternMatchedNames.value.has(name)).length);
-const totalCount = computed(() => listedObjectNames.value.length);
 const canSaveSelection = computed(() => canSaveVisibleDatabaseSelection([...selectedNames.value], userPatterns.value));
 const hasSystemObjects = computed(() => defaultObjectNames.value.length < objectNames.value.length);
 const showAllDisabled = computed(() => {
@@ -106,7 +96,6 @@ watch(showSystemDatabases, (show) => {
 async function loadDatabases() {
   isLoading.value = true;
   errorMessage.value = "";
-  searchText.value = "";
   try {
     const names = await loadObjectNames();
     connectionStore.recordPrimaryVisibleObjectNames(props.connectionId, names);
@@ -142,28 +131,6 @@ async function loadObjectNames(): Promise<string[]> {
     return api.mongoListDatabases(props.connectionId);
   }
   return (await api.listDatabases(props.connectionId)).map((database) => database.name);
-}
-
-function toggleObject(name: string) {
-  if (patternMatchedNames.value.has(name)) return;
-  const next = new Set(selectedNames.value);
-  if (next.has(name)) next.delete(name);
-  else next.add(name);
-  selectedNames.value = next;
-}
-
-const isSearching = computed(() => searchText.value.trim().length > 0);
-
-function selectAll() {
-  selectedNames.value = new Set(listedObjectNames.value);
-}
-
-function selectFiltered() {
-  selectedNames.value = new Set(filteredObjectNames.value);
-}
-
-function clearSelection() {
-  selectedNames.value = new Set();
 }
 
 async function showAllDatabases() {
@@ -211,21 +178,13 @@ async function saveSelection() {
 
 <template>
   <Dialog :open="open" @update:open="(value: boolean) => emit('update:open', value)">
-    <DialogContent class="sm:max-w-[460px]">
+    <DialogContent class="overflow-y-auto sm:max-w-[720px]">
       <DialogHeader>
         <DialogTitle>{{ t(titleKey) }}</DialogTitle>
         <p class="text-sm text-muted-foreground">
           {{ t(descriptionKey, { connection: connectionName }) }}
         </p>
       </DialogHeader>
-
-      <div class="flex items-center gap-2 rounded-md border bg-background px-2">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <Input v-model="searchText" data-visible-database-search :placeholder="t(searchPlaceholderKey)" class="h-8 border-0 px-0 shadow-none focus-visible:ring-0" :disabled="isLoading || !!errorMessage" />
-      </div>
-      <p class="px-1 text-xs text-muted-foreground" data-visible-search-hint>
-        {{ t(searchHintKey) }}<template v-if="isSearching"> · {{ t(searchMatchCountKey, { count: filteredObjectNames.length }) }}</template>
-      </p>
 
       <!-- 通配符模式：与勾选取并集，命中的库（含之后新建的）始终显示（#7164） -->
       <div v-if="!isSchemaFilterMode" class="space-y-1">
@@ -238,23 +197,6 @@ async function saveSelection() {
         </p>
       </div>
 
-      <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{{ t("visibleDatabases.selectedCount", { selected: selectedCount, total: totalCount }) }}</span>
-        <div class="flex items-center gap-2">
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoading" @click="selectAll">
-            {{ t("visibleDatabases.selectAll") }}
-          </button>
-          <button v-if="isSearching" class="hover:text-foreground disabled:opacity-50" :disabled="isLoading" @click="selectFiltered">
-            {{ t("visibleDatabases.selectFiltered") }}
-          </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoading" @click="clearSelection">
-            {{ t("visibleDatabases.clear") }}
-          </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoading || showAllDisabled" @click="showAllDatabases">
-            {{ t("visibleDatabases.showAll") }}
-          </button>
-        </div>
-      </div>
       <p v-if="!isLoading && !errorMessage && !canSaveSelection" class="text-xs text-destructive">
         {{ t(emptySelectionKey) }}
       </p>
@@ -267,7 +209,7 @@ async function saveSelection() {
         <span>{{ t(showSystemObjectsKey) }}</span>
       </label>
 
-      <div class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
+      <div v-if="isLoading || errorMessage" class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoading" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}
@@ -275,13 +217,11 @@ async function saveSelection() {
         <div v-else-if="errorMessage" class="h-full overflow-auto p-3 text-sm text-destructive">
           {{ t(loadFailedKey, { message: errorMessage }) }}
         </div>
-        <div v-else-if="!filteredObjectNames.length" class="p-3 text-sm text-muted-foreground">
-          {{ t("grid.noSearchResults") }}
-        </div>
-        <VisibleNameChecklist v-else :names="filteredObjectNames" :selected="selectedNames" :locked="patternMatchedNames" :locked-title="t('visibleDatabases.patternsHint')" @toggle="toggleObject" />
       </div>
+      <VisibleNameTransfer v-else v-model="selectedNames" :names="listedObjectNames" :pattern-matches="isSchemaFilterMode ? undefined : patternMatchedNames" :search-hint="t(searchHintKey)" />
 
       <DialogFooter>
+        <Button variant="ghost" class="sm:mr-auto" :disabled="isLoading || showAllDisabled" @click="showAllDatabases">{{ t("visibleDatabases.showAll") }}</Button>
         <Button variant="outline" @click="emit('update:open', false)">{{ t("dangerDialog.cancel") }}</Button>
         <Button :disabled="isLoading || !!errorMessage || !canSaveSelection" @click="saveSelection">
           {{ t("visibleDatabases.save") }}

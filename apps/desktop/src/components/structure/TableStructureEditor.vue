@@ -185,7 +185,7 @@ import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type {
@@ -447,6 +447,7 @@ function formatStructureDdl(ddl: string): Promise<string> {
     ddl,
     {
       dialect: sqlFormatDialectForDbType(databaseType.value),
+      quoteFoldingDialect: ddlQuoteFoldingDialect.value,
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
@@ -618,7 +619,7 @@ function applyDdlGenerationPreferences(sql: string, dialect: SqlFormatDialect): 
   // Kingbase can resolve an unqualified DDL target to a system table with the same name.
   const targetSql = databaseType.value === "kingbase" ? sql : applyDdlDatabaseQualifier(sql, dialect, databaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
   if (settingsStore.editorSettings.generateSqlQuoteIdentifiers) return targetSql;
-  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
+  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { databaseType: databaseType.value, preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
 }
 
 type StructureDdlRequest = {
@@ -1898,6 +1899,9 @@ function onIndexColResize(e: MouseEvent, col: number) {
 
 const connection = computed(() => (props.connectionId ? store.getConfig(props.connectionId) : undefined));
 const databaseType = computed(() => tableStructureDatabaseTypeForConnection(connection.value));
+// Kingbase compatibility modes fold identifiers like their mode dialect;
+// generated/displayed DDL quote stripping must follow that folding (#17260).
+const ddlQuoteFoldingDialect = computed(() => sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(connection.value) ?? databaseType.value));
 const postgresForeignTable = ref(emptyPostgresForeignTableDraft());
 const canCreateForeignTable = computed(() => !props.tableName && supportsPostgresForeignTableCreation(connection.value));
 const isCreatingForeignTable = computed(() => canCreateForeignTable.value && postgresForeignTable.value.enabled);
@@ -4198,7 +4202,7 @@ async function refreshSqlPreview() {
     const exactChanges = options.triggers?.some((trigger) => trigger.oracleExact && triggerChanged(trigger));
     if (exactChanges && !result.warnings.length && !("oracleTriggerContract" in result && result.oracleTriggerContract === 1) && !triggerOperations?.length) throw new Error("Update the trigger SQL provider and regenerate the table preview; exact trigger operations are missing");
     const exactStatement = (index: number) => triggerOperations?.some((operation) => index >= operation.statementIndex && index < operation.statementIndex + operation.statementCount);
-    const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, sqlFormatDialectForDbType(databaseType.value))));
+    const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, ddlQuoteFoldingDialect.value)));
     if (triggerOperations?.length && !result.warnings.length) {
       const plan = await prepareOracleTriggerStructurePlan({
         target: {

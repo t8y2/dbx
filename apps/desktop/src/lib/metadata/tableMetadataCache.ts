@@ -26,6 +26,27 @@ export interface TableMetadata {
   cachedAt: number;
 }
 
+export type TablePreviewMetadata = Pick<TableMetadata, "columns" | "primaryKeys">;
+
+export function canPreviewOracleTable(config: { db_type: string; driver_profile?: string | null } | undefined, effectiveType: string | undefined, tableType: string, sortMode: string, where?: string, orderBy?: string): boolean {
+  return config?.db_type === "oracle" && effectiveType === "oracle" && (!config.driver_profile || config.driver_profile === "oracle") && tableType === "TABLE" && sortMode === "none" && !where && !orderBy;
+}
+
+/** Only a physical key reported by the columns is sufficient to build the
+ * first SELECT. Never publish this preview as the tab's editable metadata. */
+export function createTablePreview(databaseType: DatabaseType | undefined, isCurrent: () => boolean) {
+  let publish: (preview: TablePreviewMetadata) => void;
+  const ready = new Promise<TablePreviewMetadata>((resolve) => {
+    publish = resolve;
+  });
+  const onColumnsReady = (columns: ColumnInfo[]) => {
+    if (databaseType === "oracle" && columns.some((column) => column.resolved_table || column.resolved_schema)) return;
+    const primaryKeys = physicalTablePrimaryKeys(columns, undefined, databaseType);
+    if (primaryKeys.length > 0 && isCurrent()) publish({ columns, primaryKeys });
+  };
+  return { ready, onColumnsReady };
+}
+
 export interface TableMetadataRequest {
   connectionId: string;
   database: string;

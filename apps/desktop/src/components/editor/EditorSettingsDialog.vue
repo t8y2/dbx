@@ -159,6 +159,7 @@ import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatemen
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
+import { getAiConfigRequiresApiKey, isAiConfigMissingRequiredApiKey } from "@/lib/ai/aiConfigCandidates";
 import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
 import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxAgentTurnsOutOfRange, normalizeMaxAgentTurns } from "@/lib/ai/maxAgentTurns";
@@ -7832,7 +7833,7 @@ const aiEditCliEnvRows = computed(() => {
 watch(aiIsCliProvider, (isCliProvider) => {
   if (isCliProvider) void ensureCliMcpStatus();
 });
-const aiRequiresApiKey = computed(() => selectedAiProviderPreset.value.requiresApiKey);
+const aiRequiresApiKey = computed(() => getAiConfigRequiresApiKey(aiEditProvider.value, aiEditEndpoint.value));
 const aiUsesConfigurableAnthropicAuth = computed(() => aiEditProvider.value === "claude" || aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiUsesCompatibleAnthropicApi = computed(() => aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiSupportsAuthMethod = computed(() => aiUsesConfigurableAnthropicAuth.value);
@@ -8204,6 +8205,10 @@ async function aiSaveConfig() {
   }
   if (aiHeadersValidationError.value) {
     toast(aiHeadersValidationError.value, 3000);
+    return;
+  }
+  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    toast(t("ai.apiKeyRequired"), 3000);
     return;
   }
 

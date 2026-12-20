@@ -4919,6 +4919,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "ป้อนค่าความพยายาม",
     effortUnsupported: "โมเดลนี้ไม่รองรับการกำหนดค่าความพยายาม",
     configNameEmpty: "ชื่อ Config ต้องไม่ว่าง",
+    apiKeyRequired: "ผู้ให้บริการนี้ต้องใช้ API Key สำหรับ endpoint ที่โฮสต์เองและไม่มีการยืนยันตัวตน ให้เลือก OpenAI Compatible",
     configNameExists: "มีชื่อ Config '{name}' อยู่แล้ว",
     deepLinkInvalid: "เปิดลิงก์การกำหนดค่า AI ไม่ได้: {message}",
     deepLinkClipboardTitle: "นำเข้า API Key",

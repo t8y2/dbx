@@ -4557,6 +4557,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "노력도 값 입력",
     effortUnsupported: "이 모델은 노력도 설정을 지원하지 않습니다",
     configNameEmpty: "구성 이름은 비워둘 수 없습니다",
+    apiKeyRequired: "이 공급자에는 API Key가 필요합니다. 인증이 없는 자체 호스팅 엔드포인트를 사용하는 경우 OpenAI Compatible을 선택하세요.",
     configNameExists: "구성 이름 '{name}'이(가) 이미 존재합니다",
     ccSwitchProvider: "AI 구성 가져오기",
     ccSwitchProviderDescription: "CC-SWITCH 또는 Magpie에서 DBX로 AI 구성을 가져옵니다.",

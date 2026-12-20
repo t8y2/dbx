@@ -4980,6 +4980,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "输入推理强度",
     effortUnsupported: "此模型不支持设置推理强度",
     configNameEmpty: "配置名称不能为空",
+    apiKeyRequired: "该提供商需要填写 API Key。若使用无需鉴权的自建服务，请改选 OpenAI Compatible。",
     configNameExists: "配置名称 '{name}' 已存在",
     deepLinkInvalid: "无法打开 AI 配置链接：{message}",
     deepLinkClipboardTitle: "导入 API Key",

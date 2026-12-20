@@ -3885,6 +3885,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Masukkan nilai effort",
     effortUnsupported: "Model ini tidak mendukung effort yang dapat dikonfigurasi",
     configNameEmpty: "Nama konfigurasi tidak boleh kosong",
+    apiKeyRequired: "Penyedia ini memerlukan API Key. Untuk endpoint yang dihosting sendiri tanpa autentikasi, pilih OpenAI Compatible.",
     configNameExists: "Nama konfigurasi '{name}' sudah ada",
     deepLinkInvalid: "Tidak dapat membuka tautan konfigurasi AI: {message}",
     deepLinkClipboardTitle: "Impor API Key",

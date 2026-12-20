@@ -1,40 +1,23 @@
+import { createGridRowModel } from "../../apps/desktop/src/lib/dataGrid/gridDisplayRows.ts";
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
 import { computed, ref } from "vue";
 import { useDataGridSelection } from "../../apps/desktop/src/composables/useDataGridSelection.ts";
 
+function positions(source: number, draftRowId?: number) {
+  return computed(() => createGridRowModel({ source, draftRowId, filter: "all", newRowMeta: [], newRowCount: 0, statusAt: () => "clean" }));
+}
+
 function createSelection() {
+  const data = [
+    [1, "Ada", "math"],
+    [2, "Bob", "quote"],
+    [3, "O'Hara", null],
+  ];
   return useDataGridSelection({
     columns: computed(() => ["id", "name", "note"]),
-    displayItems: computed(() => [
-      {
-        id: 0,
-        sourceIndex: 0,
-        data: [1, "Ada", "math"],
-        isNew: false,
-        isDeleted: false,
-        isDirtyCol: [false, false, false],
-        status: "clean",
-      },
-      {
-        id: 1,
-        sourceIndex: 1,
-        data: [2, "Bob", "quote"],
-        isNew: false,
-        isDeleted: false,
-        isDirtyCol: [false, false, false],
-        status: "clean",
-      },
-      {
-        id: 2,
-        sourceIndex: 2,
-        data: [3, "O'Hara", null],
-        isNew: false,
-        isDeleted: false,
-        isDirtyCol: [false, false, false],
-        status: "clean",
-      },
-    ]),
+    rowModel: positions(3),
+    rowDataAt: (index) => data[index],
     editingCell: ref(null),
     showTranspose: ref(false),
     transposeRowIndex: ref(null),
@@ -53,26 +36,8 @@ function mouseEvent(options: Partial<MouseEvent> = {}): MouseEvent {
 function createSelectionWithDraftRow() {
   return useDataGridSelection({
     columns: computed(() => ["id", "name"]),
-    displayItems: computed(() => [
-      {
-        id: 0,
-        sourceIndex: 0,
-        data: [1, "Ada"],
-        isNew: false,
-        isDeleted: false,
-        isDirtyCol: [false, false],
-        status: "clean",
-      },
-      {
-        id: Number.MIN_SAFE_INTEGER,
-        data: [null, null],
-        isNew: false,
-        isDraft: true,
-        isDeleted: false,
-        isDirtyCol: [false, false],
-        status: "draft",
-      },
-    ]),
+    rowModel: positions(1, Number.MIN_SAFE_INTEGER),
+    rowDataAt: (index) => (index === 0 ? [1, "Ada"] : [null, null]),
     editingCell: ref(null),
     showTranspose: ref(false),
     transposeRowIndex: ref(null),
@@ -84,20 +49,11 @@ test("cell selection does not read row data before a range exists", () => {
   let displayItemsReads = 0;
   const selection = useDataGridSelection({
     columns: computed(() => ["id", "name"]),
-    displayItems: computed(() => {
-      displayItemsReads += 1;
-      return [
-        {
-          id: 0,
-          sourceIndex: 0,
-          data: [1, "Ada"],
-          isNew: false,
-          isDeleted: false,
-          isDirtyCol: [false, false],
-          status: "clean",
-        },
-      ];
-    }),
+    rowModel: positions(1),
+    rowDataAt: () => {
+      displayItemsReads++;
+      return [1, "Ada"];
+    },
     editingCell: ref(null),
     showTranspose: ref(false),
     transposeRowIndex: ref(null),
@@ -181,4 +137,47 @@ test("shift clicking cells keeps range selection", () => {
   assert.equal(selection.cellIsSelected(1, 1), true);
   assert.equal(selection.cellIsSelected(2, 2), true);
   assert.equal(selection.selectedCellCount.value, 9);
+});
+
+test("position-only interaction does not read cells and sparse copies resolve only selected rows", () => {
+  const reads: number[] = [];
+  const rowModel = computed(() =>
+    createGridRowModel({
+      source: 100000,
+      newRowMeta: [],
+      newRowCount: 1,
+      draftRowId: Number.MIN_SAFE_INTEGER,
+      filter: "all",
+      statusAt: () => {
+        throw new Error("unexpected status lookup");
+      },
+    }),
+  );
+  const selection = useDataGridSelection({
+    columns: computed(() => ["id", "name"]),
+    rowModel,
+    rowDataAt: (index) => {
+      reads.push(index);
+      return [index, "value" + index];
+    },
+    editingCell: ref(null),
+    showTranspose: ref(false),
+    transposeRowIndex: ref(null),
+    gridRef: ref(undefined),
+  });
+  selection.selectAllCells();
+  assert.equal(selection.selectedCellCount.value, 200002);
+  selection.selectRow(100000);
+  assert.deepEqual([...selection.selectedRowIds.value], [-1]);
+  selection.selectSingleCell(55000, 1);
+  assert.equal(selection.selectedCellCount.value, 1);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(selection.selectedCells.value.rows, [["value55000"]]);
+  assert.deepEqual(reads, [55000]);
+  reads.length = 0;
+  selection.selectedCellKeys.value = new Set(["99999:0", "1:1", "1:0", "100001:0"]);
+  assert.equal(selection.selectedCellCount.value, 3);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(selection.selectedCells.value.rows, [[1, "value1"], [99999]]);
+  assert.deepEqual(reads, [1, 99999]);
 });

@@ -9,8 +9,19 @@ export function sourceRowStatus(deleted: boolean, dirtyColumnCount: number): Sou
   return deleted ? "deleted" : dirtyColumnCount ? "edited" : "clean";
 }
 
+// A count denotes the natural order of the current result (including a
+// locally sorted result). Only a filter or explicit order needs an index.
+export type GridRowOrder = number | readonly number[];
+
+export function filterGridRowOrder(source: GridRowOrder, matches: (sourceIndex: number) => boolean): number[] {
+  if (typeof source !== "number") return source.filter(matches);
+  const indexes: number[] = [];
+  for (let index = 0; index < source; index++) if (matches(index)) indexes.push(index);
+  return indexes;
+}
+
 interface GridDisplayRowsOptions {
-  source: readonly number[];
+  source: GridRowOrder;
   newRowMeta: readonly GridNewRowMeta[];
   newRowCount: number;
   filter: RowStatusFilter;
@@ -19,21 +30,66 @@ interface GridDisplayRowsOptions {
   draftRowId?: number;
 }
 
-// A row reference describes position only. Reading edit state here when the
-// filter is off would invalidate every position and the reverse index on each edit.
-export function buildGridDisplayRows({ source, newRowMeta, newRowCount, filter, statusAt, editingRowId, draftRowId }: GridDisplayRowsOptions): DisplayRowRef[] {
-  const refs: DisplayRowRef[] = [];
-  const order = newRowCount ? buildOrderedGridRows(source, newRowMeta, newRowCount) : source;
-  for (const entry of order) {
-    if (typeof entry === "number" || entry.kind === "source") {
-      const sourceIndex = typeof entry === "number" ? entry : entry.sourceIndex;
-      if (filter !== "all" && sourceIndex !== editingRowId && !matchesRowStatusFilter(statusAt(sourceIndex), filter)) continue;
-      refs.push({ id: sourceIndex, displayIndex: refs.length, sourceIndex, isNew: false });
-    } else if (matchesRowStatusFilter("new", filter)) {
-      // Blank placeholders still belong to the new-row filter until saved.
-      refs.push({ id: -(entry.newIndex + 1), displayIndex: refs.length, newIndex: entry.newIndex, isNew: true });
+// Row IDs are source indexes, -(pending index + 1), or the reserved draft ID.
+// The draft is always last. Keep it out of the ordered indexes so toggling
+// quick entry never needs a second array of row references.
+export function createGridRowModel({ source, newRowMeta, newRowCount, filter, statusAt, editingRowId, draftRowId }: GridDisplayRowsOptions) {
+  const visible = (index: number) => filter === "all" || index === editingRowId || matchesRowStatusFilter(statusAt(index), filter);
+  const showPending = matchesRowStatusFilter("new", filter);
+  let order = source;
+  let appended = showPending ? newRowCount : 0;
+  if (appended && newRowMeta.some((meta) => meta?.placement)) {
+    // Resolve anchors before status filtering: even a hidden source row
+    // determines where its pending neighbours are placed.
+    const indexes = typeof source === "number" ? Array.from({ length: source }, (_, i) => i) : source;
+    const ids: number[] = [];
+    for (const entry of buildOrderedGridRows(indexes, newRowMeta, newRowCount)) {
+      if (entry.kind === "new") ids.push(-entry.newIndex - 1);
+      else if (visible(entry.sourceIndex)) ids.push(entry.sourceIndex);
     }
+    order = ids;
+    appended = 0;
+  } else if (filter !== "all") {
+    order = filterGridRowOrder(source, visible);
   }
-  if (draftRowId !== undefined) refs.push({ id: draftRowId, displayIndex: refs.length, isNew: false, isDraft: true });
-  return refs;
+  const orderedCount = typeof order === "number" ? order : order.length;
+  const dataLength = orderedCount + appended;
+  const length = dataLength + Number(draftRowId !== undefined);
+  let reverse: Map<number, number> | undefined;
+  function idAt(index: number): number | undefined {
+    if (!Number.isInteger(index) || index < 0 || index >= length) return undefined;
+    if (index === dataLength) return draftRowId;
+    if (index >= orderedCount) return -(index - orderedCount + 1);
+    return typeof order === "number" ? index : order[index];
+  }
+  function at(displayIndex: number): DisplayRowRef | undefined {
+    const id = idAt(displayIndex);
+    if (id === undefined) return undefined;
+    if (displayIndex === dataLength) return { id, displayIndex, isNew: false, isDraft: true };
+    return id < 0 ? { id, displayIndex, newIndex: -id - 1, isNew: true } : { id, displayIndex, sourceIndex: id, isNew: false };
+  }
+  function indexOf(id: number): number {
+    if (!Number.isInteger(id)) return -1;
+    if (id === draftRowId) return dataLength;
+    if (id < 0 && -id <= appended) return orderedCount - id - 1;
+    if (typeof order === "number") return id >= 0 && id < order ? id : -1;
+    if (!reverse) {
+      reverse = new Map();
+      for (let i = 0; i < order.length; i++) reverse.set(order[i], i);
+    }
+    return reverse.get(id) ?? -1;
+  }
+  function slice(start = 0, end = length): DisplayRowRef[] {
+    const rows: DisplayRowRef[] = [];
+    for (let i = Math.max(0, start); i < Math.min(length, end); i++) rows.push(at(i)!);
+    return rows;
+  }
+  function* rows() {
+    for (let i = 0; i < length; i++) yield at(i)!;
+  }
+  function ids() {
+    return Array.from({ length }, (_, i) => idAt(i)!);
+  }
+  return { length, dataLength, idAt, at, indexOf, slice, rows, ids };
 }
+export type GridRowModel = ReturnType<typeof createGridRowModel>;

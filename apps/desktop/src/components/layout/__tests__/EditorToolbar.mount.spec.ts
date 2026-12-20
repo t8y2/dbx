@@ -15,7 +15,7 @@ vi.mock("@/components/ui/searchable-select", () => ({
   SearchableSelect: {
     name: "SearchableSelectStub",
     props: ["options"],
-    template: "<div><slot v-for=\"option in options\" name=\"option-action\" :option=\"option\" :label=\"option\" /></div>",
+    template: '<div><slot v-for="option in options" name="option-action" :option="option" :label="option" /></div>',
   },
 }));
 
@@ -25,11 +25,11 @@ vi.mock("@/components/ui/tooltip", () => ({
   TooltipContent: { name: "TooltipContentStub", template: "<span><slot /></span>" },
 }));
 
-vi.mock("@/components/ui/LightTooltip.vue", () => ({ default: { name: "LightTooltipStub", template: "<span><slot /><slot name=\"content\" /></span>" } }));
+vi.mock("@/components/ui/LightTooltip.vue", () => ({ default: { name: "LightTooltipStub", template: '<span><slot /><slot name="content" /></span>' } }));
 vi.mock("@/components/ui/TruncatedTextTooltip.vue", () => ({ default: { name: "TruncatedTextTooltipStub", template: "<span />" } }));
 vi.mock("@/components/icons/DatabaseIcon.vue", () => ({ default: { name: "DatabaseIconStub", template: "<span />" } }));
 vi.mock("@/components/icons/ConnectionPickerIcon.vue", () => ({ default: { name: "ConnectionPickerIconStub", template: "<span />" } }));
-vi.mock("@/components/connection/ConnectionTreeSelect.vue", () => ({ default: { name: "ConnectionTreeSelectStub", template: "<div><slot name=\"trigger-label\" :label=\"''\" /></div>" } }));
+vi.mock("@/components/connection/ConnectionTreeSelect.vue", () => ({ default: { name: "ConnectionTreeSelectStub", template: '<div><slot name="trigger-label" :label="\'\'" /></div>' } }));
 vi.mock("@/components/connection/ConnectionDetailContent.vue", () => ({ default: { name: "ConnectionDetailContentStub", template: "<span />" } }));
 vi.mock("@/components/connection/ConnectionGroupPath.vue", () => ({ default: { name: "ConnectionGroupPathStub", template: "<span />" } }));
 vi.mock("@/components/common/ProductionContextBadge.vue", () => ({ default: { name: "ProductionContextBadgeStub", template: "<span />" } }));

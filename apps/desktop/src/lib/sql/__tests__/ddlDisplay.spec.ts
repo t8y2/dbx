@@ -138,6 +138,15 @@ describe("omitDdlIdentifierQuotes", () => {
     expect(formatGeneratedDdlIdentifierQuotes(ddl, "oracle", false)).toBe("ALTER TABLE SYSTEM.TEST RENAME COLUMN ABCD TO ABCD;");
   });
 
+  it("preserves Kingbase Oracle-mode names across schemas, new tables and foreign keys", () => {
+    const ddl = 'CREATE TABLE "TenantX"."NewTable" ("newCol" INT REFERENCES "OtherDb"."P"("pId"));';
+    const alter = 'ALTER TABLE "TenantX"."T" ADD "newCol" INT;';
+    const options = { databaseType: "kingbase" } as const;
+    expect(formatGeneratedDdlIdentifierQuotes(ddl, "oracle", false, options)).toBe('CREATE TABLE "TenantX"."NewTable" ("newCol" INT REFERENCES "OtherDb".P("pId"));');
+    expect(formatGeneratedDdlIdentifierQuotes(alter, "oracle", false, options)).toBe('ALTER TABLE "TenantX".T ADD "newCol" INT;');
+    expect(formatGeneratedDdlIdentifierQuotes(ddl, "oracle", true, options)).toBe(ddl);
+  });
+
   it("keeps case-sensitive Dameng identifiers quoted when generated SQL quoting is disabled", () => {
     const ddl = 'ALTER TABLE "user_login_log" ADD "status" INT; ALTER TABLE "CamelCase" ADD "order" INT;';
     expect(formatGeneratedDdlIdentifierQuotes(ddl, "dameng", false)).toBe(ddl);

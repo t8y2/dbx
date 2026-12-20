@@ -107,6 +107,7 @@ export function omitDdlIdentifierQuotes(sql: string, dialect: SqlFormatDialect):
 const SIMPLE_ORACLE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_$#]*$/;
 
 export interface GeneratedDdlIdentifierQuoteOptions {
+  databaseType?: DatabaseType;
   /**
    * Set by structure editors whose edited table already stores a lowercase or
    * mixed-case identifier. Oracle folds bare identifiers to uppercase, so
@@ -126,7 +127,8 @@ export interface GeneratedDdlIdentifierQuoteOptions {
  */
 export function formatGeneratedDdlIdentifierQuotes(sql: string, dialect: SqlFormatDialect, quoteIdentifiers: boolean, options: GeneratedDdlIdentifierQuoteOptions = {}): string {
   if (quoteIdentifiers) return sql;
-  if (dialect !== "oracle") return omitDdlIdentifierQuotes(sql, dialect);
+  // Kingbase uses Oracle folding rules, but quoted names still identify exact objects.
+  if (dialect !== "oracle" || options.databaseType === "kingbase") return omitDdlIdentifierQuotes(sql, dialect);
 
   const preserveCaseSensitive = options.preserveCaseSensitiveIdentifiers === true;
   const tokens = tokenizeSqlSemantic(sql, dialect);

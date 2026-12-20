@@ -159,6 +159,7 @@ pub struct PostgresTablePartitionLocalObjects {
     pub unique_constraints: BTreeSet<String>,
     pub foreign_keys: BTreeSet<String>,
     /// Native definitions retained by the batched partition-tree DDL path.
+    pub unique_constraint_definitions: BTreeMap<String, String>,
     pub foreign_key_definitions: BTreeMap<String, String>,
     pub indexes: BTreeSet<String>,
     /// CHECK constraints with a local definition on this partition, as
@@ -6569,9 +6570,13 @@ pub async fn get_table_partition_local_objects_for_relations_with_sql(
         let object_name = row.try_get::<_, String>(2).unwrap_or_default();
         let object_type = row.try_get::<_, Option<String>>(3).ok().flatten().unwrap_or_default();
         let entry = result.entry(relid).or_default();
-        if object_kind == "constraint" && object_type == "f" {
+        if object_kind == "constraint" {
             if let Some(definition) = pg_row_try_optional_text(row, 4) {
-                entry.foreign_key_definitions.insert(object_name.clone(), definition);
+                match object_type.as_str() {
+                    "u" => entry.unique_constraint_definitions.insert(object_name.clone(), definition),
+                    "f" => entry.foreign_key_definitions.insert(object_name.clone(), definition),
+                    _ => None,
+                };
             }
         }
         apply_partition_local_object_row(entry, &object_kind, object_name, &object_type);
@@ -6588,7 +6593,7 @@ fn postgres_table_partition_local_objects_for_relations_query_tiers() -> [&'stat
 
 pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static str {
     "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
-            CASE WHEN con.contype = 'f' THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
+            CASE WHEN con.contype IN ('u','f') THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
      WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
        AND COALESCE(NULLIF(pg_catalog.row_to_json(con)->>'conparentid', '')::oid, 0) = 0 \
@@ -6623,14 +6628,14 @@ pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static st
 
 // PostgreSQL 9.2 has row_to_json(), but not the JSON ->> operator used above
 // to probe conparentid without directly referencing that newer catalog
-// column. Pre-11 servers do not have parent-linked constraint clones, so the
-// compatibility tier can omit only that filter and keep the same batched
-// result shape.
+// column. A newer server can also fall back to this query, so only emit
+// UNIQUE definitions declared locally, not clones inherited from a parent.
 pub fn postgres_table_partition_local_objects_for_relations_compat_sql() -> &'static str {
     "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
-            CASE WHEN con.contype = 'f' THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
+            CASE WHEN con.contype IN ('u','f') THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
      WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
+       AND (con.contype <> 'u' OR con.conislocal) \
      UNION ALL \
      SELECT con.conrelid::pg_catalog.int8, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_constraint con \

@@ -17541,8 +17541,7 @@ mod ddl_tests {
         }
     }
 
-    // Exercise the same tree renderer used by pg_ddl_with_partitions / View DDL,
-    // including its intentionally absent full constraint definitions.
+    // Exercise the batched tree renderer used by pg_ddl_with_partitions / View DDL.
     fn postgres_render_test_tree(
         nodes: &[db::postgres::PostgresPartitionTreeNode],
         columns: &HashMap<i64, Vec<db::ColumnInfo>>,
@@ -17569,6 +17568,26 @@ mod ddl_tests {
             &mut ddl,
         );
         ddl
+    }
+
+    #[test]
+    fn postgres_partition_tree_ddl_preserves_unique_constraint_without_duplicating_its_index() {
+        let mut index = postgres_primary_index(&["tenant", "login"]);
+        index.is_primary = false;
+        index.name = "uq_login".to_string();
+        let mut local = db::postgres::PostgresTablePartitionLocalObjects::default();
+        local.unique_constraints.insert(index.name.clone());
+        local
+            .unique_constraint_definitions
+            .insert(index.name.clone(), "UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED".to_string());
+        let ddl = postgres_render_test_tree(
+            &[postgres_ddl_tree_node(1, "accounts")],
+            &HashMap::from([(1, vec![column("tenant", "integer"), column("login", "text")])]),
+            &HashMap::from([(1, vec![index])]),
+            &HashMap::from([(1, local)]),
+        );
+        assert!(ddl.contains(r#"CONSTRAINT "uq_login" UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED"#), "{ddl}");
+        assert_eq!(ddl.matches("uq_login").count(), 1, "{ddl}");
     }
 
     #[test]
@@ -20863,6 +20882,14 @@ fn render_postgres_table_ddl_with_constraints_and_partition_info(
                     constraint.definition.trim()
                 ));
             }
+        }
+    }
+    // View DDL reads local definitions in the partition-tree batch instead of
+    // fetching the full constraint list for each relation. This also covers
+    // ordinary tables, which are represented by a single tree node.
+    if unique_constraints.is_empty() {
+        for (name, definition) in &partition_local_objects.unique_constraint_definitions {
+            definition_lines.push(format!("  CONSTRAINT {} {}", pg_ident(name), definition.trim()));
         }
     }
     for constraint in unique_constraints {

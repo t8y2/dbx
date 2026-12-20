@@ -1,3 +1,4 @@
+import { kylinVersions } from "./lib/kylinRelease";
 import {
   ISSUE_CLAIM_TTL_MS,
   ISSUE_DRAFT_TTL_MS,
@@ -684,6 +685,9 @@ export default {
     if (url.pathname === "/api/auth/me" && request.method === "GET") return currentUser(request, env);
     if (url.pathname === "/api/auth/logout" && request.method === "POST") return logout();
     if (url.pathname === "/api/contributor-avatar" && request.method === "GET") return contributorAvatar(request);
+    if (url.pathname === "/api/kylin-versions" && request.method === "GET") {
+      return Response.json(await kylinVersions(), { headers: { "Cache-Control": "public, max-age=300" } });
+    }
     if (url.pathname === "/api/agent-asset" && (request.method === "GET" || request.method === "HEAD")) return agentReleaseAsset(request);
     // API paths must never fall through to the cached HTML 404 page: a navigation to an
     // unmatched /api route would otherwise be edge-cached and shadow this worker.

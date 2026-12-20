@@ -275,6 +275,7 @@ export function canImportBinaryCellFile(databaseType?: DatabaseType, columnType?
   const type = (columnType ?? "").trim();
   if (databaseType === "postgres") return isByteaCellColumnType(type);
   if (databaseType === "mysql") return MYSQL_FILE_IMPORT_TYPE_RE.test(type);
+  if (databaseType === "oracle" || databaseType === "oceanbase-oracle") return type.toUpperCase() === "BLOB";
   return false;
 }
 

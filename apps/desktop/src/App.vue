@@ -5804,6 +5804,13 @@ async function initApp() {
     }
     void restoreExportTasksFromStorage();
     markStartupPhase("tabs-restored");
+    if (typeof requestAnimationFrame === "function" && typeof document !== "undefined" && !document.hidden) {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          if (!document.hidden) markStartupPhase("tabs-next-frame");
+        }),
+      );
+    }
     console.log(`[STARTUP]   queryStore.initOpenTabs: ${(performance.now() - t0).toFixed(0)}ms`);
   };
 
@@ -6248,7 +6255,7 @@ onUnmounted(() => {
                 @mousedown="rememberSidebarSearchSurface"
                 @focusin="rememberSidebarSearchSurface"
               />
-              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 overflow-hidden border-t bg-background" />
+              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 [contain:inline-size] overflow-hidden border-t bg-background" />
             </div>
           </SidebarReveal>
 

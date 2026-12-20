@@ -2872,7 +2872,7 @@ for line in sys.stdin:
         );
         assert_eq!(
             build_sample_data_sql(&DatabaseType::SqlServer, None, Some("dbo"), "sys_tenant", 20),
-            "SELECT TOP (20) * FROM [dbo].[sys_tenant]"
+            "SELECT TOP 20 * FROM [dbo].[sys_tenant]"
         );
         assert_eq!(
             build_sample_data_sql(&DatabaseType::Oracle, None, Some("APP"), "SYS_TENANT", 20),

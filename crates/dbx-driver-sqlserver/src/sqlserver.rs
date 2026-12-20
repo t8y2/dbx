@@ -4,6 +4,7 @@ use crate::types::{
     ColumnInfo, ConstraintInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, LinkedServerInfo, ObjectStatistics,
     QueryMessage, QueryResult, SpatialColumnBuilder, TableInfo, TriggerInfo,
 };
+use dbx_sql_data::sql_dialect::sqlserver_select_top_clause;
 use futures::{FutureExt, TryStreamExt};
 use sqlparser::ast::{Expr, Ident, ObjectNamePart, OrderByKind, SelectItem, SetExpr, Statement, TableFactor, Value};
 use sqlparser::dialect::MsSqlDialect;
@@ -195,7 +196,7 @@ const SQLSERVER_RESULT_TYPE_PROBE_SQL: &str = "\
         DECLARE @dbx_probe_object nvarchar(258) = N'tempdb..' + QUOTENAME(@dbx_probe_table); \
         DECLARE @dbx_probe_sql nvarchar(max); \
         BEGIN TRY \
-            SET @dbx_probe_sql = CAST(@P4 AS nvarchar(max)) + N'SELECT TOP (0) * INTO ' + QUOTENAME(@dbx_probe_table) + \
+            SET @dbx_probe_sql = CAST(@P4 AS nvarchar(max)) + N'SELECT TOP 0 * INTO ' + QUOTENAME(@dbx_probe_table) + \
                 N' FROM ' + @P3; \
             EXEC sys.sp_executesql @dbx_probe_sql; \
             SELECT c.name, TYPE_NAME(c.system_type_id) AS system_type_name, \
@@ -1938,7 +1939,7 @@ fn build_sqlserver_unsafe_type_query(
                 if !has_top_level_top(&inner) {
                     // TOP cannot combine with OFFSET/FETCH in the same query
                     // scope, and an OFFSET/FETCH tail already makes ORDER BY
-                    // legal inside a derived table, so the TOP (100) PERCENT
+                    // legal inside a derived table, so the TOP 100 PERCENT
                     // crutch is only needed for plain ORDER BY clauses.
                     if !top_level_sqlserver_tokens(&order_by).iter().any(|token| token.text == "OFFSET") {
                         inner = add_sqlserver_top_percent(&inner);
@@ -1978,7 +1979,9 @@ fn add_sqlserver_top_percent(sql: &str) -> String {
         Some(token) if matches!(token.text.as_str(), "ALL" | "DISTINCT") => token.start + token.text.len(),
         _ => tokens[select_index].start + "SELECT".len(),
     };
-    format!("{} TOP (100) PERCENT{}", &sql[..insert_end], &sql[insert_end..])
+    let rest = &sql[insert_end..];
+    let separator = if rest.starts_with(char::is_whitespace) { "" } else { " " };
+    format!("{} {} PERCENT{separator}{rest}", &sql[..insert_end], sqlserver_select_top_clause(100))
 }
 
 fn is_sqlserver_unsafe_column(column: &SqlServerDescribedColumn) -> bool {
@@ -3143,6 +3146,7 @@ fn sqlserver_completion_candidate_kind(object_type: &str) -> crate::types::Compl
 }
 
 fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistantRequest, limit: usize) -> String {
+    let top = sqlserver_select_top_clause(limit);
     let object_kinds = if request.object_kinds.is_empty() {
         vec![crate::types::CompletionAssistantObjectKind::Table, crate::types::CompletionAssistantObjectKind::View]
     } else {
@@ -3177,7 +3181,7 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
         // metadata request fails with the pool-busy error. Completion only needs
         // candidate names, so dirty catalog reads are acceptable here.
         queries.push(format!(
-            "SELECT TOP ({limit}) o.name, s.name AS schema_name, 'TABLE' AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type \
+            "SELECT {top} o.name, s.name AS schema_name, 'TABLE' AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type \
              FROM tempdb.sys.all_objects o WITH (NOLOCK) \
              JOIN tempdb.sys.schemas s WITH (NOLOCK) ON s.schema_id = o.schema_id \
              WHERE o.type = 'U' {object_like}"
@@ -3187,7 +3191,7 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
     if object_kinds.iter().any(|kind| matches!(kind, crate::types::CompletionAssistantObjectKind::Schema)) {
         let schema_like = like_clause.replace("name_expr", "s.name");
         queries.push(format!(
-            "SELECT TOP ({limit}) s.name, s.name AS schema_name, 'SCHEMA' AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type \
+            "SELECT {top} s.name, s.name AS schema_name, 'SCHEMA' AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type \
              FROM sys.schemas s \
              WHERE s.name NOT IN ('guest','INFORMATION_SCHEMA','sys') {schema_like}"
         ));
@@ -3223,12 +3227,12 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
         let object_like = sqlserver_completion_object_search_clause(request, &like_pattern);
         let object_visibility = sqlserver_visible_object_predicate();
         let data_type = if object_kinds.iter().any(crate::types::CompletionAssistantObjectKind::is_routine_like) {
-            "CASE WHEN o.type IN ('IF','TF','FT') THEN 'table' ELSE (SELECT TOP (1) TYPE_NAME(p.user_type_id) FROM sys.parameters p WHERE p.object_id = o.object_id AND p.parameter_id = 0) END"
+            "CASE WHEN o.type IN ('IF','TF','FT') THEN 'table' ELSE (SELECT TOP 1 TYPE_NAME(p.user_type_id) FROM sys.parameters p WHERE p.object_id = o.object_id AND p.parameter_id = 0) END"
         } else {
             "CAST(NULL AS NVARCHAR(128))"
         };
         queries.push(format!(
-            "SELECT TOP ({limit}) o.name, s.name AS schema_name, \
+            "SELECT {top} o.name, s.name AS schema_name, \
              CASE o.type WHEN 'U' THEN 'TABLE' WHEN 'V' THEN 'VIEW' WHEN 'P' THEN 'PROCEDURE' WHEN 'FN' THEN 'FUNCTION' WHEN 'IF' THEN 'FUNCTION' WHEN 'TF' THEN 'FUNCTION' WHEN 'FS' THEN 'FUNCTION' WHEN 'FT' THEN 'FUNCTION' ELSE o.type_desc END AS object_type, \
              CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, ep.value AS object_comment, {data_type} AS data_type \
              FROM sys.objects o \
@@ -3258,7 +3262,7 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
             .unwrap_or_default();
         let object_visibility = sqlserver_visible_object_predicate();
         queries.push(format!(
-            "SELECT TOP ({limit}) c.name, s.name AS schema_name, 'COLUMN' AS object_type, s.name AS parent_schema, o.name AS parent_name, ep.value AS object_comment, TYPE_NAME(c.user_type_id) AS data_type \
+            "SELECT {top} c.name, s.name AS schema_name, 'COLUMN' AS object_type, s.name AS parent_schema, o.name AS parent_name, ep.value AS object_comment, TYPE_NAME(c.user_type_id) AS data_type \
              FROM sys.columns c \
              JOIN sys.objects o ON o.object_id = c.object_id \
              JOIN sys.schemas s ON s.schema_id = o.schema_id \
@@ -3268,14 +3272,14 @@ fn sqlserver_completion_assistant_sql(request: &crate::types::CompletionAssistan
     }
 
     if queries.is_empty() {
-        "SELECT TOP (0) CAST('' AS NVARCHAR(128)) AS name, CAST('' AS NVARCHAR(128)) AS schema_name, CAST('' AS NVARCHAR(60)) AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type".to_string()
+        "SELECT TOP 0 CAST('' AS NVARCHAR(128)) AS name, CAST('' AS NVARCHAR(128)) AS schema_name, CAST('' AS NVARCHAR(60)) AS object_type, CAST(NULL AS NVARCHAR(128)) AS parent_schema, CAST(NULL AS NVARCHAR(128)) AS parent_name, CAST(NULL AS NVARCHAR(MAX)) AS object_comment, CAST(NULL AS NVARCHAR(128)) AS data_type".to_string()
     } else if columns_only && queries.len() == 1 {
         // Preserve sys.columns.column_id order for SELECT * expansion.
         queries.remove(0)
     } else if queries.len() == 1 {
         format!("SELECT * FROM ({}) AS dbx_completion ORDER BY name", queries.remove(0))
     } else {
-        format!("SELECT TOP ({limit}) * FROM ({}) AS dbx_completion ORDER BY name", queries.join(" UNION ALL "))
+        format!("SELECT {top} * FROM ({}) AS dbx_completion ORDER BY name", queries.join(" UNION ALL "))
     }
 }
 
@@ -3383,7 +3387,7 @@ fn sqlserver_list_tables_sql_with_kind(
             )
         }
         (Some(limit), _) => {
-            format!("SELECT TOP ({}) {base_columns} {base_from} {base_where} {order_by}", limit)
+            format!("SELECT {} {base_columns} {base_from} {base_where} {order_by}", sqlserver_select_top_clause(limit))
         }
         _ => {
             format!("SELECT {base_columns} {base_from} {base_where} {order_by}")
@@ -3932,27 +3936,29 @@ pub async fn list_indexes(client: &mut SqlServerClient, schema: &str, table: &st
         Err(error) => return Err(error.to_string()),
     };
     Ok(rows
-        .iter()
-        .map(|row| {
-            let cols_str = row.get::<&str, _>(1).unwrap_or("");
-            let inc_str = row.get::<&str, _>(5).unwrap_or("");
+        .chunk_by(|a, b| a.get::<i32, _>("index_id") == b.get::<i32, _>("index_id"))
+        .map(|group| {
+            let row = &group[0];
+            let (columns, key_directions, included_columns) = sqlserver_index_columns(group.iter().filter_map(|row| {
+                Some((
+                    row.get::<&str, _>("column_name")?,
+                    row.get::<bool, _>("is_included_column").unwrap_or(false),
+                    row.get::<bool, _>("is_descending_key").unwrap_or(false),
+                ))
+            }));
             IndexInfo {
                 owner: None,
-                key_directions: Vec::new(),
+                key_directions,
                 visibility: None,
                 key_metadata_complete: false,
-                name: row.get::<&str, _>(0).unwrap_or("").to_string(),
-                columns: cols_str.split(',').filter(|s| !s.is_empty()).map(|s| s.to_string()).collect(),
-                is_unique: row.get::<bool, _>(2).unwrap_or(false),
-                is_primary: row.get::<bool, _>(3).unwrap_or(false),
-                filter: row.get::<&str, _>(6).map(|s| s.to_string()),
-                index_type: row.get::<&str, _>(4).map(|s| s.to_string()),
-                included_columns: if inc_str.is_empty() {
-                    None
-                } else {
-                    Some(inc_str.split(',').map(|s| s.to_string()).collect())
-                },
-                comment: row.get::<&str, _>(7).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
+                name: row.get::<&str, _>("name").unwrap_or("").to_string(),
+                columns,
+                is_unique: row.get::<bool, _>("is_unique").unwrap_or(false),
+                is_primary: row.get::<bool, _>("is_primary_key").unwrap_or(false),
+                filter: row.get::<&str, _>("filter_definition").map(str::to_string),
+                index_type: row.get::<&str, _>("type_desc").map(str::to_string),
+                included_columns,
+                comment: row.get::<&str, _>("index_comment").filter(|s| !s.is_empty()).map(str::to_string),
                 key_is_expression: Vec::new(),
                 column_opclasses: vec![],
                 key_options: Vec::new(),
@@ -3960,6 +3966,25 @@ pub async fn list_indexes(client: &mut SqlServerClient, schema: &str, table: &st
             }
         })
         .collect())
+}
+
+// One catalog row per column keeps legal commas in identifiers and makes a
+// key's direction inseparable from its name. INCLUDE columns have no direction.
+fn sqlserver_index_columns<'a>(
+    rows: impl IntoIterator<Item = (&'a str, bool, bool)>,
+) -> (Vec<String>, Vec<String>, Option<Vec<String>>) {
+    let mut keys = Vec::new();
+    let mut directions = Vec::new();
+    let mut included = Vec::new();
+    for (name, is_included, descending) in rows {
+        if is_included {
+            included.push(name.to_string());
+        } else {
+            keys.push(name.to_string());
+            directions.push(if descending { "DESC" } else { "ASC" }.to_string());
+        }
+    }
+    (keys, directions, (!included.is_empty()).then_some(included))
 }
 
 async fn sqlserver_index_rows(client: &mut SqlServerClient, sql: &str) -> Result<Vec<Row>, tiberius::error::Error> {
@@ -3998,26 +4023,15 @@ fn sqlserver_indexes_sql_with_filter_definition(schema: &str, table: &str, inclu
     let unfiltered_predicate = if include_filter_definition { " AND i.has_filter = 0" } else { "" };
     let object_id = sqlserver_object_id_expression(schema, table);
     format!(
-        "SELECT i.name, \
-         STUFF((SELECT ',' + c2.name \
-                FROM sys.index_columns ic2 \
-                JOIN sys.columns c2 ON ic2.object_id = c2.object_id AND ic2.column_id = c2.column_id \
-                WHERE ic2.object_id = i.object_id AND ic2.index_id = i.index_id AND ic2.is_included_column = 0 \
-                ORDER BY ic2.key_ordinal \
-                FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS columns, \
+        "SELECT i.index_id, i.name, c.name AS column_name, ic.is_included_column, ic.is_descending_key, \
          CAST(CASE WHEN i.is_unique = 1 AND i.is_disabled = 0 AND i.is_hypothetical = 0{unfiltered_predicate} THEN 1 ELSE 0 END AS bit) AS is_unique, i.is_primary_key, i.type_desc, \
-         STUFF((SELECT ',' + c3.name \
-                FROM sys.index_columns ic3 \
-                JOIN sys.columns c3 ON ic3.object_id = c3.object_id AND ic3.column_id = c3.column_id \
-                WHERE ic3.object_id = i.object_id AND ic3.index_id = i.index_id AND ic3.is_included_column = 1 \
-                ORDER BY ic3.index_column_id \
-                FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 1, '') AS included_cols, \
-         {filter_definition}, \
-         ep.value AS index_comment \
+         {filter_definition}, ep.value AS index_comment \
          FROM sys.indexes i \
+         LEFT JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+         LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
          OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.major_id = i.object_id AND ep.minor_id = i.index_id AND ep.name = N'MS_Description' AND ep.class = 7) ep \
          WHERE i.object_id = {object_id} AND i.name IS NOT NULL \
-         ORDER BY i.name",
+         ORDER BY i.name, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id",
     )
 }
 
@@ -6852,7 +6866,7 @@ mod tests {
         let sql = sqlserver_indexes_sql("dbo", "DF_Rule");
 
         assert!(!sql.contains("STRING_AGG"));
-        assert!(sql.contains("FOR XML PATH"));
+        assert!(!sql.contains("FOR XML PATH"));
         assert!(sql.contains("OBJECT_ID(QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'DF_Rule'))"));
     }
 
@@ -6874,6 +6888,30 @@ mod tests {
             assert!(sql.contains("i.is_disabled = 0"));
             assert!(sql.contains("i.is_hypothetical = 0"));
         }
+    }
+
+    #[test]
+    fn sqlserver_indexes_sql_reads_key_sort_directions() {
+        for sql in [sqlserver_indexes_sql("dbo", "orders"), sqlserver_legacy_indexes_sql("dbo", "orders")] {
+            assert!(sql.contains("c.name AS column_name, ic.is_included_column, ic.is_descending_key"), "{sql}");
+            assert!(
+                sql.contains("ORDER BY i.name, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id"),
+                "{sql}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_index_columns_keep_delimiters_and_direction_alignment() {
+        let (keys, directions, included) = super::sqlserver_index_columns([
+            ("a,b", false, true),
+            ("tenant]", false, false),
+            ("extra,field", true, false),
+        ]);
+        assert_eq!(keys, ["a,b", "tenant]"]);
+        assert_eq!(directions, ["DESC", "ASC"]);
+        assert_eq!(included.unwrap(), ["extra,field"]);
+        assert!(super::sqlserver_index_columns([("id", false, true)]).2.is_none());
     }
 
     #[test]
@@ -7259,7 +7297,7 @@ mod tests {
 
         assert!(sql.contains("LOWER(o.name) LIKE LOWER('%temp%') ESCAPE '\\'"));
         assert!(sql.contains("LOWER(o.name) LIKE LOWER('%t%e%m%p%') ESCAPE '\\'"));
-        assert!(sql.contains("SELECT TOP (200)"));
+        assert!(sql.contains("SELECT TOP 200"));
     }
 
     #[test]
@@ -7285,7 +7323,7 @@ mod tests {
         let first_page = sqlserver_table_objects_sql("dbo", None, Some(1001), None);
         let next_page = sqlserver_table_objects_sql("dbo", None, Some(1001), Some(1000));
 
-        assert!(first_page.contains("SELECT TOP (1001)"));
+        assert!(first_page.contains("SELECT TOP 1001"));
         assert!(next_page.contains("__dbx_rn > 1000 AND __dbx_rn <= 2001"));
     }
 
@@ -7303,7 +7341,7 @@ mod tests {
 
         assert!(sql.contains("LOWER(o.name) LIKE LOWER('%sysu%') ESCAPE '\\'"));
         assert!(sql.contains("LOWER(o.name) LIKE LOWER('%s%y%s%u%') ESCAPE '\\'"));
-        assert!(sql.contains("SELECT TOP (200)"));
+        assert!(sql.contains("SELECT TOP 200"));
     }
 
     #[test]
@@ -7312,7 +7350,7 @@ mod tests {
 
         assert!(sql.contains("LOWER(o.name) LIKE LOWER('%u%') ESCAPE '\\'"));
         assert!(!sql.contains(" OR LOWER(o.name) LIKE"));
-        assert!(sql.contains("SELECT TOP (200)"));
+        assert!(sql.contains("SELECT TOP 200"));
     }
 
     #[test]
@@ -7335,7 +7373,7 @@ mod tests {
 
         let sql = sqlserver_completion_assistant_sql(&request, 100);
 
-        assert!(sql.contains("SELECT TOP (100)"));
+        assert!(sql.contains("SELECT TOP 100"));
         assert!(sql.contains("FROM sys.objects o"));
         assert!(sql.contains("o.type IN ('U','V')"));
         assert!(sql.contains("s.name = 'dbo'"));
@@ -8191,7 +8229,7 @@ mod tests {
         .unwrap();
 
         assert!(rewritten.sql.contains(
-            "FROM (SELECT TOP (100) PERCENT id, value FROM sys.extended_properties ORDER BY major_id) AS [dbx_unsafe_source]"
+            "FROM (SELECT TOP 100 PERCENT id, value FROM sys.extended_properties ORDER BY major_id) AS [dbx_unsafe_source]"
         ));
         assert!(!rewritten.sql.ends_with("ORDER BY [major_id]"));
 
@@ -8215,7 +8253,7 @@ mod tests {
         )
         .unwrap();
         assert!(rewritten.sql.contains("ORDER BY UPPER(id)"));
-        assert!(rewritten.sql.contains("SELECT TOP (100) PERCENT"));
+        assert!(rewritten.sql.contains("SELECT TOP 100 PERCENT"));
 
         // ORDER BY targeting a rewritten geometry column keeps the native
         // ordering inside the derived table rather than ordering by WKT.
@@ -8238,14 +8276,14 @@ mod tests {
         )
         .unwrap();
         assert!(rewritten.sql.contains("ORDER BY polygon"));
-        assert!(rewritten.sql.contains("SELECT TOP (100) PERCENT"));
+        assert!(rewritten.sql.contains("SELECT TOP 100 PERCENT"));
     }
 
     #[test]
     fn sqlserver_skips_top_percent_when_inner_order_by_carries_offset_fetch() {
         // TOP cannot combine with OFFSET/FETCH in the same query scope, and the
         // OFFSET/FETCH tail already makes ORDER BY legal inside the derived
-        // table, so the inner fallback must not inject TOP (100) PERCENT.
+        // table, so the inner fallback must not inject TOP 100 PERCENT.
         let rewritten = build_sqlserver_unsafe_type_query(
             "SELECT id, value FROM sys.extended_properties ORDER BY major_id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY",
             &[
@@ -8268,7 +8306,16 @@ mod tests {
         assert!(rewritten.sql.contains(
             "FROM (SELECT id, value FROM sys.extended_properties ORDER BY major_id OFFSET 10 ROWS FETCH NEXT 5 ROWS ONLY) AS [dbx_unsafe_source]"
         ));
-        assert!(!rewritten.sql.contains("TOP (100) PERCENT"));
+        assert!(!rewritten.sql.contains("TOP 100 PERCENT"));
+    }
+
+    #[test]
+    fn sqlserver_top_percent_separates_adjacent_projection_tokens() {
+        assert_eq!(super::add_sqlserver_top_percent("SELECT.5"), "SELECT TOP 100 PERCENT .5");
+        assert_eq!(
+            super::add_sqlserver_top_percent("SELECT DISTINCT[id] FROM t"),
+            "SELECT DISTINCT TOP 100 PERCENT [id] FROM t"
+        );
     }
 
     #[test]
@@ -8296,8 +8343,8 @@ mod tests {
 
         assert!(rewritten
             .sql
-            .contains("SELECT DISTINCT TOP (100) PERCENT id, value FROM sys.extended_properties ORDER BY major_id"));
-        assert!(!rewritten.sql.contains("TOP (100) PERCENT DISTINCT"));
+            .contains("SELECT DISTINCT TOP 100 PERCENT id, value FROM sys.extended_properties ORDER BY major_id"));
+        assert!(!rewritten.sql.contains("TOP 100 PERCENT DISTINCT"));
 
         let rewritten_all = build_sqlserver_unsafe_type_query(
             "SELECT ALL id, value FROM sys.extended_properties ORDER BY major_id",
@@ -8318,7 +8365,7 @@ mod tests {
         )
         .unwrap();
 
-        assert!(rewritten_all.sql.contains("SELECT ALL TOP (100) PERCENT id, value FROM sys.extended_properties"));
+        assert!(rewritten_all.sql.contains("SELECT ALL TOP 100 PERCENT id, value FROM sys.extended_properties"));
     }
 
     #[test]
@@ -8346,7 +8393,7 @@ mod tests {
         .unwrap();
 
         assert!(rewritten.sql.contains(
-            "FROM (SELECT TOP (100) PERCENT id, value\nFROM sys.extended_properties -- keep source comment\nORDER BY major_id\n) AS [dbx_unsafe_source]"
+            "FROM (SELECT TOP 100 PERCENT id, value\nFROM sys.extended_properties -- keep source comment\nORDER BY major_id\n) AS [dbx_unsafe_source]"
         ));
         assert!(!rewritten.sql.contains("-- keep source comment ORDER BY"));
     }
@@ -8440,8 +8487,8 @@ mod tests {
     fn sqlserver_result_type_probe_keeps_modern_and_legacy_paths_in_one_round_trip() {
         assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("sys.dm_exec_describe_first_result_set"));
         assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("##dbx_result_type_probe_"));
-        assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("SELECT TOP (0) * INTO"));
-        assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("CAST(@P4 AS nvarchar(max)) + N'SELECT TOP (0) * INTO"));
+        assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("SELECT TOP 0 * INTO"));
+        assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("CAST(@P4 AS nvarchar(max)) + N'SELECT TOP 0 * INTO"));
         assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("N' FROM ' + @P3"));
         assert!(SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("FROM tempdb.sys.columns"));
         assert!(!SQLSERVER_RESULT_TYPE_PROBE_SQL.contains("FMTONLY"));

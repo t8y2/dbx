@@ -544,6 +544,13 @@ test("path filtering and the planner use the exact test merge first parent", () 
   assert.doesNotMatch(changes, /steps\.filter\.outputs\.windows_win7_bundle|github\.event\.pull_request\.base\.sha|WIN7_CURRENT/);
 });
 
+test("the Win7 browser release disables LLVM LTO and limits build concurrency", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const browser = job("build-windows-7-static-browser", release);
+  assert.match(browser, /^      CARGO_PROFILE_RELEASE_LTO: "off"$/m);
+  assert.match(browser, /^      CARGO_BUILD_JOBS: "1"$/m);
+});
+
 test("legacy Windows builds keep the 8 MiB main-thread stack", () => {
   const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const sqlServerUserTest = readFileSync(new URL("../workflows/sqlserver2000-windows-user-test.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");

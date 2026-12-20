@@ -1259,7 +1259,7 @@ func TestListConstraintsDisabledUniqueWithoutIndexMaintainsCompleteMetadata(t *t
 	}
 }
 
-func TestListConstraintsExcludesGeneratedNotNullChecksButKeepsRealChecks(t *testing.T) {
+func TestListConstraintsReportsGeneratedNotNullChecksAsNotNull(t *testing.T) {
 	const schema = "HR"
 	const table = "ORDERS"
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -1283,15 +1283,62 @@ func TestListConstraintsExcludesGeneratedNotNullChecksButKeepsRealChecks(t *test
 		t.Fatal(err)
 	}
 	for i := range got {
+		if got[i].OracleMetadata == nil || got[i].OracleMetadata.ConstraintType == nil {
+			t.Fatalf("constraint %q lost its Oracle metadata: %#v", got[i].Name, got[i])
+		}
+	}
+	if got[0].OracleMetadata.ConstraintType == nil || *got[0].OracleMetadata.ConstraintType != "C" {
+		t.Fatalf("NOT NULL constraint must keep its raw oracle constraint type C: %#v", got[0].OracleMetadata)
+	}
+	for i := range got {
 		got[i].OracleMetadata = nil // These assertions preserve the legacy display contract.
 	}
 	want := []constraintInfo{
+		{Name: "SYS_C008648", ConstraintType: "NOT NULL", Definition: `"ORDER_CODE" IS NOT NULL`, Columns: []string{"ORDER_CODE"}, RefColumns: []string{}, Enabled: true, Valid: true},
 		{Name: "SYS_C008649", ConstraintType: "CHECK", Definition: `"OPTIONAL_CODE" IS NOT NULL`, Columns: []string{"OPTIONAL_CODE"}, RefColumns: []string{}, Enabled: true, Valid: true},
 		{Name: "CK_REQUIRED_CODE", ConstraintType: "CHECK", Definition: `"REQUIRED_CODE" IS NOT NULL`, Columns: []string{"REQUIRED_CODE"}, RefColumns: []string{}, Enabled: true, Valid: true},
 		{Name: "CK_ORDERS_AMOUNT", ConstraintType: "CHECK", Definition: "AMOUNT > 0", Columns: []string{}, RefColumns: []string{}, Enabled: true, Valid: true},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("listConstraints() = %#v, want %#v (system-generated NOT NULL check must be excluded, real CHECK must survive)", got, want)
+		t.Fatalf("listConstraints() = %#v, want %#v (system-generated NOT NULL check must be reported as NOT NULL, real CHECK must survive)", got, want)
+	}
+	if scripted.next != len(scripted.steps) {
+		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestListConstraintsOnlyReportsConfirmedSystemNotNullChecksAsNotNull(t *testing.T) {
+	const schema = "HR"
+	const table = "ORDERS"
+	rows := [][]driver.Value{
+		{"SYS_C1", "C", `"Required""Id" IS NOT NULL`, "GENERATED NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+		{"SYS_C2", "C", `"Required""Id" > 0`, "GENERATED NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+		{"SYS_C3", "C", `"Other" IS NOT NULL`, "GENERATED NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+		{"SYS_C4", "C", `"Required""Id" IS NOT NULL`, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, `Required"Id`, int64(1), "N"},
+	}
+	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "SEARCH_CONDITION", "GENERATED", "STATUS", "DEFERRABLE", "DEFERRED", "VALIDATED", "RELY", "INDEX_OWNER", "INDEX_NAME", "COLUMN_NAME", "POSITION", "NULLABLE"},
+			rows:          rows,
+		},
+	})
+	s := newServer()
+	s.db = db
+
+	got, err := s.listConstraints(schema, table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"SYS_C1": "NOT NULL", "SYS_C2": "CHECK", "SYS_C3": "CHECK", "SYS_C4": "CHECK"}
+	if len(got) != len(want) {
+		t.Fatalf("listConstraints() returned %d constraints, want %d: %#v", len(got), len(want), got)
+	}
+	for _, item := range got {
+		if want[item.Name] != item.ConstraintType {
+			t.Fatalf("constraint %q type = %q, want %q", item.Name, item.ConstraintType, want[item.Name])
+		}
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)

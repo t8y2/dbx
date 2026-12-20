@@ -1,3 +1,4 @@
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
 import { createQueryRequestTiming } from "@/lib/queryRequestTiming";
@@ -64,7 +65,7 @@ import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type Hidden
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
-import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
+import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
   evaluateMongoWriteSafety,
@@ -171,7 +172,7 @@ import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useExportTracker } from "@/composables/useExportTracker";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import { recordQueryCancellationLatency, resourceLifecycleDiagnostics } from "@/lib/diagnostics/resourceLifecycleDiagnostics";
-import { appendDebugLog } from "@/lib/backend/debugLog";
+import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { BackendErrorException, formatError, isManualTransactionSessionExpired, isUnsupportedManualTransactionMethod, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
 import {
   createSavedSqlEditorFoldSnapshot,
@@ -1117,7 +1118,7 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
 }
 
 let saveTabsQueue = Promise.resolve();
-const closedDraftRecoveryPaths = new WeakMap<ClosedTabHistoryEntry, string>();
+const writeRecoveryFiles = createSqlRecoveryWriter();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistGeneration = 0;
 /** Monotonic id for content-search jump requests; lets repeated clicks on the same result re-trigger the editor reveal. */
@@ -1152,17 +1153,11 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
     .then(async () => {
       // Keep recovery files and their workspace snapshot in the same save order.
       // A later reopen must not be overwritten by an earlier close still spilling SQL.
-      await Promise.all(
-        spills.map(async (spill) => {
-          const draft = draftById.get(spill.tabId);
-          const cachedPath = draft && closedDraftRecoveryPaths.get(draft);
-          const path = cachedPath ?? (await writeOpenTabSqlRecovery(spill.tabId, spill.sql));
-          if (!path) return;
-          if (draft) closedDraftRecoveryPaths.set(draft, path);
-          const saved = savedTabs.find((candidate) => candidate.id === spill.tabId);
-          if (saved) saved.sqlRecoveryPath = path;
-        }),
-      );
+      const paths = await writeRecoveryFiles(spills);
+      for (const saved of savedTabs) {
+        const path = paths.get(saved.id);
+        if (path) saved.sqlRecoveryPath = path;
+      }
       if (isTauriRuntime()) await saveWorkspaceWindow(payload);
       if (!isTauriRuntime() || !isDetachedTabWindow()) await api.saveOpenTabsState(payload);
     });
@@ -1937,6 +1932,22 @@ export const useQueryStore = defineStore("query", () => {
   const MAX_CACHED_RESULTS = 5;
   const MAX_CACHED_RESULT_BYTES = 128 * 1024 * 1024;
 
+  // Two frame callbacks bracket a rendering opportunity. Keep only scalar
+  // identifiers in the callback, never the rows or the execution closure.
+  function traceResultFrame(id: string, generation: string | undefined, traceId: string, assignedAt: number) {
+    if (typeof requestAnimationFrame !== "function" || typeof document === "undefined" || document.hidden || !isDebugLoggingEnabled()) return;
+    const visible = () => !document.hidden && groups.value.some((group) => group.activeTabId === id) && tabs.value.find((item) => item.id === id)?.resultViewGeneration === generation;
+    if (!visible()) return;
+    const start = performance.now();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!visible()) return;
+        const frameDelayMs = performance.now() - start;
+        queryExecutionLog("debug", "result:next-frame", { traceId, frameDelayMs, elapsed: assignedAt + frameDelayMs });
+      }),
+    );
+  }
+
   function queryExecutionLog(level: "debug" | "info" | "warn" | "error", event: string, details: Record<string, unknown>) {
     appendDebugLog(level, `[DBX][executeTabSql:${event}]`, details);
   }
@@ -2292,8 +2303,12 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function clearResultRunPayload(run: NonNullable<QueryTab["resultRuns"]>[number], options: { evicted?: boolean } = {}) {
-    if (run.result) releaseResultObjectPayload(run.result);
-    for (const result of run.results ?? []) releaseResultObjectPayload(result);
+    // Eviction drops this owner's references. Other runs and the displayed
+    // page can still share individual results even with different arrays.
+    if (!options.evicted) {
+      if (run.result) releaseResultObjectPayload(run.result);
+      for (const result of run.results ?? []) releaseResultObjectPayload(result);
+    }
     run.result = undefined;
     run.results = undefined;
     run.resultLocalSortOriginalRows = undefined;
@@ -2390,6 +2405,8 @@ export const useQueryStore = defineStore("query", () => {
 
     const snapshot = await readTabResultSnapshot(cacheKey);
     if (isCurrent && !isCurrent()) return undefined;
+    if (findExecutionTab(tab.id) !== tab || !tab.resultRuns?.includes(run) || (run.resultCacheKey ?? tab.resultCacheKey) !== cacheKey) return undefined;
+    if (resultRunHasPayload(run)) return run;
     const snapshotRun = snapshot?.resultRuns?.find((item) => item.id === runId);
     if (!snapshotRun) return run;
 
@@ -2680,21 +2697,22 @@ export const useQueryStore = defineStore("query", () => {
     );
   }
 
-  function evictInactiveResultRunPayloads(tab: QueryTab) {
-    const activeRunId = tab.activeResultRunId;
-    if (!activeRunId || !tab.resultRuns?.length) return;
+  const evictingRuns = new WeakSet<NonNullable<QueryTab["resultRuns"]>[number]>();
 
+  function evictInactiveResultRunPayloads(tab: QueryTab) {
+    if (!tab.activeResultRunId || !tab.resultRuns?.length) return;
     for (const run of tab.resultRuns) {
-      if (run.id === activeRunId || !resultRunHasPayload(run)) continue;
-      const runId = run.id;
+      if (run.id === tab.activeResultRunId || !resultRunHasPayload(run) || evictingRuns.has(run)) continue;
+      const { result, results, resultGridRevision, resultViewGeneration } = run;
+      const stillInactive = () => tab.resultRuns?.includes(run) && run.id !== tab.activeResultRunId && run.result === result && run.results === results && run.resultGridRevision === resultGridRevision && run.resultViewGeneration === resultViewGeneration;
+      evictingRuns.add(run);
       void closeResultRunSession(tab, run)
-        .then(() => persistResultRun(tab, run))
+        .then(() => stillInactive() && persistResultRun(tab, run))
         .then((cached) => {
-          const currentRun = tab.resultRuns?.find((item) => item.id === runId);
-          if (!cached || !currentRun || currentRun.id === tab.activeResultRunId || !resultRunHasPayload(currentRun)) return;
-          if (tab.result === currentRun.result || (currentRun.results && tab.results === currentRun.results)) return;
-          clearResultRunPayload(currentRun, { evicted: true });
-        });
+          if (cached && stillInactive()) clearResultRunPayload(run, { evicted: true });
+        })
+        .catch((error) => console.warn("[DBX][result-run:evict:error]", error))
+        .finally(() => evictingRuns.delete(run));
     }
   }
 
@@ -3004,13 +3022,41 @@ export const useQueryStore = defineStore("query", () => {
     return !!snapshot.result || !!snapshot.results?.length || !!snapshot.resultRuns?.some(resultRunHasPayload);
   }
 
-  async function evictCachedResult(tab: QueryTab) {
-    await closeResultSession(tab);
-    const cacheKey = tabResultCacheKey(tab.id);
-    const cached = await writeTabResultSnapshot(cacheKey, buildTabResultSnapshot(tab), tab.connectionId);
-    tab.resultCacheKey = cached ? cacheKey : undefined;
-    tab.resultCacheState = cached ? "disk" : "missing";
-    clearResultPayload(tab, { evicted: true });
+  function mayEvictResult(tab: QueryTab) {
+    return tab.id !== activeTabId.value && !groups.value.some((group) => group.activeTabId === tab.id) && !tab.isExecuting && !tab.isCancelling && !tab.isExplaining && !tab.hasPendingDataEditorDraft && !tab.pendingDataChangeCount && !!(tab.result || tab.results);
+  }
+
+  function resultEvictionCandidate(tab: QueryTab) {
+    const { result, results, resultViewGeneration, resultGridRevision, activeResultRunId, resultRuns, resultAccessedAt } = tab;
+    // The tab may be reactivated, edited, rerun, moved or closed at either
+    // await (or while an earlier candidate is being written).
+    const current = () =>
+      tabs.value.includes(tab) &&
+      mayEvictResult(tab) &&
+      tab.result === result &&
+      tab.results === results &&
+      tab.resultViewGeneration === resultViewGeneration &&
+      tab.resultGridRevision === resultGridRevision &&
+      tab.activeResultRunId === activeResultRunId &&
+      tab.resultRuns === resultRuns &&
+      tab.resultAccessedAt === resultAccessedAt;
+    return async () => {
+      if (!current()) return;
+      await closeResultSession(tab);
+      if (!current()) return;
+      const cacheKey = tabResultCacheKey(tab.id);
+      const cached = await writeTabResultSnapshot(cacheKey, buildTabResultSnapshot(tab), tab.connectionId);
+      if (!current()) return;
+      tab.resultCacheKey = cached ? cacheKey : undefined;
+      tab.resultCacheState = cached ? "disk" : "missing";
+      // The active run normally aliases the displayed rows. Drop its strong
+      // references only once the complete tab snapshot is recoverable.
+      const run = resultRuns?.find((item) => item.id === activeResultRunId);
+      if (cached && run && run.result === result && run.results === results) {
+        clearResultRunPayload(run, { evicted: true });
+      }
+      clearResultPayload(tab, { evicted: true });
+    };
   }
 
   function applyRestoredOpenTabs(restored: { tabs: QueryTab[]; activeTabId: string | null; workspace?: unknown }) {
@@ -3255,7 +3301,6 @@ export const useQueryStore = defineStore("query", () => {
       connectionId: t.connectionId,
       database: t.database,
       schema: t.schema,
-      sql: t.sql,
       editorViewport: t.editorViewport,
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
@@ -3321,23 +3366,23 @@ export const useQueryStore = defineStore("query", () => {
   );
 
   const storePersistGeneration = ++persistGeneration;
-  watch(
-    [_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts],
-    () => {
-      if (storePersistGeneration !== persistGeneration) return;
-      if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
-      if (persistTimer) clearTimeout(persistTimer);
-      persistTimer = setTimeout(() => {
-        if (isDetachedWindow()) {
-          void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
-        } else {
-          void saveWorkspaceTabs().catch(() => {});
-        }
-        persistTimer = null;
-      }, 300);
-    },
-    { flush: "post", deep: true },
-  );
+  function scheduleTabPersistence() {
+    if (storePersistGeneration !== persistGeneration) return;
+    if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      if (isDetachedWindow()) {
+        void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
+      } else {
+        void saveWorkspaceTabs().catch(() => {});
+      }
+      persistTimer = null;
+    }, 300);
+  }
+  // A text edit should only track the SQL strings. Traversing nested metadata
+  // for every open tab belongs to metadata changes, not to each keystroke.
+  watch(() => tabs.value.map((tab) => tab.sql), scheduleTabPersistence, { flush: "post" });
+  watch([_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts], scheduleTabPersistence, { flush: "post", deep: true });
 
   // Group invariants are maintained by the atomic store operations themselves
   // (registerOpenTab / activateTab / split / move / close); there is
@@ -7188,8 +7233,9 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab || tab.mode !== "query") return;
     if (!tab.savedSqlId && (tab.ddlViewer || tab.objectSource || tab.externalSqlPath)) return;
-    if (savedSqlFoldDocument(tab.sql) !== document) return;
     const previous = tab.editorFolds?.ranges ?? [];
+    if (!previous.length && !folds.length) return;
+    if (savedSqlFoldDocument(tab.sql) !== document) return;
     if (previous.length === folds.length && previous.every((range, index) => range.from === folds[index].from && range.to === folds[index].to)) return;
     tab.editorFolds = createSavedSqlEditorFoldSnapshot(document, folds);
     queueSavedSqlEditorPositionPersist(tab);
@@ -11049,6 +11095,7 @@ export const useQueryStore = defineStore("query", () => {
             preserveTotalRowCountDuringExecution: options?.preserveTotalRowCountDuringExecution,
           });
         }
+        traceResultFrame(id, current.resultViewGeneration, traceId, performance.now() - startedAt);
         queryExecutionLog("info", "result:assigned", {
           traceId,
           activeResultIndex: current.activeResultIndex,
@@ -11963,22 +12010,26 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   async function trimResultCache() {
-    const inactive = tabs.value.filter((t) => t.id !== activeTabId.value && (t.result || t.results));
+    const inactive = tabs.value.filter(mayEvictResult);
     const evictionIds = new Set(
       selectInactiveResultEvictions(
         inactive.map((tab) => ({
           id: tab.id,
-          estimatedBytes: tab.resultEstimatedBytes ?? estimateQueryResultsBytes(tab.result, tab.results),
+          estimatedBytes: (tab.resultEstimatedBytes ??= estimateQueryResultsBytes(tab.result, tab.results)),
           accessedAt: tab.resultAccessedAt ?? 0,
         })),
         MAX_CACHED_RESULT_BYTES,
         MAX_CACHED_RESULTS,
       ),
     );
-    const toEvict = inactive.filter((tab) => evictionIds.has(tab.id));
-    if (toEvict.length > 0) {
-      await Promise.all(toEvict.map((t) => evictCachedResult(t)));
-    }
+    // Bound peak memory to one snapshot and its encoded payload at a time.
+    // Consume closures as we go: each captures the original row references
+    // for the stale-write check and must not keep earlier evictions alive.
+    const candidates = inactive
+      .filter((tab) => evictionIds.has(tab.id))
+      .reverse()
+      .map(resultEvictionCandidate);
+    while (candidates.length) await candidates.pop()!();
   }
 
   function scheduleResultCacheTrim() {
@@ -12168,11 +12219,21 @@ export const useQueryStore = defineStore("query", () => {
   async function reloadEvictedTab(id: string, { reexecuteOnMissing = false }: { reexecuteOnMissing?: boolean } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || !tab.resultEvicted) return;
+    if (tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount) return;
     if (tab.resultCacheKey) {
-      const restored = restoreCachedResultPayload(tab, await readTabResultSnapshot(tab.resultCacheKey));
+      const { resultCacheKey, resultViewGeneration, result, results } = tab;
+      const snapshot = await readTabResultSnapshot(resultCacheKey);
+      if (!tabs.value.includes(tab) || !tab.resultEvicted || tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.resultCacheKey !== resultCacheKey || tab.resultViewGeneration !== resultViewGeneration || tab.result !== result || tab.results !== results) return;
+      const restored = restoreCachedResultPayload(tab, snapshot);
       if (restored) return;
       tab.resultCacheState = "missing";
       if (!reexecuteOnMissing) return;
+    }
+    // A failed cache write has no key. Activating it must not silently
+    // re-execute arbitrary SQL; the unavailable-result UI offers an explicit retry.
+    if (tab.mode === "query" && !reexecuteOnMissing) {
+      tab.resultCacheState = "missing";
+      return;
     }
     tab.resultEvicted = false;
     const sql = tab.lastExecutedSql ?? tab.sql;
@@ -12789,7 +12850,7 @@ export const useQueryStore = defineStore("query", () => {
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
         csvWithoutBom: settings.csvWithoutBom,
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         clientSessionId,
         ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
@@ -12840,7 +12901,7 @@ export const useQueryStore = defineStore("query", () => {
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
       csvWithoutBom: settings.csvWithoutBom,
-      csvQuoteMode: settings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
       nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),

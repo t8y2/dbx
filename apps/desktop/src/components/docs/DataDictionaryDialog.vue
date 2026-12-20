@@ -51,7 +51,7 @@ const props = defineProps<{
 }>();
 
 const open = defineModel<boolean>("open", { default: false });
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const connectionStore = useConnectionStore();
 const { toast } = useToast();
 
@@ -347,6 +347,14 @@ async function exportDictionary(): Promise<void> {
       layout: { ...layout.value },
       labels: labels(),
       databaseType: dbType.value,
+      html:
+        format === "html"
+          ? {
+              lang: locale.value,
+              backToContents: t("dataDictionary.contentsHeading"),
+              catalogLabels: { PROCEDURE: t("tree.procedures"), FUNCTION: t("tree.functions"), TRIGGER: t("tree.triggers") },
+            }
+          : undefined,
       outputPath: path,
       format,
       overwrite: overwrite.value,

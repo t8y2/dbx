@@ -11,6 +11,7 @@ export const DICTIONARY_EXPORT_FORMATS = {
   pdf: { label: "PDF", mimeType: "application/pdf" },
   md: { label: "Markdown", mimeType: "text/markdown;charset=utf-8" },
   xlsx: { label: "Excel (.xlsx)", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+  html: { label: "HTML (.html)", mimeType: "text/html;charset=utf-8" },
 } as const;
 export type DictionaryExportFormat = keyof typeof DICTIONARY_EXPORT_FORMATS;
 
@@ -169,7 +170,7 @@ export function appendTimestampToFileName(path: string, now = new Date()): strin
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
   const base = slash >= 0 ? path.slice(slash + 1) : path;
-  const extension = /\.(?:pdf|md|xlsx)$/i.exec(base);
+  const extension = /\.(?:pdf|md|xlsx|html)$/i.exec(base);
   const stem = extension ? base.slice(0, extension.index) : base;
   const ext = extension?.[0] ?? ".pdf";
   if (/_\d{14}$/.test(stem)) return `${dir}${stem}${ext}`;

@@ -1,4 +1,5 @@
 import type { AiConfig } from "@/types/ai";
+import { getAiProviderPreset } from "@/stores/settingsStore";
 
 const CLI_PROVIDERS = new Set<AiConfig["provider"]>(["codex-cli", "claude-code-cli", "opencode-cli", "pi-agent-cli", "cursor-cli", "grok-cli", "codebuddy-cli", "qoder-cli"]);
 
@@ -15,8 +16,16 @@ export function isCliProvider(provider: AiConfig["provider"] | undefined): boole
   return !!provider && CLI_PROVIDERS.has(provider);
 }
 
+export function isAiConfigMissingRequiredApiKey(apiKey: string | undefined, requiresApiKey: boolean): boolean {
+  return requiresApiKey && !apiKey?.trim();
+}
+
+export function getAiConfigRequiresApiKey(provider: AiConfig["provider"], endpoint: string): boolean {
+  return getAiProviderPreset(provider, endpoint).requiresApiKey;
+}
+
 export function isAiConfigModelCandidate(config: AiConfig, requiresApiKey: boolean, supportsCliProviders = true): boolean {
   // CLI providers resolve their model and credentials externally, so keep the existing eligibility bypass.
   if (CLI_PROVIDERS.has(config.provider)) return supportsCliProviders;
-  return !!config.endpoint?.trim() && (!requiresApiKey || !!config.apiKey?.trim());
+  return !!config.endpoint?.trim() && !isAiConfigMissingRequiredApiKey(config.apiKey, requiresApiKey);
 }

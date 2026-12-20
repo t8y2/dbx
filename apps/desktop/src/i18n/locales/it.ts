@@ -4600,6 +4600,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Inserisci valore di intensità",
     effortUnsupported: "Questo modello non supporta un'intensità configurabile",
     configNameEmpty: "Il nome della configurazione non può essere vuoto",
+    apiKeyRequired: "Questo provider richiede una API Key. Per un endpoint self-hosted senza autenticazione, scegli OpenAI Compatible.",
     configNameExists: "Il nome della configurazione '{name}' esiste già",
     ccSwitchProvider: "Importazione configurazioni AI",
     ccSwitchProviderDescription: "Importa le configurazioni AI da CC-SWITCH o Magpie in DBX.",

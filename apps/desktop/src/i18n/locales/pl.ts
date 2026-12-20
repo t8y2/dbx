@@ -3935,6 +3935,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Wprowadź wartość wysiłku",
     effortUnsupported: "Ten model nie obsługuje regulacji poziomu wysiłku",
     configNameEmpty: "Nazwa konfiguracji nie może być pusta",
+    apiKeyRequired: "Ten dostawca wymaga klucza API Key. W przypadku samodzielnie hostowanego endpointu bez uwierzytelniania wybierz OpenAI Compatible.",
     configNameExists: "Konfiguracja o nazwie „{name}” już istnieje",
     deepLinkInvalid: "Nie można otworzyć odnośnika konfiguracji AI: {message}",
     deepLinkClipboardTitle: "Importuj klucz API",

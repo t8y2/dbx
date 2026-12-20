@@ -3565,6 +3565,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Səy dəyərini daxil edin",
     effortUnsupported: "Bu model tənzimlənən səy səviyyəsini dəstəkləmir",
     configNameEmpty: "Konfiqurasiya adı boş ola bilməz",
+    apiKeyRequired: "Bu provayder üçün API Key tələb olunur. Kimlik doğrulaması olmayan öz hostlu endpoint üçün OpenAI Compatible seçin.",
     configNameExists: "'{name}' adlı konfiqurasiya artıq mövcuddur",
     deepLinkInvalid: "AI konfiqurasiya keçidini açmaq mümkün deyil: {message}",
     deepLinkClipboardTitle: "API açarını idxal et",

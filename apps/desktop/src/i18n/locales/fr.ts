@@ -4674,6 +4674,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Saisissez la valeur d'effort",
     effortUnsupported: "Ce modèle ne prend pas en charge un effort configurable",
     configNameEmpty: "Le nom de la configuration ne peut pas être vide",
+    apiKeyRequired: "Ce fournisseur nécessite une API Key. Pour un point de terminaison auto-hébergé sans authentification, choisissez OpenAI Compatible.",
     configNameExists: "Le nom de configuration '{name}' existe déjà",
     deepLinkInvalid: "Impossible d'ouvrir le lien de configuration de l'IA : {message}",
     deepLinkClipboardTitle: "Importer la clé d'API",

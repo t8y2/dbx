@@ -4580,6 +4580,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "輸入推理強度",
     effortUnsupported: "此模型不支援設定推理強度",
     configNameEmpty: "設定名稱不能為空",
+    apiKeyRequired: "此提供者需要填寫 API Key。若使用無需驗證的自建服務，請改選 OpenAI Compatible。",
     configNameExists: "設定名稱 '{name}' 已存在",
     ccSwitchProvider: "AI 設定匯入",
     ccSwitchProviderDescription: "可分別從 CC-SWITCH 或 Magpie 將 AI 設定匯入 DBX。",

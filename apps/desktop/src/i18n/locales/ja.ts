@@ -4933,6 +4933,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "推論強度を入力",
     effortUnsupported: "このモデルでは推論強度を設定できません",
     configNameEmpty: "設定名を入力してください",
+    apiKeyRequired: "このプロバイダーには API Key が必要です。認証なしのセルフホストエンドポイントでは OpenAI Compatible を選択してください。",
     configNameExists: "設定名 '{name}' は既に存在します",
     ccSwitchProvider: "AI 設定のインポート",
     ccSwitchProviderDescription: "CC-SWITCH または Magpie から DBX に AI 設定をインポートします。",

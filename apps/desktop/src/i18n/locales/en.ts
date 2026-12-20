@@ -5060,6 +5060,7 @@ export default {
     customEffortPlaceholder: "Enter effort value",
     effortUnsupported: "This model does not support configurable effort",
     configNameEmpty: "Config name cannot be empty",
+    apiKeyRequired: "This provider requires an API Key. For a self-hosted endpoint without authentication, choose OpenAI Compatible.",
     configNameExists: "Config name '{name}' already exists",
     deepLinkInvalid: "Unable to open AI configuration link: {message}",
     deepLinkClipboardTitle: "Import API Key",

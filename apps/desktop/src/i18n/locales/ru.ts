@@ -4766,6 +4766,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Введите значение усилия",
     effortUnsupported: "Эта модель не поддерживает настройку усилий",
     configNameEmpty: "Название конфигурации не может быть пустым",
+    apiKeyRequired: "Этому провайдеру требуется API Key. Для локально размещённого эндпоинта без аутентификации выберите OpenAI Compatible.",
     configNameExists: "Конфигурация с именем '{name}' уже существует",
     deepLinkInvalid: "Не удалось открыть ссылку конфигурации ИИ: {message}",
     deepLinkClipboardTitle: "Импорт ключа API",

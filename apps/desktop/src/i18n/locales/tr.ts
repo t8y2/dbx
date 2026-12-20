@@ -3542,6 +3542,7 @@ export default withEnglishFallback({
     customEffortPlaceholder: "Çaba değerini girin",
     effortUnsupported: "Bu model yapılandırılabilir çabayı desteklemiyor",
     configNameEmpty: "Yapılandırma adı boş olamaz",
+    apiKeyRequired: "Bu sağlayıcı bir API Key gerektirir. Kimlik doğrulaması olmayan kendi barındırdığınız bir endpoint için OpenAI Compatible seçin.",
     configNameExists: "'{name}' adlı yapılandırma zaten var",
     deepLinkInvalid: "Yapay zekâ yapılandırma bağlantısı açılamadı: {message}",
     deepLinkClipboardTitle: "API Anahtarını İçe Aktar",

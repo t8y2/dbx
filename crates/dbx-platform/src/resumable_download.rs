@@ -12,7 +12,7 @@
 //! to verify the release signature on the assembled bytes before trusting them.
 
 use crate::fs_retry::{retry_transient_lock, TRANSIENT_LOCK_RETRY_DELAYS};
-use reqwest::header::{HeaderMap, ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
+use reqwest::header::{HeaderMap, ACCEPT_ENCODING, CONTENT_RANGE, DATE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -27,7 +27,8 @@ use tokio::{
     task::JoinSet,
 };
 
-const RESUME_SCHEMA_VERSION: u32 = 1;
+// Earlier states did not establish that Last-Modified was a strong validator.
+const RESUME_SCHEMA_VERSION: u32 = 2;
 const RESUME_STATE_FILE: &str = "state.json";
 const MAX_STATE_BYTES: u64 = 64 * 1024;
 const PART_ATTEMPTS: usize = 4;
@@ -152,11 +153,20 @@ fn parse_content_range(headers: &HeaderMap) -> Option<ContentRange> {
 
 fn strong_etag(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(ETAG)?.to_str().ok()?;
-    (!value.starts_with("W/")).then(|| value.to_string())
+    let opaque = value.strip_prefix('"')?.strip_suffix('"')?;
+    opaque.bytes().all(|byte| byte == b'!' || (b'#'..=b'~').contains(&byte)).then(|| value.to_string())
 }
 
 fn last_modified(headers: &HeaderMap) -> Option<String> {
-    headers.get(LAST_MODIFIED)?.to_str().ok().map(str::to_string)
+    // RFC 9110 §§8.8.2.2 and 13.1.5: never substitute a date for a weak
+    // entity tag. Allow a minute for skew between origin and intermediary clocks.
+    if headers.contains_key(ETAG) {
+        return None;
+    }
+    let modified = headers.get(LAST_MODIFIED)?.to_str().ok()?;
+    let date = httpdate::parse_http_date(headers.get(DATE)?.to_str().ok()?).ok()?;
+    let age = date.duration_since(httpdate::parse_http_date(modified).ok()?).ok()?;
+    (age >= Duration::from_secs(60)).then(|| modified.to_owned())
 }
 
 fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -337,9 +347,13 @@ fn load_resume_state(
         clear_resume_dir(resume_dir)?;
         return Ok(None);
     };
+    // Trying a fallback mirror while offline must not destroy the previous
+    // mirror's checkpoint. Only replace it once the new source responds.
+    if state.asset_key == resume_key && resume_url_identity(&state.url) != resume_url_identity(url) {
+        return Ok(None);
+    }
     let valid = state.schema_version == RESUME_SCHEMA_VERSION
         && state.asset_key == resume_key
-        && resume_url_identity(&state.url) == resume_url_identity(url)
         && state.chunk_size == chunk_size
         && state.chunk_size > 0
         && state.total > 0
@@ -482,6 +496,13 @@ async fn read_part_lengths_async(dir: &Path, state: &ResumeState) -> Result<Vec<
     tokio::task::spawn_blocking(move || read_part_lengths(&dir, &state))
         .await
         .map_err(|error| DownloadFailure::Fatal(format!("Failed to inspect update parts: {error}")))?
+}
+
+// Tokio file writes can still be pending after write_all. Publish progress
+// and observe offsets only once the write (including any error) has finished.
+async fn write_part_chunk(file: &mut (impl tokio::io::AsyncWrite + Unpin), chunk: &[u8]) -> std::io::Result<()> {
+    file.write_all(chunk).await?;
+    file.flush().await
 }
 
 async fn download_part(
@@ -640,7 +661,7 @@ async fn download_part(
             if received.saturating_add(chunk.len() as u64) > response_len {
                 return Err(DownloadFailure::Restart);
             }
-            file.write_all(&chunk).await.map_err(|error| {
+            write_part_chunk(&mut file, &chunk).await.map_err(|error| {
                 DownloadFailure::Fatal(format!("Failed to write update part ({}): {error}", part_path.display()))
             })?;
             received += chunk.len() as u64;
@@ -698,10 +719,11 @@ async fn execute_chunks(
     let semaphore = Arc::new(Semaphore::new(config.parallelism.max(1)));
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<u64>();
     let mut tasks = JoinSet::new();
+    let (stop_workers, worker_cancel) = watch::channel(false);
     for index in &pending {
         let progress = progress_tx.clone();
         let semaphore = Arc::clone(&semaphore);
-        let cancel = cancel.clone();
+        let cancel = worker_cancel.clone();
         let client = client.clone();
         let url = state.url.clone();
         let label = config.label.to_string();
@@ -723,8 +745,8 @@ async fn execute_chunks(
         tokio::select! {
             biased;
             _ = wait_canceled(&mut cancel) => {
-                tasks.abort_all();
-                return Err(DownloadFailure::Canceled);
+                failed = Some(DownloadFailure::Canceled);
+                break;
             }
             delta = progress_rx.recv(), if progress_open => {
                 match delta {
@@ -739,12 +761,10 @@ async fn execute_chunks(
                 match joined {
                     Some(Ok(Ok(()))) => completed += 1,
                     Some(Ok(Err(failure))) => {
-                        tasks.abort_all();
                         failed = Some(failure);
                         break;
                     }
                     Some(Err(error)) => {
-                        tasks.abort_all();
                         failed = Some(DownloadFailure::Fatal(format!(
                             "Update download task failed: {error}"
                         )));
@@ -761,6 +781,10 @@ async fn execute_chunks(
         }
     }
     if let Some(failure) = failed {
+        // Do not abort a worker in the middle of a file write. Cancel network
+        // waits, then let every writer finish before another attempt uses the directory.
+        stop_workers.send_replace(true);
+        while tasks.join_next().await.is_some() {}
         return Err(failure);
     }
     while let Ok(delta) = progress_rx.try_recv() {
@@ -839,6 +863,7 @@ pub async fn resumable_download_bytes(
         return Err(ResumableDownloadError::Other("Invalid update download configuration.".into()));
     }
     let mut restarted = false;
+    let mut request_full = false;
     loop {
         if is_canceled(&cancel) {
             return Err(ResumableDownloadError::Canceled);
@@ -891,10 +916,10 @@ pub async fn resumable_download_bytes(
         }
 
         let initial_range_end = config.chunk_size - 1;
-        let request = client
-            .get(config.url)
-            .header(RANGE, format!("bytes=0-{initial_range_end}"))
-            .header(ACCEPT_ENCODING, "identity");
+        let mut request = client.get(config.url).header(ACCEPT_ENCODING, "identity");
+        if !request_full {
+            request = request.header(RANGE, format!("bytes=0-{initial_range_end}"));
+        }
         let mut response = match wait_step(
             request.send(),
             &mut cancel,
@@ -919,10 +944,11 @@ pub async fn resumable_download_bytes(
         }
         if status == reqwest::StatusCode::OK {
             // Range is not supported (or was ignored). Keep the previous single-stream behavior.
+            let bytes = stream_full_response(response, &config, &mut cancel, &mut on_progress).await?;
             cleanup_after_success(config.resume_dir).await;
-            return stream_full_response(response, &config, &mut cancel, &mut on_progress).await;
+            return Ok(bytes);
         }
-        if status != reqwest::StatusCode::PARTIAL_CONTENT {
+        if request_full || status != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(ResumableDownloadError::Other(format!("Failed to download {}: HTTP {status}", config.label)));
         }
 
@@ -955,6 +981,12 @@ pub async fn resumable_download_bytes(
             strong_etag: strong_etag(response.headers()),
             last_modified: last_modified(response.headers()),
         };
+        // RFC 9110 §15.3.7.3: separate responses can only be combined
+        // with a shared strong validator, even within a single attempt.
+        if state.strong_etag.is_none() && state.last_modified.is_none() {
+            request_full = true;
+            continue;
+        }
         clear_resume_dir_async(config.resume_dir).await?;
         create_resume_dir_async(config.resume_dir).await?;
         write_state_async(config.resume_dir.to_path_buf(), state.clone()).await?;
@@ -987,7 +1019,7 @@ pub async fn resumable_download_bytes(
                     config.label
                 )));
             }
-            file.write_all(&chunk).await.map_err(|error| {
+            write_part_chunk(&mut file, &chunk).await.map_err(|error| {
                 ResumableDownloadError::Other(format!("Failed to write update part ({}): {error}", part_path.display()))
             })?;
             received += chunk.len() as u64;
@@ -1139,6 +1171,126 @@ mod tests {
         .into_bytes();
         response.extend_from_slice(payload);
         response
+    }
+
+    #[tokio::test]
+    async fn failed_mirror_probes_keep_the_original_checkpoint() {
+        let dir = temp_resume_dir("offline-mirrors");
+        fs::create_dir_all(&dir).unwrap();
+        let (url, original) = spawn_server(1, |_, request| {
+            assert_eq!(header_value(request, "range").as_deref(), Some("bytes=4-9"));
+            partial_response(b"0123456789", 4, 9, "\"v1\"")
+        });
+        let state = ResumeState {
+            schema_version: RESUME_SCHEMA_VERSION,
+            asset_key: "installer:stable:test".into(),
+            url: url.clone(),
+            total: 10,
+            chunk_size: 10,
+            chunk_count: 1,
+            strong_etag: Some("\"v1\"".into()),
+            last_modified: None,
+        };
+        write_state(&dir, &state).unwrap();
+        fs::write(dir.join("part-000000"), b"0123").unwrap();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, cancel_rx) = watch::channel(false);
+        for reply in [
+            b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nshort".as_slice(),
+        ] {
+            let (fallback, server) = spawn_server(1, move |_, _| reply.to_vec());
+            let result = resumable_download_bytes(
+                &client,
+                config(&fallback, &dir, &state.asset_key, 1024, 10),
+                cancel_rx.clone(),
+                |_, _| {},
+            )
+            .await;
+            assert!(result.is_err());
+            assert_eq!(server.join().unwrap().len(), 1);
+            assert_eq!(fs::read(dir.join("part-000000")).unwrap(), b"0123");
+        }
+        let bytes =
+            resumable_download_bytes(&client, config(&url, &dir, &state.asset_key, 1024, 10), cancel_rx, |_, _| {})
+                .await
+                .unwrap();
+        assert_eq!(original.join().unwrap().len(), 1);
+        assert_eq!(bytes, b"0123456789");
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn unvalidated_ranges_use_one_whole_response_even_when_the_length_does_not_change() {
+        for headers in [
+            "",
+            "ETag: malformed\r\n",
+            "Last-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nDate: Wed, 21 Oct 2015 07:28:00 GMT\r\n",
+            "ETag: W/\"v1\"\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nDate: Wed, 21 Oct 2015 08:28:00 GMT\r\n",
+        ] {
+            let dir = temp_resume_dir("no-validator");
+            let (url, server) = spawn_server(2, move |index, request| {
+                if index == 0 {
+                    return format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/8\r\n{headers}Content-Length: 4\r\nConnection: close\r\n\r\nAAAA").into_bytes();
+                }
+                assert!(header_value(request, "range").is_none());
+                assert!(header_value(request, "if-range").is_none());
+                full_response(b"BBBBBBBB", "\"v2\"")
+            });
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            let (_, cancel_rx) = watch::channel(false);
+            let bytes = resumable_download_bytes(
+                &client,
+                config(&url, &dir, "portable:stable:test", 1024, 4),
+                cancel_rx,
+                |_, _| {},
+            )
+            .await
+            .unwrap();
+            assert_eq!(server.join().unwrap().len(), 2);
+            assert_eq!(bytes, b"BBBBBBBB");
+            assert!(!dir.exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_strong_last_modified_date_still_allows_conditional_ranges() {
+        let dir = temp_resume_dir("date-validator");
+        let (url, server) = spawn_server(2, |index, request| {
+            if index == 1 {
+                assert_eq!(header_value(request, "if-range").as_deref(), Some("wed, 21 oct 2015 07:28:00 gmt"));
+            }
+            let (start, end) = parse_requested_range(request, 8);
+            format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/8\r\nDate: Wed, 21 Oct 2015 07:30:00 GMT\r\nLast-Modified: Wed, 21 Oct 2015 07:28:00 GMT\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{}", &"01234567"[start..=end]).into_bytes()
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (_, cancel_rx) = watch::channel(false);
+        let bytes = resumable_download_bytes(
+            &client,
+            config(&url, &dir, "installer:stable:test", 1024, 4),
+            cancel_rx,
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(server.join().unwrap().len(), 2);
+        assert_eq!(bytes, b"01234567");
+        assert!(!dir.exists());
+    }
+
+    #[tokio::test]
+    async fn part_writes_surface_flush_failures_before_reporting_progress() {
+        // The buffer accepts the bytes immediately, but flushing to the
+        // read-only file fails. An unchecked last write would look successful.
+        let path = temp_resume_dir("flush-error");
+        fs::write(&path, b"old").unwrap();
+        let file = tokio::fs::File::open(&path).await.unwrap();
+        let mut writer = tokio::io::BufWriter::new(file);
+        let result = super::write_part_chunk(&mut writer, b"new").await;
+        assert!(result.is_err());
+        drop(writer);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

@@ -1,3 +1,4 @@
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { nextTick } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -204,11 +205,7 @@ export function useSidebarDataOpenRuntime() {
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
       tab.resultSortMode = undefined;
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+      clearLegacySortBaseline(tab);
       tab.resultSortedSql = undefined;
       tab.resultPageSql = undefined;
       tab.resultPageLimit = undefined;

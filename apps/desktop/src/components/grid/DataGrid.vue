@@ -189,7 +189,7 @@ import {
   visibleTransposeRecordWindow,
   type TransposeScrollAlignment,
 } from "@/lib/dataGrid/dataGridTranspose";
-import { canApplyGridSelectionValue, canDeleteGridRowItem, canEditGridCellDetail, matchesRowStatusFilter, shouldShowQuickEntryDraftRow, type RowStatus, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
+import { canApplyGridSelectionValue, canDeleteGridRowItem, canEditGridCellDetail, shouldShowQuickEntryDraftRow, type RowStatus, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
 import { matchesResultClientFilter, type ResultClientFilter, type ResultClientFilterMode } from "@/lib/dataGrid/gridClientFilter";
 import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH, type CellValue } from "@/lib/dataGrid/cellValue";
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
@@ -465,7 +465,8 @@ import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
 import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { resolveGridFocusRestoreTarget, shouldRestoreDataGridFocusAfterEditCommit } from "@/lib/dataGrid/dataGridFocusRestore";
-import { buildOrderedGridRows, type GridInsertRowPosition, type GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
+import { buildGridDisplayRows, sourceRowStatus, type DisplayRowRef } from "@/lib/dataGrid/gridDisplayRows";
+import type { GridInsertRowPosition, GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
 import { formatQueryDuration } from "@/lib/format/duration";
 import {
   DATA_GRID_CONDITION_TOOLBAR_MIN_WIDTH,
@@ -5336,32 +5337,6 @@ interface RowItem {
   status: RowStatus;
 }
 
-type DisplayRowRef =
-  | {
-      id: number;
-      displayIndex: number;
-      sourceIndex: number;
-      isNew: false;
-      isDeleted: boolean;
-      status: RowStatus;
-    }
-  | {
-      id: number;
-      displayIndex: number;
-      newIndex: number;
-      isNew: true;
-      isDeleted: false;
-      status: RowStatus;
-    }
-  | {
-      id: number;
-      displayIndex: number;
-      isNew: false;
-      isDraft: true;
-      isDeleted: false;
-      status: RowStatus;
-    };
-
 async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, ReadonlyMap<number, CellValue>>; columns: readonly string[]; rows: readonly (readonly CellValue[])[] }): Promise<boolean> {
   const tableMeta = props.tableMeta;
   const connectionId = props.connectionId;
@@ -6826,68 +6801,19 @@ function dirtyColumnsForRow(dirty: Map<number, CellValue> | undefined, columnCou
   return flags;
 }
 
-const displayRowRefs = computed<DisplayRowRef[]>(() => {
-  const refs: DisplayRowRef[] = [];
-  // Pending rows carry a display placement (anchor row + above/below) so they
-  // can render interleaved with the loaded rows; unplaced rows stay at the end.
-  const source = sortedRows.value;
-  const order = newRows.value.length ? buildOrderedGridRows(source, editorNewRowMeta.value, newRows.value.length) : source;
-  const editingRow = quickEntryEnabled.value && rowStatusFilter.value !== "all" ? editingCell.value?.rowId : undefined;
-  for (const entry of order) {
-    if (typeof entry === "number" || entry.kind === "source") {
-      const sourceIndex = typeof entry === "number" ? entry : entry.sourceIndex;
-      const dirty = dirtyRows.value.get(sourceIndex);
-      const isDeleted = deletedRows.value.has(sourceIndex);
-      const status: RowStatus = isDeleted ? "deleted" : dirty?.size ? "edited" : "clean";
-      const isActiveEditingRow = editingRow === sourceIndex;
-      const statusVisible = matchesRowStatusFilter(status, rowStatusFilter.value) || isActiveEditingRow;
-      if (statusVisible) {
-        refs.push({
-          id: sourceIndex,
-          displayIndex: refs.length,
-          sourceIndex,
-          isNew: false,
-          isDeleted,
-          status,
-        });
-      }
-    } else {
-      const newIndex = entry.newIndex;
-      const row = newRows.value[newIndex];
-      // Pending rows must remain visible while a column filter is active so
-      // users can fill in and review newly inserted records before saving.
-      if (!row) continue;
-      // A blank row created as a placeholder is not a pending INSERT. Keep it
-      // visible, but give it the clean row-number treatment so the green
-      // marker only identifies rows that will be submitted.
-      const isUntouched = isUntouchedNewRow(row, newIndex);
-      const status: RowStatus = isUntouched ? "clean" : "new";
-      // Placeholders remain discoverable under the "new" filter so adding a
-      // row does not hide the blank editor the user just created.
-      const filterStatus: RowStatus = isUntouched ? "new" : status;
-      if (!matchesRowStatusFilter(filterStatus, rowStatusFilter.value)) continue;
-      refs.push({
-        id: -(newIndex + 1),
-        displayIndex: refs.length,
-        newIndex,
-        isNew: true,
-        isDeleted: false,
-        status,
-      });
-    }
-  }
-  if (showQuickEntryDraftRow.value) {
-    ensureQuickEntryDraftRow();
-    refs.push({
-      id: quickEntryDraftRowId,
-      displayIndex: refs.length,
-      isNew: false,
-      isDraft: true,
-      isDeleted: false,
-      status: "draft",
-    });
-  }
-  return refs;
+const displayRowRefs = computed(() => {
+  const filter = rowStatusFilter.value;
+  const draftRowId = showQuickEntryDraftRow.value ? quickEntryDraftRowId : undefined;
+  if (draftRowId !== undefined) ensureQuickEntryDraftRow();
+  return buildGridDisplayRows({
+    source: sortedRows.value,
+    newRowMeta: editorNewRowMeta.value,
+    newRowCount: newRows.value.length,
+    filter,
+    statusAt: (index) => sourceRowStatus(deletedRows.value.has(index), dirtyRows.value.get(index)?.size ?? 0),
+    editingRowId: filter !== "all" && quickEntryEnabled.value ? editingCell.value?.rowId : undefined,
+    draftRowId,
+  });
 });
 
 const displayRowCount = computed(() => displayRowRefs.value.length);
@@ -6915,9 +6841,12 @@ function inlineBulkEditPreviewItem(item: RowItem): RowItem {
 function rowItemFromDisplayRef(ref: DisplayRowRef): RowItem {
   void largeValueResolutionVersion.value;
   if (ref.isNew) {
+    const data = newRows.value[ref.newIndex] ?? cleanDirtyColumns.value.map(() => null);
     return inlineBulkEditPreviewItem({
       ...ref,
-      data: newRows.value[ref.newIndex] ?? cleanDirtyColumns.value.map(() => null),
+      data,
+      isDeleted: false,
+      status: isUntouchedNewRow(data, ref.newIndex) ? "clean" : "new",
       isDirtyCol: cleanDirtyColumns.value,
     });
   }
@@ -6925,14 +6854,19 @@ function rowItemFromDisplayRef(ref: DisplayRowRef): RowItem {
     ensureQuickEntryDraftRow();
     return inlineBulkEditPreviewItem({
       ...ref,
+      isDeleted: false,
+      status: "draft",
       data: quickEntryDraftRow.value,
       isDirtyCol: cleanDirtyColumns.value,
     });
   }
   const row = props.result.rows[ref.sourceIndex] ?? [];
   const dirty = dirtyRows.value.get(ref.sourceIndex);
+  const isDeleted = deletedRows.value.has(ref.sourceIndex);
   return inlineBulkEditPreviewItem({
     ...ref,
+    isDeleted,
+    status: sourceRowStatus(isDeleted, dirty?.size ?? 0),
     data: rowDataWithChanges(row, ref.sourceIndex),
     isDirtyCol: dirtyColumnsForRow(dirty, props.result.columns.length),
   });

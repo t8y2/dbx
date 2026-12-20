@@ -13,6 +13,9 @@ const DEFAULT_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const PAYLOAD_MAGIC = "DBX_TAB_RESULT_CACHE";
 const PAYLOAD_VERSION = 1;
+// Private cache entries can refer back to an earlier result in the same
+// snapshot. Exported archives keep their original, self-contained v1 layout.
+const SHARED_RESULTS_VERSION = 2;
 const PAYLOAD_CODEC = "msgpack-columnar";
 type CellValue = QueryResult["rows"][number][number];
 
@@ -98,20 +101,22 @@ interface ColumnarQueryResult {
 
 type QueryResultRunSnapshot = NonNullable<QueryTab["resultRuns"]>[number];
 
+type CachedResult = ColumnarQueryResult | number;
+
 interface ColumnarQueryResultRun extends Omit<QueryResultRunSnapshot, "result" | "results"> {
-  result?: ColumnarQueryResult;
-  results?: ColumnarQueryResult[];
+  result?: CachedResult;
+  results?: CachedResult[];
 }
 
 interface TabResultSnapshotPayload extends Omit<TabResultSnapshot, "result" | "results" | "resultRuns"> {
-  result?: ColumnarQueryResult;
-  results?: ColumnarQueryResult[];
+  result?: CachedResult;
+  results?: CachedResult[];
   resultRuns?: ColumnarQueryResultRun[];
 }
 
 interface TabResultCacheEnvelope {
   magic: typeof PAYLOAD_MAGIC;
-  version: typeof PAYLOAD_VERSION;
+  version: typeof PAYLOAD_VERSION | typeof SHARED_RESULTS_VERSION;
   codec: typeof PAYLOAD_CODEC;
   cachedAt: number;
   rowCount: number;
@@ -160,6 +165,8 @@ export interface ResultCacheBackend {
 const resultCacheDiagnostics = {
   cacheBytes: 0,
   evictions: 0,
+  deserializationCount: 0,
+  deserializationDurationMs: 0,
   serializationCount: 0,
   serializationDurationMs: 0,
   serializedBytes: 0,
@@ -183,20 +190,25 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 let dbPromise: Promise<IDBDatabase | null> | undefined;
-const cacheKeyVersions = new Map<string, number>();
+// A version check alone cannot prevent an already dispatched write from
+// finishing after a newer write/delete. Order each key independently, including
+// reads that may promote a legacy entry back to the primary backend.
+const cacheTails = new Map<string, Promise<void>>();
+const pendingWrites = new Map<string, symbol>();
 
-function bumpCacheKeyVersion(key: string): number {
-  const version = (cacheKeyVersions.get(key) ?? 0) + 1;
-  cacheKeyVersions.set(key, version);
-  return version;
-}
-
-function isCurrentCacheKeyVersion(key: string, version: number): boolean {
-  return cacheKeyVersions.get(key) === version;
-}
-
-function clearCacheKeyVersionIfCurrent(key: string, version: number) {
-  if (isCurrentCacheKeyVersion(key, version)) cacheKeyVersions.delete(key);
+async function withCacheKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const previous = cacheTails.get(key) ?? Promise.resolve();
+  const result = previous.then(operation);
+  const tail = result.then(
+    () => {},
+    () => {},
+  );
+  cacheTails.set(key, tail);
+  try {
+    return await result;
+  } finally {
+    if (cacheTails.get(key) === tail) cacheTails.delete(key);
+  }
 }
 
 function openCacheDb(): Promise<IDBDatabase | null> {
@@ -399,15 +411,11 @@ function stripSessionIds(result: QueryResult | undefined): QueryResult | undefin
   };
 }
 
-function stripResultSessionIds(results: QueryResult[] | undefined): QueryResult[] | undefined {
-  return results?.map((result) => stripSessionIds(result)!);
-}
-
-function stripResultRunSessionIds(resultRuns: QueryTab["resultRuns"]): QueryTab["resultRuns"] {
+function stripResultRunSessionIds(resultRuns: QueryTab["resultRuns"], copy: (result: QueryResult) => QueryResult): QueryTab["resultRuns"] {
   return resultRuns?.map((run) => ({
     ...run,
-    result: stripSessionIds(run.result),
-    results: stripResultSessionIds(run.results),
+    result: run.result && copy(run.result),
+    results: run.results?.map(copy),
     resultLocalSortOriginalRows: run.resultLocalSortOriginalRows?.map((row) => [...row]),
     resultLocalSortOriginalLargeValueCells: run.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell })),
     resultLocalSortOriginalRawKeyCells: run.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell })),
@@ -512,29 +520,51 @@ function fromColumnarResult(result: ColumnarQueryResult | undefined): QueryResul
   };
 }
 
-function snapshotToPayload(snapshot: TabResultSnapshot): TabResultSnapshotPayload {
+function snapshotToPayload(snapshot: TabResultSnapshot, shared: boolean): TabResultSnapshotPayload {
+  const seen = new Map<QueryResult, number>();
+  function store(result: QueryResult): CachedResult {
+    if (shared) {
+      const raw = toRaw(result);
+      const id = seen.get(raw);
+      if (id !== undefined) return id;
+      seen.set(raw, seen.size);
+    }
+    return toColumnarResult(result)!;
+  }
   const { result, results, resultRuns, ...metadata } = snapshot;
   return {
     ...removeUndefinedFields(metadata),
-    result: toColumnarResult(result),
-    results: results?.map((result) => toColumnarResult(result)!),
+    result: result && store(result),
+    results: results?.map(store),
     resultRuns: resultRuns?.map(({ result, results, ...run }) => ({
       ...removeUndefinedFields(run),
-      result: toColumnarResult(result),
-      results: results?.map((result) => toColumnarResult(result)!),
+      result: result && store(result),
+      results: results?.map(store),
     })),
   };
 }
 
-function payloadToSnapshot(payload: TabResultSnapshotPayload): TabResultSnapshot {
+function payloadToSnapshot(payload: TabResultSnapshotPayload, shared: boolean): TabResultSnapshot {
+  // Visit in the same order as snapshotToPayload. Only fully decoded entries
+  // may be referenced, so malformed forward or cyclic references are rejected.
+  const decoded: QueryResult[] = [];
+  function restore(result: CachedResult): QueryResult {
+    if (typeof result === "number") {
+      if (!shared || !Number.isInteger(result) || result < 0 || result >= decoded.length) throw new Error("Invalid result cache reference");
+      return decoded[result]!;
+    }
+    const value = fromColumnarResult(result)!;
+    if (shared) decoded.push(value);
+    return value;
+  }
   return {
     ...payload,
-    result: fromColumnarResult(payload.result),
-    results: payload.results?.map((result) => fromColumnarResult(result)!),
+    result: payload.result == null ? undefined : restore(payload.result),
+    results: payload.results?.map(restore),
     resultRuns: payload.resultRuns?.map((run) => ({
       ...run,
-      result: fromColumnarResult(run.result),
-      results: run.results?.map((result) => fromColumnarResult(result)!),
+      result: run.result == null ? undefined : restore(run.result),
+      results: run.results?.map(restore),
     })),
   };
 }
@@ -573,13 +603,8 @@ async function writeRemoteRuntimeCache(key: string, bytes: Uint8Array, stats: { 
   try {
     if (isTauriRuntime()) {
       const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("save_tab_runtime_cache", {
-        key,
-        payloadBase64: bytesToBase64(bytes),
-        rowCount: stats.rowCount,
-        columnCount: stats.columnCount,
-        ownerId,
-      });
+      const metadata = new TextEncoder().encode(JSON.stringify({ key, ...stats, ownerId }));
+      await invoke("save_tab_runtime_cache_bytes", bytes, { headers: { "x-dbx-cache": bytesToBase64(metadata) } });
       return true;
     }
     const response = await fetch(apiUrl("/api/tab-runtime-cache"), {
@@ -656,8 +681,9 @@ async function readRemoteRuntimeCache(key: string): Promise<Uint8Array | undefin
   try {
     if (isTauriRuntime()) {
       const { invoke } = await import("@tauri-apps/api/core");
-      const entry = await invoke<{ payloadBase64?: string } | null>("load_tab_runtime_cache", { key });
-      return entry?.payloadBase64 ? base64ToBytes(entry.payloadBase64) : undefined;
+      const payload = await invoke<ArrayBuffer | number[]>("load_tab_runtime_cache_bytes", { key });
+      const bytes = new Uint8Array(payload);
+      return bytes.byteLength ? bytes : undefined;
     }
     const response = await fetch(apiUrl(`/api/tab-runtime-cache?key=${encodeURIComponent(key)}`));
     if (!response.ok) return undefined;
@@ -781,16 +807,17 @@ function isBinaryPayload(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array || value instanceof ArrayBuffer;
 }
 
-export function encodeTabResultSnapshot(snapshot: TabResultSnapshot): Uint8Array {
+export function encodeTabResultSnapshot(snapshot: TabResultSnapshot, options?: { shareResults: boolean }): Uint8Array {
+  const shared = options?.shareResults === true;
   const stats = resultStats(snapshot);
   const envelope: TabResultCacheEnvelope = {
     magic: PAYLOAD_MAGIC,
-    version: PAYLOAD_VERSION,
+    version: shared ? SHARED_RESULTS_VERSION : PAYLOAD_VERSION,
     codec: PAYLOAD_CODEC,
     cachedAt: snapshot.cachedAt,
     rowCount: stats.rowCount,
     columnCount: stats.columnCount,
-    payload: snapshotToPayload(snapshot),
+    payload: snapshotToPayload(snapshot, shared),
   };
   return encode(envelope, { ignoreUndefined: true });
 }
@@ -804,12 +831,16 @@ export function decodeTabResultSnapshot(bytes: Uint8Array | ArrayBuffer): TabRes
     return undefined;
   }
   if (!isRecord(decoded)) return undefined;
-  if (decoded.magic !== PAYLOAD_MAGIC || decoded.version !== PAYLOAD_VERSION || decoded.codec !== PAYLOAD_CODEC) {
+  if (decoded.magic !== PAYLOAD_MAGIC || (decoded.version !== PAYLOAD_VERSION && decoded.version !== SHARED_RESULTS_VERSION) || decoded.codec !== PAYLOAD_CODEC) {
     return undefined;
   }
   if (!isRecord(decoded.payload)) return undefined;
-  // SAFETY: The validated envelope is produced by encodeTabResultSnapshot, so its record payload has the snapshot shape expected here.
-  return payloadToSnapshot(decoded.payload as unknown as TabResultSnapshotPayload);
+  try {
+    return payloadToSnapshot(decoded.payload as unknown as TabResultSnapshotPayload, decoded.version === SHARED_RESULTS_VERSION);
+  } catch {
+    resultCacheDiagnostics.corruptSnapshots += 1;
+    return undefined;
+  }
 }
 
 export function tabResultCacheKey(tabId: string): string {
@@ -818,9 +849,18 @@ export function tabResultCacheKey(tabId: string): string {
 
 export function buildTabResultSnapshot(tab: QueryTab): TabResultSnapshot | undefined {
   if (!tab.result && !tab.results && !tab.resultRuns?.length) return undefined;
+  const copies = new Map<QueryResult, QueryResult>();
+  function copy(result: QueryResult): QueryResult {
+    const raw = toRaw(result);
+    const existing = copies.get(raw);
+    if (existing) return existing;
+    const value = stripSessionIds(raw)!;
+    copies.set(raw, value);
+    return value;
+  }
   return {
-    result: stripSessionIds(tab.result),
-    results: stripResultSessionIds(tab.results),
+    result: tab.result && copy(tab.result),
+    results: tab.results?.map(copy),
     activeResultIndex: tab.activeResultIndex,
     resultEditorFingerprint: tab.resultEditorFingerprint,
     resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows?.map((row) => [...row]),
@@ -828,7 +868,7 @@ export function buildTabResultSnapshot(tab: QueryTab): TabResultSnapshot | undef
     resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell })),
     resultLocalSortOriginalMongoDocuments: tab.resultLocalSortOriginalMongoDocuments ? clonePlain(tab.resultLocalSortOriginalMongoDocuments) : undefined,
     resultLocalSortOriginalMongoCopyDocuments: tab.resultLocalSortOriginalMongoCopyDocuments ? clonePlain(tab.resultLocalSortOriginalMongoCopyDocuments) : undefined,
-    resultRuns: stripResultRunSessionIds(tab.resultRuns),
+    resultRuns: stripResultRunSessionIds(tab.resultRuns, copy),
     activeResultRunId: tab.activeResultRunId,
     resultViewGeneration: tab.resultViewGeneration,
     queryAnalysis: tab.queryAnalysis ? clonePlain(tab.queryAnalysis) : undefined,
@@ -868,47 +908,56 @@ function afterActiveResultPaint(): Promise<void> {
 
 export async function writeTabResultSnapshot(key: string, snapshot: TabResultSnapshot | undefined, ownerId?: string): Promise<boolean> {
   if (!snapshot) return false;
-  const version = bumpCacheKeyVersion(key);
-  await afterActiveResultPaint();
-  if (!isCurrentCacheKeyVersion(key, version)) return false;
-  const startedAt = typeof performance === "undefined" ? Date.now() : performance.now();
-  const encoded = encodeTabResultSnapshot(snapshot);
-  const finishedAt = typeof performance === "undefined" ? Date.now() : performance.now();
-  resultCacheDiagnostics.serializationCount += 1;
-  resultCacheDiagnostics.serializationDurationMs += finishedAt - startedAt;
-  resultCacheDiagnostics.serializedBytes += encoded.byteLength;
-  const stats = resultStats(snapshot);
+  const token = Symbol();
+  pendingWrites.set(key, token);
+  const current = () => pendingWrites.get(key) === token;
   try {
-    return await writeResultCacheBackends(availableResultCacheBackends(false), key, encoded, stats, () => isCurrentCacheKeyVersion(key, version), ownerId);
+    return await withCacheKey(key, async () => {
+      if (!current()) return false;
+      await afterActiveResultPaint();
+      if (!current()) return false;
+      const startedAt = performance.now();
+      const encoded = encodeTabResultSnapshot(snapshot, { shareResults: true });
+      resultCacheDiagnostics.serializationCount += 1;
+      resultCacheDiagnostics.serializationDurationMs += performance.now() - startedAt;
+      resultCacheDiagnostics.serializedBytes += encoded.byteLength;
+      const saved = await writeResultCacheBackends(availableResultCacheBackends(false), key, encoded, resultStats(snapshot), current, ownerId);
+      return saved && current();
+    });
+  } catch (error) {
+    console.warn("[DBX][tab-result-cache:encode:error]", { key, error });
+    return false;
   } finally {
-    clearCacheKeyVersionIfCurrent(key, version);
+    if (current()) pendingWrites.delete(key);
   }
 }
 
 export async function readTabResultSnapshot(key: string): Promise<TabResultSnapshot | undefined> {
-  const backends = availableResultCacheBackends(true);
-  const cached = await readResultCacheBackends(backends, key);
-  if (!cached) return undefined;
-  const snapshot = decodeTabResultSnapshot(cached.bytes);
-  if (!snapshot) return undefined;
-  void promoteFallbackResultCacheRead(backends, key, cached, resultStats(snapshot));
-  return snapshot;
+  return withCacheKey(key, async () => {
+    const backends = availableResultCacheBackends(true);
+    const cached = await readResultCacheBackends(backends, key);
+    if (!cached) return undefined;
+    const startedAt = performance.now();
+    const snapshot = decodeTabResultSnapshot(cached.bytes);
+    resultCacheDiagnostics.deserializationCount += 1;
+    resultCacheDiagnostics.deserializationDurationMs += performance.now() - startedAt;
+    if (!snapshot) return undefined;
+    if (cached.backend !== backends[0]) {
+      // Failed promotion must not make a readable backup unavailable.
+      await promoteFallbackResultCacheRead(backends, key, cached, resultStats(snapshot)).catch(() => false);
+    }
+    return snapshot;
+  });
 }
 
 export async function deleteTabResultSnapshot(key: string): Promise<void> {
-  const version = bumpCacheKeyVersion(key);
-  const clearVersionLater = () => {
-    const cleanup = () => clearCacheKeyVersionIfCurrent(key, version);
-    if (typeof window !== "undefined") window.setTimeout(cleanup, 5000);
-    else setTimeout(cleanup, 5000);
-  };
-  try {
-    await Promise.all(availableResultCacheBackends().map((backend) => backend.delete(key)));
-    clearVersionLater();
-  } catch (error) {
-    console.warn("[DBX][tab-result-cache:delete:error]", { key, error });
-    clearVersionLater();
-  }
+  pendingWrites.delete(key);
+  await withCacheKey(key, async () => {
+    const outcomes = await Promise.allSettled(availableResultCacheBackends().map((backend) => backend.delete(key)));
+    for (const outcome of outcomes) {
+      if (outcome.status === "rejected") console.warn("[DBX][tab-result-cache:delete:error]", { key, error: outcome.reason });
+    }
+  });
 }
 
 export async function pruneTabResultSnapshots(liveKeys: Iterable<string>, options: Partial<Omit<ResultCachePruneOptions, "liveKeys">> = {}): Promise<ResultCachePruneResult | undefined> {

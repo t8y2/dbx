@@ -289,16 +289,18 @@ describe("query result labels", () => {
     expect(item?.label).toBe("app.users");
   });
 
-  it.each([
-    ["source", undefined, true, "Weekly report"],
-    ["source", true, false, "Weekly report"],
-    ["source", false, true, "app.users"],
-    ["source", false, false, "users"],
-    ["comment", false, true, "Weekly report"],
-    ["ordinal", true, true, undefined],
-  ] as const)("respects %s naming with preferComments=%s and includeSourceDatabase=%s", (namingMode, preferComments, includeSourceDatabase, expected) => {
-    const result: QueryResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceLabel: "Weekly report", sourceLabelKind: "comment", sourceQualifier: "app", sourceName: "users" };
-    expect(tabularResultItems([result], { namingMode, preferComments, includeSourceDatabase })[0]?.label).toBe(expected);
+  it("respects %s naming with preferComments=%s and includeSourceDatabase=%s", () => {
+    for (const [namingMode, preferComments, includeSourceDatabase, expected] of [
+      ["source", undefined, true, "Weekly report"],
+      ["source", true, false, "Weekly report"],
+      ["source", false, true, "app.users"],
+      ["source", false, false, "users"],
+      ["comment", false, true, "Weekly report"],
+      ["ordinal", true, true, undefined],
+    ] as const) {
+      const result: QueryResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceLabel: "Weekly report", sourceLabelKind: "comment", sourceQualifier: "app", sourceName: "users" };
+      expect(tabularResultItems([result], { namingMode, preferComments, includeSourceDatabase })[0]?.label).toBe(expected);
+    }
   });
 
   it("uses the explicit label kind for comment mode and keeps legacy source labels out", () => {
@@ -425,13 +427,15 @@ describe("result run labels", () => {
     expect(resultRunItems(queryTab({ resultRuns: [commentRun] }) as QueryTab, { namingMode: "source", preferComments: false }).map((item) => item.sourceLabel)).toEqual(["app.users"]);
   });
 
-  it.each([false, true])("switches comment preference after the run payload is evicted (%s)", (preferComments) => {
-    const commentRun = run("run-1", 1, undefined, { sourceLabel: "Weekly report", sourceLabelKind: "comment", sourceName: "users" });
-    const tab = queryTab({ resultRuns: [commentRun] }) as QueryTab;
-    expect(resultRunItems(tab, { database: "app", databaseType: "mysql", preferComments })[0]?.sourceLabel).toBe(preferComments ? "Weekly report" : "app.users");
-    expect(resultRunItems(tab, { database: "app", databaseType: "mysql", preferComments, includeSourceDatabase: false })[0]?.sourceLabel).toBe(preferComments ? "Weekly report" : "users");
-    expect(resultRunItems(tab, { namingMode: "comment", preferComments })[0]?.sourceLabel).toBe("Weekly report");
-    expect(resultRunItems(tab, { namingMode: "ordinal", preferComments })[0]?.sourceLabel).toBeUndefined();
+  it("switches comment preference after the run payload is evicted (%s)", () => {
+    for (const preferComments of [false, true]) {
+      const commentRun = run("run-1", 1, undefined, { sourceLabel: "Weekly report", sourceLabelKind: "comment", sourceName: "users" });
+      const tab = queryTab({ resultRuns: [commentRun] }) as QueryTab;
+      expect(resultRunItems(tab, { database: "app", databaseType: "mysql", preferComments })[0]?.sourceLabel).toBe(preferComments ? "Weekly report" : "app.users");
+      expect(resultRunItems(tab, { database: "app", databaseType: "mysql", preferComments, includeSourceDatabase: false })[0]?.sourceLabel).toBe(preferComments ? "Weekly report" : "users");
+      expect(resultRunItems(tab, { namingMode: "comment", preferComments })[0]?.sourceLabel).toBe("Weekly report");
+      expect(resultRunItems(tab, { namingMode: "ordinal", preferComments })[0]?.sourceLabel).toBeUndefined();
+    }
   });
 
   it("prefers comments by default for stored runs without a result payload", () => {
@@ -621,6 +625,51 @@ describe("tab group presentation", () => {
       expect(tabDisplayTitleParts(tabs, translate).get("tab-1")).toEqual({ base: "users", suffix: "prod-db" });
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "prod-db", translate)?.id).toBe("tab-1");
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
+    });
+
+    it("omits automatic suffixes when the mode is none while preserving custom suffixes and stored numbers", () => {
+      const tabs = [dataTab("tab-1", "conn-prod"), dataTab("tab-2", "conn-stage"), dataTab("tab-3", "conn-prod", { titleSuffix: "custom" })];
+      syncTabTitleNumbers(tabs, translate);
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "none";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-3")).toBe("users custom");
+      expect(tabDisplayTitleParts(tabs, translate).get("tab-1")).toEqual({ base: "users", suffix: "" });
+
+      // Automatic numbers are hidden, so custom suffix collision checks do not match hidden numbers,
+      // while colliding with another explicit custom suffix is still detected.
+      expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
+      expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "custom", translate)?.id).toBe("tab-3");
+
+      // Stored numbers survive switching to "none" and back.
+      expect(tabs[0]!.titleNumber).toBe(1);
+      expect(tabs[1]!.titleNumber).toBe(2);
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "connection";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users prod-db");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users staging-db");
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "ordinal";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+    });
+
+    it("keeps minting numbers in the background while mode is none so switching back distinguishes tabs", () => {
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "none";
+      const tabs = [dataTab("tab-1", "conn-prod"), dataTab("tab-2", "conn-stage")];
+      syncTabTitleNumbers(tabs, translate);
+
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "connection";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users prod-db");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users staging-db");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "ordinal";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
     });
   });
 
@@ -1229,26 +1278,28 @@ describe("statement execution markers", () => {
     ]);
   });
 
-  it.each(["oracle", "mysql", "postgres", "sqlite", "dameng", "db2", "sqlserver", "turso", "cloudflare-d1"] as const)("projects unindexed %s selection results using preserved editor ranges", (databaseType) => {
-    const sql = "SELECT 0;\nSELECT 1;\nSELECT bad;\nSELECT 3;";
-    const first = sql.indexOf("SELECT 1");
-    const second = sql.indexOf("SELECT bad");
-    const submitted = sql.slice(first, sql.indexOf("SELECT 3"));
-    expect(
-      statementExecutionMarkers(
-        sql,
-        [
-          { columns: ["Error"], rows: [["failed"]], affected_rows: 0, execution_time_ms: 1, execution_error: true, sourceStatement: "SELECT bad", sourceFrom: second, sourceTo: second + "SELECT bad".length },
-          { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatement: "SELECT 1", sourceFrom: first, sourceTo: first + "SELECT 1".length },
-          { columns: ["message"], rows: [["server output"]], affected_rows: 0, execution_time_ms: 1, server_message: true, sourceStatement: "SELECT 1", sourceFrom: first, sourceTo: first + "SELECT 1".length },
-        ],
-        databaseType,
-        submitted,
-      ),
-    ).toEqual([
-      { from: first, status: "success", successCount: 1, errorCount: 0 },
-      { from: second, status: "error", successCount: 0, errorCount: 1 },
-    ]);
+  it("projects unindexed %s selection results using preserved editor ranges", () => {
+    for (const databaseType of ["oracle", "mysql", "postgres", "sqlite", "dameng", "db2", "sqlserver", "turso", "cloudflare-d1"] as const) {
+      const sql = "SELECT 0;\nSELECT 1;\nSELECT bad;\nSELECT 3;";
+      const first = sql.indexOf("SELECT 1");
+      const second = sql.indexOf("SELECT bad");
+      const submitted = sql.slice(first, sql.indexOf("SELECT 3"));
+      expect(
+        statementExecutionMarkers(
+          sql,
+          [
+            { columns: ["Error"], rows: [["failed"]], affected_rows: 0, execution_time_ms: 1, execution_error: true, sourceStatement: "SELECT bad", sourceFrom: second, sourceTo: second + "SELECT bad".length },
+            { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatement: "SELECT 1", sourceFrom: first, sourceTo: first + "SELECT 1".length },
+            { columns: ["message"], rows: [["server output"]], affected_rows: 0, execution_time_ms: 1, server_message: true, sourceStatement: "SELECT 1", sourceFrom: first, sourceTo: first + "SELECT 1".length },
+          ],
+          databaseType,
+          submitted,
+        ),
+      ).toEqual([
+        { from: first, status: "success", successCount: 1, errorCount: 0 },
+        { from: second, status: "error", successCount: 0, errorCount: 1 },
+      ]);
+    }
   });
 
   it("keeps duplicate unindexed statements on the selected occurrence", () => {
@@ -1264,9 +1315,11 @@ describe("statement execution markers", () => {
     expect(statementExecutionMarkers(sql, [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, statement_index: 0, sourceStatement: "SELECT 1" }], "oracle", sql.slice(sql.lastIndexOf("SELECT 1")))).toEqual([]);
   });
 
-  it.each([{}, { sourceFrom: -1, sourceTo: 7 }, { sourceFrom: NaN, sourceTo: 8 }, { sourceFrom: 0, sourceTo: 7 }, { sourceFrom: 0, sourceTo: 100 }])("omits unindexed results without a valid matching editor range: %j", (range) => {
-    const sql = "SELECT 1;\nSELECT 2;";
-    expect(statementExecutionMarkers(sql, [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatement: "SELECT 1", ...range }], "oracle", sql)).toEqual([]);
+  it("omits unindexed results without a valid matching editor range: %j", () => {
+    for (const range of [{}, { sourceFrom: -1, sourceTo: 7 }, { sourceFrom: NaN, sourceTo: 8 }, { sourceFrom: 0, sourceTo: 7 }, { sourceFrom: 0, sourceTo: 100 }]) {
+      const sql = "SELECT 1;\nSELECT 2;";
+      expect(statementExecutionMarkers(sql, [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatement: "SELECT 1", ...range }], "oracle", sql)).toEqual([]);
+    }
   });
 
   it("omits ranges whose statement was not submitted", () => {
@@ -1425,27 +1478,31 @@ describe("shared tab presentation helpers", () => {
     expect(tabConnectionColor("conn-2")).toBe("#abcdef");
   });
 
-  it.each(["query", "plugin-workbench", "plugin-filesystem"] as const)("does not use an MQ icon for a %s tab without a connection", (mode) => {
-    expect(tabDatabaseIconType(queryTab({ connectionId: "", mode }))).toBe("unknown");
-    expect(tabDatabaseIconType(queryTab({ connectionId: "deleted-connection", mode }))).toBe("unknown");
+  it("does not use an MQ icon for a %s tab without a connection", () => {
+    for (const mode of ["query", "plugin-workbench", "plugin-filesystem"] as const) {
+      expect(tabDatabaseIconType(queryTab({ connectionId: "", mode }))).toBe("unknown");
+      expect(tabDatabaseIconType(queryTab({ connectionId: "deleted-connection", mode }))).toBe("unknown");
+    }
   });
 
   it("preserves the MQ fallback for an MQ tab without a connection", () => {
     expect(tabDatabaseIconType(queryTab({ connectionId: "deleted-mq", mode: "mq" }))).toBe("mq");
   });
 
-  it.each(["kafka", "rabbitmq", "rocketmq", "pulsar"])("resolves the %s MQ driver icon from the connection store", (driver) => {
-    const connectionStore = useConnectionStore();
-    connectionStore.connections = [
-      {
-        id: "mq-1",
-        name: "MQ",
-        db_type: "mq",
-        driver_profile: driver,
-        color: "",
-      } as ConnectionConfig,
-    ];
-    expect(tabDatabaseIconType(queryTab({ connectionId: "mq-1", mode: "mq" }))).toBe(driver);
+  it("resolves the %s MQ driver icon from the connection store", () => {
+    for (const driver of ["kafka", "rabbitmq", "rocketmq", "pulsar"]) {
+      const connectionStore = useConnectionStore();
+      connectionStore.connections = [
+        {
+          id: "mq-1",
+          name: "MQ",
+          db_type: "mq",
+          driver_profile: driver,
+          color: "",
+        } as ConnectionConfig,
+      ];
+      expect(tabDatabaseIconType(queryTab({ connectionId: "mq-1", mode: "mq" }))).toBe(driver);
+    }
   });
 
   it("returns a dirty-title style only when the tab is dirty", () => {

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getAppVersion, type UpdateInfo } from "@/lib/backend/api";
-import type { AgentDriverInfo, McpServerStatus, UpdateDownloadSource } from "@/lib/backend/tauri";
+import type { AgentDriverInfo, McpServerStatus, UpdateDownloadRoute, UpdateDownloadSource } from "@/lib/backend/tauri";
 import type { JdbcPluginStatus } from "@/types/database";
 import { pluginSourceChange, type MarketplacePluginListing } from "@/lib/plugins/pluginMarketplace";
 import { mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
@@ -32,6 +32,7 @@ const props = withDefaults(
     isDownloadingUpdate: boolean;
     downloadProgress: number | null;
     downloadVersion?: string;
+    downloadRoute?: UpdateDownloadRoute;
     updateDownloaded: boolean;
     updateDownloadedVersion?: string;
     /** Version the user ignored that is currently suppressing an available release. */
@@ -197,6 +198,24 @@ const updateAllProgress = computed(() => {
   if (props.driverBatchTotal <= 0) return null;
   return Math.min(100, Math.round((props.driverBatchCompleted / props.driverBatchTotal) * 100));
 });
+
+function downloadSourceLabel(host: string) {
+  if (host === "cnb.cool") return t("updates.sourceCnb");
+  if (host === "dl.dbxio.com") return t("updates.sourceOfficial");
+  return host === "github.com" ? "GitHub" : host;
+}
+
+const downloadStatus = computed(() => {
+  const route = props.downloadRoute;
+  if (!route?.source) return "";
+  const source = downloadSourceLabel(route.source);
+  if (route.retry) return t("updates.sourceRetry", { source, ...route.retry });
+  if (route.fallback_from) {
+    return t(route.rate_limited ? "updates.sourceRateLimited" : "updates.sourceSwitched", { from: downloadSourceLabel(route.fallback_from), source });
+  }
+  return t("updates.sourceActive", { source });
+});
+
 /**
  * A download with no Content-Length reports `null`; the bar then pulses at a
  * fixed width so the user still sees motion, which is what the old disabled
@@ -585,6 +604,11 @@ watch(
         </div>
 
         <DialogFooter v-if="selectedTab === 'app'" data-update-footer class="mx-0 mb-0 flex-row flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0 shrink-0 rounded-none border-t px-[22px] pb-2.5 pt-2.5 justify-end sm:gap-1">
+          <div v-if="isDownloadingUpdate && downloadStatus" data-download-status role="status" class="flex min-w-0 basis-full items-center gap-1.5 text-xs tabular-nums" :class="downloadRoute?.retry || downloadRoute?.fallback_from ? 'text-amber-700 dark:text-amber-300' : 'text-muted-foreground'">
+            <RefreshCw v-if="downloadRoute?.retry" class="size-3.5 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+            <AlertTriangle v-else-if="downloadRoute?.fallback_from" class="size-3.5 shrink-0" aria-hidden="true" />
+            {{ downloadStatus }}
+          </div>
           <div v-if="!updateReady && !isInstallingUpdate && !updateDownloaded && (updateInfo?.update_available || updateCheckFailed)" class="flex flex-none items-center gap-1.5 whitespace-nowrap self-start sm:mr-auto sm:self-center">
             <span class="text-xs text-muted-foreground">{{ t("updates.source") }}</span>
             <Select :model-value="updateDownloadSource" :disabled="checkingUpdates || isIgnoringUpdate" @update:model-value="(value) => value && emit('change-download-source', value as UpdateDownloadSource)">

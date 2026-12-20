@@ -18,6 +18,7 @@ export interface BuildDataGridCopyAlterSqlOptionsInput {
   columns: readonly ColumnInfo[];
   databaseType?: DatabaseType;
   driverProfile?: string | null;
+  identifierQuote?: string;
   schema?: string;
   tableName: string;
 }
@@ -108,6 +109,7 @@ export function buildDataGridCopyAlterSqlOptions(options: BuildDataGridCopyAlter
     return {
       databaseType: options.databaseType,
       driverProfile: options.driverProfile,
+      ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
       schema: options.schema,
       tableName: options.tableName,
       column: {

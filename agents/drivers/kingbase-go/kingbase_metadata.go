@@ -2132,13 +2132,17 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 	if s.mode.postgresCatalog {
 		catalog, prefix = "pg_catalog", "pg"
 	}
-	if s.indexOrdinalityUnsupported {
+	if s.indexOrdinalityUnsupported || s.indexOrdinalityCastUnsupported {
 		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
 	}
 	keyCount, expression := s.indexMetadataExpressions(catalog)
 	rows, err := s.metadataQuery(kingbaseListIndexesQuery(catalog, prefix, effective, table, keyCount, expression))
 	if err != nil && isUnsupportedWithOrdinality(err) {
 		s.indexOrdinalityUnsupported = true
+		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
+	}
+	if err != nil && isUnsupportedIndexOrdinalityCast(err) {
+		s.indexOrdinalityCastUnsupported = true
 		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
 	}
 	if err != nil && s.cacheMissingIndexMetadataCapability(err) {
@@ -2222,6 +2226,29 @@ func isUnsupportedWithOrdinality(err error) bool {
 	isSyntaxError := errors.As(err, &driverError) && string(driverError.Code) == "42601"
 	normalized := strings.ToLower(err.Error())
 	return (isSyntaxError || strings.Contains(normalized, "syntax error") || strings.Contains(normalized, "语法错误")) && strings.Contains(normalized, "with ordinality")
+}
+
+// Match a directed cast between whole type names: "to int8" is not "to int".
+var indexOrdinalityCastPattern = regexp.MustCompile(`(?i)\b(int8|bigint)\b\s*(to|到|转换为|为)\s*\b(int|integer|int4)\b`)
+
+// KingbaseES V9 in SQL Server compatibility mode can reject `CAST(pos.n AS integer)`
+// (where `pos.n` from `unnest(ix.indkey) WITH ORDINALITY` is `int8`) with SQLSTATE
+// 42846 ("不能够从int8到int转换类型" / "cannot cast type int8 to int", issue #17369).
+// Falling back to `listIndexesWithoutOrdinality` avoids casting `int8` to `integer`
+// entirely and passes literal integer ordinals to `sys_get_indexdef` only for
+// expression keys.
+func isUnsupportedIndexOrdinalityCast(err error) bool {
+	if err == nil {
+		return false
+	}
+	var driverError *gokb.Error
+	if errors.As(err, &driverError) && driverError.Code != "" {
+		return driverError.Code == "42846" && indexOrdinalityCastPattern.MatchString(driverError.Message)
+	}
+	message := strings.ToLower(err.Error())
+	return (strings.Contains(message, "cannot cast type") ||
+		strings.Contains(message, "不能够从") ||
+		strings.Contains(message, "无法从")) && indexOrdinalityCastPattern.MatchString(message)
 }
 
 func (s *server) listIndexesWithoutOrdinality(catalog, prefix, schema, table string) ([]indexInfo, error) {

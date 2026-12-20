@@ -859,7 +859,7 @@ pub fn build_sorted_query_sql(
 pub fn build_explain_sql(
     options: dbx_core::query_execution_sql::ExplainSqlOptions,
 ) -> Result<dbx_core::query_execution_sql::ExplainSqlBuildResult, String> {
-    Ok(dbx_core::query_execution_sql::build_explain_sql(options))
+    Ok(dbx_core::query_execution_sql::build_editor_explain_sql(options))
 }
 
 #[tauri::command]
@@ -1061,6 +1061,13 @@ pub fn build_executable_object_source_statements(
     input: dbx_core::object_source_sql::EditableObjectSourceSqlInput,
 ) -> Result<Vec<String>, String> {
     dbx_core::object_source_sql::build_executable_object_source_statements(input)
+}
+
+#[tauri::command]
+pub fn build_new_object_source_statements(
+    input: dbx_core::object_source_sql::EditableObjectSourceSqlInput,
+) -> Result<dbx_core::object_source_sql::NewObjectSourceStatements, String> {
+    dbx_core::object_source_sql::build_new_object_source_statements(input)
 }
 
 #[tauri::command]

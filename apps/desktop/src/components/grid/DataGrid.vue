@@ -151,7 +151,7 @@ import {
   mongoDocumentGridNumericValue,
   mongoDocumentRelaxedExtendedJson,
 } from "@/lib/mongo/mongoDocumentValues";
-import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
+import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
@@ -346,6 +346,7 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/editor/editorThemes";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import {
+  appendColumnValueFilterCondition,
   buildColumnValueFilterCondition,
   buildColumnValuesFilterCondition,
   combineWhereInputs,
@@ -388,7 +389,7 @@ import {
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
 import { domCellShowsColumnColor, isDataGridNotNullColumn, resolveDataGridColumnColorFills } from "@/lib/dataGrid/dataGridColumnColor";
-import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
+import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationSourceColumns, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
   createForeignKeyDisplayRequestCoordinator,
@@ -1385,7 +1386,11 @@ watch(replaceOpen, (open) => {
 const dataGridSearch = useDataGridSearch({
   columns: () => props.result.columns,
   suggestionColumns: () => props.tableMeta?.columns.map((column) => column.name) ?? props.result.columns,
-  rows: () => displayItems.value,
+  // A search can scan the page without pinning a second RowItem[] in a
+  // computed value. Resolve each display ref with the same edit/preview rules.
+  rows: function* () {
+    for (const ref of displayRowRefs.value) yield rowItemFromDisplayRef(ref);
+  },
   getCellSearchText: (row, columnIndex) => {
     if (row.data[columnIndex] === null) return "";
     const preview = props.context === "table-data" && !replaceOpen.value && !row.isDirtyCol[columnIndex] ? largeValueRuntime?.visibleLargeValuePreviewSearchText(row.sourceIndex, columnIndex) : undefined;
@@ -1419,7 +1424,7 @@ const {
   suggestionIndex,
   matchCount: searchMatchCount,
   matchAt: searchMatchAt,
-  matchSet: searchMatchSet,
+  matchLookup: searchMatchSet,
   currentMatch: currentSearchMatch,
 } = dataGridSearch;
 
@@ -1561,17 +1566,11 @@ const allFilterModeOptions: Array<{ value: FilterMode; labelKey: string }> = [
   { value: "is-not-blank", labelKey: "grid.filterBuilderIsNotBlank" },
 ];
 const supportedFilterModeOptions = computed(() => allFilterModeOptions.filter((option) => filterModeIsSupportedForDatabase(option.value, resolvedDatabaseType.value)));
-const filterModeOrderVersion = ref(0);
-const filterModeOptions = computed(() => {
-  void filterModeOrderVersion.value;
-  return orderDataGridFilterModeOptions(resolvedDatabaseType.value, supportedFilterModeOptions.value);
-});
+const filterModeOptions = computed(() => orderDataGridFilterModeOptions(resolvedDatabaseType.value, supportedFilterModeOptions.value));
+const defaultFilterMode = computed(() => filterModeOptions.value[0]?.value);
 const filterModeOrderDialogOpen = ref(false);
 function openFilterModeOrderDialog() {
   filterModeOrderDialogOpen.value = true;
-}
-function onFilterModeOrderSaved() {
-  filterModeOrderVersion.value += 1;
 }
 const filterBuilderColumnOptions = computed(() => filterBuilderColumns.value.map((column) => column.name));
 const structuredFilterCacheKey = computed(() => props.cacheKey || [props.connectionId ?? "", props.database ?? "", props.context ?? "", props.tableMeta?.schema ?? "", props.tableMeta?.tableName ?? ""].join("\u0001"));
@@ -1586,6 +1585,18 @@ function isStructuredFilterRuleComplete(rule: StructuredFilterRule): boolean {
   return filterModeIsSupportedForDatabase(rule.mode, resolvedDatabaseType.value) && filterModeHasCompleteValue(rule.mode, rule.rawValue, rule.rawEndValue);
 }
 
+const literalLikeModes = new Set<FilterMode>(["like", "not-like", "ilike", "not-ilike", "begins-with", "not-begins-with", "ends-with", "not-ends-with"]);
+
+function structuredFilterValue(rule: StructuredFilterRule, columnInfo: DataGridColumnInfo | undefined) {
+  if (filterModeUsesLikePattern(rule.mode)) return rule.rawValue;
+  if (filterModeUsesList(rule.mode) || !filterModeNeedsValue(rule.mode)) return null;
+  const databaseType = resolvedDatabaseType.value;
+  // PostgreSQL matches these rules as text, including when the builder casts
+  // a non-text column. Preserve the value's spelling when regenerating SQL.
+  const valueType = literalLikeModes.has(rule.mode) && filterModeIsSupportedForDatabase("ilike", databaseType) ? { data_type: "text" } : columnInfo;
+  return parseFilterValue(rule.rawValue, valueType, databaseType);
+}
+
 async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promise<string | undefined> {
   const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
   const usesList = filterModeUsesList(rule.mode);
@@ -1597,7 +1608,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
-      value: filterModeUsesLikePattern(rule.mode) ? rule.rawValue : !usesList && filterModeNeedsValue(rule.mode) ? parseFilterValue(rule.rawValue, columnInfo, resolvedDatabaseType.value) : null,
+      value: structuredFilterValue(rule, columnInfo),
       values: usesList ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : undefined,
       endValue: usesRange ? parseFilterValue(rule.rawEndValue, columnInfo, resolvedDatabaseType.value) : undefined,
     })) ?? undefined
@@ -1612,6 +1623,7 @@ function structuredImportColumnTypes(columns: readonly string[]): Array<string |
 }
 const filterBuilder = useDataGridFilterBuilder({
   columns: filterBuilderColumnOptions,
+  defaultMode: defaultFilterMode,
   commentByColumn: columnCommentMap,
   createId: uuid,
   isComplete: isStructuredFilterRuleComplete,
@@ -1663,6 +1675,14 @@ function invalidateConditionalBulkEditMatchCountPreview() {
 watch([conditionalBulkEditConditionSource, conditionalBulkEditCurrentWhereInput, conditionalBulkEditWhereInput, conditionalBulkEditRules], invalidateConditionalBulkEditMatchCountPreview, { deep: true });
 
 const structuredFilterRules = filterBuilder.rules;
+// Keep the selected column out of group drafts, SQL previews and storage until the user accepts it.
+const quickFilterSuggestion = shallowRef<{ ruleId: string; columnName: string }>();
+const filterEditorRules = computed(() => {
+  const suggestion = quickFilterSuggestion.value;
+  const rules = structuredFilterRules.value;
+  if (!suggestion?.columnName) return rules;
+  return rules.map((rule) => (rule.id === suggestion.ruleId ? { ...rule, columnName: suggestion.columnName } : rule));
+});
 // Group drafts belong to this filter scope. The applied SQL stays independent
 // so inspecting or editing another group does not silently change the result.
 const activeFilterGroupNumber = ref(1);
@@ -1672,7 +1692,7 @@ const allFilterRulesDisabled = computed(() => structuredFilterRules.value.every(
 const filterGroupControlBindings = computed(() => ({
   groupNumbers: filterGroupNumbers.value,
   activeGroup: activeFilterGroupNumber.value,
-  hasRules: structuredFilterRules.value.some((rule) => !!rule.columnName),
+  hasRules: filterEditorRules.value.some((rule) => !!rule.columnName),
   allDisabled: allFilterRulesDisabled.value,
   disabled: applyingOnlyStructuredFilter.value || isApplyingWhere.value,
   onAddGroup: addStructuredFilterGroup,
@@ -2024,7 +2044,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
-          value: filterModeUsesLikePattern(rule.mode) ? rule.rawValue : !usesList && filterModeNeedsValue(rule.mode) ? parseFilterValue(rule.rawValue, columnInfo, resolvedDatabaseType.value) : null,
+          value: structuredFilterValue(rule, columnInfo),
           values: usesList ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : undefined,
           endValue: usesRange ? parseFilterValue(rule.rawEndValue, columnInfo, resolvedDatabaseType.value) : undefined,
         };
@@ -2051,7 +2071,7 @@ function closeFilterValueSuggestions() {
 }
 
 function filterValueSuggestionRule(): StructuredFilterRule | undefined {
-  return structuredFilterRules.value.find((rule) => rule.id === filterValueSuggestionRuleId.value);
+  return filterEditorRules.value.find((rule) => rule.id === filterValueSuggestionRuleId.value);
 }
 
 function filterValueSuggestionColumnIndex(columnName: string): number {
@@ -2076,7 +2096,7 @@ function filterValueSuggestionRequest(searchValue = filterValueSuggestionSearch.
 }
 
 async function openFilterValueSuggestions(ruleId: string, target: DataGridDistinctValueSuggestionTarget) {
-  const rule = structuredFilterRules.value.find((item) => item.id === ruleId);
+  const rule = filterEditorRules.value.find((item) => item.id === ruleId);
   if (!rule || rule.disabled || !rule.columnName || !filterModeNeedsValue(rule.mode)) return;
   const columnInfo = filterBuilderColumns.value.find((column) => column.name === rule.columnName)?.columnInfo;
   const currentValues = filterModeUsesList(rule.mode) ? parseFilterValues(rule.rawValue, columnInfo, resolvedDatabaseType.value) : [];
@@ -2118,11 +2138,10 @@ function selectFilterValueSuggestion(option: DataGridLocalFilterOption) {
   const target = filterValueSuggestionTarget.value;
   if (!rule || !target) return;
   if (option.value === null) {
-    filterBuilder.updateRule(rule.id, { mode: dataGridNullSuggestionFilterMode(rule.mode), rawValue: "", rawEndValue: "" });
+    updateStructuredFilterRule(rule.id, { mode: dataGridNullSuggestionFilterMode(rule.mode) });
   } else {
-    filterBuilder.updateRule(rule.id, target === "end" ? { rawEndValue: formatFilterRawValue(option.value) } : { rawValue: formatFilterRawValue(option.value) });
+    updateStructuredFilterRule(rule.id, target === "end" ? { rawEndValue: formatFilterRawValue(option.value) } : { rawValue: formatFilterRawValue(option.value) });
   }
-  closeFilterValueSuggestions();
 }
 
 function toggleFilterValueSuggestion(option: DataGridLocalFilterOption) {
@@ -2164,7 +2183,12 @@ function rulesRepresentCurrentWhere(): boolean {
   return filterBuilder.importedWhereInput.value !== undefined && filterBuilder.importedWhereInput.value === whereFilterInput.value.trim();
 }
 
+function rulesReplaceWhere(): boolean {
+  return rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "";
+}
+
 function loadStructuredFilterStateForScope() {
+  quickFilterSuggestion.value = undefined;
   typedWhereDraft.value = undefined;
   structuredWhereDraft.value = undefined;
   filterBuilder.importedWhereInput.value = undefined;
@@ -2182,6 +2206,7 @@ function loadStructuredFilterStateForScope() {
     // Restore the applied SQL before the manual input so the whereInput watcher
     // emits the combined condition instead of a brief empty WHERE (#8831).
     whereFilterInput.value = cached.manualWhereInput;
+    refreshEmptyFilterMode();
     if (cached.rulesRepresentManualWhere) filterBuilder.importedWhereInput.value = cached.manualWhereInput.trim();
     nextTick(() => {
       if (structuredFilterCacheKey.value !== cacheKey || structuredFilterScopeKey.value !== scopeKey) return;
@@ -2228,18 +2253,56 @@ function toggleAllStructuredFilterRules() {
   startStructuredWhereDraft();
   closeFilterValueSuggestions();
   const disabled = !allFilterRulesDisabled.value;
-  structuredFilterRules.value = structuredFilterRules.value.map((rule) => ({ ...rule, disabled }));
+  structuredFilterRules.value = filterEditorRules.value.map((rule) => ({ ...rule, disabled }));
+  quickFilterSuggestion.value = undefined;
 }
+
+// Choosing just an operator creates a draft even if the value and column are empty.
+const filterRulesPristine = computed(() => !typedWhereDraft.value && !structuredWhereDraft.value && structuredFilterRules.value.length <= 1 && filterBuilder.rulesArePristine());
+// A separate WHERE or column filter prevents prefilling a field, but the empty rule still uses the default operator.
+const hasFilterConditions = computed(() => !filterRulesPristine.value || !!whereFilterInput.value.trim() || filterButtonActive.value);
+
+function refreshEmptyFilterMode() {
+  const rule = structuredFilterRules.value[0];
+  if (filterRulesPristine.value && rule && defaultFilterMode.value) rule.mode = defaultFilterMode.value;
+}
+
+watch(defaultFilterMode, refreshEmptyFilterMode);
+
+const quickFilterOpen = computed(() => filterBuilderOpen.value && filterEditorView.value === "quick");
+watch(quickFilterOpen, (open) => {
+  if (!open) {
+    // Removing a sibling or returning from another group can leave just the original empty row.
+    const rules = structuredFilterRules.value;
+    if (rules.length === 1 && rules[0].id === quickFilterSuggestion.value?.ruleId && !structuredWhereDraft.value?.appliedWhere) {
+      structuredWhereDraft.value = undefined;
+    }
+    quickFilterSuggestion.value = undefined;
+    return;
+  }
+  const rule = structuredFilterRules.value[0];
+  if (hasFilterConditions.value || !rule || !defaultFilterMode.value) return;
+  refreshEmptyFilterMode();
+  const index = selection.singleSelectedColumnIndex();
+  const column = index === undefined ? "" : visibleColumns.value[index];
+  quickFilterSuggestion.value = { ruleId: rule.id, columnName: filterBuilderColumnOptions.value.includes(column) ? column : "" };
+});
 
 function ensureStructuredFilterRule() {
   filterBuilder.ensureRule();
 }
 
 function addStructuredFilterRule() {
+  if (quickFilterSuggestion.value) startStructuredWhereDraft();
   filterBuilder.addRule();
 }
 
-function startStructuredWhereDraft() {
+function startStructuredWhereDraft({ clearingRules = false } = {}) {
+  // Keep a pending deletion only when there is a WHERE to remove or replace.
+  if (clearingRules && !currentWhereInput() && !whereFilterInput.value.trim()) {
+    structuredWhereDraft.value = undefined;
+    return;
+  }
   if (structuredWhereDraft.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
   structuredWhereDraft.value = {
     appliedWhere: currentWhereInput(),
@@ -2250,7 +2313,7 @@ function startStructuredWhereDraft() {
 }
 
 function removeStructuredFilterRule(ruleId: string) {
-  startStructuredWhereDraft();
+  startStructuredWhereDraft({ clearingRules: structuredFilterRules.value.length === 1 });
   if (filterValueSuggestionRuleId.value === ruleId) closeFilterValueSuggestions();
   filterBuilder.removeRule(ruleId);
 }
@@ -2258,6 +2321,11 @@ function removeStructuredFilterRule(ruleId: string) {
 function updateStructuredFilterRule(ruleId: string, patch: Partial<StructuredFilterRule>) {
   startStructuredWhereDraft();
   if (filterValueSuggestionRuleId.value === ruleId) closeFilterValueSuggestions();
+  const suggestion = quickFilterSuggestion.value;
+  if (suggestion?.ruleId === ruleId) {
+    patch = { columnName: suggestion.columnName, ...patch };
+    quickFilterSuggestion.value = undefined;
+  }
   filterBuilder.updateRule(ruleId, patch);
 }
 
@@ -2276,7 +2344,7 @@ function resetStructuredFilters() {
 }
 
 function resetStructuredFilterDraft() {
-  startStructuredWhereDraft();
+  startStructuredWhereDraft({ clearingRules: true });
   resetStructuredFilters();
 }
 
@@ -2337,7 +2405,7 @@ function buildGroupedWhere(conditions: string[], rules: StructuredFilterRule[]):
 
 async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]) {
   appliedStructuredRules.value = where ? rules : undefined;
-  if (rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "") {
+  if (rulesReplaceWhere()) {
     typedWhereDraft.value = undefined;
     // Rules imported from WHERE update the same predicate shown in the editor.
     filterBuilder.importedWhereInput.value = where.trim();
@@ -2352,8 +2420,18 @@ async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]
   await applyWhereFilter();
 }
 
+function acceptQuickFilterSuggestionForApply(ruleId?: string) {
+  const suggestion = quickFilterSuggestion.value;
+  if (!suggestion?.columnName || (ruleId && ruleId !== suggestion.ruleId)) return;
+  const rule = filterEditorRules.value.find((item) => item.id === suggestion.ruleId);
+  if (!rule || !isStructuredFilterRuleComplete(rule)) return;
+  structuredFilterRules.value = filterEditorRules.value;
+  quickFilterSuggestion.value = undefined;
+}
+
 async function applyStructuredFilters() {
   if (!canUseWhereSearch.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
+  acceptQuickFilterSuggestionForApply();
   const scopeKey = structuredFilterScopeKey.value;
   const cacheKey = structuredFilterCacheKey.value;
   const revision = conditionInputRevision.value;
@@ -2374,6 +2452,7 @@ async function applyStructuredFilters() {
 const applyingOnlyStructuredFilter = ref(false);
 async function applyOnlyStructuredFilter(ruleId: string) {
   if (!canUseWhereSearch.value || applyingOnlyStructuredFilter.value || isApplyingWhere.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
+  acceptQuickFilterSuggestionForApply(ruleId);
   const rule = structuredFilterRules.value.find((item) => item.id === ruleId);
   if (!rule) return;
   if (!rule.columnName || !isStructuredFilterRuleComplete(rule)) {
@@ -3015,6 +3094,22 @@ const visibleColumns = computed(() => visibleColumnIndexes.value.map((index) => 
 // result columns so duplicate-label handling (#12214) and INSERT targets stay
 // correct. Duplicate labels are disambiguated for display only (#12452).
 const displayColumnNames = computed(() => dedupeResultColumnNames(props.result.columns));
+const duplicateColumnMappings = computed(() => {
+  if (props.context !== "results") return "";
+  const mappings: string[] = [];
+  displayColumnNames.value.forEach((display, index) => {
+    const original = props.result.columns[index];
+    if (display !== original) mappings.push(`${original} → ${display}`);
+  });
+  return mappings.join(" · ");
+});
+const duplicateWarningDismissed = ref(false);
+watch(
+  () => props.result,
+  () => {
+    duplicateWarningDismissed.value = false;
+  },
+);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -3043,6 +3138,9 @@ const allColumnTypes = computed(() =>
     }),
   ),
 );
+// Only binary columns and UUIDs can produce a special binary display.
+// Resolve the type once per column, outside the full-page search loop.
+const binaryDisplayColumns = computed(() => allColumnTypes.value.map((type) => isBinaryCellColumnType(type) || isUuidColumnType(type)));
 const visibleColumnTypes = computed(() => visibleColumnIndexes.value.map((index) => allColumnTypes.value[index]));
 const allColumnTypeVisualKinds = computed(() => allColumnTypes.value.map((type) => resolveDataGridTypeVisualKind(type, resolvedDatabaseType.value)));
 const visibleColumnTypeVisualKinds = computed(() => visibleColumnIndexes.value.map((index) => allColumnTypeVisualKinds.value[index] ?? "unknown"));
@@ -3084,7 +3182,7 @@ function gridCellTextColorClass(item: RowItem, actualColIdx: number, visibleColI
 }
 
 function transposeCellTextColorClass(recordIndex: number, actualColIdx: number): string {
-  const item = displayItems.value[recordIndex];
+  const item = displayItemAt(recordIndex);
   if (!item) return "text-foreground";
   const value = item.data[actualColIdx];
   const isGridNull = value === null || (usesMongoDocumentGridValues.value && value === MONGO_DOCUMENT_GRID_NULL);
@@ -3605,7 +3703,7 @@ function getComparisonRows(): ReadonlyArray<ReadonlyArray<unknown>> {
   const affected = affectedRowIds();
   if (affected.length > 1) {
     const affectedSet = new Set(affected);
-    return displayItems.value.filter((item) => affectedSet.has(item.id) && !item.isDraft).map((item) => item.data);
+    return displayRowRefs.value.filter((ref) => affectedSet.has(ref.id) && !("isDraft" in ref)).map((ref) => rowItemFromDisplayRef(ref).data);
   }
   const displayRows = displayItems.value.filter((item) => !item.isDraft).map((item) => item.data);
   return displayRows.length > 0 ? displayRows : props.result.rows;
@@ -5894,9 +5992,15 @@ function tableColumnForGridColumn(columnIndex: number): ColumnInfo | undefined {
   return tableColumnsByResultIndex.value[columnIndex];
 }
 
+const resultColumnInfoByIndex = computed(() =>
+  props.result.column_types?.map((type) => {
+    const dataType = type?.trim();
+    return dataType ? { data_type: dataType } : undefined;
+  }),
+);
+
 function resultColumnInfoForGridColumn(columnIndex: number): Pick<ColumnInfo, "data_type"> | undefined {
-  const dataType = props.result.column_types?.[columnIndex]?.trim();
-  return dataType ? { data_type: dataType } : undefined;
+  return resultColumnInfoByIndex.value?.[columnIndex];
 }
 
 function filterColumnInfoForGridColumn(columnIndex: number, columnName: string): DataGridColumnInfo | undefined {
@@ -6409,6 +6513,10 @@ async function requestDropColumns() {
   dropColumnPreviewSql.value = "";
   showDropColumnConfirm.value = true;
   try {
+    const identifierQuote =
+      resolvedDatabaseType.value === "kingbase" && props.connectionId
+        ? ((await connectionStore.ensureConnectionIdentifierQuote?.(props.connectionId, props.database)) ?? connectionStore.connectionIdentifierQuote?.(props.connectionId))
+        : connectionStore.connectionIdentifierQuote?.(props.connectionId);
     const statements = await Promise.all(
       names.map((name) =>
         buildDropTableChildObjectSql({
@@ -6417,7 +6525,7 @@ async function requestDropColumns() {
           schema: target.schema || undefined,
           tableName: target.tableName,
           name,
-          identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+          identifierQuote,
         }),
       ),
     );
@@ -6732,13 +6840,16 @@ const displayRowRefs = computed<DisplayRowRef[]>(() => {
   const refs: DisplayRowRef[] = [];
   // Pending rows carry a display placement (anchor row + above/below) so they
   // can render interleaved with the loaded rows; unplaced rows stay at the end.
-  for (const entry of buildOrderedGridRows(sortedRows.value, editorNewRowMeta.value, newRows.value.length)) {
-    if (entry.kind === "source") {
-      const sourceIndex = entry.sourceIndex;
+  const source = sortedRows.value;
+  const order = newRows.value.length ? buildOrderedGridRows(source, editorNewRowMeta.value, newRows.value.length) : source;
+  const editingRow = quickEntryEnabled.value && rowStatusFilter.value !== "all" ? editingCell.value?.rowId : undefined;
+  for (const entry of order) {
+    if (typeof entry === "number" || entry.kind === "source") {
+      const sourceIndex = typeof entry === "number" ? entry : entry.sourceIndex;
       const dirty = dirtyRows.value.get(sourceIndex);
       const isDeleted = deletedRows.value.has(sourceIndex);
       const status: RowStatus = isDeleted ? "deleted" : dirty?.size ? "edited" : "clean";
-      const isActiveEditingRow = quickEntryEnabled.value && editingCell.value?.rowId === sourceIndex;
+      const isActiveEditingRow = editingRow === sourceIndex;
       const statusVisible = matchesRowStatusFilter(status, rowStatusFilter.value) || isActiveEditingRow;
       if (statusVisible) {
         refs.push({
@@ -7176,13 +7287,11 @@ function visibleDirtyColumns(row: boolean[]): boolean[] {
   return visibleColumnIndexes.value.map((index) => row[index] ?? false);
 }
 
-const visibleDisplayItems = computed<RowItem[]>(() =>
-  displayItems.value.map((item) => ({
-    ...item,
-    data: visibleRowData(item.data),
-    isDirtyCol: visibleDirtyColumns(item.isDirtyCol),
-  })),
-);
+function projectVisibleRow(item: RowItem): RowItem {
+  return { ...item, data: visibleRowData(item.data), isDirtyCol: visibleDirtyColumns(item.isDirtyCol) };
+}
+
+const visibleDisplayItems = computed<RowItem[]>(() => displayItems.value.map(projectVisibleRow));
 
 const largeValueRuntimeInstance = useDataGridLargeValues({
   result: computed(() => props.result),
@@ -7244,7 +7353,7 @@ async function loadCurrentPageFullText() {
   const sourceResult = props.result;
   tableDataFullTextLoading.value = true;
   try {
-    const rowIds = displayItems.value.filter((item) => !item.isDraft).map((item) => item.id);
+    const rowIds = displayRowRefs.value.filter((ref) => !("isDraft" in ref)).map((ref) => ref.id);
     const columnIndexes = sourceResult.columns.map((_, index) => index);
     const count = await hydrateLargeValueCells(rowIds, columnIndexes);
     if (props.result !== sourceResult) return;
@@ -7390,8 +7499,8 @@ const crosshairTarget = computed<CrosshairTarget | null>(() => {
   if (!dataGridCrosshairHighlight.value) return null;
   let fallbackRowIndex = selection.lastClickedRowIndex.value;
   if (fallbackRowIndex === null && selectedRowIds.value.size > 0) {
-    const firstSelectedId = [...selectedRowIds.value][0];
-    const firstSelectedIndex = displayItems.value.findIndex((item) => item.id === firstSelectedId);
+    const firstSelectedId = selectedRowIds.value.values().next().value!;
+    const firstSelectedIndex = displayRowIndexById(firstSelectedId);
     fallbackRowIndex = firstSelectedIndex >= 0 ? firstSelectedIndex : null;
   }
   if (fallbackRowIndex === null && transposeRowIndex.value !== null) fallbackRowIndex = transposeRowIndex.value;
@@ -7414,7 +7523,7 @@ function selectionCaptureBase(): Omit<CaptureDataGridSelectionOptions, "selected
     rows: props.result.rows,
     primaryKeys: props.tableMeta?.primaryKeys ?? [],
     visibleColumnIndexes: visibleColumnIndexes.value,
-    displayItems: displayItems.value,
+    displayItems: displayRowRefs.value,
   };
 }
 
@@ -7461,7 +7570,7 @@ function restoreTransposeScopeAfterRefresh(snapshot: { selection: PersistedDataG
         sourceColumns: props.sourceColumns,
         rows: props.result.rows,
         visibleColumnIndexes: visibleColumnIndexes.value,
-        displayItems: displayItems.value,
+        displayItems: displayRowRefs.value,
       })
     : null;
   // Missing records must not silently expand a restricted view to all records.
@@ -7501,7 +7610,7 @@ function captureRowTargetForRefresh(rowId: number | null): PersistedDataGridSele
 }
 
 function captureViewportAnchorForRefresh(): { row?: PersistedDataGridSelection; fallbackDisplayIndex: number; offsetWithinRow: number } | null {
-  if (showTranspose.value || displayItems.value.length === 0) return null;
+  if (showTranspose.value || displayRowCount.value === 0) return null;
   const scroller = useCanvasGridRows.value ? canvasScrollerElement() : gridScrollerElement();
   if (!scroller) return null;
   // Already viewing the top of the grid: don't anchor to the row currently
@@ -7511,8 +7620,8 @@ function captureViewportAnchorForRefresh(): { row?: PersistedDataGridSelection; 
   const currentScrollTop = useCanvasGridRows.value ? canvasVirtualScrollTop(scroller.scrollTop, scroller.clientHeight) : scroller.scrollTop;
   if (currentScrollTop <= 0) return null;
   const rowHeight = gridRowHeight.value;
-  const fallbackDisplayIndex = Math.max(0, Math.min(displayItems.value.length - 1, Math.floor(currentScrollTop / rowHeight)));
-  const item = displayItems.value[fallbackDisplayIndex];
+  const fallbackDisplayIndex = Math.max(0, Math.min(displayRowCount.value - 1, Math.floor(currentScrollTop / rowHeight)));
+  const item = displayRowRefs.value[fallbackDisplayIndex];
   return {
     row: item ? captureRowTargetForRefresh(item.id) : undefined,
     fallbackDisplayIndex,
@@ -7521,7 +7630,7 @@ function captureViewportAnchorForRefresh(): { row?: PersistedDataGridSelection; 
 }
 
 function restoreViewportAnchorAfterRefresh(anchor: { row?: PersistedDataGridSelection; fallbackDisplayIndex: number; offsetWithinRow: number }) {
-  if (showTranspose.value || displayItems.value.length === 0) return;
+  if (showTranspose.value || displayRowCount.value === 0) return;
   let displayRowIndex = anchor.fallbackDisplayIndex;
   if (anchor.row) {
     const restored = restoreDataGridSelection({
@@ -7530,11 +7639,11 @@ function restoreViewportAnchorAfterRefresh(anchor: { row?: PersistedDataGridSele
       sourceColumns: props.sourceColumns,
       rows: props.result.rows,
       visibleColumnIndexes: visibleColumnIndexes.value,
-      displayItems: displayItems.value,
+      displayItems: displayRowRefs.value,
     });
     if (restored?.kind === "rows") displayRowIndex = restored.scrollRowIndex;
   }
-  displayRowIndex = Math.max(0, Math.min(displayItems.value.length - 1, displayRowIndex));
+  displayRowIndex = Math.max(0, Math.min(displayRowCount.value - 1, displayRowIndex));
   nextTick(() => {
     requestAnimationFrame(() => {
       const canvasMode = useCanvasGridRows.value;
@@ -7591,7 +7700,7 @@ function restoreDetailCellAfterRefresh(snapshot: PersistedDataGridSelection | un
     sourceColumns: props.sourceColumns,
     rows: props.result.rows,
     visibleColumnIndexes: visibleColumnIndexes.value,
-    displayItems: displayItems.value,
+    displayItems: displayRowRefs.value,
   });
   if (restored?.kind !== "range") return null;
   const columnIndex = visibleColumnIndexes.value[restored.focus.colIndex];
@@ -7622,7 +7731,7 @@ function restoreDetailsAfterRefresh(details: NonNullable<typeof preservedDetails
       sourceColumns: props.sourceColumns,
       rows: props.result.rows,
       visibleColumnIndexes: visibleColumnIndexes.value,
-      displayItems: displayItems.value,
+      displayItems: displayRowRefs.value,
     });
     if (restored?.kind === "rows" && restored.rowIds[0] !== undefined) openRowDetailDialog(restored.rowIds[0]);
   }
@@ -7634,7 +7743,7 @@ function restoreDetailsAfterRefresh(details: NonNullable<typeof preservedDetails
       sourceColumns: props.sourceColumns,
       rows: props.result.rows,
       visibleColumnIndexes: visibleColumnIndexes.value,
-      displayItems: displayItems.value,
+      displayItems: displayRowRefs.value,
     });
     if (restored?.kind === "columns") {
       const columnIndex = visibleColumnIndexes.value[restored.columnIndexes[0] ?? -1];
@@ -7650,7 +7759,7 @@ function restoreSelectionAfterRefresh(snapshot: PersistedDataGridSelection) {
     sourceColumns: props.sourceColumns,
     rows: props.result.rows,
     visibleColumnIndexes: visibleColumnIndexes.value,
-    displayItems: displayItems.value,
+    displayItems: displayRowRefs.value,
   });
   if (!restored) return;
 
@@ -7679,7 +7788,7 @@ function restoreTransposeRecordAfterRefresh(snapshot: PersistedDataGridSelection
     sourceColumns: props.sourceColumns,
     rows: props.result.rows,
     visibleColumnIndexes: visibleColumnIndexes.value,
-    displayItems: displayItems.value,
+    displayItems: displayRowRefs.value,
   });
   if (restored?.kind !== "rows") return;
   transposeRowIndex.value = restored.scrollRowIndex;
@@ -7738,7 +7847,7 @@ function captureViewSelection(): { selection?: DataGridViewSelectionSnapshot; dr
   if (!hasRows && !hasCells && !hasColumns && !hasRange) return { selection: undefined, droppedSelection: false };
 
   if (hasRows) {
-    const displayCount = displayItems.value.length;
+    const displayCount = displayRowCount.value;
     const contiguous = selectedRowCount === displayCount || selectedRowsContiguous(selectedRowIds.value);
     if (contiguous) {
       const anchorRowIndex = selection.lastClickedRowIndex.value;
@@ -7872,11 +7981,11 @@ function restoreTabSwitchViewSnapshot() {
     } else if (capturedSelection.kind === "columns") {
       selectedColumnIndexes.value = new Set(capturedSelection.columnIndexes);
     } else if (capturedSelection.kind === "rows") {
-      const indexes = capturedSelection.contiguous ? expandRowRange(capturedSelection.rowIndexes, displayItems.value.length) : capturedSelection.rowIndexes;
-      selectedRowIds.value = new Set(indexes.map((index) => displayItems.value[index]?.id).filter((id): id is number => typeof id === "number"));
+      const indexes = capturedSelection.contiguous ? expandRowRange(capturedSelection.rowIndexes, displayRowCount.value) : capturedSelection.rowIndexes;
+      selectedRowIds.value = new Set(indexes.map((index) => displayRowRefs.value[index]?.id).filter((id): id is number => typeof id === "number"));
       if (capturedSelection.anchorRowIndex != null) selection.lastClickedRowIndex.value = capturedSelection.anchorRowIndex;
     } else if (capturedSelection.kind === "all") {
-      selectedRowIds.value = new Set(displayItems.value.map((item) => item.id));
+      selectedRowIds.value = new Set(displayRowRefs.value.map((item) => item.id));
       if (capturedSelection.anchorRowIndex != null) selection.lastClickedRowIndex.value = capturedSelection.anchorRowIndex;
     }
   }
@@ -8961,7 +9070,7 @@ function toggleMongoJsonPreview() {
   showMongoJsonPreview.value = !showMongoJsonPreview.value;
   if (showMongoJsonPreview.value) {
     closeCellDetails();
-    if (!currentSelectedCellPosition() && displayItems.value.length > 0 && visibleColumnIndexes.value.length > 0) {
+    if (!currentSelectedCellPosition() && displayRowCount.value > 0 && visibleColumnIndexes.value.length > 0) {
       selectSingleCell(0, 0);
     }
   }
@@ -9072,6 +9181,28 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   return props.result === sourceResult ? (condition ?? null) : null;
 }
 
+function appendContextFilter(condition: string) {
+  if (rulesReplaceWhere()) {
+    // The editor owns the previous predicate. Keep it separate so a later
+    // rule edit replaces it without dropping the cell filter or applying both versions.
+    const applied = currentWhereInput() ?? "";
+    if (applied !== appliedStructuredWhereInput.value) appliedStructuredRules.value = undefined;
+    appliedStructuredWhereInput.value = applied;
+    whereFilterInput.value = condition;
+  } else if (typedWhereDraft.value) {
+    whereFilterInput.value = appendColumnValueFilterCondition(typedWhereDraft.value.appliedWhere, condition);
+    commitTypedWhereDraft();
+    return;
+  } else {
+    whereFilterInput.value = appendColumnValueFilterCondition(whereFilterInput.value, condition);
+  }
+
+  // End the preview without replacing the user's editable rows.
+  typedWhereDraft.value = undefined;
+  structuredWhereDraft.value = undefined;
+  filterBuilder.importedWhereInput.value = undefined;
+}
+
 async function applyContextFilter(mode: FilterMode) {
   if (!canUseWhereSearch.value) {
     if (!canClientFilterResult.value) return;
@@ -9099,12 +9230,12 @@ async function applyContextFilter(mode: FilterMode) {
   }
   const target = contextFilterTarget.value;
   if (!target) return;
+  const isLatestApply = beginStructuredFilterApply();
   activeContextFilterActions.add(target.id);
   try {
     const condition = await contextFilterCondition(target, mode);
-    if (!condition || props.result !== target.sourceResult) return;
-    const existing = whereFilterInput.value.trim();
-    whereFilterInput.value = existing ? `(${existing}) AND (${condition})` : condition;
+    if (!condition || props.result !== target.sourceResult || !isLatestApply()) return;
+    appendContextFilter(condition);
     await applyWhereFilter();
   } finally {
     activeContextFilterActions.delete(target.id);
@@ -9118,6 +9249,7 @@ async function openContextCustomFilter() {
   if (!target) return;
   const rule = filterBuilder.addRule({
     columnName: target.columnName,
+    mode: "equals",
     rawValue: target.requiresHydration ? "" : formatFilterRawValue(target.sourceValue),
   });
   // The quick and text views only expose a raw WHERE string, so a hand-tuned
@@ -9229,7 +9361,7 @@ function updateTypedWhereInput(value: string) {
   beginStructuredFilterApply();
   const appliedWhere = currentWhereInput();
   structuredWhereDraft.value = undefined;
-  typedWhereDraft.value = { appliedWhere };
+  typedWhereDraft.value = appliedWhere || value.trim() ? { appliedWhere } : undefined;
   whereFilterInput.value = value;
   if (filterBuilder.importTypedWhere(true)) {
     typedWhereDraft.value = { appliedWhere, importedRules: structuredFilterRules.value };
@@ -9243,8 +9375,9 @@ function updateTypedWhereInput(value: string) {
 }
 
 function commitTypedWhereDraft() {
+  // Re-running the displayed WHERE must not overwrite unrelated edits in the builder.
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(!!typedWhereDraft.value);
   typedWhereDraft.value = undefined;
-  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
   // The committed WHERE fully replaces the executed filter. When it cannot be
   // imported as rules, a previously applied structured WHERE is dropped from
   // execution too, so its rules must not stay active in the editor (#15694).
@@ -9327,7 +9460,13 @@ const primitiveCellFormatCache = new Map<string, string>();
 let objectCellFormatCache = new WeakMap<object, Map<number, string>>();
 // 搜索用小写文本缓存：按行数组身份挂 WeakMap（工作集=当前结果行，GC 回收），
 // 不用固定容量 LRU——搜索是全量顺序扫描，超限修剪会导致第二遍零命中抖动
-const rowLowerTextCache = createRowLowerTextCache(formatCellCached);
+// The row cache already stores the formatted, normalized search text.
+// A full scan through the display cache evicts the viewport and builds a
+// composite string key for every cell, even when all values are distinct.
+const rowLowerTextCache = createRowLowerTextCache(formatCell);
+watch(deferredClientSearchText, (query) => {
+  if (!query) rowLowerTextCache.clear();
+});
 
 function formatterSignature(formatter: ColumnFormatterConfig | undefined): string {
   return formatter ? JSON.stringify(formatter) : "";
@@ -9376,7 +9515,7 @@ function formatCell(value: CellValue, columnIndex?: number, originalBytes?: numb
         columnInfo: displayColumnInfo,
       });
   if (arrayDisplay !== undefined) return arrayDisplay;
-  const binaryDisplay = formatter ? null : binaryCellDisplayText(value, columnIndex === undefined ? undefined : allColumnTypes.value[columnIndex], originalBytes, resolvedDatabaseType.value);
+  const binaryDisplay = !formatter && columnIndex !== undefined && binaryDisplayColumns.value[columnIndex] ? binaryCellDisplayText(value, allColumnTypes.value[columnIndex], originalBytes, resolvedDatabaseType.value) : null;
   if (binaryDisplay !== null) return binaryDisplay;
   const booleanDisplay = formatter ? undefined : booleanCellDisplayText(value, booleanCellValueStyle.value);
   if (booleanDisplay !== undefined) return booleanDisplay;
@@ -10282,7 +10421,7 @@ const canvasDetailButtonCell = computed(() => {
   const target = hoveredDetailCell.value ?? quickDownloadMenuCell.value ?? (cellDetailPanelActive.value ? detailCell.value : null);
   if (!target || !cellDetailButtonVisible(target.rowIndex, target.col)) return null;
   const editing = editingCell.value;
-  if (editing && editing.rowId === displayItems.value[target.rowIndex]?.id && editing.col === target.col) return null;
+  if (editing && editing.rowId === displayRowRefs.value[target.rowIndex]?.id && editing.col === target.col) return null;
   const visibleColIdx = visibleColumnIndexes.value.indexOf(target.col);
   if (visibleColIdx < 0) return null;
   const rect = canvasCellViewportRect(target.rowIndex, visibleColIdx);
@@ -10876,7 +11015,10 @@ const {
   selectedRange,
   contextCell: exportContextCell,
   contextSelectionIsSynthetic,
-  getRowItem: (rowId: number) => visibleDisplayItems.value.find((item) => item.id === rowId),
+  getRowItem: (rowId: number) => {
+    const item = getRowItem(rowId);
+    return item && projectVisibleRow(item);
+  },
   selectedRowIds,
   hasRowSelection,
   resolveSourceValues: resolveLargeValueCells,
@@ -11290,7 +11432,7 @@ function selectPageSizeMenuItem(value: string) {
 
 const exportWarning = computed(() => {
   if (!settingsStore.editorSettings.warnIncompleteExport) return "";
-  const count = visibleDisplayItems.value.length;
+  const count = displayRowCount.value;
   const total = displayedTotalRowCount.value;
   const partial = props.result.truncated === true || props.result.has_more === true || props.result.page_has_more === true || (props.pageOffset ?? 0) > 0 || props.result.rows.length > count || (typeof total === "number" && total > count);
   return partial ? t("grid.incompleteExportWarning", { count }) : "";
@@ -11482,7 +11624,7 @@ function transposeCellIsSelected(rowIndex: number, actualColIdx: number) {
 // the transposed cell must stop clipping its content while the editor / readonly
 // text selection is active, otherwise the editor gets cropped below the row.
 function transposeCellEditorActive(recordIndex: number, valueIndex: number): boolean {
-  const rowId = displayItems.value[recordIndex]?.id;
+  const rowId = displayRowRefs.value[recordIndex]?.id;
   return (editingCell.value?.rowId === rowId && editingCell.value.col === valueIndex) || readonlyTextCellMatches(rowId, valueIndex);
 }
 
@@ -13547,9 +13689,9 @@ async function importDetailBinaryValue(detail: DataGridCellDetail | null) {
   if (!detail || !canImportDetailBinaryValue(detail)) return;
   try {
     const bytes = await openBinaryCellFile();
-    if (!bytes) return;
+    if (!bytes || !(await hydrateLargeValueCell(detail.rowId, detail.colIndex))) return;
     const value = binaryCellBytesToHexValue(bytes);
-    applyCellValue(detail.rowId, detail.colIndex, value);
+    applyCellValue(detail.rowId, detail.colIndex, value, { binaryFileImport: true });
     if (activeCellDetail.value?.rowId === detail.rowId && activeCellDetail.value.colIndex === detail.colIndex) {
       detailEditValue.value = value;
       detailEditOriginalValue.value = value;
@@ -14595,15 +14737,25 @@ async function copyAlterColumnSql() {
   const targetColumns = contextAlterTargetColumns.value;
   if (targetColumns.length === 0 || !props.tableMeta) return;
 
-  const sqlPromise = buildDataGridMultiColumnAlterSql({
-    columns: targetColumns,
-    databaseType: resolvedDatabaseType.value,
-    driverProfile: resolvedConnectionConfig.value?.driver_profile,
-    schema: props.tableMeta.schema,
-    tableName: props.tableMeta.tableName,
-    buildSingleColumnAlterSql: api.buildSingleColumnAlterSql,
-    emptySqlErrorMessage: t("grid.noAlterSqlAvailable"),
-  });
+  const tableMeta = props.tableMeta;
+  const databaseType = resolvedDatabaseType.value;
+  const driverProfile = resolvedConnectionConfig.value?.driver_profile;
+  const connectionId = props.connectionId;
+  const database = tableMeta.database ?? props.database;
+
+  const sqlPromise = (async () => {
+    const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
+    return buildDataGridMultiColumnAlterSql({
+      columns: targetColumns,
+      databaseType,
+      driverProfile,
+      ...(identifierQuote !== undefined ? { identifierQuote } : {}),
+      schema: tableMeta.schema,
+      tableName: tableMeta.tableName,
+      buildSingleColumnAlterSql: api.buildSingleColumnAlterSql,
+      emptySqlErrorMessage: t("grid.noAlterSqlAvailable"),
+    });
+  })();
 
   try {
     let copied = false;
@@ -15575,13 +15727,21 @@ watch(
 // ---- 外键单元格跳转 ----
 const columnForeignKeyMap = computed(() => buildColumnForeignKeyMap(foreignKeys.value));
 const foreignKeyNavigationEnabled = computed(() => !!props.connectionId && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.foreignKeys);
+const resolvedForeignKeySourceColumns = computed(() =>
+  foreignKeyNavigationSourceColumns({
+    sourceColumns: props.sourceColumns,
+    displaySourceColumns: props.queryDisplaySourceColumns,
+    resultColumnCount: props.result.columns.length,
+    tableMeta: props.tableMeta,
+  }),
+);
 
 function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation | null {
   if (!foreignKeyNavigationEnabled.value) return null;
   const columnName = foreignKeySourceColumnName({
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     columnIndex: actualColIdx,
   });
   if (!columnName) return null;
@@ -15728,13 +15888,13 @@ watch(
 function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKeyInfo | null {
   const association = cellForeignKeyAssociation(actualColIdx);
   if (!association) return null;
-  const item = displayItems.value[rowIndex];
+  const item = displayItemAt(rowIndex);
   if (!item) return null;
   const cells = foreignKeyAssociationCells({
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     row: item.data,
   });
   return cells ? association.foreignKey : null;
@@ -15753,13 +15913,13 @@ watch(
 /** Referenced table and the WHERE condition that selects the row a foreign-key cell points to. */
 async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number) {
   const association = cellForeignKeyAssociation(actualColIdx);
-  const item = displayItems.value[rowIndex];
+  const item = displayItemAt(rowIndex);
   if (!association || !item || !props.connectionId) return null;
   let cells = foreignKeyAssociationCells({
     association,
     context: props.context,
     resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
+    sourceColumns: resolvedForeignKeySourceColumns.value,
     row: item.data,
   });
   if (!cells) return null;
@@ -16278,7 +16438,7 @@ watch(
 
 function focusGrid(): boolean {
   if (!gridRef.value || visibleColumns.value.length === 0) return false;
-  if (displayItems.value.length > 0 && !hasCellSelection.value && !hasRowSelection.value && !hasColumnSelection.value) {
+  if (displayRowCount.value > 0 && !hasCellSelection.value && !hasRowSelection.value && !hasColumnSelection.value) {
     selectSingleCell(0, 0);
     scrollCellIntoView(0, 0);
   }
@@ -16558,7 +16718,7 @@ function buildExtractorContextItems(destination: "copy" | "export" = "copy"): Co
         action: () => {
           // One-off use of the chosen format; do NOT persist it as the default —
           // the saved default stays controlled by the toolbar/settings dialog.
-          const wholeQueryResult = extractor === "sql-updates" && isResultsContext.value && props.databaseType === "mysql" && props.fullExportResult && !hasCompleteLocalResult.value && isSelectingAll.value && selectedCellCount.value === visibleDisplayItems.value.length * visibleColumns.value.length;
+          const wholeQueryResult = extractor === "sql-updates" && isResultsContext.value && props.databaseType === "mysql" && props.fullExportResult && !hasCompleteLocalResult.value && isSelectingAll.value && selectedCellCount.value === displayRowCount.value * visibleColumns.value.length;
           const scope = wholeQueryResult ? "result" : "selection";
           const fieldOrder = destination === "export" && extractor === "markdown" && isTransposeMode.value ? transposeRows.value.map((row) => row.columnIndex) : undefined;
           void (destination === "copy" ? copyWithExtractor(extractor) : exportWithExtractor(extractor, undefined, scope, fieldOrder));
@@ -17142,7 +17302,7 @@ function openGridSnapshot() {
   const selection = rowSelection
     ? {
         columns: visibleColumns.value,
-        rows: visibleDisplayItems.value.filter((item) => selectedRows!.has(item.id)).map((item) => item.data),
+        rows: displayRowRefs.value.filter((ref) => selectedRows!.has(ref.id)).map((ref) => visibleRowData(rowItemFromDisplayRef(ref).data)),
       }
     : (selectedCellMatrix.value ?? selectedCells.value);
   if (!selection.columns.length || !selection.rows.length) return;
@@ -17257,6 +17417,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :compact="compactDataGridToolbar"
                   :leading-border="!!(useTransaction && effectiveEditable && hasDataGridSaveTarget)"
                   :filter-button-active="filterButtonActive"
+                  :has-filter-conditions="hasFilterConditions"
                   :filter-button-count="filterButtonCount"
                   :sort-button-active="sortButtonActive"
                   :sort-button-count="sortButtonCount"
@@ -17266,7 +17427,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :has-local-column-filters="hasLocalColumnFilters"
                   :local-filter-count="localFilterCount"
                   :local-filter-summaries="localFilterSummaries"
-                  :rules="structuredFilterRules"
+                  :rules="filterEditorRules"
                   :filtered-columns="filteredFilterBuilderColumnOptions"
                   :mode-options="filterModeOptions"
                   :column-search="filterBuilderColumnSearch"
@@ -17575,6 +17736,15 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+            <X class="size-3.5" />
+          </button>
+        </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
           <span>{{ t(truncationHintKey, { count: result.rows.length }) }}</span>
@@ -19615,7 +19785,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     />
     <DataGridCopyColumnNamesDialog v-if="copyColumnNamesDialogMounted" v-model:open="copyColumnNamesDialogOpen" :column-names="copyColumnNamesDialogColumns" :database-type="resolvedDatabaseType" :column-comments="columnCommentMap" @copy="copyText" />
     <GridSnapshotDialog v-model:open="gridSnapshotOpen" :source="gridSnapshotSource" />
-    <DataGridFilterModeOrderDialog v-model:open="filterModeOrderDialogOpen" :database-type="resolvedDatabaseType" :options="supportedFilterModeOptions" @saved="onFilterModeOrderSaved" />
+    <DataGridFilterModeOrderDialog v-model:open="filterModeOrderDialogOpen" :database-type="resolvedDatabaseType" :options="supportedFilterModeOptions" />
 
     <Dialog v-model:open="confirmColumnOrderOpen">
       <DialogContent class="sm:max-w-[420px]">

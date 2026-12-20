@@ -795,6 +795,12 @@ jobs:
             arch: x86_64
     env:
       CARGO_INCREMENTAL: "0"
+      # Cargo's lto=false still runs thin local LTO across codegen units.
+      # Disable it explicitly and serialize compiler jobs to reduce peak
+      # memory while generating code for dbx-web on the Win7 runner.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_BUILD_JOBS: "1"
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the legacy PE
       # keeps the 1 MiB linker default and deep connect/serde call stacks abort

@@ -54,6 +54,13 @@ interface GridOrderedRowNode {
  * rows in creation order keeps every anchor placed before it is referenced.
  */
 export function buildOrderedGridRows(sourceIndices: readonly number[], newRowMeta: readonly GridNewRowMeta[], newRowCount: number): GridOrderedRowEntry[] {
+  // No anchor lookup or linked list is needed for ordinary browsing and
+  // append-only inserts. Pending rows still use the original creation order.
+  if (!newRowCount || !newRowMeta.some((meta) => meta?.placement)) {
+    const order: GridOrderedRowEntry[] = sourceIndices.map((sourceIndex) => ({ kind: "source", sourceIndex }));
+    for (let newIndex = 0; newIndex < newRowCount; newIndex++) order.push({ kind: "new", newIndex });
+    return order;
+  }
   const list: { head: GridOrderedRowNode | null; tail: GridOrderedRowNode | null } = {
     head: null,
     tail: null,

@@ -4850,7 +4850,11 @@ fn schema_diff_uses_optional_database_qualifier(db_type: DatabaseType) -> bool {
 /// database name still qualifies generated `ALTER`/`DROP` statements.
 /// `Some(false)` drops that optional database qualifier. `Some(true)` keeps it
 /// and also writes it onto native `CREATE` DDL that arrived unqualified.
-fn schema_sync_emit_schema(db_type: DatabaseType, schema: Option<&str>, include_database_name: Option<bool>) -> Option<&str> {
+fn schema_sync_emit_schema(
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    include_database_name: Option<bool>,
+) -> Option<&str> {
     if include_database_name == Some(false) && schema_diff_uses_optional_database_qualifier(db_type) {
         None
     } else {
@@ -7206,7 +7210,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if diff.diff_type == "added" && diff.object_type.as_deref() == Some("view") {
             if let Some(ddl) = &diff.ddl {
                 if is_same_dialect || source_dialect.is_none() {
-                    let ddl = rewrite_ddl_header_qualifier(ddl, VIEW_DDL_HEADER_KEYWORDS, schema, &table, qualify_unqualified);
+                    let ddl = rewrite_ddl_header_qualifier(
+                        ddl,
+                        VIEW_DDL_HEADER_KEYWORDS,
+                        schema,
+                        &table,
+                        qualify_unqualified,
+                    );
                     lines.push(format!("-- Create view: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
                     lines.push(String::new());
@@ -7297,7 +7307,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     // rollback re-runs against, so the rewrite below is normally a
                     // no-op — kept for symmetry with the other native-DDL
                     // passthrough sites in case that invariant ever changes.
-                    let ddl = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, &table, qualify_unqualified);
+                    let ddl = rewrite_ddl_header_qualifier(
+                        ddl,
+                        TABLE_DDL_HEADER_KEYWORDS,
+                        schema,
+                        &table,
+                        qualify_unqualified,
+                    );
                     lines.push(format!("-- Recreate table from native target DDL: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end_matches(';')));
                     lines.push(String::new());
@@ -7313,7 +7329,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     let ddl = if db_type == DatabaseType::Oracle {
                         rewrite_oracle_native_table_ddl(ddl, schema, &table)
                     } else {
-                        rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, &table, qualify_unqualified)
+                        rewrite_ddl_header_qualifier(
+                            ddl,
+                            TABLE_DDL_HEADER_KEYWORDS,
+                            schema,
+                            &table,
+                            qualify_unqualified,
+                        )
                     };
                     lines.push(format!("-- Create {}: {}", diff.object_type.as_deref().unwrap_or("table"), diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));

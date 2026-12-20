@@ -64,6 +64,7 @@ import {
   injectColumnRenameSql,
   schemaDiffDeployTargetSchema,
   normalizeDialectKind,
+  canRefreshSchemaSyncDatabaseName,
   databaseTypeToDialectKind,
   schemaDiffEngineDatabaseType,
   findSchemaDiffObject,
@@ -410,17 +411,29 @@ const continueOnError = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
 
-// Ticking the box rewrites the script through the plan generator, so the header
-// and trailer come from the same backend implementation the copy, export and
-// deploy paths all read from, and unticking restores the plain script.
+const canRefreshDatabaseName = computed(
+  () =>
+    !!lastDiffResult.value &&
+    !isOracleRoutineDeploy.value &&
+    canRefreshSchemaSyncDatabaseName(targetEngineDbType.value ?? getDbType(), {
+      dirty: deploySqlDirty.value,
+      confirming: showConfirmDialog.value,
+      busy: deployIsBusy.value,
+    }),
+);
+
 watch(
   () => settingsStore.editorSettings.generateSqlIncludeDatabaseName,
   () => {
-    void regenerateSelectedDeploySql();
+    if (!canRefreshDatabaseName.value) return;
+    void regenerateSelectedDeploySql({ preferenceOnly: true });
     void regenerateFocusedDeploySql();
   },
 );
 
+// Ticking the box rewrites the script through the plan generator, so the header
+// and trailer come from the same backend implementation the copy, export and
+// deploy paths all read from, and unticking restores the plain script.
 watch(ignoreForeignKeyChecks, () => {
   if (step.value !== "deploy-review" || !lastDiffResult.value) return;
   void regenerateSelectedDeploySql();
@@ -1231,10 +1244,11 @@ function clearSelectedDeploySql() {
   missingRollbackObjects.value = [];
 }
 
-async function regenerateSelectedDeploySql() {
+async function regenerateSelectedDeploySql({ preferenceOnly = false } = {}) {
   const result = lastDiffResult.value;
   const generation = ++selectedDeploySqlGeneration;
-  selectedPlanCurrent.value = false;
+  // An edit made during a preference refresh must keep the displayed plan usable.
+  if (!preferenceOnly) selectedPlanCurrent.value = false;
   if (!result) {
     clearSelectedDeploySql();
     return;
@@ -1254,6 +1268,7 @@ async function regenerateSelectedDeploySql() {
     return;
   }
   if (componentUnmounted || generation !== selectedDeploySqlGeneration) return;
+  if (preferenceOnly && !canRefreshDatabaseName.value) return;
 
   const formatted = formatSchemaSyncPlan(plan, input, options);
   rollbackCompleteness.value = plan.rollbackCompleteness ?? "complete";

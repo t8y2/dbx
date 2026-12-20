@@ -17,7 +17,11 @@ async fn postgres_display_ddl_round_trips_unique_constraints_and_standalone_inde
                    CONSTRAINT uq_login UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED
                );
                CREATE UNIQUE INDEX ux_alias ON {schema}.accounts (alias);
-               CREATE TABLE {schema}.events (id int, code text, CONSTRAINT uq_event UNIQUE (id, code))
+               CREATE TABLE {schema}.tenants (id int PRIMARY KEY);
+               CREATE TABLE {schema}.events (
+                   id int PRIMARY KEY, code text, tenant int REFERENCES {schema}.tenants(id),
+                   CONSTRAINT uq_event UNIQUE (id, code)
+               )
                    PARTITION BY RANGE (id);
                CREATE TABLE {schema}.recent PARTITION OF {schema}.events DEFAULT;
                ALTER TABLE {schema}.recent ADD CONSTRAINT uq_local UNIQUE (code);"#
@@ -34,7 +38,11 @@ async fn postgres_display_ddl_round_trips_unique_constraints_and_standalone_inde
     )
     .await
     .unwrap();
-    let local = &compat[&child_oid].unique_constraint_definitions;
+    let child = &compat[&child_oid];
+    assert!(!child.has_primary_key, "{child:?}");
+    assert!(child.foreign_keys.is_empty(), "{child:?}");
+    assert!(child.foreign_key_definitions.is_empty(), "{child:?}");
+    let local = &child.unique_constraint_definitions;
     assert_eq!(local.len(), 1, "{local:?}");
     assert!(local.contains_key("uq_local"));
 

@@ -6629,13 +6629,13 @@ pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static st
 // PostgreSQL 9.2 has row_to_json(), but not the JSON ->> operator used above
 // to probe conparentid without directly referencing that newer catalog
 // column. A newer server can also fall back to this query, so only emit
-// UNIQUE definitions declared locally, not clones inherited from a parent.
+// locally declared constraints, not clones inherited from a parent partition.
 pub fn postgres_table_partition_local_objects_for_relations_compat_sql() -> &'static str {
     "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
             CASE WHEN con.contype IN ('u','f') THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
      WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
-       AND (con.contype <> 'u' OR con.conislocal) \
+       AND con.conislocal \
      UNION ALL \
      SELECT con.conrelid::pg_catalog.int8, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_constraint con \

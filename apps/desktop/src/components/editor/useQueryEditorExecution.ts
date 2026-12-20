@@ -210,7 +210,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   function sqlExecutionSnapshotFromView(currentView: EditorViewType, includeSecondarySelections = true): SqlExecutionSnapshot {
     const { selection } = currentView.state;
     const ranges = includeSecondarySelections && supportsMultiRangeExecution() ? selection.ranges : [selection.main];
-    const resolved = resolveSelectionExecutionSql(currentView.state.doc.toString(), ranges);
+    const resolved = resolveSelectionExecutionSql(sqlDocumentText(currentView.state.doc), ranges);
     return {
       ...sqlExecutionSnapshotForRange(currentView, resolved ?? { sql: "", from: selection.main.from, to: selection.main.to }),
       ...(resolved?.disjointSelection ? { disjointSelection: true as const } : {}),

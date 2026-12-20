@@ -50,6 +50,18 @@ describe("execute-all entry and manual selections (#17415)", () => {
     });
   });
 
+  it("flattens the document only once across snapshots of the same revision", () => {
+    const { execution } = mountExecution(EditorSelection.single(secondFrom, secondTo));
+    const flatten = vi.spyOn(view!.state.doc, "toString");
+    try {
+      expect(execution.captureExecutionSnapshot()?.selectedSql).toBe(secondStatement);
+      expect(execution.captureExecutionSnapshot()?.fullSql).toBe(doc);
+      expect(flatten).toHaveBeenCalledTimes(1);
+    } finally {
+      flatten.mockRestore();
+    }
+  });
+
   it("keeps the whole document when nothing is selected", () => {
     const { execution, emitExecutionRequest } = mountExecution(EditorSelection.single(0));
 

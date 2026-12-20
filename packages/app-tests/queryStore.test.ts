@@ -10,6 +10,7 @@ import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCo
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
 import { resolveHistorySqlRestoreTarget } from "../../apps/desktop/src/lib/history/historyRestoreTarget.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
+import * as tabResultCache from "../../apps/desktop/src/lib/tabs/tabResultCache.ts";
 import { useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
 import { useSavedSqlStore } from "../../apps/desktop/src/stores/savedSqlStore.ts";
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
@@ -9915,4 +9916,84 @@ test("reorderTab reports adjacent no-op drops without replacing tab order", () =
   assert.deepEqual(store.tabs, originalTabs);
   assert.equal(store.reorderTab(tabC, "missing", "before"), false);
   assert.deepEqual(store.tabs, originalTabs);
+});
+
+function cachePage(value: number): QueryResult {
+  return { columns: ["n"], rows: [[value]], affected_rows: 0, execution_time_ms: 1 };
+}
+
+test("trim protects all visible groups, pending edits and running tabs, then releases the active run alias", async () => {
+  const restore = installMemoryStorage();
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const write = vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockResolvedValue(true);
+  try {
+    const ids = Array.from({ length: 6 }, (_, i) => store.createTab("conn-1", "db", "Query " + i));
+    store.groups = [
+      { id: "main", tabIds: ids.slice(0, 5), activeTabId: ids[0] },
+      { id: "right", tabIds: [ids[5]], activeTabId: ids[5] },
+    ];
+    const items = ids.map((id) => store.tabs.find((t) => t.id === id)!);
+    items.forEach((tab, i) => {
+      store.updateTabPageResult(tab.id, "query", cachePage(i));
+      tab.resultEstimatedBytes = 200 * 1024 * 1024;
+    });
+    items[1].pendingDataChangeCount = 1;
+    items[2].hasPendingDataEditorDraft = true;
+    items[3].isExecuting = true;
+    const background = items[4];
+    background.activeResultRunId = "run";
+    background.resultRuns = [{ id: "run", title: "run", sequence: 1, createdAt: 1, sql: "select 4", result: background.result }];
+    await waitFor(() => !!background.resultEvicted);
+    assert.equal(write.mock.calls.length, 1);
+    assert.equal(background.resultRuns[0].result, undefined);
+    const saved = write.mock.calls[0][1]!;
+    assert.deepEqual(saved.resultRuns![0].result?.rows, [[4]]);
+    for (const i of [0, 1, 2, 3, 5]) assert.deepEqual(items[i].result?.rows, [[i]]);
+    vi.spyOn(tabResultCache, "readTabResultSnapshot").mockResolvedValueOnce(saved);
+    await store.reloadEvictedTab(background.id);
+    assert.deepEqual(background.result?.rows, [[4]]);
+    assert.deepEqual(background.resultRuns[0].result?.rows, [[4]]);
+  } finally {
+    vi.restoreAllMocks();
+    restore();
+  }
+});
+
+test("a slow cache write or read cannot discard a newer query page", async () => {
+  const restore = installMemoryStorage();
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  let complete!: (saved: boolean) => void;
+  const write = vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  try {
+    const id = store.createTab("conn-1", "db", "Old");
+    store.createTab("conn-1", "db", "Foreground");
+    const tab = store.tabs.find((t) => t.id === id)!;
+    store.updateTabPageResult(id, "query", cachePage(1));
+    tab.resultEstimatedBytes = 200 * 1024 * 1024;
+    await waitFor(() => write.mock.calls.length === 1);
+    store.updateTabPageResult(id, "query", cachePage(2));
+    complete(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(tab.result?.rows, [[2]]);
+    assert.ok(!tab.resultEvicted);
+    store.updateTabPageResult(id, "query", undefined);
+    tab.resultEvicted = true;
+    tab.resultCacheKey = "slow-read";
+    vi.spyOn(tabResultCache, "readTabResultSnapshot").mockResolvedValueOnce({ result: cachePage(1), cachedAt: 1 });
+    const reload = store.reloadEvictedTab(id);
+    store.updateTabPageResult(id, "query", cachePage(3));
+    await reload;
+    assert.deepEqual(tab.result?.rows, [[3]]);
+    assert.ok(!tab.resultEvicted);
+  } finally {
+    vi.restoreAllMocks();
+    restore();
+  }
 });

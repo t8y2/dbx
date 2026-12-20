@@ -1062,8 +1062,9 @@ pub fn format_export_sql_literal(value: &Value) -> String {
 /// Like [`standard_export_identifier`], it only leaves ANSI spelling where the
 /// MySQL family cannot replay it (#16578). Those sources already get backtick
 /// identifiers, so the script is MySQL-only anyway: a quoted `'1'` overflows a
-/// `BIT(1)` column, and an unescaped `\` is read as an escape and silently
-/// changes the stored text.
+/// `BIT(1)` column, an unescaped `\` is read as an escape and silently
+/// changes the stored text, and a quoted `'0x00ff'` stores six text bytes
+/// instead of the binary value (#17329).
 fn format_standard_sql_literal(
     value: &Value,
     database_type: Option<DatabaseType>,
@@ -1074,6 +1075,9 @@ fn format_standard_sql_literal(
     }
     if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
+    }
+    if let Some(literal) = format_mysql_binary_export_column_literal(value, database_type, column_type) {
+        return literal;
     }
     if let Some(number) = value.as_number() {
         return number.to_string();
@@ -1144,16 +1148,12 @@ fn format_export_sql_literal_typed(
     if let Some(literal) = format_sqlserver_spatial_export_literal(value, database_type, column_type) {
         return literal;
     }
-    if is_mysql_compatible_export_literal_target(database_type) {
-        if column_type.is_some_and(is_mysql_binary_export_type) {
-            if let Some(literal) = format_mysql_binary_export_literal(value) {
-                return literal;
-            }
-        }
-        if column_type.is_some_and(is_export_numeric_type) {
-            if let Some(literal) = format_export_numeric_literal(value) {
-                return literal;
-            }
+    if let Some(literal) = format_mysql_binary_export_column_literal(value, database_type, column_type) {
+        return literal;
+    }
+    if is_mysql_compatible_export_literal_target(database_type) && column_type.is_some_and(is_export_numeric_type) {
+        if let Some(literal) = format_export_numeric_literal(value) {
+            return literal;
         }
     }
     if is_sqlserver_binary_export_column(database_type, column_type) {
@@ -1983,6 +1983,25 @@ fn decode_mysql_spatial_export_wkb(hex: &str) -> Option<Vec<u8>> {
     hex.as_bytes().chunks_exact(2).map(|pair| Some((nibble(pair[0])? << 4) | nibble(pair[1])?)).collect()
 }
 
+/// MySQL-family binary columns arrive from the drivers as `0x` hex text.
+/// Emit the family-wide `X'...'` literal: MySQL and GoldenDB accept it, while
+/// StarRocks and Doris parse only this binary literal form (`0x...` lexes as an
+/// identifier there). One spelling also covers legacy profile connections whose
+/// export options still report `DatabaseType::Mysql` for a Doris/StarRocks
+/// server. The column-type guard keeps text columns that merely start with `0x`
+/// quoted (#2614, #17329).
+fn format_mysql_binary_export_column_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if is_mysql_compatible_export_literal_target(database_type) && column_type.is_some_and(is_mysql_binary_export_type)
+    {
+        return format_mysql_binary_export_literal(value);
+    }
+    None
+}
+
 fn format_mysql_binary_export_literal(value: &Value) -> Option<String> {
     match value {
         Value::Null => Some("NULL".to_string()),
@@ -1994,13 +2013,18 @@ fn format_mysql_binary_export_literal(value: &Value) -> Option<String> {
 fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
     let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        // DBX exposes MySQL binary cells as 0x-prefixed hex text. Keep it as a
-        // MySQL hex literal so exported INSERT statements round-trip bytes.
-        Some(if hex.is_empty() { "X''".to_string() } else { format!("0x{hex}") })
-    } else {
-        None
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
+    // Driver values always have an even number of hex digits; an odd count is
+    // padded the way MySQL treats 0xabc as 0x0abc so X'...' stays parseable.
+    Some(if hex.is_empty() {
+        "X''".to_string()
+    } else if hex.len() % 2 == 1 {
+        format!("X'0{hex}'")
+    } else {
+        format!("X'{hex}'")
+    })
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
@@ -2889,18 +2913,23 @@ fn split_postgres_export_table_ddl(ddl: &str, database_type: DatabaseType) -> (S
     (table_statements.join("\n"), index_statements, trigger_statements)
 }
 
-/// PostgreSQL database export: split inline `FOREIGN KEY` constraints out of a
-/// relation's `CREATE TABLE` and return them as deferred
+fn defers_export_inline_foreign_keys(db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Postgres | DatabaseType::Dameng)
+}
+
+/// PostgreSQL & Dameng database export: split inline `FOREIGN KEY` constraints
+/// out of a relation's `CREATE TABLE` and return them as deferred
 /// `ALTER TABLE ... ADD CONSTRAINT ...` statements.
 ///
-/// Inline foreign keys tie the script's replay to table creation order. The
-/// exporter sorts tables by dependency, but a foreign key cycle can never
+/// Inline foreign keys tie the script's replay to table creation and row
+/// insertion order. The exporter sorts tables by dependency, but a foreign key
+/// cycle (or self-referencing rows emitted out of hierarchy order) can never
 /// satisfy that order, so a backup that inlines its foreign keys cannot be
-/// restored (`ERROR: relation ... does not exist` — issue #10575). Emitting
-/// the constraints after every table and row exists (pg_dump's post-data
-/// position) removes the ordering requirement entirely.
-fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) -> (String, Vec<String>) {
-    let fallback_qualified = crate::transfer::qualified_table(table, schema, &DatabaseType::Postgres, None);
+/// restored (`ERROR: relation ... does not exist` — issue #10575, Dameng
+/// `被引用表[...]不存在` — issue #17256). Emitting the constraints after every
+/// table and row exists removes the ordering requirement entirely.
+fn extract_deferred_foreign_keys(ddl: &str, schema: &str, table: &str, db_type: DatabaseType) -> (String, Vec<String>) {
+    let fallback_qualified = crate::transfer::qualified_table(table, schema, &db_type, None);
     let mut statements = Vec::new();
     let mut deferred = Vec::new();
     for range in crate::db::ddl_scan::top_level_statement_ranges(ddl) {
@@ -2908,14 +2937,15 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
         if statement.is_empty() {
             continue;
         }
-        let (stripped, removed) = crate::transfer::strip_inline_foreign_key_constraint_lines_collecting(statement);
+        let (stripped, removed) =
+            crate::transfer::strip_inline_foreign_key_constraint_lines_collecting(statement, &db_type);
         if !removed.is_empty() {
             // Qualify the ALTER from the statement's own relation name: whole-
             // database exports leave `schema` empty and rely on each statement
             // to carry its schema, so a mismatch here would fail the replay.
             let qualified = crate::db::ddl_scan::parse_create_table_relation(statement)
                 .map(|(statement_schema, statement_table)| {
-                    crate::transfer::qualified_table(&statement_table, &statement_schema, &DatabaseType::Postgres, None)
+                    crate::transfer::qualified_table(&statement_table, &statement_schema, &db_type, None)
                 })
                 .unwrap_or_else(|| fallback_qualified.clone());
             for clause in removed {
@@ -2925,6 +2955,11 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
         statements.push(stripped);
     }
     (statements.join("\n"), deferred)
+}
+
+#[cfg(test)]
+fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) -> (String, Vec<String>) {
+    extract_deferred_foreign_keys(ddl, schema, table, DatabaseType::Postgres)
 }
 
 fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String {
@@ -3017,6 +3052,61 @@ fn generate_postgres_sequence_setval_sql(sequence: &PostgresExportSequence, sche
         }
         _ => last_value.map(|value| format!("SELECT setval({sequence_literal}, {value}, true)")),
     }
+}
+
+fn generate_postgres_data_only_sequence_setval_sql(sequence: &PostgresExportSequence, schema: &str) -> Option<String> {
+    if sequence.cycle {
+        return None;
+    }
+    let owner_table =
+        crate::transfer::qualified_table(sequence.owner_table.as_deref()?, schema, &DatabaseType::Postgres, None);
+    let owner_column = sequence.owner_column.as_deref()?;
+    let column = quote_identifier(owner_column, &DatabaseType::Postgres);
+    let (aggregate, extreme, comparison) =
+        if sequence.increment.trim().starts_with('-') { ("MIN", "LEAST", "<") } else { ("MAX", "GREATEST", ">") };
+    let restored_value = match sequence.last_value.as_deref().and_then(|value| value.trim().parse::<i64>().ok()) {
+        Some(last_value) => format!("{extreme}({aggregate}(restored_row.{column}), {last_value})"),
+        None => format!("{aggregate}(restored_row.{column})"),
+    };
+    let table_literal = quote_postgres_string_literal(&owner_table);
+    let column_literal = quote_postgres_string_literal(owner_column);
+
+    // Restore into the sequence actually bound to the destination column. Data-only
+    // restores may run with insert-only permissions or against an independently created table.
+    let body = format!(
+        "DECLARE
+    target regclass := pg_catalog.pg_get_serial_sequence({table_literal}, {column_literal});
+    current_value bigint;
+    current_called boolean;
+    restored_value bigint;
+    parameters record;
+BEGIN
+    IF target IS NULL
+       OR NOT pg_catalog.has_column_privilege({table_literal}, {column_literal}, 'SELECT')
+       OR NOT pg_catalog.has_sequence_privilege(target, 'SELECT')
+       OR NOT pg_catalog.has_sequence_privilege(target, 'UPDATE') THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute
+        WHERE attrelid = {table_literal}::regclass AND attname = {column_literal}
+          AND atttypid IN ('smallint'::regtype, 'integer'::regtype, 'bigint'::regtype)
+    ) THEN
+        RETURN;
+    END IF;
+    SELECT * INTO parameters FROM pg_catalog.pg_sequence_parameters(target);
+    IF parameters.cycle_option OR NOT (parameters.increment {comparison} 0) THEN
+        RETURN;
+    END IF;
+    EXECUTE pg_catalog.format('SELECT last_value, is_called FROM %s', target) INTO current_value, current_called;
+    SELECT {restored_value} INTO restored_value FROM {owner_table} AS restored_row;
+    IF restored_value BETWEEN parameters.minimum_value AND parameters.maximum_value
+       AND (restored_value {comparison} current_value OR (restored_value = current_value AND NOT current_called)) THEN
+        PERFORM pg_catalog.setval(target, restored_value, true);
+    END IF;
+END;"
+    );
+    Some(format!("DO {}", quote_postgres_string_literal(&body)))
 }
 
 fn generate_postgres_extension_ddl(extension: &PostgresExportExtension) -> String {
@@ -3244,13 +3334,13 @@ fn exports_postgres_sequence(
     owner_table: Option<&str>,
     selected_tables: &HashSet<&str>,
     excluded_tables: &HashSet<&str>,
-    include_structure: bool,
+    include_owned_sequences: bool,
     include_objects: bool,
     selected_sequences: Option<&HashSet<String>>,
 ) -> bool {
     match owner_table {
         Some(owner_table) => {
-            include_structure
+            include_owned_sequences
                 && !excluded_tables.contains(owner_table)
                 && ((selected_tables.is_empty() && selected_sequences.is_none())
                     || selected_tables.contains(owner_table))
@@ -3273,8 +3363,9 @@ async fn list_postgres_export_sequences(
     selected_tables: &[String],
     selected_sequences: Option<&HashSet<String>>,
     excluded_tables: &[String],
-    include_structure: bool,
+    include_owned_sequences: bool,
     include_objects: bool,
+    include_all_standalone_sequences: bool,
     fail_on_error: bool,
 ) -> Result<Vec<PostgresExportSequence>, String> {
     let pool = {
@@ -3323,15 +3414,16 @@ async fn list_postgres_export_sequences(
             created_by_table: row.get::<_, bool>(10),
         })
         .filter(|sequence| {
-            exports_postgres_sequence(
-                &sequence.name,
-                sequence.owner_table.as_deref(),
-                &selected,
-                &excluded,
-                include_structure,
-                include_objects,
-                selected_sequences,
-            )
+            (include_all_standalone_sequences && sequence.owner_table.is_none())
+                || exports_postgres_sequence(
+                    &sequence.name,
+                    sequence.owner_table.as_deref(),
+                    &selected,
+                    &excluded,
+                    include_owned_sequences,
+                    include_objects,
+                    selected_sequences,
+                )
         })
         .collect::<Vec<_>>();
 
@@ -5804,13 +5896,19 @@ async fn export_database_sql_core_inner_with_phases(
             }
         }
     }
-    // Table-owned sequences come with the table structure. Standalone sequences are
-    // exported whenever `include_objects` is enabled on a whole-schema export or
-    // when picked in the object browser (even if `include_structure` is disabled).
+    // Table data also needs the positions of its owned sequences, but only
+    // structure exports should create or alter the sequences themselves.
+    let restores_data_only_sequences = request.include_data && !request.include_structure;
     let selected_sequence_names = selection.sequence_names();
-    let sequence_owner_tables = if request.include_structure { selection.relation_names() } else { Vec::new() };
+    let sequence_owner_tables = if restores_data_only_sequences {
+        tables.iter().map(|table| table.name.clone()).collect()
+    } else if request.include_structure {
+        selection.relation_names()
+    } else {
+        Vec::new()
+    };
     let lists_table_sequences =
-        request.include_structure && (exports_whole_schema(request) || !sequence_owner_tables.is_empty());
+        (request.include_structure && exports_whole_schema(request)) || !sequence_owner_tables.is_empty();
     let lists_standalone_sequences = request.include_objects && exports_whole_schema(request);
     let lists_picked_sequences =
         request.include_objects && selected_sequence_names.as_ref().is_some_and(|names| !names.is_empty());
@@ -5826,8 +5924,9 @@ async fn export_database_sql_core_inner_with_phases(
                 &sequence_owner_tables,
                 selected_sequence_names.as_ref(),
                 &request.excluded_tables,
-                request.include_structure,
+                lists_table_sequences,
                 request.include_objects,
+                lists_standalone_sequences,
                 request.fail_on_error,
             )),
         )
@@ -6002,7 +6101,12 @@ async fn export_database_sql_core_inner_with_phases(
         &DatabaseExportObjectCounts {
             tables: tables.len(),
             views: views.len(),
-            sequences: postgres_sequences.iter().filter(|sequence| !sequence.created_by_table).count(),
+            sequences: postgres_sequences
+                .iter()
+                .filter(|sequence| {
+                    !sequence.created_by_table && (request.include_structure || sequence.owner_table.is_none())
+                })
+                .count(),
             standalone_sequences: standalone_sequences.len(),
             extensions: postgres_extensions.len(),
             enums: postgres_enums.len(),
@@ -6018,9 +6122,9 @@ async fn export_database_sql_core_inner_with_phases(
     let mut total_rows_exported = 0_u64;
     let mut deferred_postgres_indexes = Vec::new();
     let mut deferred_postgres_triggers = Vec::new();
-    // PostgreSQL foreign keys collected from table DDL while writing structure,
-    // emitted at the end of the file (see `extract_postgres_deferred_foreign_keys`).
-    let mut deferred_postgres_foreign_keys: Vec<String> = Vec::new();
+    // Inline foreign keys collected from table DDL while writing structure,
+    // emitted at the end of the file (see `extract_deferred_foreign_keys`).
+    let mut deferred_foreign_keys: Vec<String> = Vec::new();
     // total_objects is known later for the write phase; preparing updates stay
     // presence-only so the UI does not show a counter that later resets.
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
@@ -6374,11 +6478,11 @@ async fn export_database_sql_core_inner_with_phases(
                     deferred_postgres_indexes.extend(indexes);
                     deferred_postgres_triggers.extend(triggers);
                     // Defer inline foreign keys so restore never has to satisfy
-                    // the dependency graph's order (cycles included).
-                    let ddl = if db_type == DatabaseType::Postgres {
+                    // the dependency graph's order (cycles and self-FK data included).
+                    let ddl = if defers_export_inline_foreign_keys(db_type) {
                         let (stripped, deferred) =
-                            extract_postgres_deferred_foreign_keys(&ddl, &request.schema, table_name);
-                        deferred_postgres_foreign_keys.extend(deferred);
+                            extract_deferred_foreign_keys(&ddl, &request.schema, table_name, db_type);
+                        deferred_foreign_keys.extend(deferred);
                         stripped
                     } else {
                         ddl
@@ -6815,17 +6919,21 @@ async fn export_database_sql_core_inner_with_phases(
     }
 
     file.begin_named_sql_part("postamble");
-    // Only listed for the table structure or for picked standalone sequences.
-    if !postgres_sequences.is_empty() {
+    if request.include_structure {
         for sequence in &postgres_sequences {
             if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, &request.schema) {
                 writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
-        for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_setval_sql(sequence, &request.schema) {
-                writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
-            }
+    }
+    for sequence in &postgres_sequences {
+        let sql = if restores_data_only_sequences && sequence.owner_table.is_some() {
+            generate_postgres_data_only_sequence_setval_sql(sequence, &request.schema)
+        } else {
+            generate_postgres_sequence_setval_sql(sequence, &request.schema)
+        };
+        if let Some(sql) = sql {
+            writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
         }
     }
 
@@ -7114,10 +7222,10 @@ async fn export_database_sql_core_inner_with_phases(
         writeln!(file, "{trigger}\n").map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
-    // PostgreSQL foreign keys come after every table and row exists, so the
-    // script replays into an empty database no matter what order (or cycle)
-    // the schema's foreign key graph has (issue #10575).
-    for statement in deferred_postgres_foreign_keys {
+    // Deferred foreign keys (PostgreSQL & Dameng) come after every table and
+    // row exists, so the script replays into an empty database no matter what
+    // order (or cycle) the schema's foreign key graph has (issues #10575, #17256).
+    for statement in deferred_foreign_keys {
         writeln!(file, "{statement}\n").map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
@@ -7279,8 +7387,8 @@ mod tests {
         ensure_export_destination_dir, export_destination_identity_mismatch, extract_postgres_deferred_foreign_keys,
         filter_export_table_infos, format_export_sql_literal, format_export_table_ddl,
         format_mysql_spatial_export_literal, format_postgres_spatial_export_literal_with_srid,
-        format_sqlserver_spatial_export_literal, format_xugu_spatial_export_literal, generate_postgres_enum_ddl,
-        generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
+        format_sqlserver_spatial_export_literal, format_standard_sql_literal, format_xugu_spatial_export_literal,
+        generate_postgres_enum_ddl, generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
         generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl,
         is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
         linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, mysql_database_export_preamble,
@@ -8086,9 +8194,8 @@ mod tests {
             );
         }
 
-        // Objects-only / data+objects whole-schema export (`include_structure = false`)
-        // must still export standalone sequences while skipping table-owned sequences
-        // whose tables are not being created.
+        // Objects-only exports skip owned sequences. Data-only exports opt in
+        // to owned sequences for the tables whose rows are actually exported.
         let without_structure_cases = [
             ("objects only whole schema, standalone", "invoice_seq", None, &none, true, None, true),
             ("objects only whole schema, owned", "orders_id_seq", Some("orders"), &none, true, None, false),
@@ -8620,6 +8727,100 @@ mod tests {
             deferred,
             vec![
                 "ALTER TABLE \"inventory\".\"orders\" ADD CONSTRAINT \"orders_product_fk\" FOREIGN KEY (\"product_id\") REFERENCES \"inventory\".\"products\"(\"id\");".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn postgres_export_defers_foreign_keys_after_standard_and_escape_strings() {
+        for literal in [r"'\'", r"E'it\'s, (here);'"] {
+            let ddl = format!(
+                r#"CREATE TABLE "s"."t" (
+  id int PRIMARY KEY,
+  pid int,
+  path text DEFAULT {literal},
+  FOREIGN KEY (pid) REFERENCES "s"."t"(id)
+);
+COMMENT ON TABLE "s"."t" IS 'kept';"#
+            );
+            let (stripped, deferred) = extract_postgres_deferred_foreign_keys(&ddl, "s", "t");
+            assert!(stripped.contains(&format!("path text DEFAULT {literal}\n);")), "{stripped}");
+            assert!(stripped.ends_with(r#"COMMENT ON TABLE "s"."t" IS 'kept';"#));
+            assert_eq!(deferred, [r#"ALTER TABLE "s"."t" ADD FOREIGN KEY (pid) REFERENCES "s"."t"(id);"#]);
+        }
+    }
+
+    #[test]
+    fn dameng_export_defers_inline_foreign_keys_preserving_storage_comments_and_indexes() {
+        assert!(super::defers_export_inline_foreign_keys(DatabaseType::Dameng));
+        assert!(super::defers_export_inline_foreign_keys(DatabaseType::Postgres));
+        assert!(!super::defers_export_inline_foreign_keys(DatabaseType::Mysql));
+
+        let ddl = concat!(
+            "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
+            "(\n",
+            "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+            "\"EXECUTION_ID_\" NVARCHAR2(64),\n",
+            "\"PROCESS_INSTANCE_ID_\" NVARCHAR2(64),\n",
+            "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+            "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\"),\n",
+            "CONSTRAINT \"ACT_FK_DJOB_PROC_INST\" FOREIGN KEY(\"PROCESS_INSTANCE_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;\n",
+            "COMMENT ON TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" IS 'deadletter jobs';\n",
+            "CREATE INDEX \"SECRECY_DB2\".\"ACT_IDX_DJOB_CORRELATION_ID\" ON \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" (\"CORRELATION_ID_\");"
+        );
+
+        let (stripped, deferred) =
+            super::extract_deferred_foreign_keys(ddl, "SECRECY_DB2", "ACT_RU_DEADLETTER_JOB", DatabaseType::Dameng);
+
+        assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
+        assert!(
+            stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+            "stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("COMMENT ON TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" IS 'deadletter jobs';"),
+            "stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("CREATE INDEX \"SECRECY_DB2\".\"ACT_IDX_DJOB_CORRELATION_ID\" ON \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" (\"CORRELATION_ID_\");"),
+            "stripped: {stripped}"
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" ADD CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\");".to_string(),
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" ADD CONSTRAINT \"ACT_FK_DJOB_PROC_INST\" FOREIGN KEY(\"PROCESS_INSTANCE_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\");".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dameng_export_defers_unnamed_and_self_referencing_foreign_keys_and_leaves_plain_tables_intact() {
+        let plain = "CREATE TABLE \"SECRECY_DB2\".\"ACT_RE_DEPLOYMENT\"\n(\n\"ID_\" NVARCHAR2(64) NOT NULL,\nNOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;";
+        let (stripped, deferred) =
+            super::extract_deferred_foreign_keys(plain, "SECRECY_DB2", "ACT_RE_DEPLOYMENT", DatabaseType::Dameng);
+        assert_eq!(stripped, plain);
+        assert!(deferred.is_empty());
+
+        let self_ref = concat!(
+            "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"\n",
+            "(\n",
+            "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+            "\"PARENT_ID_\" NVARCHAR2(64),\n",
+            "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+            "FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
+        );
+        let (stripped, deferred) =
+            super::extract_deferred_foreign_keys(self_ref, "", "ACT_RU_EXECUTION", DatabaseType::Dameng);
+        assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
+        assert!(
+            stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+            "stripped: {stripped}"
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_EXECUTION\" ADD FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE;".to_string()
             ]
         );
     }
@@ -10965,7 +11166,7 @@ mod tests {
         assert_eq!(
             statements,
             vec![
-                "INSERT INTO `t_test_01` (`id`, `f_blob`, `note`) VALUES\n(1, 0x68656c6c6f, '0x68656c6c6f'),\n(2, X'', '1');"
+                "INSERT INTO `t_test_01` (`id`, `f_blob`, `note`) VALUES\n(1, X'68656c6c6f', '0x68656c6c6f'),\n(2, X'', '1');"
             ]
         );
     }
@@ -11407,6 +11608,151 @@ mod tests {
 (1, b'1', b'00000101', 'C:\\path\\to\\file'),
 (2, b'0', b'11111111', 'it''s a \\n literal'),
 (3, NULL, b'10000000', 'line1\nline2 \\ end');"
+        );
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_writes_binary_hex_literals() {
+        // #17329: MySQL binary columns arrive as 0x hex strings. Quoting them
+        // stores the text bytes (or overflows BINARY(n)), while text columns
+        // that merely start with 0x must stay quoted.
+        let hash_digits = "ab".repeat(32);
+        let hash_literal = format!("X'{hash_digits}'");
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "mysql",
+            "insertDialect": "standard",
+            "tableName": "binary_values",
+            "columns": ["id", "raw_bytes", "hash_bytes", "empty_blob", "nullable_blob", "plain_text"],
+            "columnTypes": ["int", "longblob", "binary(32)", "varbinary(16)", "blob", "varchar(16)"],
+            "rows": [
+                [1, "0x00ff", format!("0x{hash_digits}"), "0x", null, "0x00ff"],
+                [2, null, "0x", "0xdeadbeef", "0x01", "plain"]
+            ],
+            "batchSize": 10
+        }))
+        .expect("deserialize Standard SQL INSERT payload");
+
+        let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+        assert_eq!(
+            sql,
+            format!(
+                "INSERT INTO `binary_values` (`id`, `raw_bytes`, `hash_bytes`, `empty_blob`, `nullable_blob`, `plain_text`) VALUES\n(1, X'00ff', {hash_literal}, X'', NULL, '0x00ff'),\n(2, NULL, X'', X'deadbeef', X'01', 'plain');"
+            )
+        );
+    }
+
+    #[test]
+    fn mysql_family_binary_columns_export_with_x_binary_literals_in_both_dialects() {
+        // StarRocks and Doris only parse X'...' binary literals (0x... lexes as
+        // an identifier), and legacy db_type=mysql profile connections resolve
+        // to Mysql in export options, so every MySQL-family target uses the
+        // same X'...' spelling in both INSERT dialects.
+        for database_type in ["mysql", "doris", "starrocks", "goldendb"] {
+            for dialect in ["source", "standard"] {
+                let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+                    "databaseType": database_type,
+                    "insertDialect": dialect,
+                    "tableName": "t",
+                    "columns": ["payload", "label"],
+                    "columnTypes": ["varbinary(16)", "varchar(16)"],
+                    "rows": [["0x00ff", "0x00ff"]],
+                    "batchSize": 10
+                }))
+                .expect("deserialize SQL INSERT payload");
+
+                let sql = build_export_sql_insert(options).expect("build SQL INSERT");
+
+                assert!(sql.ends_with("VALUES (X'00ff', '0x00ff');"), "{database_type}/{dialect}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_family_database_export_keeps_binary_literals_in_both_dialects() {
+        let hash_digits = "ab".repeat(32);
+        let hash_literal = format!("X'{hash_digits}'");
+        for database_type in [DatabaseType::Mysql, DatabaseType::Doris, DatabaseType::StarRocks, DatabaseType::Goldendb]
+        {
+            for insert_dialect in [SqlInsertDialect::Source, SqlInsertDialect::Standard] {
+                let sql = build_database_sql_export(BuildDatabaseSqlExportOptions {
+                    database_name: "dbx17329".to_string(),
+                    exported_at: Some("2026-12-17T00:00:00.000Z".to_string()),
+                    tables: vec![ExportedTableSql {
+                        display_name: "demo_binary".to_string(),
+                        database_type: Some(database_type),
+                        identifier_quote: None,
+                        schema: None,
+                        table_name: Some("demo_binary".to_string()),
+                        qualified_table_name: None,
+                        ddl: None,
+                        columns: vec![
+                            "id".to_string(),
+                            "raw_bytes".to_string(),
+                            "hash_bytes".to_string(),
+                            "plain_text".to_string(),
+                        ],
+                        column_types: vec![
+                            Some("int".to_string()),
+                            Some("varbinary(16)".to_string()),
+                            Some("binary(32)".to_string()),
+                            Some("varchar(16)".to_string()),
+                        ],
+                        column_extras: Vec::new(),
+                        spatial_columns: Vec::new(),
+                        spatial_values: Vec::new(),
+                        rows: vec![
+                            vec![json!(1), json!("0x00fe"), json!(format!("0x{hash_digits}")), json!("0x00ff")],
+                            vec![json!(2), json!("0x"), Value::Null, json!("plain")],
+                        ],
+                        truncated: false,
+                    }],
+                    row_limit_per_table: None,
+                    insert_batch_size: None,
+                    insert_dialect,
+                    connection_id: None,
+                    database: None,
+                    schema: None,
+                    omit_auto_increment: false,
+                    omit_database_qualifier: false,
+                    preserve_original_language: false,
+                })
+                .expect("build database export");
+
+                assert!(
+                    sql.contains(&format!("(1, X'00fe', {hash_literal}, '0x00ff')")),
+                    "{database_type:?}/{insert_dialect:?}: {sql}"
+                );
+                assert!(sql.contains("(2, X'', NULL, 'plain')"), "{database_type:?}/{insert_dialect:?}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_binary_column_without_hex_keeps_quoted_fallback() {
+        // Matches the Source dialect: malformed binary-column values keep the
+        // existing quoted fallback instead of emitting invalid binary syntax.
+        assert_eq!(format_standard_sql_literal(&json!("0xzz"), Some(DatabaseType::Mysql), Some("blob")), "'0xzz'");
+    }
+
+    #[test]
+    fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
+        assert_eq!(
+            format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
+            "'0x00ff'"
+        );
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
+        assert_eq!(
+            format_standard_sql_literal(&json!("0X00FF"), Some(DatabaseType::Mysql), Some("varbinary(16)")),
+            "X'00FF'"
+        );
+        assert_eq!(
+            format_standard_sql_literal(&json!("0xabc"), Some(DatabaseType::StarRocks), Some("varbinary(16)")),
+            "X'0abc'"
+        );
+        assert_eq!(
+            format_standard_sql_literal(&json!("0x12'34"), Some(DatabaseType::Mysql), Some("blob")),
+            "'0x12''34'"
         );
     }
 
@@ -12508,6 +12854,53 @@ mod tests {
             owner_column: Some("id".to_string()),
             created_by_table: false,
         }
+    }
+
+    #[test]
+    fn postgres_data_only_sequences_follow_included_tables() {
+        use std::collections::HashSet;
+        let included = HashSet::from(["permissions", "excluded"]);
+        let excluded = HashSet::from(["excluded"]);
+        for (owner, expected) in
+            [(Some("permissions"), true), (Some("excluded"), false), (Some("other"), false), (None, false)]
+        {
+            assert_eq!(
+                super::exports_postgres_sequence("seq", owner, &included, &excluded, true, false, None),
+                expected,
+                "{owner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_data_only_sequence_restore_checks_permissions_direction_and_bounds() {
+        use super::generate_postgres_data_only_sequence_setval_sql as restore;
+        let mut sequence = postgres_sequence("source_id_seq");
+        let sql = restore(&sequence, "public").unwrap();
+        // PostgreSQL before 9.4 requires a nonempty SELECT list.
+        assert!(sql.contains("SELECT 1 FROM pg_catalog.pg_attribute"));
+        assert!(sql.contains("pg_catalog.pg_get_serial_sequence("));
+        assert!(!sql.contains("source_id_seq"));
+        assert!(sql.contains("pg_catalog.has_column_privilege("));
+        assert!(sql.contains("pg_catalog.has_sequence_privilege(target, ''UPDATE'')"));
+        assert!(sql.contains("parameters.cycle_option OR NOT (parameters.increment > 0)"));
+        assert!(sql.contains("GREATEST(MAX(restored_row.\"id\"), 42)"));
+        assert!(sql.contains("restored_value BETWEEN parameters.minimum_value AND parameters.maximum_value"));
+        assert!(
+            sql.contains("restored_value > current_value OR (restored_value = current_value AND NOT current_called)")
+        );
+
+        sequence.increment = "-1".into();
+        sequence.last_value = Some("-42".into());
+        let descending = restore(&sequence, "public").unwrap();
+        assert!(descending.contains("LEAST(MIN(restored_row.\"id\"), -42)"));
+        assert!(descending.contains("parameters.increment < 0"));
+        assert!(descending.contains("restored_value < current_value"));
+        sequence.cycle = true;
+        assert!(restore(&sequence, "public").is_none());
+        sequence.cycle = false;
+        sequence.owner_column = None;
+        assert!(restore(&sequence, "public").is_none());
     }
 
     #[test]

@@ -60,11 +60,11 @@ function layerBase(view: EditorView) {
   };
 }
 
-function markerForLineRange(view: EditorView, from: number, to: number, lineFrom: number, lineTo: number, includesLineBreak: boolean, base: { left: number; top: number }): TrimmedSelectionRect | null {
-  const start = view.coordsAtPos(from, 1);
-  const end = from < to ? view.coordsAtPos(to, -1) : start;
-  const lineStart = view.coordsAtPos(lineFrom, 1) ?? start;
-  const lineEnd = view.coordsAtPos(lineTo, -1) ?? end;
+function markerForLineRange(view: EditorView, from: number, to: number, lineFrom: number, lineTo: number, includesLineBreak: boolean, base: { left: number; top: number }, start: NonNullable<PositionRect>, end: PositionRect): TrimmedSelectionRect | null {
+  // Non-empty selections use their own start. Only a selected line break
+  // needs the logical line edge, which usually coincides with an endpoint.
+  const lineStart = from < to || from === lineFrom ? start : (view.coordsAtPos(lineFrom, 1) ?? start);
+  const lineEnd = !includesLineBreak || (from < to && to === lineTo) ? end : (view.coordsAtPos(lineTo, -1) ?? end);
   if (!start || !end || !lineStart || !lineEnd) return null;
 
   const { left, right } = trimmedSelectionHorizontalBounds({
@@ -122,17 +122,17 @@ function markerRectsForLineRange(view: EditorView, from: number, to: number, lin
   const end = from < to ? view.coordsAtPos(to, -1) : start;
   if (!start || !end) return [];
   if (from >= to || sameVisualLine(start, end)) {
-    const rect = markerForLineRange(view, from, to, lineFrom, lineTo, includesLineBreak, base);
+    const rect = markerForLineRange(view, from, to, lineFrom, lineTo, includesLineBreak, base, start, end);
     return rect ? [rect] : [];
   }
 
   const rects: TrimmedSelectionRect[] = [];
   let segmentFrom = from;
   while (segmentFrom < to) {
-    const segmentStart = view.coordsAtPos(segmentFrom, 1);
+    const segmentStart = segmentFrom === from ? start : view.coordsAtPos(segmentFrom, 1);
     if (!segmentStart) break;
     const segmentTo = lastPositionOnVisualLine(view, segmentFrom, to, segmentStart);
-    const rect = markerForLineRange(view, segmentFrom, segmentTo, lineFrom, lineTo, includesLineBreak && segmentTo >= to, base);
+    const rect = markerForLineRange(view, segmentFrom, segmentTo, lineFrom, lineTo, includesLineBreak && segmentTo >= to, base, segmentStart, segmentTo === to ? end : view.coordsAtPos(segmentTo, -1));
     if (rect) rects.push(rect);
     if (segmentTo <= segmentFrom) break;
     segmentFrom = segmentTo;
@@ -217,6 +217,7 @@ export function trimmedSelectionLayer() {
     class: "cm-trimmedSelectionLayer",
     markers(view) {
       const markers: InstanceType<typeof RectangleMarker>[] = [];
+      if (view.state.selection.ranges.every((range) => range.empty)) return markers;
       const base = layerBase(view);
       const signature = currentGeometrySignature(view, base);
       if (signature !== geometrySignature) {

@@ -10689,6 +10689,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Quando ativado, executar sem seleção permite escolher entre a instrução atual e todo o SQL.",
     showStatementRunButtons: "Mostrar botões de execução laterais",
     showStatementRunButtonsDescription: "Mostra botões para executar cada instrução na margem do editor SQL. Atalhos de teclado e execução pelo menu de contexto continuam funcionando quando desativado.",
+    notifySlowQueryCompletion: "Avisar ao concluir uma consulta lenta em segundo plano",
+    notifySlowQueryCompletionDescription: "Exibe um aviso se uma consulta de pelo menos 10 segundos terminar com sucesso e a janela estiver sem foco. No desktop, também solicita atenção ao sistema. Na web, altera o título da aba temporariamente.",
     locateCursorOnGutterExecute: "Mover cursor para o início da instrução ao executar pela margem",
     locateCursorOnGutterExecuteDescription: "Ao executar SQL pela margem do editor, posiciona o cursor no início da instrução e foca o editor (preservando seleções sobrepostas).",
     showLineNumbers: "Mostrar números de linha",

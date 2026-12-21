@@ -11868,6 +11868,8 @@ export default {
     showExecutionTargetPickerDescription: "When enabled, running without a selection lets you choose between the current statement and all SQL.",
     showStatementRunButtons: "Show left-side run buttons",
     showStatementRunButtonsDescription: "Show per-statement run buttons in the SQL editor gutter. Keyboard shortcuts and context menu execution still work when disabled.",
+    notifySlowQueryCompletion: "Notify when a slow background query finishes",
+    notifySlowQueryCompletionDescription: "Show a message when a query succeeds after at least 10 seconds while the window is unfocused. The desktop app also requests attention. The web app briefly changes the tab title until you return.",
     locateCursorOnGutterExecute: "Move cursor to statement start on gutter run",
     locateCursorOnGutterExecuteDescription: "When executing SQL from the editor gutter, position the cursor at the beginning of the statement and focus the editor (preserving any overlapping selection).",
     showLineNumbers: "Show line numbers",

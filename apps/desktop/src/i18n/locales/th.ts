@@ -12314,6 +12314,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "เมื่อเปิดใช้ การเรียกใช้โดยไม่เลือกข้อความจะให้เลือกว่าจะใช้ Statement ปัจจุบันหรือ SQL ทั้งหมด",
     showStatementRunButtons: "แสดงปุ่มเรียกใช้ด้านซ้าย",
     showStatementRunButtonsDescription: "แสดงปุ่มเรียกใช้แยกตาม Statement ในราง SQL Editor ทางลัดแป้นพิมพ์และเมนูบริบทก็ยังใช้ได้เมื่อปิด",
+    notifySlowQueryCompletion: "แจ้งเมื่อคำสั่งที่ใช้เวลานานในเบื้องหลังเสร็จสิ้น",
+    notifySlowQueryCompletionDescription: "แสดงข้อความเมื่อคำสั่งที่ใช้เวลาอย่างน้อย 10 วินาทีสำเร็จขณะที่หน้าต่างไม่ได้อยู่ในโฟกัส บนเดสก์ท็อปจะเรียกให้ระบบแจ้งเตือนด้วย ส่วนบนเว็บจะเปลี่ยนชื่อแท็บชั่วคราว",
     locateCursorOnGutterExecute: "ย้ายเคอร์เซอร์ไปต้น Statement เมื่อเรียกใช้จากราง",
     locateCursorOnGutterExecuteDescription: "เมื่อเรียกใช้ SQL จากรางของ Editor ให้วางเคอร์เซอร์ที่ต้น Statement และโฟกัส Editor (คงการเลือกที่ทับซ้อนกันไว้)",
     showLineNumbers: "แสดงหมายเลขบรรทัด",

@@ -7476,6 +7476,7 @@ export default withEnglishFallback({
     fileFilterHint: "*.sql ya da *.sh gibi bir glob veya {regex} gibi bir düzenli ifade kullanın.",
   },
   diff: {
+    findInResults: "Nesne adı, sütun adı veya açıklama ara",
     additionalSchemas: "Bu şemaları da karşılaştır",
     additionalSchemasHint: "Her biri hedefteki aynı adlı şemayla karşılaştırılır, ardından ayrı ayrı incelenir ve dağıtılır.",
     schemaResults: "Şema sonuçları",

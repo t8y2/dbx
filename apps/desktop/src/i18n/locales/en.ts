@@ -10398,6 +10398,7 @@ export default {
     warnings: "Warnings",
   },
   diff: {
+    findInResults: "Find object names, column names or comments",
     additionalSchemas: "Also compare these schemas",
     additionalSchemasHint: "Each one is compared with the schema of the same name on the target, then reviewed and deployed separately.",
     schemaResults: "Schema results",

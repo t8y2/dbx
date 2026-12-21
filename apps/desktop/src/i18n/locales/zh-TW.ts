@@ -8053,6 +8053,7 @@ export default withEnglishFallback({
     newDatabaseFailed: "無法建立資料庫：{message}",
   },
   diff: {
+    findInResults: "尋找物件名稱、欄位名稱或註解",
     additionalSchemas: "同時比較這些結構描述",
     additionalSchemasHint: "每個結構描述都會與目標端同名的結構描述比較，並分別檢視與部署。",
     schemaResults: "結構描述比較結果",

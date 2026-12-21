@@ -10355,6 +10355,7 @@ export default withEnglishFallback({
     warnings: "警告",
   },
   diff: {
+    findInResults: "查找对象名、字段名或注释",
     additionalSchemas: "同时比较这些模式",
     additionalSchemasHint: "每个模式都会与目标端同名模式比较，并分别审查和部署。",
     schemaResults: "模式比较结果",

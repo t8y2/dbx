@@ -9079,6 +9079,8 @@ export default withEnglishFallback({
     sidebarActivationSingleDescription: "單擊即可開啟側邊欄中的可操作項目。",
     sidebarActivationDouble: "雙擊開啟",
     sidebarActivationDoubleDescription: "單擊選取項目，雙擊開啟項目。",
+    sidebarMetadataManualRefresh: "保留物件樹快取直到手動重新整理",
+    sidebarMetadataManualRefreshDescription: "有快取時沿用物件樹和資料表名稱搜尋索引。其他用戶端變更結構後，可手動重新整理物件樹。",
     sidebarObjectDisplay: "側邊欄物件配置",
     sidebarObjectDisplayGrouped: "進階檢視",
     sidebarObjectDisplayGroupedDescription: "針對包含更多物件類型的資料庫，依資料表、檢視、預存程序和函式分組物件。",

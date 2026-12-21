@@ -11460,6 +11460,8 @@ export default {
     sidebarActivationSingleDescription: "Open actionable sidebar items with one click.",
     sidebarActivationDouble: "Double click",
     sidebarActivationDoubleDescription: "Single click selects rows; double click opens items.",
+    sidebarMetadataManualRefresh: "Keep cached sidebar metadata until refresh",
+    sidebarMetadataManualRefreshDescription: "Use the cached object tree and table search index while available. Refresh the object tree to fetch changes made outside DBX.",
     sidebarObjectDisplay: "Sidebar object layout",
     sidebarObjectDisplayGrouped: "Advanced view",
     sidebarObjectDisplayGroupedDescription: "Group objects by tables, views, procedures, and functions for databases with more object types.",

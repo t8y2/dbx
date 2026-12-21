@@ -360,13 +360,35 @@ mod tests {
         if !status.success() {
             return None;
         }
-        for _ in 0..60 {
-            let ok = std::process::Command::new("docker")
-                .args(["exec", &name, "pg_isready", "-U", "postgres", "-d", "postgres"])
+        // The postgres image's initdb briefly starts a Unix-socket-only bootstrap
+        // server before restarting on TCP. Require two consecutive TCP SELECT 1
+        // probes plus a host-side TCP connect before reporting ready.
+        let mut consecutive_ok = 0;
+        for _ in 0..120 {
+            let sql_ok = std::process::Command::new("docker")
+                .args([
+                    "exec",
+                    "-e",
+                    "PGPASSWORD=postgres",
+                    &name,
+                    "psql",
+                    "-h",
+                    "127.0.0.1",
+                    "-p",
+                    "5432",
+                    "-U",
+                    "postgres",
+                    "-d",
+                    "postgres",
+                    "-c",
+                    "SELECT 1",
+                ])
                 .output()
                 .map(|output| output.status.success())
                 .unwrap_or(false);
-            if ok {
+            let tcp_ok = sql_ok && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+            consecutive_ok = if tcp_ok { consecutive_ok + 1 } else { 0 };
+            if consecutive_ok >= 2 {
                 return Some(container);
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -399,8 +421,14 @@ mod tests {
         let output = std::process::Command::new("docker")
             .args([
                 "exec",
+                "-e",
+                "PGPASSWORD=postgres",
                 &container.name,
                 "psql",
+                "-h",
+                "127.0.0.1",
+                "-p",
+                "5432",
                 "-U",
                 "postgres",
                 "-d",
@@ -464,10 +492,22 @@ mod tests {
             .expect("start web export");
             assert_eq!(payload["exportId"], export_id);
 
+            let mut sse_rx = state.sse_channels.read().await.get(&export_id).map(|tx| tx.subscribe());
+            let mut events = Vec::new();
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
             while state.sse_channels.read().await.contains_key(&export_id) {
+                if let Some(rx) = sse_rx.as_mut() {
+                    while let Ok(event) = rx.try_recv() {
+                        events.push(event);
+                    }
+                }
                 assert!(tokio::time::Instant::now() < deadline, "timed out waiting for web database export");
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            if let Some(rx) = sse_rx.as_mut() {
+                while let Ok(event) = rx.try_recv() {
+                    events.push(event);
+                }
             }
 
             assert!(
@@ -478,7 +518,7 @@ mod tests {
             let response =
                 super::database_export_download(axum::extract::State(state.clone()), axum::extract::Path(export_id))
                     .await
-                    .expect("download exported sql");
+                    .unwrap_or_else(|error| panic!("download exported sql failed: {error:?}; sse events: {events:?}"));
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let exported = String::from_utf8(bytes.to_vec()).unwrap();
 

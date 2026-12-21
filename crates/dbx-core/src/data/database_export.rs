@@ -8040,11 +8040,29 @@ mod tests {
         state.insert_connection_pool(pool_key.clone(), PoolKind::Postgres(pool), &config).await.unwrap();
 
         let captured_pool = state.pool_handle(&pool_key).await.expect("pool exists before removal");
-        assert!(state.detach_pool_by_key(&pool_key, false).await, "pool should detach cleanly");
-        assert!(state.pool_handle(&pool_key).await.is_none());
-
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let cancel_token = CancellationToken::new();
+
+        let attached_result = crate::data::table_export::stream_native_table_rows_on_pool(
+            &captured_pool,
+            &DatabaseType::Postgres,
+            "SELECT \"id\" FROM \"public\".\"items\"",
+            None,
+            &cancelled,
+            cancel_token.clone(),
+            |_| Ok(()),
+        )
+        .await;
+        assert_eq!(attached_result, Ok(true), "streaming on the captured pool handle succeeds while attached");
+
+        assert!(state.detach_pool_by_key(&pool_key, false).await, "pool should detach cleanly");
+        assert!(state.pool_handle(&pool_key).await.is_none());
+        if let PoolKind::Postgres(ref pg_pool) = captured_pool {
+            // `detach_pool_by_key` closes the detached pool asynchronously; close it here
+            // deterministically so the assertion below does not race the background task.
+            pg_pool.close();
+        }
+
         let missing_lookup = crate::data::table_export::stream_native_table_rows(
             &state,
             &pool_key,
@@ -8074,7 +8092,7 @@ mod tests {
         assert_eq!(lenient_errors.count, 1);
         assert!(String::from_utf8(lenient_output).unwrap().contains("-- ERROR:"));
 
-        let single_handle_result = crate::data::table_export::stream_native_table_rows_on_pool(
+        let detached_handle_result = crate::data::table_export::stream_native_table_rows_on_pool(
             &captured_pool,
             &DatabaseType::Postgres,
             "SELECT \"id\" FROM \"public\".\"items\"",
@@ -8084,10 +8102,13 @@ mod tests {
             |_| Ok(()),
         )
         .await;
-        assert_eq!(
-            single_handle_result,
-            Ok(true),
-            "reusing the single pre-captured pool handle avoids the lookup race after detachment"
+        assert!(
+            detached_handle_result.is_err(),
+            "streaming on a detached/closed pool handle must return an error instead of Ok(false): {detached_handle_result:?}"
+        );
+        assert!(
+            normalize_native_stream_result(detached_handle_result, "items").is_err(),
+            "normalized detached pool stream must surface an error rather than a successful empty table"
         );
     }
 

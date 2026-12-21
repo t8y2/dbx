@@ -303,8 +303,17 @@ func TestSemanticGuards(t *testing.T) {
 	if _, err := permissionVhost(mustObject(t, `{"virtual_host":"*"}`)); err == nil {
 		t.Fatal("all-vhosts permission accepted")
 	}
-	if err := assertNotConnectedUser("delete", "dbx", "dbx"); err == nil {
+	if err := assertNotConnectedUser("delete", "dbx", jsonObject{"username": "dbx"}); err == nil {
 		t.Fatal("connected user mutation accepted")
+	}
+	connection := jsonObject{"username": "app", "management_auth": jsonObject{"username": "operator", "password": "pw"}}
+	for _, user := range []string{"app", "operator"} {
+		if err := assertNotConnectedUser("create or modify", user, connection); err == nil {
+			t.Fatalf("connected user %s mutation accepted", user)
+		}
+	}
+	if err := assertNotConnectedUser("delete", "unrelated", connection); err != nil {
+		t.Fatal(err)
 	}
 }
 

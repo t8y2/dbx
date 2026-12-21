@@ -1,0 +1,313 @@
+name: Kylin compat package
+
+# 麒麟 V10 SP1 / 统信 UOS 兼容桌面包（x86_64 + aarch64）。
+# 组成：静态 musl dbx-web 后端 + GTK3/WebKitGTK 4.0 外壳 + 降级后的前端产物。
+# 触发：主线 Beta、正式发布、手动构建或独立修订标签 kylin-v*。
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: true
+      source_ref:
+        type: string
+        required: true
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY_BASE64:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 构建完成后把产物上传到对应 tag 的 Release
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "kylin-v*"
+
+concurrency:
+  group: kylin-compat-${{ inputs.release_tag || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web-dist:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Test Kylin version and update bridge
+        run: node --test scripts/kylin/*.test.mjs compat/kylin/shell/tests/*.test.mjs
+
+      - name: Set app build version
+        if: inputs.release_tag
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: node .github/scripts/set-release-version.mjs "$TAG"
+
+      - name: Apply shell source patches (fail-closed)
+        run: node scripts/kylin/patch-web-source.mjs
+
+      - name: Build frontend for WebKitGTK 4.0 (ES2020 / Safari 15.4)
+        run: pnpm exec vite build --config apps/desktop/vite.kylin.config.ts
+
+      - name: Downgrade produced assets (color-mix / media range)
+        run: node scripts/kylin/patch-web-assets.mjs --dir dist-kylin
+
+      - name: Inject ES2023 shims into index.html
+        run: node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin
+
+      - name: Gate frontend for JSC 2.38
+        run: node scripts/kylin/verify-web-compat.mjs --dir dist-kylin
+
+      - name: Upload frontend bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbx-kylin-dist
+          path: dist-kylin
+          if-no-files-found: error
+          retention-days: 7
+
+  web-static:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            arch: amd64
+            rustflags: "-C target-feature=+crt-static"
+          - runner: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-musl
+            arch: aarch64
+            rustflags: "-C target-feature=+crt-static -C link-arg=-z -C link-arg=max-page-size=65536"
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+
+      - name: Set app build version
+        if: inputs.release_tag
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: node .github/scripts/set-release-version.mjs "$TAG"
+
+      - uses: dtolnay/rust-toolchain@1.97.1
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install cargo-zigbuild
+        run: pip3 install cargo-zigbuild
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./ -> target"
+          shared-key: kylin-web-static-${{ matrix.target }}
+          cache-on-failure: true
+
+      - name: Build static dbx-web (musl)
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo zigbuild --release -p dbx-web --target ${{ matrix.target }} \
+            --no-default-features --features "duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled"
+
+      - name: Verify the binary is fully static
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.target }}/release/dbx-web"
+          if readelf -l "$bin" | grep -q 'Requesting program interpreter'; then
+            echo "dbx-web is not fully static: ELF has a program interpreter" >&2
+            exit 1
+          fi
+          if readelf -d "$bin" | grep -q 'Shared library:'; then
+            echo "dbx-web is not fully static: dynamic shared library deps" >&2
+            exit 1
+          fi
+          mkdir -p out
+          cp "$bin" out/dbx-web-bin
+          ls -lh out/dbx-web-bin
+
+      - name: Upload backend runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbx-kylin-web-bin-${{ matrix.arch }}
+          path: out/dbx-web-bin
+          if-no-files-found: error
+          retention-days: 7
+
+  shell:
+    uses: ./.github/workflows/kylin-shell.yml
+    with:
+      source_ref: ${{ inputs.source_ref || github.ref }}
+      release_tag: ${{ inputs.release_tag || '' }}
+
+  package:
+    needs: [web-dist, web-static, shell]
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref || github.ref }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v5
+        with:
+          # Other jobs in Release also produce artifacts.
+          pattern: dbx-kylin-*
+          path: artifacts
+
+      - name: Set app build version
+        if: inputs.release_tag
+        env:
+          TAG: ${{ inputs.release_tag }}
+        run: node .github/scripts/set-release-version.mjs "$TAG"
+
+      - name: Resolve version
+        id: version
+        run: |
+          version=$(bash compat/kylin/version.sh)
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble package
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          command -v dpkg-deb
+          bash compat/kylin/package.sh \
+            --version "$VERSION" \
+            --arch "$ARCH" \
+            --shell "artifacts/dbx-kylin-desktop-$ARCH/dbx-desktop" \
+            --web-bin "artifacts/dbx-kylin-web-bin-$ARCH/dbx-web-bin" \
+            --dist artifacts/dbx-kylin-dist \
+            --icon src-tauri/icons/128x128.png \
+            --out out/kylin
+
+          # A clean matrix job must produce exactly one DEB and its checksum.
+          deb_arch=$ARCH
+          if [[ "$ARCH" == aarch64 ]]; then deb_arch=arm64; fi
+          deb="out/kylin/dbx-kylin_${VERSION}_${deb_arch}.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "${VERSION/-beta./~beta.}"
+          test -s "out/kylin/SHA256SUMS-$ARCH.txt"
+          test "$(find out/kylin -type f | wc -l)" -eq 2
+
+      - name: Smoke test the packaged app (WebKitGTK 4.0, headless)
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD/out/kylin:/pkg:ro" debian:bullseye bash -lc '
+            set -euo pipefail
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              ca-certificates xvfb dbus-x11 xauth fonts-noto-cjk \
+              libgtk-3-0 libwebkit2gtk-4.0-37 libsoup2.4-1 file
+            rm -rf /var/lib/apt/lists/*
+            tmp="$HOME/dbx-smoke"
+            mkdir -p "$tmp"
+            (cd /pkg && sha256sum -c SHA256SUMS-*.txt)
+            dpkg -i /pkg/dbx-kylin_*.deb
+            test "$(dpkg-deb -f /pkg/dbx-kylin_*.deb Architecture)" = "$(dpkg --print-architecture)"
+            test "$(dpkg-deb -f /pkg/dbx-kylin_*.deb Package)" = dbx-kylin
+            test "$(readlink -f /usr/bin/dbx-kylin)" = /usr/lib/dbx-kylin/bin/dbx-desktop
+            deb_version=$(dpkg-deb -f /pkg/dbx-kylin_*.deb Version)
+            test "$(/usr/bin/dbx-kylin --version)" = "DBX ${deb_version/\~beta./-beta.}"
+            export XDG_DATA_HOME="$tmp/xdg"
+            echo "== --smoke-test =="
+            WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 /usr/bin/dbx-kylin --smoke-test
+            echo "== --ui-smoke =="
+            mkdir -p "$tmp/ui"
+            GDK_BACKEND=x11 xvfb-run -a -s "-screen 0 1440x900x24" dbus-run-session -- \
+              env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 \
+                  WEBKIT_DISABLE_COMPOSITING_MODE=1 \
+                  WEBKIT_DISABLE_DMABUF_RENDERER=1 \
+                  /usr/bin/dbx-kylin --ui-smoke "$tmp/ui"
+            test -s "$tmp/ui/ui-smoke-report.json"
+            grep -q "^  \"ok\": true" "$tmp/ui/ui-smoke-report.json"
+            ls -l "$tmp/ui"
+          '
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbx-kylin-package-${{ matrix.arch }}
+          path: |
+            out/kylin/dbx-kylin_*.deb
+            out/kylin/SHA256SUMS-*.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: package
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    permissions:
+      contents: write
+    concurrency: kylin-publish-${{ contains(inputs.release_tag, '-beta.') && inputs.release_tag || 'stable' }}
+    if: inputs.release_tag || startsWith(github.ref, 'refs/tags/kylin-v') || inputs.publish
+    runs-on: ubuntu-22.04
+    steps:
+      # Use the caller's publishing tools even when promoting an older beta.
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v6
+        if: "!contains(inputs.release_tag, '-beta.')"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        if: "!contains(inputs.release_tag, '-beta.')"
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: dbx-kylin-package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify both packages
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS-amd64.txt SHA256SUMS-aarch64.txt
+
+      - name: Sign stable DEB manifests
+        if: "!contains(inputs.release_tag, '-beta.')"
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_BASE64 }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          export DBX_UPDATE_NOTES="DBX 信创版 $VERSION"
+          node scripts/kylin/sign-update.mjs dist "$VERSION" feed
+
+      - name: Publish Kylin packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.release_tag }}
+          SOURCE_REF: ${{ inputs.source_ref || github.sha }}
+        run: bash .github/scripts/publish-kylin.sh "$VERSION" "$TAG"

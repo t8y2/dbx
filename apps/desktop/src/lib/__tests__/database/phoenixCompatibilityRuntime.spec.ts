@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { databaseIconAssetPath } from "@/lib/database/databaseIconAssets";
 import { PHOENIX_COMPATIBILITY_ARTIFACT_NAMES, PHOENIX_COMPATIBILITY_COORDINATE, PHOENIX_COMPATIBILITY_MANAGED_DRIVER, PHOENIX_COMPATIBILITY_RUNTIME_ID, PHOENIX_COMPATIBILITY_VERSION } from "@/lib/database/phoenixCompatibilityRuntime";
 import { PHOENIX_JDBC_PRODUCT_PROFILE, PHOENIX_DIRECT_MAVEN_COORDINATE, PHOENIX_DIRECT_LOGGING_MAVEN_COORDINATE, PHOENIX_QUERY_SERVER_MAVEN_COORDINATE } from "@/lib/database/phoenixConnection";
 import { ensureRegisteredJdbcProductRuntimeDrivers, isRegisteredJdbcProductRuntimeInstallError } from "@/lib/database/jdbcProductProfiles";
@@ -45,8 +46,15 @@ describe("Phoenix compatibility runtime", () => {
     expect(managedJdbcPluginReady(PHOENIX_COMPATIBILITY_MANAGED_DRIVER, { ...plugin, capabilities: [] })).toBe(false);
   });
 
-  it.each<[ManagedJdbcPluginStatus | undefined, boolean]>([
+  it("uses the Apache Phoenix icon for both driver rows", () => {
+    for (const id of ["phoenix", PHOENIX_COMPATIBILITY_RUNTIME_ID]) {
+      expect(databaseIconAssetPath(id)).toBe("/icons/database/phoenix.svg");
+    }
+  });
+
+  it.each<[ManagedJdbcPluginStatus | null | undefined, boolean]>([
     [undefined, false],
+    [null, false],
     [legacyPlugin, false],
     [{ ...plugin, capabilities: ["jdbc.external-classpath-isolation-v2"] }, false],
     [{ ...plugin, installed: false }, false],

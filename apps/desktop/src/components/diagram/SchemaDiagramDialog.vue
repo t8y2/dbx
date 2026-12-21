@@ -4,6 +4,8 @@ const diagramNamespaceSnapshots = new Map<string, { databases: string[]; schemas
 </script>
 
 <script setup lang="ts">
+import { loadDiagramTableBatches } from "@/lib/diagram/diagramTableBatch";
+import { tableReads, invalidatePendingTableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, markRaw, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -20,7 +22,7 @@ import "@vue-flow/minimap/dist/style.css";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useGraphStore } from "@/lib/diagram/graph-store";
 import * as api from "@/lib/backend/api";
-import { loadFocusedDiagram, diagramIdentityKey, diagramIndexes, normalizedDiagramRoots, type DiagramTableIdentity, type FocusedDiagramLoadRequest } from "@/lib/diagram/diagramMetadataLoader";
+import { loadFocusedDiagram, diagramIdentityKey, normalizedDiagramRoots, type DiagramTableIdentity, type FocusedDiagramLoadRequest } from "@/lib/diagram/diagramMetadataLoader";
 import { focusedDiagramCacheKey, getFocusedDiagramCache, loadFocusedDiagramCached } from "@/lib/diagram/diagramMetadataCache";
 import { focusedTableSelectionKey, loadFocusedTableSelection, saveFocusedDiagramState, saveFocusedTableSelection } from "@/lib/diagram/draft-storage";
 import { DIAGRAM_SQL_TYPES, isSchemaAware as isSchemaAwareDatabase } from "@/lib/database/databaseCapabilities";
@@ -1541,6 +1543,25 @@ async function setSelectedSchemas(values: string[]) {
   if (diagramReady.value) await loadDiagram();
 }
 
+function diagramTableSource({ connectionId, database, catalog }: Pick<FocusedDiagramLoadRequest, "connectionId" | "database" | "catalog">) {
+  const config = store.getConfig(connectionId);
+  const nativePostgres = !catalog && config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres");
+  return {
+    connectionId,
+    database,
+    concurrency: METADATA_BATCH_SIZE,
+    readBatch: nativePostgres ? api.getTableMetadataBatch : undefined,
+    async readOne(table: TableCandidate) {
+      const [columns, foreignKeys, indexes] = await Promise.all([
+        tableReads.getColumns(connectionId, database, table.schema, table.name, catalog),
+        tableReads.listForeignKeys(connectionId, database, table.schema, table.name, catalog).catch(() => []),
+        tableReads.listIndexes(connectionId, database, table.schema, table.name, catalog).catch(() => []),
+      ]);
+      return { columns, foreignKeys, indexes };
+    },
+  };
+}
+
 async function loadFullDiagram(request: FocusedDiagramLoadRequest, targetSchemas: string[], active: () => boolean): Promise<DiagramTable[]> {
   const { connectionId: id, database: db, catalog } = request;
   const lists = await Promise.all(
@@ -1556,25 +1577,18 @@ async function loadFullDiagram(request: FocusedDiagramLoadRequest, targetSchemas
   );
   const baseTables = lists.flat().sort((a, b) => a.schema.localeCompare(b.schema) || a.name.localeCompare(b.name));
   if (active()) totalTableCount.value = baseTables.length;
-  const result: DiagramTable[] = [];
-  for (let index = 0; index < baseTables.length; index += METADATA_BATCH_SIZE) {
-    if (!active()) return result;
-    const batch = await Promise.all(
-      baseTables.slice(index, index + METADATA_BATCH_SIZE).map(async (table) => {
-        try {
-          const [columns, foreignKeys, indexes] = await Promise.all([api.getColumns(id, db, table.schema, table.name, catalog), api.listForeignKeys(id, db, table.schema, table.name, catalog).catch(() => []), api.listIndexes(id, db, table.schema, table.name, catalog).catch(() => [])]);
-          return { ...table, columns, foreignKeys, indexes: diagramIndexes(indexes) };
-        } catch (error) {
-          if (active()) failedTableCount.value += 1;
-          console.warn(`[diagram] failed to load table metadata: ${table.schema}.${table.name}`, error);
-          return { ...table, columns: [], foreignKeys: [], indexes: [] };
-        }
-      }),
-    );
-    result.push(...batch);
-    if (active()) loadedTableCount.value = result.length;
-  }
-  return result;
+  return loadDiagramTableBatches(baseTables, {
+    ...diagramTableSource(request),
+    active,
+    keepFailed: true,
+    onProgress: (count) => {
+      loadedTableCount.value = count;
+    },
+    onError: (table, error) => {
+      failedTableCount.value++;
+      console.warn(`[diagram] failed to load table metadata: ${table.schema}.${table.name}`, error);
+    },
+  });
 }
 
 function diagramContextKey(): string {
@@ -1620,32 +1634,17 @@ async function openPicker() {
 }
 
 async function loadSelectedTableMetadata(chosen: TableCandidate[], { connectionId: id, database: db, catalog }: Pick<FocusedDiagramLoadRequest, "connectionId" | "database" | "catalog">, active: () => boolean) {
-  const loaded: DiagramTable[] = [];
   const failed = new Set<string>();
-  for (let offset = 0; active() && offset < chosen.length; offset += METADATA_BATCH_SIZE) {
-    const selection = chosen.slice(offset, offset + METADATA_BATCH_SIZE);
-    const batch = await Promise.allSettled(
-      selection.map(async (table) => {
-        const [columns, foreignKeys, indexes, comment] = await Promise.all([
-          api.getColumns(id, db, table.schema, table.name, catalog),
-          api.listForeignKeys(id, db, table.schema, table.name, catalog).catch(() => []),
-          api.listIndexes(id, db, table.schema, table.name, catalog).catch(() => []),
-          table.comment === undefined ? api.getTableComment(id, db, table.schema, table.name, catalog).catch(() => null) : table.comment,
-        ]);
-        return { ...table, columns, foreignKeys, indexes: diagramIndexes(indexes), comment };
-      }),
-    );
-    if (!active()) break;
-    for (const [index, result] of batch.entries()) {
-      if (result.status === "fulfilled") {
-        loaded.push(result.value);
-      } else {
-        const table = selection[index];
-        failed.add(diagramIdentityKey(table));
-        console.warn(`[diagram] failed to load table metadata: ${table.schema}.${table.name}`, result.reason);
-      }
-    }
-  }
+  const loaded = await loadDiagramTableBatches(chosen, {
+    ...diagramTableSource({ connectionId: id, database: db, catalog }),
+    active,
+    keepFailed: false,
+    readComment: (table) => api.getTableComment(id, db, table.schema, table.name, catalog),
+    onError: (table, error) => {
+      failed.add(diagramIdentityKey(table));
+      console.warn(`[diagram] failed to load table metadata: ${table.schema}.${table.name}`, error);
+    },
+  });
   return { loaded, failed };
 }
 
@@ -1722,6 +1721,7 @@ async function loadDiagram(options: { mode?: DiagramLoadMode; force?: boolean } 
       totalTableCount.value = discovered;
     },
   };
+  if (options.force) invalidatePendingTableReads({ connectionId: request.connectionId, database: request.database });
   const key = focusedDiagramCacheKey(request);
   const selectionKey = mode === "focused" ? focusedTableSelectionKey(request, selectedSchemas.value) : "";
   const selection = selectionKey ? loadFocusedTableSelection(selectionKey) : [];
@@ -1741,9 +1741,9 @@ async function loadDiagram(options: { mode?: DiagramLoadMode; force?: boolean } 
           async () => {
             await store.ensureConnected(id);
             const result = await loadFocusedDiagram(request, {
-              getColumns: (table) => api.getColumns(id, db, table.schema, table.name, catalog),
-              listForeignKeys: (table) => api.listForeignKeys(id, db, table.schema, table.name, catalog),
-              listIndexes: (table) => api.listIndexes(id, db, table.schema, table.name, catalog),
+              getColumns: (table) => tableReads.getColumns(id, db, table.schema, table.name, catalog),
+              listForeignKeys: (table) => tableReads.listForeignKeys(id, db, table.schema, table.name, catalog),
+              listIndexes: (table) => tableReads.listIndexes(id, db, table.schema, table.name, catalog),
               getTableComment: (table) => api.getTableComment(id, db, table.schema, table.name, catalog),
             });
             return result.tables;

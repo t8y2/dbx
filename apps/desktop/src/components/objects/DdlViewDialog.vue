@@ -21,7 +21,7 @@ import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect
 import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
-import { ddlFormatDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
+import { ddlFormatDialectFor, ddlQuoteFoldingDialectFor, formatDdlForDisplay, mysqlDdlWithoutAutoIncrementValue } from "@/lib/sql/ddlDisplay";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { useQueryStore } from "@/stores/queryStore";
 import { Button } from "@/components/ui/button";
@@ -339,15 +339,26 @@ async function loadDdl(force = false) {
 }
 
 function formatDialogDdl(ddl: string) {
+  const dialect = ddlFormatDialectFor({ formatDialect: props.formatDialect, databaseType: props.databaseType, highlightDialect: props.dialect });
+  // Kingbase compatibility modes fold identifiers like their mode dialect;
+  // removing optional quotes must follow that folding (#17260), even when the
+  // caller passed a formatting dialect derived from the physical type.
+  const quoteFoldingDialect = ddlQuoteFoldingDialectFor({
+    connection: connectionStore.getConfig(props.connectionId),
+    formatDialect: props.formatDialect,
+    databaseType: props.databaseType,
+    highlightDialect: props.dialect,
+  });
   return formatDdlForDisplay(
     ddl,
     {
-      dialect: ddlFormatDialectFor({ formatDialect: props.formatDialect, databaseType: props.databaseType, highlightDialect: props.dialect }),
+      dialect,
       databaseType: props.databaseType,
       database: props.database,
       catalog: props.catalog,
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDialect,
     },
     settingsStore.editorSettings.sqlFormatter,
   );

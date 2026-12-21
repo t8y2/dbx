@@ -420,6 +420,7 @@ describe("settings search", () => {
     const expectedControls: ReadonlyArray<Pick<SettingsSearchDefinition, "titleKey" | "category" | "targetId">> = [
       { titleKey: "settings.savedSqlOpenTarget", category: "editor", targetId: "editor" },
       { titleKey: "settings.confirmDangerousSqlExecution", category: "editor", targetId: "editor" },
+      { titleKey: "settings.blockDdlExecution", category: "editor", targetId: "editor-block-ddl-execution" },
       { titleKey: "settings.continueOnErrorOnBatch", category: "editor", targetId: "editor" },
       { titleKey: "settings.dataGridQuickEntry", category: "data", targetId: "data" },
       { titleKey: "settings.dataGridToolbarLayout", category: "data", targetId: "data-grid-toolbar-layout" },
@@ -506,5 +507,19 @@ describe("settings search", () => {
   it("indexes the clauseNewline option under the SQL formatter layout style entry", () => {
     const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
     expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
+  });
+
+  it("finds duplicate tab title mode by its 'none' option label", () => {
+    const entries = resolveSettingsSearchEntries(
+      SETTINGS_SEARCH_DEFINITIONS,
+      { isWeb: false, visibleCategories: allCategories },
+      (key) =>
+        ({
+          "settings.duplicateTabTitleMode": "重名标签页的区分方式",
+          "settings.duplicateTabTitleModeNone": "不区分",
+        })[key] ?? key,
+      categoryLabels,
+    );
+    expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });

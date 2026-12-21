@@ -32,6 +32,7 @@ type ZipEntry = {
 const encoder = new TextEncoder();
 const CRC_TABLE = buildCrcTable();
 const XLSX_MAX_DATA_ROWS = 1_048_575;
+const XLSX_MAX_SHEET_ROWS = 1_048_576;
 
 function buildCrcTable(): number[] {
   const table: number[] = [];
@@ -238,10 +239,12 @@ function worksheetXml(segment: XlsxWorksheetSegment): string {
 }
 
 function splitWorksheetsForMaxRows(sheets: readonly XlsxWorksheetData[], maxDataRowsPerSheet: number): XlsxWorksheetSegment[] {
-  const maxRows = Number.isFinite(maxDataRowsPerSheet) ? Math.max(1, Math.floor(maxDataRowsPerSheet)) : XLSX_MAX_DATA_ROWS;
+  const requestedMaxRows = Number.isFinite(maxDataRowsPerSheet) ? Math.max(1, Math.floor(maxDataRowsPerSheet)) : XLSX_MAX_DATA_ROWS;
   const segments: XlsxWorksheetSegment[] = [];
 
   for (const worksheet of sheets) {
+    const hasCommentRow = worksheet.headerCommentRows === true && worksheet.columnComments?.some((comment) => !!comment?.trim());
+    const maxRows = Math.max(1, Math.min(requestedMaxRows, XLSX_MAX_SHEET_ROWS - (hasCommentRow ? 2 : 1)));
     if (worksheet.rows.length <= maxRows) {
       segments.push({ worksheet, sheetName: worksheet.sheetName, rowStart: 0, rowEnd: worksheet.rows.length });
       continue;

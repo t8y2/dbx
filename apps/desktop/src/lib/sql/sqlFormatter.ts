@@ -1,9 +1,11 @@
 import { DEFAULT_SQL_FORMATTER_SETTINGS, normalizeSqlFormatterSettings, sqlFormatterOptions, type SqlFormatterIndentStyle, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 import { formatSqlLayout, formatSqlTabularRightFirstKeyword, type SqlLayoutOptions } from "@/lib/sql/layout";
 import { looksLikeXml } from "@/lib/sql/autoFormat";
+import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
 import { compressCypherText, formatCypherText } from "@/lib/sql/cypherFormatter";
 import { indentRoutineBlocks, protectOracleRoutineComments } from "@/lib/sql/routineBlockLayout";
 import { splitSqlStatementRanges, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import { collectSqlDatabaseLinkRanges } from "@/lib/sql/sqlDatabaseLinks";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export type SqlFormatDialect = "mysql" | "postgres" | "sqlite" | "sqlserver" | "oracle" | "clickhouse" | "dameng" | "duckdb" | "tdengine" | "cypher" | "generic";
@@ -448,6 +450,44 @@ function restoreDuckDbPrefixAliasSeparators(sql: string, marker: string | null):
   return marker ? sql.split(marker).join(":") : sql;
 }
 
+interface SqlDatabaseLinkMarker {
+  marker: string;
+  original: string;
+}
+
+// sql-formatter's default named-parameter markers include "@" (for SQL Server
+// variables), so an Oracle/Dameng database-link suffix such as @BDS is
+// tokenized as a named parameter and printed with a separating space:
+// `TABLE @BDS`. The link suffix is part of the object name; mask it as an
+// identifier while formatting and restore the original text verbatim.
+function protectSqlDatabaseLinks(sql: string, dialect: SqlFormatDialect): { sql: string; markers: SqlDatabaseLinkMarker[] } {
+  const databaseType = dialect === "oracle" ? "oracle" : dialect === "dameng" ? "dameng" : undefined;
+  if (!databaseType) return { sql, markers: [] };
+  const ranges = collectSqlDatabaseLinkRanges(sql, databaseType);
+  if (ranges.length === 0) return { sql, markers: [] };
+
+  let namespace = 0;
+  while (sql.includes(`__DBX_SQL_DBLINK_${namespace}_`)) namespace += 1;
+
+  const markers: SqlDatabaseLinkMarker[] = [];
+  let protectedSql = "";
+  let previousEnd = 0;
+  for (const range of ranges) {
+    const marker = `__DBX_SQL_DBLINK_${namespace}_${markers.length}__`;
+    markers.push({ marker, original: sql.slice(range.start, range.end) });
+    protectedSql += sql.slice(previousEnd, range.start) + marker;
+    previousEnd = range.end;
+  }
+  protectedSql += sql.slice(previousEnd);
+  return { sql: protectedSql, markers };
+}
+
+function restoreSqlDatabaseLinks(sql: string, markers: readonly SqlDatabaseLinkMarker[]): string {
+  if (markers.length === 0) return sql;
+  const originalByMarker = new Map(markers.map(({ marker, original }) => [marker.toLowerCase(), original]));
+  return sql.replace(new RegExp(`\\s*(?:${markers.map(({ marker }) => marker).join("|")})`, "gi"), (match) => originalByMarker.get(match.trim().toLowerCase()) ?? match);
+}
+
 // MySQL scripts wrap routine bodies in a client-side `DELIMITER <token>` directive.
 // The token is not SQL: sql-formatter reads `$$` as the start of a string literal and
 // swallows the rest of the script into it, which then collapses routine indentation,
@@ -726,7 +766,7 @@ function protectBlockCommentLineEndings(sql: string, dialect: SqlFormatDialect):
 
 export type SqlFormatterDiagnostic = "custom-rules-fallback";
 
-export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void): Promise<string> {
+export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "generic", settings: Partial<SqlFormatterSettings> = DEFAULT_SQL_FORMATTER_SETTINGS, onDiagnostic?: (diagnostic: SqlFormatterDiagnostic) => void, requestOwner?: string): Promise<string> {
   if (!sql.trim()) return sql;
   if (sql.length > MAX_SQL_FORMAT_CHARS) {
     throw new Error("SQL is too large to format safely.");
@@ -738,6 +778,14 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
 
   const normalizedSettings = normalizeSqlFormatterSettings(settings);
   if (dialect === "cypher") return formatCypherText(sql, normalizedSettings);
+  if (normalizedSettings.layoutStyle === "datagrip") {
+    if (dialect !== "postgres" && dialect !== "mysql" && dialect !== "sqlite") throw new Error(`DataGrip formatting does not support the ${dialect} dialect.`);
+    // MySQL `DELIMITER` blocks are not SQL: keep them out of the parser exactly as the
+    // sql-formatter path below does, and put them back untouched.
+    const protectedBlocks = protectMysqlDelimiterBlocks(sql, dialect);
+    const formatted = await formatDataGripSqlUsingWorker(protectedBlocks.sql, dialect, normalizedSettings, requestOwner);
+    return restoreMysqlDelimiterBlocks(formatted, protectedBlocks.blocks, protectedBlocks.namespace);
+  }
 
   const sqlFormatter = await import("sql-formatter");
   const { format, formatDialect } = sqlFormatter;
@@ -760,6 +808,7 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   // parsed by either grammar, so mask them before formatting and restore them
   // in finalizeFormattedSql below.
   const partitionValuesProtection = protectDorisPartitionValues(protectedInput.sql, dialect);
+  const databaseLinkProtection = protectSqlDatabaseLinks(partitionValuesProtection.sql, dialect);
   const formatterOptions =
     language === "postgresql"
       ? {
@@ -815,7 +864,8 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
     const restoredDuckDbAliases = restoreDuckDbPrefixAliasSeparators(formatted, protectedInput.marker);
     const restoredDelimiterBlocks = restoreMysqlDelimiterBlocks(restoredDuckDbAliases, delimiterBlocksProtection.blocks, delimiterBlocksProtection.namespace);
     const restoredPartitionValues = restoreDorisPartitionValues(restoredDelimiterBlocks, partitionValuesProtection.values, partitionValuesProtection.namespace);
-    const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredPartitionValues, normalizedSettings, dialect) : applySqlFormatterLayout(restoredPartitionValues, normalizedSettings, dialect);
+    const restoredDatabaseLinks = restoreSqlDatabaseLinks(restoredPartitionValues, databaseLinkProtection.markers);
+    const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredDatabaseLinks, normalizedSettings, dialect) : applySqlFormatterLayout(restoredDatabaseLinks, normalizedSettings, dialect);
     const restored = emptyLineProtection ? restoreProtectedEmptyLines(laidOut, emptyLineProtection.markers) : laidOut;
     return commentProtection.markers.size ? restored.replace(/\/\*[+!]?__DBX_PRESERVE_BLOCK_COMMENT_\d+_\d+__\*\//g, (marker) => commentProtection.markers.get(marker) ?? marker) : restored;
   };
@@ -881,9 +931,9 @@ export async function formatSqlText(sql: string, dialect: SqlFormatDialect = "ge
   };
 
   try {
-    return applyRoutineBlockLayout(finalizeFormattedSql(await formatOnce(partitionValuesProtection.sql)));
+    return applyRoutineBlockLayout(finalizeFormattedSql(await formatOnce(databaseLinkProtection.sql)));
   } catch (err) {
-    const trailingDot = dialect === "dameng" ? splitTrailingStandaloneDot(partitionValuesProtection.sql) : null;
+    const trailingDot = dialect === "dameng" ? splitTrailingStandaloneDot(databaseLinkProtection.sql) : null;
     if (!trailingDot) throw err;
 
     try {
@@ -1249,6 +1299,7 @@ function applySqlFormatterLayout(sql: string, settings: SqlFormatterSettings, di
 function isSqlFormatterParseError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if (error.message.startsWith("Parse error: Unexpected ")) return true;
+  if ((error as Error & { parseError?: unknown }).parseError === true) return true;
   if (!error.message.startsWith("Parse error at token:")) return false;
   const candidate = error as Error & { offset?: unknown; token?: unknown };
   return typeof candidate.offset === "number" && candidate.token !== undefined;

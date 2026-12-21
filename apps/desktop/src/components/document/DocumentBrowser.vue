@@ -19,7 +19,6 @@ import { buildMongoSortInput, parseMongoFilterRules, parseMongoSortInput } from 
 import MongoFilterHistoryMenu from "./MongoFilterHistoryMenu.vue";
 import DataGridColumnLayoutPopover from "@/components/grid/DataGridColumnLayoutPopover.vue";
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
-import DataGridZeroWidthCharsControl from "@/components/grid/DataGridZeroWidthCharsControl.vue";
 import DataGridCopyFormatControl from "@/components/grid/DataGridCopyFormatControl.vue";
 import DataGridEmptyColumnsControl from "@/components/grid/DataGridEmptyColumnsControl.vue";
 import DataGridFontFamilyControl from "@/components/grid/DataGridFontFamilyControl.vue";
@@ -32,7 +31,8 @@ import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/sn
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { getDataGridConditionSuggestionPosition, type DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
+import { documentQueryMenuPosition } from "@/lib/mongo/documentQueryMenu";
+import type { DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { clampSearchSplitWidth } from "@/lib/dataGrid/dataGridSearchSplit";
 import { documentViewerFontStyle } from "@/lib/document/documentViewerFontStyle";
@@ -147,6 +147,7 @@ const props = defineProps<{
   collection: string;
   databaseType?: DatabaseType;
   tableMeta?: NonNullable<QueryTab["tableMeta"]>;
+  revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
   /** Tab id; query conditions are cached per tab and restored on remount. */
   stateKey?: string;
 }>();
@@ -1352,11 +1353,7 @@ async function refreshDocumentQueryCompletions(target: DocumentQueryCompletionTa
 function updateDocumentQueryCompletionPosition(target: DocumentQueryCompletionTarget) {
   const input = documentQueryCompletionInputEl(target);
   if (!input) return;
-  documentQueryCompletionPosition.value = getDataGridConditionSuggestionPosition(input.getBoundingClientRect(), {
-    viewportWidth: window.innerWidth,
-    minWidth: 240,
-    maxWidth: 460,
-  });
+  documentQueryCompletionPosition.value = documentQueryMenuPosition(input.getBoundingClientRect(), window.innerWidth, documentQueryCompletionItems.value);
 }
 
 // Teleported out of the input's box, the menu cannot follow it on its own: the
@@ -3221,7 +3218,6 @@ defineExpose({ focusSearch });
           </div>
           <DataGridEmptyColumnsControl :count="dataGridRef?.allEmptyColumnCount" :column-count="dataGridRef?.displayableColumnCount" />
           <DataGridFreezeFirstColumnControl />
-          <DataGridZeroWidthCharsControl />
           <DataGridCopyFormatControl
             :current-label="dataGridRef?.defaultCopyPreferenceLabel ?? '-'"
             :current-value="dataGridRef?.defaultCopyPreference ?? ''"
@@ -3263,6 +3259,7 @@ defineExpose({ focusSearch });
       ref="dataGridRef"
       class="flex-1 min-h-0"
       :result="gridResult"
+      :reveal-column-request="props.revealColumnRequest"
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"

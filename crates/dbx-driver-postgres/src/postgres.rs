@@ -159,6 +159,7 @@ pub struct PostgresTablePartitionLocalObjects {
     pub unique_constraints: BTreeSet<String>,
     pub foreign_keys: BTreeSet<String>,
     /// Native definitions retained by the batched partition-tree DDL path.
+    pub unique_constraint_definitions: BTreeMap<String, String>,
     pub foreign_key_definitions: BTreeMap<String, String>,
     pub indexes: BTreeSet<String>,
     /// CHECK constraints with a local definition on this partition, as
@@ -4364,9 +4365,8 @@ async fn list_tables_filtered_by_kind(
     let offset_param = offset.and_then(|value| i64::try_from(value).ok()).unwrap_or(0);
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
-        &[(&schema, Type::VARCHAR), (&filter_pattern, Type::VARCHAR), (&fuzzy_filter_pattern, Type::VARCHAR)];
-    if page_table_roots && filter.is_empty() {
+    let has_filter = !filter.is_empty();
+    if page_table_roots && !has_filter {
         if let Some(limit) = limit_param {
             let roots_sql = postgres_table_roots_page_sql(limit, offset_param, table_objects_only);
             // The roots query only takes the schema: PostgreSQL rejects a bind
@@ -4390,14 +4390,22 @@ async fn list_tables_filtered_by_kind(
             return Ok(tables);
         }
     }
-    let sql = if table_objects_only {
-        postgres_table_objects_sql(limit_param, offset_param)
-    } else {
-        postgres_tables_sql(limit_param, offset_param)
+    let sql = match (table_objects_only, has_filter) {
+        (true, true) => postgres_table_objects_sql(limit_param, offset_param),
+        (true, false) => postgres_table_objects_sql_unfiltered(limit_param, offset_param),
+        (false, true) => postgres_tables_sql(limit_param, offset_param),
+        (false, false) => postgres_tables_sql_unfiltered(limit_param, offset_param),
     };
     // The pagination literals make this SQL vary by page. Use an unnamed typed
     // query so each load stays one round trip without growing the statement cache.
-    let rows = client.query_typed(&sql, params).await.map_err(pg_error_to_string_plain)?;
+    let rows = if has_filter {
+        let params: &[(&(dyn tokio_postgres::types::ToSql + Sync), Type)] =
+            &[(&schema, Type::VARCHAR), (&filter_pattern, Type::VARCHAR), (&fuzzy_filter_pattern, Type::VARCHAR)];
+        client.query_typed(&sql, params).await.map_err(pg_error_to_string_plain)?
+    } else {
+        let params: [(&(dyn tokio_postgres::types::ToSql + Sync), Type); 1] = [(&schema, Type::VARCHAR)];
+        client.query_typed(&sql, &params).await.map_err(pg_error_to_string_plain)?
+    };
 
     Ok(rows.iter().map(postgres_table_info_from_row).collect())
 }
@@ -4443,7 +4451,7 @@ async fn completion_assistant_search_inner(
             client,
             "SELECT nspname FROM pg_catalog.pg_namespace \
              WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema' \
-               AND ($1 = '%%' OR nspname ILIKE $1 ESCAPE '~') \
+               AND ($1 = '%%' OR LOWER(nspname) LIKE LOWER($1) ESCAPE '~') \
              ORDER BY nspname LIMIT $2",
             &[&pattern, &(limit as i64)],
         )
@@ -4658,7 +4666,7 @@ fn postgres_completion_tables_sql() -> &'static str {
                 OR $5::bool AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' \
                    AND pg_catalog.has_schema_privilege(n.oid, 'USAGE'))) \
        AND c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
-       AND ($2 = '%%' OR c.relname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(c.relname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY c.relname LIMIT $4"
 }
 
@@ -4670,7 +4678,7 @@ fn postgres_completion_routines_sql(has_proc_prokind: bool) -> &'static str {
      FROM pg_catalog.pg_proc p \
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
      WHERE n.nspname = $1 AND p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[]) \
-       AND ($2 = '%%' OR p.proname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(p.proname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY p.proname LIMIT $4";
     }
 
@@ -4680,7 +4688,7 @@ fn postgres_completion_routines_sql(has_proc_prokind: bool) -> &'static str {
      FROM pg_catalog.pg_proc p \
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
      WHERE n.nspname = $1 \
-       AND ($2 = '%%' OR p.proname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(p.proname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY p.proname LIMIT $3"
 }
 
@@ -4704,7 +4712,7 @@ fn opengauss_completion_packages_sql() -> &'static str {
      JOIN pg_catalog.pg_namespace n ON n.oid = p.pkgnamespace \
      WHERE n.nspname = $1 \
        AND EXISTS (SELECT 1 FROM pg_catalog.pg_database d WHERE d.datname = current_database() AND d.datcompatibility::text = 'A') \
-       AND ($2 = '%%' OR p.pkgname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(p.pkgname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY p.pkgname LIMIT $3"
 }
 
@@ -4720,7 +4728,7 @@ fn postgres_completion_sequences_sql() -> &'static str {
                 THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE') \
                 ELSE FALSE END \
        AND ($2 = '%%' OR CASE WHEN $3 THEN c.relname LIKE $2 ESCAPE '~' \
-                              ELSE c.relname ILIKE $2 ESCAPE '~' END) \
+                              ELSE LOWER(c.relname) LIKE LOWER($2) ESCAPE '~' END) \
      ORDER BY c.relname LIMIT $4"
 }
 
@@ -4730,7 +4738,7 @@ fn postgres_completion_columns_sql() -> &'static str {
      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped \
-       AND ($3 = '%%' OR a.attname ILIKE $3 ESCAPE '~') \
+       AND ($3 = '%%' OR LOWER(a.attname) LIKE LOWER($3) ESCAPE '~') \
      ORDER BY a.attnum LIMIT $4"
 }
 
@@ -5835,6 +5843,34 @@ pub async fn fetch_postgres_partition_tree(
         .collect())
 }
 
+/// Resolve enumerated relation names in pairs. An absent relation must stay
+/// absent so callers can retry it through the ordinary name resolution path.
+pub async fn resolve_relation_oids(
+    pool: &Pool,
+    names: &[(String, String)],
+) -> Result<Vec<(i64, String, String)>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let schemas: Vec<_> = names.iter().map(|(schema, _)| schema.as_str()).collect();
+    let tables: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
+    let rows = postgres_query_cached(
+        &client,
+        "SELECT c.oid::pg_catalog.int8, n.nspname, c.relname
+         FROM pg_catalog.generate_subscripts($1::pg_catalog.text[], 1) AS rel(i)
+         JOIN pg_catalog.pg_namespace n ON n.nspname = ($1::pg_catalog.text[])[rel.i]
+         JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ($2::pg_catalog.text[])[rel.i]
+         WHERE c.relkind IN ('r','p','f','v','m')",
+        &[&schemas, &tables],
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    rows.iter()
+        .map(|row| {
+            let oid = row.try_get(0).map_err(|error| error.to_string())?;
+            Ok((oid, pg_row_try_string(row, 1), pg_row_try_string(row, 2)))
+        })
+        .collect()
+}
+
 /// Batched sibling of get_columns, fetching every relation through a bounded
 /// sequence of OID-scoped catalog queries. The compatibility tier avoids
 /// PostgreSQL 12+ catalog fields so PostgreSQL 10-compatible servers remain supported.
@@ -5870,13 +5906,30 @@ async fn get_columns_for_relations_with_sql(
     Ok(result)
 }
 
-fn postgres_columns_for_relations_query_tiers() -> [&'static str; 4] {
+fn postgres_columns_for_relations_query_tiers() -> [&'static str; 5] {
     [
         postgres_columns_for_relations_sql(),
+        postgres_columns_for_relations_collation_sql(),
         postgres_columns_for_relations_compat_sql(),
         postgres_columns_for_relations_information_schema_with_comments_sql(),
         postgres_columns_for_relations_information_schema_sql(),
     ]
+}
+
+// A domain can have its own default collation. Only look up deviations
+// from the declared type, including an explicit override back to "default".
+// Qualify even pg_catalog: replay may put a schema containing a same-named
+// collation before it. Quote both names separately to preserve literal dots.
+macro_rules! postgres_column_collation_sql {
+    () => {
+        "CASE WHEN a.attcollation <> t.typcollation THEN ( \
+           SELECT pg_catalog.quote_ident(ns.nspname) || '.' \
+                  || pg_catalog.quote_ident(coll.collname) \
+           FROM pg_catalog.pg_collation coll \
+           JOIN pg_catalog.pg_namespace ns ON ns.oid = coll.collnamespace \
+           WHERE coll.oid = a.attcollation \
+         ) END AS column_collation "
+    };
 }
 
 // Sibling of `POSTGRES_COLUMNS_SQL`/`POSTGRES_COLUMNS_COMPAT_SQL` below (~line
@@ -5888,7 +5941,8 @@ fn postgres_columns_for_relations_query_tiers() -> [&'static str; 4] {
 // positionally by `column_info_from_row_offset`. A change to one almost
 // certainly needs the same change in the other.
 fn postgres_columns_for_relations_sql() -> &'static str {
-    "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
+    concat!(
+        "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              CASE WHEN a.attgenerated <> '' THEN NULL ELSE pg_get_expr(ad.adbin, ad.adrelid) END AS column_default, \
@@ -5923,8 +5977,9 @@ fn postgres_columns_for_relations_sql() -> &'static str {
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
              CASE WHEN enum_t.oid IS NULL THEN NULL \
                ELSE COALESCE((SELECT array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text \
-                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values \
-             FROM pg_attribute a \
+                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values, ",
+        postgres_column_collation_sql!(),
+        "FROM pg_attribute a \
              JOIN pg_class c ON c.oid = a.attrelid \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type enum_t ON enum_t.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype WHEN t.typtype = 'e' THEN t.oid ELSE NULL END AND enum_t.typtype = 'e' \
@@ -5954,12 +6009,17 @@ fn postgres_columns_for_relations_sql() -> &'static str {
              WHERE c.oid = ANY($1::pg_catalog.int8[]) \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY c.oid, a.attnum"
+    )
 }
 
-// Compat-tier sibling of `POSTGRES_COLUMNS_COMPAT_SQL` (~line 4938) — see the
-// note on `postgres_columns_for_relations_sql` above.
-fn postgres_columns_for_relations_compat_sql() -> &'static str {
-    "SELECT c.oid::pg_catalog.int8 AS relid, a.attname AS column_name, \
+// PostgreSQL 9.1–11 already has column collations, but not attgenerated.
+// Keep a separate projection for older servers and compatible kernels that
+// lack pg_collation. Both paths use the same column positions and serial
+// detection, which must work without format() on PostgreSQL 9.0.
+macro_rules! postgres_compat_columns_sql {
+    ($relid:literal, $collation:expr, $relation_join:literal, $filter:expr) => {
+        concat!(
+            "SELECT ", $relid, "a.attname AS column_name, \
              format_type(a.atttypid, a.atttypmod) AS full_type, \
              NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
              pg_get_expr(ad.adbin, ad.adrelid) AS column_default, \
@@ -5983,10 +6043,11 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
                THEN (a.atttypmod - 4) & 65535 ELSE NULL END AS numeric_scale, \
              CASE WHEN t.typname IN ('varchar', 'bpchar') AND a.atttypmod > 0 \
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
-             NULL::text AS enum_values \
-             FROM pg_attribute a \
-             JOIN pg_class c ON c.oid = a.attrelid \
-             JOIN pg_type t ON t.oid = a.atttypid \
+             NULL::text AS enum_values, ",
+            $collation,
+            "FROM pg_attribute a ",
+            $relation_join,
+            "JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
              LEFT JOIN pg_catalog.pg_class serial_seq ON serial_seq.oid = ( \
                SELECT sequence_dep.objid \
@@ -6007,10 +6068,31 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
                  ) \
                ORDER BY sequence_dep.objid \
                LIMIT 1 \
-             ) AND serial_seq.relkind = 'S' \
-             WHERE c.oid = ANY($1::pg_catalog.int8[]) \
+             ) AND serial_seq.relkind = 'S' ",
+            $filter
+        )
+    };
+}
+
+macro_rules! postgres_batched_compat_columns_sql {
+    ($collation:expr) => {
+        postgres_compat_columns_sql!(
+            "c.oid::pg_catalog.int8 AS relid, ",
+            $collation,
+            "JOIN pg_class c ON c.oid = a.attrelid ",
+            "WHERE c.oid = ANY($1::pg_catalog.int8[]) \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY c.oid, a.attnum"
+        )
+    };
+}
+
+fn postgres_columns_for_relations_collation_sql() -> &'static str {
+    postgres_batched_compat_columns_sql!(postgres_column_collation_sql!())
+}
+
+fn postgres_columns_for_relations_compat_sql() -> &'static str {
+    postgres_batched_compat_columns_sql!("NULL::text AS column_collation ")
 }
 
 // Information-schema sibling of `POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL`
@@ -6018,7 +6100,7 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
 // `pg_attribute` rows for an existing relation come back empty (#8728) still
 // gets its column list back. It cannot report comments, extras or enum labels,
 // so those positions stay NULL exactly like the single-relation version's.
-// Keep `relid` first and every field in the same order as the two
+// Keep `relid` first and every field in the same order as the three
 // `pg_attribute` tiers — `column_info_from_row_offset` decodes the row by
 // position.
 //
@@ -6059,7 +6141,7 @@ macro_rules! postgres_columns_for_relations_information_schema_sql {
              ic.numeric_precision::text AS numeric_precision, \
              ic.numeric_scale::text AS numeric_scale, \
              ic.character_maximum_length::text AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, NULL::text AS column_collation \
              FROM information_schema.columns ic \
              JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema \
              JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ic.table_name \
@@ -6119,6 +6201,7 @@ fn column_info_from_row_offset(row: &impl ValueRow, offset: usize) -> ColumnInfo
         numeric_scale: pg_row_try_i32(row, offset + 8),
         character_maximum_length: pg_row_try_i32(row, offset + 9),
         enum_values: parse_enum_values_from_row(row, offset + 10),
+        collation: row.try_get::<_, Option<String>>(offset + 11).ok().flatten(),
         metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
         ..Default::default()
     }
@@ -6515,9 +6598,13 @@ pub async fn get_table_partition_local_objects_for_relations_with_sql(
         let object_name = row.try_get::<_, String>(2).unwrap_or_default();
         let object_type = row.try_get::<_, Option<String>>(3).ok().flatten().unwrap_or_default();
         let entry = result.entry(relid).or_default();
-        if object_kind == "constraint" && object_type == "f" {
+        if object_kind == "constraint" {
             if let Some(definition) = pg_row_try_optional_text(row, 4) {
-                entry.foreign_key_definitions.insert(object_name.clone(), definition);
+                match object_type.as_str() {
+                    "u" => entry.unique_constraint_definitions.insert(object_name.clone(), definition),
+                    "f" => entry.foreign_key_definitions.insert(object_name.clone(), definition),
+                    _ => None,
+                };
             }
         }
         apply_partition_local_object_row(entry, &object_kind, object_name, &object_type);
@@ -6534,7 +6621,7 @@ fn postgres_table_partition_local_objects_for_relations_query_tiers() -> [&'stat
 
 pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static str {
     "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
-            CASE WHEN con.contype = 'f' THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
+            CASE WHEN con.contype IN ('u','f') THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
      WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
        AND COALESCE(NULLIF(pg_catalog.row_to_json(con)->>'conparentid', '')::oid, 0) = 0 \
@@ -6569,14 +6656,14 @@ pub fn postgres_table_partition_local_objects_for_relations_sql() -> &'static st
 
 // PostgreSQL 9.2 has row_to_json(), but not the JSON ->> operator used above
 // to probe conparentid without directly referencing that newer catalog
-// column. Pre-11 servers do not have parent-linked constraint clones, so the
-// compatibility tier can omit only that filter and keep the same batched
-// result shape.
+// column. A newer server can also fall back to this query, so only emit
+// locally declared constraints, not clones inherited from a parent partition.
 pub fn postgres_table_partition_local_objects_for_relations_compat_sql() -> &'static str {
     "SELECT con.conrelid::pg_catalog.int8 AS relid, 'constraint'::text AS object_kind, con.conname AS object_name, con.contype::text AS object_type, \
-            CASE WHEN con.contype = 'f' THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
+            CASE WHEN con.contype IN ('u','f') THEN pg_catalog.pg_get_constraintdef(con.oid, true) END AS definition \
      FROM pg_catalog.pg_constraint con \
      WHERE con.conrelid = ANY($1::pg_catalog.int8[]) AND con.contype IN ('p','u','f') \
+       AND con.conislocal \
      UNION ALL \
      SELECT con.conrelid::pg_catalog.int8, 'check'::text AS object_kind, con.conname AS object_name, NULL::text AS object_type, NULL::text \
      FROM pg_catalog.pg_constraint con \
@@ -7104,11 +7191,19 @@ fn postgres_table_comment_sql() -> &'static str {
 }
 
 fn postgres_tables_sql(limit: Option<i64>, offset: i64) -> String {
-    postgres_tables_sql_with_kind(limit, offset, false)
+    postgres_tables_sql_with_kind(limit, offset, false, true)
+}
+
+fn postgres_tables_sql_unfiltered(limit: Option<i64>, offset: i64) -> String {
+    postgres_tables_sql_with_kind(limit, offset, false, false)
 }
 
 fn postgres_table_objects_sql(limit: Option<i64>, offset: i64) -> String {
-    postgres_tables_sql_with_kind(limit, offset, true)
+    postgres_tables_sql_with_kind(limit, offset, true, true)
+}
+
+fn postgres_table_objects_sql_unfiltered(limit: Option<i64>, offset: i64) -> String {
+    postgres_tables_sql_with_kind(limit, offset, true, false)
 }
 
 /// Sidebar table paging counts top-level relations, not every relation in the
@@ -7190,17 +7285,32 @@ fn postgres_partition_descendants_sql(table_objects_only: bool) -> String {
     )
 }
 
-fn postgres_tables_sql_with_kind(limit: Option<i64>, offset: i64, table_objects_only: bool) -> String {
+fn postgres_tables_sql_with_kind(
+    limit: Option<i64>,
+    offset: i64,
+    table_objects_only: bool,
+    has_filter: bool,
+) -> String {
     // PostgreSQL-compatible servers do not agree on the inferred wire types
     // or accepted expression grammar for LIMIT/OFFSET parameters. These values
     // originate as usize and are converted to non-negative i64 literals.
-    // Omitting an explicit ESCAPE keeps compatibility with servers that expose
-    // only two-argument ILIKE; bound patterns use the default backslash escape.
+    // Case-insensitive matching uses LOWER(...) LIKE LOWER(...) instead of
+    // ILIKE, which GaussDB M-compatibility mode rejects at parse time. Omitting
+    // an explicit ESCAPE keeps compatibility with servers that only accept
+    // two-argument LIKE; bound patterns use the default backslash escape.
+    // When no search text is present the predicate is omitted entirely so the
+    // unfiltered listing does not touch case-folding functions at all.
     let pagination = match limit {
         Some(limit) => format!("LIMIT {limit} OFFSET {offset}"),
         None => format!("OFFSET {offset}"),
     };
     let relation_kinds = if table_objects_only { "'r','f','p'" } else { "'r','v','m','f','p'" };
+    let filter_clause = if has_filter {
+        "AND ($2 = '%%' OR LOWER(c.relname) LIKE LOWER($2) OR ($3 <> '' AND LOWER(c.relname) LIKE LOWER($3))) \
+         "
+    } else {
+        ""
+    };
     format!(
         "SELECT c.relname AS table_name, \
          CASE c.relkind WHEN 'r' THEN 'BASE TABLE' WHEN 'v' THEN 'VIEW' \
@@ -7215,8 +7325,7 @@ fn postgres_tables_sql_with_kind(limit: Option<i64>, offset: i64, table_objects_
          LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
          LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
          WHERE n.nspname = $1 AND c.relkind IN ({relation_kinds}) \
-           AND ($2 = '%%' OR c.relname ILIKE $2 OR ($3 <> '' AND c.relname ILIKE $3)) \
-         ORDER BY CASE WHEN pc.relkind = 'p' THEN 1 ELSE 0 END, c.relname \
+         {filter_clause}ORDER BY CASE WHEN pc.relkind = 'p' THEN 1 ELSE 0 END, c.relname \
          {pagination}"
     )
 }
@@ -8262,7 +8371,7 @@ fn opengauss_package_members_sql() -> &'static str {
      WHERE f.propackageid = $1 \
        AND f.prokind IN ('f','p','v','b','i') \
        AND COALESCE(f.proisprivate, false) = false \
-       AND ($2 = '%%' OR f.proname ILIKE $2 ESCAPE '~') \
+       AND ($2 = '%%' OR LOWER(f.proname) LIKE LOWER($2) ESCAPE '~') \
      ORDER BY f.proname, f.oid LIMIT $3"
 }
 
@@ -9091,34 +9200,53 @@ pub async fn get_custom_type_details(pool: &Pool, schema: &str, name: &str) -> R
     })
 }
 
-/// Row/size estimates for the object browser, per schema.
-///
-/// `pg_class.reltuples` only moves when ANALYZE (or autovacuum) rewrites it, so a
-/// table that was written to — or never analyzed at all — keeps reporting its
-/// last known count, often `0` (#10461). `pg_stat_user_tables.n_live_tup` is the
-/// statistics collector's live estimate: it tracks DML within seconds and still
-/// avoids a `COUNT(*)` scan, which is what the UI promises in its column hint.
-///
-/// A zero `n_live_tup` only carries information when the collector has actually
-/// observed DML on the table (`n_tup_ins/upd/del`): after `pg_stat_reset()`, an
-/// import that bypasses the collector, or `pg_upgrade`, the entry reports zeros
-/// while a recent ANALYZE left a perfectly good `reltuples` behind — trusting the
-/// zero masked that count and showed a populated table as `0` rows (#11072).
-/// When no DML was observed, fall back to `reltuples` instead.
-const POSTGRES_OBJECT_STATISTICS_SQL: &str = "SELECT c.relname, \
-        GREATEST(CASE WHEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) > 0 \
-        THEN COALESCE(s.n_live_tup, 0) ELSE c.reltuples END, 0)::pg_catalog.int8 AS estimated_rows, \
-        pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes \
- FROM pg_catalog.pg_class c \
- JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
- LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = c.oid \
- WHERE n.nspname = $1 AND c.relkind IN ('r','m','f','p') \
+/// Only leaf partitions receive DML. Follow their OIDs across schemas and sum
+/// each leaf once per ancestor, even when an intermediate parent was analyzed.
+/// Prefer live counts (#10461), but an UPDATE after a stats reset leaves the
+/// live count at zero (#11072). Only trust a zero after deletes when ANALYZE
+/// established a baseline since the last reset. Neither the old reltuples nor
+/// post-reset insert/delete counters bound the number of pre-reset rows.
+const POSTGRES_OBJECT_STATISTICS_SQL: &str = "
+ WITH RECURSIVE targets AS (
+     SELECT c.oid, c.relname, c.relkind, c.reltuples
+     FROM pg_catalog.pg_class c
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = $1 AND c.relkind IN ('r','m','f','p')
+ ), tree AS (
+     SELECT oid AS root, oid, relkind, reltuples FROM targets
+     UNION ALL
+     SELECT t.root, c.oid, c.relkind, c.reltuples
+     FROM tree t
+     JOIN pg_catalog.pg_inherits i ON i.inhparent = t.oid
+     JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+     WHERE t.relkind = 'p'
+ ), leaves AS (
+     SELECT t.root, CASE
+         WHEN s.n_live_tup > 0 THEN s.n_live_tup
+         WHEN s.n_tup_del > 0 AND (s.last_analyze IS NOT NULL OR s.last_autoanalyze IS NOT NULL) THEN 0
+         WHEN t.reltuples > 0 THEN t.reltuples::pg_catalog.int8
+         WHEN t.relkind <> 'f' AND pg_catalog.pg_relation_size(t.oid) = 0 THEN 0
+     END AS estimate
+     FROM tree t
+     LEFT JOIN pg_catalog.pg_stat_user_tables s ON s.relid = t.oid
+     WHERE t.relkind <> 'p'
+ ), totals AS (
+     SELECT root, CASE WHEN bool_and(estimate IS NOT NULL) THEN sum(estimate)::pg_catalog.int8 END AS estimate
+     FROM leaves GROUP BY root
+ )
+ SELECT c.relname, CASE
+            WHEN t.root IS NULL THEN 0
+            WHEN t.estimate IS NULL AND c.reltuples > 0 THEN c.reltuples::pg_catalog.int8
+            ELSE t.estimate
+        END AS estimated_rows,
+        pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes
+ FROM targets c LEFT JOIN totals t ON t.root = c.oid
  ORDER BY c.relname";
 
 /// Some Postgres-compatible engines do not expose `pg_stat_user_tables`; fall
 /// back to the ANALYZE-time estimate rather than dropping the columns entirely.
 const POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL: &str = "SELECT c.relname, \
-        GREATEST(c.reltuples, 0)::pg_catalog.int8 AS estimated_rows, \
+        CASE WHEN c.reltuples >= 0 THEN c.reltuples::pg_catalog.int8 END AS estimated_rows, \
         pg_catalog.pg_total_relation_size(c.oid)::pg_catalog.int8 AS total_bytes \
  FROM pg_catalog.pg_class c \
  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -9321,8 +9449,9 @@ const POSTGRES_COLUMNS_SQL: &str = concat!(
                THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
              CASE WHEN enum_t.oid IS NULL THEN NULL \
                ELSE COALESCE((SELECT array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text \
-                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values \
-             FROM pg_attribute a \
+                              FROM pg_enum e WHERE e.enumtypid = enum_t.oid), '[]') END AS enum_values, ",
+    postgres_column_collation_sql!(),
+    "FROM pg_attribute a \
              JOIN pg_type t ON t.oid = a.atttypid \
              LEFT JOIN pg_type enum_t ON enum_t.oid = CASE WHEN t.typtype = 'd' THEN t.typbasetype WHEN t.typtype = 'e' THEN t.oid ELSE NULL END AND enum_t.typtype = 'e' \
              LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
@@ -9354,64 +9483,24 @@ const POSTGRES_COLUMNS_SQL: &str = concat!(
              ORDER BY a.attnum"
 );
 
-// Use replace() and quote_literal() for the serial default comparison.
-// PostgreSQL 9.0 does not provide format().
-// Compat-tier sibling of `postgres_columns_for_relations_compat_sql` (~line
-// 3148) — see the note on `POSTGRES_COLUMNS_SQL` above.
-const POSTGRES_COLUMNS_COMPAT_SQL: &str = concat!(
-    "SELECT a.attname AS column_name, \
-             format_type(a.atttypid, a.atttypmod) AS full_type, \
-             NOT (a.attnotnull OR (t.typtype = 'd' AND t.typnotnull)) AS is_nullable, \
-             pg_get_expr(ad.adbin, ad.adrelid) AS column_default, \
-             EXISTS ( \
-               SELECT 1 FROM pg_constraint co \
-               JOIN pg_index i ON i.indrelid = co.conrelid AND co.conindid = i.indexrelid \
-               WHERE co.conrelid = a.attrelid AND co.contype = 'p' \
-               AND a.attnum = ANY(i.indkey) \
-             ) AS is_pk, \
-             col_description(a.attrelid, a.attnum) AS column_comment, \
-             CASE WHEN a.atttypid IN (20, 21, 23) AND serial_seq.oid IS NOT NULL \
-               AND pg_get_expr(ad.adbin, ad.adrelid) = replace('nextval(%L::regclass)', '%L', quote_literal(serial_seq.oid::regclass::text)) \
-             THEN CASE a.atttypid \
-               WHEN 21 THEN 'smallserial' \
-               WHEN 23 THEN 'serial' \
-               WHEN 20 THEN 'bigserial' \
-             END ELSE NULL END AS column_extra, \
-             CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 \
-               THEN ((a.atttypmod - 4) >> 16) & 65535 ELSE NULL END AS numeric_precision, \
-             CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 \
-               THEN (a.atttypmod - 4) & 65535 ELSE NULL END AS numeric_scale, \
-             CASE WHEN t.typname IN ('varchar', 'bpchar') AND a.atttypmod > 0 \
-               THEN a.atttypmod - 4 ELSE NULL END AS character_maximum_length, \
-             NULL::text AS enum_values \
-             FROM pg_attribute a \
-             JOIN pg_type t ON t.oid = a.atttypid \
-             LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
-             LEFT JOIN pg_catalog.pg_class serial_seq ON serial_seq.oid = ( \
-               SELECT sequence_dep.objid \
-               FROM pg_catalog.pg_depend sequence_dep \
-               JOIN pg_catalog.pg_class sequence_class \
-                 ON sequence_class.oid = sequence_dep.objid AND sequence_class.relkind = 'S' \
-               WHERE sequence_dep.classid = 'pg_catalog.pg_class'::pg_catalog.regclass \
-                 AND sequence_dep.objsubid = 0 \
-                 AND sequence_dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass \
-                 AND sequence_dep.refobjid = a.attrelid AND sequence_dep.refobjsubid = a.attnum \
-                 AND sequence_dep.deptype = 'a' AND EXISTS ( \
-                   SELECT 1 FROM pg_catalog.pg_depend serial_default_dep \
-                   WHERE serial_default_dep.classid = 'pg_catalog.pg_attrdef'::pg_catalog.regclass \
-                     AND serial_default_dep.objid = ad.oid AND serial_default_dep.objsubid = 0 \
-                     AND serial_default_dep.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass \
-                     AND serial_default_dep.refobjid = sequence_dep.objid \
-                     AND serial_default_dep.refobjsubid = 0 AND serial_default_dep.deptype = 'n' \
-                 ) \
-               ORDER BY sequence_dep.objid \
-               LIMIT 1 \
-             ) AND serial_seq.relkind = 'S' \
-             WHERE a.attrelid = ",
-    postgres_relation_oid_lookup_sql!(),
-    " AND a.attnum > 0 AND NOT a.attisdropped \
-             ORDER BY a.attnum"
-);
+macro_rules! postgres_single_compat_columns_sql {
+    ($collation:expr) => {
+        postgres_compat_columns_sql!(
+            "",
+            $collation,
+            "",
+            concat!(
+                "WHERE a.attrelid = ",
+                postgres_relation_oid_lookup_sql!(),
+                " AND a.attnum > 0 AND NOT a.attisdropped \
+                 ORDER BY a.attnum"
+            )
+        )
+    };
+}
+
+const POSTGRES_COLUMNS_COLLATION_SQL: &str = postgres_single_compat_columns_sql!(postgres_column_collation_sql!());
+const POSTGRES_COLUMNS_COMPAT_SQL: &str = postgres_single_compat_columns_sql!("NULL::text AS column_collation ");
 
 // Both information_schema queries must match column_info_from_row_offset.
 // Cast precision, scale and length with `::text` rather than `::int`:
@@ -9451,7 +9540,7 @@ macro_rules! information_schema_columns_sql {
              c.numeric_precision::text AS numeric_precision, \
              c.numeric_scale::text AS numeric_scale, \
              c.character_maximum_length::text AS character_maximum_length, \
-             NULL::text AS enum_values \
+             NULL::text AS enum_values, NULL::text AS column_collation \
              FROM information_schema.columns c \
              WHERE c.table_schema = (CASE WHEN coalesce(length($1::pg_catalog.text), 0) = 0 THEN current_schema() ELSE $1 END) \
              AND c.table_name = $2 \
@@ -9585,6 +9674,7 @@ fn column_metadata_tiers(modern_tier_supported: bool) -> Vec<(&'static str, &'st
     if modern_tier_supported {
         vec![
             ("primary", POSTGRES_COLUMNS_SQL),
+            ("compat_with_collation", POSTGRES_COLUMNS_COLLATION_SQL),
             ("compat", POSTGRES_COLUMNS_COMPAT_SQL),
             ("information_schema", POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL),
         ]
@@ -14686,19 +14776,18 @@ cat >&3"#,
             .unwrap_or(false)
     }
 
-    async fn start_docker_postgres() -> Option<DockerPostgres> {
+    async fn start_docker_postgres() -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image("postgres:16-alpine", &[]).await
     }
 
     #[tokio::test]
     async fn postgres_temporal_values_follow_server_timezone_and_preserve_grid_write_text() {
-        let Some(container) =
+        let Some((container, pool)) =
             start_docker_postgres_image_with_postgres_args("postgres:16-alpine", &[], &["-c", "timezone=Etc/GMT-12"])
                 .await
         else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let client = pool.get().await.expect("checkout postgres");
 
         let timezone: String = client.query_one("SHOW timezone", &[]).await.unwrap().get(0);
@@ -14734,11 +14823,11 @@ cat >&3"#,
 
     // PostgreSQL 9.3 (pre-pg_sequence/pg_sequence_last_value) only ships an
     // amd64 image, so Apple Silicon hosts need explicit emulation.
-    async fn start_docker_postgres_9_3() -> Option<DockerPostgres> {
+    async fn start_docker_postgres_9_3() -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image("postgres:9.3", &["--platform", "linux/amd64"]).await
     }
 
-    async fn start_docker_postgres_image(image: &str, extra_args: &[&str]) -> Option<DockerPostgres> {
+    async fn start_docker_postgres_image(image: &str, extra_args: &[&str]) -> Option<(DockerPostgres, Pool)> {
         start_docker_postgres_image_with_postgres_args(image, extra_args, &[]).await
     }
 
@@ -14746,7 +14835,7 @@ cat >&3"#,
         image: &str,
         extra_args: &[&str],
         postgres_args: &[&str],
-    ) -> Option<DockerPostgres> {
+    ) -> Option<(DockerPostgres, Pool)> {
         if !docker_ready() {
             eprintln!("skipping docker-backed postgres test because Docker is unavailable");
             return None;
@@ -14812,11 +14901,10 @@ cat >&3"#,
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             }
-            match connect(&container.url(), Duration::from_secs(2)).await {
-                Ok(pool) => {
-                    drop(pool);
-                    return Some(container);
-                }
+            // Hand the verified connection to the test. Dropping a disposable
+            // probe and immediately reopening the Docker relay can hit 57P03.
+            match connect(&container.url(), Duration::from_secs(5)).await {
+                Ok(pool) => return Some((container, pool)),
                 Err(_) if Instant::now() < deadline => tokio::time::sleep(Duration::from_millis(500)).await,
                 Err(error) => {
                     let _ = Command::new("docker").args(["logs", "--tail", "30", &container.name]).status();
@@ -14833,10 +14921,9 @@ cat >&3"#,
         // the grid used to write `"etl"."t_df_batch"` and fail with 42P01 (#14330).
         // The lookup must recover the stored spelling and report it, because the
         // frontend then targets it for every generated UPDATE/DELETE.
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         execute_query(&pool, "CREATE SCHEMA \"ETL\"").await.expect("create schema");
         execute_query(
             &pool,
@@ -14856,10 +14943,9 @@ cat >&3"#,
 
     #[tokio::test]
     async fn postgres_dml_returning_preserves_result_rows() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
 
         execute_query(&pool, "CREATE TABLE dml_returning (id integer PRIMARY KEY, name text NOT NULL)")
             .await
@@ -17170,11 +17256,29 @@ cat >&3"#,
     }
 
     #[test]
+    fn postgres_column_collations_cover_pre_generated_catalogs_and_qualify_builtin_names() {
+        let single = column_metadata_tiers(true);
+        let batch = postgres_columns_for_relations_query_tiers();
+        for tiers in [[single[0].1, single[1].1, single[2].1], [batch[0], batch[1], batch[2]]] {
+            for sql in &tiers[..2] {
+                assert!(sql.contains("a.attcollation <> t.typcollation"), "{sql}");
+                assert!(
+                    sql.contains("pg_catalog.quote_ident(ns.nspname) || '.' || pg_catalog.quote_ident(coll.collname)"),
+                    "{sql}"
+                );
+                assert!(!sql.contains("ns.nspname = 'pg_catalog'"), "{sql}");
+            }
+            assert!(!tiers[1].contains("a.attgenerated"));
+            assert_eq!(tiers[1].replace(postgres_column_collation_sql!(), "NULL::text AS column_collation "), tiers[2]);
+        }
+    }
+
+    #[test]
     fn postgres_partition_batch_metadata_uses_bounded_compat_tiers() {
         let column_tiers = postgres_columns_for_relations_query_tiers();
-        // Two `pg_attribute` tiers, a comment-preserving information-schema
+        // Three `pg_attribute` tiers, a comment-preserving information-schema
         // tier, and the final information-schema last resort (#8728).
-        assert_eq!(column_tiers.len(), 4);
+        assert_eq!(column_tiers.len(), 5);
         assert!(column_tiers.iter().all(|sql| sql.contains("c.oid = ANY($1::pg_catalog.int8[])")));
         assert!(column_tiers[0].contains("a.attgenerated"));
         assert!(!column_tiers[0].contains("information_schema.columns"));
@@ -17183,12 +17287,14 @@ cat >&3"#,
         assert!(column_tiers[1].contains("sequence_dep.deptype = 'a'"));
         assert!(!column_tiers[1].contains("LEFT JOIN LATERAL"));
         assert!(!column_tiers[1].contains("information_schema.columns"));
-        assert!(column_tiers[2].contains("information_schema.columns"));
-        assert!(column_tiers[2].contains("pg_catalog.pg_description"));
-        assert!(!column_tiers[2].contains("pg_attribute"));
+        assert!(!column_tiers[2].contains("a.attgenerated"));
+        assert!(!column_tiers[2].contains("pg_collation"));
         assert!(column_tiers[3].contains("information_schema.columns"));
-        assert!(!column_tiers[3].contains("pg_catalog.pg_description"));
+        assert!(column_tiers[3].contains("pg_catalog.pg_description"));
         assert!(!column_tiers[3].contains("pg_attribute"));
+        assert!(column_tiers[4].contains("information_schema.columns"));
+        assert!(!column_tiers[4].contains("pg_catalog.pg_description"));
+        assert!(!column_tiers[4].contains("pg_attribute"));
 
         let index_tiers = postgres_indexes_for_relations_query_tiers();
         assert_eq!(index_tiers.len(), 2);
@@ -17281,7 +17387,7 @@ cat >&3"#,
     #[test]
     fn postgres_batched_column_metadata_has_information_schema_fallback() {
         let tiers = postgres_columns_for_relations_query_tiers();
-        assert_eq!(tiers.len(), 4);
+        assert_eq!(tiers.len(), 5);
 
         let comments_sql = postgres_columns_for_relations_information_schema_with_comments_sql();
         assert!(comments_sql.contains("pg_catalog.pg_description"));
@@ -17587,7 +17693,7 @@ cat >&3"#,
         let modern = column_metadata_tiers(true);
         assert_eq!(
             modern.iter().map(|(tier, _)| *tier).collect::<Vec<_>>(),
-            vec!["primary", "compat", "information_schema"]
+            vec!["primary", "compat_with_collation", "compat", "information_schema"]
         );
 
         // GaussDB / openGauss cannot execute the modern tier, so the doomed
@@ -17736,11 +17842,10 @@ cat >&3"#,
 
     #[tokio::test]
     async fn list_sequences_falls_back_on_postgres_9_without_pg_sequence_catalog() {
-        let Some(container) = start_docker_postgres_9_3().await else {
+        let Some((_container, pool)) = start_docker_postgres_9_3().await else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.3");
         execute_query(&pool, "CREATE SEQUENCE demo_seq START 5").await.expect("create sequence");
         execute_query(&pool, "SELECT nextval('demo_seq')").await.expect("advance sequence");
 
@@ -17758,11 +17863,12 @@ cat >&3"#,
     /// object list must still load instead of returning a catalog error (#15965).
     #[tokio::test]
     async fn list_objects_works_on_postgres_9_4_without_timestamp_catalog_helpers() {
-        let Some(container) = start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await else {
+        let Some((_container, pool)) =
+            start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await
+        else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.4");
         execute_query(&pool, "CREATE TABLE legacy_objects (id integer PRIMARY KEY)").await.expect("create table");
         execute_query(&pool, "CREATE FUNCTION legacy_double(integer) RETURNS integer AS 'SELECT $1 * 2' LANGUAGE sql")
             .await
@@ -17791,10 +17897,9 @@ cat >&3"#,
     /// quoted schema names, and empty-schema `search_path` lookups (#16819).
     #[tokio::test]
     async fn concat_free_object_and_relation_metadata_queries_work_against_real_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let client = checkout_postgres_client(&pool, None, Duration::from_secs(5)).await.expect("checkout client");
         client
             .batch_execute(
@@ -17861,10 +17966,9 @@ cat >&3"#,
     /// on a modern server.
     #[tokio::test]
     async fn list_objects_reads_timestamps_on_modern_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         execute_query(&pool, "CREATE TABLE timestamped_objects (id integer)").await.expect("create table");
 
         let objects = list_objects(&pool, "public", true, false, false).await.expect("list_objects");
@@ -17887,10 +17991,9 @@ cat >&3"#,
 
     #[tokio::test]
     async fn compat_column_fallback_preserves_visible_comments_with_restricted_catalogs() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((container, admin)) = start_docker_postgres().await else {
             return;
         };
-        let admin = connect(&container.url(), Duration::from_secs(5)).await.unwrap();
         let client = admin.get().await.unwrap();
         client
             .batch_execute(
@@ -17925,11 +18028,10 @@ cat >&3"#,
 
     #[tokio::test]
     async fn postgres_column_metadata_query_returns_enum_values_against_real_postgres() {
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
 
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         let schema = format!("dbx_enum_meta_{}", std::process::id());
         let schema_ident = format!("\"{}\"", schema.replace('\"', "\"\""));
         let table = format!("{schema_ident}.orders");
@@ -18266,10 +18368,9 @@ cat >&3"#,
     async fn postgres_schema_context_keeps_builtin_types_over_selected_schema() {
         // #16810: a table named `date` in the selected schema must not shadow
         // the built-in type once DBX switches the search_path.
-        let Some(container) = start_docker_postgres().await else {
+        let Some((_container, pool)) = start_docker_postgres().await else {
             return;
         };
-        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
         assert_schema_context_keeps_builtin_types_over_selected_schema(&pool).await;
     }
 
@@ -20102,9 +20203,9 @@ cat >&3"#,
     #[test]
     fn postgres_tables_sql_uses_literal_pagination_without_escape_clause() {
         let paged_sql = postgres_tables_sql(Some(500), 200);
-        assert!(paged_sql.contains("ILIKE $2 OR"));
+        assert!(paged_sql.contains("LOWER(c.relname) LIKE LOWER($2) OR"));
         assert!(paged_sql.contains("$3 <> ''"));
-        assert!(paged_sql.contains("ILIKE $3"));
+        assert!(paged_sql.contains("LOWER(c.relname) LIKE LOWER($3)"));
         assert!(!paged_sql.contains("ESCAPE"));
         assert!(paged_sql.contains("ORDER BY CASE WHEN pc.relkind = 'p' THEN 1 ELSE 0 END, c.relname"));
         assert!(paged_sql.contains("LIMIT 500 OFFSET 200"));
@@ -20114,6 +20215,28 @@ cat >&3"#,
         let unbounded_sql = postgres_tables_sql(None, 0);
         assert!(unbounded_sql.ends_with("OFFSET 0"));
         assert!(!unbounded_sql.contains("LIMIT"));
+    }
+
+    #[test]
+    fn postgres_unfiltered_relation_sql_omits_ilike_for_m_compatibility() {
+        let all = postgres_tables_sql_unfiltered(None, 0);
+        assert!(!all.contains("ILIKE"), "unfiltered SQL must not parse ILIKE: {all}");
+        assert!(!all.contains("$2"), "unfiltered SQL must not bind filter params: {all}");
+        assert!(all.contains("c.relkind IN ('r','v','m','f','p')"));
+        assert!(all.ends_with("OFFSET 0"));
+
+        let objects = postgres_table_objects_sql_unfiltered(Some(101), 0);
+        assert!(!objects.contains("ILIKE"), "unfiltered SQL must not parse ILIKE: {objects}");
+        assert!(!objects.contains("$2"), "unfiltered SQL must not bind filter params: {objects}");
+        assert!(objects.contains("c.relkind IN ('r','f','p')"));
+        assert!(objects.contains("LIMIT 101 OFFSET 0"));
+
+        let filtered = postgres_tables_sql(Some(500), 0);
+        assert!(
+            filtered.contains("LOWER(c.relname) LIKE LOWER($2)"),
+            "search keeps the case-insensitive filter without parsing ILIKE: {filtered}"
+        );
+        assert!(!filtered.contains("ILIKE"), "filtered SQL must not parse ILIKE: {filtered}");
     }
 
     #[test]
@@ -20134,12 +20257,12 @@ cat >&3"#,
             postgres_completion_candidate_kind("MATERIALIZED_VIEW"),
             CompletionAssistantCandidateKind::MaterializedView
         );
-        assert!(postgres_completion_tables_sql().contains("c.relname ILIKE $2 ESCAPE '~'"));
+        assert!(postgres_completion_tables_sql().contains("LOWER(c.relname) LIKE LOWER($2) ESCAPE '~'"));
         assert!(postgres_completion_tables_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
         assert!(postgres_completion_tables_sql().contains("c.relkind::pg_catalog.text = ANY($3::pg_catalog.text[])"));
         assert!(postgres_completion_tables_sql().contains("WHEN 'm' THEN 'MATERIALIZED_VIEW'"));
         assert!(postgres_completion_tables_sql().contains("ORDER BY c.relname LIMIT $4"));
-        assert!(postgres_completion_routines_sql(true).contains("p.proname ILIKE $2 ESCAPE '~'"));
+        assert!(postgres_completion_routines_sql(true).contains("LOWER(p.proname) LIKE LOWER($2) ESCAPE '~'"));
         assert!(
             postgres_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
         );
@@ -20157,9 +20280,9 @@ cat >&3"#,
         assert!(postgres_completion_sequences_sql()
             .contains("THEN pg_catalog.has_sequence_privilege(c.oid, 'USAGE, SELECT, UPDATE')"));
         assert!(postgres_completion_sequences_sql().contains("CASE WHEN $3 THEN c.relname LIKE $2 ESCAPE '~'"));
-        assert!(postgres_completion_sequences_sql().contains("ELSE c.relname ILIKE $2 ESCAPE '~' END"));
+        assert!(postgres_completion_sequences_sql().contains("ELSE LOWER(c.relname) LIKE LOWER($2) ESCAPE '~' END"));
         assert!(postgres_completion_sequences_sql().contains("ORDER BY c.relname LIMIT $4"));
-        assert!(postgres_completion_columns_sql().contains("a.attname ILIKE $3 ESCAPE '~'"));
+        assert!(postgres_completion_columns_sql().contains("LOWER(a.attname) LIKE LOWER($3) ESCAPE '~'"));
         assert!(postgres_visible_table_schema_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
     }
 
@@ -20168,7 +20291,7 @@ cat >&3"#,
         let sql = opengauss_completion_packages_sql();
         assert!(sql.contains("FROM pg_catalog.gs_package"));
         assert!(sql.contains("d.datcompatibility::text = 'A'"));
-        assert!(sql.contains("p.pkgname ILIKE $2 ESCAPE '~'"));
+        assert!(sql.contains("LOWER(p.pkgname) LIKE LOWER($2) ESCAPE '~'"));
         assert!(sql.contains("ORDER BY p.pkgname LIMIT $3"));
     }
 
@@ -20183,7 +20306,7 @@ cat >&3"#,
             assert!(sql.contains("COALESCE(p.proisprivate, false) = false"));
             assert!(sql.contains("WHERE n.nspname = $1"));
             // The prefix mask still applies before the LIMIT.
-            assert!(sql.contains("$2 = '%%' OR p.proname ILIKE $2 ESCAPE '~'"));
+            assert!(sql.contains("$2 = '%%' OR LOWER(p.proname) LIKE LOWER($2) ESCAPE '~'"));
         }
         assert!(
             opengauss_completion_routines_sql(true).contains("p.prokind::pg_catalog.text = ANY($3::pg_catalog.text[])")
@@ -20301,21 +20424,79 @@ cat >&3"#,
         assert_eq!(parse_pg_partition_bound("FOR VALUES INTO (1)"), None);
     }
 
+    #[tokio::test]
+    #[ignore = "requires writable PostgreSQL 15+ with pg_stat_reset_single_table_counters privileges"]
+    async fn object_statistics_distinguishes_missing_counts_and_sums_partition_leaves() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect(&url, Duration::from_secs(5)).await.unwrap();
+        let client = pool.get().await.unwrap();
+        let schema = format!("dbx_stats_{}", std::process::id());
+        client
+            .batch_execute(&format!(
+                "CREATE SCHEMA {schema};
+                 CREATE TABLE {schema}.orders (id int) PARTITION BY RANGE (id);
+                 CREATE TABLE {schema}.recent PARTITION OF {schema}.orders FOR VALUES FROM (1) TO (100)
+                     PARTITION BY LIST (id);
+                 CREATE TABLE {schema}.leaf PARTITION OF {schema}.recent DEFAULT;
+                 CREATE TABLE {schema}.archive PARTITION OF {schema}.orders DEFAULT;
+                 INSERT INTO {schema}.orders SELECT generate_series(1,391);
+                 CREATE TABLE {schema}.updated AS SELECT generate_series(1,42) AS id;
+                 CREATE TABLE {schema}.unknown AS SELECT generate_series(1,2) AS id;
+                 CREATE TABLE {schema}.grown AS SELECT generate_series(1,100) AS id;
+                 CREATE TABLE {schema}.emptied AS SELECT 1 AS id;
+                 CREATE TABLE {schema}.empty (id int PRIMARY KEY);
+                 SELECT pg_catalog.pg_stat_force_next_flush();"
+            ))
+            .await
+            .unwrap();
+        client
+            .batch_execute(&format!(
+                "ANALYZE {schema}.updated;
+                 ANALYZE {schema}.emptied;
+                 ANALYZE {schema}.grown;
+                 INSERT INTO {schema}.grown SELECT generate_series(101,1100);
+                 SELECT pg_catalog.pg_stat_force_next_flush();"
+            ))
+            .await
+            .unwrap();
+        client
+            .batch_execute(&format!(
+                "SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.updated'::regclass);
+                 SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.unknown'::regclass);
+                 SELECT pg_catalog.pg_stat_reset_single_table_counters('{schema}.grown'::regclass);
+                 DELETE FROM {schema}.grown WHERE id <= 150;
+                 UPDATE {schema}.updated SET id = 43 WHERE id = 1;
+                 INSERT INTO {schema}.unknown VALUES (3);
+                 DELETE FROM {schema}.unknown WHERE id = 1;
+                 DELETE FROM {schema}.emptied;
+                 SELECT pg_catalog.pg_stat_force_next_flush();"
+            ))
+            .await
+            .unwrap();
+        let stats = list_object_statistics(&pool, &schema).await;
+        client.batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
+        let stats = stats.unwrap();
+        let rows = |name: &str| stats.iter().find(|stat| stat.name == name).unwrap().estimated_rows;
+        assert_eq!(rows("orders"), Some(391));
+        assert_eq!(rows("recent"), Some(99));
+        assert_eq!(rows("leaf"), Some(99));
+        assert_eq!(rows("archive"), Some(292));
+        assert_eq!(rows("updated"), Some(42));
+        // 950 rows remain, but only the older ANALYZE estimate survived the reset.
+        assert_eq!(rows("grown"), Some(100));
+        assert_eq!(rows("unknown"), None);
+        assert_eq!(rows("empty"), Some(0));
+        assert_eq!(rows("emptied"), Some(0));
+    }
+
     #[test]
     fn object_statistics_prefers_live_tuples_and_keeps_a_reltuples_fallback() {
-        // #10461: `reltuples` lags behind DML, so the live estimate must win when
-        // the collector has observed DML on the table...
         assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("pg_catalog.pg_stat_user_tables"));
-        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("THEN COALESCE(s.n_live_tup, 0)"));
-        // ...while a zeroed collector entry (pg_stat_reset / pg_upgrade / an
-        // import that bypassed the collector, #11072) carries no information and
-        // must not mask a recent ANALYZE's `reltuples`.
-        assert!(POSTGRES_OBJECT_STATISTICS_SQL
-            .contains("WHEN COALESCE(s.n_tup_ins, 0) + COALESCE(s.n_tup_upd, 0) + COALESCE(s.n_tup_del, 0) > 0",));
-        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("ELSE c.reltuples END"));
-        // ...while an engine without that view still reports counts.
+        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("WHEN s.n_live_tup > 0 THEN s.n_live_tup"));
+        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("WHEN t.reltuples > 0 THEN t.reltuples::pg_catalog.int8"));
+        assert!(POSTGRES_OBJECT_STATISTICS_SQL.contains("pg_catalog.pg_inherits"));
         assert!(!POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.contains("pg_stat_user_tables"));
-        assert!(POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.contains("GREATEST(c.reltuples, 0)"));
+        assert!(POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL.contains("WHEN c.reltuples >= 0"));
         for sql in [POSTGRES_OBJECT_STATISTICS_SQL, POSTGRES_OBJECT_STATISTICS_FALLBACK_SQL] {
             // Both queries must keep the same projection so the row mapping stays valid.
             assert!(sql.contains("AS estimated_rows"));

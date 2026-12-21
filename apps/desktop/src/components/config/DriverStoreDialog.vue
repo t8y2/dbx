@@ -14,6 +14,7 @@ import DriverStoreAgentRow from "@/components/config/DriverStoreAgentRow.vue";
 import AgentOfflineExportDialog from "@/components/config/AgentOfflineExportDialog.vue";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { uuid } from "@/lib/common/utils";
 import { countAvailableDriverUpdates } from "@/lib/connection/agentDriverUpdateBadge";
 import type { JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
@@ -706,41 +707,14 @@ async function exportOfflinePackage(driverKeys: string[], includeJres = true) {
 }
 
 function chooseWebOfflineZip(): Promise<File | null> {
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ".zip,.tar.zst";
-    input.onchange = () => resolve(input.files?.[0] ?? null);
-    input.click();
-  });
+  return chooseWebFile(".zip,.tar.zst");
 }
 
-function chooseWebFiles(accept: string, multiple: boolean): Promise<File[] | null> {
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = accept;
-    input.multiple = multiple;
-    input.onchange = () => {
-      const files = input.files;
-      if (!files || files.length === 0) {
-        resolve(null);
-        return;
-      }
-      resolve(Array.from(files));
-    };
-    input.click();
-  });
-}
+const driverPicker = createBrowserFilePicker();
 
-function chooseWebFile(accept: string): Promise<File | null> {
-  return new Promise((resolve) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = accept;
-    input.onchange = () => resolve(input.files?.[0] ?? null);
-    input.click();
-  });
+async function chooseWebFile(accept: string): Promise<File | null> {
+  const [file] = await driverPicker.pick(accept);
+  return file ?? null;
 }
 
 async function importOfflineZip() {
@@ -831,14 +805,26 @@ async function importDriverFile(driver: AgentDriverInfo) {
     await importJdbcDrivers();
     return;
   }
-  const blockers = await api.checkAgentUpdateBlockers([dbType]);
-  if (blockers.length > 0) {
-    toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
-    return;
-  }
   const label = driverLabel(dbType);
   const requiresJavaRuntime = driverRequiresJavaRuntime(driver);
   const isWindows = navigator.userAgent.toLowerCase().includes("windows");
+  let webFile: File | null = null;
+  try {
+    if (isWeb) {
+      // WebKitGTK drops user activation across the blocker request. Pick
+      // synchronously, then check immediately before uploading the file.
+      webFile = await chooseWebFile(webDriverImportAccept(requiresJavaRuntime, isWindows));
+      if (!webFile || agentPackageBusy.value) return;
+    }
+    const blockers = await api.checkAgentUpdateBlockers([dbType]);
+    if (blockers.length > 0) {
+      toast(t("driverStore.driverUpdateBlocked", { labels: driverUpdateBlockedMessage(blockers) }));
+      return;
+    }
+  } catch (e: any) {
+    toast(t("driverStore.driverImportFailed", { label, error: backendError(e) }));
+    return;
+  }
   const installSelectedFile = async (selected: string | File) => {
     if (isOfflineDriverPackage(selected)) {
       activeAgentOperationId.value = uuid();
@@ -869,12 +855,8 @@ async function importDriverFile(driver: AgentDriverInfo) {
       importingDriver.value = null;
     }
   };
-  if (isWeb) {
-    // Native release assets have no extension on macOS/Linux, so do not apply
-    // a browser accept filter that would make the correct file unselectable.
-    const file = await chooseWebFile(webDriverImportAccept(requiresJavaRuntime, isWindows));
-    if (!file) return;
-    await runSelectedFileImport(file);
+  if (webFile) {
+    await runSelectedFileImport(webFile);
     return;
   }
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -1416,8 +1398,8 @@ async function importJdbcDriverPaths(paths: string[]) {
 
 async function importJdbcDrivers() {
   if (isWeb) {
-    const files = await chooseWebFiles(".jar", true);
-    if (!files || !files.length) return;
+    const files = await driverPicker.pick(".jar", true);
+    if (!files.length) return;
     try {
       jdbcDrivers.value = await api.importJdbcDrivers(files);
       jdbcLocalBundles.value = await api.listJdbcLocalBundles();
@@ -1549,6 +1531,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  driverPicker.cancel();
   window.removeEventListener(COMPONENT_DRIVER_UPDATES_CHANGED_EVENT, handleComponentDriverUpdatesChanged);
   unlisten?.();
   stopDriverRuntimePolling();

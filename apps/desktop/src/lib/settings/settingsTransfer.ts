@@ -297,6 +297,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridAutoTransposeSingleRow",
     "dataGridCellDetailButtonVisible",
     "dataGridCellDetailDialogDefault",
+    "dataGridSqlPreviewDialogDefault",
     "dataGridCrosshairHighlight",
     "dataGridCrosshairRowBg",
     "dataGridCrosshairColBg",

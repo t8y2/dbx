@@ -9233,6 +9233,8 @@ export default withEnglishFallback({
     dataGridAutoTransposeSingleRowDescription: "Jika diaktifkan, hasil kueri SQL dengan tepat satu baris dan beberapa kolom akan otomatis beralih ke tampilan transpos.",
     dataGridCellDetailButtonVisible: "Tampilkan tombol detail sel",
     dataGridCellDetailButtonVisibleDescription: "Tampilkan tombol detail sel saat kursor diarahkan ke suatu sel.",
+    dataGridSqlPreviewDialogDefault: "Pratinjau perubahan yang tertunda dalam dialog secara default",
+    dataGridSqlPreviewDialogDefaultDescription: "Tampilkan SQL atau kueri yang tertunda dalam dialog tanpa mengurangi tinggi kisi data.",
     dataGridCellDetailDialogDefault: "Buka detail sel dalam dialog secara default",
     dataGridCellDetailDialogDefaultDescription: "Buka detail sel dalam dialog modal secara default daripada di panel samping atau bawah.",
     dataGridCrosshairHighlight: "Sorot baris & kolom crosshair",

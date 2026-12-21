@@ -876,3 +876,30 @@ async fn tdengine_child_listing_drops_rows_from_an_agent_that_ignores_the_scope(
     assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0"]);
     fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn oracle_table_reads_reuse_only_metadata_sessions_until_idle() {
+    let fixture = AgentFixture::new(DatabaseType::Oracle).await;
+    let state = &fixture.state;
+    state.configs.write().await.get_mut("conn").unwrap().idle_timeout_secs = 1;
+    let key = state.get_or_create_pool_for_session("conn", None, None).await.unwrap();
+    let workload = fixture.pool(&key).await;
+
+    for _ in 0..2 {
+        super::list_tables_core(state, "conn", "configured", "HR", None, None, None, None, None).await.unwrap();
+    }
+    let tables = fixture.requests("list_tables");
+    let opens = fixture.requests("open_session");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(opens.len(), 2);
+    let session = &tables[0]["params"]["agentSessionId"];
+    assert!(session.is_string());
+    assert_eq!(session, &tables[1]["params"]["agentSessionId"]);
+    assert_ne!(session, &opens[0]["params"]["agentSessionId"]);
+    assert_eq!(session, &opens[1]["params"]["agentSessionId"]);
+
+    fixture.wait_for_requests("close_session", 1).await;
+    assert!(Arc::ptr_eq(&workload, &fixture.pool(&key).await));
+    assert_eq!(state.connection_pools_snapshot().await.len(), 1);
+    fixture.shutdown().await;
+}

@@ -3827,6 +3827,7 @@ export default {
     columnVisibility: "Columns",
     autoFitColumnWidths: "Fit columns to content",
     applyWidthToMatchingColumns: "Apply width to matching columns",
+    applyWidthToSelectedColumns: "Apply to selected columns",
     autoFitColumnWidthsHint: "Sizes every visible column to what its cells show. You can still drag a column border afterwards.",
     clearRememberedColumnWidths: "Clear remembered column widths",
     clearRememberedColumnWidthsHint: "Clear manual adjustments and restore automatic column width calculation.",

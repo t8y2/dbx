@@ -3637,6 +3637,7 @@ export default withEnglishFallback({
     columnVisibility: "คอลัมน์",
     autoFitColumnWidths: "ปรับคอลัมน์ให้พอดีกับเนื้อหา",
     applyWidthToMatchingColumns: "ใช้ความกว้างกับคอลัมน์ที่ตรงกัน",
+    applyWidthToSelectedColumns: "ใช้กับคอลัมน์ที่เลือก",
     autoFitColumnWidthsHint: "ปรับทุกคอลัมน์ที่มองเห็นให้พอดีกับสิ่งที่เซลล์แสดง คุณยังลากขอบคอลัมน์ได้ภายหลัง",
     clearRememberedColumnWidths: "ล้างความกว้างคอลัมน์ที่จำไว้",
     clearRememberedColumnWidthsHint: "ล้างการปรับด้วยตนเองและคืนค่าการคำนวณความกว้างคอลัมน์อัตโนมัติ",

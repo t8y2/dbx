@@ -3256,6 +3256,7 @@ export default withEnglishFallback({
     columnVisibility: "Colonne",
     autoFitColumnWidths: "Adatta al contenuto",
     applyWidthToMatchingColumns: "Applica alle colonne corrispondenti",
+    applyWidthToSelectedColumns: "Applica alle colonne selezionate",
     autoFitColumnWidthsHint: "Adatta ogni colonna visibile al contenuto delle celle. Puoi comunque trascinare il bordo della colonna.",
     clearRememberedColumnWidths: "Cancella larghezze colonne memorizzate",
     clearRememberedColumnWidthsHint: "Cancella le regolazioni manuali e ripristina il calcolo automatico della larghezza delle colonne.",

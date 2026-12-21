@@ -10745,6 +10745,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
     duplicateTabTitleModeNone: "Tidak dibedakan",
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
+    sidebarMetadataManualRefresh: "Pertahankan cache pohon objek hingga penyegaran manual",
+    sidebarMetadataManualRefreshDescription: "Saat cache tersedia, gunakan kembali pohon objek dan indeks pencarian nama tabel. Setelah klien lain mengubah struktur, pohon objek dapat disegarkan secara manual.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

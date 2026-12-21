@@ -13491,6 +13491,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "คอลัมน์ที่ไม่เป็นค่าว่าง (NOT NULL)",
     duplicateTabTitleModeNone: "ไม่แยกแยะ",
     duplicateTabTitleModeNoneDescription: "จะไม่เพิ่มหมายเลขลำดับหรือคำต่อท้ายชื่อการเชื่อมต่อโดยอัตโนมัติ และคงชื่อเดิมไว้ (คำต่อท้ายแบบกำหนดเองที่ตั้งไว้ด้วยตนเองจะยังคงแสดงอยู่)",
+    sidebarMetadataManualRefresh: "เก็บแคชทรีออบเจกต์ไว้จนกว่าจะรีเฟรชด้วยตนเอง",
+    sidebarMetadataManualRefreshDescription: "เมื่อมีแคช จะนำทรีออบเจกต์และดัชนีค้นหาชื่อตารางกลับมาใช้ซ้ำ หลังจากไคลเอนต์อื่นแก้ไขโครงสร้างแล้ว สามารถรีเฟรชทรีออบเจกต์ด้วยตนเองได้",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

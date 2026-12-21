@@ -11634,6 +11634,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "비어 있지 않은(NOT NULL) 열",
     duplicateTabTitleModeNone: "구분 안 함",
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
+    sidebarMetadataManualRefresh: "수동으로 새로 고칠 때까지 개체 트리 캐시 유지",
+    sidebarMetadataManualRefreshDescription: "캐시가 있으면 개체 트리 및 테이블 이름 검색 인덱스를 재사용합니다. 다른 클라이언트가 구조를 수정한 후에는 개체 트리를 수동으로 새로 고칠 수 있습니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

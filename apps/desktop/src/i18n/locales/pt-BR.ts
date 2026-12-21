@@ -11931,6 +11931,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Coluna não nula (NOT NULL)",
     duplicateTabTitleModeNone: "Não diferenciar",
     duplicateTabTitleModeNoneDescription: "Não adiciona automaticamente números de sequência nem sufixos com o nome da conexão; mantém o título original (sufixos personalizados definidos manualmente ainda serão exibidos).",
+    sidebarMetadataManualRefresh: "Manter o cache da árvore de objetos até a atualização manual",
+    sidebarMetadataManualRefreshDescription: "Quando houver cache, reutilizar a árvore de objetos e o índice de pesquisa de nomes de tabelas. Após outros clientes modificarem a estrutura, é possível atualizar manualmente a árvore de objetos.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

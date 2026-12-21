@@ -11953,6 +11953,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NOT NULL 列",
     duplicateTabTitleModeNone: "区別しない",
     duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
+    sidebarMetadataManualRefresh: "手動で更新するまでオブジェクトツリーのキャッシュを保持",
+    sidebarMetadataManualRefreshDescription: "キャッシュがある場合は、オブジェクトツリーとテーブル名検索インデックスを再利用します。他のクライアントで構造を変更した後は、オブジェクトツリーを手動で更新できます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

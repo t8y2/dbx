@@ -11814,6 +11814,8 @@ export default withEnglishFallback({
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
     duplicateTabTitleModeNone: "Sin distinción",
     duplicateTabTitleModeNoneDescription: "No añade automáticamente un número de orden ni un sufijo con el nombre de la conexión; conserva el título original (los sufijos personalizados establecidos manualmente seguirán apareciendo).",
+    sidebarMetadataManualRefresh: "Conservar la caché del árbol de objetos hasta la actualización manual",
+    sidebarMetadataManualRefreshDescription: "Cuando haya caché, se reutilizan el árbol de objetos y el índice de búsqueda de nombres de tablas. Si otros clientes modifican la estructura, se puede actualizar manualmente el árbol de objetos.",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

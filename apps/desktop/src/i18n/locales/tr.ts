@@ -9808,6 +9808,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Ayrım yok",
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
+    sidebarMetadataManualRefresh: "Nesne ağacı önbelleğini manuel yenileyene kadar koru",
+    sidebarMetadataManualRefreshDescription: "Önbellek varsa nesne ağacını ve tablo adı arama dizinini yeniden kullanın. Diğer istemciler yapıyı değiştirdikten sonra nesne ağacını manuel olarak yenileyebilirsiniz.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

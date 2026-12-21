@@ -12294,6 +12294,8 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
     duplicateTabTitleModeNone: "Aucune distinction",
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
+    sidebarMetadataManualRefresh: "Conserver le cache de l'arbre d'objets jusqu'à actualisation manuelle",
+    sidebarMetadataManualRefreshDescription: "En présence d'un cache, réutiliser l'arbre d'objets et l'index de recherche des noms de tables. Après modification de la structure par d'autres clients, l'arbre d'objets peut être actualisé manuellement.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

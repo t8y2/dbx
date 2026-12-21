@@ -13133,6 +13133,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
     duplicateTabTitleModeNone: "Не различать",
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
+    sidebarMetadataManualRefresh: "Сохранять кэш дерева объектов до ручного обновления",
+    sidebarMetadataManualRefreshDescription: "При наличии кэша повторно использовать дерево объектов и индекс поиска по именам таблиц. После изменения структуры другими клиентами можно вручную обновить дерево объектов.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

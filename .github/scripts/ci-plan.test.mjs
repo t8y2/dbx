@@ -111,6 +111,14 @@ test("Win7 candidate follows the desktop package dependency graph", () => {
   assert.equal(plan(["crates/dbx-cli/src/main.rs"]).windows_win7_candidate, false);
 });
 
+test("CMD installer changes exercise Windows without the Win7 bundle", () => {
+  for (const file of ["docs/public/install-mcp.cmd", ".github/scripts/install-mcp-cmd.test.mjs"]) {
+    const result = plan([file]);
+    assert.equal(result.windows_standard, true, file);
+    assert.equal(result.windows_win7_bundle, false, file);
+  }
+});
+
 test("ordinary desktop Rust changes keep Windows compilation without full Win7 packaging", () => {
   for (const file of [
     "crates/dbx-core/src/query/mod.rs",

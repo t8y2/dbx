@@ -1,4 +1,4 @@
-import { buildOrderedGridRows, type GridNewRowMeta } from "./gridNewRowPlacement";
+import { buildOrderedGridRows, naturalGridInserts, type GridNewRowMeta } from "./gridNewRowPlacement";
 import { matchesRowStatusFilter, type RowStatusFilter } from "./gridRowStatus";
 
 export type DisplayRowRef = { id: number; displayIndex: number; sourceIndex: number; isNew: false } | { id: number; displayIndex: number; newIndex: number; isNew: true } | { id: number; displayIndex: number; isNew: false; isDraft: true };
@@ -38,7 +38,9 @@ export function createGridRowModel({ source, newRowMeta, newRowCount, filter, st
   const showPending = matchesRowStatusFilter("new", filter);
   let order = source;
   let appended = showPending ? newRowCount : 0;
-  if (appended && newRowMeta.some((meta) => meta?.placement)) {
+  const placed = appended > 0 && newRowMeta.some((meta) => meta?.placement);
+  const inserts = placed && typeof source === "number" && filter === "all" ? naturalGridInserts(source, newRowMeta, newRowCount) : undefined;
+  if (placed && !inserts) {
     // Resolve anchors before status filtering: even a hidden source row
     // determines where its pending neighbours are placed.
     const indexes = typeof source === "number" ? Array.from({ length: source }, (_, i) => i) : source;
@@ -59,6 +61,7 @@ export function createGridRowModel({ source, newRowMeta, newRowCount, filter, st
   function idAt(index: number): number | undefined {
     if (!Number.isInteger(index) || index < 0 || index >= length) return undefined;
     if (index === dataLength) return draftRowId;
+    if (inserts) return inserts.idAt(index);
     if (index >= orderedCount) return -(index - orderedCount + 1);
     return typeof order === "number" ? index : order[index];
   }
@@ -71,6 +74,7 @@ export function createGridRowModel({ source, newRowMeta, newRowCount, filter, st
   function indexOf(id: number): number {
     if (!Number.isInteger(id)) return -1;
     if (id === draftRowId) return dataLength;
+    if (inserts) return inserts.indexOf(id);
     if (id < 0 && -id <= appended) return orderedCount - id - 1;
     if (typeof order === "number") return id >= 0 && id < order ? id : -1;
     if (!reverse) {
@@ -88,6 +92,11 @@ export function createGridRowModel({ source, newRowMeta, newRowCount, filter, st
     for (let i = 0; i < length; i++) yield at(i)!;
   }
   function ids() {
+    if (inserts) {
+      const result = inserts.ids();
+      if (draftRowId !== undefined) result.push(draftRowId);
+      return result;
+    }
     return Array.from({ length }, (_, i) => idAt(i)!);
   }
   return { length, dataLength, idAt, at, indexOf, slice, rows, ids };

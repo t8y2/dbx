@@ -1059,17 +1059,22 @@ impl TableExportCancellation {
     }
 }
 
-async fn start_export_cancel_watcher(cancellation: TableExportCancellation) {
+pub(crate) async fn start_export_cancel_watcher(
+    export_id: String,
+    cancelled: Arc<AtomicBool>,
+    token: CancellationToken,
+) {
     loop {
-        if cancellation.is_cancelled() {
-            cancellation.cancel();
+        if is_export_cancelled_now(&export_id) {
+            cancelled.store(true, Ordering::SeqCst);
+            token.cancel();
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-async fn stream_native_table_rows(
+pub(crate) async fn stream_native_table_rows(
     state: &AppState,
     pool_key: &str,
     db_type: &DatabaseType,
@@ -1079,9 +1084,23 @@ async fn stream_native_table_rows(
     cancel_token: CancellationToken,
     on_row: impl FnMut(&[Value]) -> Result<(), String>,
 ) -> Result<bool, String> {
-    let pool_handle = state.pool_handle(pool_key).await;
-    match pool_handle.as_ref() {
-        Some(PoolKind::Mysql(pool, mode)) => {
+    let Some(pool_handle) = state.pool_handle(pool_key).await else {
+        return Ok(false);
+    };
+    stream_native_table_rows_on_pool(&pool_handle, db_type, sql, row_limit, cancelled, cancel_token, on_row).await
+}
+
+pub(crate) async fn stream_native_table_rows_on_pool(
+    pool_handle: &PoolKind,
+    db_type: &DatabaseType,
+    sql: &str,
+    row_limit: Option<usize>,
+    cancelled: &AtomicBool,
+    cancel_token: CancellationToken,
+    on_row: impl FnMut(&[Value]) -> Result<(), String>,
+) -> Result<bool, String> {
+    match pool_handle {
+        PoolKind::Mysql(pool, mode) => {
             let pool = pool.clone();
             let bare = *mode == MysqlMode::Bare;
             crate::db::mysql::stream_query_rows(
@@ -1096,12 +1115,12 @@ async fn stream_native_table_rows(
             .await?;
             Ok(true)
         }
-        Some(PoolKind::Postgres(pool)) => {
+        PoolKind::Postgres(pool) => {
             let pool = pool.clone();
             crate::db::postgres::stream_query_rows(&pool, sql, row_limit, cancelled, on_row).await?;
             Ok(true)
         }
-        Some(PoolKind::SqlServer(client)) => {
+        PoolKind::SqlServer(client) => {
             let client = client.clone();
             let mut on_row = on_row;
             let mut client = client.lock().await;
@@ -1691,10 +1710,13 @@ async fn export_table_data_with_cleanup(
     {
         return ExportCompletion { result: Err(error), cleanup: Ok(()) };
     }
-    let cancel_watcher = cancellation
-        .legacy_export_id
-        .is_some()
-        .then(|| tokio::spawn(start_export_cancel_watcher(cancellation.clone())));
+    let cancel_watcher = cancellation.legacy_export_id.as_ref().map(|export_id| {
+        tokio::spawn(start_export_cancel_watcher(
+            export_id.clone(),
+            cancellation.cancelled.clone(),
+            cancellation.token(),
+        ))
+    });
     let last_rows_exported = std::sync::atomic::AtomicU64::new(0);
     let tracked_progress = |progress: TableExportProgress| {
         last_rows_exported.store(progress.rows_exported, Ordering::SeqCst);

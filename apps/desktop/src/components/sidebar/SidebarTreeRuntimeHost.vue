@@ -9553,6 +9553,10 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
   appendTableVGroupContainerItems(node, items);
   // 9. Group Labels (group-columns, group-tables, etc.)
   if (isGroupLabel(node)) {
+    const objectFilter = objectBrowserFilterForGroupNode(node.type, node.tableName);
+    if (objectFilter && hasTreeNodeDatabaseContext(node) && supportsObjectBrowserTreeNode(rawDatabaseType(), node.schema != null ? "schema" : "database")) {
+      items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: () => openObjectBrowser(false, false, false, objectFilter), icon: TableProperties });
+    }
     const objectTemplate = node.connectionId ? sidebarObjectTemplateForGroup(connectionStore.getConfig(node.connectionId), node) : null;
     const hasMongoCreateIndexAction = node.type === "group-indexes" && canCreateMongoIndex.value;
     const hasMongoDropAllIndexesAction = node.type === "group-indexes" && canDropAllMongoIndexes.value;

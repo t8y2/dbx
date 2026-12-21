@@ -44,7 +44,7 @@ import { formatTemporalRowsForExport } from "@/lib/dataGrid/columnFormatter";
 import { translateBackendError } from "@/i18n/backend-errors";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
 import i18n from "@/i18n";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, gridXlsxFontFamily, hasXlsxHeaderComments, xlsxGridStyleArguments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import { isPartiallyLoadedCopy, partialLoadCopyHintKey, type PartialLoadCopyInfo } from "@/lib/dataGrid/copyPartialLoadHint";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
@@ -828,15 +828,17 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const sheetName = currentXlsxSheetName();
     const effectiveSql = sqlOverride ?? currentExportSql();
     const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet([{ sql: effectiveSql || "" }]) : undefined;
-    const rightAlign = useSettingsStore().editorSettings.numericColumnRightAlign;
+    const settings = useSettingsStore().editorSettings;
+    const rightAlign = settings.numericColumnRightAlign;
+    const fontFamily = gridXlsxFontFamily(settings.tableFontFamily);
     // The rows are already rendered with the global export pattern, but the
     // workbook still needs the pattern itself so its numFmt matches; without it
     // a `SSS` pattern silently displays as `yyyy-mm-dd hh:mm:ss`.
-    const dateTimeFormat = useSettingsStore().editorSettings.globalDateTimeExportFormat || undefined;
+    const dateTimeFormat = settings.globalDateTimeExportFormat || undefined;
     return async (outputPath: string, result: { columns: string[]; columnTypes: string[]; columnComments?: (string | null)[]; rows: CellValue[][] }) => {
       if (checkLobLengths) assertSnapshotXlsxCellLengths(result.rows);
       if (!sqlWorksheet) {
-        await api.exportQueryResultXlsx(outputPath, sheetName, result.columns, result.columnTypes, result.columnComments, result.rows, rightAlign, autoFilter, dateTimeFormat, headerCommentRows, ...xlsxBigintAsTextArgument(bigintAsText));
+        await api.exportQueryResultXlsx(outputPath, sheetName, result.columns, result.columnTypes, result.columnComments, result.rows, rightAlign, autoFilter, dateTimeFormat, headerCommentRows, ...xlsxGridStyleArguments(bigintAsText, fontFamily));
         return;
       }
       await api.exportQueryResultsXlsx(
@@ -856,7 +858,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         ],
         autoFilter,
         dateTimeFormat,
-        ...xlsxBigintAsTextArgument(bigintAsText),
+        ...xlsxGridStyleArguments(bigintAsText, fontFamily),
       );
     };
   }
@@ -2343,7 +2345,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
           onProgress({ exportId, tableName: title, rowsExported: totalRows, totalRows, status: "Writing" });
           try {
-            await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets, exportOptions.autoFilter, settings.globalDateTimeExportFormat || undefined, ...xlsxBigintAsTextArgument(exportOptions.bigintAsText));
+            await api.exportQueryResultsXlsx(
+              outputPath,
+              sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets,
+              exportOptions.autoFilter,
+              settings.globalDateTimeExportFormat || undefined,
+              ...xlsxGridStyleArguments(exportOptions.bigintAsText, gridXlsxFontFamily(settings.tableFontFamily)),
+            );
           } catch (error) {
             unknown = true;
             throw error;
@@ -2435,7 +2443,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           });
         }
         const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet(sheets.map((sheet) => ({ resultName: sheet.sheetName, sql: sheet.sql || sheet.result.sourceStatement || "" }))) : undefined;
-        await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets, exportOptions.autoFilter, exportPattern || undefined, ...xlsxBigintAsTextArgument(exportOptions.bigintAsText));
+        await api.exportQueryResultsXlsx(
+          outputPath,
+          sqlWorksheet ? [...worksheets, { ...sqlWorksheet, autoFilter: false }] : worksheets,
+          exportOptions.autoFilter,
+          exportPattern || undefined,
+          ...xlsxGridStyleArguments(exportOptions.bigintAsText, gridXlsxFontFamily(useSettingsStore().editorSettings.tableFontFamily)),
+        );
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -2512,7 +2526,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         };
 
         const sqlWorksheet = includeSqlSheet ? buildXlsxSqlWorksheet(sheets.map((sheet) => ({ resultName: sheet.sheetName, sql: sheet.sql || sheet.result.sourceStatement || "" }))) : undefined;
-        await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [merged, { ...sqlWorksheet, autoFilter: false }] : [merged], false, exportPattern || undefined);
+        await api.exportQueryResultsXlsx(outputPath, sqlWorksheet ? [merged, { ...sqlWorksheet, autoFilter: false }] : [merged], false, exportPattern || undefined, ...xlsxGridStyleArguments(undefined, gridXlsxFontFamily(useSettingsStore().editorSettings.tableFontFamily)));
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -2630,6 +2644,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     }
 
     const editorSettings = { ...useSettingsStore().editorSettings };
+    const xlsxFontFamily = gridXlsxFontFamily(editorSettings.tableFontFamily);
     const exportId = uuid();
     const exportedColumns = format === "sql" ? effectiveColumns(sourceColumns.value, columns.value).map((column, index) => column ?? columns.value[index]!) : (projectedColumns?.map((entry) => entry.name) ?? [...columns.value]);
     const request: api.TableExportRequest = {
@@ -2658,6 +2673,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       columnComments: format === "xlsx" ? buildXlsxHeaderOverrides(projectedColumns?.map((entry) => entry.name) ?? columns.value, projectedColumns ? projectedColumns.map((entry) => visibleXlsxColumnComments.value?.[entry.index]) : visibleXlsxColumnComments.value, headerMode) : undefined,
       headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
       ...(format === "xlsx" && bigintAsText && { bigintAsText }),
+      ...(format === "xlsx" && xlsxFontFamily ? { xlsxFontFamily } : {}),
       primaryKeys: meta.primaryKeys ? [...meta.primaryKeys] : undefined,
       ...sqlExportPrimaryKeyOptions(format),
       whereInput: whereInput.value,
@@ -2892,6 +2908,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const immediateBuilder = options.captureQueryResultExportRequest?.(false);
     const queuedBuilder = options.captureQueryResultExportRequest?.(true);
     const editorSettings = { ...useSettingsStore().editorSettings };
+    const xlsxFontFamily = gridXlsxFontFamily(editorSettings.tableFontFamily);
     const exportId = uuid();
     const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
     const buildOptions = {
@@ -2917,6 +2934,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       columnComments: format === "xlsx" ? buildXlsxHeaderOverrides(allColumns.value, allXlsxColumnComments.value, headerMode) : undefined,
       headerCommentRows: format === "xlsx" && xlsxHeaderUsesCommentRows(headerMode),
       ...(format === "xlsx" && bigintAsText && { bigintAsText }),
+      ...(format === "xlsx" && xlsxFontFamily ? { xlsxFontFamily } : {}),
       autoFilter: format === "xlsx" ? autoFilter : undefined,
     };
     const fmt = FORMAT_META[format];

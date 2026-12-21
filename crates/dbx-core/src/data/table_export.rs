@@ -124,6 +124,14 @@ pub struct TableExportRequest {
     pub omit_database_qualifier: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableExportInvocation {
+    #[serde(flatten)]
+    pub request: TableExportRequest,
+    pub xlsx_font_family: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TableExportProgress {
@@ -1216,6 +1224,7 @@ async fn try_export_native_table_stream(
     on_progress: &impl Fn(TableExportProgress),
     cancelled: Arc<AtomicBool>,
     cancel_token: CancellationToken,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     let sql = table_cursor_sql(request, sql_context, query_col_names, column_types, primary_keys);
     let mut rows_exported = 0_u64;
@@ -1389,8 +1398,8 @@ async fn try_export_native_table_stream(
                     status: ExportStatus::Writing,
                     error_message: None,
                 });
-                let mut xlsx_buf =
-                    finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+                let mut xlsx_buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+                    .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
                 xlsx_buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
             }
             result
@@ -1624,7 +1633,7 @@ pub async fn export_table_data_core(
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
 ) -> Result<(), String> {
-    export_table_data_with_cleanup(state, request, on_progress, false).await.result
+    export_table_data_with_cleanup(state, request, on_progress, false, None).await.result
 }
 
 pub struct ExportCompletion {
@@ -1637,14 +1646,15 @@ pub async fn export_table_data_core_with_completion(
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
 ) -> ExportCompletion {
-    export_table_data_with_cleanup(state, request, on_progress, true).await
+    export_table_data_with_cleanup(state, request, on_progress, true, None).await
 }
 
-async fn export_table_data_with_cleanup(
+pub async fn export_table_data_with_cleanup(
     state: &AppState,
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
     report_completion: bool,
+    xlsx_font_family: Option<&str>,
 ) -> ExportCompletion {
     if let Err(error) =
         crate::query::mysql_data_charset_policy::check_export(state, &request.connection_id, &request.format).await
@@ -1670,6 +1680,7 @@ async fn export_table_data_with_cleanup(
         cancel_token.clone(),
         &cleanup_error,
         &mut duckdb_snapshot,
+        xlsx_font_family,
     )
     .await;
     cancel_watcher.abort();
@@ -1729,6 +1740,7 @@ async fn export_table_data_core_inner(
     cancel_token: CancellationToken,
     cleanup_error: &std::sync::Mutex<Option<String>>,
     duckdb_snapshot: &mut Option<DuckDbExportSnapshot>,
+    xlsx_font_family: Option<&str>,
 ) -> Result<(), String> {
     // 1. Get database type
     let db_type = {
@@ -1921,6 +1933,7 @@ async fn export_table_data_core_inner(
         &on_progress,
         cancelled,
         cancel_token.clone(),
+        xlsx_font_family,
     )
     .await?
     {
@@ -2295,8 +2308,8 @@ async fn export_table_data_core_inner(
             // Explicitly flush the XLSX writer's BufWriter so IO errors
             // (e.g. disk-full) are surfaced rather than silently swallowed
             // by Drop.
-            let mut xlsx_buf =
-                finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+            let mut xlsx_buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+                .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
             xlsx_buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
         }
         "json" => {

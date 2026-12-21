@@ -1,3 +1,4 @@
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -511,10 +512,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             tab.resultSortDirection = undefined;
             tab.resultSortMode = undefined;
             tab.resultSortedSql = undefined;
-            tab.resultLocalSortOriginalRows = undefined;
-            tab.resultLocalSortOriginalLargeValueCells = undefined;
-            tab.resultLocalSortOriginalMongoDocuments = undefined;
-            tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+            clearLegacySortBaseline(tab);
           }
           if (intent === "refresh" && !lifecycleStale) {
             void refreshDataTabTableMeta(tab, { force: false, trace: { traceId, elapsed } })

@@ -1120,6 +1120,7 @@ mod tests {
             system_kind: MqSystemKind::Kafka,
             admin_url: String::new(),
             auth,
+            management_auth: None,
             tls_skip_verify,
             tls: None,
             pinned_version: None,

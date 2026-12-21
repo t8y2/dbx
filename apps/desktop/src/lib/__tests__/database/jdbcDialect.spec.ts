@@ -35,6 +35,7 @@ import {
   codeMirrorSqlDialectForConnection,
   sqlSnippetDatabaseTypeForConnection,
   kingbaseSqlDatabaseType,
+  quoteFoldingDatabaseTypeForConnection,
 } from "@/lib/database/jdbcDialect";
 import { supportsTransfer } from "@/lib/database/databaseFeatureSupport";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
@@ -54,6 +55,20 @@ describe("Kingbase compatibility mode routing", () => {
     for (const db_type of ["postgres", "mysql", "oracle", "sqlserver", "jdbc"] as const) {
       expect(kingbaseSqlDatabaseType({ db_type, database_info: { compatibilityMode: "oracle" } })).toBeUndefined();
     }
+  });
+
+  it("resolves the identifier-folding dialect for Kingbase compatibility modes (#17260)", () => {
+    for (const [mode, folding] of [
+      ["pg", "postgres"],
+      ["oracle", "oracle"],
+      ["mysql", "mysql"],
+      ["sqlserver", "sqlserver"],
+    ] as const) {
+      expect(quoteFoldingDatabaseTypeForConnection({ db_type: "kingbase", database_info: { compatibilityMode: mode } })).toBe(folding);
+    }
+    expect(quoteFoldingDatabaseTypeForConnection({ db_type: "kingbase" })).toBe("kingbase");
+    expect(quoteFoldingDatabaseTypeForConnection({ db_type: "postgres" })).toBe("postgres");
+    expect(quoteFoldingDatabaseTypeForConnection({ db_type: "oracle" })).toBe("oracle");
   });
 
   it("keeps the %s editor profile separate from the physical database", () => {

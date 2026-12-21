@@ -262,7 +262,16 @@ import { freezeSourceIdentities } from "@/lib/table/objectSourceIdentity";
 import { buildViewDdl } from "@/lib/table/viewDdl";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
-import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection, transferDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import {
+  connectionObjectTreeNodeSchema,
+  connectionObjectTreeQuerySchema,
+  connectionTableSqlSchema,
+  connectionUsesDatabaseObjectTreeMode,
+  effectiveDatabaseTypeForConnection,
+  quoteFoldingDatabaseTypeForConnection,
+  tableStructureDatabaseTypeForConnection,
+  transferDatabaseTypeForConnection,
+} from "@/lib/database/jdbcDialect";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { isObjectCacheInvalidationError } from "@/lib/metadata/objectCacheInvalidationError";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -1467,6 +1476,8 @@ function runRowClickAction(clickDetail: number) {
   }
   if (action === "open-data") {
     scheduleOpenData(node);
+  } else if (action === "open-mongo-field") {
+    openMongoField(node);
   } else if (action === "locate-column") {
     locateColumnInDataGrid(node);
   } else if (action === "open-object-browser") {
@@ -1986,7 +1997,7 @@ function onDoubleClick(event: MouseEvent) {
     }
     return;
   }
-  if (activeNode.value.type === "column" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
+  if (activeNode.value.type === "column" && currentDatabaseType() !== "mongodb" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
     void newColumnQuery(beginNavigationRequest());
     return;
   }
@@ -2038,6 +2049,8 @@ function onDoubleClick(event: MouseEvent) {
     openDataImmediately(activeNode.value);
   } else if (action === "activate-data") {
     activateDataTableFromDoubleClick();
+  } else if (action === "open-mongo-field") {
+    openMongoField(activeNode.value);
   } else if (action === "locate-column") {
     locateColumnInDataGrid(activeNode.value);
   } else if (action === "open-structure-editor") {
@@ -2110,11 +2123,11 @@ function extractColumnNameFromTreeNode(node: TreeNode): string {
   return node.label.replace(/\s+\(.+\)$/, "").trim();
 }
 
-function findTableNodeForColumn(columnNode: TreeNode): TreeNode | undefined {
+function findTableNodeForColumn(columnNode: TreeNode, mongo = false): TreeNode | undefined {
   if (!columnNode.tableName) return undefined;
   const match = (n: TreeNode): boolean => {
     return (
-      (n.type === "table" || n.type === "view" || n.type === "materialized_view") &&
+      (mongo ? n.type === "mongo-collection" : n.type === "table" || n.type === "view" || n.type === "materialized_view") &&
       n.connectionId === columnNode.connectionId &&
       n.database === columnNode.database &&
       (n.schema || "") === (columnNode.schema || "") &&
@@ -2154,7 +2167,19 @@ function locateColumnInDataGrid(columnNode: TreeNode) {
   emit("open-data", tableNode, false, "default", (target, request) => openData(target, request, "default", { revealColumn: columnName }));
 }
 
-function openMongoTreeData(node: TreeNode) {
+function openMongoField(node: TreeNode) {
+  if (!node.tableName || !node.database || !node.connectionId) return;
+  const collection = findTableNodeForColumn(node, true) ?? {
+    id: `${node.connectionId}:${node.database}:${node.tableName}`,
+    type: "mongo-collection" as const,
+    connectionId: node.connectionId,
+    database: node.database,
+    label: node.tableName,
+  };
+  openMongoTreeData(collection, extractColumnNameFromTreeNode(node));
+}
+
+function openMongoTreeData(node: TreeNode, fieldName?: string) {
   if (!node.connectionId || !node.database) return;
   if (node.type === "mongo-gridfs") {
     queryStore.openMongoGridFs(node.connectionId, node.database);
@@ -2181,6 +2206,7 @@ function openMongoTreeData(node: TreeNode) {
   const existing = queryStore.tabs.find((tab) => tab.mode === "mongo" && tab.connectionId === node.connectionId && tab.database === node.database && tab.tableMeta?.tableName === node.label);
   if (existing) {
     queryStore.switchTab(existing.id);
+    if (fieldName) queryStore.requestGridRevealColumn(existing.id, fieldName);
     return;
   }
   const tab = queryStore.createTab(node.connectionId, node.database, tabTitle, "mongo");
@@ -2192,6 +2218,7 @@ function openMongoTreeData(node: TreeNode) {
     columns: [],
     primaryKeys: [],
   });
+  if (fieldName) queryStore.requestGridRevealColumn(tab, fieldName);
 }
 
 async function openSavedSqlFile() {
@@ -2551,6 +2578,7 @@ async function newQuery(options: { reuseQueryTabByScope?: boolean } = {}) {
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           defaultSchema: config?.default_schema,
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+          quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(config),
           keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
           tableName: node.label,
           columns: [],
@@ -2617,7 +2645,7 @@ async function loadTemplateContext(allowView = false, node: TreeNode = activeNod
   }
 
   const identifierQuote = connectionStore.connectionIdentifierQuote(node.connectionId);
-  return { node, dbType, driverProfile: config?.driver_profile, identifierQuote, tableSchema, columns, tableType, defaultSchema: config?.default_schema };
+  return { node, dbType, driverProfile: config?.driver_profile, identifierQuote, quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(config), tableSchema, columns, tableType, defaultSchema: config?.default_schema };
 }
 
 type TableTemplateContext = NonNullable<Awaited<ReturnType<typeof loadTemplateContext>>>;
@@ -2653,6 +2681,7 @@ async function newColumnQuery(requestId: number) {
         defaultSchema: config?.default_schema,
         includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
         quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(config),
         keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
         tableName: node.tableName,
       },
@@ -2700,6 +2729,7 @@ async function newSelectTemplate(destination: SqlTemplateDestination) {
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             defaultSchema: context.defaultSchema,
             quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
             keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
             tableName: context.node.label,
             columns: context.columns,
@@ -2722,6 +2752,7 @@ async function newSelectTemplate(destination: SqlTemplateDestination) {
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       defaultSchema: context.defaultSchema,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
       keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
       tableName: context.node.label,
       columns: context.columns,
@@ -2776,6 +2807,7 @@ function insertTemplateOptions(context: TableTemplateContext, rowCount: number) 
     includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     defaultSchema: context.defaultSchema,
     quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
     tableName: context.node.label,
     columns: context.columns,
     tableType: context.tableType,
@@ -2822,6 +2854,7 @@ async function newUpdateTemplate(destination: SqlTemplateDestination) {
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             defaultSchema: context.defaultSchema,
             quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
             tableName: context.node.label,
             columns: context.columns,
           }),
@@ -2843,6 +2876,7 @@ async function newUpdateTemplate(destination: SqlTemplateDestination) {
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       defaultSchema: context.defaultSchema,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
       tableName: context.node.label,
       columns: context.columns,
     });
@@ -2869,6 +2903,7 @@ async function newDeleteTemplate(destination: SqlTemplateDestination) {
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             defaultSchema: context.defaultSchema,
             quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
             tableName: context.node.label,
             columns: context.columns,
           }),
@@ -2890,6 +2925,7 @@ async function newDeleteTemplate(destination: SqlTemplateDestination) {
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       defaultSchema: context.defaultSchema,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
       tableName: context.node.label,
       columns: context.columns,
     });
@@ -2918,9 +2954,23 @@ async function presentSidebarDdlTemplate(targets: Array<TreeNode & { connectionI
       });
     },
     async (ddl, target) => {
+      const targetConfig = connectionStore.getConfig(target.connectionId);
       const formatDialect = sqlFormatDialectForDbType(databaseTypeForNode(target));
+      // Kingbase compatibility modes fold identifiers like their mode dialect;
+      // removing optional quotes must follow that folding (#17260).
+      const quoteFoldingDialect = sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(targetConfig) ?? databaseTypeForNode(target));
       const formatted = await formatSqlForDisplay(ddl, formatDialect, settingsStore.editorSettings.sqlFormatter);
-      return formatSidebarDdlTemplateForDisplay(formatted, formatDialect, databaseTypeForNode(target), settingsStore.editorSettings.generateSqlIncludeDatabaseName, target.database, settingsStore.editorSettings.generateSqlQuoteIdentifiers, settingsStore.editorSettings, target.catalog);
+      return formatSidebarDdlTemplateForDisplay(
+        formatted,
+        formatDialect,
+        databaseTypeForNode(target),
+        settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+        target.database,
+        settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        settingsStore.editorSettings,
+        target.catalog,
+        quoteFoldingDialect,
+      );
     },
   );
   if (destination === "editor") connectionStore.activeConnectionId = tabTarget.connectionId;
@@ -7065,6 +7115,7 @@ function createView() {
           tableName: viewName,
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+          quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)),
         });
   const tabId = queryStore.createTab(node.connectionId, node.database, t("contextMenu.createView"), "query", node.schema, undefined, node.catalog);
   queryStore.updateSql(tabId, `CREATE VIEW ${viewSqlName} AS\nSELECT\n  *\nFROM table_name;\n`);

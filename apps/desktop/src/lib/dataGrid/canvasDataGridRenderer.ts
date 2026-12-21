@@ -128,7 +128,7 @@ export interface DrawCanvasDataGridOptions {
   hoverCell: CanvasHoverCell | null;
   isScrolling: boolean;
   editingCell: CanvasEditingCell | null;
-  searchMatchKeys: ReadonlySet<number>;
+  searchMatchKeys: Pick<ReadonlySet<number>, "size" | "has">;
   currentSearchMatch: CanvasSearchMatch | null;
   duplicateHighlightKeys?: ReadonlySet<number>;
   nullHighlightKeys?: ReadonlySet<number>;

@@ -8,6 +8,7 @@
   "databricks": "0.1.94",
   "db2": "0.1.100",
   "duckdb": "0.1.46",
+  "duckdb-2": "0.1.0",
   "exasol": "0.1.95",
   "firebird": "0.1.98",
   "gbase8a": "0.1.94",

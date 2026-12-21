@@ -2,7 +2,20 @@ import { sqlBlockCommentEnd } from "./sqlBlockComments";
 import { RangeSet, RangeValue, type ChangeSet, type Text } from "@codemirror/state";
 import type { DatabaseType } from "@/types/database";
 import type { SqlParameterOptions, SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
-import { executableStatementRanges, mysqlDelimiterAt, mysqlDelimiterPrefixAt, startsLineComment, statementParsingDatabaseType, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
+import {
+  executableRangesFromStatements,
+  firstStatementStartingAfter,
+  splitSqlStatementRanges,
+  type RawStatement,
+  executableStatementRanges,
+  mysqlDelimiterAt,
+  mysqlDelimiterPrefixAt,
+  startsLineComment,
+  statementParsingDatabaseType,
+  type MysqlDelimiterCommand,
+  type SqlTextRange,
+} from "@/lib/sql/sqlStatementRanges";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 
 export interface ExecutableStatementRangeCache {
@@ -13,6 +26,8 @@ export interface ExecutableStatementRangeCache {
   byStart: Map<number, SqlTextRange>;
   byExecutableLineStart: Map<number, SqlTextRange>;
   ranges: SqlTextRange[];
+  // The picker distinguishes hard delimiters from soft starts and needs hitFrom.
+  statements?: RawStatement[];
   mysqlDelimiterCommands: MysqlDelimiterCommand[];
 }
 
@@ -64,6 +79,14 @@ function rangeSetHasPointAt(ranges: RangeSet<StatementGutterStartMarker>, positi
 
 export type ExecutableStatementRangeParser = (sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions) => SqlTextRange[];
 
+function syntaxKey(options?: SqlParameterOptions): string {
+  return JSON.stringify([options?.enabledSyntaxes, options?.compatibilityMode?.trim().toUpperCase(), options?.syntaxDialect, options?.databaseType, options?.preserveQuotedBracedParameters]);
+}
+
+export function matchingStatementCache(cache: ExecutableStatementRangeCache | null, doc: Text, databaseType?: DatabaseType, options?: SqlParameterOptions) {
+  return cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === syntaxKey(options) ? cache : null;
+}
+
 export function executableStatementRangeCacheForDoc(
   cache: ExecutableStatementRangeCache | null,
   doc: Text,
@@ -73,14 +96,16 @@ export function executableStatementRangeCacheForDoc(
 ): ExecutableStatementRangeCache {
   const parameterOptions = typeof parameterOptionsOrParse === "function" ? undefined : parameterOptionsOrParse;
   const parse = typeof parameterOptionsOrParse === "function" ? parameterOptionsOrParse : customParse;
-  const parameterSyntaxKey = `${parameterOptions?.enabledSyntaxes ? parameterOptions.enabledSyntaxes.join(",") : "*"}|compat=${parameterOptions?.compatibilityMode?.trim().toUpperCase() ?? ""}|dialect=${parameterOptions?.syntaxDialect ?? ""}`;
+  const parameterSyntaxKey = syntaxKey(parameterOptions);
   if (cache?.doc === doc && cache.databaseType === databaseType && cache.parameterSyntaxKey === parameterSyntaxKey) return cache;
 
   const byStart = new Map<number, SqlTextRange>();
   const byExecutableLineStart = new Map<number, SqlTextRange>();
-  const sql = doc.toString();
+  const sql = sqlDocumentText(doc);
   const mysqlDelimiterCommands: MysqlDelimiterCommand[] = [];
-  const ranges = parse === executableStatementRanges ? executableStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands) : parse(sql, databaseType, parameterOptions);
+  const dialect = statementParsingDatabaseType(databaseType, parameterOptions);
+  const statements = parse === executableStatementRanges && dialect !== "redis" && dialect !== "mongodb" ? splitSqlStatementRanges(sql, dialect, parameterOptions, mysqlDelimiterCommands) : undefined;
+  const ranges = statements ? executableRangesFromStatements(sql, statements, dialect, parameterOptions) : parse(sql, databaseType, parameterOptions);
   let currentLine = doc.lines > 0 ? doc.line(1) : null;
   for (const range of ranges) {
     byStart.set(range.from, range);
@@ -95,7 +120,7 @@ export function executableStatementRangeCacheForDoc(
       byExecutableLineStart.set(doc.lineAt(executableStart).from, range);
     }
   }
-  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, mysqlDelimiterCommands };
+  return { doc, databaseType, parameterOptions, parameterSyntaxKey, byStart, byExecutableLineStart, ranges, statements, mysqlDelimiterCommands };
 }
 
 export function executableScriptFromStatement(cache: ExecutableStatementRangeCache, startIndex: number, position: number): SqlTextRange | null {
@@ -160,11 +185,12 @@ export function executableStatementRangeAtCursor(cache: ExecutableStatementRange
   // Ordinary cursor movement must not flatten a large document on every lookup.
   const databaseType = statementParsingDatabaseType(cache.databaseType, cache.parameterOptions);
   const needsDocument = lineText.startsWith("#{");
-  const commentSource = needsDocument ? cache.doc.toString() : line.text;
+  const commentSource = needsDocument ? sqlDocumentText(cache.doc) : line.text;
   const commentOffset = needsDocument ? lineContentStart : lineContentStart - line.from;
   if (!lineText || startsLineComment(commentSource, commentOffset, databaseType, cache.parameterOptions) || isCursorOnLeadingBlockComment(line.text, pos - line.from, databaseType, cache.parameterOptions?.syntaxDialect)) return null;
 
-  for (let index = 0; index < cache.ranges.length; index += 1) {
+  const start = Math.max(0, firstStatementStartingAfter(cache.ranges, pos) - 1);
+  for (let index = start; index < cache.ranges.length && index <= start + 1; index += 1) {
     const range = cache.ranges[index];
     if (pos >= range.from && pos <= range.to) return range;
 

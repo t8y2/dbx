@@ -2066,6 +2066,21 @@ async fn detect_sql_file_encoding(
     file_path: &Path,
     detection_limit: Option<usize>,
 ) -> Result<(&'static encoding_rs::Encoding, usize, bool), String> {
+    if crate::navicat_nb3::is_nb3_path(file_path) {
+        // The restore script is synthesized from validated UTF-8. A preview
+        // only needs its requested prefix; execution validates every chunk.
+        if detection_limit.is_none() {
+            let path = file_path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                crate::navicat_nb3::Nb3SqlReader::open(&path, None)?
+                    .validate()
+                    .map_err(|error| format!("Failed to read Navicat backup: {error}"))
+            })
+            .await
+            .map_err(|error| format!("Failed to validate Navicat backup: {error}"))??;
+        }
+        return Ok((encoding_rs::UTF_8, 0, false));
+    }
     let mut file = SqlFileByteReader::open(file_path).await?;
     let mut prefix = [0u8; 3];
     let prefix_len = file.read(&mut prefix).await.map_err(|error| error.to_string())?;

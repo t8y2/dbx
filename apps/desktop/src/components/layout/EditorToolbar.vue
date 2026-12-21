@@ -48,6 +48,7 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { catalogDatabaseOptionsKey, databaseAfterCatalogChange, normalizedQueryTabCatalog, queryCatalogSelectorVisible, selectedQueryCatalogName, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
@@ -424,7 +425,7 @@ const supportsSqlSemanticDiagnosticsToggle = computed(() => {
 });
 function toggleSqlSemanticDiagnostics() {
   settingsStore.updateEditorSettings({
-    sqlSemanticDiagnosticsMode: sqlSemanticDiagnosticsEnabled.value ? "disabled" : "enabled",
+    sqlSemanticDiagnosticsMode: sqlDiagnosticsModeForSwitch(!sqlSemanticDiagnosticsEnabled.value),
   });
 }
 const insertValueHintsEnabled = computed(() => settingsStore.editorSettings.showInsertValueHints);
@@ -704,7 +705,16 @@ defineExpose({
       </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6" :class="executeAllButtonClass" :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasSqlText" :aria-label="t('toolbar.executeAllSql')" @click="onExecuteAllClick">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6"
+            :class="executeAllButtonClass"
+            :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasSqlText"
+            :aria-label="t('toolbar.executeAllSql')"
+            @mousedown.prevent="onExecutePointerDown"
+            @click="onExecuteAllClick"
+          >
             <FastForward class="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>

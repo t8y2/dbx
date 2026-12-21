@@ -1781,6 +1781,7 @@ fn split_statement_range_at_blank_lines(
                 && !scanner.is_masked()
                 && has_executable_sql_with_options(&sql[current_start..line_start], options)
                 && starts_with_soft_statement_keyword(&sql[line_start..statement.end], options)
+                && !keeps_insert_upsert_action_together(sql, current_start, line_start, options)
             {
                 push_statement_range(&mut ranges, sql, current_start, line_start, options);
                 current_start = line_start;
@@ -1798,6 +1799,177 @@ fn split_statement_range_at_blank_lines(
     } else {
         ranges
     }
+}
+
+fn keeps_insert_upsert_action_together(
+    sql: &str,
+    segment_start: usize,
+    line_start: usize,
+    options: SqlParsingOptions,
+) -> bool {
+    let Some(keyword) = first_executable_sql_token_with_options(&sql[line_start..], options) else {
+        return false;
+    };
+    if !["DO", "UPDATE", "SET"].iter().any(|candidate| keyword.eq_ignore_ascii_case(candidate)) {
+        return false;
+    }
+    let segment = &sql[segment_start..line_start];
+    if !contains_ascii_case_insensitive(segment, "CONFLICT") && !contains_ascii_case_insensitive(segment, "DUPLICATE") {
+        return false;
+    }
+    let words = top_level_sql_words(segment, options);
+    if !words.iter().any(|(word, _)| word == "INSERT") {
+        return false;
+    }
+
+    let mut marker_index = None;
+    let mut duplicate_key = false;
+    for index in (0..words.len()).rev() {
+        if index > 0 && words[index].0 == "CONFLICT" && words[index - 1].0 == "ON" {
+            // The top-level word list also matches JOIN ... ON conflict.id = x.id.
+            // Keep punctuation significant, but allow comments between keywords.
+            let marker = leading_executable_sql_with_options(&segment[words[index - 1].1..words[index].1], options);
+            let target = leading_executable_sql_with_options(&sql[segment_start + words[index].1..], options);
+            if !marker.eq_ignore_ascii_case("CONFLICT") || !starts_conflict_target_or_action(target, options) {
+                continue;
+            }
+            marker_index = Some(index);
+            break;
+        }
+        if index > 1 && words[index].0 == "KEY" && words[index - 1].0 == "DUPLICATE" && words[index - 2].0 == "ON" {
+            marker_index = Some(index);
+            duplicate_key = true;
+            break;
+        }
+    }
+    let Some(marker_index) = marker_index else {
+        return false;
+    };
+    let clause_words = &words[marker_index + 1..];
+    if duplicate_key {
+        return keyword.eq_ignore_ascii_case("UPDATE") && !clause_words.iter().any(|(word, _)| word == "UPDATE");
+    }
+
+    let mut phase = 0u8; // 0 = conflict target, 1 = DO, 2 = DO UPDATE, 3 = DO NOTHING
+    let mut action_set_seen = false;
+    for (index, (word, end)) in clause_words.iter().enumerate() {
+        match (phase, word.as_str()) {
+            (0, "DO") => {
+                // The segment stops at the line break, not at a token boundary: a bare
+                // trailing `DO` is the clause keyword only when the next line opens with an
+                // action keyword, otherwise it is the last identifier of the conflict
+                // target predicate (`WHERE x = do`, #17212).
+                let next = clause_words.get(index + 1).map_or(keyword, |(word, _)| word.as_str());
+                if next.eq_ignore_ascii_case("UPDATE") || next.eq_ignore_ascii_case("NOTHING") {
+                    phase = 1;
+                }
+            }
+            (1, "UPDATE") => phase = 2,
+            (1, "NOTHING") => phase = 3,
+            (2, "SET") => action_set_seen = true,
+            // A `SET` in the conflict target counts only when it opens an assignment
+            // (`SET col = ...`); a predicate identifier named `set` does not (#17212).
+            (0, "SET") if sql_word_opens_assignment(sql, segment_start + end, options) => {
+                action_set_seen = true;
+            }
+            _ => {}
+        }
+    }
+    if keyword.eq_ignore_ascii_case("DO") {
+        return phase == 0;
+    }
+    if keyword.eq_ignore_ascii_case("UPDATE") {
+        return phase == 1;
+    }
+    if phase == 2 {
+        return !action_set_seen;
+    }
+    phase == 0 && !action_set_seen
+}
+
+fn starts_conflict_target_or_action(sql: &str, options: SqlParsingOptions) -> bool {
+    if sql.starts_with('(') {
+        return true;
+    }
+    if starts_with_keyword(sql, "ON") {
+        return starts_with_keyword(leading_executable_sql_with_options(&sql[2..], options), "CONSTRAINT");
+    }
+    if starts_with_keyword(sql, "DO") {
+        let action = leading_executable_sql_with_options(&sql[2..], options);
+        return starts_with_keyword(action, "NOTHING") || starts_with_keyword(action, "UPDATE");
+    }
+    false
+}
+
+/// Whether the word at `from` opens an assignment (`SET col = ...`). The token
+/// scan crosses line breaks and comments, so at a segment end the next line's
+/// first token decides whether the word is a clause keyword or an identifier.
+/// A quoted or parenthesized target list stays classified as the clause keyword
+/// as before, because `identifier =` cannot be verified there without parsing it.
+fn sql_word_opens_assignment(sql: &str, from: usize, options: SqlParsingOptions) -> bool {
+    if sql[from..].chars().find(|ch| !ch.is_whitespace()).is_some_and(|ch| matches!(ch, '(' | '"' | '`' | '[')) {
+        return true;
+    }
+    let Some(target_end) = assignment_target_word_end(sql, from, options) else {
+        return false;
+    };
+    sql[target_end..].trim_start().starts_with('=')
+}
+
+/// End offset of the assignment target word at `from`, using the frontend's word
+/// shape (`[A-Za-z_][\w$]*`). The shared keyword token scan keep its own
+/// semantics — it stops at digits and `$` — so the word it found is extended with
+/// the remaining word characters instead of re-reading the trivia (whitespace and
+/// comments) here, which keeps both sides on one rule (`SET col1 =`, `SET total$ =`).
+fn assignment_target_word_end(sql: &str, from: usize, options: SqlParsingOptions) -> Option<usize> {
+    let (_, token_end) = next_executable_sql_token_with_options(sql, from, options)?;
+    let bytes = sql.as_bytes();
+    let mut end = token_end;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$') {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn top_level_sql_words(sql: &str, options: SqlParsingOptions) -> Vec<(String, usize)> {
+    let mut scanner = SqlScanner::with_profile(options.profile);
+    let mut words = Vec::new();
+    let mut depth = 0usize;
+    let mut word_start = None;
+
+    for (idx, ch) in sql.char_indices() {
+        scanner.step(sql, idx, ch);
+        if scanner.is_masked() {
+            if let Some(start) = word_start.take() {
+                if let Some(word) = sql.get(start..idx).filter(|word| !word.is_empty()) {
+                    words.push((word.to_ascii_uppercase(), idx));
+                }
+            }
+            continue;
+        }
+        if depth == 0 && (ch.is_ascii_alphanumeric() || ch == '_' || ch == '$') {
+            if word_start.is_none() && (ch.is_ascii_alphabetic() || ch == '_') {
+                word_start = Some(idx);
+            }
+            continue;
+        }
+        if let Some(start) = word_start.take() {
+            if let Some(word) = sql.get(start..idx).filter(|word| !word.is_empty()) {
+                words.push((word.to_ascii_uppercase(), idx));
+            }
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if let Some(start) = word_start {
+        if let Some(word) = sql.get(start..).filter(|word| !word.is_empty()) {
+            words.push((word.to_ascii_uppercase(), sql.len()));
+        }
+    }
+    words
 }
 
 fn starts_with_soft_statement_keyword(sql: &str, options: SqlParsingOptions) -> bool {
@@ -3041,12 +3213,30 @@ fn preprocess_psql_control_commands(sql: &str, profile: SqlDialectProfile) -> (S
 pub fn statement_summary(statement: &str) -> String {
     const MAX_LEN: usize = 120;
 
-    let collapsed = statement.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= MAX_LEN {
-        return collapsed;
+    // Stop at the preview boundary even for a multi-megabyte literal.
+    let mut summary = String::with_capacity(MAX_LEN);
+    let mut space = false;
+    let mut remaining = MAX_LEN;
+    for ch in statement.chars() {
+        if ch.is_whitespace() {
+            space = !summary.is_empty();
+            continue;
+        }
+        if space {
+            summary.push(' ');
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+            space = false;
+        }
+        summary.push(ch);
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
     }
-
-    collapsed.chars().take(MAX_LEN).collect()
+    summary
 }
 
 pub fn prepare_sql_file_statement(
@@ -3532,6 +3722,12 @@ pub fn split_oversized_insert_statement(
     driver_profile: Option<&str>,
     max_statement_bytes: usize,
 ) -> Option<Vec<String>> {
+    // Avoid scanning every value in normal-sized INSERTs just to check
+    // whether splitting is needed. Allow for normalizing "VALUE(" to
+    // " VALUES (" with a trailing semicolon, even without surrounding spaces.
+    if sql.len().saturating_add(4) <= max_statement_bytes {
+        return None;
+    }
     let db_type = db_type?;
     if !is_mysql_compatible_import_target(&db_type, driver_profile) {
         return None;
@@ -3992,12 +4188,18 @@ fn is_mysql_key_toggle_statement(statement: &str) -> bool {
 
 fn is_mysql_lock_table_statement(statement: &str) -> bool {
     let executable = leading_executable_sql(statement);
+    if !starts_with_keyword(executable, "LOCK") && !starts_with_keyword(executable, "UNLOCK") {
+        return false;
+    }
     let upper = executable.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
     upper == "UNLOCK TABLES" || (upper.starts_with("LOCK TABLES ") && upper.ends_with(" WRITE"))
 }
 
 fn is_mysql_session_restore_statement(statement: &str) -> bool {
     let executable = leading_executable_sql_with_options(statement, SqlParsingOptions::mysql_compatible());
+    if !starts_with_keyword(executable, "SET") {
+        return false;
+    }
     let upper = executable.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
     if !upper.starts_with("SET ") {
         return false;
@@ -5534,10 +5736,10 @@ mod tests {
         fuzzy_filter_enabled, fuzzy_like_pattern_with_escape, fuzzy_subsequence_match,
         optimize_sql_file_import_statements, prepare_sql_file_statement, split_oversized_insert_statement,
         split_sql_script, split_sql_statement_ranges_with_options, split_sql_statements_for_database,
-        starts_with_executable_sql_keyword, starts_with_executable_sql_keyword_for_database,
-        starts_with_executable_sql_keyword_sequence, starts_with_oracle_style_routine_body,
-        statement_ranges_for_database, SqlDialectProfile, SqlFileRequest, SqlFileStatementAction, SqlParsingOptions,
-        SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
+        split_statement_range_at_blank_lines, starts_with_executable_sql_keyword,
+        starts_with_executable_sql_keyword_for_database, starts_with_executable_sql_keyword_sequence,
+        starts_with_oracle_style_routine_body, statement_ranges_for_database, SqlDialectProfile, SqlFileRequest,
+        SqlFileStatementAction, SqlParsingOptions, SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
     };
 
     #[test]
@@ -6792,6 +6994,19 @@ END PKG1;"#;
             rejoined.replace(",\n", ","),
             "(1,'a\\'b','x),(y'),(2,'c\\\\d','ef;gh'),(3,'-- no comment','/* nope */'),(4,'多字节','tail')"
         );
+    }
+
+    #[test]
+    fn statement_summary_preserves_unicode_whitespace_and_truncation() {
+        for input in [
+            String::new(),
+            "  SELECT   '表'\t\n FROM t  ".into(),
+            format!("{}  next", "字".repeat(119)),
+            format!("INSERT INTO t VALUES ('{}')", "🙂".repeat(20_000)),
+        ] {
+            let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(super::statement_summary(&input), collapsed.chars().take(120).collect::<String>());
+        }
     }
 
     #[test]
@@ -9154,6 +9369,149 @@ CREATE OR REPLACE VIEW v_users AS SELECT id, name FROM users;";
         let cursor = sql[..sql.find("CREATE VIEW").unwrap()].encode_utf16().count();
 
         assert_eq!(super::find_statement_at_cursor(sql, cursor), "CREATE VIEW v AS SELECT 1");
+    }
+
+    #[test]
+    fn keeps_reported_postgres_upsert_set_together_across_blank_lines() {
+        let sql = "INSERT INTO public.data_test\n VALUES ('1')\n ON CONFLICT (test)\n\n\n   SET test = '2';";
+        let cursor = sql[..sql.find("SET test").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO public.data_test\n VALUES ('1')\n ON CONFLICT (test)\n\n\n   SET test = '2'"
+        );
+    }
+
+    #[test]
+    fn keeps_postgres_do_update_set_together_across_blank_lines() {
+        let sql =
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) DO UPDATE\n\n\nSET name = excluded.name;";
+        let cursor = sql[..sql.find("SET name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_postgres_do_update_set_with_predicate_identifiers_across_blank_lines() {
+        let sql = "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name;";
+        let cursor = sql[..sql.find("SET name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_set_continuation_when_conflict_predicate_ends_with_do_identifier() {
+        // A `DO` line is only a soft statement keyword for HANA script blocks, so in this
+        // splitter the conflict predicate's trailing `do` identifier can only strand a
+        // `SET`/`UPDATE` line (#17212).
+        let set_continuation = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do\n\n\nSET a = 2;";
+        let cursor = set_continuation[..set_continuation.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(set_continuation, cursor, DatabaseType::Postgres),
+            set_continuation.trim_end_matches(';')
+        );
+
+        // A trailing identifier followed by a real `DO` clause keyword still opens the
+        // action clause: `WHERE do` + `DO` + line-start `UPDATE SET ...` stays one statement.
+        let do_update_next_line =
+            "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do DO\n\n\nUPDATE SET a = excluded.a;";
+        let cursor = do_update_next_line[..do_update_next_line.find("UPDATE SET").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(do_update_next_line, cursor, DatabaseType::Postgres),
+            do_update_next_line.trim_end_matches(';')
+        );
+    }
+
+    #[test]
+    fn keeps_set_continuation_when_conflict_predicate_has_set_identifier() {
+        let reported = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = set\n\n\nSET a = 2;";
+        let cursor = reported[..reported.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(reported, cursor, DatabaseType::Postgres),
+            reported.trim_end_matches(';')
+        );
+
+        let predicate = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE set IS TRUE\n\n\nSET a = 2;";
+        let cursor = predicate[..predicate.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(predicate, cursor, DatabaseType::Postgres),
+            predicate.trim_end_matches(';')
+        );
+
+        // A `SET` that already opened its assignment still ends the statement.
+        let split = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) DO UPDATE SET a = excluded.a\n\n\nSET statement_timeout = 0;";
+        let cursor = split[..split.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(split, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+    }
+
+    #[test]
+    fn statement_split_counts_match_the_shared_frontend_parity_fixture() {
+        // `apps/desktop/src/lib/__tests__/sql/sqlStatementRanges.spec.ts` asserts
+        // `executableStatementRanges(...).length` for the same fixture, so a change on
+        // either side cannot drift apart silently. The cases are PostgreSQL-shaped.
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/sql_split_parity.json")).unwrap();
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Postgres);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let sql = case["sql"].as_str().unwrap();
+            let expected = case["statements"].as_u64().unwrap() as usize;
+            let count: usize = split_sql_statement_ranges_with_options(sql, options)
+                .iter()
+                .map(|statement| split_statement_range_at_blank_lines(sql, statement, options).len())
+                .sum();
+            assert_eq!(count, expected, "{name}: {sql}");
+        }
+    }
+
+    #[test]
+    fn splits_the_next_set_statement_after_a_numeric_or_dollar_assignment_target() {
+        // The keyword token scan stops at digits and `$`, while the frontend word scan
+        // accepts `[\w$]*`; `SET col1 = ...` must still open the clause (#17212).
+        let numeric = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET col1 = excluded.col1\n\n\nSET statement_timeout = 0;";
+        let cursor = numeric[..numeric.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(numeric, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+
+        let dollar = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET total$ = excluded.total$\n\n\nSET statement_timeout = 0;";
+        let cursor = dollar[..dollar.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(dollar, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+    }
+
+    #[test]
+    fn keeps_mysql_duplicate_key_update_together_across_blank_lines() {
+        let sql = "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON DUPLICATE KEY\n\n\nUPDATE name = 'A';";
+        let cursor = sql[..sql.find("UPDATE name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Mysql),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON DUPLICATE KEY\n\n\nUPDATE name = 'A'"
+        );
+    }
+
+    #[test]
+    fn still_splits_set_statement_after_postgres_do_nothing_across_blank_lines() {
+        let sql = "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO NOTHING\n\n\nSET statement_timeout = 0;";
+        let cursor = sql[..sql.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
     }
 
     #[test]

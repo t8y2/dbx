@@ -58,7 +58,7 @@ export function isDebugLoggingEnabled(): boolean {
   return safeLocalStorageGet(DEBUG_LOG_ENABLED_KEY) === "1";
 }
 
-// The stored value is the whole entry array, so re-reading it costs a JSON
+// Browser only: the stored value is the whole entry array, so re-reading it costs a JSON
 // parse and rewriting it costs a JSON stringify plus a synchronous
 // localStorage write. Doing that per console call made every click and menu
 // interaction on a large document rewrite a multi-hundred-KB buffer, which is
@@ -89,11 +89,51 @@ function readEntries(): DebugLogEntry[] {
   return cachedEntries;
 }
 
+// Keep append, export and clear ordered even when the native filesystem is slow.
+// Limit pending UTF-16 units so even a fully multibyte batch fits the 2 MiB IPC batch limit.
+const MAX_PENDING_UNITS = 512 * 1024;
+let pendingLines = "";
+let queuedUnits = 0;
+let desktopQueue = Promise.resolve();
+let droppedLogs = false;
+
+function desktopTask<T>(task: () => Promise<T>): Promise<T> {
+  const result = desktopQueue.then(task);
+  desktopQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+function formatEntry(entry: DebugLogEntry) {
+  return `[${entry.timestamp}] [${entry.level.toUpperCase()}] ${entry.message}`;
+}
+
+function flushDesktopEntries() {
+  if (!pendingLines) return;
+  const batch = pendingLines;
+  pendingLines = "";
+  queuedUnits += batch.length;
+  void desktopTask(async () => {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("append_frontend_debug_logs", { batch });
+    } catch {
+      // Never feed logging failures back into the captured console or WebKit.
+      droppedLogs = true;
+    } finally {
+      queuedUnits -= batch.length;
+    }
+  });
+}
+
 function flushEntries() {
   if (pendingFlushTimer !== null) {
     clearTimeout(pendingFlushTimer);
     pendingFlushTimer = null;
   }
+  if (isTauriRuntimeLike()) return flushDesktopEntries();
   const serialized = JSON.stringify(cachedEntries.slice(-MAX_DEBUG_LOG_ENTRIES));
   cachedRawEntries = serialized;
   safeLocalStorageSet(DEBUG_LOG_ENTRIES_KEY, serialized);
@@ -178,12 +218,23 @@ export function formatLocalTimestampForFilename(date = new Date()): string {
 
 export function appendDebugLog(level: DebugLogLevel, ...args: unknown[]) {
   if (!isDebugLoggingEnabled()) return;
-  const entries = readEntries();
-  entries.push({
+  const entry = {
     timestamp: formatLocalTimestamp(),
     level,
     message: formatArgs(args),
-  });
+  };
+  if (isTauriRuntimeLike()) {
+    const line = formatEntry(entry) + "\n";
+    if (queuedUnits + pendingLines.length + line.length > MAX_PENDING_UNITS) {
+      droppedLogs = true;
+      return;
+    }
+    pendingLines += line;
+    scheduleEntriesFlush(level === "error");
+    return;
+  }
+  const entries = readEntries();
+  entries.push(entry);
   if (entries.length > MAX_DEBUG_LOG_ENTRIES) entries.splice(0, entries.length - MAX_DEBUG_LOG_ENTRIES);
   // Errors are the entries most likely to be needed after a crash.
   scheduleEntriesFlush(level === "error");
@@ -239,29 +290,33 @@ export function clearDebugLogs() {
   cachedRawEntries = null;
   cachedEntries = [];
   safeLocalStorageRemove(DEBUG_LOG_ENTRIES_KEY);
+  pendingLines = "";
+  if (isTauriRuntimeLike()) {
+    return desktopTask(async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("clear_frontend_debug_logs");
+      droppedLogs = false;
+    });
+  }
 }
 
 export function getDebugLogText(): string {
   const entries = readEntries();
   const header = [`DBX debug log`, `Exported: ${formatLocalTimestamp()}`, `User agent: ${navigator.userAgent}`, `Platform: ${navigator.platform}`, `Timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone || "unknown"}`, ""];
-  const body = entries.map((entry) => `[${entry.timestamp}] [${entry.level.toUpperCase()}] ${entry.message}`);
+  const body = entries.map(formatEntry);
   return [...header, ...body].join("\n");
 }
 
 export async function downloadDebugLogs() {
-  const text = await getDebugLogBundleText();
-  const filename = `dbx-debug-log-${formatLocalTimestampForFilename()}.txt`;
-  if (typeof window !== "undefined" && isTauriRuntimeLike()) {
-    const [{ save }, { writeTextFile }] = await Promise.all([import("@tauri-apps/plugin-dialog"), import("@tauri-apps/plugin-fs")]);
-    const path = await save({
-      defaultPath: filename,
-      filters: [{ name: "Text", extensions: ["txt", "log"] }],
-    });
-    if (!path) return false;
-    await writeTextFile(path, text);
-    return true;
+  if (isTauriRuntimeLike()) {
+    flushEntries();
+    await desktopQueue;
+    const { invoke } = await import("@tauri-apps/api/core");
+    const footer = await debugLogFooter();
+    return invoke<boolean>("export_frontend_debug_logs", { header: getDebugLogText(), footer });
   }
-
+  const filename = `dbx-debug-log-${formatLocalTimestampForFilename()}.txt`;
+  const text = await getDebugLogBundleText();
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
@@ -274,6 +329,20 @@ export async function downloadDebugLogs() {
 
 export async function getDebugLogBundleText(): Promise<string> {
   const sections = [getDebugLogText()];
+  if (isTauriRuntimeLike()) {
+    flushEntries();
+    const logs = await desktopTask(async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      return invoke<string>("read_frontend_debug_logs");
+    }).catch((error) => `Failed to load frontend logs: ${formatValue(error)}`);
+    if (logs) sections.push(logs);
+  }
+  return sections.join("\n") + (await debugLogFooter());
+}
+
+async function debugLogFooter() {
+  const sections = [""];
+  if (droppedLogs) sections.push("Some frontend debug logs could not be persisted.");
   const nativeLogs = await loadNativeDebugLogs().catch((error) => `Failed to load native logs: ${formatValue(error)}`);
   if (nativeLogs) {
     sections.push(["", "===== Native / Tauri logs =====", nativeLogs].join("\n"));

@@ -4,12 +4,20 @@ import {
   QUERY_EDITOR_FULL_FEATURE_MAX_DOCUMENT_LENGTH,
   QUERY_EDITOR_FULL_FEATURE_MAX_LINE_COUNT,
   QUERY_EDITOR_SYNTAX_PARSE_MAX_DOCUMENT_LENGTH,
+  shouldAnalyzeSqlInBackground,
   shouldParseQueryEditorSyntax,
   shouldUseQueryEditorLargeDocumentMode,
   shouldUseQueryEditorLargeDocumentModeForSize,
 } from "@/lib/editor/queryEditorLargeDocument";
 
 describe("query editor large document policy", () => {
+  it("schedules dense SQL in the background without changing feature availability", () => {
+    expect(shouldAnalyzeSqlInBackground(150_000, 1)).toBe(true);
+    expect(shouldAnalyzeSqlInBackground(20_000, 2000)).toBe(true);
+    expect(shouldAnalyzeSqlInBackground(500, 10)).toBe(false);
+    expect(shouldUseQueryEditorLargeDocumentModeForSize(150_000, 1)).toBe(false);
+  });
+
   it("keeps the default feature set through the configured budget", () => {
     expect(shouldUseQueryEditorLargeDocumentMode("x".repeat(QUERY_EDITOR_FULL_FEATURE_MAX_DOCUMENT_LENGTH))).toBe(false);
   });

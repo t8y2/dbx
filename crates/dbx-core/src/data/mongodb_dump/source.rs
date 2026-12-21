@@ -213,7 +213,7 @@ fn selected(source: &CatalogSource, request: &MongoDatabaseRestoreRequest) -> Re
 }
 
 fn unchanged(source: &CatalogSource, path: &Path) -> Result<(), String> {
-    if source.request.format == MongoDumpFormat::ExtendedJsonDirectory {
+    if source.request.format.is_directory() {
         directory::check_parents(Path::new(&source.request.path), path)?;
     }
     if source.identities.get(path) != Some(&identity(path)?) {
@@ -247,5 +247,42 @@ impl CatalogSource {
         let path = path.unwrap_or_else(|| Path::new(&self.request.path));
         unchanged(self, path)?;
         directory::reader(path, self.request.gzip)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_directory_parent_links_after_preview_in_both_formats() {
+        for (format, filename) in
+            [(MongoDumpFormat::Directory, "items.bson"), (MongoDumpFormat::ExtendedJsonDirectory, "items.ndjson")]
+        {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("backup");
+            let database = root.join("db");
+            std::fs::create_dir_all(&database).unwrap();
+            std::fs::write(database.join(filename), []).unwrap();
+            std::fs::write(database.join("items.metadata.json"), r#"{"collectionName":"items","type":"collection"}"#)
+                .unwrap();
+            let preview = prepare(
+                MongoRestoreSourceRequest { path: root.to_str().unwrap().into(), format, gzip: false },
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+            let source = get(&preview.source_ref).unwrap();
+            assert!(release(&preview.source_ref));
+            assert_eq!(source.entries.len(), 1);
+            source.check_ready(&source.entries).unwrap();
+
+            let moved = temp.path().join("moved");
+            std::fs::rename(&database, &moved).unwrap();
+            std::os::unix::fs::symlink(moved, database).unwrap();
+            let error = source.check_ready(&source.entries).unwrap_err();
+            assert!(error.contains("Dump sources cannot contain links"), "{error}");
+        }
     }
 }

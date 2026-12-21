@@ -9,8 +9,8 @@ pub(super) fn canonical_document(document: Document) -> Result<Value, String> {
     document
         .into_iter()
         .map(|(key, value)| {
-            // These keys are type wrappers to an Extended JSON decoder, even
-            // when they appear in a literal BSON subdocument.
+            // Reject literal fields that the JSON or Extended JSON decoder
+            // interprets as type wrappers.
             if matches!(
                 key.as_str(),
                 "$oid"
@@ -29,6 +29,7 @@ pub(super) fn canonical_document(document: Document) -> Result<Value, String> {
                     | "$maxKey"
                     | "$dbPointer"
                     | "$undefined"
+                    | "$serde_json::private::Number"
             ) {
                 return Err(format!("Literal field {key} is ambiguous in Extended JSON; use a BSON backup"));
             }
@@ -174,9 +175,13 @@ mod tests {
 
     #[test]
     fn rejects_literal_wrapper_keys_instead_of_reinterpreting_them() {
-        let document = bson::doc! { "nested": [{ "$numberLong": "1" }] };
-        let error = canonical_document(document).unwrap_err();
-        assert!(error.contains("Literal field $numberLong is ambiguous"), "{error}");
+        for key in ["$numberLong", "$serde_json::private::Number"] {
+            let mut literal = Document::new();
+            literal.insert(key, "42");
+            let document = bson::doc! { "nested": [literal] };
+            let error = canonical_document(document).unwrap_err();
+            assert!(error.contains(&format!("Literal field {key} is ambiguous")), "{error}");
+        }
     }
 
     #[test]

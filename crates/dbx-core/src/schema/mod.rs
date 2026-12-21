@@ -29,6 +29,9 @@ mod postgres_view_comments;
 pub(crate) use postgres_view_comments::enrich_postgres_view_ddl_with_comments;
 mod mongodb_columns;
 mod oracle_ddl_indexes;
+mod oracle_metadata_sessions;
+pub(crate) use oracle_metadata_sessions::OracleMetadataSessions;
+use oracle_metadata_sessions::TableReadSession;
 pub mod oracle_routines;
 mod oracle_table_triggers;
 mod oracle_triggers;
@@ -78,7 +81,17 @@ struct EphemeralAgentMetadataSession {
 impl EphemeralAgentMetadataSession {
     async fn open(state: &AppState, connection_id: &str, database: Option<&str>, task_kind: &str) -> Self {
         let db_config = connection_config(state, connection_id).await;
-        let client_session_id = ephemeral_agent_metadata_session_id(db_config.as_ref(), task_kind);
+        Self::for_config(state, connection_id, database, task_kind, db_config.as_ref()).await
+    }
+
+    async fn for_config(
+        state: &AppState,
+        connection_id: &str,
+        database: Option<&str>,
+        task_kind: &str,
+        config: Option<&ConnectionConfig>,
+    ) -> Self {
+        let client_session_id = ephemeral_agent_metadata_session_id(config, task_kind);
         let cleanup_guard = match client_session_id.as_deref() {
             Some(client_session_id) => {
                 state.metadata_session_pool_cleanup_guard(connection_id, database, client_session_id).await
@@ -1181,7 +1194,7 @@ async fn list_tables_core_impl(
             return Ok(vec![]);
         }
     }
-    let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "tables").await;
+    let metadata_session = TableReadSession::open(state, connection_id, database, "tables").await?;
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
@@ -1205,7 +1218,7 @@ async fn list_tables_core_impl(
         },
     )
     .await;
-    metadata_session.finish(state, connection_id, Some(database)).await;
+    metadata_session.finish(state, connection_id, database, result.is_ok()).await;
     result
 }
 
@@ -2446,31 +2459,48 @@ fn unique_oracle_comment_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<
 }
 
 fn apply_table_comments(tables: &mut [db::TableInfo], comments: &HashMap<String, String>) {
+    let mut lookup = table_comment_lookup(comments);
     for table in tables {
         if !comment_is_blank(&table.comment) {
             continue;
         }
-        if let Some(comment) = oracle_comment_for_name(comments, &table.name) {
+        if let Some(comment) = lookup(&table.name) {
             table.comment = Some(comment.clone());
         }
     }
 }
 
 fn apply_oracle_object_table_comments(objects: &mut [db::ObjectInfo], comments: &HashMap<String, String>) {
+    let mut lookup = table_comment_lookup(comments);
     for object in objects {
         if !comment_is_blank(&object.comment) {
             continue;
         }
-        if let Some(comment) = oracle_comment_for_name(comments, &object.name) {
+        if let Some(comment) = lookup(&object.name) {
             object.comment = Some(comment.clone());
         }
     }
 }
 
-fn oracle_comment_for_name<'a>(comments: &'a HashMap<String, String>, name: &str) -> Option<&'a String> {
-    comments
-        .get(name)
-        .or_else(|| comments.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value))
+fn table_comment_lookup<'a>(comments: &'a HashMap<String, String>) -> impl FnMut(&str) -> Option<&'a String> {
+    let mut folded = None;
+    move |name| {
+        if comments.is_empty() {
+            return None;
+        }
+        comments.get(name).or_else(|| {
+            // Missing comments are common. Build the ASCII fallback once per
+            // result, retaining the first match in the original iteration order.
+            let index = folded.get_or_insert_with(|| {
+                let mut index = HashMap::with_capacity(comments.len());
+                for (key, value) in comments {
+                    index.entry(key.to_ascii_lowercase()).or_insert(value);
+                }
+                index
+            });
+            index.get(&name.to_ascii_lowercase()).copied()
+        })
+    }
 }
 
 async fn oracle_table_comments_for_names(
@@ -8394,6 +8424,22 @@ done
     }
 
     #[test]
+    fn oracle_table_comment_lookup_preserves_exact_names_and_ascii_fallback() {
+        let comments = HashMap::from([
+            ("Mixed".to_string(), "quoted".to_string()),
+            ("MIXED".to_string(), "plain".to_string()),
+            ("Ä".to_string(), "non-ascii".to_string()),
+        ]);
+        let mut lookup = super::table_comment_lookup(&comments);
+        for name in ["missing", "mixed", "Mixed", "MIXED", "ä", "Ä", "missing"] {
+            let expected = comments.get(name).or_else(|| {
+                comments.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, comment)| comment)
+            });
+            assert_eq!(lookup(name), expected);
+        }
+    }
+
+    #[test]
     fn apply_table_comments_only_fills_missing_table_comments() {
         let mut tables = vec![
             super::db::TableInfo {
@@ -10184,8 +10230,7 @@ pub async fn get_columns_core_for_session_in_context(
         return Box::pin(mongodb_columns::get_columns(state, connection_id, database, table)).await;
     }
     if client_session_id.is_none() {
-        let metadata_session =
-            EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "columns").await;
+        let metadata_session = TableReadSession::open(state, connection_id, database, "columns").await?;
         if metadata_session.client_session_id().is_some() {
             let result = get_columns_core_for_session_inner_in_context(
                 state,
@@ -10198,7 +10243,7 @@ pub async fn get_columns_core_for_session_in_context(
                 current_schema,
             )
             .await;
-            metadata_session.finish(state, connection_id, Some(database)).await;
+            metadata_session.finish(state, connection_id, database, result.is_ok()).await;
             return result;
         }
     }
@@ -10751,7 +10796,7 @@ pub async fn list_indexes_core(
     if crate::sql_dialect::parse_sqlserver_linked_schema_ref(schema).is_some() {
         return Ok(vec![]);
     }
-    let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "indexes").await;
+    let metadata_session = TableReadSession::open(state, connection_id, database, "indexes").await?;
     let result = list_indexes_core_for_session(
         state,
         connection_id,
@@ -10761,7 +10806,7 @@ pub async fn list_indexes_core(
         metadata_session.client_session_id(),
     )
     .await;
-    metadata_session.finish(state, connection_id, Some(database)).await;
+    metadata_session.finish(state, connection_id, database, result.is_ok()).await;
     result
 }
 
@@ -12798,7 +12843,7 @@ fn is_opengauss_family_config(config: &ConnectionConfig) -> bool {
         || matches!(config.driver_profile.as_deref(), Some("opengauss" | "gaussdb"))
 }
 
-fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
+pub(crate) fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Postgres && matches!(config.driver_profile.as_deref(), None | Some("postgres"))
 }
 
@@ -17541,8 +17586,7 @@ mod ddl_tests {
         }
     }
 
-    // Exercise the same tree renderer used by pg_ddl_with_partitions / View DDL,
-    // including its intentionally absent full constraint definitions.
+    // Exercise the batched tree renderer used by pg_ddl_with_partitions / View DDL.
     fn postgres_render_test_tree(
         nodes: &[db::postgres::PostgresPartitionTreeNode],
         columns: &HashMap<i64, Vec<db::ColumnInfo>>,
@@ -17569,6 +17613,26 @@ mod ddl_tests {
             &mut ddl,
         );
         ddl
+    }
+
+    #[test]
+    fn postgres_partition_tree_ddl_preserves_unique_constraint_without_duplicating_its_index() {
+        let mut index = postgres_primary_index(&["tenant", "login"]);
+        index.is_primary = false;
+        index.name = "uq_login".to_string();
+        let mut local = db::postgres::PostgresTablePartitionLocalObjects::default();
+        local.unique_constraints.insert(index.name.clone());
+        local
+            .unique_constraint_definitions
+            .insert(index.name.clone(), "UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED".to_string());
+        let ddl = postgres_render_test_tree(
+            &[postgres_ddl_tree_node(1, "accounts")],
+            &HashMap::from([(1, vec![column("tenant", "integer"), column("login", "text")])]),
+            &HashMap::from([(1, vec![index])]),
+            &HashMap::from([(1, local)]),
+        );
+        assert!(ddl.contains(r#"CONSTRAINT "uq_login" UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED"#), "{ddl}");
+        assert_eq!(ddl.matches("uq_login").count(), 1, "{ddl}");
     }
 
     #[test]
@@ -19469,7 +19533,10 @@ macro_rules! postgres_metadata_batch {
     // reject one facet with an opaque message (`db error`), and an unlabeled batch
     // gives the user nothing to act on.
     ($pool:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
-        if postgres_pool_serves_one_request_at_a_time($pool) {
+        postgres_metadata_batch!(@limited $pool, false, $(($facet, $call)),+)
+    }};
+    (@limited $pool:expr, $serial:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
+        if $serial || postgres_pool_serves_one_request_at_a_time($pool) {
             Ok(($(
                 $call.await.map_err(|error| format!("{}: {error}", $facet))?,
             )+))
@@ -19487,6 +19554,8 @@ macro_rules! postgres_metadata_batch {
         }
     }};
 }
+
+pub mod metadata_batch;
 
 /// DDL for a single relation. Callers that already iterate a relation set
 /// themselves (database export, table transfer) must use this rather than
@@ -20863,6 +20932,14 @@ fn render_postgres_table_ddl_with_constraints_and_partition_info(
                     constraint.definition.trim()
                 ));
             }
+        }
+    }
+    // View DDL reads local definitions in the partition-tree batch instead of
+    // fetching the full constraint list for each relation. This also covers
+    // ordinary tables, which are represented by a single tree node.
+    if unique_constraints.is_empty() {
+        for (name, definition) in &partition_local_objects.unique_constraint_definitions {
+            definition_lines.push(format!("  CONSTRAINT {} {}", pg_ident(name), definition.trim()));
         }
     }
     for constraint in unique_constraints {

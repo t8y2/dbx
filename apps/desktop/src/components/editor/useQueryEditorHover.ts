@@ -1,7 +1,8 @@
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
-import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, ddlQuoteFoldingDialectFor, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
@@ -238,6 +239,14 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         let sqlContent: string | undefined;
         let tableComment = tableCompletionComment(table);
         const formatDialect = props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType);
+        // Kingbase compatibility modes fold identifiers like their mode dialect;
+        // quote stripping must follow that folding (#17260), even when the
+        // caller passed a formatting dialect derived from the physical type.
+        const quoteFoldingDialect = ddlQuoteFoldingDialectFor({
+          connection: props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined,
+          formatDialect: props.formatDialect,
+          databaseType: props.databaseType,
+        });
         let metadataLoadFailed = false;
 
         // The persisted display DDL is canonical across the full-page and hover
@@ -254,7 +263,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             const isViewObject = objectMetadataRequest.objectType === "VIEW" || objectMetadataRequest.objectType === "MATERIALIZED_VIEW";
             const formatted = isViewObject ? await formatSqlForDisplay(rawDdl, formatDialect, settingsStore.editorSettings.sqlFormatter) : reformatHoverDdl(rawDdl, quoteQualifiedName(hoverQualifiedName));
             const unqualified = applyDdlDatabaseQualifier(formatted, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, props.catalog);
-            sqlContent = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, formatDialect);
+            sqlContent = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, quoteFoldingDialect);
           }
         } catch (error) {
           if (separateIndexes) metadataLoadFailed = true;
@@ -268,8 +277,8 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           let fullIndexes: IndexInfo[] = [];
           try {
             const [columnsResult, indexesResult] = await Promise.all([
-              loadObjectMetadataFacet(objectMetadataRequest, "columns", () => api.getColumns(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)),
-              loadObjectMetadataFacet(objectMetadataRequest, "indexes", () => api.listIndexes(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)).catch(() => ({ value: [] as IndexInfo[], cacheStatus: "remote" as const })),
+              loadObjectMetadataFacet(objectMetadataRequest, "columns", () => tableReads.getColumns(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)),
+              loadObjectMetadataFacet(objectMetadataRequest, "indexes", () => tableReads.listIndexes(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)).catch(() => ({ value: [] as IndexInfo[], cacheStatus: "remote" as const })),
             ]);
             fullColumns = columnsResult.value;
             fullIndexes = indexesResult.value;
@@ -288,7 +297,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           if (fullColumns.length > 0) {
             sqlContent = buildHoverTableSql(quoteQualifiedName(hoverQualifiedName), fullColumns, fullIndexes, tableComment);
             sqlContent = applyDdlDatabaseQualifier(sqlContent, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, props.catalog);
-            if (!settingsStore.editorSettings.generateSqlQuoteIdentifiers) sqlContent = omitDdlIdentifierQuotes(sqlContent, formatDialect);
+            if (!settingsStore.editorSettings.generateSqlQuoteIdentifiers) sqlContent = omitDdlIdentifierQuotes(sqlContent, quoteFoldingDialect);
             metadataLoadFailed = false;
           }
         }

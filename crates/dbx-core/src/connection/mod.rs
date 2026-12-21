@@ -562,7 +562,9 @@ impl ConnectionLifecycleSnapshot {
     }
 }
 
+#[derive(Default)]
 struct ConnectionLifecycle {
+    oracle_metadata: Option<Arc<crate::schema::OracleMetadataSessions>>,
     generation: u64,
     cancellation: CancellationToken,
 }
@@ -1038,7 +1040,7 @@ pub(crate) fn uses_metadata_gate(db_type: DatabaseType) -> bool {
 /// while useful work was still making progress. Honor the configured connect
 /// timeout (already clamped to 1-300 s by `effective_connect_timeout_secs`)
 /// without going below the old 5 s floor, so fast links keep today's behavior.
-fn metadata_pool_acquire_timeout(config: Option<&ConnectionConfig>) -> Duration {
+pub(crate) fn metadata_pool_acquire_timeout(config: Option<&ConnectionConfig>) -> Duration {
     let configured = config.map(ConnectionConfig::effective_connect_timeout_secs);
     Duration::from_secs(
         configured
@@ -1974,11 +1976,18 @@ impl AppState {
         Ok(semaphore)
     }
 
+    pub(crate) fn oracle_metadata_sessions(
+        &self,
+        id: &str,
+    ) -> (Arc<crate::schema::OracleMetadataSessions>, CancellationToken) {
+        let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        let lifecycle = lifecycles.entry(id.to_string()).or_default();
+        (lifecycle.oracle_metadata.get_or_insert_with(Default::default).clone(), lifecycle.cancellation.clone())
+    }
+
     pub fn connection_lifecycle_snapshot(&self, connection_id: &str) -> ConnectionLifecycleSnapshot {
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-        let lifecycle = lifecycles
-            .entry(connection_id.to_string())
-            .or_insert_with(|| ConnectionLifecycle { generation: 0, cancellation: CancellationToken::new() });
+        let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
         ConnectionLifecycleSnapshot { generation: lifecycle.generation, cancellation: lifecycle.cancellation.clone() }
     }
 
@@ -1991,9 +2000,8 @@ impl AppState {
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-            let lifecycle = lifecycles
-                .entry(connection_id.to_string())
-                .or_insert_with(|| ConnectionLifecycle { generation: 0, cancellation: CancellationToken::new() });
+            let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
+            lifecycle.oracle_metadata = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
             previous
@@ -2007,6 +2015,7 @@ impl AppState {
             lifecycles
                 .values_mut()
                 .map(|lifecycle| {
+                    lifecycle.oracle_metadata = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
                 })
@@ -4659,13 +4668,11 @@ impl AppState {
                 // reconnect fast-path caching only applies to durable connection ids;
                 // drain_connection_pools no longer drops MQ adapters (reconnect reuse).
                 if connection_id.starts_with(crate::runtime_config::TEST_PROBE_ID_PREFIX) {
-                    let adapter = self.mq_registry.build_transient_config(mqc, agent_launch).await?;
-                    adapter.test_connection().await?;
+                    self.mq_registry.test_transient_config(mqc, agent_launch).await?;
                     if let Err(err) = self.ensure_current_connection_attempt(connection_id, connection_attempt).await {
                         self.reset_connection_transport_if_current(connection_id, &transport_stamp).await;
                         return Err(err);
                     }
-                    // adapter drops here and kills agent-backed processes (RocketMQ/Kafka/RabbitMQ).
                     PoolKind::MessageQueue
                 } else {
                     let build = match self.mq_registry.get_or_build_config(connection_id, mqc, agent_launch).await {

@@ -1953,6 +1953,16 @@ pub fn generate_rollback_sync_sql_with_missing(
     schema: Option<&str>,
     cascade_delete: bool,
 ) -> (String, Vec<MissingRollbackObject>) {
+    generate_rollback_sync_sql_with_qualifier(rollback_graph, db_type, schema, cascade_delete, false)
+}
+
+fn generate_rollback_sync_sql_with_qualifier(
+    rollback_graph: &RollbackGraph,
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    cascade_delete: bool,
+    qualify_unqualified: bool,
+) -> (String, Vec<MissingRollbackObject>) {
     let rollback_diffs: Vec<TableDiff> = rollback_graph.rollback_nodes.iter().map(|n| n.table_diff.clone()).collect();
     generate_schema_sync_sql_inner(
         &rollback_diffs,
@@ -1966,6 +1976,7 @@ pub fn generate_rollback_sync_sql_with_missing(
         None,
         &[],
         true,
+        qualify_unqualified,
     )
 }
 
@@ -2567,6 +2578,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
             options.source_dialect,
             &options.field_mappings,
             options.compare_charset,
+            false,
         );
         if !sync_sql.is_empty() {
             diff.sync_sql = Some(sync_sql);
@@ -2585,6 +2597,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
         options.source_dialect,
         &options.field_mappings,
         options.compare_charset,
+        false,
     );
     if let Some(context) = &options.oracle_routines {
         for diff in &function_diffs {
@@ -4898,6 +4911,43 @@ fn column_def_with_charset(
     definition
 }
 
+/// Engines whose schema-diff `target_schema` is the selected database name.
+/// For these engines that qualifier is optional: the connection already points
+/// at the database, and "Include database name in generated SQL" decides
+/// whether deploy SQL repeats it.
+fn schema_diff_uses_optional_database_qualifier(db_type: DatabaseType) -> bool {
+    matches!(
+        db_type,
+        DatabaseType::Mysql
+            | DatabaseType::Doris
+            | DatabaseType::StarRocks
+            | DatabaseType::Goldendb
+            | DatabaseType::Sundb
+            | DatabaseType::Databend
+            | DatabaseType::Gbase
+    )
+}
+
+/// `None` keeps the historical schema-diff SQL, where a supplied MySQL-like
+/// database name still qualifies generated `ALTER`/`DROP` statements.
+/// `Some(false)` drops that optional database qualifier. `Some(true)` keeps it
+/// and also writes it onto native `CREATE` DDL that arrived unqualified.
+fn schema_sync_emit_schema(
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    include_database_name: Option<bool>,
+) -> Option<&str> {
+    if include_database_name == Some(false) && schema_diff_uses_optional_database_qualifier(db_type) {
+        None
+    } else {
+        schema
+    }
+}
+
+fn schema_sync_qualifies_unqualified_ddl(db_type: DatabaseType, include_database_name: Option<bool>) -> bool {
+    include_database_name == Some(true) && schema_diff_uses_optional_database_qualifier(db_type)
+}
+
 fn qualified_name(name: &str, db_type: DatabaseType, schema: Option<&str>) -> String {
     let schema = schema
         .map(str::trim)
@@ -4951,14 +5001,24 @@ fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 /// unqualified name (e.g. MySQL DDL relying on the connection's current
 /// database) is left untouched, since it already resolves correctly wherever
 /// the sync script runs.
-fn rewrite_ddl_header_qualifier(ddl: &str, header_keywords: &[&str], schema: Option<&str>, qualified: &str) -> String {
+fn rewrite_ddl_header_qualifier(
+    ddl: &str,
+    header_keywords: &[&str],
+    schema: Option<&str>,
+    qualified: &str,
+    qualify_unqualified: bool,
+) -> String {
     let Some((ident_start, parsed)) = parse_ddl_header_name(ddl, header_keywords) else {
         return ddl.to_string();
     };
     let Some((schema_start, schema_end)) = parsed.schema_span else {
         // Unqualified name (e.g. MySQL DDL relying on the connection's
         // current database) already resolves correctly wherever the sync
-        // script runs — leave it untouched.
+        // script runs — leave it untouched unless the caller asked to write
+        // the optional database qualifier.
+        if qualify_unqualified && schema.map(str::trim).is_some_and(|schema| !schema.is_empty()) {
+            return format!("{}{}{}", &ddl[..ident_start], qualified, &ddl[parsed.end..]);
+        }
         return ddl.to_string();
     };
     let embedded_schema = strip_identifier_quotes(&ddl[schema_start..schema_end]);
@@ -4996,7 +5056,7 @@ fn rewrite_oracle_native_table_ddl(ddl: &str, schema: Option<&str>, qualified: &
     let source_schema = parse_ddl_header_name(ddl, TABLE_DDL_HEADER_KEYWORDS)
         .and_then(|(_, parsed)| parsed.schema_span)
         .map(|(start, end)| strip_identifier_quotes(&ddl[start..end]));
-    let rewritten = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, qualified);
+    let rewritten = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, qualified, false);
     let target_schema = schema.map(str::trim).filter(|schema| !schema.is_empty());
     match (source_schema, target_schema) {
         (Some(source), Some(target)) if source != target => {
@@ -6801,6 +6861,7 @@ pub fn generate_schema_sync_sql(
         source_dialect,
         field_mappings,
         true,
+        false,
     )
     .0
 }
@@ -6892,6 +6953,7 @@ pub fn generate_schema_sync_sql_plan_with_oracle_ddl(
         ignore_foreign_key_checks,
         oracle_ddl,
         true,
+        None,
     )
 }
 
@@ -6912,7 +6974,12 @@ pub fn generate_schema_sync_sql_plan_with_charset(
     ignore_foreign_key_checks: bool,
     oracle_ddl: Option<&OracleSchemaSyncDdlSources>,
     compare_charset: bool,
+    include_database_name: Option<bool>,
 ) -> SchemaSyncSqlPlan {
+    // Comparison still receives the target database as `schema` so foreign keys
+    // can be remapped. Only the emitted SQL follows the database-name preference.
+    let emit_schema = schema_sync_emit_schema(db_type, schema, include_database_name);
+    let qualify_unqualified = schema_sync_qualifies_unqualified_ddl(db_type, include_database_name);
     let (sync_sql, forward_issues) = generate_schema_sync_sql_inner_with_oracle_ddl(
         diffs,
         function_diffs,
@@ -6920,13 +6987,14 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         rule_diffs,
         owner_diffs,
         db_type,
-        schema,
+        emit_schema,
         cascade_delete,
         source_dialect,
         field_mappings,
         oracle_ddl.map(|sources| sources.forward.as_slice()),
         oracle_ddl.map_or(&[], |sources| sources.table_mappings.as_slice()),
         compare_charset,
+        qualify_unqualified,
     );
     let sync_sql =
         if ignore_foreign_key_checks { wrap_script_with_foreign_key_checks(&sync_sql, db_type) } else { sync_sql };
@@ -6944,16 +7012,23 @@ pub fn generate_schema_sync_sql_plan_with_charset(
                 &[],
                 &[],
                 db_type,
-                schema,
+                emit_schema,
                 cascade_delete,
                 None,
                 &[],
                 Some(&sources.rollback),
                 &[],
                 true,
+                qualify_unqualified,
             )
         } else {
-            generate_rollback_sync_sql_with_missing(&rollback_graph, db_type, schema, cascade_delete)
+            generate_rollback_sync_sql_with_qualifier(
+                &rollback_graph,
+                db_type,
+                emit_schema,
+                cascade_delete,
+                qualify_unqualified,
+            )
         };
         let sql = if ignore_foreign_key_checks { wrap_script_with_foreign_key_checks(&sql, db_type) } else { sql };
         (Some(sql), missing)
@@ -7159,6 +7234,7 @@ fn generate_schema_sync_sql_inner(
     source_dialect: Option<DialectKind>,
     field_mappings: &[FieldMapping],
     compare_charset: bool,
+    qualify_unqualified: bool,
 ) -> (String, Vec<MissingRollbackObject>) {
     generate_schema_sync_sql_inner_with_oracle_ddl(
         diffs,
@@ -7174,6 +7250,7 @@ fn generate_schema_sync_sql_inner(
         None,
         &[],
         compare_charset,
+        qualify_unqualified,
     )
 }
 
@@ -7192,6 +7269,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     oracle_ddl: Option<&[OracleSchemaSyncTableDdl]>,
     table_mappings: &[SchemaDiffTableMapping],
     compare_charset: bool,
+    qualify_unqualified: bool,
 ) -> (String, Vec<MissingRollbackObject>) {
     let mut lines = Vec::new();
     let mut deferred_oracle_foreign_keys = Vec::new();
@@ -7230,7 +7308,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if diff.diff_type == "added" && diff.object_type.as_deref() == Some("view") {
             if let Some(ddl) = &diff.ddl {
                 if is_same_dialect || source_dialect.is_none() {
-                    let ddl = rewrite_ddl_header_qualifier(ddl, VIEW_DDL_HEADER_KEYWORDS, schema, &table);
+                    let ddl = rewrite_ddl_header_qualifier(
+                        ddl,
+                        VIEW_DDL_HEADER_KEYWORDS,
+                        schema,
+                        &table,
+                        qualify_unqualified,
+                    );
                     lines.push(format!("-- Create view: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
                     lines.push(String::new());
@@ -7321,7 +7405,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     // rollback re-runs against, so the rewrite below is normally a
                     // no-op — kept for symmetry with the other native-DDL
                     // passthrough sites in case that invariant ever changes.
-                    let ddl = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, &table);
+                    let ddl = rewrite_ddl_header_qualifier(
+                        ddl,
+                        TABLE_DDL_HEADER_KEYWORDS,
+                        schema,
+                        &table,
+                        qualify_unqualified,
+                    );
                     lines.push(format!("-- Recreate table from native target DDL: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end_matches(';')));
                     lines.push(String::new());
@@ -7337,7 +7427,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     let ddl = if db_type == DatabaseType::Oracle {
                         rewrite_oracle_native_table_ddl(ddl, schema, &table)
                     } else {
-                        rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, &table)
+                        rewrite_ddl_header_qualifier(
+                            ddl,
+                            TABLE_DDL_HEADER_KEYWORDS,
+                            schema,
+                            &table,
+                            qualify_unqualified,
+                        )
                     };
                     lines.push(format!("-- Create {}: {}", diff.object_type.as_deref().unwrap_or("table"), diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
@@ -8280,6 +8376,7 @@ mod tests {
             false,
             None,
             enabled,
+            None,
         )
     }
 
@@ -8363,6 +8460,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
             );
             assert!(
                 plan.sync_sql.contains("varchar(128) CHARACTER SET `latin1` COLLATE `latin1_swedish_ci`"),
@@ -11940,6 +12038,171 @@ mod tests {
         );
 
         assert!(sql.contains("CREATE TABLE `orders`"), "{sql}");
+    }
+
+    fn mysql_include_database_name_diffs() -> Vec<TableDiff> {
+        vec![
+            TableDiff {
+                diff_type: "added".to_string(),
+                object_type: Some("table".to_string()),
+                name: "t_only_src".to_string(),
+                ddl: Some("CREATE TABLE `t_only_src` (\n  `id` int NOT NULL\n)".to_string()),
+                ..TableDiff::default()
+            },
+            TableDiff {
+                diff_type: "modified".to_string(),
+                name: "t_changed".to_string(),
+                columns: Some(vec![ColumnDiff {
+                    diff_type: "added".to_string(),
+                    name: "extra_col".to_string(),
+                    source: Some(column("extra_col", "int", None)),
+                    target: None,
+                    changes: Vec::new(),
+                    add_position: None,
+                }]),
+                ..TableDiff::default()
+            },
+        ]
+    }
+
+    fn mysql_include_database_name_sql(include_database_name: Option<bool>) -> String {
+        generate_schema_sync_sql_plan_with_charset(
+            &mysql_include_database_name_diffs(),
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            Some("dbx_tgt"),
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            include_database_name,
+        )
+        .sync_sql
+    }
+
+    #[test]
+    fn mysql_schema_sync_sql_omits_database_name_when_preference_is_off() {
+        let sql = mysql_include_database_name_sql(Some(false));
+        assert!(sql.contains("CREATE TABLE `t_only_src`"), "{sql}");
+        assert!(sql.contains("ALTER TABLE `t_changed`"), "{sql}");
+        assert!(!sql.contains("`dbx_tgt`.`t_only_src`"), "{sql}");
+        assert!(!sql.contains("`dbx_tgt`.`t_changed`"), "{sql}");
+    }
+
+    #[test]
+    fn mysql_schema_sync_sql_qualifies_create_and_alter_when_preference_is_on() {
+        let sql = mysql_include_database_name_sql(Some(true));
+        assert!(sql.contains("CREATE TABLE `dbx_tgt`.`t_only_src`"), "{sql}");
+        assert!(sql.contains("ALTER TABLE `dbx_tgt`.`t_changed`"), "{sql}");
+    }
+
+    #[test]
+    fn postgres_schema_sync_sql_keeps_schema_when_database_name_preference_is_off() {
+        let diffs = vec![TableDiff {
+            diff_type: "modified".to_string(),
+            name: "t_changed".to_string(),
+            columns: Some(vec![ColumnDiff {
+                diff_type: "added".to_string(),
+                name: "extra_col".to_string(),
+                source: Some(column("extra_col", "integer", None)),
+                target: None,
+                changes: Vec::new(),
+                add_position: None,
+            }]),
+            ..TableDiff::default()
+        }];
+        let sql = generate_schema_sync_sql_plan_with_charset(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some(false),
+        )
+        .sync_sql;
+        assert!(sql.contains("ALTER TABLE \"public\".\"t_changed\""), "{sql}");
+    }
+
+    #[test]
+    fn mysql_schema_sync_sql_keeps_cross_database_reference_when_preference_is_off() {
+        let diffs = vec![TableDiff {
+            diff_type: "added".to_string(),
+            object_type: Some("table".to_string()),
+            name: "orders".to_string(),
+            columns: Some(vec![
+                ColumnDiff {
+                    diff_type: "added".to_string(),
+                    name: "id".to_string(),
+                    source: Some(column("id", "int", None)),
+                    target: None,
+                    changes: Vec::new(),
+                    add_position: None,
+                },
+                ColumnDiff {
+                    diff_type: "added".to_string(),
+                    name: "region_id".to_string(),
+                    source: Some(column("region_id", "int", None)),
+                    target: None,
+                    changes: Vec::new(),
+                    add_position: None,
+                },
+            ]),
+            foreign_keys: Some(vec![ForeignKeyDiff {
+                diff_type: "added".to_string(),
+                name: "orders_region_fk".to_string(),
+                source: Some(
+                    ForeignKeyInfo {
+                        name: "orders_region_fk".into(),
+                        column: "region_id".into(),
+                        ref_schema: Some("shared_lookup_db".into()),
+                        ref_table: "external_lookup".into(),
+                        ref_column: "id".into(),
+                        on_update: None,
+                        on_delete: None,
+                    }
+                    .into(),
+                ),
+                target: None,
+                changes: Vec::new(),
+            }]),
+            ..TableDiff::default()
+        }];
+        let sql = generate_schema_sync_sql_plan_with_charset(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            Some("dbx_tgt"),
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some(false),
+        )
+        .sync_sql;
+        assert!(sql.contains("CREATE TABLE `orders`"), "{sql}");
+        assert!(!sql.contains("`dbx_tgt`.`orders`"), "{sql}");
+        assert!(sql.contains("REFERENCES `shared_lookup_db`.`external_lookup`"), "{sql}");
     }
 
     #[test]

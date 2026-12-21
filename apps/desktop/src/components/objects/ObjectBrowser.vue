@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import { MYSQL_CHARACTER_SETS_SQL, MYSQL_COLLATIONS_SQL, mysqlTableCharsetChangeSql, mysqlTableCharsetFromCollation, mysqlTableCollationBelongsToCharset } from "@/lib/table/mysqlTableCollation";
@@ -19,7 +20,7 @@ import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
-import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
+import { computed, createApp, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
 import {
@@ -126,7 +127,16 @@ import type {
 } from "@/types/database";
 import { isSchemaAware, supportsTableVacuum, supportsTransfer } from "@/lib/database/databaseCapabilities";
 import { supportsAiAssistantContext, supportsDataDictionary, supportsSchemaDiagram, supportsTableImport, supportsTableStructureEditing, supportsTableTruncate } from "@/lib/database/databaseFeatureSupport";
-import { codeMirrorSqlDialect, connectionObjectTreeNodeSchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import {
+  codeMirrorSqlDialect,
+  connectionObjectTreeNodeSchema,
+  connectionTableSqlSchema,
+  connectionUsesDatabaseObjectTreeMode,
+  effectiveDatabaseTypeForConnection,
+  objectListSchemaForConnection,
+  quoteFoldingDatabaseTypeForConnection,
+  tableStructureDatabaseTypeForConnection,
+} from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities, type TableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { findTableStatistics } from "@/lib/dataGrid/tableInfoOverview";
@@ -208,6 +218,9 @@ import {
 } from "@/lib/table/tableClipboard";
 import { buildSingleDdlExportFileContent } from "@/lib/export/ddlExport";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
+import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
@@ -572,6 +585,9 @@ const sidePanelGuard = createSidePanelRequestGuard();
 const sidePanelRef = ref<InstanceType<typeof CustomTypeInfoPanel> | null>(null);
 const tableMetadataCapabilities = computed<TableMetadataCapabilities>(() => getTableMetadataCapabilities(effectiveDatabaseType.value, { connectionType: props.connection.db_type, exactIdentity: sidePanelRow.value?.type === "INDEX" }));
 const effectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(props.connection) ?? props.connection.db_type);
+// Kingbase compatibility modes fold identifiers like their mode dialect;
+// DDL quote stripping must follow that folding (#17260).
+const ddlQuoteFoldingDialect = computed<SqlFormatDialect>(() => sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(props.connection) ?? effectiveDatabaseType.value));
 const sourceSection = ref<ObjectDetailsSection>("source");
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const propertyFocus = ref<NonNullable<QueryTab["objectPropertiesRequest"]>["focusObject"]>();
@@ -2211,7 +2227,7 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
     const formatDialect = sqlFormatDialectForDbType(effectiveDatabaseType.value);
     const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, effectiveDatabaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
-    rawTableDdlContent.value = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, formatDialect);
+    rawTableDdlContent.value = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, ddlQuoteFoldingDialect.value);
     loadedSuccessfully = true;
   } catch (e: any) {
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
@@ -4676,7 +4692,7 @@ async function exportTableData(
         if (native && task) task.canCancel = false;
         if (format === "json") await read(() => api.exportQueryResultJson(filePath, result.columns, result.rows));
         else if (format === "csv") {
-          await read(() => api.exportQueryResultCsv(filePath, result.columns, result.rows, settings.csvQuoteMode, csvNullLiteralForMode(settings.csvNullMode), settings.csvWithoutBom));
+          await read(() => api.exportQueryResultCsv(filePath, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForMode(settings.csvNullMode), settings.csvWithoutBom));
         } else {
           const comments = result.columns.map((name) => columnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
@@ -4745,7 +4761,7 @@ async function exportTableData(
               omitDatabaseQualifier: dropsSchemaQualifier(databaseType, settings.generateSqlIncludeDatabaseName, catalog),
             }
           : {}),
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
         columns,
         ...(format === "xlsx" && bigintAsText && columnInfos && { columnTypes: columnInfos.map((column) => column.data_type) }),
@@ -5810,6 +5826,8 @@ async function copyName(row: ObjectBrowserRow) {
   }
 }
 
+const toolbarActions = inject(EDITOR_TOOLBAR_ACTIONS, null);
+
 async function copySource() {
   if (!sourceContent.value) return;
   try {
@@ -5818,6 +5836,54 @@ async function copySource() {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+function buildSourcePanelExportPayload(): ObjectSourceSavePayload | undefined {
+  const row = sourceRow.value;
+  const sql = sourceEditing.value ? sourceDraft.value : sourceContent.value;
+  if (!row || !sql.trim()) return undefined;
+  return {
+    connectionId: props.connection.id,
+    database: props.database,
+    catalog: props.catalog,
+    schema: row.schema || selectedSchema.value || props.database,
+    name: row.name,
+    objectType: row.type as ObjectSourceKind,
+    signature: row.signature ?? undefined,
+    sql,
+    databaseType: effectiveDatabaseType.value,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+  };
+}
+
+async function saveSourcePanelToLocal() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  const replayableSql = buildReplayableObjectSourceSql({
+    databaseType: payload.databaseType,
+    objectType: payload.objectType,
+    schema: payload.schema,
+    name: payload.name,
+    source: payload.sql,
+    identifierQuote: payload.identifierQuote,
+  });
+  if (!replayableSql.trim()) return;
+  try {
+    const result = await saveObjectSourceToLocalFile({
+      connectionId: payload.connectionId,
+      fileName: objectSourceExportFileName(payload.name, payload.objectType),
+      sql: replayableSql,
+    });
+    if (result === "saved") toast(t("savedSql.saved"), 2000);
+  } catch (e: any) {
+    toast(t("toolbar.sqlSaveFailed", { message: e?.message || String(e) }), 5000);
+  }
+}
+
+function saveSourcePanelToLibrary() {
+  const payload = buildSourcePanelExportPayload();
+  if (!payload) return;
+  toolbarActions?.saveObjectSourcePayloadToLibrary?.(payload);
 }
 
 function editSource() {
@@ -7409,6 +7475,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span v-else-if="singleKindFilter && showInlineObjectFilter" data-object-filter-count class="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">{{ filterLabel(singleKindFilter) }}</span>
       </div>
       <SearchableSelect
+        object-kind="SCHEMA"
         v-if="needsSchema"
         :model-value="selectedSchema || ''"
         :options="schemas"
@@ -8463,6 +8530,19 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <Button v-if="!sourceEditing && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="copySource">
               <Copy class="h-3 w-3" />
             </Button>
+            <ObjectSourceSaveMenu
+              v-if="sourceSection === 'source'"
+              variant="ghost"
+              size="sm"
+              align="end"
+              trigger-class="h-5 gap-0.5 px-1 text-xs"
+              icon-class="h-3 w-3"
+              icon-only
+              :disabled="sourceLoading || !(sourceEditing ? sourceDraft : sourceContent).trim()"
+              :show-library="!!toolbarActions?.saveObjectSourcePayloadToLibrary"
+              @save-local="saveSourcePanelToLocal"
+              @save-library="saveSourcePanelToLibrary"
+            />
             <Button v-if="!sourceEditing && sourceCanEdit && sourceSection === 'source'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!sourceContent" @click="editSource">
               <PencilLine class="h-3 w-3" />
             </Button>
@@ -8651,6 +8731,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <label class="grid gap-2 text-sm">
         {{ t("structureEditor.tableName") }}
         <SearchableSelect
+          object-kind="TABLE"
           data-index-parent-table
           v-model="indexParentTable"
           :options="indexParentTables"

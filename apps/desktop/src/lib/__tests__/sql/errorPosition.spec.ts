@@ -291,6 +291,14 @@ describe("scalarPositionToUtf16Offset", () => {
     expect(scalarPositionToUtf16Offset("SELECT '😀' FROM t", 1, 12)).toBe(12);
   });
 
+  it("preserves scalar columns across long CRLF scripts and missing trailing lines", () => {
+    const prefix = "SELECT '😄';\r\n".repeat(5000);
+    const sql = prefix + "一😄三";
+    expect(scalarPositionToUtf16Offset(sql, 5001, 3)).toBe(prefix.length + 3);
+    expect(scalarPositionToUtf16Offset(sql, 5002, 1)).toBe(sql.length);
+    expect(scalarPositionToUtf16Offset(sql, 0, 0)).toBe(0);
+  });
+
   it("clamps a column past the end of its line", () => {
     expect(scalarPositionToUtf16Offset("SELECT 1\nFROM t", 1, 999)).toBe("SELECT 1".length);
   });

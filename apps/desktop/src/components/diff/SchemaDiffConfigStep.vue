@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Label } from "@/components/ui/label";
@@ -845,6 +846,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.database") }}</Label>
           <SearchableSelect
+            object-kind="DATABASE"
             :model-value="sourceDatabase"
             @update:model-value="(v: string) => $emit('update:sourceDatabase', v)"
             :options="sourceDatabases"
@@ -861,6 +863,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div v-if="isSchemaAware(sourceConfig?.db_type)" class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.schema") }}</Label>
           <SearchableSelect
+            object-kind="SCHEMA"
             :model-value="sourceSchema"
             @update:model-value="(v: string) => $emit('update:sourceSchema', v)"
             :options="sourceSchemas"
@@ -911,6 +914,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.database") }}</Label>
           <SearchableSelect
+            object-kind="DATABASE"
             :model-value="targetDatabase"
             @update:model-value="(v: string) => $emit('update:targetDatabase', v)"
             :options="targetDatabases"
@@ -927,6 +931,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         <div v-if="isSchemaAware(targetConfig?.db_type)" class="space-y-1.5">
           <Label class="text-xs">{{ t("diff.schema") }}</Label>
           <SearchableSelect
+            object-kind="SCHEMA"
             :model-value="targetSchema"
             @update:model-value="(v: string) => $emit('update:targetSchema', v)"
             :options="targetSchemas"
@@ -961,7 +966,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
 
     <!-- Additional Schemas -->
     <div v-if="additionalSchemaOptions.length" class="space-y-1.5 rounded-lg border bg-muted/20 p-3">
-      <TableMultiSelect :tables="additionalSchemaOptions" :model-value="additionalSchemas ?? []" :title="t('diff.additionalSchemas')" @update:model-value="$emit('update:additionalSchemas', $event)" />
+      <TableMultiSelect object-kind="SCHEMA" :tables="additionalSchemaOptions" :model-value="additionalSchemas ?? []" :title="t('diff.additionalSchemas')" @update:model-value="$emit('update:additionalSchemas', $event)" />
       <p class="text-[11px] text-muted-foreground">{{ t("diff.additionalSchemasHint") }}</p>
     </div>
 
@@ -1017,9 +1022,10 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
             </thead>
             <tbody>
               <tr v-for="match in tableMatches" :key="match.sourceTable" class="border-b last:border-b-0">
-                <td class="max-w-[220px] truncate px-2 py-1.5 font-mono" :title="match.sourceTable">{{ match.sourceTable }}</td>
+                <td class="max-w-[220px] truncate px-2 py-1.5 font-mono" :title="match.sourceTable"><ObjectIcon kind="TABLE" class="mr-1.5 inline-block" />{{ match.sourceTable }}</td>
                 <td class="px-2 py-1.5">
                   <SearchableSelect
+                    object-kind="TABLE"
                     :model-value="match.targetTable ?? ''"
                     @update:model-value="(value: string) => handleTableMappingUpdate(match.sourceTable, value)"
                     :options="targetTableOptions(match.sourceTable)"
@@ -1094,6 +1100,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
             :model-value="localSelectedRoutines"
             @update:model-value="handleUpdateSelectedRoutines"
             :tables="sourceRoutineList"
+            :kind-for-item="(key) => routineIdentities.source.value[key]?.kind ?? 'PROCEDURE'"
             :disabled="loadingRoutines"
             :labels="typedRoutines ? routineLabels : undefined"
             :title="t('diff.sourceRoutines')"

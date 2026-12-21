@@ -7609,6 +7609,139 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void getObjectSourceKeepsCommentsScopedToLiteralSchemaAndTableNames() throws Exception {
+        String url = "jdbc:h2:mem:dbx_ddl_comments_scope;DB_CLOSE_DELAY=-1";
+        try (Connection conn = DriverManager.getConnection(url, "sa", ""); Statement st = conn.createStatement()) {
+            st.execute("CREATE SCHEMA APP_1");
+            st.execute("CREATE SCHEMA APPA1");
+            st.execute("CREATE TABLE APPA1.ORDERS_1 (OTHER_SCHEMA INT)");
+            st.execute("CREATE TABLE APP_1.ORDERSA1 (OTHER_TABLE INT)");
+            st.execute("CREATE TABLE APP_1.ORDERS_1 (ID INT)");
+            st.execute("COMMENT ON TABLE APPA1.ORDERS_1 IS 'other schema'");
+            st.execute("COMMENT ON TABLE APP_1.ORDERSA1 IS 'other table'");
+            st.execute("COMMENT ON TABLE APP_1.ORDERS_1 IS 'target'");
+            st.execute("COMMENT ON COLUMN APP_1.ORDERS_1.ID IS 'correct id'");
+        }
+        try {
+            JsonNode response = request("getObjectSource", """
+                {
+                  "connection": { "connection_string": "%s", "username": "sa" },
+                  "schema": "APP_1", "name": "ORDERS_1", "object_type": "TABLE"
+                }
+                """.formatted(url));
+            assertFalse(response.has("error"), response.toString());
+            String source = response.path("result").path("source").asText();
+            assertTrue(source.contains("COMMENT ON TABLE \"APP_1\".\"ORDERS_1\" IS 'target';"), source);
+            assertTrue(source.contains("COMMENT ON COLUMN \"APP_1\".\"ORDERS_1\".\"ID\" IS 'correct id';"), source);
+            assertFalse(source.contains("OTHER_SCHEMA") || source.contains("OTHER_TABLE"), source);
+        } finally {
+            request("close", """
+                { "connection": { "connection_string": "%s", "username": "sa" } }
+                """.formatted(url));
+        }
+    }
+
+    @Test
+    void genericTableCommentDoesNotRetryAnExactMatchWithNullRemarks() {
+        List<String> calls = new ArrayList<>();
+        DatabaseMetaData meta = (DatabaseMetaData) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class }, (proxy, method, args) -> {
+                if ("getSearchStringEscape".equals(method.getName())) {
+                    return "\\";
+                }
+                if ("getTables".equals(method.getName())) {
+                    calls.add(args[0] + ":" + args[1] + ":" + args[2]);
+                    return rowsResultSet(
+                        new String[] {"TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "REMARKS"},
+                        new Object[][] {
+                            {"other", "app_1", "t%", "wrong database"},
+                            {"db", "appA1", "t%", "wrong schema"},
+                            {"db", "app_1", "t%", null}
+                        }
+                    );
+                }
+                return defaultValue(method.getReturnType());
+            });
+        assertNull(DbxJdbcPlugin.findGenericTableComment(meta, "db", "app_1", "t%", true));
+        assertEquals(List.of("db:app\\_1:t\\%"), calls);
+    }
+
+    @Test
+    void genericTableCommentRejectsAmbiguousBroadLookups() {
+        DatabaseMetaData meta = (DatabaseMetaData) Proxy.newProxyInstance(
+            getClass().getClassLoader(), new Class<?>[] { DatabaseMetaData.class }, (proxy, method, args) -> {
+                if ("getTables".equals(method.getName())) {
+                    return rowsResultSet(
+                        new String[] {"TABLE_CAT", "TABLE_SCHEM", "TABLE_NAME", "REMARKS"},
+                        new Object[][] {{"a", "s", "t", "first"}, {"b", "s", "t", "second"}}
+                    );
+                }
+                return defaultValue(method.getReturnType());
+            });
+        assertNull(DbxJdbcPlugin.findGenericTableComment(meta, null, "s", "t", false));
+        assertNull(DbxJdbcPlugin.findGenericTableComment(meta, "missing", "s", "t", true));
+        assertEquals("second", DbxJdbcPlugin.findGenericTableComment(meta, "b", "s", "t", false));
+    }
+
+    @Test
+    void getObjectSourceEmitsExecutableTableAndColumnCommentsForPlainJdbcDrivers() throws Exception {
+        String sourceDb = "jdbc:h2:mem:dbx_ddl_comments_src;DB_CLOSE_DELAY=-1";
+        try (Statement st = DriverManager.getConnection(sourceDb, "sa", "").createStatement()) {
+            st.execute("CREATE TABLE \"dbx_comment_items\"("
+                + "id BIGINT NOT NULL, title VARCHAR(50) NOT NULL, note VARCHAR(100), "
+                + "CONSTRAINT pk_comment_items PRIMARY KEY(id))");
+            st.execute("COMMENT ON TABLE \"dbx_comment_items\" IS 'owner''s 商品表'");
+            st.execute("COMMENT ON COLUMN \"dbx_comment_items\".id IS '主键''ID'");
+            st.execute("COMMENT ON COLUMN \"dbx_comment_items\".title IS '商品标题'");
+        }
+
+        JsonNode response = request("getObjectSource", """
+            {
+              "connection": { "connection_string": "%s", "username": "sa", "connect_timeout_secs": 30 },
+              "name": "dbx_comment_items",
+              "object_type": "TABLE"
+            }
+            """.formatted(sourceDb));
+
+        assertFalse(response.has("error"), response.toString());
+        String source = response.path("result").path("source").asText();
+        assertTrue(source.contains("COMMENT ON TABLE \"dbx_comment_items\" IS 'owner''s 商品表';"), source);
+        assertTrue(source.contains("COMMENT ON COLUMN \"dbx_comment_items\".\"ID\" IS '主键''ID';"), source);
+        assertTrue(source.contains("COMMENT ON COLUMN \"dbx_comment_items\".\"TITLE\" IS '商品标题';"), source);
+        assertFalse(source.contains("COMMENT ON COLUMN \"dbx_comment_items\".\"NOTE\""), source);
+
+        String targetUrl = "jdbc:h2:mem:dbx_ddl_comments_tgt;DB_CLOSE_DELAY=-1";
+        try (Statement st = DriverManager.getConnection(targetUrl, "sa", "").createStatement()) {
+            for (String statement : source.split(";")) {
+                if (!statement.isBlank()) {
+                    st.execute(statement);
+                }
+            }
+        }
+        try (Statement st = DriverManager.getConnection(targetUrl, "sa", "").createStatement();
+             ResultSet rs = st.executeQuery("""
+                SELECT
+                  (SELECT REMARKS FROM information_schema.tables WHERE table_name = 'dbx_comment_items') AS table_comment,
+                  (SELECT REMARKS FROM information_schema.columns WHERE table_name = 'dbx_comment_items' AND column_name = 'ID') AS id_comment,
+                  (SELECT REMARKS FROM information_schema.columns WHERE table_name = 'dbx_comment_items' AND column_name = 'TITLE') AS title_comment,
+                  (SELECT REMARKS FROM information_schema.columns WHERE table_name = 'dbx_comment_items' AND column_name = 'NOTE') AS note_comment
+                """)) {
+            assertTrue(rs.next());
+            assertEquals("owner's 商品表", rs.getString("table_comment"));
+            assertEquals("主键'ID", rs.getString("id_comment"));
+            assertEquals("商品标题", rs.getString("title_comment"));
+            assertNull(rs.getString("note_comment"));
+        }
+
+        request("close", """
+            { "connection": { "connection_string": "%s", "username": "sa" } }
+            """.formatted(sourceDb));
+        request("close", """
+            { "connection": { "connection_string": "%s", "username": "sa" } }
+            """.formatted(targetUrl));
+    }
+
+    @Test
     void getObjectSourceReturnsSortedProcedureMetadataWithoutInventingSource() throws Exception {
         List<String> calls = new ArrayList<>();
         String url = "jdbc:dbx-routine-columns-procedure:";

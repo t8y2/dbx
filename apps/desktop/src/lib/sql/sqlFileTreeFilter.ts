@@ -5,7 +5,7 @@ import type { SqlFileOrder } from "@/lib/sqlFile/sqlFileOrder";
 
 const SORT_ORDER_STORAGE_KEY = "dbx-sql-file-sort-order";
 export type SqlFileSortOrder = "asc" | "desc" | "manual";
-export type SqlFileSearchMode = "name" | "content";
+export type SqlFileSearchMode = "name" | "content" | "todo";
 export const DEFAULT_SQL_FILE_SORT_ORDER: SqlFileSortOrder = "asc";
 
 /** Read the name or manual sort order for external SQL files. */
@@ -116,7 +116,7 @@ export function filterAndSortSqlFileEntries(entries: SqlFileEntry[], query: stri
 
     for (const item of items) {
       if (!item.is_dir) {
-        const matches = mode === "content" ? contentMatchPaths?.has(normalizeExternalSqlPath(item.path)) === true : item.name.toLowerCase().includes(q);
+        const matches = mode === "name" ? item.name.toLowerCase().includes(q) : contentMatchPaths?.has(normalizeExternalSqlPath(item.path)) === true;
         if (matches) {
           matchCount++;
           result.push(item);

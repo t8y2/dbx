@@ -15,15 +15,16 @@ if defined JAVA_HOME (
     )
 )
 
+rem Check each exit code on its own line: inside a ( ) block %errorlevel% is
+rem expanded before the block runs, so a failing "java -version" went unnoticed.
 where java >nul 2>nul
-if %errorlevel% equ 0 (
-    java -version >nul 2>nul
-    if %errorlevel% equ 0 (
-        set "JAVA_BIN=java"
-        goto :run
-    )
-)
+if %errorlevel% neq 0 goto :java_missing
+java -version >nul 2>nul
+if %errorlevel% neq 0 goto :java_missing
+set "JAVA_BIN=java"
+goto :run
 
+:java_missing
 echo Java runtime not found. Install Java or the optional DBX JDBC runtime. >&2
 exit /b 127
 

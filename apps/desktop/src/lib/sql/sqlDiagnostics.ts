@@ -68,6 +68,26 @@ export function parseSqlErrorLocation(message: string): SqlErrorLocation | null 
   return null;
 }
 
+/**
+ * Convert a 1-based line/column counted in Unicode scalar values into a UTF-16
+ * offset. Lines beyond the text are clamped to its end (the position is always
+ * relative to `text`, so this only guards malformed/edge input).
+ */
+export function scalarPositionToUtf16Offset(text: string, line: number, column: number): number {
+  // Stay independent of the tab/store graph so parser workers can use this
+  // conversion. Scan only through the requested column, without a scalar array.
+  let offset = 0;
+  for (let current = 1; current < line; current++) {
+    const newline = text.indexOf("\n", offset);
+    if (newline < 0) return text.length;
+    offset = newline + 1;
+  }
+  for (let current = 1; current < column && offset < text.length && text[offset] !== "\n"; current++) {
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return offset;
+}
+
 export function lineColumnToOffset(sql: string, location: SqlErrorLocation): number | null {
   if (location.line < 0) return null;
 

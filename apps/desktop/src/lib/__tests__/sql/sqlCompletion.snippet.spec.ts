@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { buildSnippetItemsForTest, buildSqlCompletionItems } from "@/lib/sql/sqlCompletion";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS } from "@/lib/sql/sqlSnippetTemplates";
-import type { SqlSnippet } from "@/types/database";
+import type { DatabaseType, SqlSnippet } from "@/types/database";
 
 const TEST_SNIPPETS: SqlSnippet[] = [
   { id: "1", label: "select all", prefix: "sel", body: "SELECT *\nFROM my_table;" },
@@ -17,6 +17,51 @@ const BUILTIN_JOIN: SqlSnippet = { id: "builtin-join", label: "join", prefix: "j
 const BUILTIN_CASE: SqlSnippet = { id: "builtin-case", label: "case when", prefix: "case", body: "CASE\n  WHEN condition THEN value\n  ELSE default\nEND" };
 const BUILTIN_ALTER_TABLE: SqlSnippet = { id: "builtin-at", label: "alter table add column", prefix: "at", body: "ALTER TABLE table\nADD COLUMN column type;" };
 const BUILTIN_CREATE_INDEX: SqlSnippet = { id: "builtin-ci", label: "create index", prefix: "ci", body: "CREATE INDEX idx_name\nON table (column);" };
+
+function singleLineCompletion(snippet: SqlSnippet, databaseType: DatabaseType = "mysql") {
+  return buildSqlCompletionItems(snippet.prefix, snippet.prefix.length, {
+    tables: [],
+    columnsByTable: new Map(),
+    databaseType,
+    snippets: [snippet],
+    snippetSingleLine: true,
+  }).find((item) => item.type === "snippet" && item.label === snippet.label);
+}
+
+describe("single-line snippet completion", () => {
+  it("joins the preview and insertion of $id", () => {
+    for (const snippet of DEFAULT_SQL_SNIPPETS) {
+      const item = singleLineCompletion(snippet);
+      expect(item?.detail).toEqual(expect.any(String));
+      expect(item?.detail).not.toMatch(/[\r\n]/);
+      expect(item?.apply).not.toMatch(/[\r\n]/);
+    }
+  });
+
+  it("preserves placeholder boundaries and keyword case", () => {
+    const items = buildSqlCompletionItems("cte", 3, { tables: [], columnsByTable: new Map(), keywordCase: "lower", snippetSingleLine: true });
+    expect(items.find((item) => item.type === "snippet" && item.filterText === "cte")).toMatchObject({
+      detail: "with name as (select columns from table) select * from name;",
+      apply: "with ${name} as (select ${columns} from ${table}) select * from ${name};",
+    });
+  });
+
+  it("joins the ClickHouse update template after dialect selection", () => {
+    expect(singleLineCompletion(BUILTIN_UPDATE, "clickhouse")?.apply).toBe("ALTER TABLE ${table} UPDATE ${column} = ${value} WHERE ${condition};");
+  });
+
+  it("leaves edits under a built-in id unchanged: %s", () => {
+    for (const body of ["SELECT * -- keep this comment\nFROM t;", "SELECT 'first\nsecond' AS note\nFROM t;", 'SELECT "first\nsecond"\nFROM t;', "SELECT *\n  FROM table\nLIMIT 100;", "SELECT '(  )'\nFROM t;"]) {
+      const snippet = { ...BUILTIN_SELECT, body };
+      expect(singleLineCompletion(snippet)).toMatchObject({ detail: body, apply: buildSnippetItemsForTest("sel", [snippet])[0].apply });
+    }
+  });
+
+  it("preserves custom snippets even when their body matches a template", () => {
+    const snippet = { ...BUILTIN_SELECT, id: "custom" };
+    expect(singleLineCompletion(snippet)).toMatchObject({ detail: snippet.body, apply: snippet.body });
+  });
+});
 
 describe("buildSnippetItems", () => {
   it("keeps the global and Manticore-only built-in snippet inventories explicit", () => {
@@ -69,27 +114,30 @@ describe("buildSnippetItems", () => {
     expect(items[0].apply).toBe("SELECT *\nFROM ${table}\nLIMIT 100;");
   });
 
-  it.each([
-    ["mysql", "SELECT *\nFROM table\nLIMIT 100;", "SELECT *\nFROM ${table}\nLIMIT 100;"],
-    ["oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
-    ["oceanbase-oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
-    ["oscar", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
-    ["xugu", "SELECT *\nFROM table\nLIMIT 100;", "SELECT *\nFROM ${table}\nLIMIT 100;"],
-    ["yashandb", "SELECT *\nFROM table\nLIMIT 100;", "SELECT *\nFROM ${table}\nLIMIT 100;"],
-    ["dameng", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
-    ["db2", "SELECT *\nFROM table\nFETCH FIRST 100 ROWS ONLY;", "SELECT *\nFROM ${table}\nFETCH FIRST 100 ROWS ONLY;"],
-    ["sqlserver", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
-    ["access", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
-    ["iris", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
-    ["teradata", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
-    ["informix", "SELECT FIRST 100 *\nFROM table;", "SELECT FIRST 100 *\nFROM ${table};"],
-    ["firebird", "SELECT *\nFROM table\nROWS 100;", "SELECT *\nFROM ${table}\nROWS 100;"],
-    ["jdbc", "SELECT *\nFROM table;", "SELECT *\nFROM ${table};"],
-  ] as const)("uses the %s row limit syntax in the built-in select snippet", (databaseType, detail, apply) => {
-    const items = buildSnippetItemsForTest("sel", [BUILTIN_SELECT], undefined, databaseType);
+  it("uses the %s row limit syntax in the built-in select snippet", () => {
+    for (const [databaseType, detail, apply] of [
+      ["mysql", "SELECT *\nFROM table\nLIMIT 100;", "SELECT *\nFROM ${table}\nLIMIT 100;"],
+      ["oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
+      ["oceanbase-oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
+      ["oscar", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
+      ["xugu", "SELECT *\nFROM table\nLIMIT 100;", "SELECT *\nFROM ${table}\nLIMIT 100;"],
+      ["yashandb", "SELECT *\nFROM table\nLIMIT 100;", "SELECT *\nFROM ${table}\nLIMIT 100;"],
+      ["dameng", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
+      ["db2", "SELECT *\nFROM table\nFETCH FIRST 100 ROWS ONLY;", "SELECT *\nFROM ${table}\nFETCH FIRST 100 ROWS ONLY;"],
+      ["sqlserver", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
+      ["access", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
+      ["iris", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
+      ["teradata", "SELECT TOP 100 *\nFROM table;", "SELECT TOP 100 *\nFROM ${table};"],
+      ["informix", "SELECT FIRST 100 *\nFROM table;", "SELECT FIRST 100 *\nFROM ${table};"],
+      ["firebird", "SELECT *\nFROM table\nROWS 100;", "SELECT *\nFROM ${table}\nROWS 100;"],
+      ["jdbc", "SELECT *\nFROM table;", "SELECT *\nFROM ${table};"],
+    ] as const) {
+      const items = buildSnippetItemsForTest("sel", [BUILTIN_SELECT], undefined, databaseType);
+      expect(singleLineCompletion(BUILTIN_SELECT, databaseType)).toMatchObject({ detail: detail.replaceAll("\n", " "), apply: apply.replaceAll("\n", " ") });
 
-    expect(items[0].detail).toBe(detail);
-    expect(items[0].apply).toBe(apply);
+      expect(items[0].detail).toBe(detail);
+      expect(items[0].apply).toBe(apply);
+    }
   });
 
   it("passes the active database type through the SQL completion provider", () => {
@@ -203,24 +251,26 @@ describe("buildSnippetItems", () => {
     expect(items[0].apply).toBe("SELECT *\nFROM ${table}\nLIMIT 7;");
   });
 
-  it.each([
-    ["single-line select for SQL Server", { ...BUILTIN_SELECT, body: "SELECT * FROM table LIMIT 100;" }, "sqlserver", "SELECT TOP 100 * FROM table;", "SELECT TOP 100 * FROM ${table};"],
-    ["single-line select for MySQL", { ...BUILTIN_SELECT, body: "SELECT * FROM table LIMIT 100;" }, "mysql", "SELECT * FROM table LIMIT 100;", "SELECT * FROM ${table} LIMIT 100;"],
-    ["re-wrapped select for Oracle", { ...BUILTIN_SELECT, body: "SELECT * FROM table\n  LIMIT 100;" }, "oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
-    ["CRLF select for Oracle", { ...BUILTIN_SELECT, body: "SELECT *\r\nFROM table\r\nLIMIT 100;" }, "oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
-    ["single-line update for ClickHouse", { ...BUILTIN_UPDATE, body: "UPDATE table SET column = value WHERE condition;" }, "clickhouse", "ALTER TABLE table UPDATE column = value WHERE condition;", "ALTER TABLE ${table} UPDATE ${column} = ${value} WHERE ${condition};"],
-    [
-      "re-indented CTE",
-      { ...BUILTIN_CTE, body: "WITH name AS (\n    SELECT columns\n    FROM table\n)\nSELECT *\nFROM name;" },
-      "oracle",
-      "WITH name AS (\n    SELECT columns\n    FROM table\n)\nSELECT *\nFROM name;",
-      "WITH ${name} AS (\n    SELECT ${columns}\n    FROM ${table}\n)\nSELECT *\nFROM ${name};",
-    ],
-  ] as const)("adapts a layout-only edit of a built-in snippet: %s", (_case, snippet, databaseType, detail, apply) => {
-    const items = buildSnippetItemsForTest(snippet.prefix, [snippet], undefined, databaseType);
+  it("adapts a layout-only edit of a built-in snippet: %s", () => {
+    for (const [_case, snippet, databaseType, detail, apply] of [
+      ["single-line select for SQL Server", { ...BUILTIN_SELECT, body: "SELECT * FROM table LIMIT 100;" }, "sqlserver", "SELECT TOP 100 * FROM table;", "SELECT TOP 100 * FROM ${table};"],
+      ["single-line select for MySQL", { ...BUILTIN_SELECT, body: "SELECT * FROM table LIMIT 100;" }, "mysql", "SELECT * FROM table LIMIT 100;", "SELECT * FROM ${table} LIMIT 100;"],
+      ["re-wrapped select for Oracle", { ...BUILTIN_SELECT, body: "SELECT * FROM table\n  LIMIT 100;" }, "oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
+      ["CRLF select for Oracle", { ...BUILTIN_SELECT, body: "SELECT *\r\nFROM table\r\nLIMIT 100;" }, "oracle", "SELECT *\nFROM table\nWHERE ROWNUM <= 100;", "SELECT *\nFROM ${table}\nWHERE ROWNUM <= 100;"],
+      ["single-line update for ClickHouse", { ...BUILTIN_UPDATE, body: "UPDATE table SET column = value WHERE condition;" }, "clickhouse", "ALTER TABLE table UPDATE column = value WHERE condition;", "ALTER TABLE ${table} UPDATE ${column} = ${value} WHERE ${condition};"],
+      [
+        "re-indented CTE",
+        { ...BUILTIN_CTE, body: "WITH name AS (\n    SELECT columns\n    FROM table\n)\nSELECT *\nFROM name;" },
+        "oracle",
+        "WITH name AS (\n    SELECT columns\n    FROM table\n)\nSELECT *\nFROM name;",
+        "WITH ${name} AS (\n    SELECT ${columns}\n    FROM ${table}\n)\nSELECT *\nFROM ${name};",
+      ],
+    ] as const) {
+      const items = buildSnippetItemsForTest(snippet.prefix, [snippet], undefined, databaseType);
 
-    expect(items[0].detail).toBe(detail);
-    expect(items[0].apply).toBe(apply);
+      expect(items[0].detail).toBe(detail);
+      expect(items[0].apply).toBe(apply);
+    }
   });
 
   it("replaces placeholder words but preserves uppercase SQL keywords", () => {
@@ -242,25 +292,28 @@ describe("buildSnippetItems", () => {
     expect(items[0].apply).toBe("ALTER TABLE ${table}\nUPDATE ${column} = ${value}\nWHERE ${condition};");
   });
 
-  it.each([
-    ["mysql", "ALTER TABLE table\nADD COLUMN column type;", "ALTER TABLE ${table}\nADD COLUMN ${column} ${type};"],
-    ["oracle", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["oceanbase-oracle", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["oscar", "ALTER TABLE table\nADD COLUMN column type;", "ALTER TABLE ${table}\nADD COLUMN ${column} ${type};"],
-    ["yashandb", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["xugu", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["dameng", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["iris", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["informix", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
-    ["sqlserver", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
-    ["kingbase", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
-    ["cassandra", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
-    ["teradata", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
-  ] as const)("uses the %s ADD COLUMN syntax in the built-in alter-table snippet", (databaseType, detail, apply) => {
-    const items = buildSnippetItemsForTest("at", [BUILTIN_ALTER_TABLE], undefined, databaseType);
+  it("uses the %s ADD COLUMN syntax in the built-in alter-table snippet", () => {
+    for (const [databaseType, detail, apply] of [
+      ["mysql", "ALTER TABLE table\nADD COLUMN column type;", "ALTER TABLE ${table}\nADD COLUMN ${column} ${type};"],
+      ["oracle", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["oceanbase-oracle", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["oscar", "ALTER TABLE table\nADD COLUMN column type;", "ALTER TABLE ${table}\nADD COLUMN ${column} ${type};"],
+      ["yashandb", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["xugu", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["dameng", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["iris", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["informix", "ALTER TABLE table\nADD (column type);", "ALTER TABLE ${table}\nADD (${column} ${type});"],
+      ["sqlserver", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
+      ["kingbase", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
+      ["cassandra", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
+      ["teradata", "ALTER TABLE table\nADD column type;", "ALTER TABLE ${table}\nADD ${column} ${type};"],
+    ] as const) {
+      const items = buildSnippetItemsForTest("at", [BUILTIN_ALTER_TABLE], undefined, databaseType);
+      expect(singleLineCompletion(BUILTIN_ALTER_TABLE, databaseType)).toMatchObject({ detail: detail.replaceAll("\n", " "), apply: apply.replaceAll("\n", " ") });
 
-    expect(items[0].detail).toBe(detail);
-    expect(items[0].apply).toBe(apply);
+      expect(items[0].detail).toBe(detail);
+      expect(items[0].apply).toBe(apply);
+    }
   });
 
   it("keeps keyword casing separate from editable placeholders", () => {
@@ -283,15 +336,17 @@ describe("buildSnippetItems", () => {
     expect(items[0].apply).toBe("WITH ${name} AS (\n  SELECT ${columns}\n  FROM ${table}\n)\nSELECT *\nFROM ${name};");
   });
 
-  it.each([
-    [BUILTIN_INSERT, "INSERT INTO ${table} (${columns})\nVALUES (${values});"],
-    [BUILTIN_JOIN, "JOIN ${table} ON ${left_column} = ${right_column}"],
-    [BUILTIN_CASE, "CASE\n  WHEN ${condition} THEN ${value}\n  ELSE ${default}\nEND"],
-    [BUILTIN_CREATE_INDEX, "CREATE INDEX ${idx_name}\nON ${table} (${column});"],
-  ])("adds placeholders for built-in %s snippet", (snippet, expectedApply) => {
-    const items = buildSnippetItemsForTest(snippet.prefix, [snippet]);
+  it("adds placeholders for built-in %s snippet", () => {
+    for (const [snippet, expectedApply] of [
+      [BUILTIN_INSERT, "INSERT INTO ${table} (${columns})\nVALUES (${values});"],
+      [BUILTIN_JOIN, "JOIN ${table} ON ${left_column} = ${right_column}"],
+      [BUILTIN_CASE, "CASE\n  WHEN ${condition} THEN ${value}\n  ELSE ${default}\nEND"],
+      [BUILTIN_CREATE_INDEX, "CREATE INDEX ${idx_name}\nON ${table} (${column});"],
+    ]) {
+      const items = buildSnippetItemsForTest(snippet.prefix, [snippet]);
 
-    expect(items[0].apply).toBe(expectedApply);
+      expect(items[0].apply).toBe(expectedApply);
+    }
   });
 
   it("returns matching snippet by label substring", () => {
@@ -342,13 +397,15 @@ describe("buildSnippetItems", () => {
     expect(items[0].apply).toBe("SELECT * FROM ${1};");
   });
 
-  it.each([
-    ["${0}", "SELECT * FROM ${1:table} ${2};"],
-    ["${0:value}", "SELECT * FROM ${1:table} ${2:value};"],
-  ] as const)("renumbers the braced %s final cursor form", (cursor, expected) => {
-    const items = buildSnippetItemsForTest("ssf", [{ id: "1", label: "select", prefix: "ssf", body: `SELECT * FROM \${1:table} ${cursor};` }]);
+  it("renumbers the braced %s final cursor form", () => {
+    for (const [cursor, expected] of [
+      ["${0}", "SELECT * FROM ${1:table} ${2};"],
+      ["${0:value}", "SELECT * FROM ${1:table} ${2:value};"],
+    ] as const) {
+      const items = buildSnippetItemsForTest("ssf", [{ id: "1", label: "select", prefix: "ssf", body: `SELECT * FROM \${1:table} ${cursor};` }]);
 
-    expect(items[0].apply).toBe(expected);
+      expect(items[0].apply).toBe(expected);
+    }
   });
 
   it("mirrors repeated $0 positions into one final field", () => {

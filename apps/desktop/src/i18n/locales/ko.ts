@@ -9403,6 +9403,7 @@ export default withEnglishFallback({
     configName: "설정 이름",
     tableFilter: "테이블 필터",
     tableFilterHelp: "테이블 필터 도움말",
+    tableFilterLines: "한 줄에 규칙 하나를 입력하세요. 각 입력란에서 한 줄만 일치해도 됩니다.",
     tableFilterHelpRule: "전체 테이블 이름을 일치시킵니다. /.../는 입력하지 마세요.",
     tableFilterHelpBlank: "빈 포함은 모든 테이블을 의미합니다. 빈 제외는 제외 항목이 없음을 의미합니다.",
     tableFilterHelpExample: "^user_는 user_로 시작을, _bak$는 _bak로 끝을, a|b는 a 또는 b를 의미합니다.",

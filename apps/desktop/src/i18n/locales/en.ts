@@ -10718,6 +10718,7 @@ export default {
     configName: "Config Name",
     tableFilter: "Table filter",
     tableFilterHelp: "Table filter help",
+    tableFilterLines: "Use one rule per line. A match on any line counts.",
     tableFilterHelpRule: "Matches full table names. Do not type /.../.",
     tableFilterHelpBlank: "Blank include means all tables. Blank skip means no exclusions.",
     tableFilterHelpExample: "^user_ means starts with user_; _bak$ means ends with _bak; a|b means a or b. Separate skip rules with commas; escape a literal comma as \\,.",

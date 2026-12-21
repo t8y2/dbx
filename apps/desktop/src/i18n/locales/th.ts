@@ -11233,6 +11233,7 @@ export default withEnglishFallback({
     configName: "ชื่อ Config",
     tableFilter: "ตัวกรองตาราง",
     tableFilterHelp: "ความช่วยเหลือตัวกรองตาราง",
+    tableFilterLines: "ใส่หนึ่งกฎต่อบรรทัด แต่ละช่องถือว่าตรงเงื่อนไขหากตรงกับบรรทัดใดบรรทัดหนึ่ง",
     tableFilterHelpRule: "จับคู่ชื่อตารางแบบเต็ม ห้ามพิมพ์ /.../",
     tableFilterHelpBlank: "include ว่างหมายถึงทุกตาราง ส่วน skip ว่างหมายถึงไม่มีข้อยกเว้น",
     tableFilterHelpExample: "^user_ หมายถึงขึ้นต้นด้วย user_; _bak$ หมายถึงลงท้ายด้วย _bak; a{'|'}b หมายถึง a หรือ b คั่นกฎ skip ด้วยจุลภาค และ escape จุลภาคจริงด้วย \\,",

@@ -9635,6 +9635,7 @@ export default withEnglishFallback({
     configName: "Nome da Configuração",
     tableFilter: "Filtro de tabela",
     tableFilterHelp: "Ajuda do filtro de tabela",
+    tableFilterLines: "Use uma regra por linha. Basta que uma das linhas do campo corresponda.",
     tableFilterHelpRule: "Corresponde a nomes completos de tabela. Não digite /.../.",
     tableFilterHelpBlank: "Incluir em branco significa todas as tabelas. Pular em branco significa sem exclusões.",
     tableFilterHelpExample: "^user_ significa começa com user_; _bak$ significa termina com _bak; a|b significa a ou b.",

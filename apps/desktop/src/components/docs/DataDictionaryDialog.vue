@@ -11,10 +11,10 @@ import type { SchemaSnapshot, SnapshotWarning, TableKind } from "@/docs/types";
 import * as api from "@/lib/backend/api";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import {
   applyTemplate,
   dataDictionaryFileName,
+  dictionaryCatalogDatabaseType,
   dictionaryCatalogNames,
   exportBlockedBySkippedTables,
   isDictionaryProfile,
@@ -79,7 +79,7 @@ let generation = 0;
 const steps = computed(() => [t("dataDictionary.stepDatabases"), t("dataDictionary.stepObjects"), t("dataDictionary.stepTemplate"), t("dataDictionary.stepLayout"), t("dataDictionary.stepFile")]);
 const connection = computed(() => connectionStore.getConfig(props.prefillConnectionId || ""));
 const dbType = computed(() => connection.value?.db_type);
-const catalogDatabaseType = computed(() => (dbType.value === "jdbc" ? effectiveDatabaseTypeForConnection(connection.value) : dbType.value));
+const catalogDatabaseType = computed(() => dictionaryCatalogDatabaseType(connection.value));
 const schemaAware = computed(() => isSchemaAware(catalogDatabaseType.value));
 const checkedDatabases = computed(() => databases.value.filter((item) => item.checked).map((item) => item.name));
 const outputFileName = computed(() => withDictionaryFileFormat(dataDictionaryFileName(checkedDatabases.value[0] || "DataDictionary", false), outputFormat.value));

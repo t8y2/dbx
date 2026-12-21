@@ -97,6 +97,22 @@ describe("HTML dictionary", () => {
     expect(catalog.map(({ name }) => name)).toEqual(["store.find_item(text)"]);
   });
 
+  it("keeps selected GBase 8a schemas in routine reads and qualified names", async () => {
+    vi.mocked(api.listObjects).mockImplementation(async (_id, _database, schema) => [{ name: "find_item", object_type: "FUNCTION", schema }]);
+    const catalog = await collectDictionaryHtmlCatalog(
+      "conn",
+      { db_type: "gbase", driver_profile: "gbase8a" },
+      [],
+      [
+        { database: "store", schema: "sales" },
+        { database: "store", schema: "archive" },
+      ],
+      vi.fn(),
+    );
+    expect(catalog.map(({ name }) => name)).toEqual(["store.sales.find_item", "store.archive.find_item"]);
+    expect(vi.mocked(api.listObjects).mock.calls.map(([, , schema]) => schema)).toEqual(["sales", "archive"]);
+  });
+
   it("uses the selected PostgreSQL JDBC schema and sends exact trigger reads for Oracle JDBC", async () => {
     await collectDictionaryHtmlCatalog("conn", { db_type: "jdbc", connection_string: "jdbc:postgresql://localhost/store" }, [], [{ database: "store", schema: "public" }], vi.fn());
     expect(api.listObjects).toHaveBeenCalledExactlyOnceWith("conn", "store", "public", ["PROCEDURE", "FUNCTION"]);

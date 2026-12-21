@@ -1,6 +1,7 @@
 import type { ColumnInfo, DocTable, TableKind } from "@/docs/types";
 import type { DatabaseType } from "@/types/database";
 import { isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { isPostgresDisplayTypeDatabase, postgresUdtTypeName } from "@/lib/database/postgresTypeDisplay";
 
 export type DictionaryPaper = "A4" | "A3" | "Letter" | "Legal";
@@ -107,6 +108,11 @@ export function isInternalDictionaryName(databaseType: DatabaseType | undefined,
   if (!normalized) return false;
   if (INTERNAL_DICTIONARY_NAMES.has(normalized) || normalized.startsWith("pg_toast") || normalized.startsWith("pg_temp_")) return true;
   return isSystemDatabaseName(databaseType, name) || isSystemSchemaName(databaseType, name);
+}
+
+/** Native engines retain their catalog traits even when they share another engine's SQL dialect. */
+export function dictionaryCatalogDatabaseType(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  return connection?.db_type === "jdbc" ? effectiveDatabaseTypeForConnection(connection) : connection?.db_type;
 }
 
 export function dictionaryCatalogNames(names: string[], databaseType: DatabaseType | undefined, pinned?: string): string[] {

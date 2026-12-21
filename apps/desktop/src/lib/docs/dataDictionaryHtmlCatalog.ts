@@ -4,7 +4,7 @@ import { normalizeSidebarObjectKind, sidebarObjectKindsForDatabase } from "@/lib
 import { connectionDatabaseMetadataSchema, connectionObjectTreeQuerySchema, effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { mapWithConcurrency } from "@/lib/schema/schemaDiffMetadataLoad";
-import { qualifiedObjectName, type DictionaryTable } from "./dataDictionary";
+import { dictionaryCatalogDatabaseType, qualifiedObjectName, type DictionaryTable } from "./dataDictionary";
 
 export type DictionaryCatalogKind = "PROCEDURE" | "FUNCTION" | "TRIGGER";
 
@@ -23,7 +23,7 @@ export async function collectDictionaryHtmlCatalog(
   onReadError: (scope: string, error: unknown) => void,
 ): Promise<DictionaryCatalogObject[]> {
   const databaseType = effectiveDatabaseTypeForConnection(connection);
-  const schemaAware = isSchemaAware(databaseType);
+  const schemaAware = isSchemaAware(dictionaryCatalogDatabaseType(connection));
   const routineKinds = sidebarObjectKindsForDatabase(databaseType).filter((kind) => kind === "PROCEDURE" || kind === "FUNCTION" || kind === "FUNCTION_INTERNAL" || kind === "FUNCTION_UDF");
   // Match the snapshot's small metadata fan-out; SQL Server shares a serialized session.
   const concurrency = databaseType === "sqlserver" ? 1 : 2;
@@ -38,7 +38,8 @@ export async function collectDictionaryHtmlCatalog(
 
   const routines = await mapWithConcurrency(routineKinds.length ? scopes : [], concurrency, ({ database, schema }) =>
     read([database, schema].filter(Boolean).join("."), async () => {
-      const objects = await api.listObjects(connectionId, database, connectionObjectTreeQuerySchema(connection, database, schema), routineKinds);
+      const querySchema = schemaAware && schema ? schema : connectionObjectTreeQuerySchema(connection, database, schema);
+      const objects = await api.listObjects(connectionId, database, querySchema, routineKinds);
       return objects.flatMap((object): DictionaryCatalogObject[] => {
         const kind = normalizeSidebarObjectKind(object.object_type);
         if (kind !== "PROCEDURE" && kind !== "FUNCTION" && kind !== "FUNCTION_INTERNAL" && kind !== "FUNCTION_UDF") return [];

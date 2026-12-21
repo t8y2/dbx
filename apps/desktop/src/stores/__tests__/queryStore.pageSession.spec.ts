@@ -150,6 +150,50 @@ describe("queryStore table data refresh", () => {
     expect(resultPaginationFailures.get(tab.result!)).toBeUndefined();
   });
 
+  it("retires the displayed cursor when a page times out and the same cursor responds late", async () => {
+    const connectionId = "ob-timeout";
+    const sql = "SELECT id FROM users";
+    const firstPage = { columns: ["id"], rows: [[1], [2]], affected_rows: 0, execution_time_ms: 1, session_id: "cursor-1", has_more: true };
+    const response = Promise.withResolvers<(typeof firstPage)[]>();
+    mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "oceanbase-oracle", database: "app", query_timeout_secs: 1 });
+    mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async ({ pagination }) => ({
+      sqlToExecute: sql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: true,
+    }));
+    mocks.executeMulti.mockResolvedValueOnce([firstPage]).mockReturnValueOnce(response.promise);
+    mocks.cancelQuery.mockResolvedValueOnce(true);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab(connectionId, "app", "users", "query");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    await store.executeTabSql(id, sql, { pagination: { limit: 2, offset: 0 } });
+    const displayed = tab.result!;
+    const nextPage = {
+      pagination: { limit: 2, offset: 2, sessionId: "cursor-1", clientSessionId: tab.resultClientSessionId },
+      preservePageOnFailure: true,
+      preserveResultDuringExecution: true,
+    };
+    vi.useFakeTimers();
+    try {
+      const next = store.executeTabSql(id, sql, nextPage);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(mocks.cancelQuery).toHaveBeenCalledOnce();
+      await expect(next).resolves.toBe(false);
+      response.resolve([{ ...firstPage, rows: [[3], [4]], session_id: "cursor-1" }]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.result).toBe(displayed);
+      expect(displayed.rows).toEqual([[1], [2]]);
+      expect(resultPaginationFailures.get(displayed)?.kind).toBe("session-lost");
+      expect(mocks.closeQuerySession.mock.calls).toEqual([[connectionId, "app", "cursor-1", id]]);
+      expect(await store.executeTabSql(id, sql, nextPage)).toBe(false);
+      expect(mocks.executeMulti).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { delayResponse: false, manualTransaction: false, responseCursor: "cursor-1" },
     { delayResponse: true, manualTransaction: false, responseCursor: "cursor-2" },

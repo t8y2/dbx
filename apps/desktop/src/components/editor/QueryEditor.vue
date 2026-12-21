@@ -1754,6 +1754,9 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           key: "Space",
           run: toggleSelectedBatchColumnSelection,
         },
+        // Let an explicit completion key win against edit commands while the
+        // list is open. A declined or pending list leaves the normal key action.
+        ...createQueryEditorCompletionShortcutBindings(shortcuts.acceptCompletion, (view) => acceptCompletionOrNextSnippetField(view, true)),
         ...binding(shortcuts.find, openSearch),
         ...binding(shortcuts.gotoLine, openGotoLine),
         ...binding(shortcuts.goToLastEditLocation, (currentView) => lastEditLocations?.goBack(currentView) ?? false),

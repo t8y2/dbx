@@ -162,17 +162,18 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
     return true;
   }
 
-  function acceptCompletionOrNextSnippetField(view: EditorViewType): boolean {
+  function acceptCompletionOrNextSnippetField(view: EditorViewType, visibleCompletionOnly = false): boolean {
     // A non-empty selection belongs to snippet navigation or block indentation,
     // not word completion. A popup opened by an indent edit must not hijack Tab.
     if (isEditorComposing(view)) return false;
     if (view.state.selection.ranges.every((range) => range.empty)) {
       const completionStatus = codeMirrorRuntime.codeMirrorCompletionStatus?.(view.state) ?? null;
+      if (visibleCompletionOnly && completionStatus !== "active") return false;
       if (isBatchColumnSelectionCompletionActive(completionStatus) && applySelectedBatchColumnSelection(view)) return true;
       if (completionStatus === "active" && canAcceptCurrentCompletionOnTab(view) && acceptSelectedOrFirstCompletion(view, codeMirrorRuntime.codeMirrorAcceptCompletion, codeMirrorRuntime.codeMirrorSelectedCompletionIndex, codeMirrorRuntime.codeMirrorSelectFirstCompletion)) return true;
-      if (completionStatus && canAcceptCurrentCompletionOnTab(view)) return waitForCompletionTab(view);
+      if (!visibleCompletionOnly && completionStatus && canAcceptCurrentCompletionOnTab(view)) return waitForCompletionTab(view);
     }
-    return codeMirrorRuntime.codeMirrorNextSnippetField?.(view) ?? false;
+    return !visibleCompletionOnly && (codeMirrorRuntime.codeMirrorNextSnippetField?.(view) ?? false);
   }
 
   function acceptSnippetCompletionOnSpace(view: EditorViewType): boolean {

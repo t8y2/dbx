@@ -456,12 +456,13 @@ mod tests {
                 row_limit_sort_descending: false,
             };
 
-            super::start_database_export(
+            let axum::Json(payload) = super::start_database_export(
                 axum::extract::State(state.clone()),
                 axum::Json(super::StartExportRequest { request }),
             )
             .await
             .expect("start web export");
+            assert_eq!(payload["exportId"], export_id);
 
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
             while state.sse_channels.read().await.contains_key(&export_id) {

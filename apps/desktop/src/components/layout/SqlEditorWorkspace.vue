@@ -154,7 +154,16 @@ watch(
   { immediate: true, flush: "sync" },
 );
 
+const splitQueryTabs = computed(() => {
+  if (!settingsStore.editorSettings.splitQueryResults || queryStore.groups.length < 2) return [];
+  const visibleTabs = new Set(queryStore.groups.map((group) => group.activeTabId));
+  return queryStore.tabs.filter((tab) => tab.mode === "query" && visibleTabs.has(tab.id));
+});
+const resultFullscreen = ref(false);
+const showResultsInGroups = computed(() => splitQueryTabs.value.length > 1 && !resultFullscreen.value);
+
 const sharedResultTab = computed<QueryTab | undefined>(() => {
+  if (showResultsInGroups.value) return undefined;
   if (activeQueryTab.value) return activeQueryTab.value;
   if (focusedTab.value?.mode !== "data" || queryStore.groups.length < 2) return undefined;
   const visibleTabIds = new Set(queryStore.groups.map((group) => group.activeTabId));
@@ -184,7 +193,7 @@ function focusSharedResultOwner() {
 function sharedResultOwnsTarget(target: Element | null): boolean {
   // A cell-detail editor is portaled to the body. Its originating grid had
   // focus when it opened, so the focused tab disambiguates the two grids.
-  return !!target?.closest("[data-shared-result-surface]") || (!!activeQueryTab.value && !!target?.closest("[data-cell-detail-editor-root]"));
+  return !showResultsInGroups.value && (!!target?.closest("[data-shared-result-surface]") || (!!activeQueryTab.value && !!target?.closest("[data-cell-detail-editor-root]")));
 }
 
 const SHARED_RESULT_PANE_MIN_SIZE = 12;
@@ -201,27 +210,43 @@ const showResultPane = computed({
   },
 });
 const isResultPaneVisible = computed(() => hasSharedOutput.value && showResultPane.value && !isObjectDependencySection(sharedResultTab.value!));
-const resultFullscreen = ref(false);
 provide(
   QUERY_SEARCH_SCOPE,
-  createQuerySearchScope((tabId) => !props.contentSuppressed && isResultPaneVisible.value && !resultFullscreen.value && sharedResultTab.value?.id === tabId),
+  createQuerySearchScope((tabId) => {
+    if (props.contentSuppressed || resultFullscreen.value) return false;
+    if (showResultsInGroups.value) return splitQueryTabs.value.some((tab) => tab.id === tabId && hasQueryOutput(tab) && tab.uiState?.resultPaneOpen !== false);
+    return isResultPaneVisible.value && sharedResultTab.value?.id === tabId;
+  }),
 );
 let resultFullscreenButton: HTMLElement | undefined;
+let resultFullscreenTabId: string | undefined;
 
 function closeResultFullscreen(restoreFocus = false) {
   resultFullscreen.value = false;
   const button = resultFullscreenButton;
   resultFullscreenButton = undefined;
-  if (restoreFocus) void nextTick(() => button?.focus({ preventScroll: true }));
+  resultFullscreenTabId = undefined;
+  if (restoreFocus) {
+    void nextTick(() => {
+      if (button?.isConnected) button.focus({ preventScroll: true });
+      else activeEditorGroup()?.focusSqlEditor();
+    });
+  }
 }
 
 function toggleResultFullscreen(button: HTMLElement) {
   if (resultFullscreen.value) {
     closeResultFullscreen(true);
-  } else if (isResultPaneVisible.value) {
+  } else if (isResultPaneVisible.value || showResultsInGroups.value) {
+    const tab = showResultsInGroups.value ? activeQueryTab.value : sharedResultTab.value;
+    if (!tab) return;
     resultFullscreenButton = button;
+    resultFullscreenTabId = tab.id;
     resultFullscreen.value = true;
-    void nextTick(() => button.focus({ preventScroll: true }));
+    void nextTick(() => {
+      const focusTarget = button.isConnected ? button : document.querySelector<HTMLElement>("[data-shared-result-surface] [data-result-fullscreen-toggle]");
+      focusTarget?.focus({ preventScroll: true });
+    });
   }
 }
 
@@ -239,7 +264,9 @@ function withResultFullscreenClosed(action: () => boolean): boolean {
   return true;
 }
 
-watch([() => sharedResultTab.value?.id, isResultPaneVisible, () => props.contentSuppressed], () => closeResultFullscreen());
+watch([() => sharedResultTab.value?.id, isResultPaneVisible, () => props.contentSuppressed], ([tabId, visible, suppressed]) => {
+  if (resultFullscreen.value && (tabId !== resultFullscreenTabId || !visible || suppressed)) closeResultFullscreen();
+});
 
 // Keep the pane mounted, but apply its target size immediately so available
 // results never wait for an expansion animation before becoming visible.
@@ -267,6 +294,7 @@ function copyActiveResult(): boolean {
   const result = tab.result;
   const generation = tab.resultViewGeneration;
   const isValid = () => request === copyRequest && !props.contentSuppressed && activeQueryTab.value?.id === tab.id && activeQueryTab.value.result === result && activeQueryTab.value.resultViewGeneration === generation;
+  if (showResultsInGroups.value) return activeEditorGroup()?.copyActiveResult(isValid) ?? false;
   // A collapsed pane is unmounted. Restore it without focusing the grid or
   // synthesizing a selection in either the editor or the result table.
   showResultPane.value = true;
@@ -283,6 +311,7 @@ function focusResultGrid(): boolean {
   const tab = activeQueryTab.value;
   if (props.contentSuppressed || !tab || !hasFocusableQueryResult(tab) || isObjectDependencySection(tab)) return false;
   const request = ++focusRequest;
+  if (showResultsInGroups.value) return activeEditorGroup()?.focusResultGrid() ?? false;
   const result = tab.result;
   showResultPane.value = true;
   void nextTick(() => {
@@ -297,6 +326,7 @@ function focusSqlEditor(): boolean {
   if (props.contentSuppressed) return false;
   ++focusRequest;
   resultSurfaceRef.value?.cancelResultGridFocus();
+  if (showResultsInGroups.value) activeEditorGroup()?.cancelResultGridFocus();
   return withResultFullscreenClosed(() => activeEditorGroup()?.focusSqlEditor() ?? false);
 }
 
@@ -488,6 +518,8 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
                 :tab-ids="group.tabIds"
                 :active-tab-id="group.activeTabId"
                 :show-tab-navigation="showTabNavigation"
+                :show-query-results="showResultsInGroups"
+                @open-result-fullscreen="toggleResultFullscreen"
                 :tab-bar-width="tabBarWidth"
                 :tab-bar-collapsed="tabBarCollapsed"
                 :can-detach-tabs="canDetachTabs"

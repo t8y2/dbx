@@ -1011,6 +1011,7 @@ const editTableOpenPageSize = ref(settingsStore.editorSettings.tableOpenPageSize
 const editTableOpenSortMode = ref(settingsStore.editorSettings.tableOpenSortMode);
 const editTableDatabaseSortDirection = ref(settingsStore.editorSettings.tableDatabaseSortDirection);
 const editTableLocalSortDirection = ref(settingsStore.editorSettings.tableLocalSortDirection);
+const editSplitQueryResults = ref(settingsStore.editorSettings.splitQueryResults);
 const editQueryResultMaxRowsEnabled = ref(settingsStore.editorSettings.queryResultMaxRowsEnabled);
 const editQueryResultMaxRows = ref(settingsStore.editorSettings.queryResultMaxRows);
 const editExternalSqlEditorMaxMb = ref(settingsStore.editorSettings.externalSqlEditorMaxMb);
@@ -1576,6 +1577,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tableOpenSortMode: editTableOpenSortMode.value,
     tableDatabaseSortDirection: editTableDatabaseSortDirection.value,
     tableLocalSortDirection: editTableLocalSortDirection.value,
+    splitQueryResults: editSplitQueryResults.value,
     queryResultMaxRowsEnabled: editQueryResultMaxRowsEnabled.value,
     queryResultMaxRows: editQueryResultMaxRows.value,
     externalSqlEditorMaxMb: editExternalSqlEditorMaxMb.value,
@@ -2456,6 +2458,7 @@ function syncEditorSettingsDraftFromStore() {
   editTableOpenSortMode.value = settingsStore.editorSettings.tableOpenSortMode;
   editTableDatabaseSortDirection.value = settingsStore.editorSettings.tableDatabaseSortDirection;
   editTableLocalSortDirection.value = settingsStore.editorSettings.tableLocalSortDirection;
+  editSplitQueryResults.value = settingsStore.editorSettings.splitQueryResults;
   editQueryResultMaxRowsEnabled.value = settingsStore.editorSettings.queryResultMaxRowsEnabled;
   editQueryResultMaxRows.value = settingsStore.editorSettings.queryResultMaxRows;
   editExternalSqlEditorMaxMb.value = settingsStore.editorSettings.externalSqlEditorMaxMb;
@@ -2669,6 +2672,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tableOpenSortMode: editTableOpenSortMode,
   tableDatabaseSortDirection: editTableDatabaseSortDirection,
   tableLocalSortDirection: editTableLocalSortDirection,
+  splitQueryResults: editSplitQueryResults,
   queryResultMaxRowsEnabled: editQueryResultMaxRowsEnabled,
   queryResultMaxRows: editQueryResultMaxRows,
   externalSqlEditorMaxMb: editExternalSqlEditorMaxMb,
@@ -3452,6 +3456,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTableOpenSortMode.value = DEFAULT_EDITOR_SETTINGS.tableOpenSortMode;
     editTableDatabaseSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableDatabaseSortDirection;
     editTableLocalSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableLocalSortDirection;
+    editSplitQueryResults.value = DEFAULT_EDITOR_SETTINGS.splitQueryResults;
     editQueryResultMaxRowsEnabled.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRowsEnabled;
     editQueryResultMaxRows.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRows;
     editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
@@ -3618,6 +3623,7 @@ function resetAllDefaults() {
   editTableOpenSortMode.value = DEFAULT_EDITOR_SETTINGS.tableOpenSortMode;
   editTableDatabaseSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableDatabaseSortDirection;
   editTableLocalSortDirection.value = DEFAULT_EDITOR_SETTINGS.tableLocalSortDirection;
+  editSplitQueryResults.value = DEFAULT_EDITOR_SETTINGS.splitQueryResults;
   editQueryResultMaxRowsEnabled.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRowsEnabled;
   editQueryResultMaxRows.value = DEFAULT_EDITOR_SETTINGS.queryResultMaxRows;
   editExternalSqlEditorMaxMb.value = DEFAULT_EDITOR_SETTINGS.externalSqlEditorMaxMb;
@@ -11675,6 +11681,13 @@ onUnmounted(() => {
                       <SelectItem value="raw">{{ t("explain.raw") }}</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+                <div data-settings-search-id="split-query-results" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('split-query-results')]">
+                  <div class="min-w-0 space-y-1">
+                    <Label for="split-query-results">{{ t("settings.splitQueryResults") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.splitQueryResultsDescription") }}</p>
+                  </div>
+                  <Switch id="split-query-results" v-model="editSplitQueryResults" />
                 </div>
                 <div data-settings-search-id="query-result-max-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

@@ -8971,6 +8971,8 @@ export default withEnglishFallback({
     multiStatementDefaultViewDescription: "選擇多條 SQL 語句批次執行後預設開啟資料表或執行摘要。",
     defaultExplainView: "執行計畫預設檢視",
     defaultExplainViewDescription: "選擇執行計畫運行後預設顯示的檢視模式（畫布、樹狀、摘要、標準表格或原始格式）。",
+    splitQueryResults: "在每個分割窗格顯示查詢結果",
+    splitQueryResultsDescription: "同時顯示多個 SQL 編輯器時，各自的分割窗格會顯示對應的查詢結果。",
     queryResultMaxRows: "查詢結果最大列數",
     queryResultMaxRowsEnabled: "限制查詢結果列數",
     queryResultMaxRowsDescription: "限制查詢、資料表資料、預存程序及連續捲動累計保留的總列數。",

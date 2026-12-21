@@ -7,8 +7,8 @@ import type { ContentAreaSurfaceEmits, ContentAreaSurfaceProps, QueryEditorSurfa
 import type { AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import type { TableInfoTab } from "@/types/database";
 
-const props = defineProps<ContentAreaSurfaceProps & { autoFocus?: boolean }>();
-const emit = defineEmits<ContentAreaSurfaceEmits>();
+const props = defineProps<ContentAreaSurfaceProps & { autoFocus?: boolean; showResults?: boolean }>();
+const emit = defineEmits<ContentAreaSurfaceEmits & { openResultFullscreen: [button: HTMLElement] }>();
 const surfaceProps = computed<ContentAreaSurfaceProps>(() => ({
   activeTab: props.activeTab,
   activeConnection: props.activeConnection,
@@ -29,6 +29,9 @@ onActivated(() => (searchEditorActive.value = true));
 onDeactivated(() => (searchEditorActive.value = false));
 
 defineExpose<QueryEditorSurfaceHandle>({
+  copyActiveResult: (isValid) => contentAreaRef.value?.copyActiveResult(isValid) ?? false,
+  focusResultGrid: () => contentAreaRef.value?.focusResultGrid() ?? false,
+  cancelResultGridFocus: () => contentAreaRef.value?.cancelResultGridFocus(),
   focusSqlEditor: () => contentAreaRef.value?.focusSqlEditor() ?? false,
   focusSearch: (target: Element | null = null) => contentAreaRef.value?.focusSearch(target) ?? false,
   focusWhere: () => contentAreaRef.value?.focusWhere() ?? false,
@@ -61,5 +64,5 @@ defineExpose<QueryEditorSurfaceHandle>({
 </script>
 
 <template>
-  <ContentArea ref="contentAreaRef" v-bind="bindings" editor-only :auto-focus="props.autoFocus" />
+  <ContentArea ref="contentAreaRef" v-bind="bindings" :editor-only="!props.showResults" :auto-focus="props.autoFocus" @toggle-result-fullscreen="emit('openResultFullscreen', $event)" />
 </template>

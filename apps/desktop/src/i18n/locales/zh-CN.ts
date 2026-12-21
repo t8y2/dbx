@@ -11304,6 +11304,8 @@ export default withEnglishFallback({
     multiStatementDefaultViewDescription: "选择多条 SQL 语句批量执行后默认打开数据表或执行摘要。",
     defaultExplainView: "执行计划默认视图",
     defaultExplainViewDescription: "选择执行计划运行后默认展示的视图模式（画布、树、摘要、标准表格或原始格式）。",
+    splitQueryResults: "在每个分栏显示查询结果",
+    splitQueryResultsDescription: "同时显示多个 SQL 编辑器时，在各自的分栏中显示对应的查询结果。",
     queryResultMaxRows: "查询结果最大行数",
     queryResultMaxRowsEnabled: "限制查询结果行数",
     queryResultMaxRowsDescription: "限制查询、表数据、存储过程及连续滚动累计保留的总行数。",

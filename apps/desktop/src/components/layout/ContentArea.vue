@@ -1284,7 +1284,15 @@ const influxDbV1DeleteSaveHandler = computed<CustomSaveHandler | undefined>(() =
     targetLabel: target.measurement,
   };
 });
-const resultsPaneOpen = ref(false);
+const localResultsPaneOpen = ref(false);
+const ownsQueryResults = computed(() => props.activeTab.mode === "query" && !props.resultOnly && !props.editorOnly);
+const resultsPaneOpen = computed({
+  get: () => (ownsQueryResults.value ? hasQueryOutput.value && props.activeTab.uiState?.resultPaneOpen !== false : localResultsPaneOpen.value),
+  set: (open: boolean) => {
+    if (ownsQueryResults.value) queryStore.updateTabUiState(props.activeTab.id, { resultPaneOpen: open });
+    else localResultsPaneOpen.value = open;
+  },
+});
 const resultsPaneSize = ref(Number(safeLocalStorageGet("dbx-results-pane-size")) || DEFAULT_QUERY_RESULTS_PANE_SIZE);
 // In editor-only mode the results pane is never mounted in this splitpanes,
 // so the editor pane must stay at 100%: a reactive size update alone does not
@@ -1517,7 +1525,7 @@ onUnmounted(() => {
 watch(
   hasQueryOutput,
   (hasOutput) => {
-    resultsPaneOpen.value = hasOutput ? true : false;
+    localResultsPaneOpen.value = hasOutput;
   },
   { immediate: true },
 );
@@ -1525,7 +1533,7 @@ watch(
 watch(
   () => props.activeTab.id,
   () => {
-    resultsPaneOpen.value = hasQueryOutput.value;
+    localResultsPaneOpen.value = hasQueryOutput.value;
   },
 );
 
@@ -1937,7 +1945,7 @@ function focusSearch(target: Element | null = null): boolean {
   if (props.activeTab.mode === "query") {
     // The shared result surface (resultOnly) owns the grid, not the editor;
     // route its search to the DataGrid instead of the missing QueryEditor.
-    if (props.resultOnly) return dataGridRef.value?.focusSearch(target) ?? false;
+    if (props.resultOnly || (ownsQueryResults.value && target?.closest("[data-query-result-surface]"))) return dataGridRef.value?.focusSearch(target) ?? false;
     return queryEditorRef.value?.openSearch() ?? false;
   }
   return dataGridRef.value?.focusSearch(target) ?? false;
@@ -3215,7 +3223,16 @@ defineExpose({
                   </PopoverContent>
                 </Popover>
                 <LightTooltip v-if="resultFullscreen !== undefined" :text="resultFullscreenLabel" side="bottom" :delay="0" :close-delay="0" nowrap>
-                  <Button variant="ghost" size="icon" class="h-6 w-7 shrink-0 text-muted-foreground hover:text-foreground" :title="resultFullscreenLabel" :aria-label="resultFullscreenLabel" :aria-pressed="resultFullscreen" @click="emit('toggleResultFullscreen', $event.currentTarget as HTMLElement)">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="h-6 w-7 shrink-0 text-muted-foreground hover:text-foreground"
+                    data-result-fullscreen-toggle
+                    :title="resultFullscreenLabel"
+                    :aria-label="resultFullscreenLabel"
+                    :aria-pressed="resultFullscreen"
+                    @click="emit('toggleResultFullscreen', $event.currentTarget as HTMLElement)"
+                  >
                     <Minimize2 v-if="resultFullscreen" class="h-3.5 w-3.5" />
                     <Maximize2 v-else class="h-3.5 w-3.5" />
                   </Button>

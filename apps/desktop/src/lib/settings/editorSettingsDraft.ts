@@ -124,6 +124,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tableOpenSortMode",
   "tableDatabaseSortDirection",
   "tableLocalSortDirection",
+  "splitQueryResults",
   "queryResultMaxRowsEnabled",
   "queryResultMaxRows",
   "externalSqlEditorMaxMb",

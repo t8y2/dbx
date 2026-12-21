@@ -312,6 +312,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tableOpenSortMode",
     "tableDatabaseSortDirection",
     "tableLocalSortDirection",
+    "splitQueryResults",
     "queryResultMaxRowsEnabled",
     "queryResultMaxRows",
     "externalSqlEditorMaxMb",

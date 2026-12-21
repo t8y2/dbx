@@ -15,6 +15,9 @@ export interface StatementRange {
 }
 
 export interface QueryEditorSurfaceHandle {
+  copyActiveResult(isValid?: () => boolean): boolean;
+  focusResultGrid(): boolean;
+  cancelResultGridFocus(): void;
   focusSqlEditor(): boolean;
   focusSearch(target?: Element | null): boolean;
   focusWhere(): boolean;

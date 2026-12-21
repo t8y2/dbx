@@ -2749,15 +2749,15 @@ function startsWithSqliteTriggerBlock(sql: string): boolean {
 }
 
 function sqliteTriggerBlockIsComplete(sql: string): boolean {
-  return startsWithSqliteTriggerBlock(sql) && beginEndBlockIsClosed(sql, true);
+  // Match sqlite3_complete(): a WHEN expression may end with CASE ... END just before BEGIN.
+  const tokens = oraclePlSqlTokens(sql, undefined, true);
+  const n = tokens.length;
+  return tokens[n - 3]?.kind === "semicolon" && tokens[n - 2]?.value === "END" && tokens[n - 1]?.kind === "semicolon";
 }
 
-/**
- * Whether a `BEGIN ... END` body (with `CASE ... END` inside it) has closed and the statement ends with `;`.
- * `sqliteQuotes` also skips SQLite's `[...]` and backtick identifiers, so `INSERT INTO [END]` does not close it.
- */
-function beginEndBlockIsClosed(sql: string, sqliteQuotes = false): boolean {
-  const tokens = oraclePlSqlTokens(sql, undefined, sqliteQuotes);
+/** Whether a Firebird BEGIN ... END body (including CASE expressions) has closed. */
+function beginEndBlockIsClosed(sql: string): boolean {
+  const tokens = oraclePlSqlTokens(sql);
   let blockDepth = 0;
   let caseDepth = 0;
   let sawBegin = false;

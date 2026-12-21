@@ -1119,6 +1119,11 @@ END;`;
     expect(rangeSqlTexts(splitSqlStatementRanges("CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END; SELECT 1;", "sqlite"))).toEqual(["CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END;", "SELECT 1"]);
   });
 
+  it.each(["sqlite", "rqlite", "turso", "cloudflare-d1"] as const)("separates the statement after a %s trigger with WHEN CASE ... END BEGIN", (databaseType) => {
+    const trigger = "CREATE TRIGGER t AFTER INSERT ON a WHEN CASE WHEN NEW.x > 0 THEN 1 ELSE 0 END BEGIN\n  INSERT INTO b VALUES (CASE WHEN NEW.x = 1 THEN 0 ELSE NEW.x END);\n  UPDATE c SET n = n + 1; /* body */ END;";
+    expect(rangeSqlTexts(splitSqlStatementRanges(`${trigger} SELECT 1;`, databaseType))).toEqual([trigger, "SELECT 1"]);
+  });
+
   it.each(["[END]", "`END`", '"END"', "[BEGIN]", "`BEGIN`"])("keeps a SQLite trigger together when a quoted identifier is %s", (name) => {
     const trigger = `CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO ${name} VALUES (1); DELETE FROM b; END;`;
     expect(rangeSqlTexts(splitSqlStatementRanges(`${trigger} SELECT 1;`, "sqlite"))).toEqual([trigger, "SELECT 1"]);

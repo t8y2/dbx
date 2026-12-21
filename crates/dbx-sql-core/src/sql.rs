@@ -4438,12 +4438,13 @@ fn starts_with_sqlite_trigger_block(sql: &str) -> bool {
 }
 
 fn sqlite_trigger_block_is_complete(sql: &str) -> bool {
-    // SQLite also quotes identifiers with `[...]` and backticks, which the Oracle
-    // tokenizer reads as words: `INSERT INTO [END]` must not close the body.
-    starts_with_sqlite_trigger_block(sql)
-        && begin_end_block_is_closed(
-            &plsql_tokens_for_dialect(&SQLiteDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens(sql)),
-        )
+    // SQLite's sqlite3_complete() requires the token suffix "; END ;" for triggers.
+    // A WHEN expression can end with CASE ... END immediately before the body's BEGIN.
+    let tokens = plsql_tokens_for_dialect(&SQLiteDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens(sql));
+    matches!(
+        tokens.as_slice(),
+        [.., OraclePlSqlToken::Semicolon, end, OraclePlSqlToken::Semicolon] if end.is_word("END")
+    )
 }
 
 /// DB2 SQL PL routines embed the body in the DDL text itself
@@ -7258,6 +7259,16 @@ SELECT 2 FROM RDB$DATABASE;";
         );
         let cursor = sql.find("UPDATE stats").unwrap();
         assert_eq!(find_statement_at_cursor_for_database(&sql, cursor, DatabaseType::Sqlite), trigger);
+    }
+
+    #[test]
+    fn sqlite_trigger_when_case_is_followed_by_the_body_and_a_separate_statement() {
+        let trigger = "CREATE TRIGGER t AFTER INSERT ON a WHEN CASE WHEN NEW.x > 0 THEN 1 ELSE 0 END BEGIN\n  INSERT INTO b VALUES (CASE WHEN NEW.x = 1 THEN 0 ELSE NEW.x END);\n  UPDATE c SET n = n + 1; /* body */ END;";
+        let sql = format!("{trigger} SELECT 1;");
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            assert_eq!(split_sql_statements_for_database(&sql, db), vec![trigger, "SELECT 1"]);
+            assert_eq!(find_statement_at_cursor_for_database(&sql, sql.find("UPDATE c").unwrap(), db), trigger);
+        }
     }
 
     #[test]

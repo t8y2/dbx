@@ -10745,6 +10745,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
     duplicateTabTitleModeNone: "Tidak dibedakan",
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
+    splitQueryResults: "Tampilkan hasil kueri di setiap panel",
+    splitQueryResultsDescription: "Saat menampilkan beberapa editor SQL secara bersamaan, tampilkan hasil kueri yang sesuai di panel masing-masing.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

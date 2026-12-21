@@ -11634,6 +11634,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "비어 있지 않은(NOT NULL) 열",
     duplicateTabTitleModeNone: "구분 안 함",
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
+    splitQueryResults: "각 분할 창에 쿼리 결과 표시",
+    splitQueryResultsDescription: "여러 SQL 편집기를 동시에 표시할 때 각 분할 창에 해당 쿼리 결과를 표시합니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

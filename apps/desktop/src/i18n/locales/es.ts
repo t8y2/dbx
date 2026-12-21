@@ -11814,6 +11814,8 @@ export default withEnglishFallback({
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
     duplicateTabTitleModeNone: "Sin distinción",
     duplicateTabTitleModeNoneDescription: "No añade automáticamente un número de orden ni un sufijo con el nombre de la conexión; conserva el título original (los sufijos personalizados establecidos manualmente seguirán apareciendo).",
+    splitQueryResults: "Mostrar los resultados de la consulta en cada panel",
+    splitQueryResultsDescription: "Cuando se muestran varios editores SQL al mismo tiempo, mostrar los resultados de la consulta correspondientes en sus respectivos paneles.",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

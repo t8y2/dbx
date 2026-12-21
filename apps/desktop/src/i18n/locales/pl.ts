@@ -10809,6 +10809,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolumna NOT NULL",
     duplicateTabTitleModeNone: "Bez rozróżniania",
     duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
+    splitQueryResults: "Wyświetlaj wyniki zapytań w każdym panelu",
+    splitQueryResultsDescription: "Gdy jednocześnie wyświetlanych jest wiele edytorów SQL, wyświetlaj odpowiednie wyniki zapytań w ich osobnych panelach.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

@@ -13133,6 +13133,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
     duplicateTabTitleModeNone: "Не различать",
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
+    splitQueryResults: "Показывать результаты запроса в каждой панели",
+    splitQueryResultsDescription: "При одновременном отображении нескольких редакторов SQL показывать соответствующие результаты запросов в каждой панели.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

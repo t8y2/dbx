@@ -11529,6 +11529,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
     duplicateTabTitleModeNone: "Nessuna distinzione",
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
+    splitQueryResults: "Mostra i risultati delle query in ogni pannello",
+    splitQueryResultsDescription: "Quando vengono visualizzati più editor SQL contemporaneamente, mostra i risultati corrispondenti nel rispettivo pannello.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

@@ -9808,6 +9808,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Ayrım yok",
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
+    splitQueryResults: "Sorgu sonuçlarını her bölmede göster",
+    splitQueryResultsDescription: "Birden fazla SQL düzenleyicisini aynı anda gösterirken, ilgili sorgu sonuçlarını kendi bölmelerinde göster.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

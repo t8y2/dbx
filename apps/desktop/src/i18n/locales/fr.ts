@@ -12294,6 +12294,8 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
     duplicateTabTitleModeNone: "Aucune distinction",
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
+    splitQueryResults: "Afficher les résultats de requête dans chaque volet",
+    splitQueryResultsDescription: "Lorsque plusieurs éditeurs SQL sont affichés simultanément, affichez les résultats de requête correspondants dans leur volet respectif.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

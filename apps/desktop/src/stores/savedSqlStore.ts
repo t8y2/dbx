@@ -170,7 +170,7 @@ function normalizedCatalog(catalog: string | null | undefined): string | undefin
 }
 
 function normalizeSavedSqlFile(file: SavedSqlFile): SavedSqlFile {
-  return { ...file, catalog: normalizedCatalog(file.catalog) };
+  return { ...file, catalog: normalizedCatalog(file.catalog), schema: file.schema ?? undefined };
 }
 
 function savedSqlNameKey(name: string): string {

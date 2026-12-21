@@ -5,6 +5,7 @@ import { isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind } 
 import { isBooleanColumnType } from "@/lib/dataGrid/dataGridBooleanColumn";
 
 export interface CoerceDataGridCellValueOptions {
+  binaryFileImport?: boolean;
   value: string;
   oldValue: GridCellValue | undefined;
   databaseType: DatabaseType | undefined;
@@ -24,6 +25,8 @@ let cachedRuntimeNumberFormat: NumericInputNumberFormat | undefined;
 
 export function coerceDataGridCellValue(options: CoerceDataGridCellValueOptions): GridCellValue {
   const { value, oldValue } = options;
+  // A file is already encoded as hex even when the previous BLOB displayed as UTF-8.
+  if (options.binaryFileImport) return value;
   if (value === "" && options.emptyStringAsNull) return null;
   if (value === "" && oldValue === null && !keepsEmptyStringInColumn(options)) return null;
   const uuidValue = coerceUuidTextValue(options);

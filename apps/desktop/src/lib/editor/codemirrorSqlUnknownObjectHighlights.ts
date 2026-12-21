@@ -90,6 +90,8 @@ export function createSqlUnknownObjectHighlights(options: SqlUnknownObjectHighli
   const plugin = ViewPlugin.fromClass(
     class {
       private running = false;
+      private pending = false;
+      private destroyed = false;
       private view: EditorView;
       private readonly runTask: () => void;
       private readonly initialTask: ReturnType<typeof createDeferredEditorTask>;
@@ -120,12 +122,16 @@ export function createSqlUnknownObjectHighlights(options: SqlUnknownObjectHighli
       }
 
       destroy() {
+        this.destroyed = true;
         this.initialTask.cancel();
         this.changeTask.cancel();
       }
 
       private async run() {
-        if (this.running) return;
+        if (this.running) {
+          this.pending = true;
+          return;
+        }
         const view = this.view;
         if (!view.dom.isConnected) return;
         const doc = view.state.doc;
@@ -140,7 +146,13 @@ export function createSqlUnknownObjectHighlights(options: SqlUnknownObjectHighli
         }
         // A result computed against an older document (or a detached editor) is
         // stale: the next debounced run owns the current text.
-        if (!view.dom.isConnected || view.state.doc !== doc) return;
+        if (this.destroyed || !view.dom.isConnected) return;
+        if (this.pending) {
+          this.pending = false;
+          this.runTask();
+          return;
+        }
+        if (view.state.doc !== doc) return;
         view.dispatch({ effects: setSqlUnknownObjectSpans.of(spans) });
       }
     },

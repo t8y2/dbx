@@ -223,7 +223,7 @@ import { elasticsearchProfileBodyForResult, parseElasticsearchProfile } from "@/
 import * as api from "@/lib/backend/api";
 import type { ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
-import { promptExportSavePath } from "@/lib/export/exportPath";
+import { joinExportPath, multiQueryExportFileNames, promptExportDirectory, promptExportSavePath } from "@/lib/export/exportPath";
 import { queryResultExportBaseName } from "@/lib/export/saveTextFile";
 import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDeleteId, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview } from "@/lib/mongo/mongoQueryResultEditing";
@@ -1083,6 +1083,7 @@ const { tier: resultToolbarTier } = useToolbarOverflow(resultToolbarRef, [
   () => !!dataGridRef.value?.goToColumnToolbarCapability?.visible,
   () => !!dataGridRef.value?.tableInfoToolbarCapability?.visible,
   () => hideToolbarLabels.value,
+  () => settingsStore.editorSettings.showQueryResultDdlButton,
   () => dataGridRef.value?.defaultCopyPreferenceLabel,
 ]);
 const canShowResultOutput = computed(() => hasTabularResult.value || props.activeTab.isExecuting);
@@ -2078,13 +2079,28 @@ async function exportResultArchive() {
   }
 }
 
+// Store actions can outlive this view. Superseded actions must not emit,
+// focus, pin or report a cache miss on behalf of a different selection.
+let resultInteraction = 0;
+onUnmounted(() => {
+  resultInteraction++;
+});
+function beginResultInteraction() {
+  const tab = props.activeTab;
+  const request = ++resultInteraction;
+  return () => request === resultInteraction && props.activeTab === tab;
+}
+
 async function removeResultRun(runId: string) {
   if (executionCompletion) executionCompletion.revoked = true;
   const removedActiveRun = props.activeTab.activeResultRunId === runId;
-  const removed = await queryStore.removeResultRun(props.activeTab.id, runId);
-  if (!removed) return;
+  const tab = props.activeTab;
+  const current = removedActiveRun ? beginResultInteraction() : () => props.activeTab === tab;
+  const removed = await queryStore.removeResultRun(tab.id, runId);
+  if (!removed || !current()) return;
   if (removedActiveRun) emit("update:activeOutputView", props.activeTab.id, "result");
   await nextTick();
+  if (!current()) return;
   const activeRunTab = resultTabsScrollerRef.value?.querySelector<HTMLElement>('[data-active-result-run="true"]');
   activeRunTab?.focus({ preventScroll: true });
   activeRunTab?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -2094,19 +2110,11 @@ function toggleResultRunPinned(runId: string) {
   queryStore.toggleResultRunPinned(props.activeTab.id, runId);
 }
 
-async function closeOtherResultRuns(runId: string) {
-  if (!(await queryStore.closeOtherResultRuns(props.activeTab.id, runId))) return;
-  await selectResultRun(runId);
-}
-
-async function closeResultRunsToLeft(runId: string) {
-  if (!(await queryStore.closeResultRunsToLeft(props.activeTab.id, runId))) return;
-  await selectResultRun(runId);
-}
-
-async function closeResultRunsToRight(runId: string) {
-  if (!(await queryStore.closeResultRunsToRight(props.activeTab.id, runId))) return;
-  await selectResultRun(runId);
+async function closeResultRange(runId: string, action: "closeOtherResultRuns" | "closeResultRunsToLeft" | "closeResultRunsToRight") {
+  const current = beginResultInteraction();
+  const tab = props.activeTab;
+  if (tab.activeResultRunId !== runId) dispatchBeforeResultTabSwitch();
+  if ((await queryStore[action](tab.id, runId)) && current() && tab.activeResultRunId === runId) emit("update:activeOutputView", tab.id, "result");
 }
 
 function openResultRunRename(run: (typeof resultRuns.value)[number]) {
@@ -2149,19 +2157,19 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     { label: "", separator: true },
     {
       label: t("tabs.closeOtherResultRuns"),
-      action: () => void closeOtherResultRuns(run.id),
+      action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
       disabled: resultRuns.value.length <= 1,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToLeft"),
-      action: () => void closeResultRunsToLeft(run.id),
+      action: () => void closeResultRange(run.id, "closeResultRunsToLeft"),
       disabled: resultRuns.value.findIndex((item) => item.id === run.id) <= 0,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToRight"),
-      action: () => void closeResultRunsToRight(run.id),
+      action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
       disabled: resultRuns.value.findIndex((item) => item.id === run.id) >= resultRuns.value.length - 1,
       icon: X,
     },
@@ -2169,14 +2177,20 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
 }
 
 async function closeCurrentQueryResult() {
-  if (!(await queryStore.closeQueryResult(props.activeTab.id))) return;
+  const current = beginResultInteraction();
+  if (!(await queryStore.closeQueryResult(props.activeTab.id)) || !current()) return;
   emit("update:activeOutputView", props.activeTab.id, "result");
 }
 
 async function selectResultRun(runId: string) {
-  if (runId !== props.activeTab.activeResultRunId) dispatchBeforeResultTabSwitch();
-  if (!(await queryStore.setActiveResultRun(props.activeTab.id, runId))) {
-    toast(t("tabs.missingResultRun"), 4000);
+  const current = beginResultInteraction();
+  const tab = props.activeTab;
+  const { activeResultRunId, resultViewGeneration } = tab;
+  if (runId !== activeResultRunId) dispatchBeforeResultTabSwitch();
+  const selected = await queryStore.setActiveResultRun(tab.id, runId, { isCurrent: current });
+  if (!current()) return false;
+  if (!selected) {
+    if (tab.activeResultRunId === activeResultRunId && tab.resultViewGeneration === resultViewGeneration && !tab.isExecuting && tab.resultRuns?.some((run) => run.id === runId)) toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
   emit("update:activeOutputView", props.activeTab.id, "result");
@@ -2202,7 +2216,8 @@ function dispatchBeforeResultTabSwitch() {
  */
 async function selectResultRunFromTab(runId: string) {
   const wasActive = runId === props.activeTab.activeResultRunId;
-  if (!(await selectResultRun(runId))) return;
+  const tab = props.activeTab;
+  if (!(await selectResultRun(runId)) || tab !== props.activeTab || tab.activeResultRunId !== runId) return;
   const run = resultRuns.value.find((item) => item.id === runId);
   if (shouldPinResultRunOnClick(run, settingsStore.editorSettings.pinResultTabOnClick, wasActive)) toggleResultRunPinned(runId);
 }
@@ -2210,8 +2225,10 @@ async function selectResultRunFromTab(runId: string) {
 async function focusResultRunByIndex(index: number) {
   const run = resultRuns.value[index];
   if (!run) return;
+  const tab = props.activeTab;
   if (!(await selectResultRun(run.id))) return;
   await nextTick();
+  if (tab !== props.activeTab || tab.activeResultRunId !== run.id || resultRuns.value[index]?.id !== run.id) return;
   const runTabs = resultTabsScrollerRef.value?.querySelectorAll<HTMLElement>("[data-result-run-tab]");
   const runTab = runTabs?.[index];
   runTab?.focus({ preventScroll: true });
@@ -2236,6 +2253,7 @@ function toggleResultAutoSave() {
 }
 
 function selectResultItem(item: (typeof visibleResultItems.value)[number]) {
+  resultInteraction++;
   if (item.index !== (props.activeTab.activeResultIndex ?? 0)) dispatchBeforeResultTabSwitch();
   queryStore.setActiveResultIndex(props.activeTab.id, item.index);
   emit("update:activeOutputView", props.activeTab.id, "result");
@@ -2347,9 +2365,21 @@ function unfoldAll(): boolean {
   return queryEditorRef.value?.unfoldAll?.() ?? false;
 }
 
-async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[] }) {
+async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }) {
   const tab = props.activeTab;
   if (!tab || tab.mode !== "query") return;
+  if (payload.statements && payload.statements.length > 1) {
+    // One file per selected statement; every export goes through the same tracker as a single-query export.
+    let directory = "";
+    if (isTauriRuntime()) {
+      const picked = await promptExportDirectory({ title: t("contextMenu.exportDataSelectDirectory"), preferredPath: settingsStore.editorSettings.preferredExportPath });
+      if (!picked) return;
+      directory = picked;
+    }
+    const fileNames = multiQueryExportFileNames(payload.statements.length, payload.format);
+    for (const [index, statement] of payload.statements.entries()) await queryStore.exportQuerySqlDirect(tab.id, statement, payload.format, joinExportPath(directory, fileNames[index]!));
+    return;
+  }
   let filePath = `query-result.${payload.format}`;
   if (isTauriRuntime()) {
     const filterName = payload.format === "csv" ? "CSV" : payload.format === "xlsx" ? "Excel" : "Text";
@@ -2885,7 +2915,7 @@ defineExpose({
                       <span v-if="resultToolbarTier < 3 && !hideToolbarLabels">{{ dataGridRef.goToColumnToolbarCapability.label }}</span>
                     </Button>
                   </LightTooltip>
-                  <LightTooltip v-if="dataGridRef?.tableInfoToolbarCapability?.visible" :text="t('contextMenu.viewDdl')" side="bottom" nowrap>
+                  <LightTooltip v-if="settingsStore.editorSettings.showQueryResultDdlButton !== false && dataGridRef?.tableInfoToolbarCapability?.visible" :text="t('contextMenu.viewDdl')" side="bottom" nowrap>
                     <Button
                       data-query-result-ddl
                       variant="ghost"
@@ -2916,6 +2946,13 @@ defineExpose({
                   >
                     <div class="border-b bg-muted/40 px-3 py-2">
                       <div class="text-xs font-semibold">{{ t("grid.viewOptions") }}</div>
+                    </div>
+                    <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
+                      <div class="min-w-0 flex items-center gap-2 font-medium">
+                        <TableProperties class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span>{{ t("grid.showQueryResultDdlButton") }}</span>
+                      </div>
+                      <Switch size="sm" :model-value="settingsStore.editorSettings.showQueryResultDdlButton !== false" :aria-label="t('grid.showQueryResultDdlButton')" @update:model-value="settingsStore.updateEditorSettings({ showQueryResultDdlButton: $event })" />
                     </div>
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
@@ -4170,7 +4207,17 @@ defineExpose({
     <!-- Document mode: MongoDB collections and Elasticsearch indices -->
     <template v-else-if="activeTab.mode === 'mongo'">
       <div class="flex-1 min-h-0">
-        <DocumentBrowser ref="documentBrowserRef" :key="`${activeTab.id}:${activeTab.sql}`" :connection-id="activeTab.connectionId" :database="activeTab.database" :collection="activeTab.sql" :database-type="activeEffectiveDatabaseType" :table-meta="activeTab.tableMeta" :state-key="activeTab.id" />
+        <DocumentBrowser
+          ref="documentBrowserRef"
+          :key="`${activeTab.id}:${activeTab.sql}`"
+          :connection-id="activeTab.connectionId"
+          :database="activeTab.database"
+          :collection="activeTab.sql"
+          :database-type="activeEffectiveDatabaseType"
+          :table-meta="activeTab.tableMeta"
+          :reveal-column-request="activeTab.gridRevealColumnRequest"
+          :state-key="activeTab.id"
+        />
       </div>
     </template>
 

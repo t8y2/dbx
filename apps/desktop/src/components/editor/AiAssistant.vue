@@ -99,7 +99,6 @@ import {
   Server,
   ShieldCheck,
   Table2,
-  Target,
   Play,
   Square,
   Sparkles,
@@ -7995,8 +7994,7 @@ async function openExternalUrl(url: string) {
             </div>
             <div v-if="connectionStore.connections.length" class="flex min-w-0 max-w-full flex-none flex-wrap items-center gap-x-2 gap-y-1">
               <div class="flex min-w-0 max-w-full flex-none items-center gap-1">
-                <ConnectionIcon v-if="boundConnection" :connection="boundConnection" class="h-3 w-3 shrink-0" />
-                <Server v-else class="h-3 w-3 shrink-0" />
+                <Server v-if="!boundConnection" class="h-3 w-3 shrink-0" />
                 <ConnectionTreeSelect
                   :model-value="boundConnectionId"
                   :connections="connectionStore.connections"
@@ -8022,11 +8020,6 @@ async function openExternalUrl(url: string) {
                     <PopoverTrigger as-child>
                       <Button variant="ghost" :title="selectedDatabaseLabel" :aria-label="selectedDatabaseLabel" class="ai-database-selector-trigger h-5 min-w-0 max-w-64 shrink justify-start gap-1 border-0 p-0 px-1 text-xs font-normal text-foreground/80 shadow-none">
                         <Database class="ai-database-selector-icon h-3 w-3 shrink-0 text-foreground/40" />
-                        <!-- Non-target databases are read-only context; the target is
-                           where AI SQL actions run, so it is marked in the trigger (#12972). -->
-                        <span v-if="selectedNamespace" class="flex shrink-0 items-center" :title="t('ai.databaseTarget')" data-ai-database-target-icon>
-                          <Target class="h-3 w-3 text-primary/70" />
-                        </span>
                         <span class="truncate">{{ selectedDatabaseLabel }}</span>
                       </Button>
                     </PopoverTrigger>
@@ -8051,10 +8044,10 @@ async function openExternalUrl(url: string) {
                   </Popover>
                 </div>
                 <div v-if="showAiSchemaSelector" class="flex min-w-0 max-w-full flex-none items-center gap-1">
-                  <Layers class="h-3 w-3 shrink-0 text-foreground/40" />
                   <!-- The previous list survives a failed refresh (#16628), so mark it instead of pretending it is current. -->
                   <AlertTriangle v-if="aiSchemaRefreshFailed" class="h-3 w-3 shrink-0 text-amber-500" :title="t('ai.schemaRefreshFailed')" :aria-label="t('ai.schemaRefreshFailed')" data-ai-schema-refresh-failed />
                   <SearchableSelect
+                    object-kind="SCHEMA"
                     :model-value="boundSchema || ''"
                     :options="aiSchemaOptions.length ? aiSchemaOptions : boundSchema ? [boundSchema] : []"
                     :placeholder="t('editor.selectSchema')"

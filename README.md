@@ -15,7 +15,7 @@
   <p>
 		<a href="https://trendshift.io/repositories/26775?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-26775" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/26775" alt="t8y2%2Fdbx | Trendshift" width="250" height="55"/></a>
     <a href="https://hellogithub.com/repository/t8y2/dbx" target="_blank"><img src="https://api.hellogithub.com/v1/widgets/recommend.svg?rid=7f74ffda697241bf996e17e1b0900a21&claim_uid=p0UjnC1TLtyvWSx" alt="Featured｜HelloGitHub" style="width: 250px; height: 54px;" width="250" height="54" /></a>
-	<a href="https://www.producthunt.com/products/dbx/launches/dbx?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-dbx" target="_blank" rel="noopener noreferrer"><img alt="DBX - Lightweight open-source database manager built with Rust | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1136811&amp;theme=light&amp;t=1780979717555"></a>
+	<a href="https://atomgit.com/t8y2/dbx" target="_blank" rel="noopener noreferrer"><img src="https://atomgit.com/t8y2/dbx/star/new_badge.svg" alt="AtomGit G-Star" width="250" height="54" /></a>
 	  </p>
 	  <p>
     <img src="https://img.shields.io/badge/MySQL-4479A1?logo=mysql&logoColor=white" />
@@ -79,18 +79,18 @@
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">Visit APINebula</a>
 </p>
 
+<p align="center">
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
+    <img src="docs/public/sponsors/modelflare-banner.jpg" alt="Modelflare" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  Modelflare is a full-capacity model API platform operated by Havenbyte LLC (a US company), delivering GPT, Claude, Gemini, Grok and 80+ other models including image and video through one stable, low-cost gateway, with corporate partnerships and invoicing available. Eligible OpenAI-priced priority, stable and premium groups come with daily cache hit guarantees of 65%, 75% and 85%, and the platform credits the difference when a target is missed. A single US$20 top-up unlocks the 0.015x GPT deal group, and a single US$50 top-up unlocks the 0.03x Claude deal group. Register through this link to claim a $0.25 bonus.
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">Visit Modelflare</a>
+</p>
+
 <table>
-  <tr>
-    <td align="center" valign="middle" width="200">
-      <a href="https://www.jumpserver.org/" target="_blank">
-        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
-      </a>
-    </td>
-    <td>
-      JumpServer is an Open-source Privileged Access Management (PAM) platform with AI-powered capabilities, providing DevOps and IT teams a unified workspace to securely access SSH, RDP, Kubernetes, databases, websites, RemoteApp, VirtualApp, and more.
-      <a href="https://github.com/jumpserver/jumpserver" target="_blank">Visit JumpServer</a>
-    </td>
-  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://www.rainyun.com/MTE5Mjc4Ng==_" target="_blank">
@@ -151,6 +151,17 @@
   </tr>
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://sass.huamiangan.ai/" target="_blank">
+        <img src="docs/public/sponsors/workaider-card.png" alt="WorkAider" width="175" />
+      </a>
+    </td>
+    <td>
+      WorkAider is an AI API relay with genuine, undiluted models and transparent billing multipliers, directly reachable from mainland China without a VPN. One API entry point covers the GPT, Claude, Gemini and Grok families, with GPT billing multipliers as low as 0.08x and Claude cache hit rates up to 99.9%. Get an extra ¥5 credit on your first top-up.
+      <a href="https://sass.huamiangan.ai/" target="_blank">Visit WorkAider</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://www.shengsuanyun.com/?from=dbx" target="_blank">
         <img src="docs/public/sponsors/shengsuanyun-card.png" alt="Shengsuanyun" width="175" />
       </a>
@@ -187,6 +198,17 @@
 ## 🤝 Partners
 
 <table>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://www.jumpserver.org/" target="_blank">
+        <img src="docs/public/sponsors/jumpserver-card.png" alt="JumpServer" width="175" />
+      </a>
+    </td>
+    <td>
+      JumpServer is an Open-source Privileged Access Management (PAM) platform with AI-powered capabilities, providing DevOps and IT teams a unified workspace to securely access SSH, RDP, Kubernetes, databases, websites, RemoteApp, VirtualApp, and more.
+      <a href="https://github.com/jumpserver/jumpserver" target="_blank">Visit JumpServer</a>
+    </td>
+  </tr>
   <tr>
     <td align="center" valign="middle" width="200">
       <a href="https://1panel.cn/" target="_blank">

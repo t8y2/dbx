@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
 import { createBoundedTextPreview } from "@/lib/common/boundedTextPreview";
@@ -389,7 +390,7 @@ async function fetchTableColumns(table: string): Promise<CompareKeyColumnOption[
   const generation = columnMetadataGeneration;
   loadingColumnTables.value = [...loadingColumnTables.value, table];
   try {
-    const columns = (await api.getColumns(connectionId, database, schema, table)) as CompareKeyColumnOption[];
+    const columns = (await tableReads.getColumns(connectionId, database, schema, table)) as CompareKeyColumnOption[];
     if (generation !== columnMetadataGeneration) return [];
     tableColumns.value = { ...tableColumns.value, [table]: columns };
     delete tableColumnErrors.value[table];
@@ -1509,6 +1510,7 @@ onBeforeUnmount(() => {
               </div>
               <CompareConnectionSelect v-model="sourceConnectionId" :disabled="comparing || executionLocked" :connections="compareConnections" :layout="store.sidebarLayout" />
               <SearchableSelect
+                object-kind="DATABASE"
                 v-model="sourceDatabase"
                 :options="sourceDatabases"
                 :placeholder="t('diff.selectDatabase')"
@@ -1520,6 +1522,7 @@ onBeforeUnmount(() => {
                 content-class="w-[var(--reka-popover-trigger-width)]"
               />
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-if="sourceSchemas.length"
                 v-model="sourceSchema"
                 :options="sourceSchemas"
@@ -1555,6 +1558,7 @@ onBeforeUnmount(() => {
               </div>
               <CompareConnectionSelect v-model="targetConnectionId" :disabled="comparing || executionLocked" :connections="compareConnections" :layout="store.sidebarLayout" />
               <SearchableSelect
+                object-kind="DATABASE"
                 v-model="targetDatabase"
                 :options="targetDatabases"
                 :placeholder="t('diff.selectDatabase')"
@@ -1566,6 +1570,7 @@ onBeforeUnmount(() => {
                 content-class="w-[var(--reka-popover-trigger-width)]"
               />
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-if="targetSchemas.length"
                 v-model="targetSchema"
                 :options="targetSchemas"
@@ -1581,6 +1586,7 @@ onBeforeUnmount(() => {
               <div v-if="!isBatchCompare" class="space-y-1">
                 <Label class="text-xs font-medium">{{ t("dataCompare.targetTable") }}</Label>
                 <SearchableSelect
+                  object-kind="TABLE"
                   v-model="targetTable"
                   :options="targetTables"
                   :placeholder="t('dataCompare.selectTable')"

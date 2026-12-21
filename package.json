@@ -1,6 +1,6 @@
 {
   "name": "dbx",
-  "version": "0.6.80",
+  "version": "0.6.83",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -10,7 +10,7 @@
     "dev:web": "vite --config apps/desktop/vite.config.ts --port 5173 --mode web",
     "dev:backend": "node scripts/dev-backend.mjs",
     "dev:full:win": ".\\scripts\\dev-full.bat",
-    "build:packages": "pnpm --filter @dbx-app/cli build && pnpm --filter @dbx-app/mcp-server build && pnpm --filter @dbx-app/plugin-cli build",
+    "build:packages": "pnpm --filter @dbx-app/mcp-server build && pnpm --filter @dbx-app/plugin-cli build",
     "test:packages": "pnpm --filter @dbx-app/cli test && pnpm --filter @dbx-app/mcp-server test && pnpm --filter @dbx-app/plugin-cli test",
     "pack:packages": "rm -rf /tmp/dbx-pack-check && mkdir -p /tmp/dbx-pack-check && pnpm --filter @dbx-app/cli pack --pack-destination /tmp/dbx-pack-check && pnpm --filter @dbx-app/mcp-server pack --pack-destination /tmp/dbx-pack-check && pnpm --filter @dbx-app/plugin-cli pack --pack-destination /tmp/dbx-pack-check",
     "verify:package-install": "node scripts/verify-package-install.mjs /tmp/dbx-pack-check",
@@ -30,6 +30,10 @@
     "typecheck": "vue-tsc --noEmit --project apps/desktop/tsconfig.json",
     "build": "node scripts/clean-desktop-dist.mjs && vite build --config apps/desktop/vite.config.ts",
     "build:docs-export": "vite build --config apps/desktop/vite.docs-export.config.ts",
+    "build:kylin": "vite build --config apps/desktop/vite.kylin.config.ts",
+    "kylin:patch": "node scripts/kylin/patch-web-assets.mjs --dir dist-kylin",
+    "kylin:verify": "node scripts/kylin/verify-web-compat.mjs --dir dist-kylin",
+    "kylin:build": "pnpm kylin:source && pnpm build:kylin && pnpm kylin:patch && pnpm kylin:polyfill && pnpm kylin:verify",
     "build:checked": "pnpm typecheck && pnpm build",
     "check": "node scripts/run-check.mjs",
     "db:env": "node scripts/database-env.mjs",
@@ -48,7 +52,9 @@
     "test:watch": "vitest",
     "preview": "vite preview --config apps/desktop/vite.config.ts",
     "tauri": "tauri",
-    "prepare": "husky"
+    "prepare": "husky",
+    "kylin:polyfill": "node scripts/kylin/inject-web-polyfill.mjs --dir dist-kylin",
+    "kylin:source": "node scripts/kylin/patch-web-source.mjs"
   },
   "dependencies": {
     "@babel/runtime": "^7.29.7",

@@ -3778,11 +3778,7 @@ pub async fn begin_database_backup_snapshot_core_for_export(
     let schemas = match schemas_result {
         Ok(schemas) => schemas,
         Err(error) => {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                crate::query::rollback_manual_transaction(state, &session_id),
-            )
-            .await;
+            crate::query::discard_failed_postgres_snapshot(state, &session_id).await;
             return Err(error);
         }
     };
@@ -7960,9 +7956,8 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_snapshot_cancel_during_schema_discovery_removes_transaction_session() {
-        let scratch_dir = std::env::temp_dir().join(format!("dbx-pg-snap-cancel-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&scratch_dir).expect("scratch dir");
-        let state = test_app_state(&scratch_dir).await;
+        let scratch_dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(scratch_dir.path()).await;
         let config = mock_postgres_connection_config("pg-snap-cancel", "testdb");
         state.configs.write().await.insert(config.id.clone(), config.clone());
 
@@ -7978,9 +7973,9 @@ mod tests {
             },
             deadpool_postgres::ManagerConfig::default(),
         );
-        let pool = deadpool_postgres::Pool::builder(manager).max_size(2).build().unwrap();
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(1).build().unwrap();
         state
-            .insert_connection_pool("pg-snap-cancel:testdb".to_string(), PoolKind::Postgres(pool), &config)
+            .insert_connection_pool("pg-snap-cancel:testdb".to_string(), PoolKind::Postgres(pool.clone()), &config)
             .await
             .unwrap();
 
@@ -8019,14 +8014,20 @@ mod tests {
             state.transaction_sessions.read().await.is_empty(),
             "cancelling PostgreSQL schema discovery must immediately remove the transaction session"
         );
+        assert_eq!(pool.status().size, 0, "a stalled connection must not be recycled");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let next = pool.get().await.expect("replacement connection");
+            next.execute_typed("SELECT 1", &[]).await.expect("replacement query");
+        })
+        .await
+        .expect("a new query must not queue behind the stalled schema discovery");
         clear_export_cancelled(&export_id).await;
     }
 
     #[tokio::test]
     async fn removed_native_stream_pool_never_reports_successful_empty_export() {
-        let scratch_dir = std::env::temp_dir().join(format!("dbx-native-pool-gone-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&scratch_dir).expect("scratch dir");
-        let state = test_app_state(&scratch_dir).await;
+        let scratch_dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(scratch_dir.path()).await;
         let config = mock_postgres_connection_config("pg-pool-race", "testdb");
         state.configs.write().await.insert(config.id.clone(), config.clone());
 
@@ -8090,7 +8091,10 @@ mod tests {
         let mut lenient_errors = LenientExportErrors::default();
         record_export_error(&mut lenient_output, false, normalized.unwrap_err(), &mut lenient_errors).unwrap();
         assert_eq!(lenient_errors.count, 1);
-        assert!(String::from_utf8(lenient_output).unwrap().contains("-- ERROR:"));
+        assert_eq!(
+            String::from_utf8(lenient_output).unwrap(),
+            "-- ERROR Native stream connection for table items became unavailable before streaming started\n"
+        );
 
         let detached_handle_result = crate::data::table_export::stream_native_table_rows_on_pool(
             &captured_pool,

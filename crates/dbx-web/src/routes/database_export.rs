@@ -315,133 +315,11 @@ mod tests {
         assert!(should_log_snapshot_rollback_error("rollback timed out"));
     }
 
-    struct DockerPostgresContainer {
-        name: String,
-        port: u16,
-    }
-
-    impl Drop for DockerPostgresContainer {
-        fn drop(&mut self) {
-            let _ = std::process::Command::new("docker").args(["rm", "-f", &self.name]).status();
-        }
-    }
-
-    fn start_test_postgres_container() -> Option<DockerPostgresContainer> {
-        let ready = std::process::Command::new("docker")
-            .args(["version", "--format", "{{.Server.Version}}"])
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false);
-        if !ready {
-            return None;
-        }
-        let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
-        let name = format!("dbx-web-capped-export-{}", uuid::Uuid::new_v4());
-        let container = DockerPostgresContainer { name: name.clone(), port };
-        let status = std::process::Command::new("docker")
-            .args([
-                "run",
-                "-d",
-                "--rm",
-                "--name",
-                &name,
-                "-e",
-                "POSTGRES_PASSWORD=postgres",
-                "-e",
-                "POSTGRES_USER=postgres",
-                "-e",
-                "POSTGRES_DB=postgres",
-                "-p",
-                &format!("{port}:5432"),
-                "postgres:16-alpine",
-            ])
-            .status()
-            .ok()?;
-        if !status.success() {
-            return None;
-        }
-        // The postgres image's initdb briefly starts a Unix-socket-only bootstrap
-        // server before restarting on TCP. Require two consecutive TCP SELECT 1
-        // probes plus a host-side TCP connect before reporting ready.
-        let mut consecutive_ok = 0;
-        for _ in 0..120 {
-            let sql_ok = std::process::Command::new("docker")
-                .args([
-                    "exec",
-                    "-e",
-                    "PGPASSWORD=postgres",
-                    &name,
-                    "psql",
-                    "-h",
-                    "127.0.0.1",
-                    "-p",
-                    "5432",
-                    "-U",
-                    "postgres",
-                    "-d",
-                    "postgres",
-                    "-c",
-                    "SELECT 1",
-                ])
-                .output()
-                .map(|output| output.status.success())
-                .unwrap_or(false);
-            let tcp_ok = sql_ok && std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
-            consecutive_ok = if tcp_ok { consecutive_ok + 1 } else { 0 };
-            if consecutive_ok >= 2 {
-                return Some(container);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-        }
-        None
-    }
-
-    fn test_postgres_config(id: &str, port: u16) -> dbx_core::models::connection::ConnectionConfig {
-        serde_json::from_value(serde_json::json!({
-            "id": id,
-            "name": id,
-            "db_type": "postgres",
-            "host": "127.0.0.1",
-            "port": port,
-            "username": "postgres",
-            "password": "postgres",
-            "database": "postgres",
-            "save_password": true
-        }))
-        .expect("test postgres connection config")
-    }
-
     #[tokio::test]
+    #[ignore = "requires isolated writable DBX_LIVE_POSTGRES_HOST/PORT/USER/PASSWORD/DATABASE"]
     async fn web_capped_postgres_export_preserves_composite_primary_key_order_without_matching_sort_column() {
-        let Some(container) = start_test_postgres_container() else {
-            return;
-        };
-        let setup_sql = "CREATE TABLE items (tenant_id INT NOT NULL, id INT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (tenant_id, id)); \
-             INSERT INTO items VALUES (2, 1, 'b1'), (1, 2, 'a2'), (1, 1, 'a1'), (2, 2, 'b2');";
-        let output = std::process::Command::new("docker")
-            .args([
-                "exec",
-                "-e",
-                "PGPASSWORD=postgres",
-                &container.name,
-                "psql",
-                "-h",
-                "127.0.0.1",
-                "-p",
-                "5432",
-                "-U",
-                "postgres",
-                "-d",
-                "postgres",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-c",
-                setup_sql,
-            ])
-            .output()
-            .expect("seed postgres table");
-        assert!(output.status.success(), "psql seed failed: {}", String::from_utf8_lossy(&output.stderr));
-
+        let database = std::env::var("DBX_LIVE_POSTGRES_DATABASE").expect("test database");
+        let schema = format!("dbx_export_{}", uuid::Uuid::new_v4().simple());
         let dir = tempfile::tempdir().expect("temp dir");
         let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
         let app = std::sync::Arc::new(dbx_core::connection::AppState::new_with_plugin_dir(
@@ -449,7 +327,28 @@ mod tests {
             dir.path().join("plugins"),
         ));
         let connection_id = "web-capped-pg".to_string();
-        app.configs.write().await.insert(connection_id.clone(), test_postgres_config(&connection_id, container.port));
+        let config = serde_json::from_value(serde_json::json!({
+            "id": connection_id,
+            "name": connection_id,
+            "db_type": "postgres",
+            "host": std::env::var("DBX_LIVE_POSTGRES_HOST").expect("test host"),
+            "port": std::env::var("DBX_LIVE_POSTGRES_PORT").expect("test port").parse::<u16>().unwrap(),
+            "username": std::env::var("DBX_LIVE_POSTGRES_USER").expect("test user"),
+            "password": std::env::var("DBX_LIVE_POSTGRES_PASSWORD").expect("test password"),
+            "database": database,
+            "save_password": true
+        }))
+        .expect("test postgres connection config");
+        app.configs.write().await.insert(connection_id.clone(), config);
+        let pool_key = app.get_or_create_pool(&connection_id, Some(&database)).await.unwrap();
+        let Some(dbx_core::connection::PoolKind::Postgres(pool)) = app.pool_handle(&pool_key).await else {
+            panic!("expected native PostgreSQL pool");
+        };
+        pool.get().await.unwrap().batch_execute(&format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.items (tenant_id INT NOT NULL, id INT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (tenant_id, id)); \
+             INSERT INTO {schema}.items VALUES (2, 1, 'b1'), (1, 2, 'a2'), (1, 1, 'a1'), (2, 2, 'b2');"
+        )).await.expect("seed postgres table");
         let state = std::sync::Arc::new(crate::state::WebState::for_tests(app, dir.path().to_path_buf()));
 
         for (sort_column, expect_fallback_comment) in [(None, false), (Some("missing_col".to_string()), true)] {
@@ -457,8 +356,8 @@ mod tests {
             let request = super::DatabaseExportRequest {
                 export_id: export_id.clone(),
                 connection_id: connection_id.clone(),
-                database: "postgres".to_string(),
-                schema: "public".to_string(),
+                database: database.clone(),
+                schema: schema.clone(),
                 file_path: "placeholder.sql".to_string(),
                 selected_tables: vec!["items".to_string()],
                 selected_objects: None,
@@ -484,6 +383,8 @@ mod tests {
                 row_limit_sort_descending: false,
             };
 
+            // Hold snapshot registration until the SSE subscriber is ready.
+            let sessions = state.app.transaction_sessions.read().await;
             let axum::Json(payload) = super::start_database_export(
                 axum::extract::State(state.clone()),
                 axum::Json(super::StartExportRequest { request }),
@@ -492,24 +393,19 @@ mod tests {
             .expect("start web export");
             assert_eq!(payload["exportId"], export_id);
 
-            let mut sse_rx = state.sse_channels.read().await.get(&export_id).map(|tx| tx.subscribe());
-            let mut events = Vec::new();
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
-            while state.sse_channels.read().await.contains_key(&export_id) {
-                if let Some(rx) = sse_rx.as_mut() {
-                    while let Ok(event) = rx.try_recv() {
-                        events.push(event);
-                    }
+            let mut progress = state.sse_channels.read().await[&export_id].subscribe();
+            drop(sessions);
+            let terminal = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                let mut last = None;
+                while let Ok(json) = progress.recv().await {
+                    last = Some(serde_json::from_str::<super::ExportProgress>(&json).unwrap());
                 }
-                assert!(tokio::time::Instant::now() < deadline, "timed out waiting for web database export");
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            if let Some(rx) = sse_rx.as_mut() {
-                while let Ok(event) = rx.try_recv() {
-                    events.push(event);
-                }
-            }
-
+                last.expect("expected export progress")
+            })
+            .await
+            .expect("timed out waiting for web database export");
+            assert!(matches!(terminal.status, super::ExportStatus::Done), "{terminal:?}");
+            assert_eq!(terminal.rows_exported, 2);
             assert!(
                 state.app.transaction_sessions.read().await.is_empty(),
                 "hosted snapshot session must be rolled back after web export completes"
@@ -518,7 +414,7 @@ mod tests {
             let response =
                 super::database_export_download(axum::extract::State(state.clone()), axum::extract::Path(export_id))
                     .await
-                    .unwrap_or_else(|error| panic!("download exported sql failed: {error:?}; sse events: {events:?}"));
+                    .expect("download exported sql");
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let exported = String::from_utf8(bytes.to_vec()).unwrap();
 
@@ -536,5 +432,6 @@ mod tests {
                 );
             }
         }
+        pool.get().await.unwrap().batch_execute(&format!("DROP SCHEMA {schema} CASCADE")).await.unwrap();
     }
 }

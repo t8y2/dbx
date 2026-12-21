@@ -58,7 +58,8 @@ beforeEach(async () => {
   host = document.createElement("div");
   document.body.append(host);
   app = createApp(MqttAdminConsole, { connectionId: "encoding-test", initialTopic: "test/encoding" });
-  app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zhMessages } }));
+  const zh = zhMessages as { connection: Record<string, string>; common: Record<string, string> };
+  app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": { connection: zh.connection, common: zh.common } } }));
   app.mount(host);
   await vi.waitFor(() => expect(host.textContent).toContain("Hello"));
   await nextTick();

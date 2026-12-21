@@ -44,6 +44,26 @@ beforeSettings { settings ->
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_duplicate_init_scripts_register_acquisition_once(self):
+        with tempfile.TemporaryDirectory(prefix="dbx-gradle-duplicate-") as directory:
+            root = Path(directory)
+            (root / "settings.gradle").write_text("rootProject.name = 'fixture'\n", encoding="utf-8")
+            (root / "build.gradle").write_text("configurations { fixture }\n", encoding="utf-8")
+            home = root / "home"
+            scripts = home / "init.d"
+            scripts.mkdir(parents=True)
+            # Use distinct paths as concurrent CI wrappers do in a shared Gradle home.
+            for name in ("first.gradle", "second.gradle"):
+                (scripts / name).write_bytes(INIT.read_bytes())
+            result = subprocess.run(
+                [str(self.gradle), "--offline", "--no-daemon", "--console=plain",
+                 "--gradle-user-home", str(home), "--project-dir", directory, "dbxCiAcquireDependencies"],
+                cwd=ROOT, env={**os.environ, "DBX_CI_GRADLE_ROOT": str(root.resolve()),
+                               "DBX_CI_GRADLE_SCOPE": "agents", "DBX_CI_GRADLE_SOURCE": "primary"},
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(result.stdout.count("Acquired ::fixture: 0 external artifacts"), 1, result.stdout)
+
     def test_repository_authentication(self):
         cases = [
             ("public-primary", "primary", "mavenCentral()", False, False),

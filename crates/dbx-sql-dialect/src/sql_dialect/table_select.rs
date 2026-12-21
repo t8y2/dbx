@@ -1,8 +1,8 @@
 use crate::models::connection::DatabaseType;
 
 use super::capabilities::{
-    firebird_rows_clause, table_pagination_strategy, uses_oracle_row_id, uses_postgres_ctid, uses_xugu_row_id,
-    TablePaginationStrategy,
+    firebird_rows_clause, sqlserver_select_top_clause, table_pagination_strategy, uses_oracle_row_id,
+    uses_postgres_ctid, uses_xugu_row_id, TablePaginationStrategy,
 };
 use super::identifiers::{
     normalize_where_input, parse_sqlserver_linked_schema_ref, qualified_table_name, qualified_table_name_with_catalog,
@@ -801,7 +801,7 @@ pub fn build_table_select_sql(options: TableSelectSqlOptions<'_>) -> String {
             format!("SELECT TOP {limit} {select_columns} FROM {table}{order_by}")
         }
         TablePaginationStrategy::SqlServerTop => {
-            format!("SELECT TOP ({limit}) {select_columns} FROM {table}{order_by}")
+            format!("SELECT {} {select_columns} FROM {table}{order_by}", sqlserver_select_top_clause(limit))
         }
         TablePaginationStrategy::AgentMaxRows => format!("SELECT {select_columns} FROM {table}{order_by};"),
         TablePaginationStrategy::Unbounded => format!("SELECT {select_columns} FROM {table}{order_by}"),
@@ -1052,7 +1052,10 @@ pub(super) fn build_sqlserver_table_select_sql(
         return format!("SELECT {columns_sql} FROM {table}{where_clause}{order}");
     }
     if offset == 0 {
-        return format!("SELECT TOP ({limit}) {columns_sql} FROM {table}{where_clause}{order}");
+        return format!(
+            "SELECT {} {columns_sql} FROM {table}{where_clause}{order}",
+            sqlserver_select_top_clause(limit)
+        );
     }
 
     let page_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_page");
@@ -1573,13 +1576,10 @@ mod tests {
             limit: Some(100),
             ..Default::default()
         };
-        assert_eq!(
-            build_table_data_select_sql(options.clone()),
-            "SELECT TOP (100) * FROM [dbo].[AcceptanceProductLog]"
-        );
+        assert_eq!(build_table_data_select_sql(options.clone()), "SELECT TOP 100 * FROM [dbo].[AcceptanceProductLog]");
         assert_eq!(
             build_table_data_select_sql_with_database(options, true),
-            "SELECT TOP (100) * FROM [dbx].[dbo].[AcceptanceProductLog]"
+            "SELECT TOP 100 * FROM [dbx].[dbo].[AcceptanceProductLog]"
         );
     }
 
@@ -1596,7 +1596,20 @@ mod tests {
             ..Default::default()
         };
         let sql = build_table_data_select_sql_with_database(options, true);
-        assert_eq!(sql, "SELECT TOP (100) * FROM [ERP].[Finance].[dbo].[orders]");
+        assert_eq!(sql, "SELECT TOP 100 * FROM [ERP].[Finance].[dbo].[orders]");
+    }
+
+    /// SQL Server 2000 rejects `SELECT TOP (N)` with `Line 1: Incorrect syntax
+    /// near '('` (#17386); literal `SELECT TOP N` works across SQL Server 2000
+    /// and all newer releases even before server version discovery completes.
+    #[test]
+    fn sqlserver_2000_table_open_uses_unparenthesized_top() {
+        let mut options = opts(DatabaseType::SqlServer, None, None, "orders");
+        options.schema = Some("dbo".to_string());
+        options.server_version = Some("8.00.2039".to_string());
+        options.limit = Some(100);
+        options.offset = Some(0);
+        assert_eq!(build_table_data_select_sql(options), "SELECT TOP 100 * FROM [dbo].[orders]");
     }
 
     /// `database_qualified_table_name` is shared by every generated-SQL surface,

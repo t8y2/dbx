@@ -7,7 +7,8 @@ use crate::models::connection::DatabaseType;
 use crate::sql::{find_statement_at_cursor, find_statement_at_cursor_for_database};
 use crate::sql_dialect::{
     firebird_rows_clause, pagination_strategy, quote_gaussdb_jdbc_identifier, quote_iris_identifier,
-    quote_table_data_identifier, quote_table_identifier, PaginationContext, TablePaginationStrategy,
+    quote_table_data_identifier, quote_table_identifier, sqlserver_select_top_clause, PaginationContext,
+    TablePaginationStrategy,
 };
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
@@ -1327,7 +1328,10 @@ fn add_sql_server_existing_top_pagination(statement: &str, limit: usize, offset:
     };
     if offset == 0 {
         let derived_statement = statement_for_sql_suffix(statement);
-        return format!("SELECT TOP ({limit}) * FROM ({derived_statement}) [dbx_page] {row_number_order};");
+        return format!(
+            "SELECT {} * FROM ({derived_statement}) [dbx_page] {row_number_order};",
+            sqlserver_select_top_clause(limit)
+        );
     }
 
     let end = offset + limit;
@@ -2344,18 +2348,20 @@ fn derived_projection_name(item: &SelectItem) -> Option<&str> {
 /// Inserts TOP after add_sql_server_offset_fetch has ruled out an existing
 /// TOP or OFFSET/FETCH clause, avoiding a second AST parse on the first page.
 fn inject_sql_server_top(sql: &str, limit: usize) -> String {
-    if sql.len() >= 6 && sql[..6].eq_ignore_ascii_case("SELECT") {
-        let rest = &sql[6..];
-        if let Some((leading, after_modifier)) = strip_sql_server_select_modifier(rest, "DISTINCT") {
-            return format!("SELECT{leading}DISTINCT TOP ({limit}){after_modifier}");
-        }
-        if let Some((leading, after_modifier)) = strip_sql_server_select_modifier(rest, "ALL") {
-            return format!("SELECT{leading}ALL TOP ({limit}){after_modifier}");
-        }
-        format!("SELECT TOP ({limit}){rest}")
-    } else {
-        format!("SELECT TOP ({limit}) * FROM ({sql}) [dbx_page]")
+    let top = sqlserver_select_top_clause(limit);
+    if !sql.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("SELECT")) {
+        return format!("SELECT {top} * FROM ({sql}) [dbx_page]");
     }
+    let rest = &sql[6..];
+    // A projection can start without whitespace (e.g. SELECT.5). The decimal
+    // point must never join the injected integer literal.
+    let separator = |projection: &str| if projection.starts_with(char::is_whitespace) { "" } else { " " };
+    for modifier in ["DISTINCT", "ALL"] {
+        if let Some((leading, projection)) = strip_sql_server_select_modifier(rest, modifier) {
+            return format!("SELECT{leading}{modifier} {top}{}{projection}", separator(projection));
+        }
+    }
+    format!("SELECT {top}{}{rest}", separator(rest))
 }
 
 fn strip_sql_server_select_modifier<'a>(rest: &'a str, modifier: &str) -> Option<(&'a str, &'a str)> {
@@ -2900,7 +2906,12 @@ fn oracle_query_joins_hierarchical_subquery(sql: &str) -> bool {
 }
 
 fn oracle_rownum_wrapper_is_unsupported(statement: &str) -> bool {
-    if !rownum_wrapper_projection_is_safe(statement)
+    // A database-link statement must keep the Agent result cursor: wrapping it
+    // bounds the inline view, so the optimizer can build the outer hash join
+    // from the large user query and probe the remote link once per source row
+    // before the ROWNUM stopkey yields the first page (#16638).
+    if dbx_sql_core::sql_risk::oracle_sql_references_database_link(statement)
+        || !rownum_wrapper_projection_is_safe(statement)
         || has_top_level_rownum(statement)
         || has_top_level_fetch_first(statement)
         || has_top_level_offset_fetch_next(statement)
@@ -4349,6 +4360,18 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_literal_top_keeps_projection_tokens_separate() {
+        for (original, expected) in [
+            ("SELECT.5 AS ratio", "SELECT TOP 25 .5 AS ratio"),
+            ("SELECT DISTINCT[code] FROM t", "SELECT DISTINCT TOP 25 [code] FROM t"),
+            ("SELECT ALL* FROM t", "SELECT ALL TOP 25 * FROM t"),
+            ("SELECT/* note */id FROM t", "SELECT TOP 25 /* note */id FROM t"),
+        ] {
+            assert_eq!(inject_sql_server_top(original, 25), expected);
+        }
+    }
+
+    #[test]
     fn uses_sqlserver_top_pagination_for_first_page() {
         let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
             original_sql: "SELECT id FROM users ORDER BY id DESC".to_string(),
@@ -4358,7 +4381,7 @@ mod tests {
         });
 
         assert!(result.ok);
-        assert_eq!(result.sql.unwrap(), "SELECT TOP (100) id FROM users ORDER BY id DESC");
+        assert_eq!(result.sql.unwrap(), "SELECT TOP 100 id FROM users ORDER BY id DESC");
     }
 
     #[test]
@@ -4417,7 +4440,7 @@ mod tests {
         });
 
         assert!(result.ok);
-        assert_eq!(result.sql.unwrap(), "SELECT TOP (100) COUNT(*) FROM TicketInfo");
+        assert_eq!(result.sql.unwrap(), "SELECT TOP 100 COUNT(*) FROM TicketInfo");
     }
 
     #[test]
@@ -4430,7 +4453,7 @@ mod tests {
         });
 
         assert!(result.ok);
-        assert_eq!(result.sql.unwrap(), "SELECT TOP (100) id + 1 FROM TicketInfo");
+        assert_eq!(result.sql.unwrap(), "SELECT TOP 100 id + 1 FROM TicketInfo");
     }
 
     #[test]
@@ -4461,7 +4484,7 @@ mod tests {
                 offset: 0,
             });
             let sql = first_page.sql.expect("build set operation first page");
-            assert!(!sql.contains("TOP ("), "{operator}: {sql}");
+            assert!(!sql.contains("TOP "), "{operator}: {sql}");
             assert_eq!(
                 sql,
                 format!("EXEC sys.sp_executesql N'SET ROWCOUNT 100; {original_sql}'; /*__dbx_result_offset=0__*/")
@@ -4529,7 +4552,7 @@ mod tests {
             offset: 0,
         });
 
-        assert_eq!(result.sql.unwrap(), "SELECT TOP (100) id FROM (SELECT id FROM a UNION SELECT id FROM b) t");
+        assert_eq!(result.sql.unwrap(), "SELECT TOP 100 id FROM (SELECT id FROM a UNION SELECT id FROM b) t");
     }
 
     #[test]
@@ -4544,7 +4567,7 @@ mod tests {
         assert!(result.ok);
         assert_eq!(
             result.sql.unwrap(),
-            "SELECT DISTINCT TOP (100) ProjectType FROM JDDR_sys_BasicConfig_ProjectInfo_Data"
+            "SELECT DISTINCT TOP 100 ProjectType FROM JDDR_sys_BasicConfig_ProjectInfo_Data"
         );
     }
 
@@ -4570,7 +4593,7 @@ mod tests {
         });
 
         assert!(result.ok);
-        assert_eq!(result.sql.unwrap(), "SELECT ALL TOP (100) ProjectType FROM JDDR_sys_BasicConfig_ProjectInfo_Data");
+        assert_eq!(result.sql.unwrap(), "SELECT ALL TOP 100 ProjectType FROM JDDR_sys_BasicConfig_ProjectInfo_Data");
     }
 
     #[test]
@@ -4583,7 +4606,7 @@ mod tests {
         });
 
         assert!(result.ok);
-        assert_eq!(result.sql.unwrap(), "SELECT TOP (100) AllProjectType FROM JDDR_sys_BasicConfig_ProjectInfo_Data");
+        assert_eq!(result.sql.unwrap(), "SELECT TOP 100 AllProjectType FROM JDDR_sys_BasicConfig_ProjectInfo_Data");
     }
 
     #[test]
@@ -4598,7 +4621,7 @@ mod tests {
         assert!(result.ok);
         assert_eq!(
             result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT TOP 1000 * FROM TicketInfo) [dbx_page] ORDER BY (SELECT NULL);"
+            "SELECT TOP 100 * FROM (SELECT TOP 1000 * FROM TicketInfo) [dbx_page] ORDER BY (SELECT NULL);"
         );
     }
 
@@ -4630,7 +4653,7 @@ mod tests {
         assert!(result.ok);
         assert_eq!(
             result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT top 10 [ID], [ProcInstID], [ActInstID], [ActInstDestID], [StartDate], [DestUser], [Status], [Data], [SerialNumber] FROM [dbo].[_WorkList] ORDER BY ID DESC) [dbx_page] ORDER BY [ID] DESC;"
+            "SELECT TOP 100 * FROM (SELECT top 10 [ID], [ProcInstID], [ActInstID], [ActInstDestID], [StartDate], [DestUser], [Status], [Data], [SerialNumber] FROM [dbo].[_WorkList] ORDER BY ID DESC) [dbx_page] ORDER BY [ID] DESC;"
         );
     }
 
@@ -4662,7 +4685,7 @@ mod tests {
         assert!(result.ok);
         assert_eq!(
             result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT top 100 [ID], [StartDate] FROM [dbo].[_WorkList] ORDER BY [StartDate] DESC, ID) [dbx_page] ORDER BY [StartDate] DESC, [ID];"
+            "SELECT TOP 100 * FROM (SELECT top 100 [ID], [StartDate] FROM [dbo].[_WorkList] ORDER BY [StartDate] DESC, ID) [dbx_page] ORDER BY [StartDate] DESC, [ID];"
         );
     }
 
@@ -4678,7 +4701,7 @@ mod tests {
         assert!(result.ok);
         assert_eq!(
             result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 2 DESC) [dbx_page] ORDER BY [Name] DESC;"
+            "SELECT TOP 100 * FROM (SELECT top 100 [ID], [Name] FROM [dbo].[_WorkList] ORDER BY 2 DESC) [dbx_page] ORDER BY [Name] DESC;"
         );
     }
 
@@ -4842,7 +4865,7 @@ mod tests {
             assert_eq!(plan.page_offset, Some(offset));
             assert!(!plan.sql_to_execute.contains("[column_"), "internal count aliases must not rename result columns");
             if offset == 0 {
-                assert!(plan.sql_to_execute.starts_with("SELECT TOP (200) a.town"));
+                assert!(plan.sql_to_execute.starts_with("SELECT TOP 200 a.town"));
             } else {
                 assert_eq!(sqlserver_result_offset(&plan.sql_to_execute), offset);
                 assert!(plan
@@ -4953,7 +4976,7 @@ mod tests {
                 server_comment: None,
             });
             assert_eq!(plan.count_sql.as_deref(), Some("SELECT COUNT(*) AS dbx_total_rows FROM s_room sr WHERE sr.RoomInfo LIKE N'%合肥天珺一期%' AND sr.x_JtRoomCode IS NULL;"));
-            assert!(plan.sql_to_execute.starts_with("SELECT TOP (1000)"));
+            assert!(plan.sql_to_execute.starts_with("SELECT TOP 1000 "));
         }
     }
 
@@ -5007,7 +5030,7 @@ mod tests {
 
         assert_eq!(
             plan.sql_to_execute,
-            "SELECT TOP (500) d.*, m.* FROM WZ_CKGL_WZLLDSQ_DETAIL d LEFT JOIN WZ_CKGL_WZLLDSQ_MAIN m ON m.ID = d.ParentID"
+            "SELECT TOP 500 d.*, m.* FROM WZ_CKGL_WZLLDSQ_DETAIL d LEFT JOIN WZ_CKGL_WZLLDSQ_MAIN m ON m.ID = d.ParentID"
         );
         assert_eq!(
             plan.count_sql.as_deref(),
@@ -5256,7 +5279,7 @@ mod tests {
         assert!(second_page.ok);
         assert_eq!(
             first_page.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT TOP (500) [id], [order_no], [store_id], [product_id], [customer_name], [quantity], [amount], [order_status], [created_at] FROM [sales].[orders_10k]) [dbx_page] ORDER BY [id];"
+            "SELECT TOP 100 * FROM (SELECT TOP (500) [id], [order_no], [store_id], [product_id], [customer_name], [quantity], [amount], [order_status], [created_at] FROM [sales].[orders_10k]) [dbx_page] ORDER BY [id];"
         );
         assert_eq!(
             second_page.sql.unwrap(),
@@ -5284,7 +5307,7 @@ mod tests {
         assert!(second_page.ok);
         assert_eq!(
             first_page.sql.unwrap(),
-            "SELECT TOP (100) * FROM (select top 1  t1.FSUPPLIERID,  kh.FNAME gysnm   from  GDWORKOUT t1 join  SUPPLIER kh on t1.FSUPPLIERID=kh.FITEMID join GDWORKOUTS t2 on t1.fid=t2.fid) [dbx_page] ORDER BY [FSUPPLIERID];"
+            "SELECT TOP 100 * FROM (select top 1  t1.FSUPPLIERID,  kh.FNAME gysnm   from  GDWORKOUT t1 join  SUPPLIER kh on t1.FSUPPLIERID=kh.FITEMID join GDWORKOUTS t2 on t1.fid=t2.fid) [dbx_page] ORDER BY [FSUPPLIERID];"
         );
         assert_eq!(
             second_page.sql.unwrap(),
@@ -5304,7 +5327,7 @@ mod tests {
         assert!(result.ok);
         assert_eq!(
             result.sql.unwrap(),
-            "SELECT TOP (100) * FROM (SELECT TOP 1000 [order.id] FROM TicketInfo) [dbx_page] ORDER BY [order.id];"
+            "SELECT TOP 100 * FROM (SELECT TOP 1000 [order.id] FROM TicketInfo) [dbx_page] ORDER BY [order.id];"
         );
     }
 
@@ -5805,7 +5828,7 @@ WHERE u.id = picked.id;
         });
 
         assert!(result.ok);
-        assert_eq!(result.sql.unwrap(), "SELECT TOP (100) @@version");
+        assert_eq!(result.sql.unwrap(), "SELECT TOP 100 @@version");
     }
 
     #[test]
@@ -5846,7 +5869,7 @@ WHERE u.id = picked.id;
                 "SELECT * FROM TABLE_NAME ORDER BY id OFFSET 1 ROWS FETCH NEXT 10 ROWS ONLY",
                 "SELECT * FROM TABLE_NAME ORDER BY id OFFSET 1 ROWS FETCH NEXT 10 ROWS ONLY",
             ),
-            ("SELECT id FROM TABLE_NAME", "SELECT TOP (100) id FROM TABLE_NAME"),
+            ("SELECT id FROM TABLE_NAME", "SELECT TOP 100 id FROM TABLE_NAME"),
         ] {
             let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
                 original_sql: original_sql.to_string(),
@@ -6014,6 +6037,87 @@ WHERE u.id = picked.id;
         }
     }
 
+    // #16638: wrapping a database-link statement in the ROWNUM derived table
+    // flips the plan (hash-join build side) and makes the remote link run once
+    // per source row, so these statements stay on the Agent result cursor.
+    #[test]
+    fn oracle_pagination_rejects_database_link_queries() {
+        for (sql, offset) in [
+            ("SELECT id FROM users@remote_db", 0),
+            ("SELECT id FROM users @remote_db", 0),
+            ("SELECT id FROM users@remote_db", 200),
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Oracle),
+                limit: 100,
+                offset,
+            });
+            assert!(!result.ok, "expected database-link query to be rejected: {sql}");
+            assert_eq!(result.reason.as_deref(), Some("unsupported"), "reason mismatch: {sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_database_link_guard_is_the_only_rejection_reason() {
+        // The issue-shaped form `table@link` without a space parses and is
+        // projection-safe, so before #16638 the wrapper was applied to it. Pin
+        // that the new database-link guard is the only predicate rejecting it.
+        let sql = "SELECT id FROM users@remote_db";
+        assert!(dbx_sql_core::sql_risk::oracle_sql_references_database_link(sql));
+        assert!(rownum_wrapper_projection_is_safe(sql));
+        assert!(!has_top_level_rownum(sql));
+        assert!(!has_top_level_fetch_first(sql));
+        assert!(!has_top_level_offset_fetch_next(sql));
+        assert!(!has_top_level_limit(sql));
+        assert!(!has_top_level_lock(sql));
+    }
+
+    #[test]
+    fn oracle_pagination_ignores_at_sign_outside_database_link_references() {
+        for sql in [
+            "SELECT 'a@b.com' FROM dual",
+            "SELECT 'it''s an @ sign' FROM dual",
+            "SELECT id FROM users -- @comment",
+            "SELECT id FROM users /* @comment */",
+            "SELECT 1 AS \"a@b\" FROM dual",
+            "SELECT 1 AS \"a\"\"@b\" FROM dual",
+            // Oracle alternative-quoted literal (`q'[...]'`); the shared
+            // stripper must drop it like any other literal.
+            "SELECT q'[@not a link]' FROM dual",
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Oracle),
+                limit: 100,
+                offset: 0,
+            });
+            assert!(result.ok, "expected query to stay wrapper-safe: {sql}");
+        }
+    }
+
+    #[test]
+    fn oracle_database_link_plan_uses_single_agent_result_session() {
+        let sql = "SELECT id FROM users@remote_db";
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Oracle),
+            pagination: QueryPagination { limit: 100, offset: 200, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: true,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+
+        assert!(plan.use_agent_result_session);
+        assert_eq!(plan.sql_to_execute, sql);
+        assert_eq!(plan.page_limit, Some(100));
+        assert_eq!(plan.page_offset, Some(200));
+        assert!(plan.page_sql.is_none());
+    }
+
     #[test]
     fn top_level_rownum_row_count_bounds_rownum_filtered_queries() {
         for (sql, expected) in [
@@ -6063,6 +6167,22 @@ WHERE u.id = picked.id;
             result.sql.unwrap(),
             "SELECT * FROM (SELECT dbx_inner.*, ROWNUM AS \"__dbx_row_num\" FROM (SELECT id FROM users ORDER BY id) dbx_inner WHERE ROWNUM <= 300) WHERE \"__dbx_row_num\" > 200;"
         );
+    }
+
+    #[test]
+    fn oceanbase_oracle_database_links_keep_rownum_wrapping() {
+        // #16638 deliberately scopes the database-link guard to Oracle: the
+        // reported plan regression is Oracle-only, so OceanBase Oracle keeps
+        // its existing pagination behavior.
+        let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+            original_sql: "SELECT id FROM users@remote_db".to_string(),
+            database_type: Some(DatabaseType::OceanbaseOracle),
+            limit: 100,
+            offset: 0,
+        });
+
+        assert!(result.ok);
+        assert_eq!(result.sql.unwrap(), "SELECT * FROM (SELECT id FROM users@remote_db) WHERE ROWNUM <= 100;");
     }
 
     #[test]

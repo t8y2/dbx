@@ -626,6 +626,51 @@ describe("tab group presentation", () => {
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "prod-db", translate)?.id).toBe("tab-1");
       expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
     });
+
+    it("omits automatic suffixes when the mode is none while preserving custom suffixes and stored numbers", () => {
+      const tabs = [dataTab("tab-1", "conn-prod"), dataTab("tab-2", "conn-stage"), dataTab("tab-3", "conn-prod", { titleSuffix: "custom" })];
+      syncTabTitleNumbers(tabs, translate);
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "none";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-3")).toBe("users custom");
+      expect(tabDisplayTitleParts(tabs, translate).get("tab-1")).toEqual({ base: "users", suffix: "" });
+
+      // Automatic numbers are hidden, so custom suffix collision checks do not match hidden numbers,
+      // while colliding with another explicit custom suffix is still detected.
+      expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "1", translate)).toBeUndefined();
+      expect(findTabWithSameTitleSuffix(tabs, tabs[1]!, "custom", translate)?.id).toBe("tab-3");
+
+      // Stored numbers survive switching to "none" and back.
+      expect(tabs[0]!.titleNumber).toBe(1);
+      expect(tabs[1]!.titleNumber).toBe(2);
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "connection";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users prod-db");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users staging-db");
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "ordinal";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+    });
+
+    it("keeps minting numbers in the background while mode is none so switching back distinguishes tabs", () => {
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "none";
+      const tabs = [dataTab("tab-1", "conn-prod"), dataTab("tab-2", "conn-stage")];
+      syncTabTitleNumbers(tabs, translate);
+
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "connection";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users prod-db");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users staging-db");
+
+      useSettingsStore().editorSettings.duplicateTabTitleMode = "ordinal";
+      expect(tabDisplayTitles(tabs, translate).get("tab-1")).toBe("users 1");
+      expect(tabDisplayTitles(tabs, translate).get("tab-2")).toBe("users 2");
+    });
   });
 
   describe("connection tab title format", () => {

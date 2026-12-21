@@ -3345,6 +3345,7 @@ export default {
     copy: "Copy",
     copyExtractorSmart: "Smart Copy",
     copyExtractorSingleColumnFormat: "Single-column format",
+    copyExtractorMultiColumnFormat: "Multi-column format",
     copyExtractorUseSmartDefaults: "Use Smart Copy defaults",
     copyExtractorRaw: "Original Text (Single Column)",
     copyExtractorRawHint: "Join the selected column’s rows with a newline, preserving tabs, line breaks, and quotes.",

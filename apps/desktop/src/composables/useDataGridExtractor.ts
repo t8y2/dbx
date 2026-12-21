@@ -22,6 +22,7 @@ import {
   type DataGridExtractWarningCode,
   type DataGridValueFormat,
   type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import type { DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
@@ -75,6 +76,7 @@ interface UseDataGridExtractorOptions {
   allColumnComments?: ComputedRef<Array<string | undefined> | undefined>;
   extractorOptions?: ComputedRef<DataGridExtractorOptions>;
   smartSingleColumnFormat?: ComputedRef<DataGridSmartSingleColumnFormat>;
+  smartMultiColumnFormat?: ComputedRef<DataGridSmartMultiColumnFormat>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   identifierQuote?: ComputedRef<string | undefined>;
   tableMeta: ComputedRef<DataGridTableMeta | undefined>;
@@ -543,11 +545,12 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return selectionData() !== null;
   }
 
-  function resolveCopyPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat = options.smartSingleColumnFormat?.value ?? "default"): DataGridCopyExtractorId | null {
+  function resolveCopyPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat = options.smartSingleColumnFormat?.value ?? "default", multiColumnFormat = options.smartMultiColumnFormat?.value ?? "default"): DataGridCopyExtractorId | null {
     const request = buildRequest("raw", extractorOptions);
     if (!request) return null;
     const columnCount = request.selectedColumnIndexes.length;
-    if (preference === "smart" && columnCount === 1 && singleColumnFormat !== "default" && canCopyWithExtractor(singleColumnFormat, extractorOptions)) return singleColumnFormat;
+    const smartFormat = columnCount === 1 ? singleColumnFormat : multiColumnFormat;
+    if (preference === "smart" && smartFormat !== "default" && canCopyWithExtractor(smartFormat, extractorOptions)) return smartFormat;
     return resolveDataGridCopyPreference(preference, request.rows.length * columnCount);
   }
 
@@ -644,9 +647,9 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return extractor ? copyWithExtractor(extractor, extractorOptions, isSessionValid) : false;
   }
 
-  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat): Promise<DataGridExtractPreview> {
+  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, multiColumnFormat?: DataGridSmartMultiColumnFormat): Promise<DataGridExtractPreview> {
     if (hasUnsupportedDiscreteSelection.value) throw new Error(t("grid.copyExtractorUnsupportedSelection"));
-    const extractor = resolveCopyPreference(preference, extractorOptions, singleColumnFormat);
+    const extractor = resolveCopyPreference(preference, extractorOptions, singleColumnFormat, multiColumnFormat);
     if (!extractor) throw new Error(t("grid.copyExtractorEmptySelection"));
     return previewWithExtractor(extractor, extractorOptions);
   }

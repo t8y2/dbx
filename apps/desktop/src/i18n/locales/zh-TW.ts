@@ -3750,6 +3750,7 @@ export default withEnglishFallback({
     filterBuilderNoMatchingColumns: "沒有匹配的欄位",
     copyExtractorSmart: "智慧複製",
     copyExtractorSingleColumnFormat: "智慧複製的單欄格式",
+    copyExtractorMultiColumnFormat: "智慧複製的多欄格式",
     copyExtractorUseSmartDefaults: "沿用智慧複製預設格式",
     copyExtractorRaw: "原文（單欄）",
     copyExtractorRawHint: "將選取單欄的各列以換行串接，保留原有 Tab、換行及引號。",

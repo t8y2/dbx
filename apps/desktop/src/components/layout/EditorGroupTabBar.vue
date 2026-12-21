@@ -55,6 +55,7 @@ import {
   Minimize2,
   MoreHorizontal,
   Package,
+  Plus,
   FilePlus2,
   PanelBottom,
   PanelLeft,
@@ -2227,6 +2228,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
   const source = tab.objectSource ?? tab.sourceLoad?.request;
   const hideProcedureTabSignatures = settingsStore.editorSettings.hideProcedureTabSignatures;
   const items: TabMenuItem[] = [
+    {
+      label: t("toolbar.newQuery"),
+      action: () => toolbar?.newQuery(props.groupId),
+      icon: Plus,
+      visible: canNewQuery.value,
+    },
     ...createRenameDuplicateTabItems({
       tab,
       t,
@@ -2354,13 +2361,14 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
     withTabAction(
       "close",
       createCloseTabMenuItem({
-        label: t("contextMenu.closeTab"),
+        label: t(isTabActive(tab) ? "settings.shortcutCloseTab" : "contextMenu.closeTab"),
         onClose: () => closeTab(tab),
       }),
     ),
     {
       label: t("contextMenu.batchCloseTabs"),
       icon: X,
+      executeFirstChild: true,
       children: [
         withTabAction(
           "closeOthers",

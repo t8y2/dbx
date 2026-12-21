@@ -890,6 +890,7 @@ const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceC
 const showSqlServerSpaceConfirmsCompletion = computed(() => hasSqlServerConnection.value || settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value);
 const editSortCompletionColumnsAlphabetically = ref(settingsStore.editorSettings.sortCompletionColumnsAlphabetically);
 const editSelectFirstCompletionOnOpen = ref(settingsStore.editorSettings.selectFirstCompletionOnOpen);
+const editCompactSqlCompletionSources = ref(settingsStore.editorSettings.compactSqlCompletionSources);
 const editCompletionAutoActivationDelayMs = ref<string | number>(settingsStore.editorSettings.completionAutoActivationDelayMs);
 const editCompletionTriggerMode = ref<SqlCompletionTriggerMode>(settingsStore.editorSettings.completionTriggerMode);
 const editCompletionMatchMode = ref<SqlCompletionMatchMode>(settingsStore.editorSettings.completionMatchMode);
@@ -1127,6 +1128,7 @@ const editSidebarActivation = ref(settingsStore.editorSettings.sidebarActivation
 const editSidebarColumnDoubleClickAction = ref(settingsStore.editorSettings.sidebarColumnDoubleClickAction);
 const editSidebarObjectDisplay = ref(settingsStore.editorSettings.sidebarObjectDisplay);
 const editSidebarSimpleHideIndexes = ref(settingsStore.editorSettings.sidebarSimpleHideIndexes);
+const editSidebarShowTreeTools = ref(settingsStore.editorSettings.sidebarShowTreeTools);
 const sidebarObjectDisplayHelp = ref<"grouped" | "simple" | null>(null);
 const dataTabReuseModeHelp = ref<DataTabReuseMode | null>(null);
 const editRoutineSourceOpenMode = ref(settingsStore.editorSettings.routineSourceOpenMode);
@@ -1495,6 +1497,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
     sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically.value,
     selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen.value,
+    compactSqlCompletionSources: editCompactSqlCompletionSources.value,
     completionAutoActivationDelayMs: normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value),
     completionTriggerMode: editCompletionTriggerMode.value,
     completionMatchMode: editCompletionMatchMode.value,
@@ -1591,6 +1594,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction.value,
     sidebarObjectDisplay: editSidebarObjectDisplay.value,
     sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes.value,
+    sidebarShowTreeTools: editSidebarShowTreeTools.value,
     routineSourceOpenMode: editRoutineSourceOpenMode.value,
     sidebarTableSearchEnabled: editSidebarTableSearchEnabled.value,
     sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly.value,
@@ -2375,6 +2379,7 @@ function syncEditorSettingsDraftFromStore() {
   editSequenceCompletionEnabled.value = settingsStore.editorSettings.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = settingsStore.editorSettings.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = settingsStore.editorSettings.selectFirstCompletionOnOpen;
+  editCompactSqlCompletionSources.value = settingsStore.editorSettings.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = settingsStore.editorSettings.completionAutoActivationDelayMs;
   editCompletionTriggerMode.value = settingsStore.editorSettings.completionTriggerMode;
   editCompletionMatchMode.value = settingsStore.editorSettings.completionMatchMode;
@@ -2472,6 +2477,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarColumnDoubleClickAction.value = settingsStore.editorSettings.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = settingsStore.editorSettings.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = settingsStore.editorSettings.sidebarSimpleHideIndexes;
+  editSidebarShowTreeTools.value = settingsStore.editorSettings.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = settingsStore.editorSettings.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = settingsStore.editorSettings.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
@@ -2595,6 +2601,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sequenceCompletionEnabled: editSequenceCompletionEnabled,
   sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically,
   selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen,
+  compactSqlCompletionSources: editCompactSqlCompletionSources,
   completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs,
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
@@ -2683,6 +2690,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction,
   sidebarObjectDisplay: editSidebarObjectDisplay,
   sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes,
+  sidebarShowTreeTools: editSidebarShowTreeTools,
   routineSourceOpenMode: editRoutineSourceOpenMode,
   sidebarTableSearchEnabled: editSidebarTableSearchEnabled,
   sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly,
@@ -3190,8 +3198,9 @@ async function persistSettings() {
   desktopCloseBehaviorResetPending.value = false;
   hasImportedSettingsPendingApply.value = false;
   if (sidebarObjectDisplayChanged) {
-    await connectionStore.refreshAllTree();
-  } else if (sidebarTablePageSizeChanged) {
+    await Promise.all(connectionStore.connections.map((connection) => connectionStore.refreshNavigationPresentation(connection.id)));
+  }
+  if (sidebarTablePageSizeChanged) {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
@@ -3295,6 +3304,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
     editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
     editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+    editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
     editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
     editCompletionTriggerMode.value = DEFAULT_EDITOR_SETTINGS.completionTriggerMode;
     editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
@@ -3363,6 +3373,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
     editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
     editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+    editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
     editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
     editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
     editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3542,6 +3553,7 @@ function resetAllDefaults() {
   editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+  editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
   editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
@@ -3634,6 +3646,7 @@ function resetAllDefaults() {
   editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+  editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -6839,7 +6852,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
       }
 
       const result = await localBackupImport(localBackupPath.value, selection.includeSecrets ? localBackupSecretsPassphrase.value : undefined, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6872,7 +6885,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runSnippetAction("download", async () => {
       const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
       persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6905,7 +6918,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runS3Action("download", async () => {
       const config = currentS3Config();
       const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6938,7 +6951,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
   await runWebDavAction("download", async () => {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
-    if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+    await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
     await applySyncedDesktopSettings(result.desktopSettings);
     await connectionStore.initFromDisk();
     await savedSqlStore.reloadFromStorage();
@@ -9379,6 +9392,16 @@ onUnmounted(() => {
                   <Switch id="editor-select-first-completion-on-open" v-model="editSelectFirstCompletionOnOpen" class="mt-0.5" />
                 </div>
 
+                <div data-settings-search-id="editor-compact-sql-completion-sources" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-compact-sql-completion-sources">{{ t("settings.compactSqlCompletionSources") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.compactSqlCompletionSourcesDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-compact-sql-completion-sources" v-model="editCompactSqlCompletionSources" class="mt-0.5" />
+                </div>
+
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="editor-completion-auto-activation-delay">{{ t("settings.completionAutoActivationDelay") }}</Label>
@@ -10784,6 +10807,10 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sidebar-show-tree-tools">{{ t("settings.sidebarShowTreeTools") }}</Label>
+                <Switch id="sidebar-show-tree-tools" v-model="editSidebarShowTreeTools" />
               </div>
               <div v-if="editSidebarObjectDisplay === 'simple'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <Label for="sidebar-simple-hide-indexes">{{ t("settings.sidebarSimpleHideIndexes") }}</Label>

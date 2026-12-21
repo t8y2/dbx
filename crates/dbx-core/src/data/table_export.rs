@@ -1032,7 +1032,11 @@ async fn close_table_export_cursor_if_open(
     }
 }
 
-async fn start_export_cancel_watcher(export_id: String, cancelled: Arc<AtomicBool>, token: CancellationToken) {
+pub(crate) async fn start_export_cancel_watcher(
+    export_id: String,
+    cancelled: Arc<AtomicBool>,
+    token: CancellationToken,
+) {
     loop {
         if is_export_cancelled(&export_id).await {
             cancelled.store(true, Ordering::SeqCst);
@@ -1043,7 +1047,7 @@ async fn start_export_cancel_watcher(export_id: String, cancelled: Arc<AtomicBoo
     }
 }
 
-async fn stream_native_table_rows(
+pub(crate) async fn stream_native_table_rows(
     state: &AppState,
     pool_key: &str,
     db_type: &DatabaseType,

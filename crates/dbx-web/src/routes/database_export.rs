@@ -12,6 +12,7 @@ use axum::Json;
 use dbx_core::database_export::{
     self, DatabaseExportOutputCompression, DatabaseExportRequest, ExportProgress, ExportStatus,
 };
+use dbx_core::models::connection::DatabaseType;
 use futures::stream::Stream;
 use serde::Deserialize;
 
@@ -29,6 +30,25 @@ pub struct StartExportRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CancelExportRequest {
     pub export_id: String,
+}
+
+fn should_host_snapshot_for_request(
+    include_data: bool,
+    has_snapshot_session: bool,
+    db_type: Option<DatabaseType>,
+) -> bool {
+    include_data
+        && !has_snapshot_session
+        && matches!(db_type, Some(DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::OpenGauss))
+}
+
+fn snapshot_error_is_nonrecoverable(error: &str) -> bool {
+    error.contains(database_export::EXPORT_CANCELLED_ERROR)
+        || error.contains(dbx_core::query::mysql_data_charset_policy::EXPORT_UNSUPPORTED)
+}
+
+fn should_log_snapshot_rollback_error(error: &str) -> bool {
+    !error.contains("Transaction session not found")
 }
 
 pub async fn start_database_export(
@@ -86,15 +106,58 @@ pub async fn start_database_export(
     // Exports interleave async fetches with synchronous row formatting and
     // buffered disk writes; run them off the async workers (see spawn_export_task).
     dbx_core::export_runtime::spawn_export_task(async move {
-        let result = database_export::export_database_sql_core(&app, &req, |progress| {
-            if matches!(progress.status, ExportStatus::Cancelled) {
-                cancelled_progress.store(true, Ordering::SeqCst);
+        let mut req = req;
+        let mut owned_snapshot_session = None;
+        let db_type = app.configs.read().await.get(&req.connection_id).map(|config| config.db_type);
+        let should_host_snapshot =
+            should_host_snapshot_for_request(req.include_data, req.snapshot_session_id.is_some(), db_type);
+        let snapshot_init_result = if should_host_snapshot {
+            match database_export::begin_database_backup_snapshot_core_for_export(
+                &app,
+                &req.connection_id,
+                &req.database,
+                Some(&req.export_id),
+            )
+            .await
+            {
+                Ok(snapshot) => {
+                    owned_snapshot_session = Some(snapshot.session_id.clone());
+                    req.snapshot_session_id = Some(snapshot.session_id);
+                    Ok(())
+                }
+                Err(error) if snapshot_error_is_nonrecoverable(&error) => Err(error),
+                Err(error) => {
+                    log::warn!(
+                        "[database-export] server-hosted snapshot unavailable, falling back to non-snapshot export: {error}"
+                    );
+                    Ok(())
+                }
             }
-            if let Ok(json) = serde_json::to_string(&progress) {
-                let _ = tx.send(json);
+        } else {
+            Ok(())
+        };
+        let result = match snapshot_init_result {
+            Ok(()) => {
+                database_export::export_database_sql_core(&app, &req, |progress| {
+                    if matches!(progress.status, ExportStatus::Cancelled) {
+                        cancelled_progress.store(true, Ordering::SeqCst);
+                    }
+                    if let Ok(json) = serde_json::to_string(&progress) {
+                        let _ = tx.send(json);
+                    }
+                })
+                .await
             }
-        })
-        .await;
+            Err(error) => Err(error),
+        };
+
+        if let Some(session_id) = owned_snapshot_session.take() {
+            if let Err(error) = dbx_core::query::rollback_manual_transaction(&app, &session_id).await {
+                if should_log_snapshot_rollback_error(&error) {
+                    log::warn!("[database-export] failed to rollback hosted snapshot session {session_id}: {error}");
+                }
+            }
+        }
 
         // `export_database_sql_core` signals cancellation either by emitting a
         // Cancelled progress and returning Ok(()), or by returning
@@ -104,6 +167,24 @@ pub async fn start_database_export(
 
         match (&result, is_cancelled) {
             (_, true) => {
+                if !cancelled.load(Ordering::SeqCst) {
+                    let progress = ExportProgress {
+                        export_id: req.export_id.clone(),
+                        current_object: String::new(),
+                        object_index: 0,
+                        total_objects: 0,
+                        rows_exported: 0,
+                        total_rows: None,
+                        status: ExportStatus::Cancelled,
+                        error: None,
+                        preparing: false,
+                        error_count: 0,
+                        error_summary: None,
+                    };
+                    if let Ok(json) = serde_json::to_string(&progress) {
+                        let _ = tx.send(json);
+                    }
+                }
                 // Cancelled: drop temp file + mapping, no Error progress.
                 let _ = tokio::fs::remove_file(&req.file_path).await;
                 state_clone.export_files.write().await.remove(&req.export_id);
@@ -138,6 +219,37 @@ pub async fn start_database_export(
     });
 
     Ok(Json(serde_json::json!({ "exportId": export_id })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        should_host_snapshot_for_request, should_log_snapshot_rollback_error, snapshot_error_is_nonrecoverable,
+    };
+    use dbx_core::models::connection::DatabaseType;
+
+    #[test]
+    fn hosted_snapshot_is_limited_to_supported_web_exports() {
+        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::Mysql)));
+        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::Postgres)));
+        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::OpenGauss)));
+        assert!(!should_host_snapshot_for_request(false, false, Some(DatabaseType::Mysql)));
+        assert!(!should_host_snapshot_for_request(true, true, Some(DatabaseType::Mysql)));
+        assert!(!should_host_snapshot_for_request(true, false, Some(DatabaseType::Oracle)));
+    }
+
+    #[test]
+    fn hosted_snapshot_only_falls_back_for_recoverable_errors() {
+        assert!(snapshot_error_is_nonrecoverable("Export cancelled"));
+        assert!(snapshot_error_is_nonrecoverable("MYSQL_DATA_CHARSET_EXPORT_UNSUPPORTED: read-only"));
+        assert!(!snapshot_error_is_nonrecoverable("permission denied while starting transaction"));
+    }
+
+    #[test]
+    fn already_cleaned_snapshot_sessions_do_not_log_rollback_warnings() {
+        assert!(!should_log_snapshot_rollback_error("Transaction session not found"));
+        assert!(should_log_snapshot_rollback_error("rollback timed out"));
+    }
 }
 
 /// Sanitize a database name into a safe download filename component, mirroring

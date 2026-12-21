@@ -49,6 +49,7 @@ define_registry![
     list_schema_infos,
     list_data_types,
     get_columns,
+    get_table_metadata_batch,
     get_plugin_table_metadata,
     get_all_columns,
     get_sqlserver_column_metadata,

@@ -889,10 +889,12 @@ jobs:
 
   build-duckdb-native:
     needs: [bump-versions]
-    if: ${{ contains(fromJSON(needs.bump-versions.outputs.native_modules), 'duckdb') }}
+    if: ${{ contains(fromJSON(needs.bump-versions.outputs.native_modules), 'duckdb') || contains(fromJSON(needs.bump-versions.outputs.native_modules), 'duckdb-2') }}
     strategy:
       fail-fast: false
       matrix:
+        # 1.5.5 is the default engine; duckdb-2 ships DuckDB 2.0.1 for opt-in use.
+        variant: [duckdb, duckdb-2]
         include:
           - runner: macos-latest
             target: aarch64-apple-darwin
@@ -924,7 +926,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/duckdb-driver
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/duckdb-driver-${{ matrix.variant }}
       RUSTC_WRAPPER: sccache
       SCCACHE_GHA_ENABLED: ${{ secrets.SCCACHE_S3_BUCKET == '' && 'true' || 'false' }}
     steps:
@@ -989,7 +991,7 @@ jobs:
               --user "$(id -u):$(id -g)" \
               -e HOME=/tmp/dbx-rust-home \
               -e CARGO_INCREMENTAL=0 \
-              -e CARGO_TARGET_DIR=/workspace/target/duckdb-driver \
+              -e CARGO_TARGET_DIR=/workspace/target/duckdb-driver-${{ matrix.variant }} \
               -e RUSTC_WRAPPER \
               -e SCCACHE_BUCKET \
               -e SCCACHE_ENDPOINT \
@@ -1000,7 +1002,7 @@ jobs:
               -e AWS_SECRET_ACCESS_KEY \
               -e SCCACHE_IDLE_TIMEOUT \
               -v "${{ github.workspace }}:/workspace" \
-              -w /workspace/agents/drivers/duckdb \
+              -w /workspace/agents/drivers/${{ matrix.variant }} \
               "${{ matrix.manylinux_image }}" \
               bash -lc '
                 mkdir -p "$HOME"
@@ -1033,7 +1035,7 @@ jobs:
             if [ "${{ matrix.win7 }}" = "true" ]; then
               BUILD_STD=(-Z build-std=std,panic_abort)
             fi
-            pushd agents/drivers/duckdb
+            pushd agents/drivers/${{ matrix.variant }}
             cargo build \
               --manifest-path Cargo.toml \
               --locked \
@@ -1045,18 +1047,18 @@ jobs:
           fi
           mkdir -p release-native
           cp \
-            "target/duckdb-driver/${{ matrix.target }}/release/dbx-duckdb-driver${{ matrix.extension }}" \
-            "release-native/dbx-agent-duckdb-${{ matrix.platform }}${{ matrix.extension }}"
+            "target/duckdb-driver-${{ matrix.variant }}/${{ matrix.target }}/release/dbx-duckdb-driver${{ matrix.extension }}" \
+            "release-native/dbx-agent-${{ matrix.variant }}-${{ matrix.platform }}${{ matrix.extension }}"
           if [ "${{ runner.os }}" = "Windows" ]; then
             python agents/scripts/validate_windows_pe_dependencies.py \
-              "release-native/dbx-agent-duckdb-${{ matrix.platform }}${{ matrix.extension }}"
+              "release-native/dbx-agent-${{ matrix.variant }}-${{ matrix.platform }}${{ matrix.extension }}"
           fi
           if [ -n "${{ matrix.manylinux_image }}" ]; then
             docker run --rm \
               --user "$(id -u):$(id -g)" \
               -v "${{ github.workspace }}/release-native:/driver:ro" \
               "${{ matrix.manylinux_image }}" \
-              "/driver/dbx-agent-duckdb-${{ matrix.platform }}" < /dev/null
+              "/driver/dbx-agent-${{ matrix.variant }}-${{ matrix.platform }}" < /dev/null
           fi
       - name: Show sccache stats
         if: always()
@@ -1065,8 +1067,8 @@ jobs:
         run: ${SCCACHE_PATH} --show-stats
       - uses: actions/upload-artifact@v4
         with:
-          name: duckdb-native-${{ matrix.platform }}
-          path: "release-native/dbx-agent-duckdb-*"
+          name: ${{ matrix.variant }}-native-${{ matrix.platform }}
+          path: "release-native/dbx-agent-${{ matrix.variant }}-*"
 
   build-sqlite-worker-native:
     needs: [bump-versions]
@@ -1692,6 +1694,7 @@ jobs:
               kingbase) echo "金仓KingbaseES" ;;
               vastbase) echo "Vastbase" ;;
               duckdb) echo "DuckDB" ;;
+              duckdb-2) echo "DuckDB 2.0.1" ;;
               sqlite-worker) echo "SQLite SSH Worker" ;;
               xugu) echo "虚谷 XuguDB" ;;
               rabbitmq) echo "RabbitMQ" ;;
@@ -1771,7 +1774,7 @@ jobs:
             [ -n "$DRIVERS" ] && DRIVERS="${DRIVERS},"$'\n'
             DRIVERS="${DRIVERS}$(generate_jar_entry "$name" "$label" "$f" "$jre_key" "$version" "$external_driver" "$native_json")"
           done
-          for name in oracle oracle-oci xugu kingbase vastbase neo4j nebula iotdb duckdb sqlite-worker rabbitmq rocketmq zookeeper cassandra hive argo tdengine cnosdb etcd etcd2; do
+          for name in oracle oracle-oci xugu kingbase vastbase neo4j nebula iotdb duckdb duckdb-2 sqlite-worker rabbitmq rocketmq zookeeper cassandra hive argo tdengine cnosdb etcd etcd2; do
             version=$(get_module_version "$name")
             [ -f "release/dbx-agent-${name}-${version}.jar" ] && continue
             native_json=$(generate_native_platforms "$name" "$version")

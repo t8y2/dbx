@@ -10,7 +10,8 @@ import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCo
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
 import { resolveHistorySqlRestoreTarget } from "../../apps/desktop/src/lib/history/historyRestoreTarget.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
-import { useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
+import * as tabResultCache from "../../apps/desktop/src/lib/tabs/tabResultCache.ts";
+import { appendQueryResultSegment, useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
 import { useSavedSqlStore } from "../../apps/desktop/src/stores/savedSqlStore.ts";
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
 import type { ConnectionConfig } from "../../apps/desktop/src/types/database.ts";
@@ -1470,10 +1471,8 @@ test("sortTabResultLocally sorts current rows and restores original order", () =
     tab.result?.mongo_copy_documents?.map((document) => (document as { copyId: number }).copyId),
     [1, 2, 3],
   );
-  assert.deepEqual(
-    tab.resultLocalSortOriginalMongoCopyDocuments?.map((document) => (document as { copyId: number }).copyId),
-    [2, 1, 3],
-  );
+  assert.deepEqual(tab.result.local_sort?.order, [1, 0, 2]);
+  assert.equal(tab.resultLocalSortOriginalMongoCopyDocuments, undefined);
   assert.equal(tab.resultSortColumn, "name");
   assert.equal(tab.resultSortColumnIndex, 1);
   assert.equal(tab.resultSortDirection, "asc");
@@ -1481,9 +1480,9 @@ test("sortTabResultLocally sorts current rows and restores original order", () =
   assert.equal(tab.resultSortedSql, undefined);
 
   // Cache/archive decoding rebuilds row objects, so sorting must rely on the
-  // persisted BSON copy baseline rather than row reference identity.
+  // persisted permutation rather than row reference identity.
   tab.result!.rows = tab.result!.rows.map((resultRow) => [...resultRow]);
-  tab.resultLocalSortOriginalRows = tab.resultLocalSortOriginalRows?.map((resultRow) => [...resultRow]);
+  tab.result!.local_sort = structuredClone(toRaw(tab.result!.local_sort));
   store.sortTabResultLocally(tabId, "name", 1, "desc");
 
   assert.deepEqual(tab.result?.rows, [
@@ -9915,4 +9914,359 @@ test("reorderTab reports adjacent no-op drops without replacing tab order", () =
   assert.deepEqual(store.tabs, originalTabs);
   assert.equal(store.reorderTab(tabC, "missing", "before"), false);
   assert.deepEqual(store.tabs, originalTabs);
+});
+
+function cachePage(value: number): QueryResult {
+  return { columns: ["n"], rows: [[value]], affected_rows: 0, execution_time_ms: 1 };
+}
+
+test("trim protects all visible groups, pending edits and running tabs, then releases the active run alias", async () => {
+  const restore = installMemoryStorage();
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const write = vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockResolvedValue(true);
+  try {
+    const ids = Array.from({ length: 6 }, (_, i) => store.createTab("conn-1", "db", "Query " + i));
+    store.groups = [
+      { id: "main", tabIds: ids.slice(0, 5), activeTabId: ids[0] },
+      { id: "right", tabIds: [ids[5]], activeTabId: ids[5] },
+    ];
+    const items = ids.map((id) => store.tabs.find((t) => t.id === id)!);
+    items.forEach((tab, i) => {
+      store.updateTabPageResult(tab.id, "query", cachePage(i));
+      tab.resultEstimatedBytes = 200 * 1024 * 1024;
+    });
+    items[1].pendingDataChangeCount = 1;
+    items[2].hasPendingDataEditorDraft = true;
+    items[3].isExecuting = true;
+    const background = items[4];
+    background.activeResultRunId = "run";
+    background.resultRuns = [{ id: "run", title: "run", sequence: 1, createdAt: 1, sql: "select 4", result: background.result }];
+    await waitFor(() => !!background.resultEvicted);
+    assert.equal(write.mock.calls.length, 1);
+    assert.equal(background.resultRuns[0].result, undefined);
+    const saved = write.mock.calls[0][1]!;
+    assert.deepEqual(saved.resultRuns![0].result?.rows, [[4]]);
+    for (const i of [0, 1, 2, 3, 5]) assert.deepEqual(items[i].result?.rows, [[i]]);
+    vi.spyOn(tabResultCache, "readTabResultSnapshot").mockResolvedValueOnce(saved);
+    await store.reloadEvictedTab(background.id);
+    assert.deepEqual(background.result?.rows, [[4]]);
+    assert.deepEqual(background.resultRuns[0].result?.rows, [[4]]);
+  } finally {
+    vi.restoreAllMocks();
+    restore();
+  }
+});
+
+test("a slow cache write or read cannot discard a newer query page", async () => {
+  const restore = installMemoryStorage();
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  let complete!: (saved: boolean) => void;
+  const write = vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve;
+      }),
+  );
+  try {
+    const id = store.createTab("conn-1", "db", "Old");
+    store.createTab("conn-1", "db", "Foreground");
+    const tab = store.tabs.find((t) => t.id === id)!;
+    store.updateTabPageResult(id, "query", cachePage(1));
+    tab.resultEstimatedBytes = 200 * 1024 * 1024;
+    await waitFor(() => write.mock.calls.length === 1);
+    store.updateTabPageResult(id, "query", cachePage(2));
+    complete(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.deepEqual(tab.result?.rows, [[2]]);
+    assert.ok(!tab.resultEvicted);
+    store.updateTabPageResult(id, "query", undefined);
+    tab.resultEvicted = true;
+    tab.resultCacheKey = "slow-read";
+    vi.spyOn(tabResultCache, "readTabResultSnapshot").mockResolvedValueOnce({ result: cachePage(1), cachedAt: 1 });
+    const reload = store.reloadEvictedTab(id);
+    store.updateTabPageResult(id, "query", cachePage(3));
+    await reload;
+    assert.deepEqual(tab.result?.rows, [[3]]);
+    assert.ok(!tab.resultEvicted);
+  } finally {
+    vi.restoreAllMocks();
+    restore();
+  }
+});
+
+test("result titles and pins persist without rewriting loaded rows", async () => {
+  const restoreStorage = installMemoryStorage();
+  const write = vi.spyOn(tabResultCache, "writeTabResultSnapshot").mockResolvedValue(true);
+  try {
+    setActivePinia(createPinia());
+    const store = useQueryStore();
+    const id = store.createTab("conn-1", "db");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.resultRuns = [{ id: "r", title: "Old", sequence: 1, sql: "select 1", createdAt: 1, resultCacheKey: "saved", result: cachePage(1) }];
+    assert.equal(store.renameResultRun(id, "r", "New"), true);
+    assert.equal(store.toggleResultRunPinned(id, "r"), true);
+    assert.equal(store.unpinAllResultRuns(id), 1);
+    await nextTick();
+    await store.flushPendingPersist();
+    const saved = JSON.parse(localStorage.getItem("dbx-app-state:open_tabs")!).tabs[0].resultRuns[0];
+    assert.equal(saved.title, "New");
+    assert.equal(saved.customTitle, true);
+    assert.equal(saved.pinned, undefined);
+    assert.equal(saved.resultCacheKey, "saved");
+    assert.equal(write.mock.calls.length, 0);
+  } finally {
+    write.mockRestore();
+    restoreStorage();
+  }
+});
+
+for (const wholeTab of [true, false]) {
+  test(`restoring and archiving an evicted ${wholeTab ? "tab" : "run"} keeps the latest title and pin`, async () => {
+    setActivePinia(createPinia());
+    const store = useQueryStore();
+    const id = store.createTab("conn-1", "db");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    const run = { id: "r", title: "Old", sequence: 1, sql: "select 1", createdAt: 1, resultCacheKey: "saved", pinned: true };
+    tab.resultRuns = [{ ...run, resultEvicted: true }];
+    tab.activeResultRunId = "r";
+    if (wholeTab) {
+      tab.resultEvicted = true;
+      tab.resultCacheKey = "saved";
+    }
+    const result = cachePage(1);
+    const read = vi.spyOn(tabResultCache, "readTabResultSnapshot").mockResolvedValue({ result, resultRuns: [{ ...run, result }], activeResultRunId: "r", cachedAt: 1 });
+    try {
+      store.renameResultRun(id, "r", "New");
+      store.toggleResultRunPinned(id, "r");
+      const archive = await store.exportResultArchive(id);
+      assert.ok(archive);
+      const decoded = await decodeQueryResultArchive(archive);
+      if (wholeTab) await store.reloadEvictedTab(id);
+      else assert.equal(await store.setActiveResultRun(id, "r"), true);
+      for (const restored of [tab.resultRuns?.[0], decoded?.snapshot.resultRuns?.[0]]) {
+        assert.equal(restored?.title, "New");
+        assert.equal(restored?.customTitle, true);
+        assert.equal(restored?.pinned, undefined);
+        assert.deepEqual(restored?.result?.rows, result.rows);
+      }
+    } finally {
+      read.mockRestore();
+    }
+  });
+}
+
+test("indexed local sorting preserves row metadata, edits, ties and original order after an archive round trip", async () => {
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const id = store.createTab("conn-1", "db");
+  const tab = store.tabs.find((item) => item.id === id)!;
+  const result: QueryResult = {
+    columns: ["id", "rank"],
+    rows: [
+      [2, null],
+      [1, 1],
+      [4, null],
+      [3, 1],
+    ],
+    affected_rows: 4,
+    execution_time_ms: 3,
+    mongo_documents: [{ id: 2 }, { id: 1 }, { id: 4 }, { id: 3 }],
+    mongo_copy_documents: [{ copy: 2 }, { copy: 1 }, { copy: 4 }, { copy: 3 }],
+    spatial_values: [
+      [2, null],
+      [1, null],
+      [4, null],
+      [3, null],
+    ],
+    raw_key_cells: [2, 1, 4, 3].map((value, row_index) => ({ row_index, column_index: 0, value })),
+    large_value_cells: [{ row_index: 1, column_index: 1, original_bytes: 80 }],
+    neo4j_node_cells: [{ row_index: 1, column_index: 0, properties: [] }],
+    graph_data: { nodes: [], edges: [], cells: [{ row: 1, column: 0, kind: "vertex", nodeIds: [], edgeIds: [] }] },
+  };
+  tab.result = result;
+  tab.results = [result];
+  tab.activeResultIndex = 0;
+  store.sortTabResultLocally(id, "id", 0, "desc");
+  assert.deepEqual(
+    tab.result?.spatial_values?.map((row) => row[0]),
+    [4, 3, 2, 1],
+  );
+  assert.equal(tab.result?.neo4j_node_cells?.[0].row_index, 3);
+  assert.equal(tab.result?.graph_data?.cells[0].row, 3);
+  assert.equal(tab.result?.large_value_cells?.[0].row_index, 3);
+  assert.equal(tab.result?.raw_key_cells?.find((c) => c.value === 1)?.row_index, 3);
+  assert.equal(tab.resultLocalSortOriginalRows, undefined);
+  assert.equal(tab.resultLocalSortOriginalMongoDocuments, undefined);
+  assert.equal(tab.resultLocalSortOriginalMongoCopyDocuments, undefined);
+  assert.equal(tab.results?.[0], tab.result);
+  store.sortTabResultLocally(id, "rank", 1, "asc");
+  assert.deepEqual(
+    tab.result.rows.map((row) => row[0]),
+    [1, 3, 2, 4],
+  );
+  const archive = await store.exportResultArchive(id);
+  assert.ok(archive);
+  const restoredId = await store.importResultArchive(archive);
+  const restored = store.tabs.find((t) => t.id === restoredId)!;
+  assert.equal(restored.resultSortMode, "local");
+  restored.result!.rows[0] = [1, 9];
+  restored.result!.large_value_cells = undefined;
+  restored.result!.mongo_copy_documents![0] = { copy: 9 };
+  store.sortTabResultLocally(restored.id, "rank", 1, null);
+  assert.deepEqual(restored.result?.rows, [
+    [2, null],
+    [1, 9],
+    [4, null],
+    [3, 1],
+  ]);
+  assert.deepEqual(restored.result?.mongo_copy_documents, [{ copy: 2 }, { copy: 9 }, { copy: 4 }, { copy: 3 }]);
+  assert.equal(restored.result?.large_value_cells, undefined);
+  assert.equal(restored.result?.graph_data?.cells[0].row, 1);
+  assert.equal(restored.result?.neo4j_node_cells?.[0].row_index, 1);
+  assert.equal(restored.result?.local_sort, undefined);
+});
+
+test("legacy sorted snapshots restore hydrated row values by original key on the next sort", () => {
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const id = store.createTab("conn-1", "db");
+  const tab = store.tabs.find((t) => t.id === id)!;
+  const keys = (values: number[]) => values.map((value, row_index) => ({ row_index, column_index: 0, value }));
+  tab.result = {
+    columns: ["id", "value"],
+    rows: [
+      [1, "full"],
+      [2, "other"],
+    ],
+    raw_key_cells: keys([1, 2]),
+    affected_rows: 2,
+    execution_time_ms: 1,
+  };
+  tab.resultLocalSortOriginalRows = [
+    [2, "other"],
+    [1, "preview"],
+  ];
+  tab.resultLocalSortOriginalRawKeyCells = keys([2, 1]);
+  tab.resultLocalSortOriginalLargeValueCells = [{ row_index: 1, column_index: 1, original_bytes: 300 }];
+  store.sortTabResultLocally(id, "id", 0, null);
+  assert.deepEqual(tab.result.rows, [
+    [2, "other"],
+    [1, "full"],
+  ]);
+  assert.equal(tab.result.large_value_cells, undefined);
+  assert.equal(tab.resultLocalSortOriginalRows, undefined);
+});
+
+test("switching result indexes keeps local sorting scoped to the selected result", () => {
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const id = store.createTab("conn-1", "db");
+  const tab = store.tabs.find((t) => t.id === id)!;
+  const first: QueryResult = { columns: ["id"], rows: [[2], [1]], affected_rows: 2, execution_time_ms: 0 };
+  tab.results = [first, { ...first, rows: [[3], [4]] }];
+  tab.result = first;
+  tab.activeResultIndex = 0;
+  store.sortTabResultLocally(id, "id", 0, "asc");
+  store.setActiveResultIndex(id, 1);
+  assert.equal(tab.resultSortMode, undefined);
+  store.sortTabResultLocally(id, "id", 0, "desc");
+  store.setActiveResultIndex(id, 0);
+  assert.equal(tab.resultSortDirection, "asc");
+  assert.deepEqual(tab.result?.rows, [[1], [2]]);
+  store.sortTabResultLocally(id, "id", 0, null);
+  assert.deepEqual(tab.result?.rows, [[2], [1]]);
+  store.setActiveResultIndex(id, 1);
+  assert.equal(tab.resultSortDirection, "desc");
+  assert.deepEqual(tab.result?.rows, [[4], [3]]);
+});
+
+test("removing a result run preserves payloads still owned by another run", async () => {
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const id = store.createTab("conn-1", "db");
+  const tab = store.tabs.find((t) => t.id === id)!;
+  const result: QueryResult = { columns: ["id"], rows: [[1]], affected_rows: 1, execution_time_ms: 0 };
+  const other: QueryResult = { ...result, rows: [[2]] };
+  tab.resultRuns = [
+    { id: "a", title: "a", sequence: 1, createdAt: 1, sql: "select 1", result, results: [result, other] },
+    { id: "b", title: "b", sequence: 2, createdAt: 2, sql: "select 1", result, results: [result] },
+  ];
+  await store.setActiveResultRun(id, "b", { evictInactive: false });
+  assert.equal(await store.removeResultRun(id, "a"), true);
+  assert.deepEqual(tab.result?.rows, [[1]]);
+  assert.deepEqual(other.rows, []);
+});
+
+test("clearing a local sort after append restores the source order and keeps the capped segment", () => {
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const id = store.createTab("conn-1", "db");
+  const tab = store.tabs.find((t) => t.id === id)!;
+  tab.result = { columns: ["id"], rows: [[2], [1]], affected_rows: 2, execution_time_ms: 0 };
+  store.sortTabResultLocally(id, "id", 0, "asc");
+  tab.result = appendQueryResultSegment(tab.result, { columns: ["id"], rows: [[4], [3]], affected_rows: 2, execution_time_ms: 0 }, 3);
+  assert.deepEqual(tab.result.rows, [[1], [2], [4]]);
+  store.sortTabResultLocally(id, "id", 0, null);
+  assert.deepEqual(tab.result.rows, [[2], [1], [4]]);
+});
+
+test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a physical postgres formatDialect (#17260)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const settingsStore = useSettingsStore();
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const ddlRequests: string[] = [];
+  settingsStore.updateEditorSettings({ generateSqlQuoteIdentifiers: false, ddlDisplayMode: "formatted" });
+  connectionStore.addEphemeralConnection({
+    ...kingbaseConn("kingbase-oracle"),
+    database_info: { compatibilityMode: "oracle" },
+  });
+  connectionStore.addEphemeralConnection({
+    ...kingbaseConn("kingbase-pg"),
+    database_info: { compatibilityMode: "pg" },
+  });
+  globalThis.fetch = withConnectionHealthMock(async (input) => {
+    const url = String(input);
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url.startsWith("/api/schema/cache?")) return new Response("null", { status: 200, headers: { "Content-Type": "application/json" } });
+    if (url === "/api/schema/cache" || url === "/api/schema/cache-prefix") return json({});
+    if (url.startsWith("/api/schema/ddl?")) {
+      ddlRequests.push(url);
+      return json('CREATE TABLE "T_USER" ("ID" integer);');
+    }
+    return new Response("unexpected request", { status: 500 });
+  });
+  const openDdlViewer = async (connectionId: string) => {
+    const tabId = store.createTab(connectionId, "db", "view DDL", "query", "public", 'CREATE TABLE "T_USER" ("ID" integer);', undefined, { forceNew: true, sourceView: true });
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    tab.ddlViewer = {
+      schema: "public",
+      tableName: "T_USER",
+      formatDialect: "postgres",
+      displayMode: "formatted",
+      preferences: { includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+    };
+    tab.ddlLoad = { startedAt: Date.now() };
+    await store.loadDdlViewerTab(tabId);
+    return store.tabs.find((item) => item.id === tabId)!;
+  };
+  try {
+    const oracleLoaded = await openDdlViewer("kingbase-oracle");
+    assert.equal(oracleLoaded.ddlLoad, undefined);
+    assert.equal(oracleLoaded.ddlViewer?.formattedSource?.includes("CREATE TABLE T_USER (ID integer);"), true, `oracle formatted source: ${oracleLoaded.ddlViewer?.formattedSource}`);
+    assert.equal(oracleLoaded.sql.includes("CREATE TABLE T_USER (ID integer);"), true, `oracle displayed sql: ${oracleLoaded.sql}`);
+
+    // The same viewer on a Kingbase PG-mode connection must keep the quotes.
+    const pgLoaded = await openDdlViewer("kingbase-pg");
+    assert.equal(pgLoaded.ddlLoad, undefined);
+    assert.equal(pgLoaded.ddlViewer?.formattedSource?.includes('CREATE TABLE "T_USER" ("ID" integer);'), true, `pg formatted source: ${pgLoaded.ddlViewer?.formattedSource}`);
+    assert.equal(ddlRequests.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
 });

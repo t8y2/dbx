@@ -30,7 +30,7 @@ describe("tab result cache statement execution metadata", () => {
     expect(decodeTabResultSnapshot(encodeTabResultSnapshot({ result, cachedAt: 1 }))?.result).toMatchObject({ sourceStatement: "PING", redis_console_output: "PONG" });
   });
 
-  it("retains timing and execution targets for active, array and historical results through cache restore", async () => {
+  it.each([false, true])("retains timing and execution targets through cache restore (shareResults=%s)", async (shareResults) => {
     const { buildTabResultSnapshot } = await import("@/lib/tabs/tabResultCache");
     const timing = { query_timings_ms: { agent_total: 40, pool_acquire: 20, pool_release: 2 }, client_prepare_ms: 3, client_result_ms: 4, timing_page_count: 2 };
     const execution = {
@@ -42,7 +42,8 @@ describe("tab result cache statement execution metadata", () => {
     const snapshot = buildTabResultSnapshot(tab as Parameters<typeof buildTabResultSnapshot>[0])!;
     expect(snapshot.result?.query_timings_ms).not.toBe(result.query_timings_ms);
     expect(snapshot.result?.sourceExecutionTarget).not.toBe(result.sourceExecutionTarget);
-    const restored = decodeTabResultSnapshot(encodeTabResultSnapshot(snapshot));
+    expect(snapshot.result?.batchExecutionTarget).not.toBe(result.batchExecutionTarget);
+    const restored = decodeTabResultSnapshot(encodeTabResultSnapshot(snapshot, { shareResults }));
     for (const value of [restored.result, restored.results?.[0], restored.resultRuns?.[0].result, restored.resultRuns?.[0].results?.[0]]) {
       expect(value).toMatchObject({ rows: [[1]], ...timing, ...execution });
     }

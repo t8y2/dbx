@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { ref, onMounted, computed } from "vue";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -63,7 +64,7 @@ async function loadColumns() {
   if (!props.connectionId || !props.database || !props.params.fkSchema || !props.params.fkTable) return;
   loadingColumns.value = true;
   try {
-    const cols = await api.getColumns(props.connectionId, props.database, props.params.fkSchema, props.params.fkTable);
+    const cols = await tableReads.getColumns(props.connectionId, props.database, props.params.fkSchema, props.params.fkTable);
     columns.value = cols.map((c: any) => ({ name: c.name }));
   } catch {
     columns.value = [];

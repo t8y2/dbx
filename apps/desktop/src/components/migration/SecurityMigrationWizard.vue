@@ -113,7 +113,7 @@ async function diagnostic() {
         <label class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <span class="sr-only">{{ t("migration.language") }}</span>
           <select class="h-8 rounded-md border bg-card px-2 text-xs text-foreground outline-none focus:ring-2 focus:ring-primary" :value="locale" :aria-label="t('migration.language')" @change="changeLocale">
-            <option v-for="option in LOCALE_OPTIONS" :key="option.value" :value="option.value">{{ option.flag }} {{ option.label }}</option>
+            <option v-for="option in LOCALE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </label>
       </div>

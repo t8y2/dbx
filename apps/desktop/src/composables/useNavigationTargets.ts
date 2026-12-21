@@ -1,6 +1,6 @@
 import * as api from "@/lib/backend/api";
 import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { invalidateTableMetadataCache, loadTableMetadata } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewOracleTable, createTablePreview, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, canReuseActiveMongoTab, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import { isNoSnapshotErrorResult, isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/lib/table/tableSelectSql";
@@ -232,19 +232,30 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       if (!savedOrderBy && isCurrentTarget() && targetTab) applyTableDefaultSortResult(targetTab, defaultSort, queryStore.sortTabResultLocally);
       return;
     }
-    let eagerMetadata: Awaited<ReturnType<typeof loadTableMetadata>> | undefined;
-    if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || (settingsStore.editorSettings.tableOpenSortMode ?? "none") !== "none") {
+    const metadataRequest = {
+      connectionId: target.connectionId,
+      database: target.database,
+      schema: querySchema,
+      tableName: target.tableName,
+      tableType: targetTableType,
+      databaseType: effectiveDbType ?? config.db_type,
+      driverProfile: config.driver_profile || config.db_type,
+      catalog: target.catalog,
+    };
+    let eagerMetadata: TableMetadataLoadResult | undefined;
+    let pendingMetadata: Promise<TableMetadataLoadResult> | undefined;
+    let firstPage: TablePreviewMetadata | undefined;
+    const sortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
+    if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
       try {
-        eagerMetadata = await loadTableMetadata({
-          connectionId: target.connectionId,
-          database: target.database,
-          schema: querySchema,
-          tableName: target.tableName,
-          tableType: targetTableType,
-          databaseType: effectiveDbType ?? config.db_type,
-          driverProfile: config.driver_profile || config.db_type,
-          catalog: target.catalog,
-        });
+        const preview = canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
+        const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady });
+        const ready = preview ? await Promise.race([loading, preview.ready]) : await loading;
+        if ("metadata" in ready) eagerMetadata = ready;
+        else {
+          firstPage = ready;
+          pendingMetadata = loading;
+        }
       } catch (error) {
         // Metadata is needed for optional default sorting, but it must not
         // prevent the data preview from opening. The later metadata refresh
@@ -252,8 +263,8 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
         console.warn("[DBX] unable to preload table metadata for default sort", error);
       }
     }
-    const eagerColumns = eagerMetadata?.metadata.columns ?? [];
-    const eagerPrimaryKeys = eagerMetadata?.metadata.primaryKeys ?? [];
+    const eagerColumns = firstPage?.columns ?? eagerMetadata?.metadata.columns ?? [];
+    const eagerPrimaryKeys = firstPage?.primaryKeys ?? eagerMetadata?.metadata.primaryKeys ?? [];
     const locatorTableKey = rowIdLocatorTableKey(target.connectionId, target.database, tableSchema, target.catalog, target.tableName);
     const eagerIncludeRowId = Boolean(eagerMetadata) && shouldIncludeSyntheticRowId(effectiveDbType, eagerPrimaryKeys, targetTableType, eagerMetadata?.metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(config);
     const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, physicalTablePrimaryKeys(eagerColumns, eagerMetadata?.metadata.indexes, effectiveDbType), identifierQuote);
@@ -279,15 +290,16 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const sql = await buildTableSelectSql(tableSelectSqlOptions);
     if (!isPreparationCurrent() || !isCurrentGeneration()) return;
     queryStore.updateSql(tabId, sql);
-    queryStore.setTableMeta(tabId, {
-      schema: tableSchema,
-      catalog: target.catalog,
-      database: target.database,
-      tableName: target.tableName,
-      tableType: targetTableType,
-      columns: eagerColumns,
-      primaryKeys: eagerPrimaryKeys,
-    });
+    if (!firstPage)
+      queryStore.setTableMeta(tabId, {
+        schema: tableSchema,
+        catalog: target.catalog,
+        database: target.database,
+        tableName: target.tableName,
+        tableType: targetTableType,
+        columns: eagerColumns,
+        primaryKeys: eagerPrimaryKeys,
+      });
     firstExecuteStarted = true;
     // 取消计数快照：isCancelling 是瞬态的（取消失败/查询先完成会被清掉），
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"
@@ -296,7 +308,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
       targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
     }
-    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 } });
+    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 }, ...(firstPage ? { tablePreviewMetadata: firstPage } : {}) });
     if (!isCurrentTarget()) return;
     // 首次查询被停止/失败（executeTabSql 以 Error 结果表达，不抛出）时，
     // 后续不得自动启动第二次查询（synthetic row-id/TDengine 重查）——用户
@@ -363,16 +375,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     }
     try {
       // 复用共享表元数据缓存（30s TTL + in-flight 去重）
-      const { metadata } = await loadTableMetadata({
-        connectionId: target.connectionId,
-        database: target.database,
-        schema: querySchema,
-        tableName: target.tableName,
-        tableType: targetTableType,
-        databaseType: effectiveDbType ?? config.db_type,
-        driverProfile: config.driver_profile || config.db_type,
-        catalog: target.catalog,
-      });
+      const { metadata } = await (pendingMetadata ?? loadTableMetadata(metadataRequest));
       const columns = metadata.columns;
       const primaryKeys = metadata.primaryKeys;
       // 异步窗口内 tab 可能已被复用为其他目标：旧请求的元数据不得落地、

@@ -276,6 +276,16 @@ describe("Batch result sources and execution targets", () => {
     return { id, tab, store, actions: useDataGridActions(computed(() => tab)) };
   }
 
+  it("stops load-more without replaying an implicit SQL Server write batch", async () => {
+    mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, columns: ["id"], rows: [[1]], has_more: true }]);
+    const { id, tab, actions } = await grid("INSERT INTO logs(id) VALUES(1)\nSELECT id FROM logs");
+    expect(tab.result?.has_more).toBe(true);
+    await actions.onPaginate(id, 1, 200, undefined, undefined, true);
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(tab.result?.has_more).toBe(false);
+  });
+
   it.each([
     "SELECT * INTO #copied FROM products\nSELECT * FROM #copied",
     "SELECT * INTO #copied FROM products;\nSELECT * FROM #copied",

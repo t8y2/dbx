@@ -167,6 +167,7 @@ struct NacosServerStateProbe {
 pub struct NacosOpenApiAdmin {
     cfg: NacosAdminConfig,
     http: reqwest::Client,
+    server_http: reqwest::Client,
     token: Mutex<Option<AccessToken>>,
     rnacos_console_session: RNacosConsoleSessionHandle,
     detected_rnacos: AtomicBool,
@@ -189,12 +190,42 @@ impl NacosOpenApiAdmin {
         rnacos_console_session: RNacosConsoleSessionHandle,
     ) -> Result<Self, String> {
         // DBX resolves explicitly configured transport layers to an endpoint before building this client.
-        let mut builder =
-            reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS)).cookie_store(true);
-        if cfg.tls_skip_verify {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
-        let http = builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))?;
+        let client_builder = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+                .cookie_store(true)
+                .danger_accept_invalid_certs(cfg.tls_skip_verify)
+        };
+        let build = |builder: reqwest::ClientBuilder| {
+            builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))
+        };
+        let http = build(client_builder())?;
+        // DNS overrides apply to every port on a host. Keep the console and custom
+        // metrics URLs on the ordinary client, even when they share the server name.
+        let server_http = if let Some(over) = cfg.connect_override.as_ref() {
+            let original_host = reqwest::Url::parse(&cfg.server_addr)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .ok_or("Nacos server address has no host")?;
+            let ip = over
+                .host
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| format!("Nacos transport target must be an IP address: {}", over.host))?;
+            let mut builder = client_builder().resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
+            if let Some(authority) = &over.logical_authority {
+                // HTTP/2 derives :authority from the forwarded URL, ignoring Host.
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    reqwest::header::HOST,
+                    HeaderValue::from_str(authority).map_err(|e| format!("Invalid Nacos server authority: {e}"))?,
+                );
+                builder = builder.http1_only().default_headers(headers);
+            }
+            build(builder)?
+        } else {
+            http.clone()
+        };
         let detected_rnacos = AtomicBool::new(matches!(cfg.implementation, Some(NacosImplementation::RNacos)));
         let detected_major_version = AtomicU8::new(match cfg.version_mode {
             Some(NacosVersionMode::V3) => 3,
@@ -206,6 +237,7 @@ impl NacosOpenApiAdmin {
         Ok(Self {
             cfg,
             http,
+            server_http,
             token: Mutex::new(None),
             rnacos_console_session,
             detected_rnacos,
@@ -225,6 +257,14 @@ impl NacosOpenApiAdmin {
         } else {
             &self.cfg.context_path
         }
+    }
+
+    async fn scrape_metrics(&self) -> Result<Option<NacosPrometheusSnapshot>, String> {
+        let client = match self.cfg.metrics_mode {
+            crate::nacos::config::NacosMetricsMode::Auto => &self.server_http,
+            _ => &self.http,
+        };
+        crate::nacos::prometheus::scrape(client, &self.cfg).await
     }
 
     fn endpoint_with_context(&self, path: &str, context_path: &str) -> Result<String, String> {
@@ -296,7 +336,7 @@ impl NacosOpenApiAdmin {
         auth_token: Option<&str>,
     ) -> Result<reqwest::Response, String> {
         let endpoint = self.endpoint_with_context(path, context_path)?;
-        let mut req = self.http.request(method, endpoint).query(query);
+        let mut req = self.server_http.request(method, endpoint).query(query);
         if let Some(token) = auth_token {
             req = req.header("accessToken", token);
         }
@@ -3218,12 +3258,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn update_instance(&self, req: NacosInstanceUpdateRequest) -> Result<(), String> {
-        if req.target.service_name.trim().is_empty()
-            || req.target.ip.parse::<std::net::IpAddr>().is_err()
-            || req.target.port == 0
-        {
-            return Err("Nacos instance service name, valid IP, and port are required".to_string());
-        }
+        validate_existing_instance_ref(&req.target)?;
         if req.patch.enabled.is_none()
             && req.patch.healthy.is_none()
             && req.patch.weight.is_none()
@@ -3281,9 +3316,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn deregister_instance(&self, req: NacosInstanceRef) -> Result<(), String> {
-        if req.service_name.trim().is_empty() || req.ip.parse::<std::net::IpAddr>().is_err() || req.port == 0 {
-            return Err("Nacos instance service name, valid IP, and port are required".to_string());
-        }
+        validate_existing_instance_ref(&req)?;
         let namespace = self.namespace(req.namespace.as_deref());
         let mut params = vec![
             ("namespaceId".to_string(), namespace),
@@ -3342,7 +3375,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
             page_no: Some(1),
             page_size: Some(1),
         });
-        let prometheus_future = crate::nacos::prometheus::scrape(&self.http, &self.cfg);
+        let prometheus_future = self.scrape_metrics();
 
         let (metrics_result, nodes_result, namespaces_result, configs_result, services_result, prometheus_result) = tokio::join!(
             metrics_future,
@@ -4329,6 +4362,17 @@ fn instance_ref_form(namespace: String, target: NacosInstanceRef) -> Vec<(String
     form
 }
 
+fn validate_existing_instance_ref(target: &NacosInstanceRef) -> Result<(), String> {
+    // Nacos identifies existing instances by their advertised address. Keep a
+    // registered hostname as-is so lookups never target a different instance.
+    let valid_address = target.ip.parse::<std::net::IpAddr>().is_ok()
+        || (target.ip.len() <= 128 && rustls::pki_types::DnsName::try_from(target.ip.as_str()).is_ok());
+    if target.service_name.trim().is_empty() || !valid_address || target.port == 0 {
+        return Err("Nacos instance service name, valid IP or hostname, and port are required".to_string());
+    }
+    Ok(())
+}
+
 fn instance_update_form(namespace: String, req: NacosInstanceUpdateRequest) -> Vec<(String, String)> {
     let mut form = instance_ref_form(namespace, req.target);
     if let Some(value) = req.patch.healthy {
@@ -4758,6 +4802,139 @@ mod tests {
             page_size: 100,
             connect_override: None,
         }
+    }
+
+    // 仅用于本地 HTTPS 网关用例的自签测试证书（CN/SAN = nacos.example.com），不保护任何真实服务。
+    const GATEWAY_TEST_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBjDCCATKgAwIBAgIUDvID2xSs+AWZz03zWVL3PsEAcMAwCgYIKoZIzj0EAwIw\nHDEaMBgGA1UEAwwRbmFjb3MuZXhhbXBsZS5jb20wIBcNMjYxMjE1MDcxNzIxWhgP\nMjEyNjExMjEwNzE3MjFaMBwxGjAYBgNVBAMMEW5hY29zLmV4YW1wbGUuY29tMFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERmMqjVj4aZS+3gv7DD7iHFDDBEbJvGIT\nwATWlnl5N4xADMYukfeUZ/V9RTJ8N4Mcf11b0Wi9XgIvI94kWd4S4aNQME4wHQYD\nVR0OBBYEFAj7kFj0AFVJ7EQrOiprGMUeXYa7MA8GA1UdEwEB/wQFMAMBAf8wHAYD\nVR0RBBUwE4IRbmFjb3MuZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSAAwRQIhAI+B\nyxKKcjsux5g8mOyKw/xm9J4qRIMDTH6psZWoj0WJAiBFcdwh18HBZHiWUFtlJlYc\niCCSDPH2/Dy+LvkBh+refA==\n-----END CERTIFICATE-----\n";
+    const GATEWAY_TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQghQuDrZrsdrdIgJ7c\nBVcXYDDcLjL8J4JbsJAE3yo8nSKhRANCAARGYyqNWPhplL7eC/sMPuIcUMMERsm8\nYhPABNaWeXk3jEAMxi6R95Rn9X1FMnw3gxx/XVvRaL1eAi8j3iRZ3hLh\n-----END PRIVATE KEY-----\n";
+
+    /// 本地 HTTPS 网关：接受一条连接，返回 TLS 握手里的 SNI 与 HTTP 请求的 `Host` 头。
+    async fn serve_one_https_request(listener: tokio::net::TcpListener) -> (Option<String>, Option<String>) {
+        let certs = rustls_pemfile::certs(&mut GATEWAY_TEST_CERT.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+        let key = rustls_pemfile::private_key(&mut GATEWAY_TEST_KEY.as_bytes()).unwrap().unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls_config));
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let sni = tls.get_ref().1.server_name().map(str::to_string);
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = tls.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let head = String::from_utf8_lossy(&request).to_string();
+        let host = head
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
+            .map(|(_, value)| value.trim().to_string());
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        tls.write_all(response.as_bytes()).await.unwrap();
+        tls.shutdown().await.ok();
+        (sni, host)
+    }
+
+    /// 走传输层转发时：TCP 连到本地转发端口，TLS 仍使用原域名（SNI），HTTP `Host` 保持配置的逻辑地址。
+    async fn assert_forwarded_https_keeps_logical_host(server_addr: &str, expected_host: &str) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let forwarded_port = listener.local_addr().unwrap().port();
+        let gateway = tokio::spawn(serve_one_https_request(listener));
+
+        let mut config = test_admin_config(server_addr.to_string());
+        config.version_mode = Some(NacosVersionMode::V2);
+        // 测试证书是自签的，客户端无法按 CA 校验；SNI 由网关侧断言。
+        config.tls_skip_verify = true;
+        let config = config.with_forwarded_endpoint("127.0.0.1", forwarded_port).unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap();
+
+        let (sni, host) = gateway.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("nacos.example.com"), "TLS must use the original domain as SNI");
+        assert_eq!(host.as_deref(), Some(expected_host), "HTTP authority must stay the configured logical address");
+    }
+
+    /// r-nacos 控制台请求发往另一个地址，`Host` 必须是控制台自己的地址，不能被主服务器的逻辑地址覆盖。
+    #[tokio::test]
+    async fn forwarded_endpoint_keeps_rnacos_console_host() {
+        let console = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let console_address = console.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = console.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            write_json_response(&mut socket, r#"{"success":true,"data":{"value":"ok","configType":"TEXT"}}"#).await;
+            request
+        });
+        let mut config = test_admin_config("https://nacos.example.com".to_string());
+        config.rnacos_console_addr = format!("http://{console_address}");
+        let config = config.with_forwarded_endpoint("127.0.0.1", 1).unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.detected_rnacos.store(true, Ordering::Relaxed);
+
+        admin
+            .get_config(NacosConfigKey {
+                namespace: Some("public".to_string()),
+                data_id: "a".to_string(),
+                group: "g".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let request = server.await.unwrap();
+        let host = request
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
+            .map(|(_, value)| value.trim().to_string());
+        assert_eq!(host.as_deref(), Some(console_address.to_string().as_str()));
+    }
+
+    #[tokio::test]
+    async fn forwarded_metrics_only_use_the_logical_host_for_auto_discovery() {
+        for custom in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let body = "# TYPE system_cpu_usage gauge\nsystem_cpu_usage 0.4\n";
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+                request
+            });
+            let mut cfg = test_admin_config("http://nacos.example.com:8848".to_string())
+                .with_forwarded_endpoint("127.0.0.1", address.port())
+                .unwrap();
+            if custom {
+                cfg.metrics_mode = crate::nacos::config::NacosMetricsMode::Custom;
+                cfg.metrics_url = format!("http://{address}/metrics");
+            }
+            let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+            let snapshot = admin.scrape_metrics().await.unwrap().unwrap();
+            assert_eq!(snapshot.resource.cpu_ratio, Some(0.4));
+            let request = server.await.unwrap();
+            let expected = if custom { address.to_string() } else { "nacos.example.com:8848".to_string() };
+            assert!(request.lines().any(|line| line.eq_ignore_ascii_case(&format!("Host: {expected}"))), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn forwarded_https_gateway_sees_original_sni_and_logical_host() {
+        assert_forwarded_https_keeps_logical_host("https://nacos.example.com", "nacos.example.com").await;
+    }
+
+    #[tokio::test]
+    async fn forwarded_https_gateway_keeps_explicit_logical_port_in_host() {
+        assert_forwarded_https_keeps_logical_host("https://nacos.example.com:8443", "nacos.example.com:8443").await;
     }
 
     #[tokio::test]

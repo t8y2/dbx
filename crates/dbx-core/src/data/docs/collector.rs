@@ -10,7 +10,7 @@ use crate::docs::{
     SnapshotWarning, TableKind,
 };
 use crate::models::connection::ConnectionConfig;
-use crate::schema;
+use crate::schema::{self, metadata_batch};
 use crate::table_structure_sql::{database_type_label, supports_comments, supports_foreign_keys};
 use crate::types::ColumnInfo;
 
@@ -213,21 +213,62 @@ pub async fn collect_snapshot_with_concurrency(
 
     progress(CollectProgress { completed: 0, total, current: String::new() });
     let completed = AtomicUsize::new(0);
-    let collected: Vec<Result<(DocTable, Vec<SnapshotWarning>), SnapshotWarning>> =
-        stream::iter(targets.into_iter().enumerate())
-            .map(|(_index, (schema_name, info))| {
-                let database = options.database.clone();
-                let completed = &completed;
-                async move {
-                    let current = format!("{schema_name}.{}", info.name);
-                    let outcome = async {
-                        if cancelled(cancel) {
-                            return Err(SnapshotWarning::TableSkipped {
-                                table: info.name.clone(),
-                                reason: "cancelled".to_string(),
-                            });
-                        }
+    // Finish a chunk's per-table retries before starting more catalog queries.
+    // Drivers without bulk support retain a single bounded per-table stream.
+    let bulk = schema::is_native_postgres_config(connection);
+    let mut targets = targets.into_iter();
+    let mut collected = Vec::with_capacity(total);
+    while !targets.as_slice().is_empty() {
+        let chunk = if bulk {
+            targets.by_ref().take(metadata_batch::MAX_TABLES).collect::<Vec<_>>()
+        } else {
+            targets.by_ref().collect()
+        };
+        let mut loaded = if !cancelled(cancel) && chunk.len() > 1 && bulk {
+            let request = metadata_batch::Request {
+                connection_id: connection_id.to_owned(),
+                database: options.database.clone(),
+                tables: chunk
+                    .iter()
+                    .map(|(schema, info)| metadata_batch::Table { schema: schema.clone(), name: info.name.clone() })
+                    .collect(),
+            };
+            // A bulk failure is retried individually below so that warnings
+            // and partial results retain their normal per-facet semantics.
+            metadata_batch::load_with_concurrency(state, request, max_concurrent_tables)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|item| (item.table.clone(), item))
+                .collect::<std::collections::HashMap<_, _>>()
+        } else {
+            Default::default()
+        };
+        let outcomes = stream::iter(chunk.into_iter().map(move |(schema, info)| {
+            let metadata = if loaded.is_empty() {
+                None
+            } else {
+                loaded.remove(&metadata_batch::Table { schema: schema.clone(), name: info.name.clone() })
+            };
+            (schema, info, metadata)
+        }))
+        .map(|(schema_name, info, metadata)| {
+            let database = options.database.clone();
+            let completed = &completed;
+            async move {
+                let current = format!("{schema_name}.{}", info.name);
+                let outcome = async {
+                    if cancelled(cancel) {
+                        return Err(SnapshotWarning::TableSkipped {
+                            table: info.name.clone(),
+                            reason: "cancelled".to_string(),
+                        });
+                    }
 
+                    let mut table_warnings = Vec::new();
+                    let (columns, indexes, foreign_keys) = if let Some(item) = metadata {
+                        (item.columns, item.indexes, item.foreign_keys)
+                    } else {
                         let columns =
                             schema::get_columns_core(state, connection_id, &database, &schema_name, &info.name)
                                 .await
@@ -235,9 +276,6 @@ pub async fn collect_snapshot_with_concurrency(
                                 table: format!("{schema_name}.{}", info.name),
                                 reason: error,
                             })?;
-                        let column_notes = database_column_notes(&columns);
-
-                        let mut table_warnings = Vec::new();
 
                         // Indexes feed `relations.rs`'s uniqueness check, so a
                         // failure here must not look identical to "this table
@@ -280,38 +318,43 @@ pub async fn collect_snapshot_with_concurrency(
                             }
                         };
 
-                        Ok((
-                            DocTable {
-                                schema: (!schema_name.is_empty()).then(|| schema_name.clone()),
-                                name: info.name.clone(),
-                                kind: table_kind_from(&info.table_type),
-                                columns,
-                                indexes,
-                                foreign_keys,
-                                group_id: None,
-                                note: info.comment.clone().filter(|value| !value.trim().is_empty()),
-                                note_source: if info.comment.as_deref().is_some_and(|v| !v.trim().is_empty()) {
-                                    NoteSource::Database
-                                } else {
-                                    NoteSource::None
-                                },
-                                shadowed_note: None,
-                                column_notes,
-                                estimated_rows: None,
-                                view_definition: None,
+                        (columns, indexes, foreign_keys)
+                    };
+                    let column_notes = database_column_notes(&columns);
+                    Ok((
+                        DocTable {
+                            schema: (!schema_name.is_empty()).then(|| schema_name.clone()),
+                            name: info.name.clone(),
+                            kind: table_kind_from(&info.table_type),
+                            columns,
+                            indexes,
+                            foreign_keys,
+                            group_id: None,
+                            note: info.comment.clone().filter(|value| !value.trim().is_empty()),
+                            note_source: if info.comment.as_deref().is_some_and(|v| !v.trim().is_empty()) {
+                                NoteSource::Database
+                            } else {
+                                NoteSource::None
                             },
-                            table_warnings,
-                        ))
-                    }
-                    .await;
-                    let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
-                    progress(CollectProgress { completed: done, total, current });
-                    outcome
+                            shadowed_note: None,
+                            column_notes,
+                            estimated_rows: None,
+                            view_definition: None,
+                        },
+                        table_warnings,
+                    ))
                 }
-            })
-            .buffer_unordered(max_concurrent_tables.max(1))
-            .collect()
-            .await;
+                .await;
+                let done = completed.fetch_add(1, Ordering::SeqCst) + 1;
+                progress(CollectProgress { completed: done, total, current });
+                outcome
+            }
+        })
+        .buffer_unordered(max_concurrent_tables.max(1))
+        .collect::<Vec<Result<(DocTable, Vec<SnapshotWarning>), SnapshotWarning>>>()
+        .await;
+        collected.extend(outcomes);
+    }
 
     let mut tables = Vec::new();
     for outcome in collected {

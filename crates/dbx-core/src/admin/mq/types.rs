@@ -310,6 +310,9 @@ pub struct TopicRef {
     /// from the partitioned topic list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partitioned: Option<bool>,
+    /// Kafka-only replication factor for topic creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_factor: Option<i16>,
     /// RocketMQ-only create hint: NORMAL / DELAY / FIFO / TRANSACTION.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_type: Option<String>,
@@ -336,6 +339,7 @@ impl Default for TopicRef {
             topic: String::new(),
             persistent: true,
             partitioned: None,
+            replication_factor: None,
             message_type: None,
             broker_name: None,
             read_queue_nums: None,

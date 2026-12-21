@@ -136,7 +136,15 @@ function Install-DbxMcp {
     $marker = Join-Path $installDir '.dbx-mcp-version'
     $workDir = Join-Path $installDir ('.dbx-mcp-install.' + [Guid]::NewGuid().ToString('N'))
     [IO.Directory]::CreateDirectory($workDir) | Out-Null
+    # The CMD installer holds this file open while it checks and publishes both files.
+    $lockPath = Join-Path $installDir '.dbx-mcp-install.lock'
+    $installLock = $null
     try {
+        try {
+            $installLock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            throw 'Cannot lock the MCP installation. Check permissions or retry later.'
+        }
         $metadataFile = Join-Path $workDir 'metadata.json'
         $registries = @('https://registry.npmjs.org', 'https://registry.npmmirror.com')
         $version = ''
@@ -232,7 +240,13 @@ function Install-DbxMcp {
         Show-Configs $binary
     } finally {
         Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-McpReplacementTempFiles $installDir
+        if ($null -ne $installLock) {
+            try { Remove-McpReplacementTempFiles $installDir }
+            finally {
+                $installLock.Dispose()
+                Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
 }
 

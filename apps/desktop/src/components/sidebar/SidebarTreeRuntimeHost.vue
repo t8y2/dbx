@@ -34,6 +34,7 @@ import {
   Braces,
   Database,
   ChevronsDown,
+  ChevronsUp,
   FolderOpen,
   Trash2,
   TerminalSquare,
@@ -161,7 +162,7 @@ import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/li
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
-import { qualifiedTableName } from "@/lib/table/tableSelectSql";
+import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { driverStoreFocusForInstallError } from "@/lib/connection/agentDriverInstallHint";
 import {
   canCreateConnectionNamespace,
@@ -262,7 +263,16 @@ import { freezeSourceIdentities } from "@/lib/table/objectSourceIdentity";
 import { buildViewDdl } from "@/lib/table/viewDdl";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
-import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection, transferDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import {
+  connectionObjectTreeNodeSchema,
+  connectionObjectTreeQuerySchema,
+  connectionTableSqlSchema,
+  connectionUsesDatabaseObjectTreeMode,
+  effectiveDatabaseTypeForConnection,
+  quoteFoldingDatabaseTypeForConnection,
+  tableStructureDatabaseTypeForConnection,
+  transferDatabaseTypeForConnection,
+} from "@/lib/database/jdbcDialect";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { isObjectCacheInvalidationError } from "@/lib/metadata/objectCacheInvalidationError";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -1063,6 +1073,20 @@ async function toggle(requestId = beginNavigationRequest()) {
   if (node.type === "redis-db" || isDirectNavigationTreeNode(node.type)) {
     try {
       await openDirectNavigationNode(node, requestId);
+    } catch (e: any) {
+      if (!isCurrentNavigationRequest(requestId)) return;
+      const errMsg = e?.message || String(e);
+      if (errMsg.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+      toastConnectFailed(node.connectionId, e);
+      openDriverStoreForInstallError(errMsg, node);
+    }
+    return;
+  }
+  // 从 MQTT 连接行直接打开工作台，不再生成控制台子节点。
+  if (node.type === "connection" && node.connectionId && currentDatabaseType() === "mqtt") {
+    try {
+      await connectionStore.loadMqttTopics(node.connectionId);
+      if (isCurrentNavigationRequest(requestId)) queryStore.openMqttAdmin(node.connectionId);
     } catch (e: any) {
       if (!isCurrentNavigationRequest(requestId)) return;
       const errMsg = e?.message || String(e);
@@ -2569,6 +2593,7 @@ async function newQuery(options: { reuseQueryTabByScope?: boolean } = {}) {
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           defaultSchema: config?.default_schema,
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+          quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(config),
           keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
           tableName: node.label,
           columns: [],
@@ -2635,7 +2660,7 @@ async function loadTemplateContext(allowView = false, node: TreeNode = activeNod
   }
 
   const identifierQuote = connectionStore.connectionIdentifierQuote(node.connectionId);
-  return { node, dbType, driverProfile: config?.driver_profile, identifierQuote, tableSchema, columns, tableType, defaultSchema: config?.default_schema };
+  return { node, dbType, driverProfile: config?.driver_profile, identifierQuote, quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(config), tableSchema, columns, tableType, defaultSchema: config?.default_schema };
 }
 
 type TableTemplateContext = NonNullable<Awaited<ReturnType<typeof loadTemplateContext>>>;
@@ -2671,6 +2696,7 @@ async function newColumnQuery(requestId: number) {
         defaultSchema: config?.default_schema,
         includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
         quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(config),
         keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
         tableName: node.tableName,
       },
@@ -2718,6 +2744,7 @@ async function newSelectTemplate(destination: SqlTemplateDestination) {
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             defaultSchema: context.defaultSchema,
             quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
             keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
             tableName: context.node.label,
             columns: context.columns,
@@ -2740,6 +2767,7 @@ async function newSelectTemplate(destination: SqlTemplateDestination) {
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       defaultSchema: context.defaultSchema,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
       keywordCase: settingsStore.editorSettings.sqlFormatter.keywordCase,
       tableName: context.node.label,
       columns: context.columns,
@@ -2794,6 +2822,7 @@ function insertTemplateOptions(context: TableTemplateContext, rowCount: number) 
     includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     defaultSchema: context.defaultSchema,
     quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
     tableName: context.node.label,
     columns: context.columns,
     tableType: context.tableType,
@@ -2840,6 +2869,7 @@ async function newUpdateTemplate(destination: SqlTemplateDestination) {
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             defaultSchema: context.defaultSchema,
             quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
             tableName: context.node.label,
             columns: context.columns,
           }),
@@ -2861,6 +2891,7 @@ async function newUpdateTemplate(destination: SqlTemplateDestination) {
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       defaultSchema: context.defaultSchema,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
       tableName: context.node.label,
       columns: context.columns,
     });
@@ -2887,6 +2918,7 @@ async function newDeleteTemplate(destination: SqlTemplateDestination) {
             includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
             defaultSchema: context.defaultSchema,
             quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+            quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
             tableName: context.node.label,
             columns: context.columns,
           }),
@@ -2908,6 +2940,7 @@ async function newDeleteTemplate(destination: SqlTemplateDestination) {
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       defaultSchema: context.defaultSchema,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDatabaseType: context.quoteFoldingDatabaseType,
       tableName: context.node.label,
       columns: context.columns,
     });
@@ -2936,9 +2969,23 @@ async function presentSidebarDdlTemplate(targets: Array<TreeNode & { connectionI
       });
     },
     async (ddl, target) => {
+      const targetConfig = connectionStore.getConfig(target.connectionId);
       const formatDialect = sqlFormatDialectForDbType(databaseTypeForNode(target));
+      // Kingbase compatibility modes fold identifiers like their mode dialect;
+      // removing optional quotes must follow that folding (#17260).
+      const quoteFoldingDialect = sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(targetConfig) ?? databaseTypeForNode(target));
       const formatted = await formatSqlForDisplay(ddl, formatDialect, settingsStore.editorSettings.sqlFormatter);
-      return formatSidebarDdlTemplateForDisplay(formatted, formatDialect, databaseTypeForNode(target), settingsStore.editorSettings.generateSqlIncludeDatabaseName, target.database, settingsStore.editorSettings.generateSqlQuoteIdentifiers, settingsStore.editorSettings, target.catalog);
+      return formatSidebarDdlTemplateForDisplay(
+        formatted,
+        formatDialect,
+        databaseTypeForNode(target),
+        settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+        target.database,
+        settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        settingsStore.editorSettings,
+        target.catalog,
+        quoteFoldingDialect,
+      );
     },
   );
   if (destination === "editor") connectionStore.activeConnectionId = tabTarget.connectionId;
@@ -3100,6 +3147,20 @@ async function openColumnDdl() {
     structurePreviewError.value = translateBackendError(t, error);
   } finally {
     isLoadingStructurePreview.value = false;
+  }
+}
+
+async function openElasticsearchAlias(node: TreeNode, alias: string) {
+  if (!node.connectionId) return;
+  try {
+    await connectionStore.ensureConnected(node.connectionId);
+    connectionStore.activeConnectionId = node.connectionId;
+    // Query the alias itself so Elasticsearch applies its filters and routing.
+    const sql = `SELECT * FROM ${quoteTableIdentifier("elasticsearch", alias)}`;
+    const tabId = queryStore.createTab(node.connectionId, node.database || "default", alias, "query", undefined, sql, undefined, { forceNew: true });
+    await queryStore.executeTabSql(tabId, sql);
+  } catch (error) {
+    toast(t("contextMenu.tableOperationFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   }
 }
 
@@ -3546,7 +3607,7 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
     queryStore.openDatabaseJobAdmin(node.connectionId, node.schema && currentDatabaseType() !== "dameng" ? { kind: "scheduler", owner: node.schema, name: node.objectName || node.label } : undefined);
     return;
   }
-  if (!node.connectionId || !node.database) return;
+  if (!hasNodeDatabaseContext(node)) return;
   if (viewPackageBody && (node.type !== "package" || node.xuguPackageBodyAvailable !== true || currentDatabaseType() !== "xugu")) return;
   const sourceNode: TreeNode = viewPackageBody ? { ...node, type: "package-body" } : node;
   // TYPE/TYPE_BODY source is available for Oracle-family databases and Xugu;
@@ -3583,7 +3644,7 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
 
 function openProcedureExecution() {
   const node = activeNode.value;
-  if (node.type !== "procedure" || !node.connectionId || !node.database) return;
+  if (node.type !== "procedure" || !hasNodeDatabaseContext(node)) return;
   emit("open-procedure", node);
 }
 
@@ -7083,6 +7144,7 @@ function createView() {
           tableName: viewName,
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+          quoteFoldingDatabaseType: quoteFoldingDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)),
         });
   const tabId = queryStore.createTab(node.connectionId, node.database, t("contextMenu.createView"), "query", node.schema, undefined, node.catalog);
   queryStore.updateSql(tabId, `CREATE VIEW ${viewSqlName} AS\nSELECT\n  *\nFROM table_name;\n`);
@@ -8368,6 +8430,8 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
   // 3. Connection Group
   if (node.type === "connection-group") {
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ label: t("contextMenu.expandAll"), action: () => connectionStore.setConnectionGroupSubtreeExpanded(node.id, true), icon: ChevronsDown });
+    items.push({ label: t("contextMenu.collapseAll"), action: () => connectionStore.setConnectionGroupSubtreeExpanded(node.id, false), icon: ChevronsUp });
     items.push({ label: "", separator: true });
     items.push({ label: t("toolbar.newConnection"), action: newConnectionInGroup, icon: Plus });
     items.push({ label: t("connectionGroup.newGroup"), action: newSubgroup, icon: FolderPlus });
@@ -8920,6 +8984,13 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     if (!isMeilisearchIndex) {
       items.push({ label: t("contextMenu.viewData"), action: toggle, icon: TableProperties });
+      if (canManageElasticsearchIndex.value && node.searchAliases?.length) {
+        items.push({
+          label: t("contextMenu.elasticsearchViewByAlias"),
+          icon: TableProperties,
+          children: node.searchAliases.map((alias) => ({ label: alias, action: () => openElasticsearchAlias(node, alias) })),
+        });
+      }
       items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
     }
     if (canRenameMongoCollection.value) {
@@ -9520,6 +9591,10 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
   appendTableVGroupContainerItems(node, items);
   // 9. Group Labels (group-columns, group-tables, etc.)
   if (isGroupLabel(node)) {
+    const objectFilter = objectBrowserFilterForGroupNode(node.type, node.tableName);
+    if (objectFilter && hasTreeNodeDatabaseContext(node) && supportsObjectBrowserTreeNode(rawDatabaseType(), node.schema != null ? "schema" : "database")) {
+      items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: () => openObjectBrowser(false, false, false, objectFilter), icon: TableProperties });
+    }
     const objectTemplate = node.connectionId ? sidebarObjectTemplateForGroup(connectionStore.getConfig(node.connectionId), node) : null;
     const hasMongoCreateIndexAction = node.type === "group-indexes" && canCreateMongoIndex.value;
     const hasMongoDropAllIndexesAction = node.type === "group-indexes" && canDropAllMongoIndexes.value;

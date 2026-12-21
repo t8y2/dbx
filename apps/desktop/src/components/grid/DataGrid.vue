@@ -858,6 +858,7 @@ const emit = defineEmits<{
   "update:sortDirection": [value: DataGridSortDirection | undefined];
   "update:sortMode": [value: DataGridSortMode | undefined];
   "local-column-filters-change": [value: Record<string, string[]>];
+  "column-reveal-handled": [requestId: number];
   changeQueryTimeout: [connectionId: string];
   cancel: [];
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
@@ -1566,6 +1567,19 @@ function openFilterModeOrderDialog() {
   filterModeOrderDialogOpen.value = true;
 }
 const filterBuilderColumnOptions = computed(() => filterBuilderColumns.value.map((column) => column.name));
+const filterDateTimeColumns = computed(() => {
+  const names = new Set<string>();
+  const databaseType = resolvedDatabaseType.value;
+  for (const { name, columnInfo } of filterBuilderColumns.value) {
+    if (temporalCellEditorConfig(columnInfo)?.kind !== "datetime") continue;
+    const dataType = columnInfo?.data_type.trim().toLowerCase();
+    // SQL Server timestamp is a rowversion. IoTDB timestamps are epoch values even when precision is unknown.
+    if (dataType === "timestamp" && (databaseType === "sqlserver" || databaseType === "iotdb")) continue;
+    if (iotdbTimestampPrecision(databaseType, dataType)) continue;
+    names.add(name);
+  }
+  return names;
+});
 const structuredFilterCacheKey = computed(() => props.cacheKey || [props.connectionId ?? "", props.database ?? "", props.context ?? "", props.tableMeta?.schema ?? "", props.tableMeta?.tableName ?? ""].join("\u0001"));
 const structuredFilterScopeKey = computed(() => [props.connectionId ?? "", props.database ?? "", props.schema ?? "", props.context ?? "", props.tableMeta?.schema ?? "", props.tableMeta?.tableName ?? "", props.tableMeta?.columns.map((column) => column.name).join("\0") ?? ""].join("\u0001"));
 const sortBuilderScopeKey = computed(() =>
@@ -3354,8 +3368,8 @@ function onTableInfoColumnClick(columnName: string) {
   if (!shouldNavigateFromTableInfoColumnClick(window.getSelection())) return;
   scrollToTableInfoColumn(columnName);
 }
-function scrollToColumnIndex(columnIndex: number) {
-  if (columnIndex < 0 || !displayableColumnIndexes.value.includes(columnIndex)) return;
+function scrollToColumnIndex(columnIndex: number): boolean {
+  if (columnIndex < 0 || !displayableColumnIndexes.value.includes(columnIndex)) return false;
 
   if (hiddenColumnIndexes.value.has(columnIndex)) {
     showColumn(columnIndex);
@@ -3384,6 +3398,7 @@ function scrollToColumnIndex(columnIndex: number) {
       headerRef.value.scrollLeft = scroller.scrollLeft;
     }
   });
+  return true;
 }
 
 let lastHandledRevealColumnRequestId: number | null = null;
@@ -3391,10 +3406,10 @@ let lastHandledRevealColumnRequestId: number | null = null;
 function handleRevealColumnRequest(request?: { id: number; columnName: string }) {
   if (!request?.columnName || request.id === lastHandledRevealColumnRequestId) return;
   if (!props.result.columns || props.result.columns.length === 0) return;
-  const columnIndex = props.result.columns.findIndex((column, index) => matchesTableInfoColumn(column, props.sourceColumns?.[index], request.columnName));
-  if (columnIndex < 0) return;
+  const columnIndex = props.mongoCollectionGrid ? props.result.columns.indexOf(request.columnName) : props.result.columns.findIndex((column, index) => matchesTableInfoColumn(column, props.sourceColumns?.[index], request.columnName));
+  if (!scrollToColumnIndex(columnIndex)) return;
   lastHandledRevealColumnRequestId = request.id;
-  scrollToColumnIndex(columnIndex);
+  emit("column-reveal-handled", request.id);
 }
 
 watch(
@@ -9896,7 +9911,7 @@ function shouldAccelerateCanvasWheel(event: WheelEvent): boolean {
 
 function onCanvasWheel(event: WheelEvent) {
   const accelerate = shouldAccelerateCanvasWheel(event);
-  if (!accelerate && !event.shiftKey) return;
+  if (!accelerate && !event.shiftKey && !event.altKey) return;
   const scroller = canvasScrollerElement();
   if (!scroller) return;
 
@@ -9913,8 +9928,7 @@ function onCanvasWheel(event: WheelEvent) {
     accelerationFactor: accelerate ? CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER : 1,
   });
   if (!wheelScroll.moved) {
-    // A vertical wheel delta redirected by Shift must not scroll the rows at the horizontal edge.
-    if (event.shiftKey && event.deltaX === 0 && wheelScroll.scrollDeltaX !== 0 && scroller.scrollWidth > scroller.clientWidth) event.preventDefault();
+    if (wheelScroll.preventDefault) event.preventDefault();
     return;
   }
   event.preventDefault();
@@ -9939,7 +9953,10 @@ function onDomGridWheel(event: WheelEvent) {
     lineSize: gridRowHeight.value,
     metrics: scroller,
   });
-  if (!wheelScroll.moved) return;
+  if (!wheelScroll.moved) {
+    if (wheelScroll.preventDefault) event.preventDefault();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
 
@@ -11792,10 +11809,10 @@ function applyParsedGridPaste(rows: readonly (readonly (string | null)[])[], col
   }
   const cellTarget = blankSelectionBatchAppendPasteTarget(rows.length);
   if (cellTarget) return appendParsedRowsToBlankTarget(cellTarget.rowId, rows, cellTarget.columnIndexes, columnNames, preparation);
-  return pasteRowsIntoSelection(rows, preparation);
+  return pasteRowsIntoSelection(rows, columnNames, preparation);
 }
 
-function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], preparation?: DataGridRowPreparationOptions): boolean | Promise<boolean> {
+function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], columnNames?: readonly string[] | null, preparation?: DataGridRowPreparationOptions): boolean | Promise<boolean> {
   const allowDraftSelectionValue = selectedRangeTargetsOnlyDraftRow();
 
   if (rows.length === 1 && rows[0]?.length === 1 && fillSelectionWithValue(rows[0][0], { preserveEmptyString: true })) {
@@ -11816,28 +11833,32 @@ function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], p
   const overwriteRows = rows.slice(0, rowSlots);
   const overflowRows = rows.slice(rowSlots);
 
-  // Only append overflow rows for a plain cell paste onto already-saved rows.
-  // Transpose scope, column selections, draft/new rows and read-only columns
-  // keep their established bounded-overwrite behaviour.
   const startItem = displayItemAt(start.rowIndex);
   const insertColumnIndexes = visibleColumnIndexes.value.slice(start.colIndex);
-  const canOverflow =
-    overflowRows.length > 0 &&
-    !recordIndexes &&
-    !hasColumnSelection.value &&
-    !!startItem &&
-    !startItem.isNew &&
-    !startItem.isDraft &&
-    !startItem.isDeleted &&
-    canInsertRows.value &&
-    overflowRows.length <= availableInsertRows.value &&
-    insertColumnIndexes.length > 0 &&
-    insertColumnIndexes.every((col) => canEditColumn(col));
+  const canAppendOverflow = overflowRows.length > 0 && !recordIndexes && canInsertRows.value && overflowRows.length <= availableInsertRows.value && insertColumnIndexes.length > 0;
+  const pastesOverSavedRows = canAppendOverflow && !hasColumnSelection.value && !!startItem && !startItem.isNew && !startItem.isDraft && !startItem.isDeleted && insertColumnIndexes.every((col) => canEditColumn(col));
+  // Selecting a column in an empty table supplies a starting column but no
+  // cell to overwrite. Append the clipboard rows from that column instead.
+  const pastesIntoEmptyTable =
+    canAppendOverflow &&
+    hasColumnSelection.value &&
+    !columnNames?.length &&
+    props.context === "table-data" &&
+    !props.loading &&
+    displayRowCount.value === 0 &&
+    props.result.rows.length === 0 &&
+    !props.totalRowCount &&
+    !(props.executedPageOffset ?? props.pageOffset) &&
+    !hasActiveFilter.value &&
+    !currentWhereInput()?.trim() &&
+    rows.every((row) => row.length <= insertColumnIndexes.length);
+  const canOverflow = pastesOverSavedRows || pastesIntoEmptyTable;
 
   let applied = false;
-  // When an append will follow, capture one undo snapshot up front so the
-  // overwrite and the appended rows undo together as a single change.
-  beginBatch({ captureUndo: canOverflow });
+  // Capture one shared undo snapshot only when overwriting and appending in
+  // the same paste. The append helper handles an append-only paste itself.
+  const combinesOverwriteAndAppend = canOverflow && overwriteRows.length > 0;
+  beginBatch({ captureUndo: combinesOverwriteAndAppend });
   try {
     for (const cell of planDataGridPaste(overwriteRows, rowSlots, visibleColumns.value.length - start.colIndex)) {
       const rowIndex = recordIndexes ? recordIndexes[startPosition + cell.rowOffset] : start.rowIndex + cell.rowOffset;
@@ -11878,9 +11899,9 @@ function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], p
       onProgress: preparation.onProgress,
       isCurrent: () => !preparation.signal?.aborted && gridClipboardActive,
     };
-    return appendPastedRowsAsNewRowsInBatches(overflowRows, insertColumnIndexes, undefined, appendPreparation, { skipUndoSnapshot: true }).then((result) => finish(result.ok));
+    return appendPastedRowsAsNewRowsInBatches(overflowRows, insertColumnIndexes, undefined, appendPreparation, { skipUndoSnapshot: combinesOverwriteAndAppend }).then((result) => finish(result.ok));
   }
-  return finish(appendPastedRowsAsNewRows(overflowRows, insertColumnIndexes, undefined, { skipUndoSnapshot: true }).ok);
+  return finish(appendPastedRowsAsNewRows(overflowRows, insertColumnIndexes, undefined, { skipUndoSnapshot: combinesOverwriteAndAppend }).ok);
 }
 
 function onGridPaste(event: ClipboardEvent) {
@@ -14594,7 +14615,6 @@ async function copyColumnHeaderComment(column: string, actualIdx: number) {
 }
 
 const contextAlterTargetColumns = computed(() => {
-  if (tableStructureCapabilities.value.alterStrategy !== "direct") return [];
   return resolveDataGridAlterTargetColumns({
     contextHeaderColumn: contextHeaderColumn.value,
     contextHeaderColumnIndex: contextHeaderColumnIndex.value,
@@ -14607,11 +14627,12 @@ const contextAlterTargetColumns = computed(() => {
   });
 });
 
-const canCopyAlterColumnSql = computed(() => contextAlterTargetColumns.value.length > 0);
+const canCopyAlterColumnSql = computed(() => tableStructureCapabilities.value.alterStrategy === "direct" && contextAlterTargetColumns.value.length > 0);
+const canCopyAddColumnSql = computed(() => isResultsContext.value && tableStructureCapabilities.value.addColumn && contextAlterTargetColumns.value.length > 0);
 
-async function copyAlterColumnSql() {
+async function copyAlterColumnSql(operation: "alter" | "add") {
+  if (!(operation === "add" ? canCopyAddColumnSql.value : canCopyAlterColumnSql.value) || !props.tableMeta) return;
   const targetColumns = contextAlterTargetColumns.value;
-  if (targetColumns.length === 0 || !props.tableMeta) return;
 
   const tableMeta = props.tableMeta;
   const databaseType = resolvedDatabaseType.value;
@@ -14622,6 +14643,7 @@ async function copyAlterColumnSql() {
   const sqlPromise = (async () => {
     const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
     return buildDataGridMultiColumnAlterSql({
+      operation,
       columns: targetColumns,
       databaseType,
       driverProfile,
@@ -16381,6 +16403,7 @@ defineExpose({
   savePreviewColumnOrder,
   resetColumnOrder,
   autoFitAllColumns,
+  selectedActualColumnIndexes: computed(() => selectedVisibleColumnIndexes().map(actualColumnIndex)),
   setColumnWidths,
   resetColumnWidths,
   hasUserSizedColumns,
@@ -16873,6 +16896,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       headerColumn: !!contextHeaderColumn.value,
       contextColumn: !!contextColumn.value,
       canCopyAlterSql: canCopyAlterColumnSql.value,
+      copyAddColumnItem: canCopyAddColumnSql.value ? { label: t("grid.copyAddColumnSql"), action: () => copyAlterColumnSql("add"), icon: CopyPlus } : undefined,
       canCopyMetadata: true,
       canCopyComment: contextCopyableColumnComments.value.length > 0,
       canFilter: canUseWhereSearch.value || canClientFilterResult.value,
@@ -16931,7 +16955,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         copyComment: copyContextColumnComment,
         copyNames: openCopyAllColumnNamesDialog,
         details: openContextColumnDetailDialog,
-        copyAlterSql: copyAlterColumnSql,
+        copyAlterSql: () => copyAlterColumnSql("alter"),
         copyMetadata: copyContextColumnMetadata,
         sort: applyContextSort,
         clearRememberedColumnWidths: () => {
@@ -17230,7 +17254,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       </div>
     </div>
     <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
-      <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @contextmenu="onContextMenu">
+      <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @mousedown="gridScrollbarsRuntime.startRightDrag($event, isTransposeMode ? transposeScrollElement() : undefined)" @contextmenu="onContextMenu">
         <!-- Search bar -->
         <!-- Leave real vertical space around the 28px controls instead of fitting them against the border. -->
         <div
@@ -17282,6 +17306,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :where-pane-ratio="dataGridWhereRatio"
                   :columns="whereFilterColumns"
                   :quick-builder-columns="quickBuilderColumns"
+                  :date-time-columns="filterDateTimeColumns"
                   :comment-by-column="columnCommentMap"
                   :condition-columns="conditionColumns"
                   :identifier-quote="conditionIdentifierQuote"
@@ -17472,6 +17497,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :date-time-columns="filterDateTimeColumns"
           :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
@@ -17512,6 +17538,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :date-time-columns="filterDateTimeColumns"
           :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
@@ -19210,7 +19237,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 ref="ddlPreRef"
                 data-native-clipboard
                 tabindex="0"
-                class="flex-1 min-w-0 text-xs font-mono p-3 overflow-auto ddl-code leading-5 select-text outline-none"
+                class="flex-1 min-w-0 text-xs dbx-editor-font-family p-3 overflow-auto ddl-code leading-5 select-text outline-none"
                 :class="settingsStore.editorSettings.tableDdlWordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'"
                 v-html="highlightedDdlContent"
                 @keydown="onDdlKeydown"
@@ -19252,6 +19279,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 ref="cellDetailPanelRef"
                 v-model:value="detailEditValue"
                 :detail="activeCellDetail"
+                :panel-pinned="cellDetailPanelPinned"
                 :panel-is-bottom="cellDetailPanelIsBottom"
                 :metadata-collapsed="cellDetailMetadataCollapsed"
                 :value-fills-height="sideDetailValueFillsHeight"
@@ -20100,7 +20128,6 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 .data-grid-topbar {
   --data-grid-topbar-transition-duration: 340ms;
   --data-grid-topbar-transition-easing: cubic-bezier(0.22, 1, 0.36, 1);
-  --data-grid-condition-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   width: 100%;
   min-width: 0;
   transition: min-width var(--data-grid-topbar-transition-duration) var(--data-grid-topbar-transition-easing);

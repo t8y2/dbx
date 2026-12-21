@@ -4333,6 +4333,7 @@ defineExpose({
             }
           "
           @open-target="(target) => emit('openDatabaseSearchTarget', activeTab.id, target)"
+          @browse-objects="queryStore.openObjectBrowser(activeTab.connectionId, activeTab.database, activeTab.schema, undefined, undefined, false, 'all')"
         />
       </div>
     </template>

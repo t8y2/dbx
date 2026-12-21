@@ -4069,6 +4069,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Использовать REPLACE INTO (заменять исходную запись при конфликте ключа)",
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
+    copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

@@ -4118,6 +4118,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Usar REPLACE INTO (reemplazar el registro original cuando haya conflicto de clave)",
     filterBuilderLikePattern: "Coincide con el patrón LIKE",
     filterBuilderNotLikePattern: "No coincide con el patrón LIKE",
+    copyExtractorMultiColumnFormat: "Formato multicolumna para copia inteligente",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",

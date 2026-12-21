@@ -80,6 +80,7 @@ ORDER BY p.SUBPROGRAM_ID, a.SEQUENCE`.trim();
 export function supportsRoutineParameterMetadata(databaseType?: DatabaseType): boolean {
   return (
     databaseType === "postgres" ||
+    databaseType === "gaussdb" ||
     databaseType === "mysql" ||
     databaseType === "doris" ||
     databaseType === "starrocks" ||
@@ -94,10 +95,10 @@ export function supportsRoutineParameterMetadata(databaseType?: DatabaseType): b
 
 export function routineParametersQuery(options: Pick<LoadRoutineParametersOptions, "database" | "databaseType" | "schema" | "routineName">): string | null {
   if (!supportsRoutineParameterMetadata(options.databaseType)) return null;
-  const effectiveSchema = options.schema || (options.databaseType === "postgres" ? "public" : "") || (options.databaseType === "mysql" || options.databaseType === "doris" || options.databaseType === "starrocks" ? options.database : "");
+  const effectiveSchema = options.schema || (options.databaseType === "postgres" || options.databaseType === "gaussdb" ? "public" : "") || (options.databaseType === "mysql" || options.databaseType === "doris" || options.databaseType === "starrocks" ? options.database : "");
   const schema = quoteSqlLiteral(effectiveSchema);
   const name = quoteSqlLiteral(options.routineName);
-  if (options.databaseType === "postgres") {
+  if (options.databaseType === "postgres" || options.databaseType === "gaussdb") {
     return `
 SELECT
   NULLIF(arg.name, '') AS name,

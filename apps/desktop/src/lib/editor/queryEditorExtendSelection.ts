@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { Command, EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
@@ -10,7 +11,7 @@ export interface QueryEditorExtendSelectionOptions extends SqlSemanticSelectionO
 }
 
 export function extendQueryEditorSelection(view: EditorView, options: QueryEditorExtendSelectionOptions = {}): boolean {
-  const doc = view.state.doc.toString();
+  const doc = sqlDocumentText(view.state.doc);
   const plainTextAnalysis = analyzePlainTextSelectionRanges(doc);
   const sqlAnalysis = options.language === "text" ? null : analyzeSqlSemanticSelectionRanges(doc, options);
   let changed = false;

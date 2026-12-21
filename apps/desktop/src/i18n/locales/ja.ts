@@ -11953,6 +11953,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NOT NULL 列",
     duplicateTabTitleModeNone: "区別しない",
     duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
+    queryResultsOnRight: "クエリ結果を右側に表示",
+    queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

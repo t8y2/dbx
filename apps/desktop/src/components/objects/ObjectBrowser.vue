@@ -91,6 +91,8 @@ import ToolbarOverflowMenu from "@/components/ui/ToolbarOverflowMenu.vue";
 import { useToolbarOverflow } from "@/composables/useToolbarOverflow";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ObjectNameLabel from "@/components/objects/ObjectNameLabel.vue";
+import ObjectQuickLocate from "@/components/objects/ObjectQuickLocate.vue";
+import { createSidebarHighlightMatcher } from "@/lib/sidebar/sidebarSearch";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import ProcedureExecutionDialog from "@/components/objects/ProcedureExecutionDialog.vue";
 import { launchPlDebug } from "@/components/debug/plDebugLaunch";
@@ -431,6 +433,11 @@ let objectBrowserUnmounted = false;
 const rows = ref<ObjectBrowserRow[]>([]);
 const rootRef = ref<HTMLElement>();
 const search = ref(props.initialSearchQuery ?? "");
+const quickLocateQuery = ref("");
+const quickLocateHighlight = computed(() => {
+  const query = quickLocateQuery.value.trim();
+  return query ? createSidebarHighlightMatcher(query, { matchMode: "fuzzy" }) : undefined;
+});
 /**
  * Single normalization for the first mount and for tab reuse. The sidebar sets
  * the preferred category when a group row is double-clicked; resolving it in one
@@ -5280,6 +5287,15 @@ function scrollObjectRowIntoView(itemIndex: number) {
   if (scroller && !(scroller instanceof HTMLElement)) scroller.updateVisibleItems?.(false);
 }
 
+function locateBrowserObject(id: string) {
+  const index = filteredRows.value.findIndex((row) => row.id === id);
+  if (index < 0) return;
+
+  clearArrowSyncTimer();
+  selectedRowId.value = id;
+  scrollObjectRowIntoView(index);
+}
+
 function confirmKeyboardTableSwitch() {
   if (!sourceRow.value || !sourceEditing.value || sourceDraft.value === sourceEditableText.value) return true;
   return sourceTriggerRequested.value ? confirmTriggerDraftDiscard() : window.confirm(t("objectDependencies.navigateDiscardConfirm"));
@@ -7460,6 +7476,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
             <X class="h-3 w-3" />
           </button>
         </div>
+        <ObjectQuickLocate v-model="quickLocateQuery" :items="filteredRows" @locate="locateBrowserObject" />
         <div v-if="showObjectFilter && showInlineObjectFilter" data-object-filter-chips class="flex h-7 shrink-0 items-center rounded border bg-muted/20 p-0.5">
           <button
             v-for="filter in objectFilters"
@@ -7990,7 +8007,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                         <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" />
                         <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                       </span>
-                      <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
+                      <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
                       <span v-if="item.partitionCount" class="shrink-0 rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                         {{ t("objects.partitions", { count: item.partitionCount }) }}
                       </span>
@@ -8149,7 +8166,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <component :is="iconFor(item)" class="h-6 w-6" :class="iconClass(item.type)" />
                       <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                     </div>
-                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
                     <div class="flex items-center gap-1.5">
                       <span class="text-xs text-muted-foreground">{{ typeLabel(item) }}</span>
                       <span v-if="item.valid != null" class="rounded border px-1 py-px text-[10px] font-medium" :class="item.valid ? 'border-emerald-500/30 text-emerald-600' : 'border-destructive/30 text-destructive'">
@@ -8193,7 +8210,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <Square v-else class="h-3.5 w-3.5" />
                     </button>
                     <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" aria-hidden="true" />
-                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
                   </div>
                 </CustomContextMenu>
               </div>

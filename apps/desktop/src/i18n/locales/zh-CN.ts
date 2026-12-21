@@ -4504,6 +4504,8 @@ export default withEnglishFallback({
     loadFailed: "无法加载 DBX，请重试。",
   },
   common: {
+    quickLocateByName: "按名称定位",
+    quickLocatePlaceholder: "定位当前列表",
     x11ClipboardTextTooLarge: "文本超过 X11 剪贴板大小上限，请将数据导出到文件。",
     fileNotFound: "文件不存在：{path}",
     loading: "加载中...",

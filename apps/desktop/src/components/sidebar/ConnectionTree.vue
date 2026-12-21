@@ -30,7 +30,7 @@ import {
   type SidebarRegexScopeIdentity,
   localTableSearchParentTypes,
 } from "@/lib/sidebar/sidebarSearchTree";
-import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarHighlightMatcher, createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
 import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
@@ -100,6 +100,7 @@ import { resolvePlainStickyContainerIndex } from "@/lib/sidebar/sidebarStickyPro
 import ActiveConnectionFilterButton from "./ActiveConnectionFilterButton.vue";
 import SidebarListOptionsIcon from "./SidebarListOptionsIcon.vue";
 import SidebarLocateButton from "./SidebarLocateButton.vue";
+import ObjectQuickLocate from "@/components/objects/ObjectQuickLocate.vue";
 import SidebarRegexToggleButton from "./SidebarRegexToggleButton.vue";
 import SidebarTreeRuntimeHost from "./SidebarTreeRuntimeHost.vue";
 import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
@@ -160,6 +161,7 @@ const connectionIndexSearchQueries = ref<Record<string, string>>({});
 const indexSearchConnectionIds = computed(() => new Set(store.connections.filter((connection) => connection.db_type === "elasticsearch" || connection.db_type === "easysearch").map((connection) => connection.id)));
 const { toast } = useToast();
 const searchQuery = ref("");
+const quickLocateQuery = ref("");
 const deferredSearchQuery = ref("");
 const regexMode = ref(false);
 // The saved preference applies to both the top search and database-inline table
@@ -981,7 +983,7 @@ const sidebarSearchHighlightResolver = computed(() => {
     indexSearchConnectionIds: indexSearchConnectionIds.value,
     includeIndexSearch: !isTreeSearchFiltering.value,
   });
-  return createSidebarSearchHighlightResolver({
+  const resolveSearchHighlight = createSidebarSearchHighlightResolver({
     globalQuery: deferredSearchQuery.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
@@ -990,6 +992,19 @@ const sidebarSearchHighlightResolver = computed(() => {
     scopedTableQueries: scoped.scopedTableQueries,
     scopedIndexQueries: scoped.scopedIndexQueries,
   });
+  const query = quickLocateQuery.value.trim();
+  if (!query) return resolveSearchHighlight;
+
+  const locateName = createSidebarHighlightMatcher(query, { matchMode: "fuzzy" });
+  return (node: TreeNode) => {
+    const previous = resolveSearchHighlight?.(node) ?? null;
+    if (!sidebarTableNameDisplayTypes.has(node.type)) return previous;
+    return {
+      matchLabel: (label: string) => [...locateName(label), ...(previous?.matchLabel(label) ?? [])],
+      matchComment: previous?.matchComment ?? null,
+      matchSecondary: previous?.matchSecondary ?? null,
+    };
+  };
 });
 
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
@@ -1072,6 +1087,7 @@ let sidebarCommentMeasureFrame = 0;
 const sidebarTreeContentWidth = ref(0);
 let sidebarTreeContentMeasureFrame = 0;
 const sidebarTableNameDisplayTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "mongo-collection", "dynamodb-table", "vector-collection", "elasticsearch-index"]);
+const quickLocateItems = computed(() => flatNodes.value.filter(({ node }) => sidebarTableNameDisplayTypes.has(node.type)).map(({ node }) => ({ id: node.id, name: node.tableName ?? node.label })));
 const sidebarStorageDisplayTypes = new Set<TreeNodeType>(["database", "table", "materialized_view"]);
 
 function sidebarCommentLabel(node: TreeNode): string {
@@ -2013,6 +2029,14 @@ async function scrollToSidebarNode(nodeId: string, options?: { align?: SidebarNo
   if (nextScrollTop !== scroller.scrollTop) {
     scroller.scrollTop = nextScrollTop;
   }
+}
+
+function locateSidebarObject(id: string) {
+  store.selectedTreeNodeId = id;
+  store.selectedTreeNodeIds = [id];
+  store.treeSelectionAnchorId = id;
+  store.connectionMultiSelectActive = false;
+  void scrollToSidebarNode(id, { align: "smart" });
 }
 
 // Arrow-key navigation moves the selection first; only after the row re-renders
@@ -3558,6 +3582,7 @@ defineExpose({
             </LightTooltip>
           </div>
         </div>
+        <ObjectQuickLocate v-model="quickLocateQuery" :items="quickLocateItems" @locate="locateSidebarObject" />
         <LightTooltip :text="t('sidebar.locateActiveTab')" side="top" :delay="300" nowrap>
           <SidebarLocateButton :label="t('sidebar.locateActiveTab')" @locate="locateActiveTabInSidebar" />
         </LightTooltip>

@@ -22,7 +22,7 @@ import {
 import { filterModeNeedsValue, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
-import { isBinaryColumnFormat } from "@/lib/dataGrid/binaryCellDownload";
+import { isBinaryColumnFormat, isBinaryFormattableColumnType } from "@/lib/dataGrid/binaryCellDownload";
 import { manualReferenceColumnValidation, manualReferenceKeyColumns, reconcileManualReferenceColumn, type ManualReferenceMetadataStatus } from "@/lib/dataGrid/dataGridForeignKeyDisplay";
 import type { ColumnInfo, DatabaseType, ForeignKeyInfo, QueryResultSourceColumnRef, ReferenceKeyInfo } from "@/types/database";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -56,6 +56,7 @@ export interface DataGridColumnFormatterProps {
   schema?: string;
   sourceColumns?: Array<string | undefined>;
   queryDisplaySourceColumns?: Array<QueryResultSourceColumnRef | undefined>;
+  resultColumnTypeLabels?: Array<string | undefined>;
   tableMeta?: FormatterTableMeta;
 }
 
@@ -67,7 +68,7 @@ export interface DataGridColumnFormatterOptions {
   tableColumnForGridColumn: (columnIndex: number) => ColumnInfo | undefined;
   foreignKeyForColumn: (columnIndex: number) => ForeignKeyInfo | undefined;
   fetchForeignKeys: () => Promise<void>;
-  displayRowRefs: ComputedRef<readonly unknown[]>;
+  displayRowCount: ComputedRef<number>;
   displayItemAt: (rowIndex: number) => { data: CellValue[] } | undefined;
   shouldIgnoreHeaderPanelClose: (columnIndex: number, openColumn: number | null) => boolean;
   formatForeignKeyCellDisplay: (value: CellValue, columnIndex: number) => string;
@@ -175,7 +176,8 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
   function canFormatBinaryColumn(columnIndex: number): boolean {
     const resultType = props.result.column_types?.[columnIndex];
     const sourceType = options.tableColumnForGridColumn(columnIndex)?.data_type;
-    return [resultType, sourceType].some((type) => /^(?:var)?binary\b/i.test(type?.trim() ?? ""));
+    const displayType = props.resultColumnTypeLabels?.[columnIndex];
+    return [resultType, sourceType, displayType].some((type) => isBinaryFormattableColumnType(type));
   }
 
   function columnFormatter(columnIndex: number): ColumnFormatterConfig | undefined {
@@ -462,6 +464,13 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     }
   }
 
+  function applyQuickColumnFormatter(columnIndex: number, formatter: ColumnFormatterConfig) {
+    const key = formatterKeyForColumn(columnIndex);
+    if (!key) return;
+    settingsStore.updateColumnFormatter(key, formatter);
+    if (formatterOpenColumn.value === columnIndex) closeColumnFormatter();
+  }
+
   function clearColumnFormatter(columnIndex: number) {
     const keys = formatterKeysForColumn(columnIndex);
     if (!keys.length) return;
@@ -538,7 +547,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
 
   function formatterPreviewRows(columnIndex: number) {
     const formatter = resolveColumnFormatter(currentFormatterDraft(), settingsStore.editorSettings.customColumnFormatters);
-    return options.displayRowRefs.value.slice(0, 5).map((_, index) => {
+    return Array.from({ length: Math.min(5, options.displayRowCount.value) }, (_, index) => {
       const item = options.displayItemAt(index);
       const value = item?.data[columnIndex] ?? null;
       return {
@@ -606,6 +615,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
     closeColumnFormatter,
     handleColumnFormatterOpenChange,
     saveColumnFormatter,
+    applyQuickColumnFormatter,
     clearColumnFormatter,
     formatterDraftIsSavable,
     selectFormatterKind,

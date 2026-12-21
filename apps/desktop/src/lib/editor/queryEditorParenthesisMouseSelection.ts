@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView, MouseSelectionStyle } from "@codemirror/view";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
@@ -89,7 +90,7 @@ export function sqlParenthesisContentRangeAt(doc: string, position: number, asso
 export function createQueryEditorParenthesisMouseSelection(view: EditorView, event: MouseEvent, options: QueryEditorParenthesisMouseSelectionOptions = {}): MouseSelectionStyle | null {
   if (event.button !== 0 || event.detail !== 2 || event.altKey || options.composing || options.language === "text") return null;
   const start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false);
-  const content = sqlParenthesisContentRangeAt(view.state.doc.toString(), start.pos, start.assoc, options);
+  const content = sqlParenthesisContentRangeAt(sqlDocumentText(view.state.doc), start.pos, start.assoc, options);
   if (!content) return null;
 
   let range = EditorSelection.range(content.from, content.to);

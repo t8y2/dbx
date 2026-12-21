@@ -1293,6 +1293,17 @@ const ORACLE_PROOF_FORBIDDEN_WORDS: &[&str] = &[
     "into",
 ];
 
+/// True when the statement references an Oracle database link (`table@link`).
+///
+/// Conservative lexical heuristic, not a parser that proves a remote object
+/// reference: any `@` left after stripping literals, quoted identifiers, and
+/// comments counts. Reuses the cross-dialect stripper with the Oracle comment
+/// rules (`#` stays code), matching the guard rail in
+/// `prove_oracle_like_read_only_statement`.
+pub fn oracle_sql_references_database_link(sql: &str) -> bool {
+    crate::query_execution_sql::strip_sql_comments_and_literals_keeping_hash(sql).contains('@')
+}
+
 /// Oracle and the Oracle-like family (OceanBase Oracle, Dameng) have no keyword
 /// fallback either: the lexical guard rails below must hold *and* the statement
 /// must parse as exactly one `Statement::Query` under `OracleDialect`, with no
@@ -1795,6 +1806,35 @@ mod tests {
             prove_read_only_for_database("SELECT COUNT(*) FROM emp#1", DatabaseType::Oracle),
             ReadProof::ProvenReadOnly
         );
+    }
+
+    /// #16638: Oracle pagination uses this helper to refuse the ROWNUM wrapper
+    /// for database-link statements. `#` is an identifier character in Oracle,
+    /// so a link behind one must still be detected, while an `@` inside a
+    /// literal, quoted identifier, or comment is not a link.
+    #[test]
+    fn oracle_database_link_detection_uses_oracle_lexical_rules() {
+        for sql in [
+            "SELECT a#b FROM t@dblink",
+            "SELECT id FROM users@remote_db",
+            "SELECT id FROM users @remote_db",
+            "SELECT id FROM \"app\".\"users\"@remote_db",
+        ] {
+            assert!(oracle_sql_references_database_link(sql), "expected a database link: {sql}");
+        }
+        for sql in [
+            "SELECT 'a@b.com' FROM dual",
+            "SELECT 'it''s an @ sign' FROM dual",
+            "SELECT id FROM users -- @comment",
+            "SELECT id FROM users -- @comment\r\n",
+            "SELECT id FROM users /* @comment */",
+            "SELECT q'[@not a comment]' FROM dual",
+            "SELECT 1 AS \"a@b\" FROM dual",
+            "SELECT 1 AS \"a\"\"@b\" FROM dual",
+            "SELECT a#b FROM t WHERE c = 1",
+        ] {
+            assert!(!oracle_sql_references_database_link(sql), "expected no database link: {sql}");
+        }
     }
 
     /// #15251: Dameng joins the Oracle-like proof so its manual-transaction

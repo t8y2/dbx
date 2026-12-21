@@ -36,7 +36,7 @@ const TABLE_CONSTRAINT_START = new Set(["constraint", "primary", "foreign", "uni
 const COLUMN_CONSTRAINT_START = new Set(["primary", "references", "foreign", "unique", "check", "not", "null", "default", "generated", "identity", "auto_increment", "autoincrement", "collate", "comment"]);
 
 export function buildSqlLocalSchemaOverlay(sql: string, options: SqlSemanticBuildOptions = {}): SqlLocalSchemaOverlay {
-  if (!sql.trim() || sql.length > MAX_LOCAL_SCHEMA_SQL_LENGTH) return { tables: [] };
+  if (sql.length > MAX_LOCAL_SCHEMA_SQL_LENGTH || !/create/i.test(sql)) return { tables: [] };
   if (options.databaseType && options.databaseType !== "postgres" && options.databaseType !== "mysql" && options.databaseType !== "sqlite") return { tables: [] };
   const dialectId = resolveSqlDialectId(options);
   const adapter = sqlSemanticDialectFor(options);

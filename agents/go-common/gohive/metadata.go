@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/beltran/gohive/v2/hiveserver"
+	"github.com/beltran/gohive/hiveserver"
 	"github.com/pkg/errors"
 )
 

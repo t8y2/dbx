@@ -43,7 +43,8 @@ export interface DataGridVisibleTransposeRow<T> {
   values: Array<DataGridVisibleTransposeCell<T>>;
 }
 
-export interface BuildVisibleTransposeRowsOptions<T> extends BuildTransposeRowsOptions<T> {
+export interface BuildVisibleTransposeRowsOptions<T> extends Omit<BuildTransposeRowsOptions<T>, "records"> {
+  records: T[][] | ((index: number) => T[] | undefined);
   recordIndexes: number[];
   valueIndexes?: number[];
 }
@@ -95,7 +96,7 @@ export interface TransposeFieldWidthOptions {
 }
 
 export interface TransposeRecordWidthsOptions {
-  records: readonly (readonly unknown[])[];
+  records: readonly (readonly unknown[])[] | { length: number; read: (index: number) => readonly unknown[] };
   density: ColumnWidthDensity;
   previousWidths?: readonly number[];
   manualWidthIndexes?: ReadonlySet<number>;
@@ -173,7 +174,7 @@ export function calculateTransposeRecordWidth(values: readonly unknown[], densit
 export function transposeRecordWidthsForDensity(options: TransposeRecordWidthsOptions): number[] {
   const previousWidths = options.previousWidths ?? [];
   const manualWidthIndexes = options.manualWidthIndexes ?? new Set<number>();
-  return options.records.map((record, index) => (manualWidthIndexes.has(index) && previousWidths[index] !== undefined ? previousWidths[index] : calculateTransposeRecordWidth(record, options.density)));
+  return Array.from({ length: options.records.length }, (_, index) => (manualWidthIndexes.has(index) && previousWidths[index] !== undefined ? previousWidths[index] : calculateTransposeRecordWidth("read" in options.records ? options.records.read(index) : options.records[index], options.density)));
 }
 
 export function averageTransposeRecordWidth(widths: readonly number[], density: ColumnWidthDensity): number {
@@ -290,14 +291,15 @@ export function buildTransposeRows<T>(options: BuildTransposeRowsOptions<T>): Ar
 }
 
 export function buildVisibleTransposeRows<T>(options: BuildVisibleTransposeRowsOptions<T>): Array<DataGridVisibleTransposeRow<T>> {
+  const records = options.recordIndexes.map((index) => (typeof options.records === "function" ? options.records(index) : options.records[index]));
   return options.columns.map((column, columnIndex) => {
     return {
       id: `${columnIndex}:${column}`,
       column,
       type: options.types?.[columnIndex] || options.typeByColumn?.get(column) || "",
       ...(options.comments ? { comment: options.comments[columnIndex] || "" } : {}),
-      values: options.recordIndexes.flatMap((recordIndex) => {
-        const record = options.records[recordIndex];
+      values: options.recordIndexes.flatMap((recordIndex, position) => {
+        const record = records[position];
         if (!record) return [];
         const valueIndex = options.valueIndexes?.[columnIndex] ?? columnIndex;
         const value = record[valueIndex] as T;
@@ -325,13 +327,22 @@ export function visibleTransposeRecordWindow(options: TransposeRecordWindowOptio
   const recordViewportWidth = Math.max(0, options.viewportWidth - options.pinnedWidth);
   if (options.recordOffsets?.length === options.totalRecords + 1) {
     const offsets = options.recordOffsets;
-    const firstVisible = Math.max(
-      0,
-      offsets.findIndex((_offset, index) => index < options.totalRecords && offsets[index + 1] > recordScrollLeft),
-    );
-    const firstAfterViewport = offsets.findIndex((offset, index) => index > firstVisible && offset >= recordScrollLeft + recordViewportWidth);
+    // Find the first record ending after the left edge and the first
+    // record starting at or beyond the right edge. Widths are positive.
+    const boundary = (edge: number, strict: boolean) => {
+      let low = 1,
+        high = options.totalRecords;
+      while (low < high) {
+        const mid = low + Math.floor((high - low) / 2);
+        if (strict ? offsets[mid] <= edge : offsets[mid] < edge) low = mid + 1;
+        else high = mid;
+      }
+      return low;
+    };
+    const firstVisible = boundary(recordScrollLeft, true) - 1;
+    const firstAfterViewport = Math.max(firstVisible + 1, boundary(recordScrollLeft + recordViewportWidth, false));
     const start = Math.max(0, firstVisible - overscan);
-    const end = Math.min(options.totalRecords, (firstAfterViewport < 0 ? options.totalRecords : firstAfterViewport) + overscan);
+    const end = Math.min(options.totalRecords, firstAfterViewport + overscan);
     const totalWidth = offsets[options.totalRecords];
     return {
       start,

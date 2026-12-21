@@ -6,6 +6,7 @@ use dbx_core::text_export::{
 use serde::Deserialize;
 use serde_json::Value;
 use tauri::State;
+use tauri_plugin_fs::FsExt;
 
 use super::table_export::TableExportTasks;
 
@@ -85,11 +86,51 @@ pub async fn export_query_result_html(
     .map_err(|err| err.to_string())?
 }
 
+fn write_query_result_text(tasks: &TableExportTasks, file_path: &str, content: &str) -> Result<(), String> {
+    let output = tasks.stage_output(file_path)?;
+    std::fs::write(output.path(), content).map_err(|err| err.to_string())?;
+    output.commit()
+}
+
+#[tauri::command]
+pub async fn export_query_result_text(
+    app: tauri::AppHandle,
+    tasks: State<'_, TableExportTasks>,
+    file_path: String,
+    content: String,
+) -> Result<(), String> {
+    // Keep the save dialog's filesystem grant when moving the write out of plugin-fs.
+    if !app.fs_scope().is_allowed(&file_path) {
+        return Err("Export path is outside the allowed filesystem scope".into());
+    }
+    let tasks = tasks.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || write_query_result_text(&tasks, &file_path, &content))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
 
     use super::{write_query_result_json, QueryResultTextExportRequest, TableExportTasks};
+
+    #[test]
+    fn text_export_preserves_existing_file_on_conflict_and_replaces_on_success() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("result.sql");
+        std::fs::write(&file, "previous").unwrap();
+        let tasks = TableExportTasks::default();
+        let path = file.to_str().unwrap();
+        let pending = tasks.stage_output(path).unwrap();
+        std::fs::write(pending.path(), "unfinished").unwrap();
+        assert!(super::write_query_result_text(&tasks, path, "other").is_err());
+        drop(pending);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "previous");
+        super::write_query_result_text(&tasks, path, "SELECT '中文';\r\n").unwrap();
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "SELECT '中文';\r\n");
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn writes_json_without_utf8_bom() {

@@ -6,7 +6,7 @@ import { useDataGridExtractor } from "@/composables/useDataGridExtractor";
 import { mysqlDataCharsetAllowsExport } from "@/lib/connection/mysqlDataCharset";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
-import { saveTextFile, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
+import { saveTextFile, writeExportText, sanitizeExportBaseName, compactLocalTimestamp } from "@/lib/export/saveTextFile";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
@@ -358,9 +358,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   }
 
   function rowsToExport(rowIds?: number[]): RowItem[] {
-    if (rowIds === undefined) return displayItems.value.filter((item) => !item.isDraft);
-    const rowIdSet = new Set(rowIds);
-    return displayItems.value.filter((item) => rowIdSet.has(item.id) && !item.isDraft);
+    const selected = rowIds === undefined ? undefined : new Set(rowIds);
+    const rows = displayItems.value.filter((item) => !item.isDraft && (!selected || selected.has(item.id)));
+    const settings = useSettingsStore().editorSettings;
+    if (!settings.exportRowLimitEnabled || rows.length <= settings.exportRowLimit) return rows;
+    // Never silently drop rows the user explicitly selected.
+    if (selected) throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
+    return rows.slice(0, settings.exportRowLimit);
   }
 
   async function resolveVisibleRowValues(items: RowItem[], visibleIndexes = visibleColumnIndexes.value): Promise<RowItem[]> {
@@ -1482,7 +1486,6 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           else if (format === "markdown") writing = writeMarkdown(outputPath, names, selected.rows as CellValue[][], exportOptions.transposeMarkdown);
           else if (format === "html") writing = api.exportQueryResultHtml(outputPath, title, names, selected.rows as CellValue[][]);
           else {
-            const { writeTextFile } = await import("@tauri-apps/plugin-fs");
             controller.signal.throwIfAborted();
             let content: string;
             if (projectSql && insertOptions) {
@@ -1494,7 +1497,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
               }
             } else content = formatTsv(names, selected.rows as CellValue[][]);
             controller.signal.throwIfAborted();
-            writing = writeTextFile(outputPath, content);
+            writing = writeExportText(outputPath, content);
           }
           if (native) {
             try {
@@ -1625,8 +1628,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         else if (format === "markdown") await writeMarkdown(outputPath, result.columns, result.rows, exportOptions.transposeMarkdown);
         else if (format === "html") await api.exportQueryResultHtml(outputPath, title, result.columns, result.rows);
         else {
-          const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-          await writeTextFile(outputPath, insertOptions && sqlData ? await formatSqlInsert({ ...insertOptions, ...sqlData, excludeColumns: excludedColumns(sqlData.columns) }) : formatTsv(result.columns, result.rows));
+          await writeExportText(outputPath, insertOptions && sqlData ? await formatSqlInsert({ ...insertOptions, ...sqlData, excludeColumns: excludedColumns(sqlData.columns) }) : formatTsv(result.columns, result.rows));
         }
         return { exportId, tableName: title, rowsExported: result.rows.length, totalRows: result.rows.length, status: "Done" };
       },
@@ -1673,8 +1675,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             if (!isTauriRuntime()) {
               if (!(await saveTextFile(content, fileName, meta.label, meta.ext))) return;
             } else {
-              const { writeTextFile } = await import("@tauri-apps/plugin-fs");
-              await writeTextFile(path, content);
+              await writeExportText(path, content);
             }
             break;
           }
@@ -2010,7 +2011,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   async function exportXlsxResult(target?: ExportTargetParam, includeSqlSheet = false, openAfterExport = false, columnIndexesParam?: number[]) {
     const { rowIds, columnIndexes } = normalizeExportTarget(target, columnIndexesParam);
     const isSourceCurrent = captureExportConfirmationSource(true);
-    const loadedRowCount = rowsToExport().length;
+    const loadedRowCount = displayItems.value.filter((item) => !item.isDraft).length;
     const canRequeryQueryResult =
       rowIds === undefined && context.value === "results" && !hasCompleteLocalResult?.value && loadedRowCount > 0 && ((columnIndexes === undefined && !hasActiveColumnFormatters(columnIndexes) && databaseType.value !== "mongodb" && Boolean(queryResultExportRequest)) || Boolean(fullExportResult));
     const canStreamTable = rowIds === undefined && context.value === "table-data" && !!tableMeta.value && !tableMeta.value.catalog;

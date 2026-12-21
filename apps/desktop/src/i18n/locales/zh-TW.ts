@@ -8760,6 +8760,7 @@ export default withEnglishFallback({
     uiFontFamilyDescription: "套用於工具列、分頁、側邊欄、對話框等非編輯器介面。",
     selectFont: "選擇字型……",
     searchFont: "搜尋字型……",
+    searchFontStack: "搜尋或輸入字型，以逗號分隔",
     loadingFonts: "正在載入字型……",
     noFontsFound: "未找到字型",
     useCustomFont: "使用「{font}」",

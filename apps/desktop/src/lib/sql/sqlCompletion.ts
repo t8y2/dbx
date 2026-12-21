@@ -8462,7 +8462,7 @@ export function buildSnippetItemsForTest(prefix: string, snippets: SqlSnippet[],
 /** Match scores at or above this are prefix-tier or better; pinyin substring and subsequence matches stay below it (see computeMatchScore). */
 const SNIPPET_BASE_BOOST_MIN_MATCH_SCORE = 1900;
 
-function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy", singleLine = false): SqlCompletionItem[] {
+export function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy", singleLine = false): SqlCompletionItem[] {
   if (!prefix) return [];
   return snippets
     .filter((snippet) => {

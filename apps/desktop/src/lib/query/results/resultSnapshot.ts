@@ -22,6 +22,8 @@ export interface TabResultSnapshot extends ResultPayload, LegacyResultSort {
 // or explicitly excluding it from both runtime caches and portable archives.
 type ExcludedResultField =
   | "session_id"
+  | "mysql_source_session_token"
+  | "mysqlSourceClientSessionId"
   | "manual_transaction_session_id"
   | "sourceExecutionId"
   | "appended_from_row_count"

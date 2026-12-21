@@ -1531,6 +1531,7 @@ pub enum AgentCapability {
     NativeJobSessionV1,
     NativeJobLegacyObV1,
     DatapumpV1,
+    QueryPageBytesV1,
     MultiSession,
     StructuredErrorV1,
 }
@@ -1613,7 +1614,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1645,6 +1646,7 @@ impl AgentCapability {
         Self::NativeJobSessionV1,
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
+        Self::QueryPageBytesV1,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1660,6 +1662,7 @@ impl AgentCapability {
             Self::NativeJobSessionV1 => "native_job_session_v1",
             Self::NativeJobLegacyObV1 => "native_job_legacy_ob_v1",
             Self::DatapumpV1 => "datapump_v1",
+            Self::QueryPageBytesV1 => "query_page_bytes_v1",
             Self::Connect => "connect",
             Self::TestConnection => "test_connection",
             Self::Metadata => "metadata",
@@ -4175,6 +4178,7 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
             | AgentCapability::MongoRenameCollection
             | AgentCapability::MongoFindCursor
             | AgentCapability::DatapumpV1
+            | AgentCapability::QueryPageBytesV1
     ) {
         return handshake.map(|value| value.supports(capability)).unwrap_or(false);
     }
@@ -7754,7 +7758,8 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
-        assert_eq!(AgentCapability::ALL.len(), 35);
+        assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
+        assert_eq!(AgentCapability::ALL.len(), 36);
     }
 
     #[test]
@@ -8237,6 +8242,7 @@ for line in sys.stdin:
             AgentCapability::Ddl,
             AgentCapability::MultiSession,
             AgentCapability::StructuredErrorV1,
+            AgentCapability::QueryPageBytesV1,
         ]
         .iter()
         .map(|capability| capability.as_str())
@@ -8246,7 +8252,7 @@ for line in sys.stdin:
     fn multi_session_capabilities() -> Vec<&'static str> {
         default_sql_capabilities()
             .into_iter()
-            .filter(|capability| *capability != AgentCapability::StructuredErrorV1.as_str())
+            .filter(|capability| !matches!(*capability, "structured_error_v1" | "query_page_bytes_v1"))
             .collect()
     }
 }

@@ -11,6 +11,7 @@ import {
   AI_PROVIDER_PRESETS,
   DEFAULT_EDITOR_SETTINGS,
   EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
+  EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
   SIDEBAR_BROWSE_OBJECTS_MIGRATION_VERSION,
   getAiProviderPreset,
   getAiProviderPresetId,
@@ -338,12 +339,33 @@ test("defaults query-result export row limit settings", () => {
   assert.equal(normalizeEditorSettings({}).exportRowLimitEnabled, false);
   assert.equal(normalizeEditorSettings({}).exportRowLimit, 100000);
   assert.equal(normalizeEditorSettings({}).queryExportKeysetOptimizationEnabled, true);
-  assert.equal(normalizeEditorSettings({ exportRowLimitEnabled: true }).exportRowLimitEnabled, true);
+  assert.equal(normalizeEditorSettings({ exportRowLimitEnabled: true }).exportRowLimitEnabled, false);
+  assert.equal(normalizeEditorSettings({ exportRowLimitEnabled: true, exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION }).exportRowLimitEnabled, true);
   assert.equal(normalizeEditorSettings({ exportRowLimitEnabled: "nope" as any }).exportRowLimitEnabled, false);
   assert.equal(normalizeEditorSettings({ exportRowLimit: 250000 }).exportRowLimit, 250000);
   assert.equal(normalizeEditorSettings({ exportRowLimit: 10 }).exportRowLimit, 100000);
   assert.equal(normalizeEditorSettings({ queryExportKeysetOptimizationEnabled: false }).queryExportKeysetOptimizationEnabled, false);
   assert.equal(normalizeEditorSettings({ queryExportKeysetOptimizationEnabled: "nope" as any }).queryExportKeysetOptimizationEnabled, true);
+});
+
+test("persists the migrated row cap and keeps a post-migration choice after reload", async () => {
+  const key = "dbx-app-state:editor_settings";
+  await withMockLocalStorage({ [key]: JSON.stringify({ ...DEFAULT_EDITOR_SETTINGS, exportRowLimitPreferenceVersion: undefined, exportRowLimitEnabled: true, exportRowLimit: 2450 }) }, async () => {
+    setActivePinia(createPinia());
+    const settings = useSettingsStore();
+    await settings.initEditorSettings();
+    assert.equal(settings.editorSettings.exportRowLimitEnabled, false);
+    assert.equal(settings.editorSettings.exportRowLimit, 2450);
+    const migrated = JSON.parse(localStorage.getItem(key) || "{}");
+    assert.equal(migrated.exportRowLimitEnabled, false);
+    assert.equal(migrated.exportRowLimitPreferenceVersion, EXPORT_ROW_LIMIT_PREFERENCE_VERSION);
+    await settings.updateEditorSettingsAndPersist({ exportRowLimitEnabled: true });
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.exportRowLimitEnabled, true);
+    assert.equal(reloaded.editorSettings.exportRowLimit, 2450);
+  });
 });
 
 test("normalizes editor theme settings", () => {

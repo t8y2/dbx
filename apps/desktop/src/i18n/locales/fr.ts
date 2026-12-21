@@ -12294,6 +12294,7 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
     duplicateTabTitleModeNone: "Aucune distinction",
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
+    searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

@@ -11529,6 +11529,7 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
     duplicateTabTitleModeNone: "Nessuna distinzione",
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
+    searchFontStack: "Cerca o inserisci font, separati da virgola",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

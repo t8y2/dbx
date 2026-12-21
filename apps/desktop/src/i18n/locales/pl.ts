@@ -10809,6 +10809,7 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolumna NOT NULL",
     duplicateTabTitleModeNone: "Bez rozróżniania",
     duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
+    searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

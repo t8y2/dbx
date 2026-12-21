@@ -9914,6 +9914,7 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Boş olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Fərqləndirmə yoxdur",
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
+    searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

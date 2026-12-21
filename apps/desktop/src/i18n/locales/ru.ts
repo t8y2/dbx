@@ -13133,6 +13133,7 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
     duplicateTabTitleModeNone: "Не различать",
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
+    searchFontStack: "Найдите или введите шрифты через запятую",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

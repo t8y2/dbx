@@ -1632,7 +1632,8 @@ watch(
     if (isExecuting && !wasExecuting) {
       const editor = queryEditorRef.value;
       executionCompletion = { tabId, sql: props.activeTab.sql, editor, cancelCount, executionId, revoked: false };
-      editor?.beginExecutionViewportTracking();
+      // An immediately executed tab can still have the async editor's loading component mounted.
+      editor?.beginExecutionViewportTracking?.();
     }
     const completion = executionCompletion;
     if (completion) {
@@ -1657,9 +1658,9 @@ watch(
           if (error) {
             if (!completion || completion.revoked || !completion.executionId || result.sourceExecutionId !== completion.executionId || props.activeTab.sql !== completion.sql || props.activeTab.result !== result) return;
             const mapped = sqlErrorEditorOffset(activeResultErrorOffsetOptions());
-            if (mapped) completion.editor?.scrollCursorIntoView(mapped.offset);
+            if (mapped) completion.editor?.scrollCursorIntoView?.(mapped.offset);
           } else {
-            (completion?.editor ?? queryEditorRef.value)?.scrollCursorIntoView();
+            (completion?.editor ?? queryEditorRef.value)?.scrollCursorIntoView?.();
           }
         });
       });

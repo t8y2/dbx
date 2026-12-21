@@ -7514,6 +7514,7 @@ export default withEnglishFallback({
     summarySize: "dimensione",
   },
   redis: {
+    runCollectionInNewQuery: "Esegui in una nuova query",
     monitorStop: "Interrompi ascolto",
     monitorListening: "MONITOR attivo · ultime 1000 voci · voci lunghe troncate",
     setDatabaseAlias: "Imposta alias database",

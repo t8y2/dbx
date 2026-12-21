@@ -6782,6 +6782,7 @@ export default withEnglishFallback({
     summarySize: "Rozmiar",
   },
   redis: {
+    runCollectionInNewQuery: "Wykonaj w nowym zapytaniu",
     monitorStop: "Zatrzymaj nasłuchiwanie",
     monitorListening: "MONITOR nasłuchuje · ostatnie 1000 wpisów · długie wpisy obcięte",
     setDatabaseAlias: "Ustaw alias bazy danych",

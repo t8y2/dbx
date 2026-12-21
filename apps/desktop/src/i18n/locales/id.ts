@@ -6759,6 +6759,7 @@ export default withEnglishFallback({
     summarySize: "ukuran",
   },
   redis: {
+    runCollectionInNewQuery: "Jalankan di kueri baru",
     monitorStop: "Hentikan mendengarkan",
     monitorListening: "MONITOR sedang mendengarkan · 1.000 entri terbaru · entri panjang dipotong",
     setDatabaseAlias: "Atur Alias Database",

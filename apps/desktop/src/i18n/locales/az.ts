@@ -6092,6 +6092,7 @@ export default withEnglishFallback({
     summarySize: "ölçü",
   },
   redis: {
+    runCollectionInNewQuery: "Yeni sorğuda icra et",
     setDatabaseAlias: "Verilənlər bazasının ləqəbini təyin et",
     databaseAliasTitle: "db{db} üçün ləqəb",
     databaseAliasPlaceholder: "məsələn, sifarişlər, keş, hazırlama",

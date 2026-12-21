@@ -9050,6 +9050,7 @@ export default withEnglishFallback({
     summarySize: "size",
   },
   redis: {
+    runCollectionInNewQuery: "เรียกใช้ในคิวรีใหม่",
     monitorStop: "หยุดการฟัง",
     monitorListening: "กำลังฟัง MONITOR · ล่าสุด 1,000 รายการ · ตัดรายการยาว",
     setDatabaseAlias: "ตั้ง Alias ฐานข้อมูล",

@@ -8649,6 +8649,7 @@ export default withEnglishFallback({
     summarySize: "大小",
   },
   redis: {
+    runCollectionInNewQuery: "在新查询中执行",
     monitorStop: "停止监听",
     monitorListening: "MONITOR 监听中 · 保留最近 1000 条 · 超长记录截断显示",
     setDatabaseAlias: "设置数据库别名",

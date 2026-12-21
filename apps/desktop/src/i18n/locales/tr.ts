@@ -5988,6 +5988,7 @@ export default withEnglishFallback({
     summarySize: "boyut",
   },
   redis: {
+    runCollectionInNewQuery: "Yeni sorguda çalıştır",
     setDatabaseAlias: "Veritabanı Takma Adı Ayarla",
     databaseAliasTitle: "db{db} için takma ad",
     databaseAliasPlaceholder: "örn. orders, cache, development",

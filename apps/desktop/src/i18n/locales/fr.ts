@@ -7917,6 +7917,7 @@ export default withEnglishFallback({
     summarySize: "taille",
   },
   redis: {
+    runCollectionInNewQuery: "Exécuter dans une nouvelle requête",
     monitorStop: "Arrêter l'écoute",
     monitorListening: "MONITOR à l'écoute · 1 000 dernières entrées · entrées longues tronquées",
     setDatabaseAlias: "Définir l'alias de la base de données",

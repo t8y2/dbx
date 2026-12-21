@@ -7808,6 +7808,7 @@ export default withEnglishFallback({
     summarySize: "tamanho",
   },
   redis: {
+    runCollectionInNewQuery: "Executar em uma nova consulta",
     monitorStop: "Parar escuta",
     monitorListening: "MONITOR ativo · últimas 1000 entradas · entradas longas truncadas",
     setDatabaseAlias: "Definir alias do banco",

@@ -342,6 +342,10 @@ jobs:
         with:
           targets: aarch64-pc-windows-msvc
 
+      - name: CMD MCP installer tests
+        shell: cmd
+        run: node --test .github/scripts/install-mcp-cmd.test.mjs
+
       - name: Windows PE stack reserve audit tests
         shell: pwsh
         run: ./.github/scripts/assert-windows-stack-reserve.test.ps1

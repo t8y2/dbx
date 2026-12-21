@@ -1,3 +1,4 @@
+import { tableReads, invalidatePendingTableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
@@ -9543,7 +9544,8 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
       const querySchema = metadataQuerySchema(connectionId, database, schema);
-      const columns = await api.getColumns(connectionId, database, querySchema, table, catalog);
+      if (options?.preserveExpansion) invalidatePendingTableReads({ connectionId, database, schema: querySchema, tableName: table });
+      const columns = await tableReads.getColumns(connectionId, database, querySchema, table, catalog);
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       const connConfig = getConfig(connectionId);
@@ -9606,7 +9608,7 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
       const querySchema = metadataQuerySchema(connectionId, database, schema);
-      const indexes = await api.listIndexes(connectionId, database, querySchema, table, catalog);
+      const indexes = await tableReads.listIndexes(connectionId, database, querySchema, table, catalog);
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       const mongoCollectionKind = effectiveDbType === "mongodb" && targetNode.type === "group-indexes" ? mongoCollectionKindFromNode(targetNode) : undefined;
@@ -9649,7 +9651,7 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       const querySchema = metadataQuerySchema(connectionId, database, schema);
       const revision = completionCacheRevision(connectionId, database);
-      const fkeys = await api.listForeignKeys(connectionId, database, querySchema, table, catalog);
+      const fkeys = await tableReads.listForeignKeys(connectionId, database, querySchema, table, catalog);
       if (revision === completionCacheRevision(connectionId, database)) {
         const cacheKey = completionForeignKeysKey(connectionId, database, table, schema, catalog);
         completionForeignKeysCache.value[cacheKey] = fkeys;
@@ -11372,7 +11374,7 @@ export const useConnectionStore = defineStore("connection", () => {
       await ensureConnected(connectionId);
       // Backed by the driver's in-memory describe cache, so repeated loads (e.g. one
       // per keystroke while traversing a relationship) do not re-hit the Salesforce API.
-      const columns = await api.getColumns(connectionId, database, "", objectName);
+      const columns = await tableReads.getColumns(connectionId, database, "", objectName);
       const fields = columns.map(soqlFieldFromColumnInfo);
       // Never cache an empty list: a transient describe failure would otherwise stick
       // and make field completion silently vanish for this object all session.
@@ -11885,8 +11887,8 @@ export const useConnectionStore = defineStore("connection", () => {
           }
           const querySchema = usesCurrentSchema ? "" : metadataQuerySchema(connectionId, database, completionSchema);
           const columns = currentSchema
-            ? await api.getColumns(connectionId, database, querySchema, completionTable, catalog, context?.clientSessionId, currentSchema)
-            : await api.getColumns(connectionId, database, querySchema, completionTable, catalog, usesCurrentSchema ? context?.clientSessionId : undefined);
+            ? await tableReads.getColumns(connectionId, database, querySchema, completionTable, catalog, context?.clientSessionId, currentSchema)
+            : await tableReads.getColumns(connectionId, database, querySchema, completionTable, catalog, usesCurrentSchema ? context?.clientSessionId : undefined);
           if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
           if (columns.length === 0) return "empty";
           completionColumnsCache.value[cacheKey] = columns;
@@ -11938,7 +11940,7 @@ export const useConnectionStore = defineStore("connection", () => {
         async () => {
           await ensureConnected(connectionId);
           const querySchema = metadataQuerySchema(connectionId, database, schema);
-          const foreignKeys = await api.listForeignKeys(connectionId, database, querySchema, table, catalog);
+          const foreignKeys = await tableReads.listForeignKeys(connectionId, database, querySchema, table, catalog);
           if (requestRevision !== completionCacheRevision(connectionId, database)) return;
           completionForeignKeysCache.value[cacheKey] = foreignKeys;
           evictOldestCacheEntries(completionForeignKeysCache.value, COMPLETION_CACHE_MAX);

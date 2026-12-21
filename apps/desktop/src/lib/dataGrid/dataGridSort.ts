@@ -92,7 +92,7 @@ export function sortDataGridRows<T extends DataGridRow>(rows: readonly T[], colu
   return sortDataGridRowIndexes(rows, columnIndex, direction, columnType).map((index) => rows[index]!);
 }
 
-export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string): number[] {
+export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string, sourceOrder?: readonly number[]): number[] {
   const directionMultiplier = direction === "asc" ? 1 : -1;
   // Parse expensive decimal/exponent and timestamp keys once per row rather
   // than twice per comparison. Only the permutation changes, never source rows.
@@ -103,17 +103,18 @@ export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex
   const numeric = !native && (!columnType || isNumericColumnType(columnType));
   const numbers = numeric ? values.map(parseNumericSortValue) : undefined;
   const dates = native ? undefined : values.map((value, index) => (typeof value === "string" && !numbers?.[index] ? dateSortValue(value) : null));
+  const tie = (a: number, b: number) => (sourceOrder ? sourceOrder[a] - sourceOrder[b] : a - b);
   return values
     .map((_, index) => index)
     .sort((a, b) => {
       const left = values[a];
       const right = values[b];
       const empty = compareEmptyValues(left, right);
-      if (empty !== null) return empty;
+      if (empty !== null) return empty || tie(a, b);
       const l = numbers?.[a];
       const r = numbers?.[b];
       const compared = l && r ? compareParsedNumbers(l, r) : compareFallbackValues(left, right, dates?.[a] ?? null, dates?.[b] ?? null);
-      return compared === 0 ? a - b : compared * directionMultiplier;
+      return compared === 0 ? tie(a, b) : compared * directionMultiplier;
     });
 }
 

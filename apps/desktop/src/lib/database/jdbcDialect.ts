@@ -263,6 +263,17 @@ export function sqlSnippetDatabaseTypeForConnection(connection?: JdbcDialectConn
   return effectiveDatabaseTypeForConnection(connection);
 }
 
+/**
+ * Identifier-folding dialect used when deciding whether "Quote identifiers in
+ * generated SQL" off can leave a name bare (#17260). Kingbase compatibility
+ * modes fold identifiers like their dialect (Oracle mode folds to uppercase;
+ * a bare `T_USER` resolves, so quoting it is unnecessary), while the physical
+ * connection type stays `kingbase` for metadata, transport and capabilities.
+ */
+export function quoteFoldingDatabaseTypeForConnection(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  return kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
+}
+
 /** SQL syntax only: never use this mapping for transport, catalogs or capabilities. */
 export function kingbaseSqlDatabaseType(connection?: JdbcDialectConnection): "mysql" | "postgres" | "oracle" | "sqlserver" | undefined {
   if (connection?.db_type !== "kingbase") return undefined;

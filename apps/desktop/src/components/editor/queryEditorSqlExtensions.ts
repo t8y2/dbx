@@ -469,7 +469,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
-    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none", whiteSpace: "nowrap" },
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {

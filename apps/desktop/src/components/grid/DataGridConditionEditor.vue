@@ -802,13 +802,19 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 </template>
 
 <style scoped>
+.data-grid-topbar-condition-label,
+.data-grid-topbar-condition-input,
+.data-grid-condition-suggestion-field,
+.data-grid-condition-highlight {
+  font-family: var(--dbx-editor-font-family, var(--font-mono, monospace));
+}
+
 .data-grid-topbar-condition-label {
   display: inline-flex;
   flex-shrink: 0;
   max-width: 5rem;
   overflow: hidden;
   white-space: nowrap;
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.5rem;
@@ -870,7 +876,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 
 .data-grid-topbar-condition-input,
 .data-grid-condition-suggestion-field {
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-variant-ligatures: none;
   font-feature-settings:
@@ -913,7 +918,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
 }
 
 .data-grid-topbar-condition-pane--expanded {
-  --data-grid-condition-font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   position: fixed;
   z-index: 80;
   right: auto;
@@ -997,7 +1001,6 @@ defineExpose({ focus, dismiss: editor.dismiss, rememberHistory: editor.rememberH
   min-width: 100%;
   height: 24px;
   padding: 0 0.125rem;
-  font-family: var(--data-grid-condition-font-family, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace);
   font-size: 0.875rem;
   font-variant-ligatures: none;
   font-feature-settings:

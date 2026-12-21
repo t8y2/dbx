@@ -3980,6 +3980,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Utilizza REPLACE INTO (sostituisce il record originale in caso di conflitto di chiave)",
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
+    loadTableData: "Carica dati",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",
@@ -5685,6 +5686,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Elimina dopo aver forzato la chiusura delle connessioni esistenti",
     dropDatabaseCloseConnectionsHint:
       "SQL Server non consente di eliminare un database ancora occupato da altre sessioni. Prima dell'eliminazione queste sessioni verranno disconnesse forzatamente (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); le query in esecuzione e le transazioni non confermate verranno annullate.",
+    openDataWithFilters: "Apri dati con filtri",
   },
   visibleDatabases: {
     title: "Database Visibili",

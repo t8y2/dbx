@@ -4247,6 +4247,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "ใช้ REPLACE INTO (แทนที่ระเบียนเดิมเมื่อเกิดการขัดแย้งของคีย์)",
     filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
     filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
+    loadTableData: "โหลดข้อมูล",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",
@@ -5985,6 +5986,7 @@ export default withEnglishFallback({
     closeTabsBelow: "ปิดแท็บด้านล่าง",
     dropDatabaseCloseConnections: "ลบหลังจากบังคับปิดการเชื่อมต่อที่มีอยู่",
     dropDatabaseCloseConnectionsHint: "SQL Server ไม่อนุญาตให้ลบฐานข้อมูลที่ยังถูกใช้งานโดยเซสชันอื่น ก่อนลบ ระบบจะบังคับตัดการเชื่อมต่อเซสชันเหล่านั้น (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) และคิวรีที่กำลังดำเนินการอยู่กับธุรกรรมที่ยังไม่ได้คอมมิตจะถูกย้อนกลับ",
+    openDataWithFilters: "เปิดข้อมูลตามเงื่อนไข",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",

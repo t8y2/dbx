@@ -4069,6 +4069,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Использовать REPLACE INTO (заменять исходную запись при конфликте ключа)",
     filterBuilderLikePattern: "Соответствует шаблону LIKE",
     filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
+    loadTableData: "Загрузить данные",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",
@@ -5810,6 +5811,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Удалить, принудительно закрыв существующие подключения",
     dropDatabaseCloseConnectionsHint:
       "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
+    openDataWithFilters: "Открыть данные с фильтрами",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

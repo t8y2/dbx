@@ -145,6 +145,7 @@ export function createDataGridColumnContextMenuItems(options: {
   headerColumn: boolean;
   contextColumn: boolean;
   canCopyAlterSql: boolean;
+  copyAddColumnItem?: DataGridContextMenuItem;
   canCopyMetadata?: boolean;
   /** 当前列（或选中列）解析到了非空注释时才提供「复制列注释」。 */
   canCopyComment?: boolean;
@@ -204,6 +205,7 @@ export function createDataGridColumnContextMenuItems(options: {
     items.push({ cellMenuActionId: "copyNames", label: options.labels.copyNames, action: options.actions.copyNames, icon: options.icons.copy });
     items.push({ cellMenuActionId: "columnDetails", label: options.labels.details, action: options.actions.details, icon: options.icons.columnDetails });
     if (options.canCopyAlterSql) items.push({ cellMenuActionId: "copyAlterSql", label: options.labels.copyAlterSql, action: options.actions.copyAlterSql, icon: options.icons.copy });
+    if (options.copyAddColumnItem) items.push({ ...options.copyAddColumnItem, cellMenuActionId: "copyAddColumnSql" });
     if (options.formatterSubmenu) items.push({ label: "", separator: true }, options.formatterSubmenu);
     if (options.highlightSubmenu) items.push(...(options.formatterSubmenu ? [] : [{ label: "", separator: true }]), { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }

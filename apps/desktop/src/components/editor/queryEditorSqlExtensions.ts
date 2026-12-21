@@ -516,7 +516,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
-    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none", whiteSpace: "nowrap" },
     ".cm-completion-metadata-loading": { padding: "4px 12px", color: "var(--muted-foreground)" },
     ".cm-tooltip-autocomplete > .cm-completion-metadata-loading": { borderTop: "1px solid var(--border)" },
   });

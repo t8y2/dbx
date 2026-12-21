@@ -85,7 +85,7 @@ import {
   type ActiveTabSidebarTarget,
   type SidebarNodeScrollAlign,
 } from "@/lib/sidebar/sidebarActiveTabTarget";
-import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, sidebarLocateSchema, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
 import { createFlatTreeIndex, flatTreeRowsChanged, getSidebarTreeRowHeight, SIDEBAR_TREE_PRERENDER_COUNT, SIDEBAR_TREE_SCROLL_BUFFER, SIDEBAR_TREE_VIRTUALIZE_HYSTERESIS, SIDEBAR_TREE_VIRTUALIZE_THRESHOLD, flattenTree, shouldVirtualizeFlatTree, type FlatTreeNode } from "@/composables/useFlatTree";
 import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
@@ -2003,7 +2003,7 @@ async function flashSidebarNode(nodeId: string) {
   highlightedNodeId.value = nodeId;
   highlightTimer = window.setTimeout(() => {
     if (highlightedNodeId.value === nodeId) highlightedNodeId.value = null;
-  }, 1800);
+  }, 2200);
 }
 
 function topOcclusionHeightForSidebarNode(nodeId: string): number {
@@ -2185,10 +2185,14 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   const cursorCandidate = rawCursorCandidate ? normalizeLocateCandidate(rawCursorCandidate, store.treeNodes, config) : null;
   const tabTableCandidate = cursorCandidate ? null : tableLocateCandidateFromTarget(tabTarget, config);
   let locateTableCandidate = cursorCandidate ?? tabTableCandidate;
-  let fallbackTarget = queryContextTargetFromCandidate(tab, cursorCandidate) ?? tabTarget;
-  if (fallbackTarget?.type === "query-context" && connectionUsesConnectionRootSchemaMode(config)) {
-    const schema = fallbackTarget.schema || resolveConnectionRootLocateSchema(store.treeNodes, connId, fallbackTarget.database, config);
-    fallbackTarget = { ...fallbackTarget, database: schema, schema };
+  let fallbackTarget = queryContextTargetFromCandidate(tab, locateTableCandidate ?? rawCursorCandidate) ?? tabTarget;
+  if (fallbackTarget?.type === "query-context") {
+    if (connectionUsesConnectionRootSchemaMode(config)) {
+      const schema = resolveConnectionRootLocateSchema(store.treeNodes, connId, fallbackTarget.schema || fallbackTarget.database, config);
+      fallbackTarget = { ...fallbackTarget, database: schema, schema };
+    } else {
+      fallbackTarget = { ...fallbackTarget, schema: sidebarLocateSchema(config, fallbackTarget.database, fallbackTarget.schema) };
+    }
   }
   let initialTarget = locateTableCandidate ? tableTargetFromCandidate(locateTableCandidate) : fallbackTarget;
   if (!initialTarget) return;
@@ -2942,14 +2946,14 @@ function clearSidebarTableNameFilters() {
 
 function openSidebarProcedureSql(sql: string) {
   const target = sidebarProcedureTarget.value;
-  if (!target?.connectionId || !target.database || !sql) return;
+  if (!target?.connectionId || !hasTreeNodeDatabaseContext(target) || !sql) return;
   const tabId = queryStore.createTab(target.connectionId, target.database, `Execute - ${target.label}`, "query", target.schema, undefined, target.catalog);
   queryStore.updateSql(tabId, sql);
 }
 
 async function executeSidebarProcedureSql(sql: string) {
   const target = sidebarProcedureTarget.value;
-  if (!target?.connectionId || !target.database || !sql) return;
+  if (!target?.connectionId || !hasTreeNodeDatabaseContext(target) || !sql) return;
   const tabId = queryStore.createTab(target.connectionId, target.database, `Execute - ${target.label}`, "query", target.schema, undefined, target.catalog);
   queryStore.updateSql(tabId, sql);
   await queryStore.executeTabSql(tabId, sql);
@@ -3564,7 +3568,7 @@ defineExpose({
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+            class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
             :class="regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
             :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
             :placeholder="t('grid.search')"
@@ -3864,7 +3868,7 @@ defineExpose({
     />
 
     <SidebarProcedureExecutionDialog
-      v-if="sidebarProcedureTarget?.connectionId && sidebarProcedureTarget.database"
+      v-if="sidebarProcedureTarget?.connectionId && hasTreeNodeDatabaseContext(sidebarProcedureTarget)"
       v-model:open="sidebarProcedureOpen"
       :connection-id="sidebarProcedureTarget.connectionId"
       :database="sidebarProcedureTarget.database"

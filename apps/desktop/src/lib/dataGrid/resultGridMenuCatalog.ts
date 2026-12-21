@@ -20,6 +20,7 @@ const clipboard = {
   copyMetadata: "grid.copyColumnMetadata",
   copyComment: "grid.copyColumnComment",
   copyAlterSql: "grid.copyAlterColumnSql",
+  copyAddColumnSql: "grid.copyAddColumnSql",
   paste: "grid.pasteCellText",
 };
 const organize = {

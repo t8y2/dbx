@@ -179,7 +179,7 @@ export function activeTabSidebarTarget(tab: QueryTab | undefined | null): Active
   }
 
   if (tab.mode === "mqtt") {
-    return { type: "mqtt-topic", connectionId: tab.connectionId };
+    return tab.connectionId ? { type: "connection", connectionId: tab.connectionId } : null;
   }
 
   if (tab.mode === "data") {

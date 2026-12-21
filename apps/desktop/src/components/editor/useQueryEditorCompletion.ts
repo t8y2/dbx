@@ -9,6 +9,7 @@ import type { CompletionMetadataScope } from "./queryEditorTypes";
 import { completionMatchRanges } from "@/lib/common/completionMatch";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import {
+  buildSnippetItems,
   buildSqlCompletionItemsFromContext,
   buildPostgresSequenceLiteralCompletionItems,
   getSqlCompletionContext,
@@ -989,6 +990,18 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     // Candidates already match the typed prefix; the replacement can also cover an old suffix.
     if (result && completionContext.to > context.pos) return { ...result, to: completionContext.to, filter: false as const, validFor: undefined };
     return result ? { ...result, to: completionContext.to } : null;
+  }
+
+  function exactSqlSnippet(prefix: string, from: number) {
+    const settings = settingsStore.editorSettings;
+    if (!props.connectionId || settings.completionTriggerMode === "manual" || Date.now() < compositionCompletionNotBefore) return null;
+    // Some non-SQL providers also use the SQL grammar for highlighting.
+    if (isGraphQueryDatabase(props.databaseType) || ["mongodb", "meilisearch", "solr", "couchdb", "elasticsearch", "easysearch", "redis", "victoriametrics", "salesforce"].includes(props.databaseType ?? "")) return null;
+    const trigger = prefix.toLowerCase();
+    const matches = settings.snippets.filter((snippet) => snippet.enabled !== false && snippet.prefix.toLowerCase() === trigger);
+    if (matches.length !== 1) return null;
+    const items = buildSnippetItems(prefix, matches, settings.sqlFormatter.keywordCase, snippetDatabaseType.value, settings.completionMatchMode, settings.snippetCompletionSingleLine);
+    return buildCompletionResult(items, from)?.options[0] ?? null;
   }
 
   async function provideSqlCompletions(context: CompletionContext) {
@@ -2339,6 +2352,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     markCompletionAccepted,
     shouldTriggerSqlCompletionForPosition,
     provideSqlCompletions,
+    exactSqlSnippet,
     metadataLoading,
     syncMetadataCompletion,
     getProcedureCall: (source: string, truncatedPrefix: boolean) => getSqlProcedureCall(source, sqlCompletionDialectOptions(), truncatedPrefix),

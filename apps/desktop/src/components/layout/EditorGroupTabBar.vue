@@ -502,6 +502,7 @@ const tabGroupItems = computed(() => [
 const tabSortItems = computed(() => [
   { value: "manual", label: t("settings.tabSortManual") },
   { value: "created-asc", label: t("settings.tabSortCreated") },
+  { value: "recent-desc", label: t("settings.tabSortRecent") },
   { value: "title-asc", label: t("settings.tabSortTitle") },
 ]);
 const tabPlacementItems = computed(() => [
@@ -537,7 +538,7 @@ function updateTabGroupMode(value: string) {
 }
 
 function updateTabSortMode(value: string) {
-  if (value === "manual" || value === "created-asc" || value === "title-asc") void persistTabPreferences({ tabSortMode: value });
+  if (value === "manual" || value === "created-asc" || value === "recent-desc" || value === "title-asc") void persistTabPreferences({ tabSortMode: value });
 }
 
 function updateTabPlacement(value: string) {
@@ -994,6 +995,7 @@ const databaseTabGroupIdentityDisplaysByLabel = computed(() => {
 function sortDisplayedTabs(tabs: QueryTab[]) {
   const sortMode = settingsStore.editorSettings.tabSortMode;
   const groupMode = settingsStore.editorSettings.tabGroupMode;
+  const recentPositions = sortMode === "recent-desc" ? new Map(queryStore.recentTabIds.map((id, index) => [id, index])) : undefined;
   return tabs
     .map((tab, index) => ({ tab, index }))
     .sort((left, right) => {
@@ -1005,6 +1007,9 @@ function sortDisplayedTabs(tabs: QueryTab[]) {
       if (sortMode === "created-asc") {
         const created = (left.tab.createdAt ?? left.index) - (right.tab.createdAt ?? right.index);
         if (created) return created;
+      } else if (recentPositions) {
+        const recent = (recentPositions.get(right.tab.id) ?? -1) - (recentPositions.get(left.tab.id) ?? -1);
+        if (recent) return recent;
       } else {
         const title = tabTitleText(left.tab).localeCompare(tabTitleText(right.tab), undefined, { sensitivity: "base", numeric: true });
         if (title) return title;
@@ -1487,7 +1492,7 @@ const tabOrganizationItems = computed(() => [
     separatorBefore: index === 0,
     groupLabel: index === 0 ? t("settings.tabGroupRows") : undefined,
   })),
-  ...tabSortItems.value.map((item, index) => ({ ...item, value: `sort:${item.value}`, icon: { manual: ListOrdered, "created-asc": Clock3, "title-asc": ArrowDownAZ }[item.value], separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabSort") : undefined })),
+  ...tabSortItems.value.map((item, index) => ({ ...item, value: `sort:${item.value}`, icon: { manual: ListOrdered, "created-asc": Clock3, "recent-desc": Clock3, "title-asc": ArrowDownAZ }[item.value], separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabSort") : undefined })),
   ...tabMaxWidthItems.value.map((item, index) => ({ ...item, value: `maxwidth:${item.value}`, icon: item.value === 0 ? Maximize2 : FoldHorizontal, separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabMaxWidth") : undefined })),
 ]);
 const selectedTabOrganizationItems = computed(() => [

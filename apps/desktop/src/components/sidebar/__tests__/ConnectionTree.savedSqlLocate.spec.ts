@@ -5,7 +5,7 @@ import { flattenTree } from "@/composables/useFlatTree";
 import { activeTabSidebarTarget, expandSidebarLocatePath, findNodePathForTarget, findSidebarConnectionNode, findSidebarNodeForTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import { connectionShouldDiscoverJdbcSchemas, connectionUsesConnectionRootSchemaMode, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
-import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, sidebarLocateSchema } from "@/lib/sql/queryCursorTableTarget";
 import type { QueryTab, SavedSqlFile, TreeNode } from "@/types/database";
 
 const script = compileConnectionTreeTestScript(["locateTabInSidebarTarget", "ensureTreeLoadedForTarget", "tableTargetFromCandidate", "tableLocateCandidateFromTarget", "findDorisCatalogNode", "findDatabaseNode", "sameTreeName", "expandSidebarNodePath"]);
@@ -50,6 +50,7 @@ describe("ConnectionTree saved SQL locate entry", () => {
       normalizeLocateCandidate,
       resolveConnectionRootLocateSchema,
       resolveLoadedLocateTarget,
+      sidebarLocateSchema,
       effectiveDatabaseTypeForConnection,
       connectionUsesConnectionRootSchemaMode,
       connectionUsesDatabaseObjectTreeMode,

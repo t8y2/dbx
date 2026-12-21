@@ -32,6 +32,7 @@ export const MENU_ACTION_KEYS: Partial<Record<MenuAction, readonly string[]>> = 
     "eventTrigger.viewDetails",
     "contextMenu.viewDetails",
     "schemaIndex.parentUnavailable",
+    "contextMenu.elasticsearchViewByAlias",
     "contextMenu.elasticsearchViewMapping",
     "contextMenu.elasticsearchViewSettings",
     "contextMenu.elasticsearchViewStats",
@@ -43,7 +44,7 @@ export const MENU_ACTION_KEYS: Partial<Record<MenuAction, readonly string[]>> = 
   debug: ["plDebug.start.title"],
   connectionState: ["contextMenu.openConnection", "contextMenu.disconnectConnection", "connection.cancelConnecting", "contextMenu.closeDatabaseConnection", "connectionGroup.openConnections", "connectionGroup.closeConnections"],
   refresh: ["contextMenu.refreshChildren", "contextMenu.refreshObjects", "contextMenu.refreshTab", "grid.refresh"],
-  expand: ["contextMenu.expandAll"],
+  expand: ["contextMenu.expandAll", "contextMenu.collapseAll"],
   filter: ["contextMenu.tableNameFilters"],
   pin: ["sidebar.togglePinnedObject", "contextMenu.pin", "contextMenu.unpin"],
   edit: [

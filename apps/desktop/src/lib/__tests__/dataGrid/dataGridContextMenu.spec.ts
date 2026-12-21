@@ -175,6 +175,7 @@ describe("dataGridContextMenu", () => {
     canHideIdenticalColumns?: boolean;
     canCopyComment?: boolean;
     canCopyMetadata?: boolean;
+    copyAddColumnItem?: CellMenuItem;
   }) {
     const action = vi.fn();
     const filter = createDataGridFilterSubmenu({
@@ -240,6 +241,16 @@ describe("dataGridContextMenu", () => {
       ...overrides,
     });
   }
+
+  it("keeps the upstream ADD COLUMN action available until it is hidden in the layout", () => {
+    const action = vi.fn();
+    const items = columnMenuItems({ copyAddColumnItem: { label: "ADD COLUMN", action } });
+    const visible = buildResultGridMenu(items, { placements: {}, order: [] }, { label: "More" });
+    expect(visible.find((item) => item.cellMenuActionId === "copyAddColumnSql")?.action).toBe(action);
+    const hidden = buildResultGridMenu(items, { placements: { copyAddColumnSql: "hidden" }, order: [] }, { label: "More" });
+    expect(hidden.map((item) => item.label)).not.toContain("ADD COLUMN");
+    expect(hidden.map((item) => item.label)).toContain("copy name");
+  });
 
   it("offers result column metadata from the header menu", () => {
     expect(columnMenuItems({ canCopyMetadata: true }).map((item) => item.label)).toContain("copy metadata");

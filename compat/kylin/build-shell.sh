@@ -31,12 +31,9 @@ docker run --rm \
   -e TARGET_ARCH="$target_arch" \
   debian:bullseye bash -lc '
     set -euo pipefail
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get update
-    apt-get install -y --no-install-recommends \
+    bash /w/compat/kylin/install-bullseye-deps.sh \
       ca-certificates curl git pkg-config build-essential binutils file \
       libgtk-3-dev libwebkit2gtk-4.0-dev libdbus-1-dev
-    rm -rf /var/lib/apt/lists/*
 
     libc_version="$(getconf GNU_LIBC_VERSION | awk "{print \$2}")"
     echo "构建基底 glibc: $libc_version"

@@ -140,7 +140,7 @@ const targetColumns = ref<ColumnInfo[]>([]);
 const loadedTargetTableName = ref("");
 const existingTableNames = ref<string[]>([]);
 const selectedExistingTable = ref(props.prefillTable || "");
-const targetMode = ref<ImportTargetMode>("create");
+const targetMode = ref<ImportTargetMode>(defaultTargetMode());
 const newTableName = ref("");
 const selectedSource = ref<string | File | null>(null);
 const batchTasks = ref<BatchImportTask[]>([]);
@@ -548,7 +548,7 @@ function resetState() {
   loadedTargetTableName.value = "";
   existingTableNames.value = [];
   selectedExistingTable.value = props.prefillTable || "";
-  targetMode.value = "create";
+  targetMode.value = defaultTargetMode();
   newTableName.value = "";
   selectedSource.value = null;
   batchTasks.value = [];
@@ -584,6 +584,10 @@ function resetState() {
   errorMessage.value = "";
   sqlScriptFallbackSource.value = null;
   wizardStep.value = "source";
+}
+
+function defaultTargetMode(): ImportTargetMode {
+  return props.prefillTable ? "existing" : "create";
 }
 
 function detectFormat(name: string): api.TableImportSourceFormat {
@@ -3000,7 +3004,7 @@ watch(rawProgressPercent, (percent) => {
       </Teleport>
 
       <DialogFooter class="shrink-0">
-        <Button variant="outline" :disabled="running" @click="open = false">
+        <Button v-if="!running" variant="outline" @click="open = false">
           <X class="mr-1.5 h-3.5 w-3.5" />
           {{ terminalStatus ? t("common.close") : t("dangerDialog.cancel") }}
         </Button>

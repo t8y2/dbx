@@ -7527,6 +7527,30 @@ pub async fn begin_database_backup_snapshot(
     begin_transaction_session(state, connection_id, database, None, None, true).await
 }
 
+/// Schema discovery runs before a PostgreSQL snapshot is handed to its caller.
+/// An interrupted query may still be running, so don't enqueue ROLLBACK behind it
+/// and return that connection to a fast-recycling pool.
+pub(crate) async fn discard_failed_postgres_snapshot(state: &AppState, session_id: &str) {
+    let Some(session) = state.transaction_sessions.write().await.remove(session_id) else {
+        // The statement error path may already have rolled back the session.
+        return;
+    };
+    let connection = match Arc::try_unwrap(session.connection) {
+        Ok(connection) => match connection.into_inner() {
+            TxnConnection::Postgres(client) => {
+                drop(deadpool_postgres::Object::take(*client));
+                return;
+            }
+            other => Arc::new(tokio::sync::Mutex::new(other)),
+        },
+        Err(shared) => shared,
+    };
+    let mut conn = connection.lock().await;
+    if let Err(error) = rollback_manual_txn_connection(&mut conn).await {
+        log::warn!("[database-export] failed to roll back snapshot: {error}");
+    }
+}
+
 fn postgres_transaction_begin_sql(consistent_snapshot: bool) -> &'static str {
     if consistent_snapshot {
         "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"

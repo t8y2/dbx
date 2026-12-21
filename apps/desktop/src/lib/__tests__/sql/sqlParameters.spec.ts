@@ -863,6 +863,19 @@ describe("extractSqlParameters", () => {
     expect(substituteSqlParameters("UPDATE t SET n=@id WHERE @id = 1 AND NOT@id=3", values, { databaseType })).toBe("UPDATE t SET n=2 WHERE 2 = 1 AND NOT 2=3");
   });
 
+  it.each(["oracle", "oceanbase-oracle", "sqlserver", "mysql"] as const)("preserves token boundaries in compact %s predicates with raw values", (databaseType) => {
+    const values = { id: { kind: "raw", value: "2" } } as const;
+    for (const predicate of ["=1", " = 1", " /* compare */ = 1", "\n>= 1", "<>1", " != 1", " IS NOT NULL", " NOT IN (1, 3)", " BETWEEN 1 AND 3", " LIKE '2%'"]) {
+      const sql = `UPDATE t SET n=1 WHERE@id${predicate}`;
+      expect(substituteSqlParameters(sql, values, { databaseType })).toBe(`UPDATE t SET n=1 WHERE 2${predicate}`);
+    }
+  });
+
+  it("leaves raw template suffixes and database links intact next to compact comparisons", () => {
+    const sql = "SELECT prefix@id, SELECT@id FROM t@id WHERE@id = 1";
+    expect(substituteSqlParameters(sql, { id: { kind: "raw", value: "2" } }, { databaseType: "oracle" })).toBe("SELECT prefix2, SELECT2 FROM t@id WHERE 2 = 1");
+  });
+
   it("separates numeric comparisons without changing existing token boundaries", () => {
     const sql = "IF@id=1 SELECT 'where@id.test', prefix@id FROM t WHERE@id = 2";
     expect(substituteSqlParameters(sql, { id: { kind: "number", value: "2" } })).toBe("IF 2=1 SELECT 'where@id.test', prefix2 FROM t WHERE 2 = 2");

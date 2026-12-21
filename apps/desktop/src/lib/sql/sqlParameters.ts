@@ -291,7 +291,7 @@ export function substituteSqlParameters(sql: string, values: Record<string, SqlP
     // Embedded placeholders stay inside the surrounding SQL string, so their value
     // must be escaped as text instead of being wrapped in a second SQL literal.
     const literal = occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input);
-    if ((input.kind !== "raw" || sql[occurrence.end] === "=") && needsAtComparisonSeparator(sql, occurrence, literal)) result += " ";
+    if (needsAtComparisonSeparator(sql, occurrence, literal, input.kind)) result += " ";
     result += literal;
     cursor = occurrence.end;
   }
@@ -1784,10 +1784,15 @@ const COMPACT_AT_COMPARISON = /^(?:if|elsif|while|where|and|or|not|on|having|whe
 
 // Replacing WHERE@id=1 with a number needs a token boundary (WHERE 2=1).
 // A quote, parenthesis or existing space already separates the tokens.
-function needsAtComparisonSeparator(sql: string, occurrence: ParameterOccurrence, literal: string): boolean {
+function needsAtComparisonSeparator(sql: string, occurrence: ParameterOccurrence, literal: string, kind: SqlParameterValueKind): boolean {
   if (occurrence.syntax !== "sqlserver" || !PARAMETER_NAME_CHAR_RE.test(literal[0] ?? "") || !PARAMETER_NAME_CHAR_RE.test(sql[occurrence.start - 1] ?? "")) return false;
-  if (sql[occurrence.end] === ".") return false;
-  return COMPACT_AT_COMPARISON.test(previousKeyword(sql, occurrence.start));
+  if (sql[occurrence.end] === "." || !COMPACT_AT_COMPARISON.test(previousKeyword(sql, occurrence.start))) return false;
+  if (kind !== "raw") return true;
+
+  // Raw placeholders may intentionally complete an identifier. Only split
+  // them from a keyword when the next SQL token starts a comparison.
+  const next = skipSqlWhitespaceAndComments(sql, occurrence.end);
+  return /[=<>]/.test(sql[next] ?? "") || sql.startsWith("!=", next) || ["is", "in", "not", "like", "between"].some((word) => matchesWord(sql, next, word));
 }
 
 // Pasted fields can contain prefix@key=value. Keep compact SQL such as

@@ -3,12 +3,12 @@ import { useExportTracker } from "@/composables/useExportTracker";
 import { emptyAnnotations } from "@/docs/annotationEdits";
 import type { SchemaSnapshot, SnapshotWarning } from "@/docs/types";
 import { uuid } from "@/lib/common/utils";
+import type { JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { exportBlockedBySkippedTables, displayDictionaryTables, objectKey, orderDictionaryTables, warningsForSelection, type DictionaryExportFormat, type DictionaryLayout, type DictionaryObjectRef, type DictionaryTable } from "./dataDictionary";
 import { renderDataDictionaryPdf } from "./renderDataDictionaryPdf";
 import type { DictionaryHtmlOptions, DictionaryTabularLabels } from "./renderDataDictionaryTabular";
 import { collectDictionaryHtmlCatalog } from "./dataDictionaryHtmlCatalog";
 import { saveDataDictionaryFile } from "./saveDataDictionaryFile";
-import type { DatabaseType } from "@/types/database";
 
 export interface DictionaryExportRequest {
   connectionId: string;
@@ -19,8 +19,7 @@ export interface DictionaryExportRequest {
   layout: DictionaryLayout;
   labels: DictionaryTabularLabels;
   format?: DictionaryExportFormat;
-  /** Connection engine; drives display-only type spelling (PostgreSQL udt names). */
-  databaseType?: DatabaseType;
+  connection?: JdbcDialectConnection;
   html?: Omit<DictionaryHtmlOptions, "catalog">;
   outputPath: string;
   overwrite: boolean;
@@ -112,7 +111,7 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
       if (!tables.length) throw new Error("No selected objects could be collected");
       tracker.updateDataDictionaryTask(id, { dictionaryPhase: "generating", dictionaryCurrent: "" });
       // Worker messages cannot clone Vue proxies; capture only serializable metadata.
-      const ordered = displayDictionaryTables(JSON.parse(JSON.stringify(orderDictionaryTables(tables, order))) as DictionaryTable[], request.databaseType);
+      const ordered = displayDictionaryTables(JSON.parse(JSON.stringify(orderDictionaryTables(tables, order))) as DictionaryTable[], request.connection?.db_type);
       const format = request.format ?? "pdf";
       const tabularOptions = { title: request.layout.title, includeIndexesAndForeignKeys: request.layout.includeIndexesAndForeignKeys, warnings: request.continueOnError ? warnings : [] };
       let bytes: Uint8Array;
@@ -126,7 +125,7 @@ export function startDataDictionaryExport(request: DictionaryExportRequest): boo
             const schemas = request.schemas.filter((item) => item.database === database);
             return schemas.length ? schemas.map(({ name }) => ({ database, schema: name })) : [{ database, schema: "" }];
           });
-          const catalog = await collectDictionaryHtmlCatalog(request.connectionId, request.databaseType, ordered, scopes, (scope, error) => {
+          const catalog = await collectDictionaryHtmlCatalog(request.connectionId, request.connection, ordered, scopes, (scope, error) => {
             if (!request.continueOnError) throw error;
             warnings.push(request.skippedDatabase(scope, error instanceof Error ? error.message : String(error)));
           });

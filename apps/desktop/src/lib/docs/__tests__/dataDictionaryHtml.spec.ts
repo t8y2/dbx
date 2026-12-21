@@ -1,11 +1,17 @@
 // @vitest-environment happy-dom
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/backend/api";
 import { appendTimestampToFileName, type DictionaryTable } from "../dataDictionary";
 import { collectDictionaryHtmlCatalog } from "../dataDictionaryHtmlCatalog";
 import { renderDataDictionaryTabular, type DictionaryTabularLabels } from "../renderDataDictionaryTabular";
 
 vi.mock("@/lib/backend/api", () => ({ listObjects: vi.fn(), listTriggers: vi.fn() }));
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(api.listObjects).mockResolvedValue([]);
+  vi.mocked(api.listTriggers).mockResolvedValue([]);
+});
 
 const relation: DictionaryTable = {
   database: "store",
@@ -67,7 +73,7 @@ describe("HTML dictionary", () => {
     const onReadError = vi.fn();
     const catalog = await collectDictionaryHtmlCatalog(
       "conn",
-      "postgres",
+      { db_type: "postgres" },
       [relation],
       [
         { database: "store", schema: "public" },
@@ -83,5 +89,55 @@ describe("HTML dictionary", () => {
       { kind: "FUNCTION", name: "store.public.find_item(text)", note: undefined },
       { kind: "TRIGGER", name: "store.public.items / audit", note: undefined, details: "AFTER UPDATE ROW" },
     ]);
+  });
+
+  it("does not duplicate the database name returned as a MySQL routine schema", async () => {
+    vi.mocked(api.listObjects).mockResolvedValue([{ name: "find_item", object_type: "FUNCTION", schema: "store", signature: "text" }]);
+    const catalog = await collectDictionaryHtmlCatalog("conn", { db_type: "mysql" }, [], [{ database: "store", schema: "" }], vi.fn());
+    expect(catalog.map(({ name }) => name)).toEqual(["store.find_item(text)"]);
+  });
+
+  it("uses the selected PostgreSQL JDBC schema and sends exact trigger reads for Oracle JDBC", async () => {
+    await collectDictionaryHtmlCatalog("conn", { db_type: "jdbc", connection_string: "jdbc:postgresql://localhost/store" }, [], [{ database: "store", schema: "public" }], vi.fn());
+    expect(api.listObjects).toHaveBeenCalledExactlyOnceWith("conn", "store", "public", ["PROCEDURE", "FUNCTION"]);
+
+    await collectDictionaryHtmlCatalog("conn", { db_type: "jdbc", connection_string: "jdbc:oracle:thin:@localhost:1521/store" }, [{ ...relation, schema: "Sales.Owner" }], [{ database: "store", schema: "Sales.Owner" }], vi.fn());
+    expect(api.listObjects).toHaveBeenLastCalledWith("conn", "store", "Sales.Owner", ["PROCEDURE", "FUNCTION"]);
+    expect(api.listTriggers).toHaveBeenCalledExactlyOnceWith("conn", "store", "Sales.Owner", "items", undefined, { identityMode: "exact" });
+  });
+
+  it("bounds metadata concurrency across routines and triggers without changing output order", async () => {
+    const resumeRoutines = new Map<string, () => void>();
+    const resumeTriggers = new Map<string, () => void>();
+    vi.mocked(api.listObjects).mockImplementation(
+      (_id, _database, schema) =>
+        new Promise((resolve) => {
+          resumeRoutines.set(schema, () => resolve([{ name: "find_item", object_type: "FUNCTION", schema }]));
+        }),
+    );
+    vi.mocked(api.listTriggers).mockImplementation(
+      (_id, _database, _schema, table) =>
+        new Promise((resolve) => {
+          resumeTriggers.set(table, () => resolve([{ name: "audit", event: "UPDATE", timing: "AFTER" }]));
+        }),
+    );
+    const catalog = collectDictionaryHtmlCatalog(
+      "conn",
+      { db_type: "postgres" },
+      ["a", "b", "c"].map((name) => ({ ...relation, name })),
+      ["first", "second", "third"].map((schema) => ({ database: "store", schema })),
+      vi.fn(),
+    );
+    expect([...resumeRoutines.keys()]).toEqual(["first", "second"]);
+    resumeRoutines.get("second")!();
+    await vi.waitFor(() => expect(resumeRoutines.has("third")).toBe(true));
+    resumeRoutines.get("third")!();
+    resumeRoutines.get("first")!();
+    await vi.waitFor(() => expect([...resumeTriggers.keys()]).toEqual(["a", "b"]));
+    resumeTriggers.get("b")!();
+    await vi.waitFor(() => expect(resumeTriggers.has("c")).toBe(true));
+    resumeTriggers.get("c")!();
+    resumeTriggers.get("a")!();
+    expect((await catalog).map(({ name }) => name)).toEqual(["store.first.find_item", "store.second.find_item", "store.third.find_item", "store.public.a / audit", "store.public.b / audit", "store.public.c / audit"]);
   });
 });

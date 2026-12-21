@@ -11,6 +11,7 @@ import type { SchemaSnapshot, SnapshotWarning, TableKind } from "@/docs/types";
 import * as api from "@/lib/backend/api";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import {
   applyTemplate,
   dataDictionaryFileName,
@@ -76,8 +77,10 @@ const previewUrl = ref("");
 let generation = 0;
 
 const steps = computed(() => [t("dataDictionary.stepDatabases"), t("dataDictionary.stepObjects"), t("dataDictionary.stepTemplate"), t("dataDictionary.stepLayout"), t("dataDictionary.stepFile")]);
-const dbType = computed(() => connectionStore.getConfig(props.prefillConnectionId || "")?.db_type);
-const schemaAware = computed(() => isSchemaAware(dbType.value));
+const connection = computed(() => connectionStore.getConfig(props.prefillConnectionId || ""));
+const dbType = computed(() => connection.value?.db_type);
+const catalogDatabaseType = computed(() => (dbType.value === "jdbc" ? effectiveDatabaseTypeForConnection(connection.value) : dbType.value));
+const schemaAware = computed(() => isSchemaAware(catalogDatabaseType.value));
 const checkedDatabases = computed(() => databases.value.filter((item) => item.checked).map((item) => item.name));
 const outputFileName = computed(() => withDictionaryFileFormat(dataDictionaryFileName(checkedDatabases.value[0] || "DataDictionary", false), outputFormat.value));
 const checkedSchemas = computed(() => schemas.value.filter((item) => item.checked && checkedDatabases.value.includes(item.database)));
@@ -182,7 +185,7 @@ async function loadDatabases(): Promise<void> {
     if (mine !== generation) return;
     const names = dictionaryCatalogNames(
       listed.map((item) => item.name).filter((name) => name !== ""),
-      dbType.value,
+      catalogDatabaseType.value,
       props.prefillDatabase,
     );
     const preferred = props.prefillDatabase && names.includes(props.prefillDatabase) ? props.prefillDatabase : names[0];
@@ -211,7 +214,7 @@ async function loadSchemas(): Promise<void> {
   const firstLoad = schemas.value.length === 0;
   const next: Array<{ database: string; name: string; checked: boolean }> = [];
   for (const database of checkedDatabases.value) {
-    const names = dictionaryCatalogNames(await api.listSchemas(connectionId, database), dbType.value, database === props.prefillDatabase ? props.prefillSchema : undefined);
+    const names = dictionaryCatalogNames(await api.listSchemas(connectionId, database), catalogDatabaseType.value, database === props.prefillDatabase ? props.prefillSchema : undefined);
     for (const name of names) {
       const key = `${database}.${name}`;
       const prefilled = !props.prefillSchema || (database === props.prefillDatabase && name === props.prefillSchema);
@@ -346,7 +349,7 @@ async function exportDictionary(): Promise<void> {
       snapshot: props.snapshot,
       layout: { ...layout.value },
       labels: labels(),
-      databaseType: dbType.value,
+      connection: connection.value,
       html:
         format === "html"
           ? {

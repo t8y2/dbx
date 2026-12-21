@@ -1,8 +1,9 @@
 import * as api from "@/lib/backend/api";
-import { databaseObjectTreeQuerySchema } from "@/lib/database/databaseFeatureSupport";
-import { normalizeSidebarObjectKind, sidebarObjectKindsForDatabase, type SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
-import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
-import type { DatabaseType } from "@/types/database";
+import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
+import { normalizeSidebarObjectKind, sidebarObjectKindsForDatabase } from "@/lib/database/databaseObjectCapabilities";
+import { connectionDatabaseMetadataSchema, connectionObjectTreeQuerySchema, effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+import { oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
+import { mapWithConcurrency } from "@/lib/schema/schemaDiffMetadataLoad";
 import { qualifiedObjectName, type DictionaryTable } from "./dataDictionary";
 
 export type DictionaryCatalogKind = "PROCEDURE" | "FUNCTION" | "TRIGGER";
@@ -16,43 +17,52 @@ export interface DictionaryCatalogObject {
 
 export async function collectDictionaryHtmlCatalog(
   connectionId: string,
-  databaseType: DatabaseType | undefined,
+  connection: JdbcDialectConnection | undefined,
   tables: ReadonlyArray<DictionaryTable>,
   scopes: ReadonlyArray<{ database: string; schema: string }>,
   onReadError: (scope: string, error: unknown) => void,
 ): Promise<DictionaryCatalogObject[]> {
-  const results: DictionaryCatalogObject[] = [];
-  const routineKinds = sidebarObjectKindsForDatabase(databaseType).filter((kind): kind is Extract<SidebarObjectKind, "PROCEDURE" | "FUNCTION" | "FUNCTION_INTERNAL" | "FUNCTION_UDF"> => kind === "PROCEDURE" || kind === "FUNCTION" || kind === "FUNCTION_INTERNAL" || kind === "FUNCTION_UDF");
-  if (routineKinds.length) {
-    for (const { database, schema } of scopes) {
-      try {
-        const objects = await api.listObjects(connectionId, database, databaseObjectTreeQuerySchema(databaseType, database, schema), routineKinds);
-        for (const object of objects) {
-          const kind = normalizeSidebarObjectKind(object.object_type);
-          if (kind !== "PROCEDURE" && kind !== "FUNCTION" && kind !== "FUNCTION_INTERNAL" && kind !== "FUNCTION_UDF") continue;
-          const qualified = qualifiedObjectName({ database, schema: object.schema || schema, name: object.name });
-          results.push({ kind: kind === "PROCEDURE" ? kind : "FUNCTION", name: object.signature ? `${qualified}(${object.signature})` : qualified, note: object.comment });
-        }
-      } catch (error) {
-        onReadError([database, schema].filter(Boolean).join("."), error);
-      }
-    }
-  }
-  // Triggers are documented against the exported relation, even for engines that
-  // do not show a schema-level trigger group in the sidebar.
-  const exactTriggerOptions = oracleTriggerReadOptions(databaseType);
-  for (const table of tables) {
-    if (table.kind === "MATERIALIZED_VIEW") continue;
-    const scope = qualifiedObjectName(table);
+  const databaseType = effectiveDatabaseTypeForConnection(connection);
+  const schemaAware = isSchemaAware(databaseType);
+  const routineKinds = sidebarObjectKindsForDatabase(databaseType).filter((kind) => kind === "PROCEDURE" || kind === "FUNCTION" || kind === "FUNCTION_INTERNAL" || kind === "FUNCTION_UDF");
+  // Match the snapshot's small metadata fan-out; SQL Server shares a serialized session.
+  const concurrency = databaseType === "sqlserver" ? 1 : 2;
+  async function read(scope: string, load: () => Promise<DictionaryCatalogObject[]>): Promise<DictionaryCatalogObject[]> {
     try {
-      const schema = table.schema || (databaseType === "spanner" ? "" : table.database);
-      const triggers = exactTriggerOptions ? await api.listTriggers(connectionId, table.database, schema, table.name, undefined, exactTriggerOptions) : await api.listTriggers(connectionId, table.database, schema, table.name);
-      for (const trigger of triggers) {
-        results.push({ kind: "TRIGGER", name: `${scope} / ${trigger.name}`, note: trigger.comment, details: [trigger.timing, trigger.event, trigger.level].filter(Boolean).join(" ") });
-      }
+      return await load();
     } catch (error) {
       onReadError(scope, error);
+      return [];
     }
   }
-  return results;
+
+  const routines = await mapWithConcurrency(routineKinds.length ? scopes : [], concurrency, ({ database, schema }) =>
+    read([database, schema].filter(Boolean).join("."), async () => {
+      const objects = await api.listObjects(connectionId, database, connectionObjectTreeQuerySchema(connection, database, schema), routineKinds);
+      return objects.flatMap((object): DictionaryCatalogObject[] => {
+        const kind = normalizeSidebarObjectKind(object.object_type);
+        if (kind !== "PROCEDURE" && kind !== "FUNCTION" && kind !== "FUNCTION_INTERNAL" && kind !== "FUNCTION_UDF") return [];
+        // Flat engines can return their database name as the object's schema.
+        const qualified = qualifiedObjectName({ database, schema: schemaAware ? object.schema || schema : "", name: object.name });
+        return [{ kind: kind === "PROCEDURE" ? kind : "FUNCTION", name: object.signature ? `${qualified}(${object.signature})` : qualified, note: object.comment }];
+      });
+    }),
+  );
+
+  // Triggers are documented against the exported relation, even for engines that
+  // do not show a schema-level trigger group in the sidebar.
+  const exactTriggerOptions = oracleTriggerObjectReadOptions(connection, ["TRIGGER"]);
+  const triggers = await mapWithConcurrency(
+    tables.filter((table) => table.kind !== "MATERIALIZED_VIEW"),
+    concurrency,
+    (table) => {
+      const scope = qualifiedObjectName(table);
+      return read(scope, async () => {
+        const schema = connectionDatabaseMetadataSchema(connection, table.database, table.schema ?? undefined);
+        const entries = exactTriggerOptions ? await api.listTriggers(connectionId, table.database, schema, table.name, undefined, exactTriggerOptions) : await api.listTriggers(connectionId, table.database, schema, table.name);
+        return entries.map((trigger) => ({ kind: "TRIGGER", name: `${scope} / ${trigger.name}`, note: trigger.comment, details: [trigger.timing, trigger.event, trigger.level].filter(Boolean).join(" ") }));
+      });
+    },
+  );
+  return [...routines.flat(), ...triggers.flat()];
 }

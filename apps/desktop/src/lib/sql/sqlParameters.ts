@@ -1,6 +1,5 @@
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
-import { isSqlKeyword } from "@/lib/sql/sqlNavigation";
 import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sql/sqlBracedParameter";
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -290,9 +289,7 @@ export function substituteSqlParameters(sql: string, values: Record<string, SqlP
     }
     // Embedded placeholders stay inside the surrounding SQL string, so their value
     // must be escaped as text instead of being wrapped in a second SQL literal.
-    const literal = occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input);
-    if (input.kind !== "raw" && needsAtComparisonSeparator(sql, occurrence, literal)) result += " ";
-    result += literal;
+    result += occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input);
     cursor = occurrence.end;
   }
   result += sql.slice(cursor);
@@ -633,7 +630,7 @@ function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions)
       i = skipLine(sql, i + 1);
       continue;
     }
-    if (ch === "@" && isSyntaxEnabled("sqlserver") && !isEmbeddedAtAssignment(sql, i, nativeSqlServerParameters.setTargetStarts)) {
+    if (ch === "@" && isSyntaxEnabled("sqlserver")) {
       const name = readParameterName(sql, i + 1);
       while (sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].to) sqlServerModuleIndex += 1;
       const insideSqlServerModule = sqlServerModuleIndex < sqlServerModuleRanges.length && i >= sqlServerModuleRanges[sqlServerModuleIndex].from;
@@ -1386,10 +1383,9 @@ function skipSqlWhitespaceAndComments(sql: string, start: number): number {
   return i;
 }
 
-function collectNativeSqlServerParameters(sql: string, databaseType?: DatabaseType): { declared: Set<string>; ignoredStarts: Set<number>; setTargetStarts: Set<number> } {
+function collectNativeSqlServerParameters(sql: string, databaseType?: DatabaseType): { declared: Set<string>; ignoredStarts: Set<number> } {
   const declared = new Set<string>();
   const ignoredStarts = new Set<number>();
-  const setTargetStarts = new Set<number>();
   let i = 0;
   let dollarQuoteEnd = "";
 
@@ -1432,22 +1428,22 @@ function collectNativeSqlServerParameters(sql: string, databaseType?: DatabaseTy
       i = skipLine(sql, i + 1);
       continue;
     }
-    if (matchesVariableStatement(sql, i, "declare", setTargetStarts)) {
+    if (matchesWord(sql, i, "declare")) {
       i = collectDeclareStatementVariables(sql, i + "declare".length, declared, databaseType);
       continue;
     }
-    if (matchesVariableStatement(sql, i, "set", setTargetStarts)) {
-      i = collectSetStatementVariables(sql, i + "set".length, declared, setTargetStarts, databaseType);
+    if (matchesWord(sql, i, "set")) {
+      i = collectSetStatementVariables(sql, i + "set".length, declared, databaseType);
       continue;
     }
-    if (matchesVariableStatement(sql, i, "select", setTargetStarts)) {
+    if (matchesWord(sql, i, "select")) {
       i = collectSelectAssignmentVariables(sql, i + "select".length, declared, databaseType);
       continue;
     }
     if (matchesWord(sql, i, "get")) {
       const diagnosticsEnd = readGetDiagnosticsEnd(sql, i);
       if (diagnosticsEnd !== null) {
-        i = collectSetStatementVariables(sql, diagnosticsEnd, declared, setTargetStarts, databaseType, "diagnostics");
+        i = collectSetStatementVariables(sql, diagnosticsEnd, declared, databaseType);
         continue;
       }
     }
@@ -1462,7 +1458,7 @@ function collectNativeSqlServerParameters(sql: string, databaseType?: DatabaseTy
     i += 1;
   }
 
-  return { declared, ignoredStarts, setTargetStarts };
+  return { declared, ignoredStarts };
 }
 
 function collectDeclareStatementVariables(sql: string, start: number, declared: Set<string>, databaseType?: DatabaseType): number {
@@ -1505,27 +1501,13 @@ function collectDeclareStatementVariables(sql: string, start: number, declared: 
   return i;
 }
 
-function collectSetStatementVariables(sql: string, start: number, declared: Set<string>, setTargetStarts: Set<number>, databaseType?: DatabaseType, statement: "set" | "diagnostics" = "set"): number {
+function collectSetStatementVariables(sql: string, start: number, declared: Set<string>, databaseType?: DatabaseType): number {
   let i = start;
-  let depth = 0;
-  let expectTarget = true;
   while (i < sql.length) {
-    const beforeTrivia = i;
-    i = skipSqlWhitespaceAndComments(sql, i);
-    if (i >= sql.length) break;
     const ch = sql[i];
     const next = sql[i + 1];
     if (ch === ";") return i + 1;
-    // SQL Server statements may be separated only by whitespace or comments.
-    // IF(...) can be part of the current assignment expression.
-    if (depth === 0 && i > beforeTrivia && (matchesWord(sql, i, "declare") || (isSqlStatementKeyword(sql, i) && !matchesWord(sql, i, "if")))) return i;
-
-    // SET accepts a target at the start of each top-level item. Elsewhere
-    // @id=1 can be a comparison in a value expression or an UPDATE filter.
-    // GET DIAGNOSTICS can also introduce targets after CONDITION n.
-    const allowEquals = expectTarget || statement === "diagnostics";
-    if (expectTarget && statement === "set") setTargetStarts.add(ch === "@" ? i + 1 : i);
-    expectTarget = depth === 0 && ch === ",";
+    if (isLineStatementStart(sql, i) && isSqlStatementKeyword(sql, i)) return i;
     if (ch === "'" || ch === '"' || ch === "`") {
       i = skipQuoted(sql, i, ch);
       continue;
@@ -1534,11 +1516,21 @@ function collectSetStatementVariables(sql: string, start: number, declared: Set<
       i = skipBracketIdentifier(sql, i, databaseType);
       continue;
     }
-    if (ch === "(") depth += 1;
-    if (ch === ")") depth = Math.max(0, depth - 1);
+    if (ch === "-" && next === "-") {
+      i = skipLine(sql, i + 2);
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i = skipBlockComment(sql, i + 2);
+      continue;
+    }
+    if (isHashLineComment(sql, i)) {
+      i = skipLine(sql, i + 1);
+      continue;
+    }
     if (ch === "@") {
       const name = readParameterName(sql, i + 1);
-      if (name && next !== "@" && sql[i - 1] !== "@" && isSetAssignmentTarget(sql, i + 1 + name.length, allowEquals)) {
+      if (name && next !== "@" && sql[i - 1] !== "@" && isSetAssignmentTarget(sql, i + 1 + name.length)) {
         declared.add(name.toLowerCase());
         i += 1 + name.length;
         continue;
@@ -1748,10 +1740,10 @@ function readNextKeyword(sql: string, start: number): { word: string; end: numbe
   return { word: sql.slice(i, end).toLowerCase(), end };
 }
 
-function isSetAssignmentTarget(sql: string, start: number, allowEquals = true): boolean {
+function isSetAssignmentTarget(sql: string, start: number): boolean {
   let i = start;
   while (i < sql.length && /\s/.test(sql[i])) i += 1;
-  return (allowEquals && sql[i] === "=") || (sql[i] === ":" && sql[i + 1] === "=");
+  return sql[i] === "=" || (sql[i] === ":" && sql[i + 1] === "=");
 }
 
 function isLineStatementStart(sql: string, start: number): boolean {
@@ -1768,57 +1760,6 @@ function matchesWord(sql: string, start: number, word: string): boolean {
   const value = sql.slice(start, start + word.length);
   if (value.toLowerCase() !== word) return false;
   return !PARAMETER_NAME_CHAR_RE.test(sql[start - 1] ?? "") && !PARAMETER_NAME_CHAR_RE.test(sql[start + word.length] ?? "");
-}
-
-// A field like tag=demo-select@region=west must not declare @region for the
-// whole script before the parameter scan even reaches a real use of that name.
-function matchesVariableStatement(sql: string, start: number, keyword: string, setTargetStarts: ReadonlySet<number>): boolean {
-  if (!matchesWord(sql, start, keyword)) return false;
-  const at = start + keyword.length;
-  // A value such as key=set,tag=... does not start an assignment list.
-  if (sql[previousSqlSignificantIndex(sql, start)] === "=" || sql[skipSqlWhitespaceAndComments(sql, at)] === ",") return false;
-  return sql[at] !== "@" || !isEmbeddedAtAssignment(sql, at, setTargetStarts);
-}
-
-// Replacing WHERE@id=1 with a number needs a token boundary (WHERE 2=1).
-// A quote, parenthesis or existing space already separates the tokens.
-function needsAtComparisonSeparator(sql: string, occurrence: ParameterOccurrence, literal: string): boolean {
-  if (occurrence.syntax !== "sqlserver" || !PARAMETER_NAME_CHAR_RE.test(literal[0] ?? "") || !PARAMETER_NAME_CHAR_RE.test(sql[occurrence.start - 1] ?? "")) return false;
-  if (sql[occurrence.end] === ".") return false;
-  return /^(?:if|while|where|and|or|not|on|having|when|then|else|case|return|select|by)$/i.test(previousKeyword(sql, occurrence.start));
-}
-
-// Pasted fields can contain prefix@key=value. Keep compact SQL such as
-// WHERE@id=1 and CONTENT@value, as well as standalone comparisons like @id=1.
-function isEmbeddedAtAssignment(sql: string, at: number, setTargetStarts: ReadonlySet<number>): boolean {
-  if (!PARAMETER_NAME_CHAR_RE.test(sql[at - 1] ?? "")) return false;
-  const name = readParameterName(sql, at + 1);
-  if (!name || sql[at + 1 + name.length] !== "=") return false;
-  let start = at - 1;
-  while (start > 0 && PARAMETER_NAME_CHAR_RE.test(sql[start - 1])) start -= 1;
-  const prefix = sql.slice(start, at);
-  if (!isSqlKeyword(prefix) && !/^(?:if|while|declare|return|exec(?:ute)?)$/i.test(prefix)) return true;
-
-  // The whole field value may be a keyword, as in tag = if@region=west.
-  let before = start;
-  while (before > 0 && /[ \t]/.test(sql[before - 1])) before -= 1;
-  if (sql[before - 1] === "=") return true;
-
-  // A keyword can end a multi-word value (tag=demo-where or tag=demo where).
-  // Stop at the previous @ so adjacent candidates never rescan the same record.
-  let fieldStart = before;
-  while (fieldStart > 0 && !/[;,\r\n@]/.test(sql[fieldStart - 1])) fieldStart -= 1;
-  const field = sql.slice(fieldStart, at);
-  if (before < start) {
-    // A comma or newline can also introduce another SET item, as in
-    // UPDATE t SET n=1, m=2 WHERE@id=1.
-    if (setTargetStarts.has(skipSqlWhitespaceAndComments(sql, fieldStart))) return false;
-    // A comparison can continue a clause on the previous line or introduce
-    // more than one keyword before the parameter, e.g. x=1 AND NOT@flag=1.
-    if (isSqlKeyword(previousKeyword(sql, fieldStart))) return false;
-    if (/[ \t](?:and|or)(?:[ \t]|$)/i.test(field)) return false;
-  }
-  return /^[ \t]*[\p{L}_][\p{L}\p{N}_-]*[ \t]*=[\p{L}\p{N}_ \t-]*$/u.test(field);
 }
 
 function readParameterName(sql: string, start: number): string {

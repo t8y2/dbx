@@ -1,4 +1,5 @@
 //! Read declaration defaults without parsing or evaluating routine bodies.
+use crate::object_source_sql::RoutineSourceLocator;
 use sqlparser::dialect::OracleDialect;
 use sqlparser::tokenizer::{Location, Token, TokenWithSpan, Tokenizer};
 
@@ -86,24 +87,12 @@ fn qualified_name(tokens: &[TokenWithSpan], index: &mut usize, owner: &str) -> R
     Ok(name)
 }
 
-fn offset(source: &str, location: Location) -> usize {
-    let mut line = 1;
-    let mut column = 1;
-    for (index, ch) in source.char_indices() {
-        if line == location.line && column == location.column {
-            return index;
-        }
-        if ch == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    source.len()
-}
-
-fn parameter(source: &str, tokens: &[TokenWithSpan], end_offset: usize) -> Result<Parameter, String> {
+fn parameter(
+    source: &str,
+    locator: &RoutineSourceLocator<'_>,
+    tokens: &[TokenWithSpan],
+    end_location: Location,
+) -> Result<Parameter, String> {
     let Some(first) = tokens.first() else {
         return Err("Empty formal parameter declaration".into());
     };
@@ -138,7 +127,9 @@ fn parameter(source: &str, tokens: &[TokenWithSpan], end_offset: usize) -> Resul
         if remaining.is_empty() {
             return Err("Empty default expression".into());
         }
-        Some(source[offset(source, tokens[index].span.end)..end_offset].trim().to_string())
+        let start = locator.offset(tokens[index].span.end).ok_or("Invalid default start")?;
+        let end = locator.offset(end_location).ok_or("Invalid default end")?;
+        Some(source.get(start..end).ok_or("Invalid default range")?.trim().to_string())
     } else {
         None
     };
@@ -165,6 +156,7 @@ fn next_package_declaration(tokens: &[TokenWithSpan], mut index: usize, routine_
 
 /// `package` selects the public specification, never a package body.
 pub fn declarations(source: &str, owner: &str, container: &str, package: bool) -> Result<Vec<Declaration>, String> {
+    let locator = RoutineSourceLocator::new(source);
     let mut tokens = Vec::new();
     let tokenized = Tokenizer::new(&OracleDialect {}, source).tokenize_with_location_into_buf(&mut tokens);
     let mut tokens: Vec<_> =
@@ -255,17 +247,13 @@ pub fn declarations(source: &str, owner: &str, container: &str, package: bool) -
                     Token::RParen if depth > 0 => depth -= 1,
                     Token::RParen => {
                         if index > start {
-                            parameters.push(parameter(
-                                source,
-                                &tokens[start..index],
-                                offset(source, token.span.start),
-                            )?);
+                            parameters.push(parameter(source, &locator, &tokens[start..index], token.span.start)?);
                         }
                         index += 1;
                         break;
                     }
                     Token::Comma if depth == 0 => {
-                        parameters.push(parameter(source, &tokens[start..index], offset(source, token.span.start))?);
+                        parameters.push(parameter(source, &locator, &tokens[start..index], token.span.start)?);
                         start = index + 1;
                     }
                     _ => {}
@@ -322,6 +310,21 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn locates_defaults_in_multiline_unicode_packages() {
+        let mut source = String::from("PACKAGE p AS\r\n");
+        for index in 0..500 {
+            source.push_str(&format!(
+                "PROCEDURE x{index}(\"值\" VARCHAR2 DEFAULT '中,{index}',\r\n b NUMBER := {index});\r\n"
+            ));
+        }
+        source.push_str("END;");
+        let parsed = declarations(&source, "S", "P", true).unwrap();
+        assert_eq!(parsed.len(), 500);
+        assert_eq!(parsed[499].parameters[0].expression.as_deref(), Some("'中,499'"));
+        assert_eq!(parsed[499].parameters[1].expression.as_deref(), Some("499"));
     }
 
     #[test]

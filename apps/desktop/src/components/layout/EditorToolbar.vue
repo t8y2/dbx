@@ -63,7 +63,7 @@ import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
-import { resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
+import { objectSourceExportFileName, resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -422,7 +422,7 @@ async function exportRoutineSource() {
   const tab = props.activeTab;
   const source = routineSourceForExport.value;
   if (!source || tab.sourceLoad || !tab.sql.trim() || isObjectDependencySection(tab)) return;
-  const name = source.objectType === "PACKAGE_BODY" ? `${source.name}.body` : source.name;
+  const name = objectSourceExportFileName(source.name, source.objectType);
   try {
     if ((await exportSavedSqlFileContent(tab.sql, name)) === "saved") toast(t("sqlLibrary.exported"), 2000);
   } catch (error) {

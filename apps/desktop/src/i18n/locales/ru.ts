@@ -957,7 +957,7 @@ export default withEnglishFallback({
     saveSql: "Сохранить в библиотеку SQL",
     saveRoutineToDatabase: "Сохранить в базу данных",
     saveSqlFile: "Сохранить в исходный файл",
-    saveRoutineToFile: "Сохранить в файл",
+    saveRoutineToFile: "Сохранить исходный текст без изменений",
     openSql: "Открыть файл SQL",
     exPasteSqlInCondition: "ExPaste: вставить как условие IN",
     theme: "Тема",

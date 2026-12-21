@@ -531,7 +531,7 @@ export default withEnglishFallback({
     saveSql: "SQL Kitaplığına Kaydet",
     saveRoutineToDatabase: "Veritabanına kaydet",
     saveSqlFile: "Özgün Dosyaya Kaydet",
-    saveRoutineToFile: "Dosyaya Kaydet",
+    saveRoutineToFile: "Kaynak kodunu olduğu gibi kaydet",
     openSql: "SQL dosyası aç",
     exPasteSqlInCondition: "ExPaste: IN koşulu olarak yapıştır",
     theme: "Tema",

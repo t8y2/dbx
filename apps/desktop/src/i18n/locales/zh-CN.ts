@@ -1133,7 +1133,7 @@ export default withEnglishFallback({
     saveSql: "保存到 SQL 库",
     saveRoutineToDatabase: "保存到数据库",
     saveSqlFile: "保存到原文件",
-    saveRoutineToFile: "保存至文件",
+    saveRoutineToFile: "保存源码原文",
     openSql: "打开 SQL 文件",
     exPasteSqlInCondition: "ExPaste：粘贴为 IN 条件",
     theme: "主题",

@@ -1601,6 +1601,7 @@ dependencies = [
  "reqwest",
  "semver",
  "serde",
+ "serde_json",
  "tokio",
  "uuid",
  "windows-sys 0.61.2",

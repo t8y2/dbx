@@ -5,9 +5,9 @@ import worker, { issueRedirectPath, pluginDetailShellRequest, sanitizeReturnTo, 
 
 test("native installers bypass HTML routing and are served as plain text", async () => {
   const wrangler = JSON.parse(readFileSync(new URL("../wrangler.json", import.meta.url), "utf8"));
-  for (const pathname of ["/install-mcp", "/install-mcp.ps1"]) {
+  for (const pathname of ["/install-mcp", "/install-mcp.ps1", "/install-mcp.cmd"]) {
     assert.ok(wrangler.assets.run_worker_first.includes(pathname));
-    const source = readFileSync(new URL(`../public/${pathname === "/install-mcp" ? "install-mcp.sh" : "install-mcp.ps1"}`, import.meta.url), "utf8");
+    const source = readFileSync(new URL(`../public${pathname === "/install-mcp" ? "/install-mcp.sh" : pathname}`, import.meta.url), "utf8");
     const env = { ASSETS: { fetch: async (request: Request) => {
       assert.equal(new URL(request.url).pathname, pathname === "/install-mcp" ? "/install-mcp.sh" : pathname);
       return new Response(source);

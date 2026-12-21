@@ -73,7 +73,6 @@ const connectionTransferItems = computed(() => [
   },
 ]);
 const connectionTransferLabel = computed(() => t("sidebar.importExport"));
-const showConnectionTransferLabel = computed(() => settingsStore.editorSettings.toolbarItems.showPrimaryLabels);
 const activeWindowConnection = computed(() => {
   const tab = queryStore.tabs.find((item) => item.id === queryStore.activeTabId);
   const connectionId = tab?.connectionId || connectionStore.activeConnectionId;
@@ -253,25 +252,25 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
             {{ t("connectionGroup.selectedConnections", { count: selectedConnectionCount }) }}
           </span>
         </span>
-        <LightTooltip v-else :text="connectionTransferLabel" side="bottom" nowrap>
-          <LightDropdown
-            model-value=""
-            :items="connectionTransferItems"
-            :aria-label="connectionTransferLabel"
-            :trigger-icon="ArrowDownUp"
-            :trigger-label="connectionTransferLabel"
-            trigger-class="inline-flex h-7 min-w-7 items-center justify-center gap-1 rounded-md px-1 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring [&>span]:truncate [&>svg]:shrink-0"
-            trigger-icon-class="h-3.5 w-3.5"
-            item-icon-class="h-3.5 w-3.5"
-            content-class="w-48"
-            :show-trigger-label="showConnectionTransferLabel"
-            :show-chevron="showConnectionTransferLabel"
-            :highlight-selected="false"
-            check-position="none"
-            align="start"
-            @update:model-value="selectConnectionTransferAction"
-          />
-        </LightTooltip>
+        <LightDropdown
+          v-else
+          model-value=""
+          :items="connectionTransferItems"
+          :aria-label="connectionTransferLabel"
+          :trigger-title="connectionTransferLabel"
+          :trigger-icon="ArrowDownUp"
+          :trigger-label="connectionTransferLabel"
+          trigger-class="inline-flex h-7 min-w-0 items-center gap-1 rounded-md px-1 outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
+          trigger-icon-class="h-3.5 w-3.5 shrink-0"
+          item-icon-class="h-3.5 w-3.5"
+          content-class="w-48"
+          :show-trigger-label="true"
+          :show-chevron="true"
+          :highlight-selected="false"
+          check-position="none"
+          align="start"
+          @update:model-value="selectConnectionTransferAction"
+        />
         <span class="flex-1 self-stretch" data-tauri-drag-region />
         <template v-if="showConnectionMultiSelectToolbar">
           <LightTooltip :text="t('connectionGroup.createGroup')" side="bottom" :delay="0" :close-delay="0" nowrap>

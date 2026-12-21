@@ -23,6 +23,7 @@ async function fixture(extra: Partial<ConnectionConfig> = {}) {
   vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
   vi.doMock("@/lib/backend/api", () => ({
     saveConnections,
+    executeQuery: vi.fn().mockResolvedValue({ columns: ["USERNAME"], rows: [["INTERNAL_OWNER"]] }),
     listSchemaInfos,
     deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
     loadSchemaCache: vi.fn().mockResolvedValue(null),
@@ -40,6 +41,32 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() });
   setActivePinia(createPinia());
+});
+
+describe("schema completion visibility", () => {
+  it("keeps full picker candidates out of local and remote completion when hidden", async () => {
+    const { store, listSchemaInfos } = await fixture({ show_system_schemas: false });
+    expect(await store.listNavigationSchemaChoices("pg", "app", true)).toContain("pg_catalog");
+    expect(store.lookupLocalCompletionSchemas("pg", "app")).not.toContain("pg_catalog");
+    expect(await store.listCompletionSchemas("pg", "app")).toEqual(["public", "reporting"]);
+    expect(listSchemaInfos).toHaveBeenCalledTimes(1);
+    store.connections[0].show_system_schemas = true;
+    expect(store.lookupLocalCompletionSchemas("pg", "app")).toContain("pg_catalog");
+  });
+
+  it("honors explicit schema choices in both completion paths", async () => {
+    const { store } = await fixture({ schema_visibility: { migrate_legacy: false, databases: { app: { pg_catalog: true, reporting: false } } } });
+    expect(await store.listCompletionSchemas("pg", "app")).toEqual(["public", "pg_catalog"]);
+    expect(store.lookupLocalCompletionSchemas("pg", "app").sort()).toEqual(["pg_catalog", "public"]);
+  });
+
+  it("shares Oracle maintained owners with local completion", async () => {
+    const { store, listSchemaInfos } = await fixture({ db_type: "oracle", show_system_schemas: false });
+    store.connectedIds.add("pg");
+    listSchemaInfos.mockResolvedValue([{ name: "APP" }, { name: "INTERNAL_OWNER" }]);
+    expect(await store.listCompletionSchemas("pg", "app")).toEqual(["APP"]);
+    expect(store.lookupLocalCompletionSchemas("pg", "app")).toEqual(["APP"]);
+  });
 });
 
 describe("successful Schema reads migrate legacy visibility", () => {

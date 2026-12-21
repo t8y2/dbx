@@ -3761,25 +3761,33 @@ export const useConnectionStore = defineStore("connection", () => {
     return supportedSidebarObjectTypes(config, database);
   }
 
-  const oracleMaintainedSchemaReads = new Map<string, { token: string; promise: Promise<ReadonlySet<string> | undefined> }>();
+  type OracleMaintainedSchemaRead = { token: string; promise: Promise<ReadonlySet<string> | undefined>; names?: ReadonlySet<string> };
+  const oracleMaintainedSchemaReads = new Map<string, OracleMaintainedSchemaRead>();
+
+  function oracleSchemaToken(connectionId: string, config: ConnectionConfig): string {
+    return JSON.stringify([connectionStateRevision(connectionId), metadataGenerationFor(connectionId), connectionConfigFingerprint(config)]);
+  }
+
   async function readOracleMaintainedSchemas(connectionId: string, database: string, force = false, systemSchemasOverride?: boolean): Promise<ReadonlySet<string> | undefined> {
     const config = getConfig(connectionId);
     if (!config || effectiveDatabaseTypeForConnection(config) !== "oracle" || (systemSchemasOverride ?? config.show_system_schemas) === true || !connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
-    const token = JSON.stringify([connectionStateRevision(connectionId), metadataGenerationFor(connectionId), connectionConfigFingerprint(config)]);
+    const token = oracleSchemaToken(connectionId, config);
     const cached = oracleMaintainedSchemaReads.get(connectionId);
     if (!force && cached?.token === token) return cached.promise;
     const promise = (async () => {
       try {
         const result = await withMetadataLoadTimeout(connectionId, api.executeQuery(connectionId, config.database ?? database, "SELECT USERNAME FROM ALL_USERS WHERE ORACLE_MAINTAINED = 'Y'", undefined, undefined, { maxRows: 10000 }), "schemas");
         const current = getConfig(connectionId);
-        if (!connectedIds.value.has(connectionId) || !current || token !== JSON.stringify([connectionStateRevision(connectionId), metadataGenerationFor(connectionId), connectionConfigFingerprint(current)])) return;
+        if (!connectedIds.value.has(connectionId) || !current || token !== oracleSchemaToken(connectionId, current)) return;
         if (result.has_more || result.rows.length >= 10000 || result.columns[0]?.toUpperCase() !== "USERNAME") return;
         return new Set(result.rows.flatMap((row) => (typeof row[0] === "string" ? [row[0]] : [])));
       } catch {
         // Older Oracle catalogs and restricted accounts retain the known-name fallback.
       }
     })();
-    oracleMaintainedSchemaReads.set(connectionId, { token, promise });
+    const read: OracleMaintainedSchemaRead = { token, promise };
+    oracleMaintainedSchemaReads.set(connectionId, read);
+    read.names = await promise;
     return promise;
   }
 
@@ -12539,10 +12547,13 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function lookupLocalCompletionSchemas(connectionId: string, database: string, filter = "", limit = 50): string[] {
-    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    const config = getConfig(connectionId);
+    const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(config);
+    const cached = oracleMaintainedSchemaReads.get(connectionId);
+    const oracleMaintainedSchemas = cached && config && cached.token === oracleSchemaToken(connectionId, config) ? cached.names : undefined;
     const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database, { matchAnyDatabase })]);
     const normalized = filter.trim().toLowerCase();
-    return schemas
+    return filterSchemaNamesForConnection(schemas, config, database, { oracleMaintainedSchemas })
       .filter((schema) => fuzzyTextMatch(schema, normalized))
       .sort((a, b) => tableMatchScore({ name: b }, normalized) - tableMatchScore({ name: a }, normalized))
       .slice(0, limit);
@@ -12720,7 +12731,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const revision = schemaChoiceRevision(connectionId, database);
     const generation = metadataGenerationFor(connectionId, database);
     const connectionRevision = connectionStateRevision(connectionId);
-    const schemas = await readSharedSchemaInfos(connectionId, database, false, undefined, false, onRemote);
+    const [schemas, oracleMaintainedSchemas] = await Promise.all([readSharedSchemaInfos(connectionId, database, false, true, false, onRemote), readOracleMaintainedSchemas(connectionId, database, false, false)]);
     const currentConfig = getConfig(connectionId);
     if (
       revision !== schemaChoiceRevision(connectionId, database) ||
@@ -12730,7 +12741,12 @@ export const useConnectionStore = defineStore("connection", () => {
       fingerprint !== (currentConfig ? connectionConfigFingerprint(currentConfig) : undefined)
     )
       return [];
-    return schemas.map((schema) => schema.name);
+    return filterSchemaNamesForConnection(
+      schemas.map((schema) => schema.name),
+      currentConfig,
+      database,
+      { oracleMaintainedSchemas },
+    );
   }
 
   async function listElasticsearchCompletionIndices(connectionId: string, database: string): Promise<string[]> {

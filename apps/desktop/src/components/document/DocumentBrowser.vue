@@ -27,6 +27,7 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 import * as api from "@/lib/backend/api";
+import { appendDebugLog } from "@/lib/backend/debugLog";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -153,6 +154,8 @@ const props = defineProps<{
   stateKey?: string;
 }>();
 
+const emit = defineEmits<{ "dismiss-column-reveal": [requestId: number] }>();
+
 type JsonRecord = Record<string, unknown>;
 type ViewMode = "document" | "table";
 const DYNAMODB_DEFAULT_EXPORT_ROW_LIMIT = 10_000;
@@ -207,10 +210,33 @@ const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridR
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 const numericColumnRightAlign = computed(() => settingsStore.editorSettings.numericColumnRightAlign ?? true);
 const colorizeDataGridCellTypes = computed(() => settingsStore.editorSettings.colorizeDataGridCellTypes);
+const showTableForColumnReveal = ref(false);
+
+function finishColumnReveal(requestId: number, outcome: "handled" | "dismissed") {
+  appendDebugLog("debug", "[DBX][mongo-column-reveal:finish]", { requestId, outcome });
+  emit("dismiss-column-reveal", requestId);
+}
+
 const viewMode = computed<ViewMode>({
-  get: () => settingsStore.editorSettings.mongoViewMode,
-  set: (value) => settingsStore.updateEditorSettings({ mongoViewMode: value }),
+  get: () => (showTableForColumnReveal.value ? "table" : settingsStore.editorSettings.mongoViewMode),
+  set: (value) => {
+    showTableForColumnReveal.value = false;
+    if (value === "document" && props.revealColumnRequest) {
+      finishColumnReveal(props.revealColumnRequest.id, "dismissed");
+    }
+    settingsStore.updateEditorSettings({ mongoViewMode: value });
+  },
 });
+watch(
+  () => props.revealColumnRequest?.id,
+  (id) => {
+    if (id === undefined || documentStoreProviderFor(props.databaseType).kind !== "mongodb") return;
+    const switchToTable = viewMode.value === "document";
+    if (switchToTable) showTableForColumnReveal.value = true;
+    appendDebugLog("debug", "[DBX][mongo-column-reveal:start]", { requestId: id, switchToTable });
+  },
+  { immediate: true },
+);
 const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? "");
 const filterEnabled = ref(restoredDocumentBrowserState?.filterEnabled ?? true);
 const mongoFilterHistory = ref<string[]>([]);
@@ -3263,6 +3289,7 @@ defineExpose({ focusSearch });
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"
+      @column-reveal-handled="(requestId) => finishColumnReveal(requestId, 'handled')"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"

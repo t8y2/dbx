@@ -10,12 +10,13 @@ vi.mock("vue-virtual-scroller", () => ({ RecycleScroller: { props: ["items"], te
 it("adds successive search results, keeps independent searches, and does not remove rule matches", async () => {
   const host = document.createElement("div");
   const selection = shallowRef(new Set(["audit", "rule_overlap"]));
+  const patternMatches = shallowRef(new Set(["rule_overlap", "rule_only"]));
   const app = createApp({
     render: () =>
       h(VisibleNameTransfer, {
         names: ["audit", "order_history", "rule_overlap", "rule_only", "user_roles"],
         searchHint: "% wildcard",
-        patternMatches: new Set(["rule_overlap", "rule_only"]),
+        patternMatches: patternMatches.value,
         modelValue: selection.value,
         "onUpdate:modelValue": (value) => (selection.value = value),
       }),
@@ -56,6 +57,12 @@ it("adds successive search results, keeps independent searches, and does not rem
     row("selected", "user_roles")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await nextTick();
     expect(selection.value.has("user_roles")).toBe(false);
+    const summary = host.querySelector("[data-visible-transfer-summary]")!;
+    expect(summary.textContent).toContain("Additional rule matches: 2");
+    patternMatches.value = new Set();
+    await nextTick();
+    expect(summary.textContent).not.toContain("Additional rule matches:");
+    expect(summary.textContent).toContain("Visible: 2");
   } finally {
     app.unmount();
   }

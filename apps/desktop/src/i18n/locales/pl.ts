@@ -2814,6 +2814,7 @@ export default withEnglishFallback({
     columnVisibility: "Kolumny",
     autoFitColumnWidths: "Dopasuj szerokość kolumn do zawartości",
     applyWidthToMatchingColumns: "Ustaw szerokość pasujących kolumn",
+    applyWidthToSelectedColumns: "Zastosuj do zaznaczonych kolumn",
     autoFitColumnWidthsHint: "Dopasowuje szerokość każdej widocznej kolumny do jej zawartości. Nadal możesz przeciągać granice kolumn.",
     clearRememberedColumnWidths: "Wyczyść zapamiętane szerokości kolumn",
     clearRememberedColumnWidthsHint: "Usuwa ręczne dopasowania i przywraca automatyczne obliczanie szerokości kolumn.",

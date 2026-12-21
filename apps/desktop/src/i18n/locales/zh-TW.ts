@@ -3245,6 +3245,7 @@ export default withEnglishFallback({
     columnVisibility: "欄位篩選",
     autoFitColumnWidths: "自動適配欄寬",
     applyWidthToMatchingColumns: "套用至符合的欄位",
+    applyWidthToSelectedColumns: "套用至選取的欄位",
     autoFitColumnWidthsHint: "依儲存格內容調整所有可見欄的寬度；之後仍可拖曳欄邊界手動微調。",
     clearRememberedColumnWidths: "清除記憶欄寬",
     clearRememberedColumnWidthsHint: "清除手動調整並恢復欄寬自動計算。",

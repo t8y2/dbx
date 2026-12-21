@@ -3319,6 +3319,7 @@ export default withEnglishFallback({
     columnVisibility: "Colonnes",
     autoFitColumnWidths: "Ajuster les colonnes au contenu",
     applyWidthToMatchingColumns: "Appliquer aux colonnes correspondantes",
+    applyWidthToSelectedColumns: "Appliquer aux colonnes sélectionnées",
     autoFitColumnWidthsHint: "Dimensionne chaque colonne visible selon ce que ses cellules affichent. Vous pouvez ensuite encore faire glisser la bordure d'une colonne.",
     columnVisibilityHint: "Au moins une colonne reste visible.",
     columnReorderHint: "Faites glisser pour réorganiser les colonnes.",

@@ -4123,6 +4123,8 @@ export default withEnglishFallback({
     disabled: "비활성화",
     back: "뒤로",
     actions: "작업",
+    quickLocateByName: "이름으로 찾기",
+    quickLocatePlaceholder: "현재 목록에서 찾기",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

@@ -3464,6 +3464,8 @@ export default withEnglishFallback({
     disabled: "Dinonaktifkan",
     back: "Kembali",
     actions: "Aksi",
+    quickLocateByName: "Cari berdasarkan nama",
+    quickLocatePlaceholder: "Cari di daftar saat ini",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

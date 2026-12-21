@@ -3142,6 +3142,8 @@ export default withEnglishFallback({
     delete: "Sil",
     disabled: "Deaktiv",
     back: "Geri",
+    quickLocateByName: "Ada görə tap",
+    quickLocatePlaceholder: "Cari siyahıda tap",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

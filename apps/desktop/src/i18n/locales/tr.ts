@@ -3118,6 +3118,8 @@ export default withEnglishFallback({
     delete: "Sil",
     disabled: "Devre dışı",
     back: "Geri",
+    quickLocateByName: "Ada göre konumlandır",
+    quickLocatePlaceholder: "Geçerli listede konumlandır",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

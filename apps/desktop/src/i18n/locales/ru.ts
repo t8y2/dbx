@@ -4269,6 +4269,8 @@ export default withEnglishFallback({
     disabled: "Отключено",
     back: "Назад",
     actions: "Действия",
+    quickLocateByName: "Найти по имени",
+    quickLocatePlaceholder: "Найти в текущем списке",
   },
   dateTimePicker: {
     inputPlaceholder: "ГГГГ-ММ-ДД ЧЧ:мм:сс",

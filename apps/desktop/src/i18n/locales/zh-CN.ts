@@ -11176,6 +11176,7 @@ export default withEnglishFallback({
     tabSort: "排序方式",
     tabSortManual: "手动排序",
     tabSortCreated: "按创建时间",
+    tabSortRecent: "按最近使用",
     tabSortTitle: "按标签页名称",
     tabOrganizationDescription: "分组和排序只影响显示顺序；仅手动排序时支持拖拽。",
     tabDoubleClickAction: "标签双击行为",

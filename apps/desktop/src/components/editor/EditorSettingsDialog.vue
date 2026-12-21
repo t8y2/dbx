@@ -10362,6 +10362,7 @@ onUnmounted(() => {
                       <SelectContent>
                         <SelectItem value="manual">{{ t("settings.tabSortManual") }}</SelectItem>
                         <SelectItem value="created-asc">{{ t("settings.tabSortCreated") }}</SelectItem>
+                        <SelectItem value="recent-desc">{{ t("settings.tabSortRecent") }}</SelectItem>
                         <SelectItem value="title-asc">{{ t("settings.tabSortTitle") }}</SelectItem>
                       </SelectContent>
                     </Select>

@@ -897,7 +897,7 @@ export interface TabGroupCustomization {
   name?: string;
   color?: string;
 }
-const TAB_SORT_MODES = ["manual", "created-asc", "title-asc"] as const;
+const TAB_SORT_MODES = ["manual", "created-asc", "recent-desc", "title-asc"] as const;
 export type TabSortMode = (typeof TAB_SORT_MODES)[number];
 const TAB_GROUP_ROW_MODES = ["single", "two-row"] as const;
 export type TabGroupRowMode = (typeof TAB_GROUP_ROW_MODES)[number];

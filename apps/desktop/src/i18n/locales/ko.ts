@@ -9897,6 +9897,7 @@ export default withEnglishFallback({
     tabSort: "정렬 기준",
     tabSortManual: "수동 순서",
     tabSortCreated: "생성 시간",
+    tabSortRecent: "최근 사용순",
     tabSortTitle: "탭 이름",
     tabOrganizationDescription: "그룹화와 정렬은 표시 순서에만 영향을 줍니다. 끌기는 수동 순서에서 사용할 수 있습니다.",
     tabDoubleClickAction: "탭 더블 클릭 동작",

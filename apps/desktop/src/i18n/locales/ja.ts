@@ -10159,6 +10159,7 @@ export default withEnglishFallback({
     tabSort: "並べ替え",
     tabSortManual: "手動順",
     tabSortCreated: "作成日時",
+    tabSortRecent: "最近使った順",
     tabSortTitle: "タブ名",
     tabOrganizationDescription: "グループ化と並べ替えは表示順にのみ影響します。ドラッグは手動順で利用できます。",
     tabDoubleClickAction: "タブのダブルクリック動作",

@@ -9468,6 +9468,7 @@ export default withEnglishFallback({
     tabSort: "Sortuj według",
     tabSortManual: "Kolejność ręczna",
     tabSortCreated: "Czas utworzenia",
+    tabSortRecent: "Ostatnio używane",
     tabSortTitle: "Nazwa karty",
     tabOrganizationDescription: "Grupowanie i sortowanie wpływają tylko na wyświetlaną kolejność. Przeciąganie jest dostępne w kolejności ręcznej.",
     tabDoubleClickAction: "Działanie dwukrotnego kliknięcia karty",

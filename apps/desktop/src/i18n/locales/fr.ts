@@ -10361,6 +10361,7 @@ export default withEnglishFallback({
     tabSort: "Trier par",
     tabSortManual: "Ordre manuel",
     tabSortCreated: "Date de création",
+    tabSortRecent: "Utilisation récente",
     tabSortTitle: "Nom de l'onglet",
     tabOrganizationDescription: "Le regroupement et le tri n'affectent que l'ordre d'affichage. Le glisser-déposer est disponible en ordre manuel.",
     tabMaxWidth: "Largeur maximale des onglets",

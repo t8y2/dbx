@@ -11219,6 +11219,7 @@ export default {
     tabSort: "Sort by",
     tabSortManual: "Manual order",
     tabSortCreated: "Creation time",
+    tabSortRecent: "Recently used",
     tabSortTitle: "Tab name",
     tabOrganizationDescription: "Grouping and sorting affect only the displayed order. Dragging is available in manual order.",
     tabDoubleClickAction: "Tab double-click action",

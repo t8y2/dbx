@@ -11362,6 +11362,7 @@ export default withEnglishFallback({
     tabSort: "Сортировать по",
     tabSortManual: "Ручной порядок",
     tabSortCreated: "Время создания",
+    tabSortRecent: "Недавно использованные",
     tabSortTitle: "Имя вкладки",
     tabOrganizationDescription: "Группировка и сортировка влияют только на отображаемый порядок. Перетаскивание доступно при ручном порядке.",
     tabDoubleClickAction: "Действие при двойном щелчке по вкладке",

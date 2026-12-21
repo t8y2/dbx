@@ -9759,6 +9759,7 @@ export default withEnglishFallback({
     tabSort: "Ordina per",
     tabSortManual: "Ordine manuale",
     tabSortCreated: "Data di creazione",
+    tabSortRecent: "Utilizzo recente",
     tabSortTitle: "Nome scheda",
     tabOrganizationDescription: "Raggruppamento e ordinamento influenzano solo l'ordine visibile. Il trascinamento è disponibile nell'ordine manuale.",
     tabDoubleClickAction: "Azione del doppio clic sulla scheda",

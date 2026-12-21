@@ -8175,6 +8175,7 @@ export default withEnglishFallback({
     tabSort: "Sıralama ölçütü",
     tabSortManual: "Elle sıralama",
     tabSortCreated: "Oluşturulma zamanı",
+    tabSortRecent: "Son kullanılanlar",
     tabSortTitle: "Sekme adı",
     tabOrganizationDescription: "Gruplama ve sıralama yalnızca görüntülenen sırayı etkiler. Sürükleme, elle sıralamada kullanılabilir.",
     tabDoubleClickAction: "Sekmeye çift tıklama eylemi",

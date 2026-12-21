@@ -11792,10 +11792,10 @@ function applyParsedGridPaste(rows: readonly (readonly (string | null)[])[], col
   }
   const cellTarget = blankSelectionBatchAppendPasteTarget(rows.length);
   if (cellTarget) return appendParsedRowsToBlankTarget(cellTarget.rowId, rows, cellTarget.columnIndexes, columnNames, preparation);
-  return pasteRowsIntoSelection(rows, preparation);
+  return pasteRowsIntoSelection(rows, columnNames, preparation);
 }
 
-function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], preparation?: DataGridRowPreparationOptions): boolean | Promise<boolean> {
+function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], columnNames?: readonly string[] | null, preparation?: DataGridRowPreparationOptions): boolean | Promise<boolean> {
   const allowDraftSelectionValue = selectedRangeTargetsOnlyDraftRow();
 
   if (rows.length === 1 && rows[0]?.length === 1 && fillSelectionWithValue(rows[0][0], { preserveEmptyString: true })) {
@@ -11816,28 +11816,32 @@ function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], p
   const overwriteRows = rows.slice(0, rowSlots);
   const overflowRows = rows.slice(rowSlots);
 
-  // Only append overflow rows for a plain cell paste onto already-saved rows.
-  // Transpose scope, column selections, draft/new rows and read-only columns
-  // keep their established bounded-overwrite behaviour.
   const startItem = displayItemAt(start.rowIndex);
   const insertColumnIndexes = visibleColumnIndexes.value.slice(start.colIndex);
-  const canOverflow =
-    overflowRows.length > 0 &&
-    !recordIndexes &&
-    !hasColumnSelection.value &&
-    !!startItem &&
-    !startItem.isNew &&
-    !startItem.isDraft &&
-    !startItem.isDeleted &&
-    canInsertRows.value &&
-    overflowRows.length <= availableInsertRows.value &&
-    insertColumnIndexes.length > 0 &&
-    insertColumnIndexes.every((col) => canEditColumn(col));
+  const canAppendOverflow = overflowRows.length > 0 && !recordIndexes && canInsertRows.value && overflowRows.length <= availableInsertRows.value && insertColumnIndexes.length > 0;
+  const pastesOverSavedRows = canAppendOverflow && !hasColumnSelection.value && !!startItem && !startItem.isNew && !startItem.isDraft && !startItem.isDeleted && insertColumnIndexes.every((col) => canEditColumn(col));
+  // Selecting a column in an empty table supplies a starting column but no
+  // cell to overwrite. Append the clipboard rows from that column instead.
+  const pastesIntoEmptyTable =
+    canAppendOverflow &&
+    hasColumnSelection.value &&
+    !columnNames?.length &&
+    props.context === "table-data" &&
+    !props.loading &&
+    displayRowCount.value === 0 &&
+    props.result.rows.length === 0 &&
+    !props.totalRowCount &&
+    !(props.executedPageOffset ?? props.pageOffset) &&
+    !hasActiveFilter.value &&
+    !currentWhereInput()?.trim() &&
+    rows.every((row) => row.length <= insertColumnIndexes.length);
+  const canOverflow = pastesOverSavedRows || pastesIntoEmptyTable;
 
   let applied = false;
-  // When an append will follow, capture one undo snapshot up front so the
-  // overwrite and the appended rows undo together as a single change.
-  beginBatch({ captureUndo: canOverflow });
+  // Capture one shared undo snapshot only when overwriting and appending in
+  // the same paste. The append helper handles an append-only paste itself.
+  const combinesOverwriteAndAppend = canOverflow && overwriteRows.length > 0;
+  beginBatch({ captureUndo: combinesOverwriteAndAppend });
   try {
     for (const cell of planDataGridPaste(overwriteRows, rowSlots, visibleColumns.value.length - start.colIndex)) {
       const rowIndex = recordIndexes ? recordIndexes[startPosition + cell.rowOffset] : start.rowIndex + cell.rowOffset;
@@ -11878,9 +11882,9 @@ function pasteRowsIntoSelection(rows: readonly (readonly (string | null)[])[], p
       onProgress: preparation.onProgress,
       isCurrent: () => !preparation.signal?.aborted && gridClipboardActive,
     };
-    return appendPastedRowsAsNewRowsInBatches(overflowRows, insertColumnIndexes, undefined, appendPreparation, { skipUndoSnapshot: true }).then((result) => finish(result.ok));
+    return appendPastedRowsAsNewRowsInBatches(overflowRows, insertColumnIndexes, undefined, appendPreparation, { skipUndoSnapshot: combinesOverwriteAndAppend }).then((result) => finish(result.ok));
   }
-  return finish(appendPastedRowsAsNewRows(overflowRows, insertColumnIndexes, undefined, { skipUndoSnapshot: true }).ok);
+  return finish(appendPastedRowsAsNewRows(overflowRows, insertColumnIndexes, undefined, { skipUndoSnapshot: combinesOverwriteAndAppend }).ok);
 }
 
 function onGridPaste(event: ClipboardEvent) {

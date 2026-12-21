@@ -222,37 +222,6 @@ pub async fn start_database_export(
     Ok(Json(serde_json::json!({ "exportId": export_id })))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{
-        should_host_snapshot_for_request, should_log_snapshot_rollback_error, snapshot_error_is_nonrecoverable,
-    };
-    use dbx_core::models::connection::DatabaseType;
-
-    #[test]
-    fn hosted_snapshot_is_limited_to_supported_web_exports() {
-        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::Mysql)));
-        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::Postgres)));
-        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::OpenGauss)));
-        assert!(!should_host_snapshot_for_request(false, false, Some(DatabaseType::Mysql)));
-        assert!(!should_host_snapshot_for_request(true, true, Some(DatabaseType::Mysql)));
-        assert!(!should_host_snapshot_for_request(true, false, Some(DatabaseType::Oracle)));
-    }
-
-    #[test]
-    fn hosted_snapshot_only_falls_back_for_recoverable_errors() {
-        assert!(snapshot_error_is_nonrecoverable("Export cancelled"));
-        assert!(snapshot_error_is_nonrecoverable("MYSQL_DATA_CHARSET_EXPORT_UNSUPPORTED: read-only"));
-        assert!(!snapshot_error_is_nonrecoverable("permission denied while starting transaction"));
-    }
-
-    #[test]
-    fn already_cleaned_snapshot_sessions_do_not_log_rollback_warnings() {
-        assert!(!should_log_snapshot_rollback_error("Transaction session not found"));
-        assert!(should_log_snapshot_rollback_error("rollback timed out"));
-    }
-}
-
 /// Sanitize a database name into a safe download filename component, mirroring
 /// the client-side `safeName` logic in DatabaseExportDialog.vue.
 fn sanitize_export_filename(name: &str) -> String {
@@ -314,4 +283,35 @@ pub async fn database_export_download(
         .header(header::CONTENT_DISPOSITION, attachment_content_disposition(&export_file.download_filename))
         .body(Body::from(data))
         .map_err(|e| AppError::from(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        should_host_snapshot_for_request, should_log_snapshot_rollback_error, snapshot_error_is_nonrecoverable,
+    };
+    use dbx_core::models::connection::DatabaseType;
+
+    #[test]
+    fn hosted_snapshot_is_limited_to_supported_web_exports() {
+        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::Mysql)));
+        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::Postgres)));
+        assert!(should_host_snapshot_for_request(true, false, Some(DatabaseType::OpenGauss)));
+        assert!(!should_host_snapshot_for_request(false, false, Some(DatabaseType::Mysql)));
+        assert!(!should_host_snapshot_for_request(true, true, Some(DatabaseType::Mysql)));
+        assert!(!should_host_snapshot_for_request(true, false, Some(DatabaseType::Oracle)));
+    }
+
+    #[test]
+    fn hosted_snapshot_only_falls_back_for_recoverable_errors() {
+        assert!(snapshot_error_is_nonrecoverable("Export cancelled"));
+        assert!(snapshot_error_is_nonrecoverable("MYSQL_DATA_CHARSET_EXPORT_UNSUPPORTED: read-only"));
+        assert!(!snapshot_error_is_nonrecoverable("permission denied while starting transaction"));
+    }
+
+    #[test]
+    fn already_cleaned_snapshot_sessions_do_not_log_rollback_warnings() {
+        assert!(!should_log_snapshot_rollback_error("Transaction session not found"));
+        assert!(should_log_snapshot_rollback_error("rollback timed out"));
+    }
 }

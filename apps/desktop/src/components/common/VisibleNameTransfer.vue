@@ -19,6 +19,8 @@ const { t } = useI18n();
 const sides = ["available", "selected"] as const;
 type Side = (typeof sides)[number];
 const searches = reactive<Record<Side, string>>({ available: "", selected: "" });
+// Checked rows are staging for a move, not part of the saved visibility filter.
+const checked = reactive<Record<Side, Set<string>>>({ available: new Set(), selected: new Set() });
 const patternOnly = computed(() => [...(props.patternMatches ?? [])].filter((name) => !selection.value.has(name)));
 const catalog = computed(() => new Set([...props.names, ...(props.patternMatches ?? [])]));
 const bySide = computed(() => ({
@@ -29,7 +31,22 @@ const filtered = computed(() => ({
   available: bySide.value.available.filter((name) => visibleNameMatchesSearch(name, searches.available)),
   selected: bySide.value.selected.filter((name) => visibleNameMatchesSearch(name, searches.selected)),
 }));
-const removable = computed(() => filtered.value.selected.filter((name) => selection.value.has(name)));
+const movable = computed(() => ({ available: filtered.value.available, selected: filtered.value.selected.filter((name) => selection.value.has(name)) }));
+const checkedResults = computed(() => ({
+  available: movable.value.available.filter((name) => checked.available.has(name)),
+  selected: movable.value.selected.filter((name) => checked.selected.has(name)),
+}));
+
+function allResultsChecked(side: Side): boolean {
+  return movable.value[side].length > 0 && checkedResults.value[side].length === movable.value[side].length;
+}
+
+function checkNames(side: Side, names: readonly string[], value: boolean) {
+  for (const name of names) {
+    if (value) checked[side].add(name);
+    else checked[side].delete(name);
+  }
+}
 
 function move(side: Side, names: readonly string[]) {
   if (props.disabled || !names.length) return;
@@ -38,48 +55,65 @@ function move(side: Side, names: readonly string[]) {
     if (side === "available") next.add(name);
     else next.delete(name);
   }
+  checkNames(side, names, false);
   selection.value = next;
 }
 </script>
 
 <template>
   <div class="min-w-0 space-y-2">
-    <div class="grid grid-cols-2 gap-2 sm:gap-3">
-      <section v-for="side in sides" :key="side" class="min-w-0 overflow-hidden rounded-md border bg-background/50" :data-visible-transfer-side="side">
+    <div class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-1 sm:gap-3">
+      <div class="col-start-2 row-start-1 flex flex-col justify-center gap-2">
+        <Button
+          v-for="side in sides"
+          :key="side"
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          :aria-label="t(side === 'available' ? 'visibleDatabases.transfer.addChecked' : 'visibleDatabases.transfer.removeChecked')"
+          :title="t(side === 'available' ? 'visibleDatabases.transfer.addChecked' : 'visibleDatabases.transfer.removeChecked')"
+          :disabled="disabled || !checkedResults[side].length"
+          :data-visible-transfer-move="side"
+          @click="move(side, checkedResults[side])"
+        >
+          <ArrowRight v-if="side === 'available'" class="h-4 w-4" />
+          <ArrowLeft v-else class="h-4 w-4" />
+        </Button>
+      </div>
+      <section v-for="side in sides" :key="side" class="row-start-1 min-w-0 overflow-hidden rounded-md border bg-background/50" :class="side === 'available' ? 'col-start-1' : 'col-start-3'" :data-visible-transfer-side="side">
         <div class="space-y-2 border-b p-2">
-          <div class="flex flex-wrap items-center justify-between gap-1">
-            <strong class="text-xs">{{ t(`visibleDatabases.transfer.${side}`) }} ({{ searches[side].trim() ? `${filtered[side].length}/${bySide[side].length}` : bySide[side].length }})</strong>
-            <Button type="button" size="sm" variant="ghost" class="h-auto min-h-6 whitespace-normal px-1.5 py-1 text-xs" :disabled="disabled || (side === 'available' ? !filtered.available.length : !removable.length)" @click="move(side, side === 'available' ? filtered.available : removable)">
-              {{ t(side === "available" ? "visibleDatabases.transfer.addResults" : "visibleDatabases.transfer.removeResults") }}
-            </Button>
-          </div>
+          <strong class="block truncate text-xs">{{ t(`visibleDatabases.transfer.${side}`) }} ({{ searches[side].trim() ? `${filtered[side].length}/${bySide[side].length}` : bySide[side].length }})</strong>
           <div class="flex min-w-0 items-center gap-1 rounded-md border bg-background px-2" :title="searchHint">
             <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <Input v-model="searches[side]" :aria-label="t(`visibleDatabases.transfer.${side}Search`)" :placeholder="t(`visibleDatabases.transfer.${side}Search`)" class="h-8 min-w-0 border-0 px-0 shadow-none focus-visible:ring-0" :disabled="disabled" />
           </div>
+          <label class="flex h-7 min-w-0 items-center gap-2 text-xs" :title="t('visibleDatabases.selectFiltered')">
+            <input
+              type="checkbox"
+              class="h-3.5 w-3.5 shrink-0 accent-primary"
+              data-visible-transfer-check-results
+              :checked="allResultsChecked(side)"
+              :indeterminate.prop="checkedResults[side].length > 0 && !allResultsChecked(side)"
+              :disabled="disabled || !movable[side].length"
+              @change="checkNames(side, movable[side], ($event.target as HTMLInputElement).checked)"
+            />
+            <span class="truncate">{{ t("visibleDatabases.selectFiltered") }}</span>
+          </label>
         </div>
         <div class="h-56 p-1">
           <RecycleScroller v-if="filtered[side].length" class="h-full" :items="filtered[side]" :item-size="32" :key-field="(name: string) => name" :buffer="320" :skip-hover="true">
-            <template #default="{ item: name }">
-              <div class="group flex h-8 min-w-0 items-center gap-1 rounded-sm pl-2 pr-1 hover:bg-accent" :data-visible-transfer-row="name" @dblclick.prevent="(side === 'available' || selection.has(name)) && move(side, [name])">
+            <template #default="{ item: name, active }">
+              <label v-if="active" class="flex h-8 min-w-0 items-center gap-2 rounded-sm px-2 hover:bg-accent" :data-visible-transfer-row="name" @dblclick.prevent="(side === 'available' || selection.has(name)) && move(side, [name])">
+                <input
+                  type="checkbox"
+                  class="h-3.5 w-3.5 shrink-0 accent-primary"
+                  :checked="checked[side].has(name) && (side === 'available' || selection.has(name))"
+                  :disabled="disabled || (side === 'selected' && !selection.has(name))"
+                  @change="checkNames(side, [name], ($event.target as HTMLInputElement).checked)"
+                />
                 <span class="min-w-0 flex-1 truncate" :title="name">{{ name }}</span>
-                <Asterisk v-if="patternMatches?.has(name)" :aria-label="t('visibleDatabases.transfer.ruleMatch')" class="h-4 w-4 shrink-0 text-muted-foreground" />
-                <Button
-                  v-if="side === 'available' || selection.has(name)"
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  class="h-7 w-7 shrink-0"
-                  :aria-label="t(side === 'available' ? 'visibleDatabases.transfer.add' : 'visibleDatabases.transfer.remove', { name })"
-                  :title="t(side === 'available' ? 'visibleDatabases.transfer.add' : 'visibleDatabases.transfer.remove', { name })"
-                  :disabled="disabled"
-                  @click.stop="move(side, [name])"
-                  @dblclick.stop
-                >
-                  <ArrowRight v-if="side === 'available'" class="h-4 w-4" />
-                  <ArrowLeft v-else class="h-4 w-4" />
-                </Button>
-              </div>
+                <Asterisk v-if="patternMatches?.has(name)" role="img" :aria-label="t('visibleDatabases.transfer.ruleMatch')" class="h-4 w-4 shrink-0 text-muted-foreground" />
+              </label>
             </template>
           </RecycleScroller>
           <p v-else class="p-2 text-xs text-muted-foreground">{{ t("grid.noSearchResults") }}</p>

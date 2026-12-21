@@ -5,16 +5,17 @@ import { expect, it, vi } from "vitest";
 import en from "@/i18n/locales/en";
 import VisibleNameTransfer from "./VisibleNameTransfer.vue";
 
-vi.mock("vue-virtual-scroller", () => ({ RecycleScroller: { props: ["items"], template: '<div><slot v-for="item in items" :key="item" :item="item" /></div>' } }));
+vi.mock("vue-virtual-scroller", () => ({ RecycleScroller: { props: ["items"], template: '<div><slot v-for="item in items" :key="item" :item="item" :active="true" /></div>' } }));
 
-it("adds successive search results, keeps independent searches, and does not remove rule matches", async () => {
+it("stages checked search results before moving them and preserves the existing visibility filter", async () => {
   const host = document.createElement("div");
+  document.body.append(host);
   const selection = shallowRef(new Set(["audit", "rule_overlap"]));
   const patternMatches = shallowRef(new Set(["rule_overlap", "rule_only"]));
   const app = createApp({
     render: () =>
       h(VisibleNameTransfer, {
-        names: ["audit", "order_history", "rule_overlap", "rule_only", "user_roles"],
+        names: ["audit", "order_history", "rule_overlap", "rule_only", "user_roles", "user_settings", "inventory"],
         searchHint: "% wildcard",
         patternMatches: patternMatches.value,
         modelValue: selection.value,
@@ -26,30 +27,51 @@ it("adds successive search results, keeps independent searches, and does not rem
   const pane = (side: string) => host.querySelector(`[data-visible-transfer-side="${side}"]`)!;
   const row = (side: string, name: string) => pane(side).querySelector(`[data-visible-transfer-row="${name}"]`);
   const search = async (side: string, value: string) => {
-    const field = pane(side).querySelector("input")!;
+    const field = pane(side).querySelector<HTMLInputElement>('input:not([type="checkbox"])')!;
     field.value = value;
     field.dispatchEvent(new Event("input", { bubbles: true }));
     await nextTick();
   };
-  const bulkMove = async (side: string) => {
-    pane(side).querySelector("button")!.click();
+  const rowCheckbox = (side: string, name: string) => row(side, name)!.querySelector<HTMLInputElement>("input")!;
+  const selectResults = (side: string) => pane(side).querySelector<HTMLInputElement>("[data-visible-transfer-check-results]")!;
+  const arrow = (side: string) => host.querySelector<HTMLButtonElement>(`[data-visible-transfer-move="${side}"]`)!;
+  const click = async (element: HTMLElement) => {
+    element.click();
     await nextTick();
   };
   try {
+    expect(host.querySelectorAll("button")).toHaveLength(2);
+    expect(arrow("available").disabled).toBe(true);
+    expect(arrow("selected").disabled).toBe(true);
     await search("selected", "audit");
     await search("available", "user%");
-    await bulkMove("available");
+    await click(rowCheckbox("available", "user_roles"));
+    expect(selectResults("available").indeterminate).toBe(true);
+    await click(selectResults("available"));
+    expect(rowCheckbox("available", "user_settings").checked).toBe(true);
+    expect([...selection.value]).toEqual(["audit", "rule_overlap"]);
     await search("available", "order");
-    await bulkMove("available");
-    expect([...selection.value]).toEqual(["audit", "rule_overlap", "user_roles", "order_history"]);
+    expect(arrow("available").disabled).toBe(true);
+    await click(selectResults("available"));
+    await click(arrow("available"));
+    expect([...selection.value]).toEqual(["audit", "rule_overlap", "order_history"]);
+    await search("available", "user%");
+    expect(selectResults("available").checked).toBe(true);
+    await click(arrow("available"));
+    expect([...selection.value]).toEqual(["audit", "rule_overlap", "order_history", "user_roles", "user_settings"]);
+    expect(row("available", "user_roles")).toBeNull();
     expect(row("selected", "audit")).not.toBeNull();
     expect(row("selected", "user_roles")).toBeNull();
     await search("selected", "rule%");
-    await bulkMove("selected");
-    expect([...selection.value]).toEqual(["audit", "user_roles", "order_history"]);
+    expect(rowCheckbox("selected", "rule_only").disabled).toBe(true);
+    await click(selectResults("selected"));
+    expect(rowCheckbox("selected", "rule_only").checked).toBe(false);
+    await click(arrow("selected"));
+    expect([...selection.value]).toEqual(["audit", "order_history", "user_roles", "user_settings"]);
     expect(row("selected", "rule_overlap")).not.toBeNull();
-    expect(row("selected", "rule_only")?.querySelector("button")).toBeNull();
-    expect(host.querySelector("[data-visible-transfer-summary]")?.textContent).toContain("Visible: 5");
+    expect(rowCheckbox("selected", "rule_overlap").disabled).toBe(true);
+    expect(arrow("selected").disabled).toBe(true);
+    expect(host.querySelector("[data-visible-transfer-summary]")?.textContent).toContain("Visible: 6");
     row("selected", "rule_overlap")?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await nextTick();
     expect(selection.value.has("rule_overlap")).toBe(false);
@@ -62,8 +84,9 @@ it("adds successive search results, keeps independent searches, and does not rem
     patternMatches.value = new Set();
     await nextTick();
     expect(summary.textContent).not.toContain("Additional rule matches:");
-    expect(summary.textContent).toContain("Visible: 2");
+    expect(summary.textContent).toContain("Visible: 3");
   } finally {
     app.unmount();
+    host.remove();
   }
 });

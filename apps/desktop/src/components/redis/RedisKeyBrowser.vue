@@ -191,6 +191,7 @@ const searchPattern = ref(restoredRedisKeyBrowserState?.searchPattern ?? "");
 const searchMode = ref<RedisSearchMode>(restoredRedisKeyBrowserState?.searchMode ?? "key");
 const fuzzyKeySearch = ref(restoredRedisKeyBrowserState?.fuzzyKeySearch ?? false);
 const submittedKeyPattern = ref("*");
+const resultKeyFilter = ref("");
 const keyTypeFilter = ref<RedisKeyTypeFilter>(restoredRedisKeyBrowserState?.keyTypeFilter ?? "all");
 const hasKeyTypeFilter = computed(() => keyTypeFilter.value !== "all");
 const keyTemplateMenuOpen = ref(false);
@@ -353,6 +354,12 @@ const effectivePattern = computed(() => (searchMode.value === "key" ? redisKeySe
 const isSearchMode = computed(() => (searchMode.value === "key" ? effectivePattern.value !== "*" : valueQuery.value !== ""));
 const localKeySearchActive = computed(() => fetchAllSnapshotComplete.value && searchMode.value === "key" && isSearchMode.value);
 const localKeyPatternMatcher = computed(() => createRedisKeyPatternMatcher(effectivePattern.value));
+const showResultKeyFilter = computed(() => searchMode.value === "key" && submittedKeyPattern.value !== "*");
+const matchesResultKey = computed(() => {
+  if (!showResultKeyFilter.value || !resultKeyFilter.value.trim()) return undefined;
+  const matches = createRedisKeyPatternMatcher(redisKeySearchPattern(resultKeyFilter.value, true));
+  return (key: RedisKeyInfo) => matches(key.key_display, key.key_raw);
+});
 // The connection scope is independent of user input. Redis MATCH accepts one
 // pattern, so key searches scan the user's pattern and intersect it locally
 // with the scope using the same byte-safe matcher as cached key searches.
@@ -368,7 +375,7 @@ function useFlatSearchResults(keyCount: number): boolean {
 }
 const useFlatKeySearchRows = computed(() => showCustomGrouping.value || useFlatSearchResults(flatKeys.value.length));
 const isFilteredHierarchyView = computed(() => isKeyHierarchySearch.value && !searchTreeLimitReached.value);
-const canDeleteWholeGroup = computed(() => !hasKeyTypeFilter.value && !hasDefaultKeyScope.value && !isFilteredHierarchyView.value);
+const canDeleteWholeGroup = computed(() => !hasKeyTypeFilter.value && !hasDefaultKeyScope.value && !isFilteredHierarchyView.value && !matchesResultKey.value);
 
 function matchesDefaultKeyScope(key: Pick<RedisKeyInfo, "key_display" | "key_raw">): boolean {
   return !hasDefaultKeyScope.value || defaultScopeMatcher.value(key.key_display, key.key_raw);
@@ -444,13 +451,14 @@ const filteredFlatKeys = computed(() => {
   const onlyNoExpiry = noExpiryOnly.value;
   const type = keyTypeFilter.value;
   const matchesPattern = localKeySearchActive.value ? localKeyPatternMatcher.value : undefined;
-  if (!hasKeyMetadataFilter.value && !matchesPattern) return flatKeys.value;
+  const matchesResult = matchesResultKey.value;
+  if (!hasKeyMetadataFilter.value && !matchesPattern && !matchesResult) return flatKeys.value;
   void keyFilterProjectionEpoch.value;
-  return flatKeys.value.filter((key) => redisKeyMatchesType(key.key_type, type) && (!onlyNoExpiry || redisKeyPassesNoExpiryFilter(key)) && (!matchesPattern || matchesPattern(key.key_display, key.key_raw)));
+  return flatKeys.value.filter((key) => redisKeyMatchesType(key.key_type, type) && (!onlyNoExpiry || redisKeyPassesNoExpiryFilter(key)) && (!matchesPattern || matchesPattern(key.key_display, key.key_raw)) && (!matchesResult || matchesResult(key)));
 });
 // 过滤后的树及其索引：独立重建而不复用 treeIndex，避免污染后续 SCAN 增量合并的全量树基准；
 // 保留索引用于让过滤/本地搜索视图里的分组复选框状态始终与可见叶子一致
-const hasActiveLocalProjection = computed(() => hasKeyMetadataFilter.value || localKeySearchActive.value);
+const hasActiveLocalProjection = computed(() => hasKeyMetadataFilter.value || localKeySearchActive.value || Boolean(matchesResultKey.value));
 const filteredTreeIndex = computed<RedisKeyTreeIndex | null>(() => {
   if (!hasActiveLocalProjection.value || useFlatKeySearchRows.value) return null;
   return createRedisKeyTreeIndex(filteredFlatKeys.value, props.db, redisKeySeparator.value);
@@ -469,16 +477,18 @@ const selectionSummary = computed(() =>
   }),
 );
 const allKeysSelected = computed(() => selectionSummary.value.allSelected);
-const hasActiveSearchOrFilter = computed(() =>
-  isRedisSearchSelectionContextActive({
-    searchMode: searchMode.value,
-    effectivePattern: effectivePattern.value,
-    submittedKeyPattern: submittedKeyPattern.value,
-    localKeySearchActive: localKeySearchActive.value,
-    valueQuery: valueQuery.value,
-    searchPending: searchPending.value,
-    hasKeyMetadataFilter: hasKeyMetadataFilter.value,
-  }),
+const hasActiveSearchOrFilter = computed(
+  () =>
+    Boolean(matchesResultKey.value) ||
+    isRedisSearchSelectionContextActive({
+      searchMode: searchMode.value,
+      effectivePattern: effectivePattern.value,
+      submittedKeyPattern: submittedKeyPattern.value,
+      localKeySearchActive: localKeySearchActive.value,
+      valueQuery: valueQuery.value,
+      searchPending: searchPending.value,
+      hasKeyMetadataFilter: hasKeyMetadataFilter.value,
+    }),
 );
 const showSelectionBar = computed(() => (hasActiveSearchOrFilter.value && selectionSummary.value.loadedCount > 0) || checkedKeys.value.size > 0);
 const loadedSelectionAriaChecked = computed<"true" | "false" | "mixed">(() => {
@@ -517,7 +527,7 @@ const displayedKeyCount = computed(() => {
   if (isFetchingAll.value) return fetchAllLoadedCount.value;
   if (localKeySearchActive.value) return filteredFlatKeys.value.length;
   // 过滤时展示匹配数量，便于确认“无过期”key 的规模
-  if (hasKeyMetadataFilter.value) return fetchAllFilteredKeyCount.value ?? filteredFlatKeys.value.length;
+  if (hasKeyMetadataFilter.value || matchesResultKey.value) return fetchAllFilteredKeyCount.value ?? filteredFlatKeys.value.length;
   return flatKeys.value.length;
 });
 const fetchAllProgressText = computed(() => {
@@ -1169,7 +1179,7 @@ function keyMatchesActiveProjection(key: RedisKeyInfo | undefined): boolean {
   if (!redisKeyMatchesType(key.key_type, keyTypeFilter.value)) return false;
   if (noExpiryOnly.value && !redisKeyPassesNoExpiryFilter(key)) return false;
   if (localKeySearchActive.value && !localKeyPatternMatcher.value(key.key_display, key.key_raw)) return false;
-  return true;
+  return matchesResultKey.value?.(key) ?? true;
 }
 
 /** Parent folder selected-count derived only from currently checked leaves. */
@@ -2000,6 +2010,7 @@ async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
     expandedGroupIds: expandedGroupIds.value,
     noExpiryOnly: noExpiryOnly.value,
     keyTypeFilter: keyTypeFilter.value,
+    matchesKey: matchesResultKey.value,
     compactPaths: false,
   };
   fetchAllPublicationRollback = {
@@ -2094,7 +2105,7 @@ async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
             treeIndex = snapshot.treeIndex;
             treeKeys.value = snapshot.treeIndex?.root ?? [];
             expandedGroupIds.value = snapshot.expandedGroupIds;
-            fetchAllFilteredKeyCount.value = hasKeyMetadataFilter.value ? snapshot.filteredKeyCount : null;
+            fetchAllFilteredKeyCount.value = hasKeyMetadataFilter.value || matchesResultKey.value ? snapshot.filteredKeyCount : null;
             refreshSelectedGroupLeafCounts();
             pruneTtlObservationCache(snapshot.loadedKeyRaws);
             // The resolved set belongs to the previous list, so it is dropped
@@ -4067,6 +4078,15 @@ watch(
   () => resetCheckedKeys(),
 );
 watch(noExpiryOnly, () => resetCheckedKeys());
+watch([submittedKeyPattern, searchMode], () => {
+  resultKeyFilter.value = "";
+});
+watch(matchesResultKey, (matches) => {
+  resetCheckedKeys();
+  const key = selectedKey.value;
+  if (key && matches && !matches(key)) selectedKeyRaw.value = null;
+  deactivateFetchAllVisibleRows();
+});
 watch(keyFilterProjectionEpoch, () => {
   if (!hasKeyMetadataFilter.value) return;
   deactivateFetchAllVisibleRows();
@@ -4091,6 +4111,7 @@ async function prepareLegacyGroupingView() {
       expandedGroupIds: legacyExpandedBeforeGrouping,
       noExpiryOnly: noExpiryOnly.value,
       keyTypeFilter: keyTypeFilter.value,
+      matchesKey: matchesResultKey.value,
       compactPaths: compactPaths.value && !hasMore.value,
     },
     { workChunkSize: 512, shouldContinue: current, yieldControl: yieldView },
@@ -4165,7 +4186,7 @@ watch(
   { flush: "sync" },
 );
 watch(
-  [flatKeys, groupingStructureRevision, redisKeySeparator, noExpiryOnly, keyTypeFilter, keyFilterProjectionEpoch, effectivePattern, () => props.connectionId, () => props.db],
+  [flatKeys, groupingStructureRevision, redisKeySeparator, noExpiryOnly, keyTypeFilter, keyFilterProjectionEpoch, matchesResultKey, effectivePattern, () => props.connectionId, () => props.db],
   () => {
     if ((legacyGroupingPreparing.value || legacyGroupingPublishing) && !customGrouping.value.enabled) void prepareLegacyGroupingView();
   },
@@ -4377,6 +4398,9 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             <Button variant="ghost" size="sm" class="h-6 text-xs" @click="groupingDialogOpen = true">{{ t("redisGrouping.settings") }}</Button>
             <span v-if="groupingError" role="alert" class="text-xs text-destructive">{{ groupingError }}</span>
           </div>
+          <div v-if="showResultKeyFilter" class="shrink-0 border-b px-2 py-1">
+            <Input v-model="resultKeyFilter" type="search" data-redis-result-key-filter class="h-7 text-xs" :aria-label="t('redis.filterLoadedKeys')" :placeholder="t('redis.filterLoadedKeys')" :disabled="isFetchingAll || mutatingKeys || legacyGroupingPreparing" autocomplete="off" />
+          </div>
           <div v-if="showSelectionBar" data-redis-selection-bar class="flex h-7 shrink-0 items-center justify-between gap-1.5 border-b bg-muted/20 px-2 text-xs">
             <button
               type="button"
@@ -4424,8 +4448,12 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </div>
           </div>
           <p v-if="legacyGroupingPreparing" role="status" class="shrink-0 px-2 py-1 text-xs text-muted-foreground">{{ t("redisGrouping.preparingLegacy") }}</p>
+          <div v-if="matchesResultKey && flatKeys.length > 0 && filteredFlatKeys.length === 0" class="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center text-xs text-muted-foreground">
+            {{ t("redis.noMatchingLoadedKeys") }}
+            <Button v-if="hasMore" variant="outline" size="sm" class="h-7 text-xs" :disabled="selectionBusy" @click="loadMore()">{{ t("redis.fetchMoreKeys") }}</Button>
+          </div>
           <RedisGroupedKeyList
-            v-if="showCustomGrouping"
+            v-else-if="showCustomGrouping"
             ref="groupedKeyListRef"
             :key="`${connectionId}:${db}`"
             :keys="filteredFlatKeys"

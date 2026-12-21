@@ -6624,6 +6624,8 @@ export default withEnglishFallback({
     },
     selectKey: "選擇一個 key 檢視值",
     noKeys: "未找到 key",
+    filterLoadedKeys: "在已載入的結果中篩選 key",
+    noMatchingLoadedKeys: "已載入的結果中沒有符合的 key",
     noKeysInScanHint: "目前掃描範圍內未找到匹配的 key",
     pattern: "模式 (例如 user:*)",
     fuzzyPattern: "輸入關鍵字搜尋 key",

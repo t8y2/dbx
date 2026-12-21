@@ -9061,6 +9061,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "ล้าง Alias สำหรับ db{db} แล้ว",
     selectKey: "เลือก Key เพื่อดูค่า",
     noKeys: "ไม่พบ Key",
+    filterLoadedKeys: "กรองคีย์ที่โหลดแล้ว",
+    noMatchingLoadedKeys: "ไม่พบคีย์ที่ตรงกันในผลลัพธ์ที่โหลดแล้ว",
     noKeysInScanHint: "ไม่พบ Key ในช่วง Scan ปัจจุบัน",
     pattern: "Pattern (เช่น user:*)",
     fuzzyPattern: "Key มีข้อความ...",

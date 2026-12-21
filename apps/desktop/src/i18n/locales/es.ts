@@ -7737,6 +7737,8 @@ export default withEnglishFallback({
     },
     selectKey: "Selecciona una clave para ver su valor",
     noKeys: "No se encontraron claves",
+    filterLoadedKeys: "Filtrar claves cargadas",
+    noMatchingLoadedKeys: "No hay claves coincidentes en los resultados cargados",
     noKeysInScanHint: "No se encontraron claves en el rango de escaneo actual",
     pattern: "patrón (p. ej. usuario:*)",
     fuzzyPattern: "la clave contiene...",

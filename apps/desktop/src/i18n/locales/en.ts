@@ -8694,6 +8694,8 @@ export default {
     databaseAliasCleared: "Alias for db{db} cleared",
     selectKey: "Select a key to view its value",
     noKeys: "No keys found",
+    filterLoadedKeys: "Filter loaded keys",
+    noMatchingLoadedKeys: "No matching keys in the loaded results",
     noKeysInScanHint: "No keys found in current scan range",
     pattern: "pattern (e.g. user:*)",
     fuzzyPattern: "key contains...",

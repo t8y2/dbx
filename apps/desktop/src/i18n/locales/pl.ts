@@ -6793,6 +6793,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "Wyczyszczono alias dla db{db}",
     selectKey: "Wybierz klucz, aby wyświetlić jego wartość",
     noKeys: "Nie znaleziono kluczy",
+    filterLoadedKeys: "Filtruj wczytane klucze",
+    noMatchingLoadedKeys: "Brak pasujących kluczy we wczytanych wynikach",
     noKeysInScanHint: "Brak kluczy w bieżącym zakresie skanowania",
     pattern: "Wzorzec",
     fuzzyPattern: "klucz zawiera...",

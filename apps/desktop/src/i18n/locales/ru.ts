@@ -8804,6 +8804,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "Псевдоним для db{db} очищен",
     selectKey: "Выберите ключ, чтобы просмотреть его значение",
     noKeys: "Ключи не найдены",
+    filterLoadedKeys: "Фильтр загруженных ключей",
+    noMatchingLoadedKeys: "В загруженных результатах нет подходящих ключей",
     noKeysInScanHint: "Ключи не найдены в текущем диапазоне сканирования",
     pattern: "шаблон (напр. user:*)",
     fuzzyPattern: "ключ содержит...",

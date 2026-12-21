@@ -11157,6 +11157,8 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeAll: "所有标签页",
     colorizeConnectionTabsScopeActive: "仅激活标签页",
     tabPlacement: "标签栏位置",
+    queryResultsOnRight: "在右侧显示查询结果",
+    queryResultsOnRightDescription: "将查询结果显示在 SQL 编辑器右侧。关闭后显示在编辑器下方。",
     tabPlacementTop: "上方",
     tabPlacementBottom: "下方",
     tabPlacementLeft: "左侧",

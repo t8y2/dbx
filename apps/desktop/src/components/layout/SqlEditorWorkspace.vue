@@ -470,7 +470,15 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
           @detach-tab="emit('detach-tab', $event)"
         />
       </template>
-      <Splitpanes v-else horizontal class="sql-editor-workspace-split flex-1 min-h-0" :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }" @mousedown.capture="onWorkspaceSplitterStart" @touchstart.capture="onWorkspaceSplitterStart" @resized="onSharedResultResized">
+      <Splitpanes
+        v-else
+        :horizontal="!settingsStore.editorSettings.queryResultsOnRight"
+        class="sql-editor-workspace-split flex-1 min-h-0"
+        :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }"
+        @mousedown.capture="onWorkspaceSplitterStart"
+        @touchstart.capture="onWorkspaceSplitterStart"
+        @resized="onSharedResultResized"
+      >
         <Pane class="min-h-0 min-w-0" :size="editorPaneSize" :min-size="100 - SHARED_RESULT_PANE_MAX_SIZE">
           <Splitpanes
             :horizontal="queryStore.orientation === 'horizontal'"
@@ -506,7 +514,7 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
             </Pane>
           </Splitpanes>
         </Pane>
-        <Pane class="min-h-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
+        <Pane class="min-h-0 min-w-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
           <Teleport v-if="isResultPaneVisible" to="body" :disabled="!resultFullscreen">
             <FocusScope as-child :present="resultFullscreen" :trapped="resultFullscreen" :loop="resultFullscreen" @mount-auto-focus.prevent @unmount-auto-focus.prevent>
               <div

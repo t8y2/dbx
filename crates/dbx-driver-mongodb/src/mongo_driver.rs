@@ -3223,7 +3223,7 @@ fn agent_insert_error(value: &serde_json::Value) -> MongoBulkWriteError {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn for_each_find_document(
+pub async fn find_document_cursor(
     client: &Client,
     database: &str,
     collection: &str,
@@ -3232,8 +3232,7 @@ pub async fn for_each_find_document(
     sort: Option<&str>,
     collation: Option<&str>,
     batch_size: u32,
-    mut on_document: impl FnMut(Document) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<mongodb::Cursor<Document>, String> {
     let col = client.database(database).collection::<Document>(collection);
     let filter_doc = parse_optional_filter_document(filter)?.unwrap_or_default();
     let mut find = col.find(filter_doc).batch_size(batch_size);
@@ -3246,7 +3245,23 @@ pub async fn for_each_find_document(
     if let Some(collation) = parse_find_collation(collation)? {
         find = find.collation(collation);
     }
-    let mut cursor = find.await.map_err(|error| error.to_string())?;
+    find.await.map_err(|error| error.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn for_each_find_document(
+    client: &Client,
+    database: &str,
+    collection: &str,
+    filter: Option<&str>,
+    projection: Option<&str>,
+    sort: Option<&str>,
+    collation: Option<&str>,
+    batch_size: u32,
+    mut on_document: impl FnMut(Document) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut cursor =
+        find_document_cursor(client, database, collection, filter, projection, sort, collation, batch_size).await?;
     while cursor.advance().await.map_err(|error| error.to_string())? {
         let document = cursor.deserialize_current().map_err(|error| error.to_string())?;
         on_document(document)?;

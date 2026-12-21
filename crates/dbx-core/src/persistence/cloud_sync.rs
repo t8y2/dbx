@@ -22,10 +22,11 @@ pub use s3::{
 
 use crate::ai::AiConfigItem;
 use crate::connection_secrets::{
-    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
-    CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, MQTT_AUTH_PASSWORD_KEY,
-    MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY, MQ_AUTH_TOKEN_KEY,
-    MQ_TOKEN_SIGNING_KEY, NACOS_AUTH_PASSWORD_KEY, NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX,
+    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key, rabbitmq_management_auth,
+    scrub_mq_management_secret, CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TRUSTSTORE_PASSWORD_KEY,
+    MQTT_AUTH_PASSWORD_KEY, MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY,
+    MQ_AUTH_TOKEN_KEY, MQ_MANAGEMENT_PASSWORD_KEY, MQ_TOKEN_SIGNING_KEY, NACOS_AUTH_PASSWORD_KEY,
+    NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX,
 };
 use crate::models::connection::{ConnectionConfig, DatabaseType, TransportLayerConfig};
 use crate::saved_sql::SavedSqlLibrary;
@@ -59,6 +60,7 @@ const SECRET_KEYS: &[&str] = &[
     "init_script",
     MQ_AUTH_TOKEN_KEY,
     MQ_AUTH_PASSWORD_KEY,
+    MQ_MANAGEMENT_PASSWORD_KEY,
     MQ_AUTH_API_KEY_VALUE_KEY,
     MQ_AUTH_CLIENT_SECRET_KEY,
     MQ_TOKEN_SIGNING_KEY,
@@ -1447,6 +1449,11 @@ pub async fn apply_sync_snapshot_with_selection(
                     .connection_secrets
                     .iter()
                     .filter(|secret| {
+                        if secret.key == MQ_MANAGEMENT_PASSWORD_KEY {
+                            return connections.iter().any(|config| {
+                                config.id == secret.connection_id && rabbitmq_management_auth(config).is_some()
+                            });
+                        }
                         let forbidden_rocketmq_auth =
                             secret.key.starts_with(crate::connection_secrets::MQ_AUTH_SECRET_PREFIX)
                                 && connections.iter().any(|config| {
@@ -2770,6 +2777,9 @@ async fn load_sync_credentials(storage: &Storage) -> Result<Vec<SyncCredentialSn
 }
 
 fn push_mq_external_config_secrets(secrets: &mut Vec<ConnectionSecretSnapshot>, config: &ConnectionConfig) {
+    if let Some(auth) = rabbitmq_management_auth(config) {
+        push_json_secret(secrets, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password");
+    }
     let Some(external_config) = config.external_config.as_ref() else {
         return;
     };
@@ -2807,6 +2817,7 @@ fn push_mqtt_external_config_secret(secrets: &mut Vec<ConnectionSecretSnapshot>,
 }
 
 fn scrub_mq_external_config_secrets(config: &mut ConnectionConfig) {
+    scrub_mq_management_secret(config);
     if config.db_type != DatabaseType::MessageQueue {
         return;
     }
@@ -4230,6 +4241,26 @@ mod tests {
 
         let request = server.await.unwrap();
         assert!(!request.to_ascii_lowercase().contains("user-agent:"));
+    }
+
+    #[test]
+    fn rabbitmq_sync_scrubs_and_collects_management_password_separately() {
+        let mut config = postgres_connection("rabbit", "");
+        config.db_type = DatabaseType::MessageQueue;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "rabbitmq",
+            "auth": {"kind": "basic", "username": "sender", "password": "app-pass"},
+            "managementAuth": {"username": "reader", "password": "mgmt-pass"}
+        }));
+        let mut secrets = Vec::new();
+        super::collect_connection_secrets(&mut secrets, &config, false).unwrap();
+        assert!(secrets.iter().any(|s| s.key == super::MQ_AUTH_PASSWORD_KEY && s.secret == "app-pass"));
+        assert!(secrets.iter().any(|s| s.key == super::MQ_MANAGEMENT_PASSWORD_KEY && s.secret == "mgmt-pass"));
+        scrub_connection_secrets(&mut config);
+        let external = config.external_config.unwrap();
+        assert_eq!(external["auth"]["password"], "");
+        assert_eq!(external["managementAuth"]["password"], "");
+        assert_eq!(external["managementAuth"]["username"], "reader");
     }
 
     #[test]

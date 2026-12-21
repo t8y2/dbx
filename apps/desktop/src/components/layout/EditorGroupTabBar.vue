@@ -2701,6 +2701,7 @@ watch(
     tabGroupOrderRanks.value,
     settingsStore.editorSettings.tabMaxWidth,
     compactTabTitle.value,
+    settingsStore.editorSettings.duplicateTabTitleMode,
     settingsStore.editorSettings.connectionTabTitleFormat,
     settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),

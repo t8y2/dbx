@@ -1,0 +1,50 @@
+[package]
+name = "dbx-kylin-shell"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "GTK3 + WebKitGTK 4.0 desktop shell that hosts the static dbx-web runtime on low-glibc distros (Kylin V10 / UOS)"
+license = "Apache-2.0"
+publish = false
+
+[[bin]]
+name = "dbx-desktop"
+path = "src/main.rs"
+
+# Standalone workspace on purpose: this crate links gtk3/webkit2gtk-4.0 (soup2),
+# while the main workspace's vendored wry links webkit2gtk-4.1 (soup3). Both
+# -sys crates declare `links = "web_kit2"`, so they cannot share one resolve
+# graph. Keeping this crate out of the root workspace keeps CI and local
+# `cargo test` sweeps unaffected.
+#
+# Version pairing is pinned to the gtk-rs 0.15 line: `webkit2gtk 0.18` is the
+# last binding generation that targets webkit2gtk-4.0 + libsoup2, and it
+# depends on gtk 0.15. Newer bindings (2.0.x) are Tauri's 4.1-only fork.
+[workspace]
+
+[dependencies]
+gtk = { version = "0.15", features = ["v3_24"] }
+gio = "0.15"
+glib = "0.15"
+webkit2gtk = { version = "0.18", features = ["v2_36"] }
+soup2 = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde_json = "1"
+regex = "1"
+encoding_rs = "0.8"
+tempfile = "3"
+sha2 = "0.10"
+libc = "0.2"
+inotify = { version = "0.10", default-features = false }
+ksni = "0.2"
+portable-pty = "0.8"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+minisign-verify = "0.2.5"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

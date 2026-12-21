@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
 import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
@@ -154,10 +155,11 @@ import {
   MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
-import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadSqlEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
 import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
+import { getAiConfigRequiresApiKey, isAiConfigMissingRequiredApiKey } from "@/lib/ai/aiConfigCandidates";
 import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
 import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxAgentTurnsOutOfRange, normalizeMaxAgentTurns } from "@/lib/ai/maxAgentTurns";
@@ -432,7 +434,6 @@ import {
 import { SETTINGS_SEARCH_DEFINITIONS, TOOLBAR_VISIBILITY_ITEMS, createShortcutSettingsSearchDefinitions, resolveSettingsCategory, resolveSettingsSearchEntries, searchSettings, visibleToolbarVisibilityItems, type SettingsCategory, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
-import LocaleFlag from "@/components/icons/LocaleFlag.vue";
 import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   DEFAULT_WEB_DAV_REMOTE_PATH,
@@ -918,7 +919,7 @@ const editDoubleClickStringSelectionMode = ref<EditorSettings["doubleClickString
 const editAutoCloseBrackets = ref(settingsStore.editorSettings.autoCloseBrackets);
 const editRestoreSqlFromSourcePasteEnabled = ref(settingsStore.editorSettings.restoreSqlFromSourcePasteEnabled);
 const editSqlSemanticDiagnosticsMode = ref<SqlSemanticDiagnosticsMode>(settingsStore.editorSettings.sqlSemanticDiagnosticsMode);
-const editSqlSemanticDiagnosticsEnabled = ref(settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled);
+const editSqlDiagnostics = computed(() => sqlDiagnosticsPolicy(editSqlSemanticDiagnosticsMode.value));
 const editConfirmDangerousSqlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution);
 const editBlockDdlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution);
 const editContinueOnErrorOnBatch = ref(settingsStore.editorSettings.continueOnErrorOnBatch);
@@ -941,6 +942,18 @@ const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
+const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
+  dmabuf_disabled: "settings.linuxFloatingFrameUnavailableDmabuf",
+  no_compositing: "settings.linuxFloatingFrameUnavailableNoCompositing",
+  env_disabled: "settings.linuxFloatingFrameUnavailableEnvDisabled",
+  unsupported_session: "settings.linuxFloatingFrameUnavailableUnsupportedSession",
+};
+const linuxFloatingFrameUnavailableHint = computed(() => {
+  if (isWeb || getPlatform() !== "linux") return null;
+  const reason = (window as unknown as { __DBX_LINUX_FLOATING_UNAVAILABLE__?: string }).__DBX_LINUX_FLOATING_UNAVAILABLE__;
+  const key = reason ? LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS[reason] : undefined;
+  return key ? t(key) : null;
+});
 const editShowTrayIcon = ref(settingsStore.desktopSettings.show_tray_icon);
 const editQuitOnClose = ref(settingsStore.desktopSettings.quit_on_close);
 const desktopCloseBehaviorResetPending = ref(false);
@@ -1173,6 +1186,7 @@ const editSidebarObjectInfoMode = ref<SidebarObjectInfoMode>(settingsStore.edito
 const editSidebarAllowHorizontalScroll = ref(settingsStore.editorSettings.sidebarAllowHorizontalScroll);
 const editSidebarShowConnectionEndpoints = ref(settingsStore.editorSettings.sidebarShowConnectionEndpoints);
 const editSidebarShowGroupConnectionCounts = ref(settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
+const editSidebarShowPinnedObjects = ref(settingsStore.editorSettings.sidebarShowPinnedObjects);
 const editSidebarHoverEnabled = ref(settingsStore.editorSettings.sidebarHoverEnabled);
 const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay);
 const editSidebarShowTooltips = ref(settingsStore.editorSettings.sidebarShowTooltips);
@@ -1186,6 +1200,7 @@ const editDamengClientBinDir = ref(settingsStore.editorSettings.damengClientBinD
 const editAutoOpenExportFolder = ref(settingsStore.editorSettings.autoOpenExportFolder);
 const editApplyColumnFormattersOnExport = ref(settingsStore.editorSettings.applyColumnFormattersOnExport);
 const editCsvWithoutBom = ref(settingsStore.editorSettings.csvWithoutBom);
+const editCsvLongIntegerAsText = ref(settingsStore.editorSettings.csvLongIntegerAsText);
 const editCsvQuoteMode = ref<CsvQuoteMode>(settingsStore.editorSettings.csvQuoteMode);
 const editCsvNullMode = ref<CsvNullMode>(settingsStore.editorSettings.csvNullMode);
 const editQueryResultExportFileNameSource = ref<QueryResultExportFileNameSource>(settingsStore.editorSettings.queryResultExportFileNameSource);
@@ -1265,7 +1280,16 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
 
   return "deepLinkConnectionConfirmModeAlwaysDescription";
 });
-const duplicateTabTitleModeDescriptionKey = computed(() => (editDuplicateTabTitleMode.value === "connection" ? "duplicateTabTitleModeConnectionDescription" : "duplicateTabTitleModeOrdinalDescription"));
+const duplicateTabTitleModeDescriptionKey = computed(() => {
+  switch (editDuplicateTabTitleMode.value) {
+    case "connection":
+      return "duplicateTabTitleModeConnectionDescription";
+    case "none":
+      return "duplicateTabTitleModeNoneDescription";
+  }
+
+  return "duplicateTabTitleModeOrdinalDescription";
+});
 const connectionTabTitleFormatDescriptionKey = computed(() => (editConnectionTabTitleFormat.value === "user-at-connection" ? "connectionTabTitleFormatUserAtConnectionDescription" : "connectionTabTitleFormatConnectionDescription"));
 const normalizedEditTableColumnTemplateFields = computed(() => tableColumnTemplateRowsToSettings(editTableColumnTemplateRows.value));
 const presetHiddenCommonColumnNames = computed(() => resolveHiddenCommonColumnNames({ tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value }).join("\n"));
@@ -1604,6 +1628,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll.value,
     sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints.value,
     sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts.value,
+    sidebarShowPinnedObjects: editSidebarShowPinnedObjects.value,
     sidebarHoverEnabled: editSidebarHoverEnabled.value,
     sidebarHoverDelay: editSidebarHoverDelay.value,
     sidebarShowTooltips: editSidebarShowTooltips.value,
@@ -1622,6 +1647,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     autoOpenExportFolder: editAutoOpenExportFolder.value,
     applyColumnFormattersOnExport: editApplyColumnFormattersOnExport.value,
     csvWithoutBom: editCsvWithoutBom.value,
+    csvLongIntegerAsText: editCsvLongIntegerAsText.value,
     csvQuoteMode: editCsvQuoteMode.value,
     csvNullMode: editCsvNullMode.value,
     queryResultExportFileNameSource: editQueryResultExportFileNameSource.value,
@@ -2363,7 +2389,6 @@ function syncEditorSettingsDraftFromStore() {
   editAutoCloseBrackets.value = settingsStore.editorSettings.autoCloseBrackets;
   editRestoreSqlFromSourcePasteEnabled.value = settingsStore.editorSettings.restoreSqlFromSourcePasteEnabled;
   editSqlSemanticDiagnosticsMode.value = settingsStore.editorSettings.sqlSemanticDiagnosticsMode;
-  editSqlSemanticDiagnosticsEnabled.value = settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled;
   editConfirmDangerousSqlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution;
   editBlockDdlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution;
   editContinueOnErrorOnBatch.value = settingsStore.editorSettings.continueOnErrorOnBatch;
@@ -2488,6 +2513,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarAllowHorizontalScroll.value = settingsStore.editorSettings.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = settingsStore.editorSettings.sidebarShowConnectionEndpoints;
   editSidebarShowGroupConnectionCounts.value = settingsStore.editorSettings.sidebarShowGroupConnectionCounts;
+  editSidebarShowPinnedObjects.value = settingsStore.editorSettings.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = settingsStore.editorSettings.sidebarHoverEnabled;
   editSidebarHoverDelay.value = settingsStore.editorSettings.sidebarHoverDelay;
   editSidebarShowTooltips.value = settingsStore.editorSettings.sidebarShowTooltips;
@@ -2501,6 +2527,7 @@ function syncEditorSettingsDraftFromStore() {
   editAutoOpenExportFolder.value = settingsStore.editorSettings.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = settingsStore.editorSettings.applyColumnFormattersOnExport;
   editCsvWithoutBom.value = settingsStore.editorSettings.csvWithoutBom;
+  editCsvLongIntegerAsText.value = settingsStore.editorSettings.csvLongIntegerAsText;
   editCsvQuoteMode.value = settingsStore.editorSettings.csvQuoteMode;
   editCsvNullMode.value = settingsStore.editorSettings.csvNullMode;
   editQueryResultExportFileNameSource.value = settingsStore.editorSettings.queryResultExportFileNameSource;
@@ -2693,6 +2720,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll,
   sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints,
   sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts,
+  sidebarShowPinnedObjects: editSidebarShowPinnedObjects,
   sidebarHoverEnabled: editSidebarHoverEnabled,
   sidebarHoverDelay: editSidebarHoverDelay,
   sidebarShowTooltips: editSidebarShowTooltips,
@@ -2711,6 +2739,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   autoOpenExportFolder: editAutoOpenExportFolder,
   applyColumnFormattersOnExport: editApplyColumnFormattersOnExport,
   csvWithoutBom: editCsvWithoutBom,
+  csvLongIntegerAsText: editCsvLongIntegerAsText,
   csvQuoteMode: editCsvQuoteMode,
   csvNullMode: editCsvNullMode,
   queryResultExportFileNameSource: editQueryResultExportFileNameSource,
@@ -2768,9 +2797,6 @@ function applyEditorSettingsKeysToRefs(draft: EditorSettingsDraft, keys: readonl
     sqlVariableSyntaxOverrides: (value) => normalizeSqlVariableSyntaxOverrides(value as EditorSettings["sqlVariableSyntaxOverrides"]),
     backgroundImage: (value) => cloneBackgroundImageDraft(value as BackgroundImageSettings),
   });
-  if (keys.includes("sqlSemanticDiagnosticsMode")) {
-    editSqlSemanticDiagnosticsEnabled.value = editSqlSemanticDiagnosticsMode.value !== "disabled";
-  }
 }
 // Sync from store when dialog opens
 watch(
@@ -3283,7 +3309,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editAutoCloseBrackets.value = DEFAULT_EDITOR_SETTINGS.autoCloseBrackets;
     editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
     editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
-    editSqlSemanticDiagnosticsEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsEnabled;
     editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
     editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
     editContinueOnErrorOnBatch.value = DEFAULT_EDITOR_SETTINGS.continueOnErrorOnBatch;
@@ -3368,6 +3393,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
     editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
     editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+    editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
     editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
     editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
@@ -3444,6 +3470,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
     editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
     editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
+    editCsvLongIntegerAsText.value = DEFAULT_EDITOR_SETTINGS.csvLongIntegerAsText;
     editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
     editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
     editQueryResultExportFileNameSource.value = DEFAULT_EDITOR_SETTINGS.queryResultExportFileNameSource;
@@ -3527,7 +3554,6 @@ function resetAllDefaults() {
   editAutoCloseBrackets.value = DEFAULT_EDITOR_SETTINGS.autoCloseBrackets;
   editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
   editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
-  editSqlSemanticDiagnosticsEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsEnabled;
   editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
   editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
   editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
@@ -3643,6 +3669,7 @@ function resetAllDefaults() {
   editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
   editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+  editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
   editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
   editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
@@ -3661,6 +3688,7 @@ function resetAllDefaults() {
   editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
   editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
+  editCsvLongIntegerAsText.value = DEFAULT_EDITOR_SETTINGS.csvLongIntegerAsText;
   editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
   editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
   editQueryResultExportFileNameSource.value = DEFAULT_EDITOR_SETTINGS.queryResultExportFileNameSource;
@@ -3843,8 +3871,7 @@ function onTableHoverLookupModeChange(v: any) {
 }
 
 function onSqlSemanticDiagnosticsEnabledChange(value: boolean) {
-  editSqlSemanticDiagnosticsEnabled.value = value;
-  editSqlSemanticDiagnosticsMode.value = value ? "enabled" : "disabled";
+  editSqlSemanticDiagnosticsMode.value = sqlDiagnosticsModeForSwitch(value);
 }
 
 function onConfirmDangerousSqlExecutionChange(value: boolean) {
@@ -4809,8 +4836,13 @@ function importedDesktopKeysTouchDraft(desktop: Partial<TransferableDesktopSetti
   return false;
 }
 
-function clearDebugLogs() {
-  clearStoredDebugLogs();
+async function clearDebugLogs() {
+  try {
+    await clearStoredDebugLogs();
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 5000);
+    return;
+  }
   debugLogCopied.value = false;
   debugLogDownloaded.value = false;
 }
@@ -7813,7 +7845,7 @@ const aiEditCliEnvRows = computed(() => {
 watch(aiIsCliProvider, (isCliProvider) => {
   if (isCliProvider) void ensureCliMcpStatus();
 });
-const aiRequiresApiKey = computed(() => selectedAiProviderPreset.value.requiresApiKey);
+const aiRequiresApiKey = computed(() => getAiConfigRequiresApiKey(aiEditProvider.value, aiEditEndpoint.value));
 const aiUsesConfigurableAnthropicAuth = computed(() => aiEditProvider.value === "claude" || aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiUsesCompatibleAnthropicApi = computed(() => aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiSupportsAuthMethod = computed(() => aiUsesConfigurableAnthropicAuth.value);
@@ -8187,6 +8219,10 @@ async function aiSaveConfig() {
     toast(aiHeadersValidationError.value, 3000);
     return;
   }
+  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    toast(t("ai.apiKeyRequired"), 3000);
+    return;
+  }
 
   const editConfig = currentAiEditConfig();
   const config: AiConfigItem = {
@@ -8550,11 +8586,11 @@ let previewRunHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 let buildPreviewRunGutterExtension: () => import("@codemirror/state").Extension = () => [];
 
 function currentPreviewSql(): string {
-  return editSqlSemanticDiagnosticsEnabled.value ? previewSqlWithSyntaxError : previewSqlNormal;
+  return editSqlDiagnostics.value.full ? previewSqlWithSyntaxError : previewSqlNormal;
 }
 
 function previewDiagnosticsForSql(sql: string): PreviewSqlDiagnostic[] {
-  if (!editSqlSemanticDiagnosticsEnabled.value) return [];
+  if (!editSqlDiagnostics.value.full) return [];
   const from = sql.indexOf("FOM");
   return from >= 0 ? [{ from, to: from + 3, message: "Syntax error: expected FROM" }] : [];
 }
@@ -8668,7 +8704,7 @@ watch(
     const currentPreviewStatementFrameComp = currentStatementFrameComp;
     const currentEditorViewModule = editorViewModule;
 
-    const themeExt = await loadEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
+    const themeExt = await loadSqlEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
     if (
       previewView.value !== currentPreviewView ||
       fontThemeComp !== currentFontThemeComp ||
@@ -8696,7 +8732,7 @@ watch(
 
 watch([editFontFamily, editFontSize, editSqlLineHeight], () => previewView.value?.requestMeasure(), { flush: "post" });
 
-watch(editSqlSemanticDiagnosticsEnabled, () => {
+watch(editSqlSemanticDiagnosticsMode, () => {
   updatePreviewSqlDiagnostics();
 });
 
@@ -8773,7 +8809,7 @@ watch(previewRef, async (el) => {
   previewSqlDiagnostics = previewDiagnosticsForSql(currentPreviewSql());
 
   const ss = previewSettings.value;
-  const themeExt = await loadEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
+  const themeExt = await loadSqlEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
   if (!previewInitialized || previewRef.value !== previewHost) return;
   const previewBasicSetup = (basicSetup as readonly import("@codemirror/state").Extension[]).slice(2);
   const diagnosticTheme = EditorView.baseTheme({
@@ -8938,7 +8974,7 @@ onUnmounted(() => {
               <div class="settings-editor-live-preview-surface rounded-md border max-w-full" :class="editTheme === 'vscode-light' || editTheme === 'duotone-light' || editTheme === 'xcode' ? 'border-border' : 'border-border/50'">
                 <div ref="previewRef" :style="{ minWidth: '100%', ...previewFontStyle }" />
               </div>
-              <p v-if="editSqlSemanticDiagnosticsEnabled" class="text-xs text-muted-foreground">
+              <p v-if="editSqlDiagnostics.full" class="text-xs text-muted-foreground">
                 {{ t("settings.previewSyntaxErrorHint") }}
               </p>
             </div>
@@ -9105,7 +9141,7 @@ onUnmounted(() => {
                       {{ t("settings.sqlSemanticDiagnosticsEnabledDescription") }}
                     </HelpTooltip>
                   </div>
-                  <Switch id="editor-sql-semantic-diagnostics" :model-value="editSqlSemanticDiagnosticsEnabled" size="sm" @update:model-value="onSqlSemanticDiagnosticsEnabledChange" />
+                  <Switch id="editor-sql-semantic-diagnostics" :model-value="editSqlDiagnostics.active" size="sm" @update:model-value="onSqlSemanticDiagnosticsEnabledChange" />
                 </div>
 
                 <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
@@ -9947,20 +9983,14 @@ onUnmounted(() => {
                     <Label class="whitespace-normal leading-tight">{{ t("settings.languageTitle") }}</Label>
                   </div>
                   <Select :model-value="currentLocale()" @update:model-value="onLocaleChange" @update:open="onLocaleOpenChange">
-                    <SelectTrigger class="h-8 w-full gap-0.5 px-0.5" :aria-label="t('settings.languageTitle')">
+                    <SelectTrigger class="h-8 w-full gap-1" :aria-label="t('settings.languageTitle')">
                       <SelectValue>
-                        <span v-if="selectedLocaleOption" class="flex min-w-0 items-center gap-0.5">
-                          <LocaleFlag :option="selectedLocaleOption" />
-                          <span class="truncate">{{ selectedLocaleOption.label }}</span>
-                        </span>
+                        <span v-if="selectedLocaleOption" class="truncate">{{ selectedLocaleOption.label }}</span>
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent class="w-[150px]" @pointerleave="restoreLocaleOptionPreview">
                       <SelectItem v-for="locale in LOCALE_OPTIONS" :key="locale.value" :value="locale.value" :text-value="locale.label" @pointerenter="scheduleLocaleOptionPreview(locale.value)" @focus="previewLocaleOption(locale.value)">
-                        <div class="flex items-center gap-1">
-                          <LocaleFlag :option="locale" />
-                          <span>{{ locale.label }}</span>
-                        </div>
+                        {{ locale.label }}
                       </SelectItem>
                     </SelectContent>
                   </Select>
@@ -10367,6 +10397,9 @@ onUnmounted(() => {
                 <div class="space-y-1">
                   <Label for="linux-floating-frame">{{ t("settings.linuxFloatingFrame") }}</Label>
                   <p class="text-xs text-muted-foreground">{{ t("settings.linuxFloatingFrameDescription") }}</p>
+                  <p v-if="linuxFloatingFrameUnavailableHint" role="status" aria-live="polite" class="border-l-2 border-amber-500 pl-2 text-xs text-amber-700 dark:text-amber-300">
+                    {{ linuxFloatingFrameUnavailableHint }}
+                  </p>
                 </div>
                 <Switch id="linux-floating-frame" v-model="editLinuxFloatingFrameEnabled" />
               </div>
@@ -10866,6 +10899,15 @@ onUnmounted(() => {
                 </div>
                 <Switch id="sidebar-pin-default-database" v-model="editSidebarPinDefaultDatabase" />
               </div>
+              <div data-settings-search-id="sidebar-show-pinned-objects" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-show-pinned-objects')]">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-show-pinned-objects">{{ t("settings.sidebarShowPinnedObjects") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarShowPinnedObjects')">
+                    {{ t("settings.sidebarShowPinnedObjectsDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-show-pinned-objects" v-model="editSidebarShowPinnedObjects" />
+              </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
                   <Label for="open-tabs-restore-mode">{{ t("settings.openTabsRestoreMode") }}</Label>
@@ -11003,6 +11045,7 @@ onUnmounted(() => {
                   <SelectContent>
                     <SelectItem value="ordinal">{{ t("settings.duplicateTabTitleModeOrdinal") }}</SelectItem>
                     <SelectItem value="connection">{{ t("settings.duplicateTabTitleModeConnection") }}</SelectItem>
+                    <SelectItem value="none">{{ t("settings.duplicateTabTitleModeNone") }}</SelectItem>
                   </SelectContent>
                 </Select>
                 <p class="text-xs text-muted-foreground">
@@ -12170,6 +12213,13 @@ onUnmounted(() => {
                 <div class="flex items-center justify-between gap-4">
                   <Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label>
                   <Switch id="csv-without-bom" v-model="editCsvWithoutBom" />
+                </div>
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0 space-y-0.5">
+                    <Label for="csv-long-integer-as-text">{{ t("settings.csvLongIntegerAsText") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.csvLongIntegerAsTextDescription") }}</p>
+                  </div>
+                  <Switch id="csv-long-integer-as-text" v-model="editCsvLongIntegerAsText" />
                 </div>
                 <div class="flex items-start justify-between gap-4">
                   <div class="min-w-0 space-y-0.5">

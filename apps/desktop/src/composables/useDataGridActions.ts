@@ -1,3 +1,4 @@
+import { captureLocalResultSort, clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -390,6 +391,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       };
       try {
         reconcileOracleTableType(tab);
+        const whereChanged = (whereInput?.trim() ?? "") !== (tab.whereInput?.trim() ?? "");
         tab.whereInput = whereInput ?? "";
         queryStore.clearInvalidDataTabSort(tab.id);
         const realColumnNames = tab.tableMeta?.columns.map((column) => column.name) ?? [];
@@ -502,10 +504,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             tab.resultSortDirection = undefined;
             tab.resultSortMode = undefined;
             tab.resultSortedSql = undefined;
-            tab.resultLocalSortOriginalRows = undefined;
-            tab.resultLocalSortOriginalLargeValueCells = undefined;
-            tab.resultLocalSortOriginalMongoDocuments = undefined;
-            tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+            clearLegacySortBaseline(tab);
           }
           if (intent === "refresh" && !lifecycleStale) {
             void refreshDataTabTableMeta(tab, { force: false, trace: { traceId, elapsed } })
@@ -559,7 +558,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           const executeOptions = {
             pagination: { limit: pageLimit, offset: pageOffset },
             preserveResultDuringExecution: true,
-            ...(tab.resultSortMode === "local" && !orderBy?.trim() ? { reapplyLocalSort: true } : {}),
+            reapplyLocalSort: !whereChanged && !orderBy?.trim() ? captureLocalResultSort(tab) : undefined,
           };
           // 不带定位器的加载保持原执行路径；只有定位器加载才走降级包装（#12647）。
           if (nextSql.includes("__DBX_ROWID")) {
@@ -636,7 +635,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         resultBaseSql: sql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
-        ...(tab.resultSortMode === "local" ? { reapplyLocalSort: true } : {}),
+        reapplyLocalSort: captureLocalResultSort(tab),
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
       return;
@@ -686,7 +685,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           pagination: { offset: pageOffset, limit, sessionId: pageSessionId, clientSessionId: pageSessionId ? tab.resultClientSessionId : undefined },
           ...(queryResultMaxRowsOverride !== undefined ? { queryResultMaxRowsOverride } : {}),
           ...appendOptions,
-          ...(tab.resultSortMode === "local" ? { reapplyLocalSort: true } : {}),
+          reapplyLocalSort: captureLocalResultSort(tab),
           preserveResultDuringExecution: true,
           preserveTotalRowCountDuringExecution: true,
           replaceActiveResultInGroup: true,
@@ -768,6 +767,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     }
 
     if (!tableMetaForDataTab(tab)) return;
+    const whereChanged = (whereInput?.trim() ?? "") !== (tab.whereInput?.trim() ?? "");
     tab.whereInput = whereInput ?? "";
     const resolvedOrderBy = orderBy ?? combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput);
     const sql = await buildTableSql(tab, {
@@ -790,7 +790,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const reloadOptions = {
       pagination: { offset, limit, sessionId, clientSessionId: sessionId ? tab.resultClientSessionId : undefined },
       ...appendOptions,
-      ...(tab.resultSortMode === "local" ? { reapplyLocalSort: !resolvedOrderBy?.trim() } : {}),
+      reapplyLocalSort: !whereChanged && !resolvedOrderBy?.trim() ? captureLocalResultSort(tab) : undefined,
       preserveResultDuringExecution: true,
       preserveTotalRowCountDuringExecution: true,
     };

@@ -105,15 +105,36 @@ function appendHint(message: string, hint: string): string {
   return message.includes(hint) ? message : `${message}\n\n${hint}`;
 }
 
+const AGENT_STARTUP_TRUST_DIR_PATTERN = /\r?\nDBX_AGENT_STARTUP_TRUST_DIR:([^\r\n]*)\r?\n?$/;
+
+/**
+ * The backend tags agent startup failures that security software may cause with
+ * the agent store directory. Strip the internal marker and let the caller render
+ * a localized trust-list hint next to the original error.
+ */
+export function takeAgentStartupTrustDirHint(message: string): { message: string; agentDir: string | null } {
+  const match = message.match(AGENT_STARTUP_TRUST_DIR_PATTERN);
+  if (!match) return { message, agentDir: null };
+  const withoutMarker = message.slice(0, match.index).replace(/\r?\n$/, "");
+  const agentDir = match[1].trim();
+  return { message: withoutMarker, agentDir: agentDir || null };
+}
+
+function appendAgentStartupTrustDirHint(message: string, agentDir: string | null, t: Translate): string {
+  return agentDir ? appendHint(message, t("connection.agentStartupTrustDirHint", { dir: agentDir })) : message;
+}
+
 /**
  * Advice to add to a failed connection's message: driver-specific hints first,
  * then one line naming the route the attempt actually took.
  */
 export function appendConnectionErrorHints(config: ConnectionConfig | undefined, message: string, t: Translate): string {
-  if (!config) return message;
-  let result = appendDriverErrorHints(config, message, t);
-  if (config.db_type === "mysql" && config.driver_profile === "oceanbase" && /\bERROR (?:1045\b|\d{5} \(1045\))/i.test(message)) {
-    const account = /access denied for user '([^']+)'\s*@\s*'/i.exec(message)?.[1];
+  const startupHint = takeAgentStartupTrustDirHint(message);
+  const original = startupHint.message;
+  if (!config) return appendAgentStartupTrustDirHint(original, startupHint.agentDir, t);
+  let result = appendAgentStartupTrustDirHint(appendDriverErrorHints(config, original, t), startupHint.agentDir, t);
+  if (config.db_type === "mysql" && config.driver_profile === "oceanbase" && /\bERROR (?:1045\b|\d{5} \(1045\))/i.test(original)) {
+    const account = /access denied for user '([^']+)'\s*@\s*'/i.exec(original)?.[1];
     if (account && config.username.startsWith(`${account}@`) && config.username.length > account.length + 1) {
       // The server may display only the account, without the OceanBase routing suffix.
       result = appendHint(result, t("connection.oceanbaseLoginUsernameHint", { username: config.username }));

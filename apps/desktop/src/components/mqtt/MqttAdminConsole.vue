@@ -68,6 +68,7 @@ const brokerInfo = ref<MqttBrokerInfo | null>(null);
 const savedTopics = ref<MqttSavedTopic[]>([]);
 const subscribedTopics = ref<[string, string][]>([]);
 const messages = ref<MqttMessage[]>([]);
+const unfilteredMessageTopics = ref<string[]>([]);
 const collapsedMessageKeys = ref<Set<string>>(new Set());
 const noLocalSubscribe = ref(false);
 const initialTopic = restoredUiState.selectedTopic ?? props.initialTopic;
@@ -218,7 +219,7 @@ const filteredMessages = computed(() => {
 });
 
 const messageTopicOptions = computed(() => {
-  const topics = new Set([...subscribedTopics.value.map(([topic]) => topic), ...selectedMessageTopics.value]);
+  const topics = new Set([...subscribedTopics.value.map(([topic]) => topic), ...selectedMessageTopics.value, ...unfilteredMessageTopics.value, ...messages.value.map((message) => message.topic)]);
   const aliases = new Map(savedTopics.value.filter((config) => config.alias).map((config) => [config.topic, config.alias]));
   return [
     { value: "", label: t("connection.mqttAllMessages"), role: "menuitemradio" as const },
@@ -242,6 +243,13 @@ function getMessagesForTopics(topics: string[]) {
   return mqttGetMessages(props.connectionId, topics.length > 1 ? topics : topics[0], MQTT_MESSAGE_HISTORY_LIMIT) as Promise<MqttMessage[]>;
 }
 
+function updateMessages(nextMessages: MqttMessage[], topicFiltered: boolean) {
+  messages.value = nextMessages;
+  if (!topicFiltered) {
+    unfilteredMessageTopics.value = [...new Set(nextMessages.map((message) => message.topic))];
+  }
+}
+
 async function refreshData() {
   const revision = ++refreshRevision;
   const topics = selectedMessageTopics.value;
@@ -258,7 +266,7 @@ async function refreshData() {
     const normalizedSavedTopics = configs.map((config) => ({ ...config, enabled: config.enabled !== false, noLocal: config.noLocal === true }));
     savedTopics.value = normalizedSavedTopics;
     connectionStore?.syncMqttSavedTopics(props.connectionId, normalizedSavedTopics);
-    messages.value = msgs;
+    updateMessages(msgs, topics.length > 0);
     error.value = null;
     void nextTick(() => {
       if (messageListRef.value) messageListRef.value.scrollTop = 0;
@@ -460,7 +468,7 @@ function togglePublishPanel() {
 async function handleClearMessages() {
   try {
     await mqttClearMessages(props.connectionId);
-    messages.value = [];
+    updateMessages([], false);
     collapsedMessageKeys.value = new Set();
   } catch (e) {
     error.value = String(e);
@@ -479,7 +487,12 @@ async function deleteMessage(msg: MqttMessagePreview) {
   try {
     await mqttDeleteMessage(props.connectionId, msg);
     const index = messagePreviews.value.findIndex((candidate) => candidate.previewKey === msg.previewKey);
-    if (index !== -1) messages.value.splice(index, 1);
+    if (index !== -1) {
+      updateMessages(
+        messages.value.filter((_, messageIndex) => messageIndex !== index),
+        selectedMessageTopics.value.length > 0,
+      );
+    }
     const nextCollapsedMessageKeys = new Set(collapsedMessageKeys.value);
     nextCollapsedMessageKeys.delete(msg.previewKey);
     collapsedMessageKeys.value = nextCollapsedMessageKeys;
@@ -520,7 +533,9 @@ function startPolling() {
       }
       if (!messagesPaused.value) {
         const nextMessages = await getMessagesForTopics(topics);
-        if (revision === refreshRevision && !messagesPaused.value && selectedMessageTopics.value === topics) messages.value = nextMessages;
+        if (revision === refreshRevision && !messagesPaused.value && selectedMessageTopics.value === topics) {
+          updateMessages(nextMessages, topics.length > 0);
+        }
       }
     } catch {
       /* ignore polling errors */

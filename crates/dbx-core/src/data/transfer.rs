@@ -12512,7 +12512,7 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
             if filters.is_empty() {
                 "FALSE".to_string()
             } else {
-                filters.join(" OR ")
+                format!("({})", filters.join(" OR "))
             }
         }
     }
@@ -12544,7 +12544,7 @@ fn postgres_transfer_routine_scope_filter(request: &TransferRequest, has_prokind
             if filters.is_empty() {
                 "FALSE".to_string()
             } else {
-                filters.join(" OR ")
+                format!("({})", filters.join(" OR "))
             }
         }
     }
@@ -12954,6 +12954,8 @@ fn postgres_transfer_grant_statements_sql(
     let routine_filter = postgres_transfer_routine_scope_filter(request, has_prokind);
     let schema_scope_filter = if request.object_selection_mode().is_legacy_unspecified() { "TRUE" } else { "FALSE" };
     let target_schema_literal = quote_string_literal(target_schema);
+    // WITH GRANT OPTION applies to every privilege in one statement. Keep grantable
+    // and non-grantable privileges separate even for the same object and role.
     let schema_grant_expr = if has_format_function {
         format!(
             "format( \
@@ -12961,7 +12963,7 @@ fn postgres_transfer_grant_statements_sql(
                  string_agg(a.privilege_type, ', ' ORDER BY a.privilege_type), \
                  {target_schema_literal}, \
                  CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(grantee.rolname) END, \
-                 CASE WHEN bool_or(a.is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END \
+                 CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
              )"
         )
     } else {
@@ -12969,7 +12971,7 @@ fn postgres_transfer_grant_statements_sql(
             "'GRANT ' || string_agg(a.privilege_type, ', ' ORDER BY a.privilege_type) \
                  || ' ON SCHEMA ' || quote_ident({target_schema_literal}) \
                  || ' TO ' || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(grantee.rolname) END \
-                 || CASE WHEN bool_or(a.is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END"
+                 || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
         )
     };
     let relation_grant_expr = if has_format_function {
@@ -12980,7 +12982,7 @@ fn postgres_transfer_grant_statements_sql(
                  CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, \
                  {target_schema_literal}, relname, \
                  CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
-                 CASE WHEN bool_or(is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END \
+                 CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
              )"
         )
     } else {
@@ -12989,7 +12991,7 @@ fn postgres_transfer_grant_statements_sql(
                  || ' ON ' || CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END \
                  || ' ' || quote_ident({target_schema_literal}) || '.' || quote_ident(relname) \
                  || ' TO ' || CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END \
-                 || CASE WHEN bool_or(is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END"
+                 || CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
         )
     };
     let routine_grant_expr = if has_format_function {
@@ -13000,7 +13002,7 @@ fn postgres_transfer_grant_statements_sql(
                  routine_kind, \
                  {target_schema_literal}, proname, identity_args, \
                  CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
-                 CASE WHEN bool_or(is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END \
+                 CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
              )"
         )
     } else {
@@ -13008,7 +13010,7 @@ fn postgres_transfer_grant_statements_sql(
             "'GRANT ' || string_agg(privilege_type, ', ' ORDER BY privilege_type) \
                  || ' ON ' || routine_kind || ' ' || quote_ident({target_schema_literal}) || '.' || quote_ident(proname) \
                  || '(' || identity_args || ') TO ' || CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END \
-                 || CASE WHEN bool_or(is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END"
+                 || CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
         )
     };
     format!(
@@ -13020,7 +13022,7 @@ fn postgres_transfer_grant_statements_sql(
                  WHERE n.nspname = {source_schema} AND {schema_scope_filter} \
              ) a \
              LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee \
-             GROUP BY a.grantee, grantee.rolname \
+             GROUP BY a.grantee, grantee.rolname, a.is_grantable \
          ), \
          relation_grants AS ( \
              SELECT {relation_grant_expr} AS stmt \
@@ -13034,7 +13036,7 @@ fn postgres_transfer_grant_statements_sql(
                  ) a \
                  LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee \
              ) rels \
-             GROUP BY relname, relkind, grantee, rolname \
+             GROUP BY relname, relkind, grantee, rolname, is_grantable \
          ), \
          routine_grants AS ( \
              SELECT {routine_grant_expr} AS stmt \
@@ -13050,7 +13052,7 @@ fn postgres_transfer_grant_statements_sql(
                  ) a \
                  LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee \
              ) routines \
-             GROUP BY proname, routine_kind, identity_args, grantee, rolname \
+             GROUP BY proname, routine_kind, identity_args, grantee, rolname, is_grantable \
          ) \
          SELECT stmt FROM ( \
              SELECT stmt FROM schema_grants \
@@ -20062,6 +20064,50 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(explicit.contains("c.relkind = 'v' AND c.relname IN ('v_orders')"));
             assert!(explicit.contains("p.prokind = 'f' AND p.proname IN ('f_orders')"));
             assert!(explicit.contains("n.nspname = 'public' AND FALSE"));
+        }
+
+        #[test]
+        fn postgres_transfer_grants_keep_mixed_grant_options_separate() {
+            let mut request = super::test_transfer_request(vec!["items"]);
+            request.objects = None;
+            for modern in [false, true] {
+                let grants = postgres_transfer_grant_statements_sql("public", "archive", &request, modern, modern);
+                assert!(grants.contains("GROUP BY a.grantee, grantee.rolname, a.is_grantable"));
+                assert!(grants.contains("GROUP BY relname, relkind, grantee, rolname, is_grantable"));
+                assert!(
+                    grants.contains("GROUP BY proname, routine_kind, identity_args, grantee, rolname, is_grantable")
+                );
+                assert!(grants.contains("CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION'"));
+                assert_eq!(grants.matches("CASE WHEN is_grantable THEN ' WITH GRANT OPTION'").count(), 2);
+                assert!(!grants.contains("bool_or("));
+            }
+        }
+
+        #[test]
+        fn postgres_transfer_owners_and_grants_scope_all_selected_kinds_to_source_schema() {
+            let mut request = super::test_transfer_request(vec!["items"]);
+            request.objects = Some(vec![
+                TransferObjectSelection { object_type: TransferObjectKind::View, names: vec!["v_orders".into()] },
+                TransferObjectSelection { object_type: TransferObjectKind::Function, names: vec!["f_orders".into()] },
+                TransferObjectSelection { object_type: TransferObjectKind::Procedure, names: vec!["p_orders".into()] },
+            ]);
+            for modern in [false, true] {
+                for sql in [
+                    postgres_transfer_ownership_statements_sql("src", "dst", &request, modern, modern, &[]),
+                    postgres_transfer_grant_statements_sql("src", "dst", &request, modern, modern),
+                ] {
+                    assert!(sql.contains(
+                        "n.nspname = 'src' AND ((c.relkind IN ('r','p','f') AND c.relname IN ('items')) OR (c.relkind = 'v' AND c.relname IN ('v_orders')))"
+                    ));
+                    if modern {
+                        assert!(sql.contains(
+                            "n.nspname = 'src' AND ((p.prokind = 'f' AND p.proname IN ('f_orders')) OR (p.prokind = 'p' AND p.proname IN ('p_orders')))"
+                        ));
+                    } else {
+                        assert!(!sql.contains("p_orders"));
+                    }
+                }
+            }
         }
 
         #[test]

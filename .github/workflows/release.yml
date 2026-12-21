@@ -46,6 +46,16 @@ jobs:
           echo "Agent-created draft release was not ready for ${RELEASE_TAG}." >&2
           exit 1
 
+  kylin-beta:
+    # Upload to the same draft as the desktop matrix. Stable packages are
+    # rebuilt by Publish Packages, including for plain version tags.
+    needs: release-ready
+    if: contains(inputs.release_tag || github.ref_name, '-beta.')
+    uses: ./.github/workflows/kylin-compat.yml
+    with:
+      release_tag: ${{ inputs.release_tag || github.ref_name }}
+      source_ref: ${{ inputs.release_tag || github.ref }}
+
   nix-packaging:
     runs-on: ubuntu-22.04
     continue-on-error: true

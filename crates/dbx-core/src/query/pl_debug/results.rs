@@ -4,6 +4,10 @@ use std::collections::BTreeMap;
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PAGE: usize = 65536;
+const MAX_CURSOR_ROWS: usize = 1_000;
+const MAX_CURSOR_COLUMNS: usize = 64;
+const MAX_ROWS_PAGE: usize = 100;
+const MAX_ROWS_PAGE_BYTES: usize = 64 * 1024;
 type Key = (u64, String, String);
 
 #[derive(Default)]
@@ -11,6 +15,7 @@ pub(super) struct RetainedResults {
     entries: BTreeMap<Key, RetainedResult>,
     collections: BTreeMap<u64, String>,
     used: usize,
+    discarded_through: u64,
 }
 
 struct RetainedResult {
@@ -52,6 +57,9 @@ fn units(value: &Value, encoding: &str) -> Result<Vec<u16>, String> {
 }
 
 fn page_cost(page: &Value) -> usize {
+    if page.get("rows").is_some() {
+        return page.to_string().len();
+    }
     page["data"].as_str().map_or(0, str::len)
         + json!({"offset":page["offset"],"nextOffset":page["nextOffset"],"eof":page["eof"]}).to_string().len()
 }
@@ -86,6 +94,14 @@ impl RetainedResult {
 }
 
 impl RetainedResults {
+    pub(super) fn discarded(&self, generation: u64) -> bool {
+        generation <= self.discarded_through
+    }
+
+    pub(super) fn discard_through(&mut self, generation: u64) {
+        *self = Self { discarded_through: generation, ..Self::default() };
+    }
+
     pub(super) fn manifest(&mut self, generation: u64, value: &Value) -> Result<(), String> {
         let state = value["collectionState"]
             .as_str()
@@ -97,11 +113,23 @@ impl RetainedResults {
         for row in rows {
             let key = (generation, identity(row, "generation")?, identity(row, "resultId")?);
             let length = number(row, "length")?;
-            let encoding = row["encoding"].as_str().ok_or("Missing retained result encoding")?;
-            let unit = match encoding {
-                "utf16" => "utf16",
-                "base64" => "bytes",
-                _ => return Err("Unknown retained result encoding".into()),
+            let unit = if row["kind"] == "rows" {
+                let columns = row["columns"].as_array().ok_or("Missing retained result columns")?;
+                if length > MAX_CURSOR_ROWS
+                    || columns.is_empty()
+                    || columns.len() > MAX_CURSOR_COLUMNS
+                    || columns.iter().any(|column| column["name"].as_str().is_none())
+                    || row.get("encoding").is_some()
+                {
+                    return Err("Invalid retained cursor result manifest".into());
+                }
+                "rows"
+            } else {
+                match row["encoding"].as_str().ok_or("Missing retained result encoding")? {
+                    "utf16" => "utf16",
+                    "base64" => "bytes",
+                    _ => return Err("Unknown retained result encoding".into()),
+                }
             };
             let complete = row["complete"].as_bool().ok_or("Missing retained result completeness")?;
             let truncated = row["truncated"].as_bool().ok_or("Missing retained result truncation")?;
@@ -195,30 +223,58 @@ impl RetainedResults {
         {
             return Err("Contradictory retained result page".into());
         }
-        let encoding = entry.manifest["encoding"].as_str().unwrap();
-        let incoming = units(page, encoding)?;
-        if incoming.len() != end - offset {
-            return Err("Retained result page length mismatch".into());
-        }
-        for (&start, previous) in &entry.pages {
-            let previous_end = number(previous, "nextOffset")?;
-            let first = start.max(offset);
-            let last = previous_end.min(end);
-            if first < last
-                && units(previous, encoding)?[first - start..last - start] != incoming[first - offset..last - offset]
+        let stored = if entry.manifest["kind"] == "rows" {
+            let incoming = page["rows"].as_array().ok_or("Missing retained result rows")?;
+            let columns = entry.manifest["columns"].as_array().unwrap().len();
+            if limit > MAX_ROWS_PAGE
+                || incoming.len() != end - offset
+                || page["rows"].to_string().len() > MAX_ROWS_PAGE_BYTES
+                || incoming.iter().any(|row| {
+                    row.as_array().is_none_or(|cells| {
+                        cells.len() != columns || cells.iter().any(|cell| cell["state"].as_str().is_none())
+                    })
+                })
             {
-                return Err("Retained result pages disagree".into());
+                return Err("Invalid retained cursor result page".into());
             }
-        }
+            for (&start, previous) in &entry.pages {
+                let first = start.max(offset);
+                let last = number(previous, "nextOffset")?.min(end);
+                if first < last
+                    && previous["rows"].as_array().unwrap()[first - start..last - start]
+                        != incoming[first - offset..last - offset]
+                {
+                    return Err("Retained result pages disagree".into());
+                }
+            }
+            json!({"offset":offset,"nextOffset":end,"eof":end==length,"rows":page["rows"]})
+        } else {
+            let encoding = entry.manifest["encoding"].as_str().unwrap();
+            let incoming = units(page, encoding)?;
+            if incoming.len() != end - offset {
+                return Err("Retained result page length mismatch".into());
+            }
+            for (&start, previous) in &entry.pages {
+                let first = start.max(offset);
+                let last = number(previous, "nextOffset")?.min(end);
+                if first < last
+                    && units(previous, encoding)?[first - start..last - start]
+                        != incoming[first - offset..last - offset]
+                {
+                    return Err("Retained result pages disagree".into());
+                }
+            }
+            json!({"offset":offset,"nextOffset":end,"eof":end==length,"data":page["data"]})
+        };
         if entry.pages.get(&offset).is_some_and(|previous| previous["nextOffset"].as_u64().unwrap() as usize >= end) {
             return Ok(());
         }
         let old = entry.pages.get(&offset).map_or(0, page_cost);
-        let cost = page_cost(page);
+        let cost = page_cost(&stored);
         if cost > MAX_BYTES - self.used + old {
             return Err("Retained debugger result budget exceeded".into());
         }
-        entry.pages.insert(offset, json!({"offset":offset,"nextOffset":end,"eof":end==length,"data":page["data"]}));
+        entry.pages.insert(offset, stored);
         self.used = self.used - old + cost;
         Ok(())
     }
@@ -231,15 +287,22 @@ impl RetainedResults {
         let offset = number(params, "offset")?;
         let limit = number(params, "limit")?;
         let length = number(&entry.manifest, "length")?;
-        if offset > length || limit == 0 || limit > MAX_PAGE {
+        let is_rows = entry.manifest["kind"] == "rows";
+        if offset > length || limit == 0 || limit > if is_rows { MAX_ROWS_PAGE } else { MAX_PAGE } {
             return Err("Invalid retained result page bounds".into());
         }
         let mut result = entry.manifest.clone();
         if offset == length {
-            result
-                .as_object_mut()
+            result.as_object_mut().unwrap().extend(
+                if is_rows {
+                    json!({"offset":offset,"nextOffset":offset,"eof":true,"rows":[]})
+                } else {
+                    json!({"offset":offset,"nextOffset":offset,"eof":true,"data":""})
+                }
+                .as_object()
                 .unwrap()
-                .extend(json!({"offset":offset,"nextOffset":offset,"eof":true,"data":""}).as_object().unwrap().clone());
+                .clone(),
+            );
             return Ok(Some(result));
         }
         let Some((&start, page)) =
@@ -248,12 +311,16 @@ impl RetainedResults {
             return Ok(None);
         };
         let previous_end = number(page, "nextOffset")?;
-        if previous_end <= offset {
-            return Ok(None);
+        let mut end = previous_end.min(offset.saturating_add(limit));
+        if is_rows {
+            let rows = &page["rows"].as_array().unwrap()[offset - start..end - start];
+            result.as_object_mut().unwrap().extend(
+                json!({"offset":offset,"nextOffset":end,"eof":end==length,"rows":rows}).as_object().unwrap().clone(),
+            );
+            return Ok(Some(result));
         }
         let encoding = entry.manifest["encoding"].as_str().unwrap();
         let data = units(page, encoding)?;
-        let mut end = previous_end.min(offset.saturating_add(limit));
         if encoding == "utf16" && end < previous_end && (0xD800..=0xDBFF).contains(&data[end - start - 1]) {
             end -= 1;
         }
@@ -275,9 +342,18 @@ impl RetainedResults {
     fn next_missing(&self, generation: u64) -> Option<Value> {
         self.entries.iter().filter(|(key, _)| key.0 == generation).find_map(|(key, entry)| {
             let offset = entry.missing();
+            let limit = if entry.manifest["kind"] == "rows" { MAX_ROWS_PAGE } else { MAX_PAGE };
             (offset < entry.manifest["length"].as_u64().unwrap() as usize)
-                .then(|| json!({"generation":key.1,"resultId":key.2,"offset":offset,"limit":MAX_PAGE}))
+                .then(|| json!({"generation":key.1,"resultId":key.2,"offset":offset,"limit":limit}))
         })
+    }
+
+    fn set_default_page_limit(&self, generation: u64, params: &mut Value) -> Result<(), String> {
+        let key = (generation, identity(params, "generation")?, identity(params, "resultId")?);
+        if self.entries.get(&key).is_some_and(|entry| entry.manifest["kind"] == "rows") {
+            params["limit"] = json!(MAX_ROWS_PAGE);
+        }
+        Ok(())
     }
 }
 
@@ -292,7 +368,7 @@ pub(super) async fn retain_before_exit(
     }
     {
         let mut data = entry.lock();
-        if data.generation != generation {
+        if data.generation != generation || data.retained_results.discarded(generation) {
             return;
         }
         data.snapshot["resultRetentionState"] = json!("pending");
@@ -300,7 +376,11 @@ pub(super) async fn retain_before_exit(
     let retain = async {
         let remaining = || -> Result<Duration, String> {
             let data = entry.lock();
-            if data.generation != generation || data.scope != channel.scope() || data.runtime_exited {
+            if data.generation != generation
+                || data.scope != channel.scope()
+                || data.runtime_exited
+                || data.retained_results.discarded(generation)
+            {
                 return Err("The original result scope is no longer active".into());
             }
             let deadline = data.close.as_ref().ok_or("No original result cleanup deadline")?.deadline;
@@ -316,7 +396,10 @@ pub(super) async fn retain_before_exit(
             .map_err(|_| "The result manifest could not be retained".to_string())?;
         {
             let mut data = entry.lock();
-            if data.generation != generation || data.scope != channel.scope() {
+            if data.generation != generation
+                || data.scope != channel.scope()
+                || data.retained_results.discarded(generation)
+            {
                 return Err("The original result scope changed".into());
             }
             data.retained_results.manifest(generation, &manifest)?;
@@ -333,7 +416,10 @@ pub(super) async fn retain_before_exit(
                 .await
                 .map_err(|_| "A debugger result page could not be retained".to_string())?;
             let mut data = entry.lock();
-            if data.generation != generation || data.scope != channel.scope() {
+            if data.generation != generation
+                || data.scope != channel.scope()
+                || data.retained_results.discarded(generation)
+            {
                 return Err("The original result scope changed".into());
             }
             data.retained_results.retain_page(generation, &params, &page)?;
@@ -342,7 +428,7 @@ pub(super) async fn retain_before_exit(
     }
     .await;
     let mut data = entry.lock();
-    if data.generation != generation {
+    if data.generation != generation || data.retained_results.discarded(generation) {
         return;
     }
     data.snapshot["resultRetentionState"] = data
@@ -357,6 +443,7 @@ pub(super) async fn retain_before_exit(
 pub(super) async fn read(entry: &Arc<Entry>, request: PlDebugRead) -> Result<Value, String> {
     let page = matches!(request.kind, PlDebugReadKind::ResultPage);
     let mut params = request.params;
+    let default_limit = page && params.get("limit").is_none();
     if page {
         let object = params.as_object_mut().ok_or("Debug result read parameters must be an object")?;
         object.entry("offset").or_insert(json!(0));
@@ -371,7 +458,13 @@ pub(super) async fn read(entry: &Arc<Entry>, request: PlDebugRead) -> Result<Val
     }
     let (channel, scope, agent_id, need_manifest) = {
         let data = entry.lock();
+        if data.access_revoked || data.retained_results.discarded(request.generation) {
+            return Err(INACCESSIBLE.into());
+        }
         if page {
+            if default_limit {
+                data.retained_results.set_default_page_limit(request.generation, &mut params)?;
+            }
             if let Some(value) = data.retained_results.page(request.generation, &params)? {
                 return Ok(value);
             }
@@ -402,13 +495,23 @@ pub(super) async fn read(entry: &Arc<Entry>, request: PlDebugRead) -> Result<Val
             .await
             .map_err(|error| error.into_legacy_string())?;
         let mut data = entry.lock();
-        if data.generation != request.generation || data.scope != scope {
+        if data.access_revoked
+            || data.generation != request.generation
+            || data.scope != scope
+            || data.retained_results.discarded(request.generation)
+        {
             return Err("The result collection completed for an old Agent scope".into());
         }
         data.retained_results.manifest(request.generation, &value)?;
     }
     {
         let data = entry.lock();
+        if data.access_revoked || data.retained_results.discarded(request.generation) {
+            return Err(INACCESSIBLE.into());
+        }
+        if default_limit {
+            data.retained_results.set_default_page_limit(request.generation, &mut params)?;
+        }
         if !page {
             return data.retained_results.manifests(request.generation).ok_or("No result manifest was retained".into());
         }
@@ -423,7 +526,11 @@ pub(super) async fn read(entry: &Arc<Entry>, request: PlDebugRead) -> Result<Val
         .await
         .map_err(|error| error.into_legacy_string())?;
     let mut data = entry.lock();
-    if data.generation != request.generation || data.scope != scope {
+    if data.access_revoked
+        || data.generation != request.generation
+        || data.scope != scope
+        || data.retained_results.discarded(request.generation)
+    {
         return Err("The result page completed for an old Agent scope".into());
     }
     data.retained_results.retain_page(request.generation, &params, &value)?;
@@ -433,6 +540,32 @@ pub(super) async fn read(entry: &Arc<Entry>, request: PlDebugRead) -> Result<Val
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_cursor_pages_reject_wrong_alignment_and_conflicting_overlaps() {
+        let mut results = RetainedResults::default();
+        let manifest = json!({"generation":"g","resultId":"r","kind":"rows","columns":[{"name":"N","typeName":"NUMBER"}],"length":2,"lengthUnit":"rows","complete":true,"truncated":false,"state":"available"});
+        results.manifest(1, &json!({"collectionState":"available","results":[manifest.clone()]})).unwrap();
+        let params = json!({"generation":"g","resultId":"r","offset":0,"limit":100});
+        let mut page = manifest;
+        page["offset"] = json!(0);
+        page["nextOffset"] = json!(2);
+        page["eof"] = json!(true);
+        page["rows"] = json!([[{"state":"value","value":"1"}],[{"state":"null"}]]);
+        results.retain_page(1, &params, &page).unwrap();
+        let used = results.used;
+
+        let mut bad_cells = page.clone();
+        bad_cells["rows"][1] = json!([]);
+        assert!(results.retain_page(1, &params, &bad_cells).is_err());
+        page["rows"][0][0]["value"] = json!("changed");
+        assert!(results.retain_page(1, &params, &page).is_err());
+        assert_eq!(results.used, used);
+
+        let tail = results.page(1, &json!({"generation":"g","resultId":"r","offset":1,"limit":1})).unwrap().unwrap();
+        assert_eq!(tail["rows"], json!([[{"state":"null"}]]));
+        assert_eq!(tail["eof"], true);
+    }
+
     fn manifest() -> Value {
         json!({"generation":"g","resultId":"r","encoding":"utf16","lengthUnit":"utf16","length":5,"complete":true,"truncated":false,"state":"available"})
     }

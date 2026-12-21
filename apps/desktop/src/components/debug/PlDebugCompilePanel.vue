@@ -4,18 +4,19 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { oracleInvalidObjectSourceKind } from "@/lib/database/oracleInvalidObjects";
 import type { PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugLaunchTarget } from "./plDebugLaunch";
 
 const props = defineProps<{ target: PlDebugLaunchTarget; open: boolean; preparing?: boolean }>();
-const emit = defineEmits<{ compiled: []; edit: [] }>();
+const emit = defineEmits<{ edit: [] }>();
 const { t } = useI18n();
 const store = usePlDebugStore();
 const query = useQueryStore();
+const connections = useConnectionStore();
 const inspected = ref<PlDebugInspectResult | null>(null);
 const loading = ref(false);
-const confirmed = ref(false);
 const message = ref<string | null>(null);
 const preview = computed(() => inspected.value?.compilePreview);
 const observation = computed(() => inspected.value?.compileObservation);
@@ -24,7 +25,7 @@ const pending = computed(() => store.compilationRef?.connectionId === props.targ
 const readback = computed(() => original.value?.result?.readback as Record<string, unknown> | undefined);
 const diagnostics = computed(() => (Array.isArray(readback.value?.diagnostics) ? readback.value.diagnostics : []) as Array<Record<string, unknown>>);
 const operationErrors = computed(() =>
-  [original.value?.error, original.value?.cleanupError, ...["error", "ddlError", "resourceError", "cleanupError", "statementCloseError"].map((key) => original.value?.result?.[key])].filter((value): value is string => typeof value === "string" && value.length > 0),
+  [original.value?.error, original.value?.cleanupError, ...["error", "ddlError", "resourceError", "cleanupError", "statementCloseError", "sourceVersionError"].map((key) => original.value?.result?.[key])].filter((value): value is string => typeof value === "string" && value.length > 0),
 );
 const fingerprint = () => JSON.stringify(props.target);
 let serial = 0;
@@ -49,9 +50,7 @@ async function readOriginal() {
     if (sameUnit && receipt?.finished && receipt.ddlState === "executed" && receipt.releaseState === "released" && refreshedOperation !== receipt.operationId) {
       refreshedOperation = receipt.operationId;
       inspected.value = null;
-      confirmed.value = false;
       await loadPreview();
-      if (props.open && context === fingerprint()) emit("compiled");
     }
     if (props.open && receipt && !receipt.finished) timer = setTimeout(() => void readOriginal(), 1000);
   } catch (caught) {
@@ -68,11 +67,10 @@ watch(
   { immediate: true },
 );
 watch(
-  () => props.target,
+  () => [props.target, connections.connectionStateRevision(props.target.connectionId)] as const,
   () => {
     serial += 1;
     inspected.value = null;
-    confirmed.value = false;
     loading.value = false;
     message.value = null;
     stopPolling();
@@ -87,49 +85,21 @@ onScopeDispose(() => {
 async function loadPreview() {
   const token = ++serial;
   const target = { ...props.target };
+  const revision = connections.connectionStateRevision(target.connectionId);
   const objectType = target.objectType;
   if (objectType !== "PROCEDURE" && objectType !== "FUNCTION") return;
   loading.value = true;
-  confirmed.value = false;
   inspected.value = null;
   message.value = null;
   try {
     const value = await store.inspectTarget(target.connectionId, target.database, { schema: target.schema, objectType, objectName: target.objectName, packageName: target.packageName, metadataPreparation: "debug_compile" });
-    if (token === serial) inspected.value = value;
+    if (token === serial && revision === connections.connectionStateRevision(target.connectionId)) {
+      inspected.value = value;
+    }
   } catch (caught) {
     if (token === serial) message.value = String(caught);
   } finally {
     if (token === serial) loading.value = false;
-  }
-}
-
-async function compile() {
-  const current = inspected.value;
-  const target = { ...props.target };
-  const objectType = target.objectType;
-  if (objectType !== "PROCEDURE" && objectType !== "FUNCTION") return;
-  if (!confirmed.value || !current?.compilePreview?.canCompile || loading.value || store.compilationBusy || store.compilationUnresolved) return;
-  const signature = fingerprint();
-  const token = serial;
-  message.value = null;
-  try {
-    await store.compileDebug(
-      {
-        connectionId: target.connectionId,
-        database: target.database,
-        target: { schema: target.schema, objectType, objectName: target.objectName, packageName: target.packageName, metadataPreparation: "debug_compile" },
-        preview: current.compilePreview,
-        expectedConnectionRevision: current.connectionRevision,
-        confirmed: true,
-      },
-      () => props.open && confirmed.value && inspected.value === current && fingerprint() === signature,
-    );
-    if (props.open && token === serial && fingerprint() === signature) {
-      confirmed.value = false;
-      await readOriginal();
-    }
-  } catch (caught) {
-    if (props.open && token === serial && fingerprint() === signature) message.value = String(caught);
   }
 }
 
@@ -158,12 +128,6 @@ function editSource() {
       <p v-if="preview.objectType === 'PACKAGE BODY'">{{ t("plDebug.compile.packageImpact") }}</p>
       <p v-if="!preview.reusesSettings">{{ t("plDebug.compile.settingsImpact") }}</p>
       <p v-if="!preview.canCompile" role="alert" class="text-destructive">{{ t("plDebug.compile.sourceUnavailable") }}</p>
-      <label class="flex items-start gap-2"
-        ><input v-model="confirmed" type="checkbox" class="mt-1" :disabled="!preview.canCompile || store.compilationBusy || store.compilationUnresolved" /><span>{{ t("plDebug.compile.confirmImpact") }}</span></label
-      >
-      <div class="flex flex-wrap gap-2">
-        <Button size="sm" :disabled="!confirmed || !preview.canCompile || store.compilationBusy || store.compilationUnresolved" @click="compile">{{ t("plDebug.compile.execute") }}</Button>
-      </div>
     </div>
     <div v-if="observation" class="space-y-1" role="status">
       <p>
@@ -182,7 +146,7 @@ function editSource() {
         ><span v-else-if="original" class="break-all font-mono">{{ original.operationId }} — </span>{{ original ? t(`plDebug.compile.${original.finished ? original.ddlState : "pending"}`) : t("plDebug.compile.unknown") }}<span v-if="readback?.status"> — {{ readback.status }}</span>
       </p>
       <p v-if="original?.releaseState !== 'released'">{{ t("plDebug.compile.releasePending") }}</p>
-      <p v-if="original?.ddlState === 'executed'">{{ t("plDebug.compile.noAutoStart") }}</p>
+      <p v-if="original?.ddlState === 'executed' && !preparing">{{ t("plDebug.compile.noAutoStart") }}</p>
       <p v-if="readback?.diagnosticsComplete === false || original?.result?.readbackError" class="text-destructive">{{ t("plDebug.compile.readbackIncomplete") }} {{ readback?.diagnosticsError ?? original?.result?.readbackError }}</p>
       <ul v-if="diagnostics.length" class="max-h-36 overflow-auto font-mono">
         <li v-for="(item, index) in diagnostics" :key="index">{{ item.line }}:{{ item.position }} {{ item.text }}</li>

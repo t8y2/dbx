@@ -120,6 +120,7 @@ final class PlDebugSession implements AutoCloseable {
      * {@code plDebugReasonBreakpoint}.
      */
     private static final int REASON_BREAKPOINT = 3;
+    private static final int REASON_STEP = 9;
 
     /**
      * Caps the exception-mode resume loop. Without it a server that keeps
@@ -187,6 +188,7 @@ final class PlDebugSession implements AutoCloseable {
     private volatile long stopRevision;
     private volatile boolean executionUnknown;
     private volatile boolean breakpointMutationUnknown;
+    private boolean suppressDeferredArming;
     private volatile Future<PlDebugOutput.Capture> pendingOutputCleanup;
     private volatile Statement pendingOutputStatement;
     private volatile List<Map<String, Object>> outParams = List.of();
@@ -198,6 +200,8 @@ final class PlDebugSession implements AutoCloseable {
     private PlDebugTarget.Plan targetPlan;
     private PlDebugSource.Version targetSource;
     private PlDebugSource.Version targetSpec;
+    private final PlDebugFrameSources frameSources = new PlDebugFrameSources();
+    private final Map<String, PlDebugFrameSources.Snapshot> breakpointSources = new LinkedHashMap<>();
     private volatile long sourceCheckedRevision = -1;
     private volatile boolean targetExecuteReturned;
     private Statement wrapperRootStatement;
@@ -790,51 +794,61 @@ final class PlDebugSession implements AutoCloseable {
         requireBreakpointStop(request.stopRevision());
         PlDebugRules rules = PlDebugRules.parse(request.rules());
         PlDebugBreakpointRegistry.Mutation mutation;
-        boolean creating = "set_breakpoints".equals(action) && request.breakpointNumber() == null;
+        boolean creating = "set_breakpoints".equals(action) && request.breakpointNumber() == null && request.registrationId() == null;
         try {
             if (creating) {
-                if (request.line() == null || request.line() <= 0 || request.nativeFrameId() == null
-                    || request.sourceRevision() == null || request.sourceRevision() != 1 || request.sourceRefId() == null) {
+                if (request.line() == null || request.line() <= 0 || (request.logicalSource() == null && (request.nativeFrameId() == null
+                    || request.sourceRevision() == null || request.sourceRevision() != 1 || request.sourceRefId() == null))) {
                     throw new IllegalArgumentException("The current source reference, frame and line are required");
                 }
                 PlDebugSource.Reference source = null;
+                PlDebugFrameSources.Snapshot selectedSource = null;
                 PlDebugNative.Frame matchedFrame = null;
-                if (targetPlan == null) {
-                    if (verifyWrapperRoot()) source = anonymousSourceReference();
-                } else for (PlDebugNative.Frame frame : ensureStack().frames()) {
-                    PlDebugSource.Reference candidate = namedSourceReference(frame);
+                PlDebugFrameSources.Budget sourceBudget = new PlDebugFrameSources.Budget();
+                if (request.logicalSource() != null) {
+                    selectedSource = PlDebugFrameSources.forBreakpoint(debuggerConnection, request.logicalSource(),
+                        debugId + ":logical:" + request.operationId(), stopRevision, sourceBudget);
+                    source = selectedSource.reference();
+                } else {
+                if (targetPlan == null && verifyWrapperRoot()) source = anonymousSourceReference();
+                for (PlDebugNative.Frame frame : ensureStack().frames()) {
+                    PlDebugFrameSources.Observation observed = frameSource(frame, sourceBudget);
+                    PlDebugSource.Reference candidate = "resolved".equals(observed.state()) ? observed.snapshot().reference() : null;
                     if (candidate != null && candidate.id().equals(request.sourceRefId()) && candidate.nativeFrameId() == request.nativeFrameId()) {
                         source = candidate;
+                        selectedSource = observed.snapshot();
                         matchedFrame = frame;
                     }
                 }
-                if (source == null || !source.id().equals(request.sourceRefId()) || source.nativeFrameId() != request.nativeFrameId()
-                    || request.line() > (targetPlan == null ? targetBlock.sourceLineCount() : targetSource.lines().size())) {
+                }
+                if (source == null || (request.logicalSource() == null && (!source.id().equals(request.sourceRefId()) || source.nativeFrameId() != request.nativeFrameId()))
+                    || request.line() > (selectedSource == null ? targetBlock.sourceLineCount() : selectedSource.source().lines().size())) {
                     throw new IllegalArgumentException("The original paused source reference is unavailable");
                 }
-                if (targetPlan != null) {
-                    if (!"candidate".equals(targetSourceState) || sourceCheckedRevision != stopRevision) throw new IllegalArgumentException("The original source version is unavailable");
-                    requireNamedSource();
-                }
+                if (selectedSource != null) requireSource(selectedSource, new PlDebugFrameSources.Budget());
+                boolean anonymous = "ANONYMOUS".equals(source.objectType());
                 Runnable dispatch = () -> {
                     requireBreakpointStop(request.stopRevision());
-                    if (targetPlan == null && !currentWrapperRoot()) throw new IllegalStateException("The original anonymous root is unavailable");
+                    if (anonymous && !currentWrapperRoot()) throw new IllegalStateException("The original anonymous root is unavailable");
                     beforeDispatch.run();
                 };
-                mutation = breakpointRegistry.set(new PlDebugBreakpointInventory.Program(source.owner(),
-                    matchedFrame == null ? source.name() : matchedFrame.program(), source.namespace(), request.line() + source.lineOffset()),
-                    new PlDebugBreakpointRegistry.SourceBinding(source.id(), source.sourceRevision(), request.line()), dispatch);
+                var program = new PlDebugBreakpointInventory.Program(source.owner(),
+                    selectedSource != null ? selectedSource.program() : matchedFrame == null ? source.name() : matchedFrame.program(), source.namespace(), request.line() + source.lineOffset());
+                var binding = new PlDebugBreakpointRegistry.SourceBinding(source.id(), source.sourceRevision(), request.line());
+                mutation = request.logicalSource() == null ? breakpointRegistry.set(program, binding, dispatch)
+                    : breakpointRegistry.defer(request.operationId(), program, binding, !Boolean.FALSE.equals(request.enabled()));
                 if (mutation.changed()) confirmedChange.run();
                 if (mutation.result() == RESULT_SUCCESS) {
+                    if (selectedSource != null) breakpointSources.putIfAbsent(mutation.registrationId(), selectedSource);
                     PlDebugBreakpoint description = new PlDebugBreakpoint();
                     description.setOwner(source.owner());
                     description.setName(source.name());
                     description.setKind(source.objectType());
                     description.setLine(request.line());
-                    description.setBreakpointNumber(mutation.registration().number());
-                    breakpointDescriptions.putIfAbsent(mutation.registration().id(), description);
+                    description.setBreakpointNumber(mutation.number());
+                    breakpointDescriptions.putIfAbsent(mutation.registrationId(), description);
                     publishBreakpoints();
-                    if (Boolean.FALSE.equals(request.enabled())) {
+                    if (Boolean.FALSE.equals(request.enabled()) && mutation.registration() != null) {
                         mutation = breakpointRegistry.enabled(mutation.registration().id(), false, dispatch);
                         if (mutation.result() == ERROR_NO_SUCH_BREAKPOINT) {
                             forgetBreakpoint(mutation.registration().id());
@@ -842,21 +856,39 @@ final class PlDebugSession implements AutoCloseable {
                     }
                 }
             } else {
+                var deferred = breakpointRegistry.deferred(request.registrationId());
+                if (deferred != null) {
+                    if (request.breakpointNumber() != null) throw new IllegalArgumentException("The deferred breakpoint has no confirmed native number");
+                    if ("set_breakpoints".equals(action) && request.rules() != null) {
+                        requireDeferredSource(deferred, new PlDebugFrameSources.Budget());
+                        breakpointRegistry.verify();
+                        mutation = new PlDebugBreakpointRegistry.Mutation(null, deferred, RESULT_SUCCESS, false, false);
+                    } else if ("delete_breakpoints".equals(action)) {
+                        mutation = breakpointRegistry.changeDeferred(deferred.id(), null);
+                        forgetBreakpoint(deferred.id());
+                    } else {
+                        if (request.enabled() == null) throw new IllegalArgumentException("An enabled value is required");
+                        if (request.enabled()) requireDeferredSource(deferred, new PlDebugFrameSources.Budget());
+                        mutation = breakpointRegistry.changeDeferred(deferred.id(), request.enabled());
+                    }
+                } else {
                 PlDebugBreakpointRegistry.Registration registration = breakpointRegistry.registrations().stream()
                     .filter(item -> item.userHold() && item.id().equals(request.registrationId()) && Objects.equals(item.number(), request.breakpointNumber()))
                     .findFirst().orElseThrow(() -> new IllegalArgumentException("The original breakpoint registration is unavailable"));
                 if ("set_breakpoints".equals(action) && request.rules() != null) {
+                    requireRegisteredSource(registration, new PlDebugFrameSources.Budget());
                     breakpointRegistry.verify();
                     mutation = new PlDebugBreakpointRegistry.Mutation(registration, RESULT_SUCCESS, false);
                 } else if ("delete_breakpoints".equals(action)) {
                     mutation = breakpointRegistry.delete(registration.id(), beforeDispatch);
                 } else {
                     if (request.enabled() == null) throw new IllegalArgumentException("An enabled value is required");
-                    if (request.enabled() && registration.source() != null && targetSource != null) requireNamedSource();
+                    if (request.enabled()) requireRegisteredSource(registration, new PlDebugFrameSources.Budget());
                     mutation = breakpointRegistry.enabled(registration.id(), request.enabled(), beforeDispatch);
                 }
                 if (mutation.result() == ERROR_NO_SUCH_BREAKPOINT || "delete_breakpoints".equals(action) && mutation.result() == RESULT_SUCCESS) {
                     forgetBreakpoint(registration.id());
+                }
                 }
             }
         } catch (PlDebugBreakpointRegistry.Failure error) {
@@ -864,7 +896,7 @@ final class PlDebugSession implements AutoCloseable {
         }
         if (mutation.changed()) confirmedChange.run();
         if (mutation.result() == RESULT_SUCCESS && request.rules() != null && !"delete_breakpoints".equals(action)) {
-            String registrationId = mutation.registration().id();
+            String registrationId = mutation.registrationId();
             PlDebugRules previous = breakpointRules.getOrDefault(registrationId, PlDebugRules.EMPTY);
             if (previous.ignoreCount() != rules.ignoreCount()) breakpointHits.remove(registrationId);
             breakpointRules.put(registrationId, rules);
@@ -878,8 +910,9 @@ final class PlDebugSession implements AutoCloseable {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", mutation.result() == RESULT_SUCCESS);
         result.put("result", mutation.result());
-        result.put("registrationId", mutation.registration() == null ? request.registrationId() : mutation.registration().id());
-        result.put("breakpointNumber", mutation.registration() == null ? request.breakpointNumber() : Integer.valueOf(mutation.registration().number()));
+        result.put("registrationId", mutation.registrationId() == null ? request.registrationId() : mutation.registrationId());
+        result.put("breakpointNumber", mutation.number() == null ? request.breakpointNumber() : mutation.number());
+        if (creating && mutation.deferred() != null) result.put("registrationState", "pending");
         if (creating && mutation.result() == 12) result.put("message", "This line cannot have a breakpoint in the current native program");
         result.put("breakpoints", confirmedBreakpoints);
         result.put("snapshot", snapshot());
@@ -1144,6 +1177,7 @@ final class PlDebugSession implements AutoCloseable {
             PlDebugBreakpoint item = new PlDebugBreakpoint();
             item.setOwner(original.getOwner());
             item.setName(original.getName());
+            item.setProgram(registration.program().name());
             item.setLine(original.getLine());
             item.setKind(original.getKind());
             item.setSignature(original.getSignature());
@@ -1166,10 +1200,32 @@ final class PlDebugSession implements AutoCloseable {
             }
             result.add(item);
         }
+        for (var deferred : breakpointRegistry.deferred()) {
+            PlDebugBreakpoint item = deferredDescription(deferred);
+            if (item != null) result.add(item);
+        }
         return List.copyOf(result);
     }
 
+    private PlDebugBreakpoint deferredDescription(PlDebugBreakpointRegistry.Deferred deferred) {
+        PlDebugBreakpoint original = breakpointDescriptions.get(deferred.id());
+        if (original == null) return null;
+        PlDebugBreakpoint item = new PlDebugBreakpoint();
+        item.setOwner(original.getOwner()); item.setName(original.getName()); item.setProgram(deferred.program().name()); item.setKind(original.getKind());
+        item.setLine(original.getLine()); item.setSignature(original.getSignature()); item.setSequence(original.getSequence());
+        item.setWarning(original.getWarning()); item.setRegistrationId(deferred.id()); item.setOwned(true);
+        item.setSourceRefId(deferred.source().id()); item.setSourceRevision(deferred.source().revision());
+        item.setNativeLine(deferred.program().line()); item.setEnabled(deferred.enabled()); item.setLocalActive(deferred.enabled());
+        item.setRegistrationState(deferred.failure() == null ? "pending" : "failed");
+        item.setPendingMutable(breakpointRegistry.deferredMutable(deferred)); item.setNativeFailure(deferred.failure());
+        PlDebugRules rules = breakpointRules.getOrDefault(deferred.id(), PlDebugRules.EMPTY);
+        item.setIgnoreCount(rules.ignoreCount()); item.setCondition(rules.condition()); item.setMessage(rules.message());
+        item.setHits(breakpointHits.getOrDefault(deferred.id(), 0L));
+        return item;
+    }
+
     private void forgetBreakpoint(String registrationId) {
+        breakpointSources.remove(registrationId);
         breakpointDescriptions.remove(registrationId);
         breakpointRules.remove(registrationId);
         breakpointHits.remove(registrationId);
@@ -1192,6 +1248,7 @@ final class PlDebugSession implements AutoCloseable {
             item.put("breakpointNumber", registration.number());
             item.put("owner", description.getOwner());
             item.put("name", description.getName());
+            item.put("program", registration.program().name());
             item.put("line", description.getLine());
             item.put("kind", description.getKind());
             item.put("signature", description.getSignature());
@@ -1204,6 +1261,22 @@ final class PlDebugSession implements AutoCloseable {
             item.put("condition", rules.condition());
             item.put("message", rules.message());
             item.put("hits", breakpointHits.getOrDefault(registration.id(), 0L));
+            current.add(java.util.Collections.unmodifiableMap(item));
+        }
+        for (var deferred : breakpointRegistry.deferred()) {
+            PlDebugBreakpoint description = deferredDescription(deferred);
+            if (description == null) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("registrationId", deferred.id()); item.put("owned", true);
+            item.put("sourceRefId", deferred.source().id()); item.put("sourceRevision", deferred.source().revision());
+            item.put("nativeLine", deferred.program().line()); item.put("owner", description.getOwner()); item.put("name", description.getName());
+            item.put("line", description.getLine()); item.put("kind", description.getKind()); item.put("program", deferred.program().name());
+            item.put("signature", description.getSignature()); item.put("sequence", description.getSequence()); item.put("warning", description.getWarning());
+            item.put("enabled", deferred.enabled()); item.put("localActive", deferred.enabled());
+            item.put("registrationState", description.getRegistrationState()); item.put("pendingMutable", description.getPendingMutable());
+            item.put("nativeFailure", description.getNativeFailure());
+            item.put("ignoreCount", description.getIgnoreCount()); item.put("condition", description.getCondition());
+            item.put("message", description.getMessage()); item.put("hits", description.getHits());
             current.add(java.util.Collections.unmodifiableMap(item));
         }
         confirmedBreakpoints = List.copyOf(current);
@@ -1225,7 +1298,7 @@ final class PlDebugSession implements AutoCloseable {
 
     private Exception breakpointFailure(PlDebugBreakpointRegistry.Failure error) {
         if (error.dispatched) breakpointMutationUnknown = true;
-        if (error.getCause() instanceof SQLException sql && PlDebugNative.connectionUnsafe(sql)) {
+        if (error.getCause() instanceof SQLException sql && !(sql instanceof PlDebugSource.ReadDeadline) && PlDebugNative.connectionUnsafe(sql)) {
             executionUnknown = true;
             currentStack = null;
         }
@@ -1254,13 +1327,14 @@ final class PlDebugSession implements AutoCloseable {
         try { return evaluateBreakpointRules(response, automatic); }
         catch (PlDebugBreakpointRegistry.Failure error) { throw breakpointFailure(error); }
         catch (SQLException error) {
-            if (PlDebugNative.connectionUnsafe(error)) executionUnknown = true;
+            if (!(error instanceof PlDebugSource.ReadDeadline) && PlDebugNative.connectionUnsafe(error)) executionUnknown = true;
             throw error;
         }
     }
 
     private Map<String, Object> evaluateBreakpointRules(Map<String, Object> response, boolean automatic) throws Exception {
-        for (int continued = 0; !terminated && Integer.valueOf(3).equals(currentReason) && currentBreakpoint != null; continued++) {
+        int continued = 0;
+        while (!terminated && Integer.valueOf(REASON_BREAKPOINT).equals(currentReason) && currentBreakpoint != null) {
             PlDebugBreakpointRegistry.Registration registration = breakpointRegistry.registrations().stream()
                 .filter(item -> item.number() == currentBreakpoint).findFirst().orElse(null);
             if (registration == null || !breakpointRules.containsKey(registration.id())) return response;
@@ -1278,7 +1352,7 @@ final class PlDebugSession implements AutoCloseable {
                 ruleEvent(registration.number(), "", "The stopped breakpoint does not match its original registration; stopped without applying rules");
                 return snapshot();
             }
-            if (registration.source() != null && targetSource != null && !refreshNamedSource()) {
+            if (!registeredSourceCurrent(registration, new PlDebugFrameSources.Budget())) {
                 ruleEvent(registration.number(), "", "The source version changed; stopped without applying rules");
                 return snapshot();
             }
@@ -1301,8 +1375,13 @@ final class PlDebugSession implements AutoCloseable {
                 ruleEvent(registration.number(), rules.message(), warning);
                 return snapshot();
             }
-            requireBreakpointStop(stopRevision);
-            response = exceptionBreakpoint ? resumeUntilException() : continueWith(PlDebugNative.CONTINUE);
+            do {
+                requireBreakpointStop(stopRevision);
+                response = exceptionBreakpoint ? resumeUntilException() : continueWith(PlDebugNative.CONTINUE);
+                continued++;
+                // OceanBase can report the caller's next line after leaving the skipped callee.
+            } while (!exceptionBreakpoint && continued < 200 && "paused".equals(response.get("state"))
+                && Integer.valueOf(REASON_STEP).equals(currentReason) && currentBreakpoint == null);
         }
         return response;
     }
@@ -1418,13 +1497,24 @@ final class PlDebugSession implements AutoCloseable {
      * {@code resumeIgnoreBreakpoints}.
      */
     synchronized Map<String, Object> resumeIgnoreBreakpoints() throws Exception {
+        boolean originalSuppression = suppressDeferredArming;
+        suppressDeferredArming = true;
+        try {
+            return resumeIgnoringBreakpoints();
+        } finally {
+            suppressDeferredArming = originalSuppression;
+        }
+    }
+
+    private Map<String, Object> resumeIgnoringBreakpoints() throws Exception {
         requireOpen();
         if (terminateState()) {
             Map<String, Object> response = snapshot();
             response.put("message", "debuggee has finished");
             return response;
         }
-        breakpointRegistry.verify();
+        try { breakpointRegistry.verify(); }
+        catch (PlDebugBreakpointRegistry.Failure error) { throw breakpointFailure(error); }
         List<PlDebugBreakpointRegistry.Registration> armed = breakpointRegistry.registrations().stream()
             .filter(breakpointRegistry::enabled).toList();
 
@@ -1432,16 +1522,28 @@ final class PlDebugSession implements AutoCloseable {
         for (PlDebugBreakpointRegistry.Registration registration : armed) {
             Map<String, Object> toggle = setRegisteredBreakpointEnabled(registration, false);
             if (!Boolean.TRUE.equals(toggle.get("ok"))) {
-                LOG.warning("the server refused to disable breakpoint " + registration.number() + "; the run may stop there");
-                continue;
+                restoreDisabledBreakpoints(disabled);
+                Map<String, Object> incomplete = snapshot();
+                incomplete.put("runToEndIncomplete", true);
+                incomplete.put("message", "未能确认禁用断点，本次运行至结束未执行。");
+                return incomplete;
             }
             disabled.add(registration);
         }
 
-        Map<String, Object> response = runToTermination();
-        if (response != null && Boolean.TRUE.equals(response.get("terminated"))) {
-            return response;
+        PlDebugNative.Stop originalStop = currentStop;
+        Map<String, Object> response;
+        try {
+            response = runToTermination(disabled);
+        } catch (Exception error) {
+            if (currentStop == originalStop && !executionUnknown && !breakpointMutationUnknown && !abortRequested.get()
+                && !closed.get() && !terminateState() && "confirmed".equals(breakpointRegistry.state())) {
+                try { restoreDisabledBreakpoints(disabled); }
+                catch (Exception restoreError) { error.addSuppressed(restoreError); }
+            }
+            throw error;
         }
+        if (response == null || !"paused".equals(response.get("state"))) return response;
         // The program is still alive (it stopped at a breakpoint this call could not
         // disable, or the loop hit its cap): put back exactly what was taken away.
         restoreDisabledBreakpoints(disabled);
@@ -1453,6 +1555,10 @@ final class PlDebugSession implements AutoCloseable {
      * An unsuccessful restoration stops the sequence and preserves its partial state.
      */
     private void restoreDisabledBreakpoints(List<PlDebugBreakpointRegistry.Registration> disabled) throws Exception {
+        PlDebugFrameSources.Budget budget = new PlDebugFrameSources.Budget();
+        try { breakpointRegistry.verify(); }
+        catch (PlDebugBreakpointRegistry.Failure error) { throw breakpointFailure(error); }
+        for (PlDebugBreakpointRegistry.Registration registration : disabled) requireRegisteredSource(registration, budget);
         for (PlDebugBreakpointRegistry.Registration registration : disabled) {
             Map<String, Object> restored = setRegisteredBreakpointEnabled(registration, true);
             if (!Boolean.TRUE.equals(restored.get("ok"))) {
@@ -1473,7 +1579,7 @@ final class PlDebugSession implements AutoCloseable {
      * same stop again, and the caller is the one that restores what it disabled. Mirrors
      * the Go driver's {@code runToTermination}.
      */
-    private Map<String, Object> runToTermination() throws Exception {
+    private Map<String, Object> runToTermination(List<PlDebugBreakpointRegistry.Registration> disabled) throws Exception {
         Map<String, Object> response = null;
         for (int iteration = 0; iteration < IGNORE_RESUME_ITERATIONS; iteration++) {
             Map<String, Object> current = continueWith(PlDebugNative.CONTINUE);
@@ -1481,12 +1587,20 @@ final class PlDebugSession implements AutoCloseable {
                 break;
             }
             response = current;
-            if (Boolean.TRUE.equals(current.get("terminated"))) {
-                return current;
-            }
+            if (!"paused".equals(current.get("state"))) return current;
             Integer breakpoint = asInteger(current.get("breakpoint"));
             Integer reason = asInteger(current.get("reason"));
             if ((breakpoint != null && breakpoint > 0) || (reason != null && reason == REASON_BREAKPOINT)) {
+                var registration = breakpointRegistry.registrations().stream()
+                    .filter(item -> Objects.equals(item.number(), breakpoint)).findFirst().orElse(null);
+                if (registration != null && breakpointRegistry.enabled(registration)
+                    && disabled.stream().noneMatch(item -> item.id().equals(registration.id()))) {
+                    Map<String, Object> toggle = setRegisteredBreakpointEnabled(registration, false);
+                    if (Boolean.TRUE.equals(toggle.get("ok"))) {
+                        disabled.add(registration);
+                        continue;
+                    }
+                }
                 current.put(
                     "message",
                     "运行到结束在断点处停下（该断点未能被禁用）: breakpoint="
@@ -1738,7 +1852,7 @@ final class PlDebugSession implements AutoCloseable {
         int breakpoint = registration.number();
         PlDebugBreakpointRegistry.Mutation mutation;
         try {
-            if (enabled && registration.source() != null && targetSource != null) requireNamedSource();
+            if (enabled) requireRegisteredSource(registration, new PlDebugFrameSources.Budget());
             mutation = breakpointRegistry.enabled(registration.id(), enabled, beforeDispatch);
         } catch (PlDebugBreakpointRegistry.Failure error) {
             throw breakpointFailure(error);
@@ -1759,8 +1873,67 @@ final class PlDebugSession implements AutoCloseable {
     }
 
 
-    private PlDebugSource.Reference namedSourceReference(PlDebugNative.Frame frame) {
-        return targetPlan == null ? null : PlDebugSource.reference(targetSource, frame, debugId + ":target", stopRevision, targetPlan.target());
+    private PlDebugFrameSources.Observation frameSource(PlDebugNative.Frame frame, PlDebugFrameSources.Budget budget) throws SQLException {
+        if (currentStack == null || !"verified".equals(currentStack.frameMappingState())) return new PlDebugFrameSources.Observation(null, "unavailable");
+        if (wrapperRootStop != null && frame.nativeFrameId() == 1 && Objects.equals(frame.program(), wrapperRootStop.program())
+            && Objects.equals(frame.owner(), wrapperRootStop.owner()) && Objects.equals(frame.namespace(), wrapperRootStop.namespace())) return new PlDebugFrameSources.Observation(null, "unavailable");
+        try {
+            PlDebugFrameSources.Observation observed = frameSources.observe(debuggerConnection, frame, stopRevision, debugId,
+                targetSource == null ? null : new PlDebugFrameSources.Root(targetSource, targetSpec,
+                    sourceCheckedRevision == stopRevision && "candidate".equals(targetSourceState)
+                        && !"entry_identity_unresolved".equals(executionStage)), budget);
+            if ("resolved".equals(observed.state())) {
+                PlDebugFrameSources.Snapshot source = observed.snapshot();
+                for (PlDebugFrameSources.Snapshot registered : breakpointSources.values()) {
+                    if (registered.reference().id().equals(source.reference().id()) && (!registered.source().equals(source.source())
+                        || !Objects.equals(registered.specification(), source.specification()))) return new PlDebugFrameSources.Observation(source, "stale");
+                }
+            }
+            return observed;
+        } catch (SQLException error) {
+            if (!(error instanceof PlDebugSource.ReadDeadline) && PlDebugNative.connectionUnsafe(error)) {
+                executionUnknown = true;
+                currentStack = null;
+            }
+            throw error;
+        }
+    }
+
+    private PlDebugSource.Reference namedSourceReference(PlDebugNative.Frame frame) throws SQLException {
+        PlDebugFrameSources.Observation observed = frameSource(frame, new PlDebugFrameSources.Budget());
+        return "resolved".equals(observed.state()) ? observed.snapshot().reference() : null;
+    }
+
+    private void requireSource(PlDebugFrameSources.Snapshot source, PlDebugFrameSources.Budget budget) throws SQLException {
+        if (!sourceCurrent(source, budget)) throw new IllegalStateException("The breakpoint source version changed");
+    }
+
+    private boolean sourceCurrent(PlDebugFrameSources.Snapshot source, PlDebugFrameSources.Budget budget) throws SQLException {
+        try {
+            return source.root() ? refreshNamedSource() : PlDebugFrameSources.unchanged(debuggerConnection, source, budget);
+        } catch (SQLException error) {
+            if (!(error instanceof PlDebugSource.ReadDeadline) && PlDebugNative.connectionUnsafe(error)) {
+                executionUnknown = true;
+                currentStack = null;
+            }
+            throw error;
+        }
+    }
+
+    private boolean registeredSourceCurrent(PlDebugBreakpointRegistry.Registration registration, PlDebugFrameSources.Budget budget) throws SQLException {
+        PlDebugFrameSources.Snapshot source = breakpointSources.get(registration.id());
+        if (source != null) return sourceCurrent(source, budget);
+        return registration.source() == null || targetSource == null || refreshNamedSource();
+    }
+
+    private void requireRegisteredSource(PlDebugBreakpointRegistry.Registration registration, PlDebugFrameSources.Budget budget) throws SQLException {
+        if (!registeredSourceCurrent(registration, budget)) throw new IllegalStateException("The breakpoint source version changed");
+    }
+
+    private void requireDeferredSource(PlDebugBreakpointRegistry.Deferred deferred, PlDebugFrameSources.Budget budget) throws SQLException {
+        PlDebugFrameSources.Snapshot source = breakpointSources.get(deferred.id());
+        if (source == null) throw new IllegalStateException("The original deferred source snapshot is unavailable");
+        requireSource(source, budget);
     }
 
     private boolean refreshNamedSource() throws SQLException {
@@ -1864,6 +2037,7 @@ final class PlDebugSession implements AutoCloseable {
         // may be partial; text is not a fallback object identity. The first UI
         // frame is always the current (innermost) frame.
         List<Map<String, Object>> frames = new ArrayList<>();
+        PlDebugFrameSources.Budget sourceBudget = new PlDebugFrameSources.Budget();
         for (PlDebugNative.Frame frame : backtrace.frames()) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("frameIndex", frame.index());
@@ -1883,13 +2057,17 @@ final class PlDebugSession implements AutoCloseable {
                     item.put("sourceLine", frame.line() - sourceLineOffset);
                 }
             }
-            if (sourceCheckedRevision == stopRevision && "candidate".equals(targetSourceState)) {
-                PlDebugSource.Reference sourceRef = namedSourceReference(frame);
-                if (sourceRef != null) {
-                    item.put("sourceRef", sourceRef);
-                    item.put("sourceState", "resolved");
+            try {
+                PlDebugFrameSources.Observation observed = frameSource(frame, sourceBudget);
+                if (observed.snapshot() != null || !"resolved".equals(item.get("sourceState"))) item.put("sourceState", observed.state());
+                if ("resolved".equals(observed.state())) {
+                    item.put("sourceRef", observed.snapshot().reference());
                     item.put("sourceLine", frame.line());
                 }
+            } catch (SQLException error) {
+                if (!(error instanceof PlDebugSource.ReadDeadline) && PlDebugNative.connectionUnsafe(error)) throw error;
+                item.put("sourceState", "unavailable");
+                item.put("sourceError", error.getMessage());
             }
             item.put("line", displayFrameLine(frame.program(), frame.line()));
             item.put("nativeLine", frame.line());
@@ -2048,6 +2226,7 @@ final class PlDebugSession implements AutoCloseable {
         response.put("state", terminateState() ? "ended" : executionUnknown || breakpointMutationUnknown || breakpointInventoryUnconfirmed() || "unknown".equals(executionOutcome) ? "unknown" : controlRunning.get() ? "running" : "paused");
         response.put("breakpointMutationOutcome", breakpointMutationUnknown ? "unknown" : null);
         response.put("breakpointRulesOwner", "agent");
+        response.put("logicalBreakpointRestore", true);
         response.put("breakpointInventoryState", breakpointRegistry.state());
         response.put("breakpointInventoryListing", breakpointRegistry.observed());
         response.put("targetSource", targetSource);
@@ -2199,6 +2378,19 @@ final class PlDebugSession implements AutoCloseable {
             if (flags != PlDebugNative.ABORT && abortRequested.get()) {
                 throw new IllegalStateException("This target has a pending abort request");
             }
+            if (flags != PlDebugNative.ABORT && !breakpointRegistry.deferred().isEmpty()) {
+                PlDebugNative.Stop originalStop = currentStop;
+                var budget = new PlDebugFrameSources.Budget();
+                PlDebugBreakpointRegistry.DeferredSourceCheck sourceCheck = item -> {
+                    requireOriginalControlStop(originalStop);
+                    requireDeferredSource(item, budget);
+                };
+                try {
+                    if (suppressDeferredArming) breakpointRegistry.validateQueuedDeferred(sourceCheck);
+                    else breakpointRegistry.prepareDeferred(sourceCheck, () -> requireOriginalControlStop(originalStop));
+                } catch (PlDebugBreakpointRegistry.Failure error) { throw breakpointFailure(error); }
+                publishBreakpoints();
+            }
             dispatched = true;
             PlDebugNative.Stop stop = PlDebugNative.continueWith(debuggerConnection, flags);
             if (stop.result() != RESULT_SUCCESS) {
@@ -2226,6 +2418,23 @@ final class PlDebugSession implements AutoCloseable {
                 if("1".equals(phase))executionStage="calling";
                 else if(!"-1".equals(phase))executionStage="entry_identity_unresolved";
             }
+            if (flags != PlDebugNative.ABORT && !stop.terminated() && !terminateState() && !abortRequested.get()) {
+                PlDebugNative.Stop observedStop = stop;
+                var budget = new PlDebugFrameSources.Budget();
+                try {
+                    breakpointRegistry.resolveDeferredAfterControl((item, number) -> {
+                        requireOriginalControlStop(observedStop);
+                        requireDeferredSource(item, budget);
+                        var program = item.program();
+                        if (Objects.equals(observedStop.breakpoint(), number)
+                            && (!Objects.equals(observedStop.owner(), program.owner()) || !Objects.equals(observedStop.program(), program.name())
+                                || !Objects.equals(observedStop.namespace(), program.namespace()) || !Objects.equals(observedStop.line(), program.line()))) {
+                            throw new IllegalStateException("The deferred breakpoint hit does not match its original native program");
+                        }
+                    });
+                } catch (PlDebugBreakpointRegistry.Failure error) { throw breakpointFailure(error); }
+                publishBreakpoints();
+            }
             touch();
             Map<String, Object> response = snapshot();
             response.put("state", terminateState() ? "ended" : "paused");
@@ -2239,6 +2448,13 @@ final class PlDebugSession implements AutoCloseable {
                 controlCompletion.complete(null);
             }
             completionListener.run();
+        }
+    }
+
+    private void requireOriginalControlStop(PlDebugNative.Stop expected) {
+        if (expected == null || currentStop != expected || expected.result() != RESULT_SUCCESS || expected.terminated()
+            || executionUnknown || abortRequested.get() || closed.get() || terminateState()) {
+            throw new IllegalStateException("The original control stop is unavailable for deferred registration");
         }
     }
 

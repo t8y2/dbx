@@ -34,6 +34,7 @@ import {
   Braces,
   Database,
   ChevronsDown,
+  ChevronsUp,
   FolderOpen,
   Trash2,
   TerminalSquare,
@@ -8401,6 +8402,8 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
   // 3. Connection Group
   if (node.type === "connection-group") {
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ label: t("contextMenu.expandAll"), action: () => connectionStore.setConnectionGroupSubtreeExpanded(node.id, true), icon: ChevronsDown });
+    items.push({ label: t("contextMenu.collapseAll"), action: () => connectionStore.setConnectionGroupSubtreeExpanded(node.id, false), icon: ChevronsUp });
     items.push({ label: "", separator: true });
     items.push({ label: t("toolbar.newConnection"), action: newConnectionInGroup, icon: Plus });
     items.push({ label: t("connectionGroup.newGroup"), action: newSubgroup, icon: FolderPlus });

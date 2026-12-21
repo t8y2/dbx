@@ -43,6 +43,7 @@ import {
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
+  collapseGroupSubtree as collapseGroupSubtreeOp,
   collapseAllGroups as collapseAllGroupsOp,
   moveConnectionToGroup as moveConnectionToGroupOp,
   mergeSidebarLayout,
@@ -9648,6 +9649,28 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
       if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
+    },
+    setConnectionGroupSubtreeExpanded(groupId: string, expanded: boolean) {
+      const group = findNode(treeNodes.value, groupId);
+      if (group?.type !== "connection-group") return;
+      if (!expanded) {
+        collapseExpandedTreeNodes([group]);
+        const nextLayout = collapseGroupSubtreeOp(sidebarLayout.value, groupId);
+        if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+        return;
+      }
+
+      const expandedGroups: string[] = [];
+      function expandGroup(node: TreeNode) {
+        if (node.type !== "connection-group" || !node.children?.length) return;
+        node.isExpanded = true;
+        expandedGroups.push(node.id);
+        for (const child of node.children) expandGroup(child);
+      }
+      // Connection groups are already loaded. Leave database connections as they are.
+      expandGroup(group);
+      const nextLayout = expandGroupsOp(sidebarLayout.value, expandedGroups);
+      if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

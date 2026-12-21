@@ -225,14 +225,13 @@ jobs:
       - name: Smoke test the packaged app (WebKitGTK 4.0, headless)
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/out/kylin:/pkg:ro" debian:bullseye bash -lc '
+          docker run --rm -v "$PWD/out/kylin:/pkg:ro" \
+            -v "$PWD/compat/kylin/install-bullseye-deps.sh:/install-bullseye-deps.sh:ro" \
+            debian:bullseye bash -lc '
             set -euo pipefail
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y --no-install-recommends \
+            bash /install-bullseye-deps.sh \
               ca-certificates xvfb dbus-x11 xauth fonts-noto-cjk \
               libgtk-3-0 libwebkit2gtk-4.0-37 libsoup2.4-1 file
-            rm -rf /var/lib/apt/lists/*
             tmp="$HOME/dbx-smoke"
             mkdir -p "$tmp"
             (cd /pkg && sha256sum -c SHA256SUMS-*.txt)

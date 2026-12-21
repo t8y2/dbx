@@ -1,0 +1,6 @@
+branch:
+  - reg: ^main$
+    buttons:
+      - name: 更新知识库
+        description: 更新 DBX 文档知识库（knowledge:update）
+        event: web_trigger_update_kb

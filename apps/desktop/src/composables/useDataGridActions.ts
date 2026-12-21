@@ -1,3 +1,4 @@
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -93,6 +94,15 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     // Reloads/pagination/sorting re-run the displayed SQL; they are result-view
     // operations and must not capture another result run when auto-keep is on.
     return tab.mode === "query" ? { refreshActiveResultRun: true } : {};
+  }
+
+  // A local sort is applied to the rows already fetched in the browser. Re-running
+  // the underlying query replaces those rows with the connection's natural order,
+  // so the header sort icon would stay lit while the data is no longer sorted.
+  function reapplyLocalSortAfterRefresh(tab: QueryTab): void {
+    if (tab.resultSortMode !== "local" || !tab.resultSortColumn || !tab.resultSortDirection || tab.resultSortColumnIndex === undefined) return;
+    if (!tab.result) return;
+    queryStore.sortTabResultLocally(tab.id, tab.resultSortColumn, tab.resultSortColumnIndex, tab.resultSortDirection);
   }
 
   function activeQueryTargetOptions(tab: QueryTab) {
@@ -502,10 +512,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
             tab.resultSortDirection = undefined;
             tab.resultSortMode = undefined;
             tab.resultSortedSql = undefined;
-            tab.resultLocalSortOriginalRows = undefined;
-            tab.resultLocalSortOriginalLargeValueCells = undefined;
-            tab.resultLocalSortOriginalMongoDocuments = undefined;
-            tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+            clearLegacySortBaseline(tab);
           }
           if (intent === "refresh" && !lifecycleStale) {
             void refreshDataTabTableMeta(tab, { force: false, trace: { traceId, elapsed } })
@@ -573,6 +580,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
               preserveResultDuringExecution: true,
             });
           }
+          reapplyLocalSortAfterRefresh(tab);
           console.info("[DBX][reloadData:execute:done]", { traceId, elapsed: elapsed() });
         } catch (e) {
           console.error("[DBX][reloadData:error]", { traceId, elapsed: elapsed(), error: e });
@@ -644,6 +652,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         preserveResultDuringExecution: true,
         ...(hasMultiResults ? { replaceActiveResultInGroup: true, preserveActiveResultIndex: true } : {}),
       });
+      reapplyLocalSortAfterRefresh(tab);
       return;
     }
     if (tab.mode === "query" && (tab.results?.length ?? 0) > 1 && !(await allowResultGroupReload(tab, intent))) {

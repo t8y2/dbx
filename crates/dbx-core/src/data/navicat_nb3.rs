@@ -626,6 +626,20 @@ struct RowStream {
     eof: bool,
 }
 
+impl RowStream {
+    fn new(insert_prefix: String, chunks: Vec<DataChunk>, dialect: Nb3Dialect) -> Self {
+        Self {
+            insert_prefix,
+            chunks: chunks.into(),
+            current: None,
+            buffer: Vec::new(),
+            pos: 0,
+            scanner: TupleScanner::new(dialect),
+            eof: true,
+        }
+    }
+}
+
 /// Renders an `.nb3` archive as a restore script: drops the archived objects, creates
 /// them, loads their rows, then adds indexes, constraints and triggers.
 pub struct Nb3SqlReader {
@@ -672,6 +686,18 @@ impl Nb3SqlReader {
         }))
     }
 
+    /// NB3 metadata and row tuples are UTF-8. Preserve the automatic
+    /// import's full preflight (including checksums) before any DDL is run.
+    pub(crate) fn validate(mut self) -> std::io::Result<()> {
+        while let Some(step) = self.steps.pop_front() {
+            if let RestoreStep::Rows { insert_prefix, chunks } = step {
+                self.rows = Some(RowStream::new(insert_prefix, chunks, self.dialect));
+                while self.scan_tuple(None)? {}
+            }
+        }
+        Ok(())
+    }
+
     /// Fills `output` with the next piece of the script; returns `false` at the end.
     fn refill(&mut self) -> std::io::Result<bool> {
         loop {
@@ -693,15 +719,7 @@ impl Nb3SqlReader {
                     return Ok(true);
                 }
                 Some(RestoreStep::Rows { insert_prefix, chunks }) => {
-                    self.rows = Some(RowStream {
-                        insert_prefix,
-                        chunks: chunks.into(),
-                        current: None,
-                        buffer: Vec::new(),
-                        pos: 0,
-                        scanner: TupleScanner::new(self.dialect),
-                        eof: true,
-                    });
+                    self.rows = Some(RowStream::new(insert_prefix, chunks, self.dialect));
                 }
                 None => {
                     if let Some(bytes_read) = &self.bytes_read {
@@ -718,27 +736,21 @@ impl Nb3SqlReader {
     /// chunks are exhausted.
     fn next_insert(&mut self) -> std::io::Result<Option<String>> {
         let mut statement = String::new();
-        let mut rows = 0;
-        while rows < RESTORE_INSERT_MAX_ROWS && statement.len() < RESTORE_INSERT_MAX_BYTES {
-            let Some(tuple) = self.next_tuple()? else {
+        for _ in 0..RESTORE_INSERT_MAX_ROWS {
+            if statement.len() >= RESTORE_INSERT_MAX_BYTES || !self.scan_tuple(Some(&mut statement))? {
                 break;
-            };
-            if rows == 0 {
-                statement.push_str(&self.rows.as_ref().expect("row stream is active").insert_prefix);
-            } else {
-                statement.push_str(",\n");
             }
-            statement.push_str(&tuple);
-            rows += 1;
         }
-        if rows == 0 {
+        if statement.is_empty() {
             return Ok(None);
         }
         statement.push_str(";\n");
         Ok(Some(statement))
     }
 
-    fn next_tuple(&mut self) -> std::io::Result<Option<String>> {
+    // Append directly from the decompressed buffer without allocating a separate
+    // String for every row. Validation uses the same scanner without rendering SQL.
+    fn scan_tuple(&mut self, output: Option<&mut String>) -> std::io::Result<bool> {
         let max_pending_row_bytes = self.max_pending_row_bytes;
         loop {
             let opened_chunk = {
@@ -748,7 +760,7 @@ impl Nb3SqlReader {
                 } else {
                     match stream.chunks.pop_front() {
                         Some(chunk) => Some(chunk),
-                        None => return Ok(None),
+                        None => return Ok(false),
                     }
                 }
             };
@@ -765,9 +777,17 @@ impl Nb3SqlReader {
             let stream = self.rows.as_mut().expect("row stream is active");
             let scan = stream.scanner.next(&stream.buffer, &mut stream.pos).map_err(io_error)?;
             if let TupleScan::Tuple { start, end } = scan {
-                let tuple = String::from_utf8(stream.buffer[start..end].to_vec())
+                let tuple = std::str::from_utf8(&stream.buffer[start..end])
                     .map_err(|_| io_error("Navicat backup data is not valid UTF-8"))?;
-                return Ok(Some(tuple));
+                if let Some(statement) = output {
+                    if statement.is_empty() {
+                        statement.push_str(&stream.insert_prefix);
+                    } else {
+                        statement.push_str(",\n");
+                    }
+                    statement.push_str(tuple);
+                }
+                return Ok(true);
             }
             if stream.eof {
                 let (name, checksum, decoder) = stream.current.take().expect("chunk is open");
@@ -790,19 +810,18 @@ impl Nb3SqlReader {
                 stream.scanner.start = 0;
             }
             let (name, _, decoder) = stream.current.as_mut().expect("chunk is open");
-            let mut chunk = vec![0; 256 * 1024];
+            let offset = stream.buffer.len();
+            stream.buffer.resize(offset + 256 * 1024, 0);
             let read = decoder
-                .read(&mut chunk)
+                .read(&mut stream.buffer[offset..])
                 .map_err(|error| io_error(format!("Navicat backup data chunk {name} is corrupted: {error}")))?;
+            stream.buffer.truncate(offset + read);
             if read == 0 {
                 stream.eof = true;
-            } else {
-                stream.buffer.extend_from_slice(&chunk[..read]);
-                if stream.buffer.len() > max_pending_row_bytes {
-                    return Err(io_error(format!(
-                        "Navicat backup data chunk {name} contains a row larger than {max_pending_row_bytes} bytes"
-                    )));
-                }
+            } else if stream.buffer.len() > max_pending_row_bytes {
+                return Err(io_error(format!(
+                    "Navicat backup data chunk {name} contains a row larger than {max_pending_row_bytes} bytes"
+                )));
             }
         }
     }
@@ -1873,6 +1892,30 @@ mod tests {
         assert!(script.contains("(2500, 'row 2500');"));
     }
 
+    #[tokio::test]
+    async fn automatic_restore_checks_the_last_chunk_before_returning_any_sql() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("broken.nb3");
+        let first = format!("(1, '{}')", "字".repeat(100_000));
+        navicat_archive(
+            &path,
+            "MYSQL",
+            &[(
+                serde_json::json!({
+                    "MetaVersion": "30101", "Name": "t", "Type": "Table",
+                    "DDL": "CREATE TABLE t (id int, body longtext)", "SubDDL": [], "AutoIncrement": "",
+                    "Fields": ["id", "body"], "TriggerDDL": [], "IndexDDL": []
+                }),
+                vec![&first, "(2, 'unfinished"],
+            )],
+        );
+        let error = crate::sql_file_import::SqlFileStreamDecoder::open_for_import(&path, None, true, None)
+            .await
+            .err()
+            .expect("a truncated final row must block automatic restore");
+        assert!(error.contains("ends inside a row"), "{error}");
+    }
+
     #[test]
     fn rejects_corrupted_and_encrypted_archives() {
         let directory = tempfile::tempdir().unwrap();
@@ -1895,6 +1938,7 @@ mod tests {
         bytes[(chunk.offset + chunk.size - 5) as usize] ^= 0xff;
         std::fs::write(&path, bytes).unwrap();
         assert!(restore_script(&path).unwrap_err().contains("corrupted"));
+        assert!(Nb3SqlReader::open(&path, None).unwrap().validate().unwrap_err().to_string().contains("corrupted"));
 
         let encrypted = directory.path().join("encrypted.nb3");
         let manifest = br#"{"MetaVersion":"30101","DatabaseType":"MYSQL","Encryption":"AES256","Objects":[]}"#;

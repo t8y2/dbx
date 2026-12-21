@@ -24,9 +24,10 @@ interface ResultLifecycleContext {
   multiDbExecutionWorkers: ReadonlyMap<string, QueryTab>;
   closeResultSession: (tab: QueryTab) => Promise<void>;
   pendingResultRunRestores: Map<string, string>;
+  transferResultCount: (from: QueryTab, to: QueryTab, generation: string | undefined) => void;
 }
 
-export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multiDbExecutionWorkers, closeResultSession, pendingResultRunRestores }: ResultLifecycleContext) {
+export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multiDbExecutionWorkers, closeResultSession, pendingResultRunRestores, transferResultCount }: ResultLifecycleContext) {
   const MAX_CACHED_RESULTS = 5;
   const MAX_CACHED_RESULT_BYTES = 128 * 1024 * 1024;
   let resultCacheTrimScheduled = false;
@@ -449,6 +450,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     };
     source.resultRuns = [...(source.resultRuns ?? []), run];
     projectResultRun(source, run);
+    transferResultCount(worker, source, worker.resultViewGeneration);
     void persistResultRun(source, run);
     evictInactiveResultRunPayloads(source);
     return runId;
@@ -504,7 +506,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction, columnType));
     clearLegacySortBaseline(tab);
     // Reordering rows invalidates source-index view snapshots.
+    const previousGeneration = tab.resultViewGeneration;
     publishResultGeneration(tab, "local-sort");
+    transferResultCount(tab, tab, previousGeneration);
 
     applyLocalSortView(tab);
     // Include the same numeric slots used by queryResultSize without re-scanning all cells.
@@ -614,6 +618,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
 
   function restoreCachedResultPayload(tab: QueryTab, snapshot: Awaited<ReturnType<typeof readTabResultSnapshot>>) {
     if (!snapshot) return false;
+    // The cached rows may predate a background count. Keep its live state
+    // through eviction, but never carry it across unrelated snapshots.
+    const keepCount = tab.resultEvicted && tab.resultTotalRowCountLoading !== undefined && tab.resultViewGeneration && tab.resultViewGeneration === snapshot.resultViewGeneration && tab.resultCountSql === snapshot.resultCountSql;
     const results = snapshot.results ? markQueryResultsRowsRaw(snapshot.results) : undefined;
     const activeIndex = snapshot.activeResultIndex ?? 0;
     tab.results = results;
@@ -661,8 +668,10 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     tab.resultExecutedPageOffset = snapshot.resultExecutedPageOffset;
     tab.resultQueryResultMaxRowsOverride = undefined;
     tab.resultCountSql = snapshot.resultCountSql;
-    tab.resultTotalRowCount = snapshot.resultTotalRowCount;
-    tab.resultTotalRowCountLoading = false;
+    if (!keepCount) {
+      tab.resultTotalRowCount = snapshot.resultTotalRowCount;
+      tab.resultTotalRowCountLoading = false;
+    }
     tab.resultSessionId = undefined;
     tab.resultClientSessionId = undefined;
     tab.resultEvicted = undefined;

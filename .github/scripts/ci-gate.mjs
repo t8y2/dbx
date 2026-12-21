@@ -30,7 +30,13 @@ export function gateFailures(needs, mode) {
     return ["missing or invalid frontend selection output"];
   }
   const expected =
-    mode === "rust"
+    mode === "github-native"
+      ? {
+          "windows-standard-check": needs.changes.outputs.windows_standard === "true",
+          "windows-win7-bundle": needs.changes.outputs.windows_win7_bundle === "true",
+          "duckdb-windows-driver": needs.changes.outputs.duckdb_windows === "true",
+        }
+      : mode === "rust"
       ? {
           "fast-checks": plan.fast,
           "rust-fmt-clippy": plan.rust,

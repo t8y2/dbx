@@ -431,7 +431,7 @@ import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
-import { useDataGridEditor } from "@/composables/useDataGridEditor";
+import { useDataGridEditor, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
 import { useDataGridSort } from "@/composables/useDataGridSort";
 import { buildDataGridStructuredOrderBy, combineDataGridOrderByInputs, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
 import { useDataGridSearch, type DataGridSearchMatch } from "@/composables/useDataGridSearch";
@@ -5326,7 +5326,7 @@ async function calculateTotalRowCount() {
 
 // --- Editing (composable) ---
 
-async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, ReadonlyMap<number, CellValue>>; columns: readonly string[]; rows: readonly (readonly CellValue[])[] }): Promise<boolean> {
+async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolean> {
   const tableMeta = props.tableMeta;
   const connectionId = props.connectionId;
   if (!tableMeta || !connectionId) return false;
@@ -5389,6 +5389,7 @@ async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, Readon
       !(props.connectionId && rowIdLocatorUnsupported(props.connectionId, rowIdLocatorTableKey(props.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName))) &&
       !postgresTupleLocatorUnsupportedEngine(props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
   });
+  if (!request.isCurrent()) return false;
   const refreshed = await executeDataGridSavedRowRefreshQuery(api, {
     connectionId,
     database: props.executionDatabase ?? props.database ?? "",
@@ -5398,7 +5399,7 @@ async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, Readon
     primaryKeys: tableMeta.primaryKeys,
     largeValuePreview: "largeValuePreviewSize" in largeValuePreviewOptions,
   });
-  if (!refreshed) return false;
+  if (!refreshed || !request.isCurrent()) return false;
   const patches = dataGridSavedRowRefreshPatches(planResult.plan, request.columns, props.sourceColumns, refreshed.columns, refreshed.rows);
   if (!patches) return false;
 

@@ -13296,6 +13296,11 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     return;
   }
   if (isTransposeMode.value) {
+    if (transposeCanBrowseSingleRecord.value && !editingCell.value && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      transposeNav(event.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
     if (event.key === "ArrowUp" && moveSelectedCell(0, -1, event.shiftKey)) {
       event.preventDefault();
       return;

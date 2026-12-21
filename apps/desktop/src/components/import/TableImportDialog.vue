@@ -178,6 +178,7 @@ const delimiter = computed({
     schedulePreviewReloadForTextOptions();
   },
 });
+const rowDelimiter = ref("");
 const decimalSeparator = ref<"." | ",">(".");
 const textEncoding = ref<api.TableImportTextEncoding>("auto");
 const titleRow = ref(1);
@@ -236,7 +237,7 @@ const availableFormatOptions = computed(() => formatOptions.filter((format) => f
 // database-level entry of the connection types the archive reader supports.
 const supportsNavicatBackupImport = computed(() => !props.prefillTable && !!selectedConnection.value && NAVICAT_BACKUP_DATABASE_TYPES.has(selectedConnection.value.db_type));
 const sourceFormatCards = computed<SourceFormatCard[]>(() => [...availableFormatOptions.value, ...(supportsNavicatBackupImport.value ? [{ value: NAVICAT_BACKUP_FORMAT, icon: DatabaseBackup, labelKey: "tableImport.formatNb3", descriptionKey: "tableImport.formatNb3Description" } as const] : [])]);
-const importFileExtensions = computed(() => ["csv", "tsv", "txt", "json", "xlsx", "xlsm", "xls", "sql", ...(supportsDuckDbParquetImport.value ? ["parquet"] : []), ...(supportsNavicatBackupImport.value ? [NAVICAT_BACKUP_FORMAT] : [])]);
+const importFileExtensions = computed(() => ["csv", "tsv", "txt", "gz", "json", "xlsx", "xlsm", "xls", "sql", ...(supportsDuckDbParquetImport.value ? ["parquet"] : []), ...(supportsNavicatBackupImport.value ? [NAVICAT_BACKUP_FORMAT] : [])]);
 // Mirrors the conflict SQL dispatch in transfer.rs. Other dialects must keep
 // ordinary INSERT/error behavior instead of approximating an upsert.
 const IMPORT_CONFLICT_DATABASE_TYPES = new Set<DatabaseType>(["postgres", "kingbase", "opengauss", "sqlite", "cloudflare-d1", "duckdb", "mysql", "doris", "starrocks"]);
@@ -555,6 +556,7 @@ function resetState() {
   activeTaskIndex.value = 0;
   sourceFormat.value = "csv";
   delimitersByFormat.value = {};
+  rowDelimiter.value = "";
   decimalSeparator.value = ".";
   textEncoding.value = "auto";
   titleRow.value = 1;
@@ -587,14 +589,17 @@ function resetState() {
 }
 
 function detectFormat(name: string): api.TableImportSourceFormat {
-  const lower = name.toLowerCase();
+  const fileName = name.toLowerCase();
+  const compressed = fileName.endsWith(".gz");
+  const lower = compressed ? fileName.slice(0, -3) : fileName;
+  if (lower.endsWith(".csv")) return "csv";
   if (lower.endsWith(".tsv")) return "tsv";
   if (lower.endsWith(".txt")) return "delimited";
   if (lower.endsWith(".json")) return "json";
   if (lower.endsWith(".xls") || lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) return "excel";
   if (lower.endsWith(".sql")) return "sql";
   if (lower.endsWith(".parquet")) return "parquet";
-  return "csv";
+  return compressed ? "delimited" : "csv";
 }
 
 function isDelimitedFormat(format: api.TableImportSourceFormat) {
@@ -611,7 +616,10 @@ function encodingLabel(encoding: api.TableImportTextEncoding) {
 
 function suggestedTableName(name: string) {
   const baseName = name.split(/[\\/]/).pop() || name;
-  const withoutExtension = baseName.replace(/\.[^.]+$/, "").trim();
+  const withoutExtension = baseName
+    .replace(/\.(csv|tsv|txt)\.gz$/i, ".$1")
+    .replace(/\.[^.]+$/, "")
+    .trim();
   return withoutExtension.replace(/[\s-]+/g, "_") || "imported_data";
 }
 
@@ -632,6 +640,7 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
   return buildTableImportParseOptions({
     format,
     delimiter: delimiterForFormat(format),
+    rowDelimiter: rowDelimiter.value,
     decimalSeparator: decimalSeparator.value,
     textEncoding: textEncoding.value,
     titleRow: titleRow.value,
@@ -1034,6 +1043,7 @@ function assignSelectedSource(source: string | File) {
     newTableName.value = suggestedTableName(name);
   }
   delimitersByFormat.value = {};
+  rowDelimiter.value = "";
   selectedSheet.value = "";
   wizardStep.value = "options";
   void loadPreview(source);
@@ -1152,7 +1162,7 @@ async function selectFile() {
     multiple: targetMode.value === "create",
     filters: [
       { name: "Data files", extensions: importFileExtensions.value },
-      { name: "Text", extensions: ["csv", "tsv", "txt"] },
+      { name: "Text", extensions: ["csv", "tsv", "txt", "gz"] },
       { name: "JSON", extensions: ["json"] },
       { name: "Excel", extensions: ["xlsx", "xlsm", "xls"] },
       { name: "SQL", extensions: ["sql"] },
@@ -2367,6 +2377,10 @@ watch(rawProgressPercent, (percent) => {
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.delimiter") }}</Label>
               <Input v-model="delimiter" class="h-8 text-xs font-mono" :aria-label="t('tableImport.delimiter')" />
+            </div>
+            <div class="space-y-1.5">
+              <Label class="text-xs">{{ t("tableImport.rowDelimiter") }}</Label>
+              <Input v-model="rowDelimiter" class="h-8 text-xs font-mono" :aria-label="t('tableImport.rowDelimiter')" :placeholder="t('tableImport.rowDelimiterDefault')" @update:model-value="schedulePreviewReloadForTextOptions" />
             </div>
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("tableImport.decimalSeparator") }}</Label>

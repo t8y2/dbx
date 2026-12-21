@@ -132,6 +132,47 @@ export function collapsedTabGroupIdsFrom(value: unknown): string[] {
   return value.filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
+/** Snapshots written before collapse persistence carry no ids and restore fully expanded. */
+export function restorePersistedEditorGroup(group: Record<string, unknown>): PersistedEditorGroup {
+  const collapsedTabGroupIds = collapsedTabGroupIdsFrom(group.collapsedTabGroupIds);
+  return {
+    id: String(group.id),
+    tabIds: Array.isArray(group.tabIds) ? (group.tabIds as unknown[]).map(String) : [],
+    activeTabId: typeof group.activeTabId === "string" ? group.activeTabId : null,
+    ...(collapsedTabGroupIds.length > 0 ? { collapsedTabGroupIds } : {}),
+  };
+}
+
+/** Returns false when the pane already holds exactly these ids, so callers can skip a redundant save. */
+export function writeCollapsedTabGroupIds(group: Pick<PersistedEditorGroup, "collapsedTabGroupIds">, ids: Iterable<string>): boolean {
+  const next = [...new Set(ids)].sort();
+  const current = [...(group.collapsedTabGroupIds ?? [])].sort();
+  if (next.length === current.length && next.every((id, index) => id === current[index])) return false;
+  if (next.length > 0) group.collapsedTabGroupIds = next;
+  else delete group.collapsedTabGroupIds;
+  return true;
+}
+
+/**
+ * Tracks which panes still owe the active-tab reveal for the workspace that was
+ * just loaded. Each pane consumes its entry once, so a tab bar that remounts
+ * later in the session keeps whatever the user collapsed since.
+ */
+export function createCollapsedTabGroupRevealTracker() {
+  const pending = new Set<string>();
+  return {
+    arm(groups: readonly Pick<PersistedEditorGroup, "id" | "collapsedTabGroupIds">[]) {
+      pending.clear();
+      for (const group of groups) {
+        if (group.collapsedTabGroupIds?.length) pending.add(group.id);
+      }
+    },
+    consume(groupId: string): boolean {
+      return pending.delete(groupId);
+    },
+  };
+}
+
 /** Shared open-tabs transport payload — the single definition both backend adapters persist. */
 export interface OpenTabsStatePayload {
   tabs: unknown[];

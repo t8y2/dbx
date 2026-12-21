@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PERSISTED_TAB_SQL_CHARS, collapsedTabGroupIdsFrom, planOpenTabSqlSpill, serializeOpenTabs, restoreOpenTabsPayload } from "@/lib/app/openTabsPersistence";
+import { MAX_PERSISTED_TAB_SQL_CHARS, collapsedTabGroupIdsFrom, createCollapsedTabGroupRevealTracker, planOpenTabSqlSpill, restorePersistedEditorGroup, serializeOpenTabs, restoreOpenTabsPayload, writeCollapsedTabGroupIds, type PersistedEditorGroup } from "@/lib/app/openTabsPersistence";
 import type { QueryTab } from "@/types/database";
 
 function queryTab(overrides: Partial<QueryTab>): QueryTab {
@@ -530,5 +530,50 @@ describe("collapsedTabGroupIdsFrom", () => {
     expect(collapsedTabGroupIdsFrom(["regular:connection:c1", 1, null, "", "regular:database:db"])).toEqual(["regular:connection:c1", "regular:database:db"]);
     expect(collapsedTabGroupIdsFrom(undefined)).toEqual([]);
     expect(collapsedTabGroupIdsFrom({ id: "regular:connection:c1" })).toEqual([]);
+  });
+});
+
+describe("collapsed tab group persistence", () => {
+  it("writes collapse changes onto the pane that is saved in the snapshot", () => {
+    const group: PersistedEditorGroup = { id: "main", tabIds: ["a"], activeTabId: "a" };
+
+    expect(writeCollapsedTabGroupIds(group, ["regular:connection:c2", "regular:connection:c1", "regular:connection:c2"])).toBe(true);
+    expect(group.collapsedTabGroupIds).toEqual(["regular:connection:c1", "regular:connection:c2"]);
+    expect(writeCollapsedTabGroupIds(group, ["regular:connection:c2", "regular:connection:c1"])).toBe(false);
+
+    expect(writeCollapsedTabGroupIds(group, [])).toBe(true);
+    expect("collapsedTabGroupIds" in group).toBe(false);
+  });
+
+  it("restores collapsed ids written before a restart", () => {
+    const saved: PersistedEditorGroup = { id: "main", tabIds: ["a", "b"], activeTabId: "b" };
+    writeCollapsedTabGroupIds(saved, ["regular:connection:c1"]);
+
+    const snapshot = JSON.parse(JSON.stringify({ groups: [{ ...saved, tabIds: [...saved.tabIds] }] })) as { groups: Record<string, unknown>[] };
+
+    expect(snapshot.groups.map(restorePersistedEditorGroup)).toEqual([{ id: "main", tabIds: ["a", "b"], activeTabId: "b", collapsedTabGroupIds: ["regular:connection:c1"] }]);
+  });
+
+  it("restores snapshots saved before collapse persistence fully expanded", () => {
+    const restored = restorePersistedEditorGroup({ id: "main", tabIds: ["a"], activeTabId: "a" });
+
+    expect(restored).toEqual({ id: "main", tabIds: ["a"], activeTabId: "a" });
+    expect("collapsedTabGroupIds" in restored).toBe(false);
+    expect(restorePersistedEditorGroup({ id: "main", tabIds: ["a"], activeTabId: null, collapsedTabGroupIds: "regular:connection:c1" })).not.toHaveProperty("collapsedTabGroupIds");
+  });
+
+  it("hands out the active-tab reveal once per pane for each workspace load", () => {
+    const reveals = createCollapsedTabGroupRevealTracker();
+    reveals.arm([
+      { id: "main", collapsedTabGroupIds: ["regular:connection:c1"] },
+      { id: "split", collapsedTabGroupIds: [] },
+    ]);
+
+    expect(reveals.consume("main")).toBe(true);
+    expect(reveals.consume("main")).toBe(false);
+    expect(reveals.consume("split")).toBe(false);
+
+    reveals.arm([{ id: "main", collapsedTabGroupIds: ["regular:connection:c1"] }]);
+    expect(reveals.consume("main")).toBe(true);
   });
 });

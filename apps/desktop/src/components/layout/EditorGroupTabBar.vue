@@ -91,6 +91,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
+import { useCollapsedTabGroups } from "@/composables/useCollapsedTabGroups";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
@@ -1016,21 +1017,11 @@ function sortDisplayedTabs(tabs: QueryTab[]) {
 const sortedPinnedTabs = computed(() => sortDisplayedTabs(props.tabs.filter((tab) => tab.pinned)));
 const sortedRegularTabs = computed(() => sortDisplayedTabs(props.tabs.filter((tab) => !tab.pinned)));
 
-function persistedCollapsedTabGroupIds(): string[] {
-  return queryStore.groups.find((group) => group.id === props.groupId)?.collapsedTabGroupIds ?? [];
-}
-
-const collapsedTabGroups = ref<Set<string>>(new Set(persistedCollapsedTabGroupIds()));
-
-watch(collapsedTabGroups, () => {
-  if (!queryStore.isOpenTabsLoaded) return;
-  const group = queryStore.groups.find((item) => item.id === props.groupId);
-  if (!group) return;
-  const ids = Array.from(collapsedTabGroups.value).sort();
-  const current = [...(group.collapsedTabGroupIds ?? [])].sort();
-  if (ids.length === current.length && ids.every((id, index) => id === current[index])) return;
-  if (ids.length > 0) group.collapsedTabGroupIds = ids;
-  else delete group.collapsedTabGroupIds;
+const { collapsedTabGroups, syncWithWorkspace: syncCollapsedTabGroupsWithWorkspace } = useCollapsedTabGroups({
+  storedIds: () => queryStore.groups.find((group) => group.id === props.groupId)?.collapsedTabGroupIds ?? [],
+  isWorkspaceLoaded: () => queryStore.isOpenTabsLoaded,
+  writeIds: (ids) => queryStore.setCollapsedTabGroupIds(props.groupId, ids),
+  consumeReveal: () => queryStore.consumeCollapsedTabGroupReveal(props.groupId),
 });
 
 const collapsingTabGroups = ref<Set<string>>(new Set());
@@ -1890,21 +1881,8 @@ const stripSections = computed(() => {
   return settingsStore.editorSettings.tabPlacement === "top" ? [regular, fixed] : [fixed, regular];
 });
 
-function applyRestoredCollapsedTabGroups() {
-  collapsedTabGroups.value = new Set(persistedCollapsedTabGroupIds());
-  // The active tab has to stay visible. Every other restored group keeps its fold.
-  expandTabGroupForTab(props.activeTabId);
-}
-
-if (queryStore.isOpenTabsLoaded) applyRestoredCollapsedTabGroups();
-
-watch(
-  () => queryStore.isOpenTabsLoaded,
-  (loaded) => {
-    if (loaded) applyRestoredCollapsedTabGroups();
-  },
-  { flush: "post" },
-);
+// Restored folds must not hide the active tab; every other restored group keeps its fold.
+syncCollapsedTabGroupsWithWorkspace(() => expandTabGroupForTab(props.activeTabId));
 
 const tabIdsInDisplayOrder = computed(() => stripSections.value.flatMap(({ entries }) => entries.flatMap((entry) => (entry.kind === "tab" && !(entry.grouping && isEntryHidden(entry)) ? [entry.tab.id] : []))));
 

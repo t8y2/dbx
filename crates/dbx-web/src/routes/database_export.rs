@@ -314,4 +314,250 @@ mod tests {
         assert!(!should_log_snapshot_rollback_error("Transaction session not found"));
         assert!(should_log_snapshot_rollback_error("rollback timed out"));
     }
+
+    struct DockerPostgresContainer {
+        name: String,
+        port: u16,
+    }
+
+    impl Drop for DockerPostgresContainer {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("docker").args(["rm", "-f", &self.name]).status();
+        }
+    }
+
+    fn start_test_postgres_container() -> Option<DockerPostgresContainer> {
+        let ready = std::process::Command::new("docker")
+            .args(["version", "--format", "{{.Server.Version}}"])
+            .output()
+            .map(|output| output.status.success())
+            .unwrap_or(false);
+        if !ready {
+            return None;
+        }
+        let port = std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok()?.port();
+        let name = format!("dbx-web-capped-export-{}", uuid::Uuid::new_v4());
+        let container = DockerPostgresContainer { name: name.clone(), port };
+        let status = std::process::Command::new("docker")
+            .args([
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                &name,
+                "-e",
+                "POSTGRES_PASSWORD=postgres",
+                "-e",
+                "POSTGRES_USER=postgres",
+                "-e",
+                "POSTGRES_DB=postgres",
+                "-p",
+                &format!("{port}:5432"),
+                "postgres:16-alpine",
+            ])
+            .status()
+            .ok()?;
+        if !status.success() {
+            return None;
+        }
+        for _ in 0..60 {
+            let ok = std::process::Command::new("docker")
+                .args(["exec", &name, "pg_isready", "-U", "postgres", "-d", "postgres"])
+                .output()
+                .map(|output| output.status.success())
+                .unwrap_or(false);
+            if ok {
+                return Some(container);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        None
+    }
+
+    fn test_postgres_config(id: &str, port: u16) -> dbx_core::models::connection::ConnectionConfig {
+        dbx_core::models::connection::ConnectionConfig {
+            oracle_oci_nls_lang: None,
+            oracle_oci_tns_admin: None,
+            docs_notes_path: None,
+            id: id.to_string(),
+            name: id.to_string(),
+            note: String::new(),
+            db_type: DatabaseType::Postgres,
+            driver_profile: None,
+            driver_label: None,
+            url_params: None,
+            agent_java_options: Vec::new(),
+            host: "127.0.0.1".to_string(),
+            port,
+            username: "postgres".to_string(),
+            password: "postgres".to_string(),
+            database: Some("postgres".to_string()),
+            default_schema: None,
+            visible_databases: None,
+            visible_database_patterns: None,
+            visible_schemas: None,
+            attached_databases: Vec::new(),
+            init_script: None,
+            color: None,
+            transport_layers: Vec::new(),
+            connect_timeout_secs: 5,
+            query_timeout_secs: 30,
+            write_timeout_secs: 0,
+            idle_timeout_secs: 60,
+            manual_transaction_timeout_secs: 300,
+            idle_disconnect_secs: 0,
+            keepalive_interval_secs: 0,
+            ssl: false,
+            ca_cert_path: String::new(),
+            client_cert_path: String::new(),
+            client_key_path: String::new(),
+            sysdba: false,
+            oracle_connection_type: None,
+            connection_string: None,
+            redis_connection_mode: None,
+            redis_sentinel_master: String::new(),
+            redis_sentinel_nodes: String::new(),
+            redis_sentinel_username: String::new(),
+            redis_sentinel_password: String::new(),
+            redis_sentinel_tls: false,
+            redis_cluster_nodes: String::new(),
+            redis_key_separator: dbx_core::models::connection::default_redis_key_separator(),
+            redis_scan_page_size: None,
+            redis_database_aliases: Default::default(),
+            redis_key_templates: Vec::new(),
+            redis_key_filter: None,
+            redis_key_grouping: None,
+            etcd_endpoints: String::new(),
+            gbase_server: String::new(),
+            informix_server: String::new(),
+            external_config: None,
+            plugin_id: None,
+            plugin_connection_provider: None,
+            plugin_connection_type: None,
+            connection_secrets: Default::default(),
+            jdbc_driver_class: None,
+            jdbc_driver_paths: Vec::new(),
+            one_time: false,
+            save_password: true,
+            read_only: false,
+            is_production: false,
+            production_databases: Vec::new(),
+            production_badge_scope: None,
+            watermark: None,
+            show_system_schemas: false,
+            sidebar_auto_load_all_tables: false,
+            show_database_links: None,
+            show_native_jobs: None,
+            show_user_admin: None,
+            database_info: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn web_capped_postgres_export_preserves_composite_primary_key_order_without_matching_sort_column() {
+        let Some(container) = start_test_postgres_container() else {
+            return;
+        };
+        let setup_sql = "CREATE TABLE items (tenant_id INT NOT NULL, id INT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (tenant_id, id)); \
+             INSERT INTO items VALUES (2, 1, 'b1'), (1, 2, 'a2'), (1, 1, 'a1'), (2, 2, 'b2');";
+        let output = std::process::Command::new("docker")
+            .args([
+                "exec",
+                &container.name,
+                "psql",
+                "-U",
+                "postgres",
+                "-d",
+                "postgres",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                setup_sql,
+            ])
+            .output()
+            .expect("seed postgres table");
+        assert!(output.status.success(), "psql seed failed: {}", String::from_utf8_lossy(&output.stderr));
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let app = std::sync::Arc::new(dbx_core::connection::AppState::new_with_plugin_dir(
+            storage,
+            dir.path().join("plugins"),
+        ));
+        let connection_id = "web-capped-pg".to_string();
+        app.configs.write().await.insert(connection_id.clone(), test_postgres_config(&connection_id, container.port));
+        let state = std::sync::Arc::new(crate::state::WebState::for_tests(app, dir.path().to_path_buf()));
+
+        for (sort_column, expect_fallback_comment) in [(None, false), (Some("missing_col".to_string()), true)] {
+            let export_id = format!("web-capped-{}", uuid::Uuid::new_v4());
+            let request = super::DatabaseExportRequest {
+                export_id: export_id.clone(),
+                connection_id: connection_id.clone(),
+                database: "postgres".to_string(),
+                schema: "public".to_string(),
+                file_path: "placeholder.sql".to_string(),
+                selected_tables: vec!["items".to_string()],
+                selected_objects: None,
+                excluded_tables: Vec::new(),
+                include_structure: false,
+                include_data: true,
+                include_objects: false,
+                include_create_database: false,
+                drop_table_if_exists: false,
+                omit_auto_increment: false,
+                omit_database_qualifier: false,
+                preserve_original_language: false,
+                fail_on_error: true,
+                prevent_overwrite: false,
+                output_compression: Default::default(),
+                insert_dialect: Default::default(),
+                insert_mode: Default::default(),
+                snapshot_session_id: None,
+                batch_size: 10,
+                split_max_mb: None,
+                row_limit_per_table: Some(2),
+                row_limit_sort_column: sort_column,
+                row_limit_sort_descending: false,
+            };
+
+            super::start_database_export(
+                axum::extract::State(state.clone()),
+                axum::Json(super::StartExportRequest { request }),
+            )
+            .await
+            .expect("start web export");
+
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+            while state.sse_channels.read().await.contains_key(&export_id) {
+                assert!(tokio::time::Instant::now() < deadline, "timed out waiting for web database export");
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+
+            assert!(
+                state.app.transaction_sessions.read().await.is_empty(),
+                "hosted snapshot session must be rolled back after web export completes"
+            );
+
+            let response =
+                super::database_export_download(axum::extract::State(state.clone()), axum::extract::Path(export_id))
+                    .await
+                    .expect("download exported sql");
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let exported = String::from_utf8(bytes.to_vec()).unwrap();
+
+            let pos_a1 = exported.find("'a1'").expect("exported SQL must include (1, 1, 'a1')");
+            let pos_a2 = exported.find("'a2'").expect("exported SQL must include (1, 2, 'a2')");
+            assert!(pos_a1 < pos_a2, "composite PK order must emit (1, 1) before (1, 2):\n{exported}");
+            assert!(
+                !exported.contains("'b1'") && !exported.contains("'b2'"),
+                "capped export must keep only the first two composite-PK rows:\n{exported}"
+            );
+            if expect_fallback_comment {
+                assert!(
+                    exported.contains("-- Table items: sort column 'missing_col' not found"),
+                    "missing sort column should record fallback comment:\n{exported}"
+                );
+            }
+        }
+    }
 }

@@ -1057,9 +1057,23 @@ pub(crate) async fn stream_native_table_rows(
     cancel_token: CancellationToken,
     on_row: impl FnMut(&[Value]) -> Result<(), String>,
 ) -> Result<bool, String> {
-    let pool_handle = state.pool_handle(pool_key).await;
-    match pool_handle.as_ref() {
-        Some(PoolKind::Mysql(pool, mode)) => {
+    let Some(pool_handle) = state.pool_handle(pool_key).await else {
+        return Ok(false);
+    };
+    stream_native_table_rows_on_pool(&pool_handle, db_type, sql, row_limit, cancelled, cancel_token, on_row).await
+}
+
+pub(crate) async fn stream_native_table_rows_on_pool(
+    pool_handle: &PoolKind,
+    db_type: &DatabaseType,
+    sql: &str,
+    row_limit: Option<usize>,
+    cancelled: &AtomicBool,
+    cancel_token: CancellationToken,
+    on_row: impl FnMut(&[Value]) -> Result<(), String>,
+) -> Result<bool, String> {
+    match pool_handle {
+        PoolKind::Mysql(pool, mode) => {
             let pool = pool.clone();
             let bare = *mode == MysqlMode::Bare;
             crate::db::mysql::stream_query_rows(
@@ -1074,12 +1088,12 @@ pub(crate) async fn stream_native_table_rows(
             .await?;
             Ok(true)
         }
-        Some(PoolKind::Postgres(pool)) => {
+        PoolKind::Postgres(pool) => {
             let pool = pool.clone();
             crate::db::postgres::stream_query_rows(&pool, sql, row_limit, cancelled, on_row).await?;
             Ok(true)
         }
-        Some(PoolKind::SqlServer(client)) => {
+        PoolKind::SqlServer(client) => {
             let client = client.clone();
             let mut on_row = on_row;
             let mut client = client.lock().await;

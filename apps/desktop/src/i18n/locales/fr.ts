@@ -2888,6 +2888,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Noms des colonnes sur l'axe X",
   },
   grid: {
+    formatterEnumMapping: "Correspondance des valeurs",
+    formatterEnumMappingInvalid: "Saisissez un objet JSON dont les libellés sont des textes non vides.",
     duplicateColumnTitle: "Noms de colonnes en double",
     duplicateColumnDisplay: "Seuls les en-têtes ont changé",
     duplicateColumnHint: "Le nom de colonne « {name} » est en double. Utilisez AS pour lui donner un alias unique.",

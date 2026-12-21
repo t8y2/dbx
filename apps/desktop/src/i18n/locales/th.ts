@@ -3101,6 +3101,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    formatterEnumMapping: "การแมปค่า Enum",
+    formatterEnumMappingInvalid: "ป้อนอ็อบเจ็กต์ JSON ที่มีป้ายกำกับเป็นข้อความที่ไม่ว่าง",
     duplicateColumnTitle: "ชื่อคอลัมน์ซ้ำ",
     duplicateColumnDisplay: "ปรับเฉพาะหัวคอลัมน์",
     duplicateColumnHint: "ชื่อคอลัมน์ “{name}” ซ้ำกัน ใช้ AS เพื่อตั้งชื่อแทนที่ไม่ซ้ำ",

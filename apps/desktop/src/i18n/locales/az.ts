@@ -2029,6 +2029,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    formatterEnumMapping: "Sadalanan dəyərlərin xəritəsi",
+    formatterEnumMappingInvalid: "Dəyərləri boş olmayan mətnlərdən ibarət JSON obyekti daxil edin.",
     duplicateColumnTitle: "Təkrarlanan sütun adları",
     duplicateColumnDisplay: "Yalnız başlıqlar dəyişib",
     duplicateColumnHint: "“{name}” sütun adı təkrarlanır. AS ilə fərqli ad verin.",

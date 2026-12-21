@@ -3252,6 +3252,8 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    formatterEnumMapping: "Enum Mapping",
+    formatterEnumMappingInvalid: "Enter a JSON object with non-empty text labels.",
     duplicateColumnTitle: "Duplicate column names",
     duplicateColumnDisplay: "Only the grid headers changed",
     duplicateColumnHint: "Duplicate result column “{name}”. Use AS to give it a unique alias.",

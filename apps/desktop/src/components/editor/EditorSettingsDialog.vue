@@ -177,6 +177,7 @@ import { importClipboardApiKeyAfterConfirmation, type AiConfigDeepLinkDraft } fr
 import { clearDebugLogs as clearStoredDebugLogs, downloadDebugLogs, getDebugLogBundleText } from "@/lib/backend/debugLog";
 import {
   aiTestConnection,
+  aiListModels,
   loadCcSwitchAiConfigs,
   loadMagpieAiConfigs,
   checkMcpServerStatus,
@@ -7727,6 +7728,9 @@ const aiEditApiKey = ref("");
 const aiEditAuthMethod = ref<AiAuthMethod>("api-key");
 const aiEditEndpoint = ref("");
 const aiEditModel = ref("");
+const aiEditModelOptions = ref<string[]>([]);
+const aiEditModelCatalogStatus = ref<"idle" | "loading" | "ready" | "error">("idle");
+let aiEditModelRequestId = 0;
 const aiEditLegacyModels = ref<AiConfiguredModel[]>([]);
 const aiEditApiStyle = ref<AiApiStyle>("completions");
 const aiEditCustomHeaderRows = ref<AiHeaderRow[]>([]);
@@ -8029,6 +8033,28 @@ function currentAiEditConfig() {
     qoderCliPath: aiEditQoderCliPath.value.trim() || undefined,
     qoderCliEnv: aiIsQoderCli.value ? cliEnvFromRows(aiEditQoderCliEnvRows.value) : {},
   };
+}
+
+watch([settingsVisible, activeSettingsTab, aiConfigListMode, aiEditConfigId, () => JSON.stringify({ ...currentAiEditConfig(), model: "" })], () => {
+  aiEditModelRequestId += 1;
+  aiEditModelOptions.value = [];
+  aiEditModelCatalogStatus.value = "idle";
+});
+
+async function aiOpenDefaultModelPicker(open: boolean) {
+  if (!open || aiEditModelCatalogStatus.value === "loading" || aiEditModelCatalogStatus.value === "ready") return;
+  if (!aiEditEndpoint.value.trim() || isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value) || aiHeadersValidationError.value) return;
+
+  const requestId = ++aiEditModelRequestId;
+  aiEditModelCatalogStatus.value = "loading";
+  try {
+    const models = await aiListModels(currentAiEditConfig());
+    if (requestId !== aiEditModelRequestId) return;
+    aiEditModelOptions.value = [...new Set(models.map((model) => model.id.trim()).filter(Boolean))];
+    aiEditModelCatalogStatus.value = "ready";
+  } catch {
+    if (requestId === aiEditModelRequestId) aiEditModelCatalogStatus.value = "error";
+  }
 }
 
 function syncAiEditState() {
@@ -14248,8 +14274,25 @@ LIMIT 100;</pre>
 
                 <!-- Default Model -->
                 <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                  <Label class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
-                  <Input v-model="aiEditModel" autocomplete="off" class="col-span-2 h-8 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
+                  <Label for="ai-default-model" class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
+                  <div class="col-span-2 flex min-w-0 gap-2">
+                    <Input id="ai-default-model" v-model="aiEditModel" autocomplete="off" class="h-8 min-w-0 flex-1 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
+                    <SearchableSelect
+                      v-model="aiEditModel"
+                      :options="aiEditModelOptions"
+                      :placeholder="t('ai.selectModel')"
+                      :search-placeholder="t('ai.searchModels')"
+                      :empty-text="aiEditModelCatalogStatus === 'error' ? t('ai.modelLoadFailed') : t(aiEditModelOptions.length ? 'ai.noModelMatch' : 'ai.noModels')"
+                      :loading="aiEditModelCatalogStatus === 'loading'"
+                      :loading-text="t('ai.loadingModels')"
+                      :disabled="!aiEditEndpoint.trim() || isAiConfigMissingRequiredApiKey(aiEditApiKey, aiRequiresApiKey) || !!aiHeadersValidationError"
+                      trigger-class="h-8 w-auto shrink-0 text-xs"
+                      list-class="w-72 max-w-[calc(100vw-2rem)]"
+                      @update:open="aiOpenDefaultModelPicker"
+                    >
+                      <template #trigger-label>{{ t("ai.selectModel") }}</template>
+                    </SearchableSelect>
+                  </div>
                 </div>
 
                 <!-- Context Window -->

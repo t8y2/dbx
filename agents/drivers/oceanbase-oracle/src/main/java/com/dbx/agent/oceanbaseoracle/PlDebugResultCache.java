@@ -20,27 +20,33 @@ final class PlDebugResultCache {
     private static final Gson JSON = new Gson();
     private final String generation = UUID.randomUUID().toString();
     private final int budget;
+    private static final int MAX_ROWS_PAGE_BYTES = 64 * 1024;
+    private final boolean paged;
     private final Map<String, Entry> entries = new LinkedHashMap<>();
     private int used;
     private int reserved;
     private record RowChild(String id, int bytes) {}
     private final ThreadLocal<List<RowChild>> rowChildren = new ThreadLocal<>();
 
-    private record Entry(Map<String, Object> manifest, String text, byte[] binary, List<List<Map<String, Object>>> rows) {}
+    private record CursorRow(List<Map<String, Object>> cells, int bytes) {}
+    private record Entry(Map<String, Object> manifest, String text, byte[] binary, List<CursorRow> rows) {}
 
     PlDebugResultCache() { this(MAX_BYTES); }
-    static PlDebugResultCache ordinary() { return new PlDebugResultCache(); }
+    static PlDebugResultCache ordinary() { return new PlDebugResultCache(MAX_BYTES, false); }
     synchronized List<Map<String, Object>> snapshotData() {
         List<Map<String, Object>> result = new ArrayList<>();
         for (Entry entry : entries.values()) {
             Map<String, Object> item = new LinkedHashMap<>(entry.manifest());
-            if (entry.rows() != null) item.put("rows", entry.rows());
+            if (entry.rows() != null) item.put("rows", entry.rows().stream().map(CursorRow::cells).toList());
             else item.put("data", entry.text() != null ? entry.text() : Base64.getEncoder().encodeToString(entry.binary()));
             result.add(item);
         }
         return result;
     }
-    PlDebugResultCache(int budget) {
+    PlDebugResultCache(int budget) { this(budget, true); }
+
+    private PlDebugResultCache(int budget, boolean paged) {
+        this.paged = paged;
         if (budget < METADATA_RESERVE || budget > MAX_BYTES) throw new IllegalArgumentException("Invalid result cache budget");
         this.budget = budget;
     }
@@ -120,7 +126,7 @@ final class PlDebugResultCache {
     Map<String, Object> rows(java.sql.ResultSet cursor, int maxRows, String errorPath) throws java.sql.SQLException {
         if (maxRows < 1 || maxRows > 100_000) throw new IllegalArgumentException("Invalid cursor row limit");
         List<Map<String, Object>> columns = new ArrayList<>();
-        List<List<Map<String, Object>>> retained = new ArrayList<>();
+        List<CursorRow> retained = new ArrayList<>();
         boolean complete = false, truncated = false, releaseUnknown = false, locatorReleaseUnknown = false, connectionUnsafe = false;
         String error = null;
         String sqlState = null;
@@ -145,6 +151,8 @@ final class PlDebugResultCache {
                 columns.clear();
                 throw new java.sql.SQLException("Cursor column metadata exceeds its result budget");
             }
+            // Allow for JSON escapes (up to six bytes per UTF-16 unit) on wide debug rows.
+            int inlineLimit = paged ? Math.min(1024, (MAX_ROWS_PAGE_BYTES - METADATA_RESERVE) / (6 * count)) : 1024;
             if (rowReservation == 0) truncated = true;
             while (rowReservation != 0) {
                 if (!cursor.next()) { complete = true; break; }
@@ -176,7 +184,7 @@ final class PlDebugResultCache {
                         } else if (value instanceof Number || value instanceof Boolean || value instanceof CharSequence
                             || value instanceof java.sql.Date || value instanceof java.sql.Time || value instanceof java.sql.Timestamp) {
                             String textValue = value instanceof java.math.BigDecimal number ? number.toPlainString() : value.toString();
-                            if (textValue.length() > 1024) {
+                            if (textValue.length() > inlineLimit) {
                                 Map<String,Object> reference = text(new java.io.StringReader(textValue), errorPath);
                                 cell.put("resultRef", reference);
                                 cell.put("state", Boolean.TRUE.equals(reference.get("complete")) ? "value" : "partial");
@@ -196,6 +204,10 @@ final class PlDebugResultCache {
                     row.add(java.util.Collections.unmodifiableMap(cell));
                 }
                 int cost = JSON.toJson(row).getBytes(StandardCharsets.UTF_8).length;
+                if (paged && cost + 2 > MAX_ROWS_PAGE_BYTES) {
+                    truncated = true;
+                    break;
+                }
                 synchronized (this) {
                     int available = Math.max(0, budget - used - reserved - METADATA_RESERVE);
                     if (cost > available) {
@@ -205,7 +217,7 @@ final class PlDebugResultCache {
                     }
                     used += cost;
                 }
-                retained.add(List.copyOf(row));
+                retained.add(new CursorRow(List.copyOf(row), cost));
                 keepChildren = true;
                 if (partial) { error = "cursor_cell_incomplete"; break; }
                 } finally {
@@ -285,12 +297,22 @@ final class PlDebugResultCache {
         if (entry.rows() != null) {
             int length = entry.rows().size();
             if (offset < 0 || offset > length || limit < 1 || limit > 1000) throw new IllegalArgumentException("Invalid row result page bounds");
-            int end = (int) Math.min(length, (long) offset + limit);
+            List<List<Map<String, Object>>> rows = new ArrayList<>();
+            int bytes = 2; // JSON array brackets
+            int end = offset;
+            while (end < length && rows.size() < limit) {
+                CursorRow row = entry.rows().get(end);
+                int cost = row.bytes() + (rows.isEmpty() ? 0 : 1);
+                if (bytes + cost > MAX_ROWS_PAGE_BYTES) break;
+                rows.add(row.cells());
+                bytes += cost;
+                end++;
+            }
             Map<String, Object> result = new LinkedHashMap<>(entry.manifest());
             result.put("offset", offset);
             result.put("nextOffset", end);
             result.put("eof", end == length);
-            result.put("rows", entry.rows().subList(offset, end));
+            result.put("rows", List.copyOf(rows));
             return result;
         }
         int length = entry.text() == null ? entry.binary().length : entry.text().length();

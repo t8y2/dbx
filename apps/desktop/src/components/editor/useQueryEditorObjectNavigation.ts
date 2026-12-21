@@ -31,7 +31,7 @@ interface QueryEditorObjectNavigationOptions {
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
   dismissHoverTooltip: () => void;
-  startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent) => boolean;
+  startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent, onClick?: (event: MouseEvent) => boolean) => boolean;
   endNativeSelectionDrag: () => void;
   emit: {
     (event: "closeColumnPanel"): void;
@@ -105,9 +105,15 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     clearTableNavigationHover();
     dismissHoverTooltip();
     const currentView = view.value;
-    if (currentView && startEditorSelectionDrag(currentView, event)) {
+    const navigateOnClick = usesQueryEditorObjectNavigationModifier(event) ? navigateObjectAtPointer : undefined;
+    if (currentView && startEditorSelectionDrag(currentView, event, navigateOnClick)) {
       return true;
     }
+    return navigateObjectAtPointer(event);
+  }
+
+  function navigateObjectAtPointer(event: MouseEvent) {
+    const currentView = view.value;
     if (currentView) stabilizeUnfocusedQueryEditorPointerDown(currentView, event);
     // Alt belongs to CodeMirror's rectangular and multi-cursor gestures,
     // even when Cmd/Ctrl is held at the same time.

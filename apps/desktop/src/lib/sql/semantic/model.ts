@@ -1452,17 +1452,29 @@ function buildScope(statement: SqlSemanticStatement, rowSources: SqlSemanticRowS
 export function findDerivedTableColumnNavigation(model: SqlSemanticModel, name: string, quoted: boolean): { target: SqlSemanticSpan; source: SqlSemanticSpan } | null {
   const { qualifierParts, targetSourceId, kind } = model.cursorIntent;
   if (kind === "suppressed" || qualifierParts.length > 1) return null;
-  const visibleSources = model.rowSources.filter((source) => !source.id.startsWith("cte:"));
+  const tokens = significantTokens(model.tokens).filter((token) => token.span.start >= model.statement.span.start && token.span.end <= model.statement.span.end);
+  const ranges = querySourceRanges(tokens, model.cursor);
+  let visibleSources = model.rowSources.filter((source) => !source.id.startsWith("cte:"));
+  if (!qualifierParts.length) {
+    // The model includes enclosing blocks and may include later set branches. Only sources
+    // declared in the cursor's own branch count toward an unqualified column's uniqueness.
+    const block = ranges.find(({ endIndex }) => !tokens[endIndex] || model.cursor < tokens[endIndex].span.start);
+    if (!block) return null;
+    const blockTokens = tokens.slice(block.startIndex, block.endIndex);
+    const nextBranch = blockTokens.findIndex((token) => token.depth === block.depth && token.kind === "word" && SET_OPERATORS.has(token.normalized));
+    const branchTokens = nextBranch < 0 ? blockTokens : blockTokens.slice(0, nextBranch);
+    const declarationStarts = new Set(branchTokens.filter((token) => token.depth === block.depth).map((token) => token.span.start));
+    visibleSources = visibleSources.filter((source) => declarationStarts.has(source.sourceSpan.start));
+  }
   const source = qualifierParts.length ? visibleSources.find((item) => item.id === targetSourceId) : visibleSources.length === 1 ? visibleSources[0] : undefined;
   if (source?.kind !== "subquery") return null;
   if (model.cursor >= source.sourceSpan.start && model.cursor <= source.sourceSpan.end) return null;
 
-  const tokens = significantTokens(model.tokens).filter((token) => token.span.start >= model.statement.span.start && token.span.end <= model.statement.span.end);
   const openIndex = tokens.findIndex((token) => token.span.start === source.sourceSpan.start);
   const closeIndex = findMatchingParenToken(tokens, openIndex);
   if (closeIndex < 0) return null;
   const sourceDepth = tokens[openIndex]!.depth;
-  const range = querySourceRanges(tokens, model.cursor).find((item) => item.depth === sourceDepth && item.startIndex < openIndex && item.endIndex > openIndex);
+  const range = ranges.find((item) => item.depth === sourceDepth && item.startIndex < openIndex && item.endIndex > openIndex);
   if (!range || tokens.slice(range.startIndex, openIndex).some((token) => token.depth === sourceDepth && token.kind === "word" && SET_OPERATORS.has(token.normalized))) return null;
 
   const dialect = SQL_SEMANTIC_DIALECTS[model.dialectId] ?? sqlSemanticDialectFor({ databaseType: model.databaseType });

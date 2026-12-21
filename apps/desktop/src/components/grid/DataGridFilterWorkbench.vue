@@ -17,6 +17,7 @@ const props = defineProps<{
   columns: string[];
   filteredColumns: string[];
   commentByColumn?: ReadonlyMap<string, string>;
+  dateTimeColumns?: ReadonlySet<string>;
   modeOptions: Array<{ value: DataGridContextFilterMode; labelKey: string }>;
   columnSearch: string;
   applyOnlyBusy?: boolean;
@@ -91,6 +92,7 @@ watch(
         :columns="columns"
         :filtered-columns="filteredColumns"
         :comment-by-column="commentByColumn"
+        :date-time-columns="dateTimeColumns"
         :mode-options="modeOptions"
         :column-search="columnSearch"
         :disabled="disabled"

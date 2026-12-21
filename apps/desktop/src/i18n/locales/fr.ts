@@ -3707,6 +3707,7 @@ export default withEnglishFallback({
     copyColumnComment: "Copier le commentaire de la colonne",
     columnDragChipMany: "{names} ({count} colonnes)",
     copyAlterColumnSql: "Copier comme SQL ALTER",
+    copyAddColumnSql: "Copier comme SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copié dans le presse-papiers",
     alterSqlCopiedWithWarnings: "SQL ALTER copié dans le presse-papiers ({count} avertissement(s))",
     noAlterSqlAvailable: "Aucun SQL ALTER disponible pour cette colonne",
@@ -7919,6 +7920,7 @@ export default withEnglishFallback({
     summarySize: "taille",
   },
   redis: {
+    runCollectionInNewQuery: "Exécuter dans une nouvelle requête",
     monitorStop: "Arrêter l'écoute",
     monitorListening: "MONITOR à l'écoute · 1 000 dernières entrées · entrées longues tronquées",
     setDatabaseAlias: "Définir l'alias de la base de données",
@@ -9609,6 +9611,7 @@ export default withEnglishFallback({
     warnings: "Avertissements",
   },
   diff: {
+    findInResults: "Rechercher un nom d’objet, de colonne ou un commentaire",
     progress: {
       loadingObjects: "Lecture des objets des bases de données source et cible...",
       loadingSourceDetails: "Lecture des structures de tables de la base de données source",
@@ -10891,6 +10894,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Si activé, une exécution sans sélection permet de choisir entre l’instruction courante et tout le SQL.",
     showStatementRunButtons: "Afficher les boutons d’exécution à gauche",
     showStatementRunButtonsDescription: "Afficher des boutons d’exécution par instruction dans la gouttière de l’éditeur SQL. Les raccourcis clavier et l’exécution par menu contextuel fonctionnent toujours si désactivé.",
+    notifySlowQueryCompletion: "Signaler la fin d’une requête lente en arrière-plan",
+    notifySlowQueryCompletionDescription: "Affiche un message si une requête réussit après au moins 10 secondes et que la fenêtre est inactive. Sur ordinateur, le système attire aussi votre attention. Sur le Web, le titre de l’onglet change temporairement.",
     locateCursorOnGutterExecute: "Déplacer le curseur au début de l’instruction lors de l’exécution depuis la gouttière",
     locateCursorOnGutterExecuteDescription: "Lors de l’exécution de SQL depuis la gouttière de l’éditeur, placer le curseur au début de l’instruction et donner le focus à l’éditeur (en conservant toute sélection qui se chevauche).",
     showLineNumbers: "Afficher les numéros de ligne",
@@ -12298,6 +12303,8 @@ export default withEnglishFallback({
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
     duplicateTabTitleModeNone: "Aucune distinction",
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
+    sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

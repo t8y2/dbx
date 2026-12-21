@@ -2849,6 +2849,7 @@ export default withEnglishFallback({
     copyColumnComment: "Sütunun şərhini kopyala",
     columnDragChipMany: "{names} ({count} sütun)",
     copyAlterColumnSql: "SQL ALTER kimi kopyala",
+    copyAddColumnSql: "SQL ADD COLUMN kimi kopyala",
     alterSqlCopied: "SQL ALTER mübadilə buferinə kopyalandı",
     alterSqlCopiedWithWarnings: "SQL ALTER mübadilə buferinə kopyalandı ({count} xəbərdarlıq)",
     noAlterSqlAvailable: "Bu sütun üçün ALTER SQL mövcud deyil",
@@ -6094,6 +6095,7 @@ export default withEnglishFallback({
     summarySize: "ölçü",
   },
   redis: {
+    runCollectionInNewQuery: "Yeni sorğuda icra et",
     setDatabaseAlias: "Verilənlər bazasının ləqəbini təyin et",
     databaseAliasTitle: "db{db} üçün ləqəb",
     databaseAliasPlaceholder: "məsələn, sifarişlər, keş, hazırlama",
@@ -7591,6 +7593,7 @@ export default withEnglishFallback({
     fileFilterHint: "*.sql və ya *.sh kimi fayl şablonundan, yaxud {regex} kimi müntəzəm ifadədən istifadə edin.",
   },
   diff: {
+    findInResults: "Obyekt adı, sütun adı və ya şərh axtar",
     additionalSchemas: "Bu sxemləri də müqayisə et",
     additionalSchemasHint: "Hər biri hədəfdəki eyni adlı sxemlə müqayisə olunur, sonra ayrıca yoxlanılır və tətbiq edilir.",
     schemaResults: "Sxem nəticələri",
@@ -8811,6 +8814,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Aktiv olduqda seçim etmədən işlətmək cari əmrlə bütün SQL arasında seçim etməyə imkan verir.",
     showStatementRunButtons: "Soldakı işlətmə düymələrini göstər",
     showStatementRunButtonsDescription: "SQL redaktorunun kənar zolağında hər əmr üçün işlətmə düymələrini göstər. Deaktiv olduqda da klaviatura qısayolları və kontekst menyusundan icra işləyir.",
+    notifySlowQueryCompletion: "Arxa planda uzun çəkən sorğu bitdikdə bildir",
+    notifySlowQueryCompletionDescription: "Pəncərə aktiv olmadıqda ən azı 10 saniyə çəkən sorğu uğurla bitərsə, bildiriş göstərir. Masaüstündə sistemdən diqqət çəkmək istənilir. Veb versiyada vərəqin başlığı müvəqqəti dəyişir.",
     locateCursorOnGutterExecute: "Kənar zolaqdan işlədildikdə kursoru əmrin əvvəlinə köçür",
     locateCursorOnGutterExecuteDescription: "Redaktorun kənar zolağından SQL icra edildikdə kursoru əmrin əvvəlinə yerləşdirir və redaktoru fokuslayır (kəsişən seçim olduqda seçim qorunur).",
     showLineNumbers: "Sətir nömrələrini göstər",
@@ -9918,6 +9923,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Boş olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Fərqləndirmə yoxdur",
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
+    sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

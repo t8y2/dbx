@@ -3890,6 +3890,7 @@ export default withEnglishFallback({
     copyColumnComment: "Копировать комментарий столбца",
     columnDragChipMany: "{names} ({count} столбцов)",
     copyAlterColumnSql: "Копировать как SQL ALTER",
+    copyAddColumnSql: "Копировать как SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER скопирован в буфер обмена",
     alterSqlCopiedWithWarnings: "SQL ALTER скопирован в буфер обмена (предупреждений: {count})",
     noAlterSqlAvailable: "Для этого столбца нет доступного SQL ALTER",
@@ -8795,6 +8796,7 @@ export default withEnglishFallback({
     summarySize: "размер",
   },
   redis: {
+    runCollectionInNewQuery: "Выполнить в новом запросе",
     monitorStop: "Остановить прослушивание",
     monitorListening: "MONITOR прослушивает · последние 1 000 записей · длинные записи усечены",
     setDatabaseAlias: "Задать псевдоним базы данных",
@@ -10545,6 +10547,7 @@ export default withEnglishFallback({
     changeConnectionCapacity: "После сохранения будет превышен лимит записей источника данных в {count} файлов. Сократите число файлов, ещё не связанных с источником данных.",
   },
   diff: {
+    findInResults: "Поиск по именам объектов, столбцов и комментариям",
     additionalSchemas: "Также сравнить эти схемы",
     additionalSchemasHint: "Каждая сравнивается со схемой с тем же именем в целевой базе, затем проверяется и развёртывается отдельно.",
     schemaResults: "Результаты по схемам",
@@ -11944,6 +11947,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Если включено, при запуске без выделения можно выбрать между текущим оператором и всем SQL.",
     showStatementRunButtons: "Показывать кнопки запуска слева",
     showStatementRunButtonsDescription: "Показывать кнопки запуска для каждого оператора на полосе SQL-редактора. Горячие клавиши и выполнение из контекстного меню работают и при отключении.",
+    notifySlowQueryCompletion: "Сообщать о завершении долгого фонового запроса",
+    notifySlowQueryCompletionDescription: "Если окно неактивно, при успешном завершении запроса длительностью от 10 секунд появится сообщение. В приложении система также привлечёт внимание к окну, а в веб-версии временно изменится заголовок вкладки.",
     locateCursorOnGutterExecute: "Перемещать курсор в начало оператора при запуске с полосы",
     locateCursorOnGutterExecuteDescription: "При выполнении SQL с полосы редактора перемещать курсор в начало оператора и фокусировать редактор (сохраняя перекрывающееся выделение).",
     showLineNumbers: "Показывать номера строк",
@@ -13137,6 +13142,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
     duplicateTabTitleModeNone: "Не различать",
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
+    sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

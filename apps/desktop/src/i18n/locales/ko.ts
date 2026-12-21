@@ -3749,6 +3749,7 @@ export default withEnglishFallback({
     copyColumnComment: "컬럼 주석 복사",
     columnDragChipMany: "{names} (총 {count}개)",
     copyAlterColumnSql: "SQL ALTER로 복사",
+    copyAddColumnSql: "SQL ADD COLUMN로 복사",
     alterSqlCopied: "SQL ALTER를 클립보드에 복사했습니다",
     alterSqlCopiedWithWarnings: "SQL ALTER를 클립보드에 복사했습니다 (경고 {count}개)",
     noAlterSqlAvailable: "이 컬럼에 사용 가능한 ALTER SQL이 없습니다",
@@ -7474,6 +7475,7 @@ export default withEnglishFallback({
     summarySize: "크기",
   },
   redis: {
+    runCollectionInNewQuery: "새 쿼리에서 실행",
     selectKey: "값을 보려면 키를 선택하세요",
     noKeys: "키가 없습니다",
     noKeysInScanHint: "현재 스캔 범위에 키가 없습니다",
@@ -9088,6 +9090,7 @@ export default withEnglishFallback({
     changeConnectionCapacity: "저장하면 {count}개 파일의 데이터 소스 기록 상한을 초과하게 됩니다. 데이터 소스에 아직 연결되지 않은 파일을 줄여 주세요.",
   },
   diff: {
+    findInResults: "개체 이름, 열 이름 또는 주석 찾기",
     additionalSchemas: "다음 스키마도 비교",
     additionalSchemasHint: "각 스키마는 대상의 같은 이름 스키마와 비교한 뒤 개별적으로 검토하고 배포합니다.",
     schemaResults: "스키마별 결과",
@@ -10490,6 +10493,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "활성화하면 선택 없이 실행할 때 현재 구문과 전체 SQL 중에서 선택할 수 있습니다.",
     showStatementRunButtons: "왼쪽 실행 버튼 표시",
     showStatementRunButtonsDescription: "SQL 편집기 여백에 구문별 실행 버튼을 표시합니다. 비활성화해도 키보드 단축키와 컨텍스트 메뉴 실행은 계속 작동합니다.",
+    notifySlowQueryCompletion: "오래 걸린 백그라운드 쿼리 완료 알림",
+    notifySlowQueryCompletionDescription: "창이 비활성 상태이고 10초 이상 걸린 쿼리가 성공하면 알립니다. 데스크톱에서는 시스템에 알림을 요청하고 웹에서는 탭 제목을 일시적으로 변경합니다.",
     locateCursorOnGutterExecute: "여백 실행 시 커서를 구문 시작으로 이동",
     locateCursorOnGutterExecuteDescription: "편집기 여백에서 SQL을 실행할 때 커서를 해당 구문의 시작 위치로 이동하고 편집기에 포커스를 맞춥니다(겹치는 선택 영역이 있는 경우 선택 유지).",
     showLineNumbers: "줄 번호 표시",
@@ -11638,6 +11643,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "비어 있지 않은(NOT NULL) 열",
     duplicateTabTitleModeNone: "구분 안 함",
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
+    sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

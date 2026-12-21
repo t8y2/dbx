@@ -4043,6 +4043,7 @@ export default withEnglishFallback({
     copyColumnComment: "คัดลอกคอมเมนต์คอลัมน์",
     columnDragChipMany: "{names} ({count} คอลัมน์)",
     copyAlterColumnSql: "คัดลอกเป็น SQL ALTER",
+    copyAddColumnSql: "คัดลอกเป็น SQL ADD COLUMN",
     alterSqlCopied: "คัดลอก SQL ALTER ไปยัง Clipboard แล้ว",
     alterSqlCopiedWithWarnings: "คัดลอก SQL ALTER ไปยัง Clipboard แล้ว (คำเตือน {count} รายการ)",
     noAlterSqlAvailable: "ไม่มี SQL ALTER สำหรับคอลัมน์นี้",
@@ -9052,6 +9053,7 @@ export default withEnglishFallback({
     summarySize: "size",
   },
   redis: {
+    runCollectionInNewQuery: "เรียกใช้ในคิวรีใหม่",
     monitorStop: "หยุดการฟัง",
     monitorListening: "กำลังฟัง MONITOR · ล่าสุด 1,000 รายการ · ตัดรายการยาว",
     setDatabaseAlias: "ตั้ง Alias ฐานข้อมูล",
@@ -10912,6 +10914,7 @@ export default withEnglishFallback({
     warnings: "คำเตือน",
   },
   diff: {
+    findInResults: "ค้นหาชื่อออบเจ็กต์ ชื่อคอลัมน์ หรือความคิดเห็น",
     additionalSchemas: "เปรียบเทียบ Schema เหล่านี้ด้วย",
     additionalSchemasHint: "แต่ละรายการจะถูกเปรียบเทียบกับ Schema ชื่อเดียวกันบนปลายทาง แล้วตรวจสอบและปรับใช้แยกกัน",
     schemaResults: "ผลลัพธ์ตาม Schema",
@@ -12311,6 +12314,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "เมื่อเปิดใช้ การเรียกใช้โดยไม่เลือกข้อความจะให้เลือกว่าจะใช้ Statement ปัจจุบันหรือ SQL ทั้งหมด",
     showStatementRunButtons: "แสดงปุ่มเรียกใช้ด้านซ้าย",
     showStatementRunButtonsDescription: "แสดงปุ่มเรียกใช้แยกตาม Statement ในราง SQL Editor ทางลัดแป้นพิมพ์และเมนูบริบทก็ยังใช้ได้เมื่อปิด",
+    notifySlowQueryCompletion: "แจ้งเมื่อคำสั่งที่ใช้เวลานานในเบื้องหลังเสร็จสิ้น",
+    notifySlowQueryCompletionDescription: "แสดงข้อความเมื่อคำสั่งที่ใช้เวลาอย่างน้อย 10 วินาทีสำเร็จขณะที่หน้าต่างไม่ได้อยู่ในโฟกัส บนเดสก์ท็อปจะเรียกให้ระบบแจ้งเตือนด้วย ส่วนบนเว็บจะเปลี่ยนชื่อแท็บชั่วคราว",
     locateCursorOnGutterExecute: "ย้ายเคอร์เซอร์ไปต้น Statement เมื่อเรียกใช้จากราง",
     locateCursorOnGutterExecuteDescription: "เมื่อเรียกใช้ SQL จากรางของ Editor ให้วางเคอร์เซอร์ที่ต้น Statement และโฟกัส Editor (คงการเลือกที่ทับซ้อนกันไว้)",
     showLineNumbers: "แสดงหมายเลขบรรทัด",
@@ -13495,6 +13500,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "คอลัมน์ที่ไม่เป็นค่าว่าง (NOT NULL)",
     duplicateTabTitleModeNone: "ไม่แยกแยะ",
     duplicateTabTitleModeNoneDescription: "จะไม่เพิ่มหมายเลขลำดับหรือคำต่อท้ายชื่อการเชื่อมต่อโดยอัตโนมัติ และคงชื่อเดิมไว้ (คำต่อท้ายแบบกำหนดเองที่ตั้งไว้ด้วยตนเองจะยังคงแสดงอยู่)",
+    sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
+    sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

@@ -3750,6 +3750,7 @@ export default withEnglishFallback({
     openSqlInNewQuery: "Abrir en una nueva pestaña de consulta",
     copyExecutableSql: "Copiar SQL (sin comentarios)",
     copyAlterColumnSql: "Copiar como SQL ALTER",
+    copyAddColumnSql: "Copiar como SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copiado al portapapeles",
     alterSqlCopiedWithWarnings: "SQL ALTER copiado al portapapeles ({count} advertencia(s))",
     noAlterSqlAvailable: "No hay SQL ALTER disponible para esta columna",
@@ -7719,6 +7720,7 @@ export default withEnglishFallback({
     summarySize: "tamaño",
   },
   redis: {
+    runCollectionInNewQuery: "Ejecutar en una consulta nueva",
     monitorStop: "Detener escucha",
     monitorListening: "MONITOR activo · últimas 1000 entradas · entradas largas truncadas",
     setDatabaseAlias: "Establecer alias de base de datos",
@@ -9196,6 +9198,7 @@ export default withEnglishFallback({
     mysqlDisableAutocommitHint: "Acelera las escrituras masivas. Al finalizar la ejecución, DBX confirma los cambios pendientes. Las sentencias DDL y COMMIT del archivo aún podrían confirmarse antes de tiempo.",
   },
   diff: {
+    findInResults: "Buscar nombres de objetos, columnas o comentarios",
     additionalSchemas: "Comparar también estos esquemas",
     additionalSchemasHint: "Cada uno se compara con el esquema del mismo nombre en el destino y luego se revisa e implementa por separado.",
     schemaResults: "Resultados por esquema",
@@ -10584,6 +10587,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Al activarlo, ejecutar sin selección permite elegir entre la sentencia actual y todo el SQL.",
     showStatementRunButtons: "Mostrar botones de ejecución laterales",
     showStatementRunButtonsDescription: "Muestra botones para ejecutar cada sentencia en el margen del editor SQL. Los atajos de teclado y el menú contextual seguirán funcionando al desactivarlo.",
+    notifySlowQueryCompletion: "Avisar al terminar una consulta lenta en segundo plano",
+    notifySlowQueryCompletionDescription: "Muestra un aviso si una consulta tarda al menos 10 segundos y finaliza correctamente con la ventana sin foco. En escritorio también solicita atención al sistema. En la web cambia temporalmente el título de la pestaña.",
     locateCursorOnGutterExecute: "Mover el cursor al inicio de la sentencia al ejecutar desde el margen",
     locateCursorOnGutterExecuteDescription: "Al ejecutar SQL desde el margen del editor, coloca el cursor al inicio de la sentencia y enfoca el editor (conservando cualquier selección superpuesta).",
     showLineNumbers: "Mostrar números de línea",
@@ -11818,6 +11823,8 @@ export default withEnglishFallback({
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
     duplicateTabTitleModeNone: "Sin distinción",
     duplicateTabTitleModeNoneDescription: "No añade automáticamente un número de orden ni un sufijo con el nombre de la conexión; conserva el título original (los sufijos personalizados establecidos manualmente seguirán apareciendo).",
+    sidebarPreloadSqlServerLinkedServers: "Precargar servidores vinculados de SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Si se desactiva, al expandir una conexión de SQL Server se omite la enumeración de servidores vinculados y se cargan al expandir el grupo «Servidores vinculados».",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

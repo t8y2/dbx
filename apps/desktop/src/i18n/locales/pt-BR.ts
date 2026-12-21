@@ -3725,6 +3725,7 @@ export default withEnglishFallback({
     copyColumnComment: "Copiar Comentário da Coluna",
     columnDragChipMany: "{names} ({count} colunas)",
     copyAlterColumnSql: "Copiar como SQL ALTER",
+    copyAddColumnSql: "Copiar como SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copiado para a área de transferência",
     alterSqlCopiedWithWarnings: "SQL ALTER copiado para a área de transferência ({count} aviso(s))",
     noAlterSqlAvailable: "Nenhum SQL ALTER disponível para esta coluna",
@@ -7810,6 +7811,7 @@ export default withEnglishFallback({
     summarySize: "tamanho",
   },
   redis: {
+    runCollectionInNewQuery: "Executar em uma nova consulta",
     monitorStop: "Parar escuta",
     monitorListening: "MONITOR ativo · últimas 1000 entradas · entradas longas truncadas",
     setDatabaseAlias: "Definir alias do banco",
@@ -9314,6 +9316,7 @@ export default withEnglishFallback({
     warnings: "Avisos",
   },
   diff: {
+    findInResults: "Buscar nomes de objetos, colunas ou comentários",
     additionalSchemas: "Comparar também estes esquemas",
     additionalSchemasHint: "Cada um é comparado com o esquema de mesmo nome no destino e depois revisado e implantado separadamente.",
     schemaResults: "Resultados por esquema",
@@ -10686,6 +10689,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Quando ativado, executar sem seleção permite escolher entre a instrução atual e todo o SQL.",
     showStatementRunButtons: "Mostrar botões de execução laterais",
     showStatementRunButtonsDescription: "Mostra botões para executar cada instrução na margem do editor SQL. Atalhos de teclado e execução pelo menu de contexto continuam funcionando quando desativado.",
+    notifySlowQueryCompletion: "Avisar ao concluir uma consulta lenta em segundo plano",
+    notifySlowQueryCompletionDescription: "Exibe um aviso se uma consulta de pelo menos 10 segundos terminar com sucesso e a janela estiver sem foco. No desktop, também solicita atenção ao sistema. Na web, altera o título da aba temporariamente.",
     locateCursorOnGutterExecute: "Mover cursor para o início da instrução ao executar pela margem",
     locateCursorOnGutterExecuteDescription: "Ao executar SQL pela margem do editor, posiciona o cursor no início da instrução e foca o editor (preservando seleções sobrepostas).",
     showLineNumbers: "Mostrar números de linha",
@@ -11935,6 +11940,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Coluna não nula (NOT NULL)",
     duplicateTabTitleModeNone: "Não diferenciar",
     duplicateTabTitleModeNoneDescription: "Não adiciona automaticamente números de sequência nem sufixos com o nome da conexão; mantém o título original (sufixos personalizados definidos manualmente ainda serão exibidos).",
+    sidebarPreloadSqlServerLinkedServers: "Pré-carregar servidores vinculados do SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: 'Quando desativado, ao expandir uma conexão do SQL Server, a enumeração de servidores vinculados é ignorada; os servidores vinculados são carregados ao expandir o grupo "Servidores Vinculados".',
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

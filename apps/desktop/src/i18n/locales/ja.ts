@@ -3884,6 +3884,7 @@ export default withEnglishFallback({
     copyColumnComment: "列コメントをコピー",
     columnDragChipMany: "{names}（全{count}列）",
     copyAlterColumnSql: "SQL ALTERとしてコピー",
+    copyAddColumnSql: "SQL ADD COLUMNとしてコピー",
     alterSqlCopied: "SQL ALTERをクリップボードにコピーしました",
     alterSqlCopiedWithWarnings: "SQL ALTERをクリップボードにコピーしました（{count}件の警告）",
     noAlterSqlAvailable: "この列に適用できる ALTER 文はありません。",
@@ -7874,6 +7875,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "対象の接続には選択したキーへの書き込み権限がないため、変更は実行されませんでした。",
   },
   redis: {
+    runCollectionInNewQuery: "新しいクエリで実行",
     monitorStop: "監視を停止",
     monitorListening: "MONITOR 監視中 · 最新1,000件を保持 · 長い記録は省略",
     setDatabaseAlias: "データベースの別名を設定",
@@ -9342,6 +9344,7 @@ export default withEnglishFallback({
     mysqlDisableAutocommitHint: "大量の書き込みを高速化します。実行終了後、DBX は未コミットの変更をコミットします。ファイル内の DDL および COMMIT は依然として早期にコミットされる可能性があります。",
   },
   diff: {
+    findInResults: "オブジェクト名、列名、コメントを検索",
     additionalSchemas: "これらのスキーマも比較",
     additionalSchemasHint: "それぞれターゲットの同名スキーマと比較し、個別に確認してデプロイします。",
     schemaResults: "スキーマごとの結果",
@@ -10692,6 +10695,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "有効にすると、選択なしで実行するときに現在の文とすべてのSQLを一時的に選べます。",
     showStatementRunButtons: "左側の実行ボタンを表示",
     showStatementRunButtonsDescription: "SQLエディターのガターに文ごとの実行ボタンを表示します。無効にしてもキーボードショートカットとコンテキストメニューからの実行は引き続き使えます。",
+    notifySlowQueryCompletion: "時間のかかるバックグラウンドクエリの完了通知",
+    notifySlowQueryCompletionDescription: "ウィンドウが非アクティブで、10 秒以上かかったクエリが成功したときに通知します。デスクトップ版は OS にも通知を要求し、Web 版はタブのタイトルを一時的に変更します。",
     locateCursorOnGutterExecute: "ガター実行時にカーソルを文の先頭へ移動",
     locateCursorOnGutterExecuteDescription: "エディターのガターからSQLを実行した際、カーソルを実行した文の先頭に移動しエディターをフォーカスします（重複する選択範囲がある場合は選択を維持）。",
     showLineNumbers: "行番号を表示",
@@ -11957,6 +11962,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NOT NULL 列",
     duplicateTabTitleModeNone: "区別しない",
     duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
+    sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

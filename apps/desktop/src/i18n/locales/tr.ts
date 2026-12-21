@@ -2842,6 +2842,7 @@ export default withEnglishFallback({
     copyColumnComment: "Sütun Açıklamasını Kopyala",
     columnDragChipMany: "{names} ({count} sütun)",
     copyAlterColumnSql: "SQL ALTER Olarak Kopyala",
+    copyAddColumnSql: "SQL ADD COLUMN Olarak Kopyala",
     alterSqlCopied: "SQL ALTER panoya kopyalandı",
     alterSqlCopiedWithWarnings: "SQL ALTER panoya kopyalandı ({count} uyarı)",
     noAlterSqlAvailable: "Bu sütun için ALTER SQL yok",
@@ -5990,6 +5991,7 @@ export default withEnglishFallback({
     summarySize: "boyut",
   },
   redis: {
+    runCollectionInNewQuery: "Yeni sorguda çalıştır",
     setDatabaseAlias: "Veritabanı Takma Adı Ayarla",
     databaseAliasTitle: "db{db} için takma ad",
     databaseAliasPlaceholder: "örn. orders, cache, development",
@@ -7475,6 +7477,7 @@ export default withEnglishFallback({
     fileFilterHint: "*.sql ya da *.sh gibi bir glob veya {regex} gibi bir düzenli ifade kullanın.",
   },
   diff: {
+    findInResults: "Nesne adı, sütun adı veya açıklama ara",
     additionalSchemas: "Bu şemaları da karşılaştır",
     additionalSchemasHint: "Her biri hedefteki aynı adlı şemayla karşılaştırılır, ardından ayrı ayrı incelenir ve dağıtılır.",
     schemaResults: "Şema sonuçları",
@@ -8728,6 +8731,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Etkinleştirildiğinde, seçim yapmadan çalıştırmak geçerli ifade ile tüm SQL arasında seçim yapmanızı sağlar.",
     showStatementRunButtons: "Soldaki çalıştırma düğmelerini göster",
     showStatementRunButtonsDescription: "SQL düzenleyici kenar çubuğunda ifade başına çalıştırma düğmelerini göster. Kapatıldığında klavye kısayolları ve bağlam menüsünden çalıştırma yine çalışır.",
+    notifySlowQueryCompletion: "Arka plandaki yavaş sorgu tamamlandığında bildir",
+    notifySlowQueryCompletionDescription: "Pencere etkin değilken en az 10 saniye süren bir sorgu başarıyla tamamlanırsa bildirim gösterir. Masaüstünde sistemin dikkat çekmesi istenir. Web sürümünde sekme başlığı geçici olarak değişir.",
     locateCursorOnGutterExecute: "Kenar çubuğundan çalıştırmada imleci ifade başına taşı",
     locateCursorOnGutterExecuteDescription: "Düzenleyici kenar çubuğundan SQL çalıştırıldığında imleci ifadenin başına konumlandırır ve düzenleyiciye odaklanır (çakışan seçimler korunur).",
     showLineNumbers: "Satır numaralarını göster",
@@ -9812,6 +9817,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Ayrım yok",
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
+    sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

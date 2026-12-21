@@ -3205,6 +3205,7 @@ export default withEnglishFallback({
     copyColumnName: "Kopiuj nazwę kolumny",
     columnDragChipMany: "{names} (kolumn: {count})",
     copyAlterColumnSql: "Kopiuj jako SQL ALTER",
+    copyAddColumnSql: "Kopiuj jako SQL ADD COLUMN",
     alterSqlCopied: "Skopiowano SQL ALTER do schowka",
     alterSqlCopiedWithWarnings: "Skopiowano SQL ALTER do schowka (ostrzeżenia: {count})",
     noAlterSqlAvailable: "Brak polecenia ALTER SQL dla tej kolumny",
@@ -6784,6 +6785,7 @@ export default withEnglishFallback({
     summarySize: "Rozmiar",
   },
   redis: {
+    runCollectionInNewQuery: "Wykonaj w nowym zapytaniu",
     monitorStop: "Zatrzymaj nasłuchiwanie",
     monitorListening: "MONITOR nasłuchuje · ostatnie 1000 wpisów · długie wpisy obcięte",
     setDatabaseAlias: "Ustaw alias bazy danych",
@@ -8338,6 +8340,7 @@ export default withEnglishFallback({
     warnings: "Ostrzeżenia",
   },
   diff: {
+    findInResults: "Szukaj nazw obiektów, kolumn lub komentarzy",
     additionalSchemas: "Porównaj także te schematy",
     additionalSchemasHint: "Każdy jest porównywany ze schematem o tej samej nazwie w celu, a następnie sprawdzany i wdrażany osobno.",
     schemaResults: "Wyniki schematów",
@@ -10032,6 +10035,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Gdy włączone, uruchomienie bez zaznaczenia pozwala wybrać między bieżącą instrukcją a całym kodem SQL.",
     showStatementRunButtons: "Pokaż przyciski uruchamiania po lewej stronie",
     showStatementRunButtonsDescription: "Wyświetlaj przyciski uruchamiania pojedynczych instrukcji na marginesie edytora SQL. Skróty klawiszowe i menu kontekstowe działają również przy wyłączeniu.",
+    notifySlowQueryCompletion: "Powiadom o zakończeniu długiego zapytania w tle",
+    notifySlowQueryCompletionDescription: "Wyświetl komunikat, gdy okno jest nieaktywne, a zapytanie zakończyło się powodzeniem po co najmniej 10 sekundach. Aplikacja komputerowa prosi system o zwrócenie uwagi na okno. W przeglądarce tytuł karty zmienia się tymczasowo.",
     locateCursorOnGutterExecute: "Przesuń kursor na początek instrukcji przy uruchomieniu z marginesu",
     locateCursorOnGutterExecuteDescription: "Podczas uruchamiania kodu SQL z marginesu edytora ustaw kursor na początku instrukcji i ustaw fokus na edytorze (zachowując nakładające się zaznaczenie).",
     showLineNumbers: "Pokaż numery linii",
@@ -10813,6 +10818,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolumna NOT NULL",
     duplicateTabTitleModeNone: "Bez rozróżniania",
     duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
+    sidebarPreloadSqlServerLinkedServers: "Wstępne wczytywanie serwerów połączonych SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

@@ -3150,6 +3150,7 @@ export default withEnglishFallback({
     copyColumnComment: "Salin Komentar Kolom",
     columnDragChipMany: "{names} ({count} kolom)",
     copyAlterColumnSql: "Salin sebagai SQL ALTER",
+    copyAddColumnSql: "Salin sebagai SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER disalin ke clipboard",
     alterSqlCopiedWithWarnings: "SQL ALTER disalin ke clipboard ({count} peringatan)",
     noAlterSqlAvailable: "Tidak ada SQL ALTER yang tersedia untuk kolom ini",
@@ -6761,6 +6762,7 @@ export default withEnglishFallback({
     summarySize: "ukuran",
   },
   redis: {
+    runCollectionInNewQuery: "Jalankan di kueri baru",
     monitorStop: "Hentikan mendengarkan",
     monitorListening: "MONITOR sedang mendengarkan · 1.000 entri terbaru · entri panjang dipotong",
     setDatabaseAlias: "Atur Alias Database",
@@ -8295,6 +8297,7 @@ export default withEnglishFallback({
     fileFilterHint: "Gunakan pola glob seperti *.sql atau *.sh, atau ekspresi reguler seperti {regex}.",
   },
   diff: {
+    findInResults: "Cari nama objek, nama kolom, atau komentar",
     additionalSchemas: "Bandingkan juga skema ini",
     additionalSchemasHint: "Masing-masing dibandingkan dengan skema bernama sama di target, lalu ditinjau dan di-deploy secara terpisah.",
     schemaResults: "Hasil skema",
@@ -9628,6 +9631,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Jika diaktifkan, menjalankan tanpa seleksi akan memungkinkan Anda memilih antara pernyataan saat ini dan semua SQL.",
     showStatementRunButtons: "Tampilkan tombol jalankan di sisi kiri",
     showStatementRunButtonsDescription: "Tampilkan tombol jalankan per pernyataan pada gutter editor SQL. Pintasan keyboard dan eksekusi melalui menu konteks tetap berfungsi saat dinonaktifkan.",
+    notifySlowQueryCompletion: "Beri tahu saat kueri lambat di latar belakang selesai",
+    notifySlowQueryCompletionDescription: "Tampilkan pesan saat kueri yang memakan waktu minimal 10 detik berhasil dan jendela tidak aktif. Aplikasi desktop juga meminta perhatian sistem. Versi web mengubah judul tab untuk sementara.",
     locateCursorOnGutterExecute: "Pindahkan kursor ke awal pernyataan saat dijalankan dari gutter",
     locateCursorOnGutterExecuteDescription: "Saat menjalankan SQL dari gutter editor, posisikan kursor di awal pernyataan dan fokuskan editor (mempertahankan pilihan yang tumpang tindih).",
     showLineNumbers: "Tampilkan nomor baris",
@@ -10749,6 +10754,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
     duplicateTabTitleModeNone: "Tidak dibedakan",
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
+    sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

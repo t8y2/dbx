@@ -3627,6 +3627,7 @@ export default withEnglishFallback({
     copyColumnComment: "Copia Commento Colonna",
     columnDragChipMany: "{names} ({count} colonne)",
     copyAlterColumnSql: "Copia come SQL ALTER",
+    copyAddColumnSql: "Copia come SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copiato negli appunti",
     alterSqlCopiedWithWarnings: "SQL ALTER copiato negli appunti ({count} avviso/i)",
     noAlterSqlAvailable: "Nessun SQL ALTER disponibile per questa colonna",
@@ -7516,6 +7517,7 @@ export default withEnglishFallback({
     summarySize: "dimensione",
   },
   redis: {
+    runCollectionInNewQuery: "Esegui in una nuova query",
     monitorStop: "Interrompi ascolto",
     monitorListening: "MONITOR attivo · ultime 1000 voci · voci lunghe troncate",
     setDatabaseAlias: "Imposta alias database",
@@ -8952,6 +8954,7 @@ export default withEnglishFallback({
     mysqlDisableAutocommitHint: "Accelera le scritture in blocco. Al termine dell'esecuzione, DBX esegue il commit delle modifiche non ancora sottoposte a commit. Le istruzioni DDL e COMMIT nel file potrebbero comunque eseguire il commit in anticipo.",
   },
   diff: {
+    findInResults: "Cerca nomi di oggetti, colonne o commenti",
     additionalSchemas: "Confronta anche questi schemi",
     additionalSchemasHint: "Ognuno viene confrontato con lo schema omonimo sulla destinazione, poi rivisto e distribuito separatamente.",
     schemaResults: "Risultati per schema",
@@ -10312,6 +10315,8 @@ export default withEnglishFallback({
     showExecutionTargetPickerDescription: "Se attivo, l'esecuzione senza selezione permette di scegliere tra istruzione corrente e tutto l'SQL.",
     showStatementRunButtons: "Mostra pulsanti di esecuzione laterali",
     showStatementRunButtonsDescription: "Mostra nel margine dell'editor SQL i pulsanti per eseguire ogni istruzione. Scorciatoie da tastiera e menu contestuale continuano a funzionare quando disattivati.",
+    notifySlowQueryCompletion: "Avvisa al termine di una query lenta in background",
+    notifySlowQueryCompletionDescription: "Mostra un messaggio quando una query di almeno 10 secondi riesce mentre la finestra non è attiva. Sul desktop richiede anche l’attenzione del sistema, sul Web modifica temporaneamente il titolo della scheda.",
     locateCursorOnGutterExecute: "Sposta il cursore all'inizio dell'istruzione all'esecuzione dal margine",
     locateCursorOnGutterExecuteDescription: "Quando si esegue SQL dal margine dell'editor, posiziona il cursore all'inizio dell'istruzione e mette a fuoco l'editor (mantenendo un'eventuale selezione sovrapposta).",
     showLineNumbers: "Mostra numeri di riga",
@@ -11533,6 +11538,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
     duplicateTabTitleModeNone: "Nessuna distinzione",
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
+    sidebarPreloadSqlServerLinkedServers: "Precarica server collegati di SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: "Se disattivato, quando si espande una connessione SQL Server si salta l'enumerazione dei server collegati e li si carica quando si espande il gruppo «Server collegati».",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

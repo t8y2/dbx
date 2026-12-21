@@ -4224,20 +4224,33 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   if (connectionRequiredTabId.value === tab.id) {
     connectionRequiredTabId.value = null;
   }
+  const previousDatabase = tab.database;
+  const hasConfiguredDatabase = !!connection.database?.trim();
+  const usesOracleSessionSchema = connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle";
   const initialDatabase = resolveDefaultDatabase(connection, []);
   queryStore.updateConnection(tab.id, connectionId, initialDatabase);
+  const initialResultGeneration = tab.resultViewGeneration;
   let isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database: initialDatabase, catalog: undefined, schema: undefined });
   connectionStore.activeConnectionId = connectionId;
   try {
     await connectionStore.ensureConnected(connectionId, { activate: false });
     if (!isCurrentTarget()) return;
-    const database = connection.database?.trim() ? initialDatabase : resolveDefaultDatabase(connection, await getDatabaseOptions(connectionId));
+    let databaseOptions: string[] = [];
+    if (!hasConfiguredDatabase) {
+      databaseOptions = await getDatabaseOptions(connectionId);
+    } else if (previousDatabase && previousDatabase !== initialDatabase && !usesOracleSessionSchema) {
+      // A configured database is still usable if listing alternate databases fails.
+      databaseOptions = await getDatabaseOptions(connectionId, { databasesOnly: true }).catch(() => []);
+    }
     if (!isCurrentTarget()) return;
+    // Never retarget an execution that started while the database list was loading.
+    const keepPreviousDatabase = previousDatabase && databaseOptions.includes(previousDatabase) && !tab.isExecuting && tab.resultViewGeneration === initialResultGeneration;
+    const database = keepPreviousDatabase ? previousDatabase : resolveDefaultDatabase(connection, databaseOptions);
     queryStore.updateDatabase(tab.id, database);
     isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema: undefined });
-    if (connection.default_schema || connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle") {
+    if (connection.default_schema || usesOracleSessionSchema) {
       try {
         // A configured default wins. Otherwise Oracle/OB returns the session's current schema first.
         const orderedSchemas = connection.default_schema ? [] : await api.listSchemas(connectionId, database);

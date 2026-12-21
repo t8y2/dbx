@@ -142,7 +142,7 @@ import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 
 import { selectionMatchOccurrences } from "@/lib/editor/codemirrorSelectionMatches";
 
-import { createInsertValueHintsExtension, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
+import { createInsertValueHintsExtension, refreshInsertValueHintsEffect, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
 import { foldedRanges } from "@codemirror/language";
 import type { SavedSqlEditorFold } from "@/lib/app/savedSqlEditorPosition";
 import { createConsistentFoldGutter } from "@/lib/editor/codemirrorFoldGutter";
@@ -2601,7 +2601,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),
         editorClipboardLineEndingsExtension(EditorView),
-        trimmedSelectionLayer(),
+        trimmedSelectionLayer((update) => update.transactions.some((transaction) => transaction.effects.some((effect) => effect.is(refreshInsertValueHintsEffect)))),
         selectionMatchOccurrences(),
         dropCursor(),
         props.readOnly ? [] : scrollPastEnd(),

@@ -37,7 +37,7 @@ export function useSidebarDataOpenRuntime() {
   const settingsStore = useSettingsStore();
   const tunnelProfileStore = useTunnelProfileStore();
 
-  async function openData(node: TreeNode, request?: SidebarDataOpenRequest, openMode: DataTabOpenMode = "default", options: NavigationOpenOptions & { reuseMode?: DataTabReuseMode; revealColumn?: string } = {}) {
+  async function openData(node: TreeNode, request?: SidebarDataOpenRequest, openMode: DataTabOpenMode = "default", options: NavigationOpenOptions & { reuseMode?: DataTabReuseMode; revealColumn?: string; deferFirstPage?: boolean } = {}) {
     if (options.isCurrent?.() === false) return;
     if (!(node.type === "table" || node.type === "view" || node.type === "materialized_view") || !hasNodeDatabaseContext(node)) return;
     const config = connectionStore.getConfig(node.connectionId);
@@ -197,6 +197,7 @@ export function useSidebarDataOpenRuntime() {
       tab.title = node.label;
       tab.schema = tableSchema;
       tab.whereInput = undefined;
+      tab.awaitingDataFilterConfirmation = undefined;
       tab.orderByInput = undefined;
       tab.structuredOrderByInput = undefined;
       tab.previewSql = undefined;
@@ -270,7 +271,7 @@ export function useSidebarDataOpenRuntime() {
     })();
     openDataLog("info", "tab-created", { traceId, tabId, elapsed: elapsed() });
     logPhase("tab-created", { tabId });
-    warmTabSessionPool(tabId);
+    if (!options.deferFirstPage) warmTabSessionPool(tabId);
     // 接管该 tab：登记本次导航代次，作废在途的 openTableTarget/openData 旧代次
     // ——旧导航即使目标身份相同（同表不同 whereInput）也不得再落地
     const navigationToken = beginDataTabNavigation(tabId);
@@ -339,6 +340,17 @@ export function useSidebarDataOpenRuntime() {
       // 防止数据查询先返回时整行 WHERE 保存路径短暂可用（#3727）
       const pendingTab = queryStore.tabs.find((item) => item.id === tabId);
       if (pendingTab) pendingTab.tableMetaPending = true;
+    }
+    if (options.deferFirstPage && tab) {
+      const defaults = loadTableDataQueryDefaults(dataTabTarget);
+      tab.awaitingDataFilterConfirmation = true;
+      tab.whereInput = defaults?.whereInput;
+      tab.orderByInput = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : defaults?.orderBy;
+      tab.resultPageLimit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize, dataTabTarget);
+      endDataTabNavigation(tabId, navigationToken);
+      logPhase("awaiting-filter-confirmation", { tabId });
+      options.onOpened?.(tabId);
+      return;
     }
     queryStore.setExecutingWithId(tabId, openDataId);
     // #13308: with the detached-open setting on, the freshly opened table moves

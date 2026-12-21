@@ -400,6 +400,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       };
       try {
         reconcileOracleTableType(tab);
+        tab.awaitingDataFilterConfirmation = undefined;
         tab.whereInput = whereInput ?? "";
         queryStore.clearInvalidDataTabSort(tab.id);
         const realColumnNames = tab.tableMeta?.columns.map((column) => column.name) ?? [];

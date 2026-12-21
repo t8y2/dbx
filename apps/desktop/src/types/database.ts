@@ -3223,6 +3223,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     bucketName: string;
   };
   whereInput?: string;
+  /** An explicitly deferred data tab waits for the user to confirm its filters. */
+  awaitingDataFilterConfirmation?: boolean;
   previewSql?: string;
   /** Session restore truncated this tab's SQL because it exceeded the persistence cap. */
   sqlTruncated?: boolean;

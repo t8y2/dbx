@@ -2549,6 +2549,10 @@ function openDataInNewTabImmediately(node: TreeNode = activeNode.value) {
   emit("open-data", node, false, "new-tab", (target, request) => openData(target, request, "new-tab"));
 }
 
+function openDataWithFilters() {
+  emit("open-data", activeNode.value, false, "new-tab", (target, request) => openData(target, request, "new-tab", { deferFirstPage: true }));
+}
+
 function shouldOpenQueryOnActivation(node: TreeNode): boolean {
   // The db-type gate matches the context menu's "New Query" entry, so
   // specialized workbench connections keep their dedicated surfaces.
@@ -9058,6 +9062,9 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     items.push({ label: "", separator: true });
     items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
+    if (currentDatabaseType() !== "hbase") {
+      items.push({ sidebarActionId: "contextMenu.openDataWithFilters", label: t("contextMenu.openDataWithFilters"), action: openDataWithFilters, icon: ListFilter });
+    }
     items.push({
       sidebarActionId: "contextMenu.openInNewDataTab",
       label: t("contextMenu.openInNewDataTab"),

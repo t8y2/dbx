@@ -152,10 +152,11 @@ pub async fn start_database_export(
         };
 
         if let Some(session_id) = owned_snapshot_session.take() {
-            if let Err(error) = dbx_core::query::rollback_manual_transaction(&app, &session_id).await {
-                if should_log_snapshot_rollback_error(&error) {
+            match dbx_core::query::rollback_manual_transaction(&app, &session_id).await {
+                Err(error) if should_log_snapshot_rollback_error(&error) => {
                     log::warn!("[database-export] failed to rollback hosted snapshot session {session_id}: {error}");
                 }
+                _ => {}
             }
         }
 

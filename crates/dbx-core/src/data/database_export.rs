@@ -4004,11 +4004,33 @@ fn matched_row_limit_sort_column(request: &DatabaseExportRequest, columns: &[Str
     request
         .row_limit_per_table
         .is_some()
-        .then(|| request.row_limit_sort_column.as_deref())
+        .then_some(request.row_limit_sort_column.as_deref())
         .flatten()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .and_then(|name| columns.iter().find(|column| column.eq_ignore_ascii_case(name)).cloned())
+}
+
+fn native_stream_order_expression(
+    sort_column: Option<&str>,
+    descending: bool,
+    primary_keys: &[String],
+    use_keyset: bool,
+    db_type: &DatabaseType,
+) -> Option<String> {
+    if let Some(column) = sort_column {
+        return Some(sorted_cap_order_expression(column, descending, primary_keys, db_type));
+    }
+    if use_keyset && !primary_keys.is_empty() {
+        return Some(
+            primary_keys
+                .iter()
+                .map(|pk| format!("{} ASC", quote_identifier(pk, db_type)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    None
 }
 
 fn database_export_stream_sql(sql: &str, db_type: &DatabaseType, row_limit: Option<usize>) -> (String, bool) {
@@ -4025,7 +4047,11 @@ fn database_export_stream_sql(sql: &str, db_type: &DatabaseType, row_limit: Opti
 }
 
 fn database_export_driver_row_limit(stream_limit: Option<usize>, server_bounded: bool) -> Option<usize> {
-    (!server_bounded).then_some(stream_limit).flatten()
+    if server_bounded {
+        None
+    } else {
+        stream_limit
+    }
 }
 
 fn write_row_limit_sort_fallback_comment<W: Write>(
@@ -6776,13 +6802,13 @@ async fn export_database_sql_core_inner_with_phases(
                     if native_stream_supported {
                         let mut sql =
                             database_export_select_sql(&col_names, &col_types, table_name, &request.schema, &db_type);
-                        if let Some(column) = &sort_column {
-                            let order = sorted_cap_order_expression(
-                                column,
-                                request.row_limit_sort_descending,
-                                &primary_keys_in_select,
-                                &db_type,
-                            );
+                        if let Some(order) = native_stream_order_expression(
+                            sort_column.as_deref(),
+                            request.row_limit_sort_descending,
+                            &primary_keys_in_select,
+                            use_keyset,
+                            &db_type,
+                        ) {
                             sql.push_str(&format!(" ORDER BY {order}"));
                         }
                         let cancel_token = CancellationToken::new();
@@ -6877,7 +6903,6 @@ async fn export_database_sql_core_inner_with_phases(
                                         request.omit_database_qualifier,
                                     )?;
                                     total_rows_exported += batch.len() as u64;
-                                    table_exported_rows += batch.len() as u64;
                                 }
                                 on_progress(ExportProgress {
                                     export_id: request.export_id.clone(),
@@ -7553,13 +7578,13 @@ mod tests {
         is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
         linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, matched_row_limit_sort_column,
         mysql_database_export_preamble, mysql_view_dependencies_from_rows, mysql_view_dependencies_sql,
-        normalize_export_table_ddl, postgres_restore_cleanup_sql, record_export_destination_identity,
-        record_export_error, remaining_rows_under_limit, replace_database_export_select_list,
-        sort_export_views_by_dependencies, sorted_cap_order_expression, split_postgres_export_table_ddl,
-        write_database_export_rows, write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment,
-        BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions,
-        DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions,
-        ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
+        native_stream_order_expression, normalize_export_table_ddl, postgres_restore_cleanup_sql,
+        record_export_destination_identity, record_export_error, remaining_rows_under_limit,
+        replace_database_export_select_list, sort_export_views_by_dependencies, sorted_cap_order_expression,
+        split_postgres_export_table_ddl, write_database_export_rows, write_database_export_rows_with_mode,
+        write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions,
+        BuildExportSqlInsertOptions, DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter,
+        DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
         PostgresExportSequence, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
         DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
         POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
@@ -7695,6 +7720,29 @@ mod tests {
         );
         assert_eq!(database_export_driver_row_limit(Some(500), true), None);
         assert_eq!(database_export_driver_row_limit(Some(500), false), Some(500));
+    }
+
+    #[test]
+    fn native_stream_order_expression_preserves_primary_key_order_without_sort_column() {
+        let composite_pk = vec!["tenant_id".to_string(), "id".to_string()];
+        assert_eq!(
+            native_stream_order_expression(None, false, &composite_pk, true, &DatabaseType::Mysql),
+            Some("`tenant_id` ASC, `id` ASC".to_string())
+        );
+        assert_eq!(
+            native_stream_order_expression(None, false, &composite_pk, true, &DatabaseType::Postgres),
+            Some("\"tenant_id\" ASC, \"id\" ASC".to_string())
+        );
+        assert_eq!(
+            native_stream_order_expression(None, false, &composite_pk, true, &DatabaseType::SqlServer),
+            Some("[tenant_id] ASC, [id] ASC".to_string())
+        );
+        assert_eq!(native_stream_order_expression(None, false, &composite_pk, false, &DatabaseType::Mysql), None);
+        assert_eq!(native_stream_order_expression(None, false, &[], true, &DatabaseType::Mysql), None);
+        assert_eq!(
+            native_stream_order_expression(Some("grp"), true, &composite_pk, false, &DatabaseType::Mysql),
+            Some("`grp` DESC, `tenant_id` ASC, `id` ASC".to_string())
+        );
     }
 
     #[tokio::test]

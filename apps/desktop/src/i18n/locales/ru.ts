@@ -8795,6 +8795,7 @@ export default withEnglishFallback({
     summarySize: "размер",
   },
   redis: {
+    runCollectionInNewQuery: "Выполнить в новом запросе",
     monitorStop: "Остановить прослушивание",
     monitorListening: "MONITOR прослушивает · последние 1 000 записей · длинные записи усечены",
     setDatabaseAlias: "Задать псевдоним базы данных",

@@ -6606,6 +6606,7 @@ export default withEnglishFallback({
     dropTableNotSupported: "目前資料庫不支援從圖刪除資料表",
   },
   redis: {
+    runCollectionInNewQuery: "在新查詢中執行",
     monitorStop: "停止監聽",
     monitorListening: "MONITOR 監聽中 · 保留最近 1000 筆 · 超長記錄截斷顯示",
     setDatabaseAlias: "設定資料庫別名",

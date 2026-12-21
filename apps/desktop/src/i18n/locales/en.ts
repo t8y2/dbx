@@ -8685,6 +8685,7 @@ export default {
     summarySize: "size",
   },
   redis: {
+    runCollectionInNewQuery: "Run in New Query",
     monitorStop: "Stop listening",
     monitorListening: "MONITOR listening · latest 1,000 entries · long entries truncated",
     setDatabaseAlias: "Set Database Alias",

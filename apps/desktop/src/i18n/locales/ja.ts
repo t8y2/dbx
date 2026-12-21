@@ -7874,6 +7874,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "対象の接続には選択したキーへの書き込み権限がないため、変更は実行されませんでした。",
   },
   redis: {
+    runCollectionInNewQuery: "新しいクエリで実行",
     monitorStop: "監視を停止",
     monitorListening: "MONITOR 監視中 · 最新1,000件を保持 · 長い記録は省略",
     setDatabaseAlias: "データベースの別名を設定",

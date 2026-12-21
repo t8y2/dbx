@@ -7833,87 +7833,27 @@ mod tests {
     }
 
     fn mock_postgres_connection_config(id: &str, database: &str) -> ConnectionConfig {
-        ConnectionConfig {
-            oracle_oci_nls_lang: None,
-            oracle_oci_tns_admin: None,
-            docs_notes_path: None,
-            id: id.to_string(),
-            name: id.to_string(),
-            note: String::new(),
-            db_type: DatabaseType::Postgres,
-            driver_profile: None,
-            driver_label: None,
-            url_params: None,
-            agent_java_options: Vec::new(),
-            host: "127.0.0.1".to_string(),
-            port: 5432,
-            username: "postgres".to_string(),
-            password: String::new(),
-            database: Some(database.to_string()),
-            default_schema: None,
-            visible_databases: None,
-            visible_database_patterns: None,
-            visible_schemas: None,
-            attached_databases: Vec::new(),
-            init_script: None,
-            color: None,
-            transport_layers: Vec::new(),
-            connect_timeout_secs: 5,
-            query_timeout_secs: 30,
-            write_timeout_secs: 0,
-            idle_timeout_secs: 60,
-            manual_transaction_timeout_secs: 300,
-            idle_disconnect_secs: 0,
-            keepalive_interval_secs: 0,
-            ssl: false,
-            ca_cert_path: String::new(),
-            client_cert_path: String::new(),
-            client_key_path: String::new(),
-            sysdba: false,
-            oracle_connection_type: None,
-            connection_string: None,
-            redis_connection_mode: None,
-            redis_sentinel_master: String::new(),
-            redis_sentinel_nodes: String::new(),
-            redis_sentinel_username: String::new(),
-            redis_sentinel_password: String::new(),
-            redis_sentinel_tls: false,
-            redis_cluster_nodes: String::new(),
-            redis_key_separator: crate::models::connection::default_redis_key_separator(),
-            redis_scan_page_size: None,
-            redis_database_aliases: Default::default(),
-            redis_key_templates: Vec::new(),
-            redis_key_filter: None,
-            redis_key_grouping: None,
-            etcd_endpoints: String::new(),
-            gbase_server: String::new(),
-            informix_server: String::new(),
-            external_config: None,
-            plugin_id: None,
-            plugin_connection_provider: None,
-            plugin_connection_type: None,
-            connection_secrets: Default::default(),
-            jdbc_driver_class: None,
-            jdbc_driver_paths: Vec::new(),
-            one_time: false,
-            save_password: true,
-            read_only: false,
-            is_production: false,
-            production_databases: Vec::new(),
-            production_badge_scope: None,
-            watermark: None,
-            show_system_schemas: false,
-            sidebar_auto_load_all_tables: false,
-            show_database_links: None,
-            show_native_jobs: None,
-            show_user_admin: None,
-            database_info: None,
-        }
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "db_type": "postgres",
+            "host": "127.0.0.1",
+            "port": 5432,
+            "username": "postgres",
+            "password": "",
+            "database": database,
+            "save_password": true
+        }))
+        .expect("mock postgres connection config")
+    }
+
+    struct SchemaQueryPause {
+        started: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
     }
 
     struct MockPostgresExportConnect {
-        pause_schema_query:
-            Arc<tokio::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>>,
+        pause_schema_query: Arc<tokio::sync::Mutex<Option<SchemaQueryPause>>>,
     }
 
     impl deadpool_postgres::Connect for MockPostgresExportConnect {
@@ -7977,9 +7917,9 @@ mod tests {
                                 } else {
                                     None
                                 };
-                                if let Some((started_tx, release_rx)) = pause_slot {
-                                    let _ = started_tx.send(());
-                                    let _ = release_rx.await;
+                                if let Some(pause) = pause_slot {
+                                    let _ = pause.started.send(());
+                                    let _ = pause.release.await;
                                 }
                                 let tag = if statement.starts_with("BEGIN") {
                                     "BEGIN"
@@ -8031,7 +7971,10 @@ mod tests {
         let manager = deadpool_postgres::Manager::from_connect(
             tokio_postgres::Config::new(),
             MockPostgresExportConnect {
-                pause_schema_query: Arc::new(tokio::sync::Mutex::new(Some((started_tx, release_rx)))),
+                pause_schema_query: Arc::new(tokio::sync::Mutex::new(Some(SchemaQueryPause {
+                    started: started_tx,
+                    release: release_rx,
+                }))),
             },
             deadpool_postgres::ManagerConfig::default(),
         );

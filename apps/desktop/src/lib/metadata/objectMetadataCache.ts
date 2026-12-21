@@ -1,3 +1,4 @@
+import { invalidatePendingTableReads } from "./tableMetadataReads";
 import * as api from "@/lib/backend/api";
 import { ActiveCacheReadTracker } from "./activeCacheReadTracker";
 import { metadataLoadBudgetMs, waitForMetadata } from "./metadataLoadBudget";
@@ -45,7 +46,7 @@ async function saveSchemaCacheSafe(cacheKey: string, payload: unknown): Promise<
 }
 
 export type ObjectMetadataFacet = "columns" | "indexes" | "foreign-keys" | "constraints" | "triggers" | "partitions" | "comment" | "owner";
-export type ObjectMetadataRequest = ObjectDdlRequest & { oracleTriggerContract?: 1 };
+export type ObjectMetadataRequest = ObjectDdlRequest & { clientSessionId?: string; oracleTriggerContract?: 1 };
 
 function cacheSegment(value: string | undefined): string {
   return encodeURIComponent(value ?? "");
@@ -125,9 +126,16 @@ function invalidatePersistedPrefix(prefix: string): Promise<void> {
   return deletion;
 }
 
+function detachFacet(request: ObjectMetadataRequest, facet: ObjectMetadataFacet) {
+  if (facet === "columns" || facet === "indexes") invalidatePendingTableReads(request, facet);
+  if (facet === "foreign-keys") invalidatePendingTableReads(request, "foreignKeys");
+}
+
 export async function loadObjectMetadataFacet<T>(request: ObjectMetadataRequest, facet: ObjectMetadataFacet, loader: () => Promise<T>, options?: { force?: boolean }): Promise<{ value: T; cacheStatus: "memory" | "disk" | "remote" }> {
   const token = activeLoads.begin(facetKey(request, facet));
   try {
+    // A live session can change its current schema without changing the object name.
+    if (request.clientSessionId) return { value: await waitForMetadata(loader(), metadataLoadBudgetMs(request.queryTimeoutSecs), token.controller.signal), cacheStatus: "remote" };
     return await waitForMetadata(loadObjectMetadataFacetInternal(request, facet, loader, token.controller.signal, options), metadataLoadBudgetMs(request.queryTimeoutSecs), token.controller.signal);
   } catch (error) {
     token.controller.abort(error);
@@ -142,6 +150,7 @@ async function loadObjectMetadataFacetInternal<T>(request: ObjectMetadataRequest
   if (options?.force) {
     const existing = inFlightLoads.get(cacheKey);
     if (existing?.force) return { value: (await existing.promise) as T, cacheStatus: "remote" };
+    detachFacet(request, facet);
     invalidateInFlightLoad(cacheKey);
     activeCacheReads.invalidatePrefix(cacheKey);
     invalidateMetadataRuntimeCachePrefix(cacheKey);
@@ -187,7 +196,10 @@ async function loadObjectMetadataFacetInternal<T>(request: ObjectMetadataRequest
   const entry: InFlightLoad<T> = { force: options?.force === true, invalidated: false, promise: Promise.resolve(undefined as T) };
   const cancel = () => {
     entry.invalidated = true;
-    if (inFlightLoads.get(cacheKey) === entry) inFlightLoads.delete(cacheKey);
+    if (inFlightLoads.get(cacheKey) === entry) {
+      detachFacet(request, facet);
+      inFlightLoads.delete(cacheKey);
+    }
   };
   signal.addEventListener("abort", cancel, { once: true });
   recordMetadataCacheRemoteMiss(cacheKey);
@@ -217,12 +229,14 @@ async function loadObjectMetadataFacetInternal<T>(request: ObjectMetadataRequest
 }
 
 export async function invalidateObjectMetadataCache(match: MetadataCacheInvalidation, options?: ObjectCacheInvalidationOptions): Promise<void> {
+  invalidatePendingTableReads(match);
   const prefix = invalidationPrefix(match);
   return invalidateFacetPrefix(prefix, options);
 }
 
 /** One physical object/facet, including legacy and exact variants of that facet. */
 export async function invalidateObjectMetadataFacet(request: ObjectMetadataRequest, facet: ObjectMetadataFacet, options?: ObjectCacheInvalidationOptions): Promise<void> {
+  detachFacet(request, facet);
   const prefixes = [false, true].map((exactIdentity) => facetKey({ ...request, exactIdentity, oracleTriggerContract: undefined }, facet));
   for (const prefix of prefixes) activeLoads.cancelPrefix(prefix);
   await Promise.all(prefixes.map((prefix) => invalidateFacetPrefix(prefix, options)));
@@ -230,7 +244,7 @@ export async function invalidateObjectMetadataFacet(request: ObjectMetadataReque
 
 async function invalidateFacetPrefix(prefix: string, options?: ObjectCacheInvalidationOptions): Promise<void> {
   activeCacheReads.invalidatePrefix(prefix);
-  for (const cacheKey of [...inFlightLoads.keys()]) if (cacheKey.startsWith(prefix)) invalidateInFlightLoad(cacheKey);
+  for (const cacheKey of inFlightLoads.keys()) if (cacheKey.startsWith(prefix)) invalidateInFlightLoad(cacheKey);
   invalidateMetadataRuntimeCachePrefix(prefix);
 
   const deletion = invalidatePersistedPrefix(prefix);
@@ -247,18 +261,20 @@ async function invalidateFacetPrefix(prefix: string, options?: ObjectCacheInvali
 
 /** Invalidate active loads for a disconnected connection without deleting its persisted snapshot. */
 export function cancelObjectMetadataLoadsForConnection(connectionId: string): void {
+  invalidatePendingTableReads({ connectionId });
   const prefix = `${OBJECT_METADATA_CACHE_PREFIX}:${cacheSegment(connectionId)}:`;
   activeLoads.cancelPrefix(prefix);
   activeCacheReads.invalidatePrefix(prefix);
-  for (const cacheKey of [...inFlightLoads.keys()]) if (cacheKey.startsWith(prefix)) invalidateInFlightLoad(cacheKey);
+  for (const cacheKey of inFlightLoads.keys()) if (cacheKey.startsWith(prefix)) invalidateInFlightLoad(cacheKey);
   invalidateMetadataRuntimeCachePrefix(prefix);
 }
 
 export function cancelObjectMetadataLoadsForDatabase(connectionId: string, database: string): void {
+  invalidatePendingTableReads({ connectionId, database });
   const prefix = `${OBJECT_METADATA_CACHE_PREFIX}:${cacheSegment(connectionId)}:${cacheSegment(database)}:`;
   activeLoads.cancelPrefix(prefix);
   activeCacheReads.invalidatePrefix(prefix);
-  for (const cacheKey of [...inFlightLoads.keys()]) if (cacheKey.startsWith(prefix)) invalidateInFlightLoad(cacheKey);
+  for (const cacheKey of inFlightLoads.keys()) if (cacheKey.startsWith(prefix)) invalidateInFlightLoad(cacheKey);
   invalidateMetadataRuntimeCachePrefix(prefix);
 }
 

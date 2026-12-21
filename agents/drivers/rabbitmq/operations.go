@@ -858,7 +858,7 @@ func (s *server) createUser(params jsonObject) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := assertNotConnectedUser("create or modify", name, stringOrDefault(connection, "username", "guest")); err != nil {
+	if err := assertNotConnectedUser("create or modify", name, connection); err != nil {
 		return nil, err
 	}
 	body := jsonObject{"password": password, "tags": userTagsParam(params)}
@@ -895,7 +895,7 @@ func (s *server) deleteUser(params jsonObject) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := assertNotConnectedUser("delete", name, stringOrDefault(connection, "username", "guest")); err != nil {
+	if err := assertNotConnectedUser("delete", name, connection); err != nil {
 		return nil, err
 	}
 	if _, err := managementSend(connection, http.MethodDelete, "/api/users/"+urlEncodePathSegment(name), nil); err != nil {
@@ -904,8 +904,13 @@ func (s *server) deleteUser(params jsonObject) (any, error) {
 	return okResult(), nil
 }
 
-func assertNotConnectedUser(action, name, connectedUser string) error {
-	if name == connectedUser {
+func assertNotConnectedUser(action, name string, connection jsonObject) error {
+	// Protect both identities used by this workbench from self-modification.
+	managementUser, _, err := managementCredentials(connection)
+	if err != nil {
+		return err
+	}
+	if name == credentialOrGuest(connection, "username") || name == managementUser {
 		return fmt.Errorf("Cannot %s user '%s' while connected as that user", action, name)
 	}
 	return nil

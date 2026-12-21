@@ -68,7 +68,7 @@ export interface DataGridColumnFormatterOptions {
   tableColumnForGridColumn: (columnIndex: number) => ColumnInfo | undefined;
   foreignKeyForColumn: (columnIndex: number) => ForeignKeyInfo | undefined;
   fetchForeignKeys: () => Promise<void>;
-  displayRowRefs: ComputedRef<readonly unknown[]>;
+  displayRowCount: ComputedRef<number>;
   displayItemAt: (rowIndex: number) => { data: CellValue[] } | undefined;
   shouldIgnoreHeaderPanelClose: (columnIndex: number, openColumn: number | null) => boolean;
   formatForeignKeyCellDisplay: (value: CellValue, columnIndex: number) => string;
@@ -547,7 +547,7 @@ export function useDataGridColumnFormatter(options: DataGridColumnFormatterOptio
 
   function formatterPreviewRows(columnIndex: number) {
     const formatter = resolveColumnFormatter(currentFormatterDraft(), settingsStore.editorSettings.customColumnFormatters);
-    return options.displayRowRefs.value.slice(0, 5).map((_, index) => {
+    return Array.from({ length: Math.min(5, options.displayRowCount.value) }, (_, index) => {
       const item = options.displayItemAt(index);
       const value = item?.data[columnIndex] ?? null;
       return {

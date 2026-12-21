@@ -27,13 +27,14 @@ use crate::ai::{
     AiRunStatus,
 };
 use crate::connection_secrets::{
-    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
-    CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY,
-    MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX, MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY,
-    MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX, MQ_AUTH_TOKEN_KEY, MQ_TOKEN_SIGNING_KEY,
-    MQ_TOKEN_SIGNING_SECRET_PREFIX, NACOS_AUTH_PASSWORD_KEY, NACOS_AUTH_SECRET_PREFIX,
-    NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX, SALESFORCE_AUTH_CLIENT_SECRET_KEY,
-    SALESFORCE_AUTH_PASSWORD_KEY, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, SALESFORCE_AUTH_SECRET_PREFIX,
+    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key, rabbitmq_management_auth,
+    rabbitmq_management_auth_mut, scrub_mq_management_secret, CASSANDRA_KEYSTORE_PASSWORD_KEY,
+    CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX,
+    MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX,
+    MQ_AUTH_TOKEN_KEY, MQ_MANAGEMENT_PASSWORD_KEY, MQ_TOKEN_SIGNING_KEY, MQ_TOKEN_SIGNING_SECRET_PREFIX,
+    NACOS_AUTH_PASSWORD_KEY, NACOS_AUTH_SECRET_PREFIX, NACOS_RNACOS_CONSOLE_PASSWORD_KEY,
+    PLUGIN_CONNECTION_SECRET_PREFIX, SALESFORCE_AUTH_CLIENT_SECRET_KEY, SALESFORCE_AUTH_PASSWORD_KEY,
+    SALESFORCE_AUTH_REFRESH_TOKEN_KEY, SALESFORCE_AUTH_SECRET_PREFIX,
 };
 use crate::db::sqlite::{connect_path_create_if_missing, SqliteHandle};
 use crate::history::{
@@ -3088,15 +3089,13 @@ fn connection_config_has_inline_secrets(config: &ConnectionConfig) -> bool {
         .and_then(serde_json::Value::as_object)
         .and_then(|signing| signing.get("key"))
         .is_some_and(nonempty_json_value);
-    let nacos_console_secret = external
-        .get("rnacosConsoleAuth")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|auth| auth.get("password"))
-        .is_some_and(nonempty_json_value);
+    let secondary_password = ["rnacosConsoleAuth", "managementAuth"]
+        .iter()
+        .any(|key| external.get(*key).and_then(|auth| auth.get("password")).is_some_and(nonempty_json_value));
     let cassandra_secret = external.get("tls").and_then(serde_json::Value::as_object).is_some_and(|tls| {
         ["truststore_password", "keystore_password"].iter().filter_map(|key| tls.get(*key)).any(nonempty_json_value)
     });
-    auth_secret || signing_secret || nacos_console_secret || cassandra_secret
+    auth_secret || signing_secret || secondary_password || cassandra_secret
 }
 
 fn nonempty_json_value(value: &serde_json::Value) -> bool {
@@ -3766,6 +3765,7 @@ fn scrub_transport_layer_secrets(config: &mut ConnectionConfig) {
 }
 
 fn scrub_mq_auth_secrets(config: &mut ConnectionConfig) {
+    scrub_mq_management_secret(config);
     if config.db_type != DatabaseType::MessageQueue {
         return;
     }
@@ -8230,12 +8230,7 @@ impl Storage {
                     persist_secret_in_tx(&tx, &codec, &config.id, "password", "")?;
                     delete_secret_prefix_in_tx(&tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
                 }
-                if is_rocketmq_connection(&config)
-                    && (!config.save_password
-                        || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
-                {
-                    delete_secret_prefix_in_tx(&tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
-                }
+                clear_disabled_mq_secrets_in_tx(&tx, &codec, &config)?;
                 let sanitized = sanitized_connection_config(&config);
                 let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
 
@@ -9040,8 +9035,13 @@ impl Storage {
         if config.db_type != DatabaseType::MessageQueue {
             return Ok(false);
         }
+        let management_rewrite = if let Some(auth) = rabbitmq_management_auth_mut(config) {
+            hydrate_mq_json_secret(self, connection_id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password").await?
+        } else {
+            false
+        };
         let Some(auth) = mq_auth_object_mut(config.external_config.as_mut()) else {
-            return Ok(false);
+            return Ok(management_rewrite);
         };
 
         let needs_rewrite = match mq_auth_kind(auth) {
@@ -9058,7 +9058,7 @@ impl Storage {
             _ => false,
         };
 
-        Ok(needs_rewrite)
+        Ok(needs_rewrite || management_rewrite)
     }
 
     async fn hydrate_mqtt_auth_secret(
@@ -10513,12 +10513,7 @@ fn apply_sync_connections_in_tx(
     };
     for config in configs {
         let config = config.canonicalized();
-        if is_rocketmq_connection(&config)
-            && (!config.save_password
-                || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
-        {
-            delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
-        }
+        clear_disabled_mq_secrets_in_tx(tx, codec, &config)?;
         if !config.save_password && !merge_existing {
             persist_secret_in_tx(tx, codec, &config.id, "password", "")?;
             delete_secret_prefix_in_tx(tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
@@ -10929,11 +10924,36 @@ fn apply_saved_sql_in_tx(tx: &Transaction<'_>, library: &SavedSqlLibrary, merge_
     Ok(())
 }
 
+// Metadata imports preserve redacted passwords only while their auth mode is enabled.
+fn clear_disabled_mq_secrets_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    config: &ConnectionConfig,
+) -> Result<(), String> {
+    if config.db_type == DatabaseType::MessageQueue && rabbitmq_management_auth(config).is_none() {
+        persist_secret_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, "")?;
+    }
+    if is_rocketmq_connection(config)
+        && (!config.save_password
+            || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
+    {
+        delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
+    }
+    Ok(())
+}
+
 fn persist_mq_auth_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
     config: &ConnectionConfig,
 ) -> Result<(), String> {
+    // Preserve scrubbed values on metadata saves. Removing the block explicitly
+    // disables the HTTP override and removes only its own secret.
+    if let Some(auth) = rabbitmq_management_auth(config) {
+        persist_json_secret_if_present_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password")?;
+    } else {
+        persist_secret_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, "")?;
+    }
     if is_rocketmq_connection(config) && !config.save_password {
         return delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX);
     }
@@ -14882,6 +14902,39 @@ mod tests {
         let loaded = storage.load_connections().await.unwrap();
         assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"], serde_json::json!({"kind":"none"}));
         assert!(!raw_connection_json(&storage, "rocket").await.contains("secretKey"));
+    }
+
+    #[tokio::test]
+    async fn rabbitmq_management_password_survives_amqp_changes_and_is_removed_when_disabled() {
+        let path = temp_db_path("rabbitmq-management");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut config = mq_connection("rabbit", "");
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "rabbitmq", "adminUrl": "",
+            "auth": {"kind": "basic", "username": "sender", "password": "app-pass"},
+            "managementAuth": {"username": "viewer", "password": "mgmt-pass"}
+        }));
+        storage.save_connections(&[config]).await.unwrap();
+        let raw = raw_connection_json(&storage, "rabbit").await;
+        assert!(!raw.contains("app-pass") && !raw.contains("mgmt-pass"));
+        let mut metadata: ConnectionConfig = serde_json::from_str(&raw).unwrap();
+        metadata.name = "renamed".into();
+        storage.save_connection_metadata_preserving_secrets(std::slice::from_ref(&metadata)).await.unwrap();
+        let restored = storage.load_connections().await.unwrap().remove(0).external_config.unwrap();
+        assert_eq!(restored["auth"]["password"], "app-pass");
+        assert_eq!(restored["managementAuth"]["password"], "mgmt-pass");
+
+        metadata.external_config.as_mut().unwrap()["auth"] = serde_json::json!({"kind": "none"});
+        storage.save_connections(&[metadata]).await.unwrap();
+        assert!(storage.get_secret("rabbit", MQ_AUTH_PASSWORD_KEY).await.unwrap().is_none());
+        let mut loaded = storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(loaded.external_config.as_ref().unwrap()["managementAuth"]["password"], "mgmt-pass");
+        loaded.external_config.as_mut().unwrap().as_object_mut().unwrap().remove("managementAuth");
+        storage.save_connection_metadata_preserving_secrets(std::slice::from_ref(&loaded)).await.unwrap();
+        assert!(storage.get_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).await.unwrap().is_none());
+        storage.set_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY, "old").await.unwrap();
+        storage.save_connections(&[loaded]).await.unwrap();
+        assert!(storage.get_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).await.unwrap().is_none());
     }
 
     #[tokio::test]

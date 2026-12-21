@@ -69,6 +69,8 @@ export interface MqAdminConfig {
   systemKind: MqSystemKind;
   adminUrl: string;
   auth?: MqAuth;
+  /** RabbitMQ only. Omit to share AMQP credentials with the management API. */
+  managementAuth?: { username: string; password: string };
   tlsSkipVerify?: boolean;
   tls?: KafkaTlsConfig;
   pinnedVersion?: string;

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { reactive, ref, computed, watch, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -154,7 +155,7 @@ async function loadSchemas() {
  */
 async function singleColumnUniqueConstraints(cid: string, db: string, schema: string, table: string): Promise<Set<string>> {
   try {
-    return uniqueConstraintColumns(await api.listIndexes(cid, db, schema, table));
+    return uniqueConstraintColumns(await tableReads.listIndexes(cid, db, schema, table));
   } catch {
     // Index metadata is a best-effort hint: without it the generator keeps the
     // previous behaviour instead of failing to open the dialog.
@@ -192,7 +193,7 @@ async function toggleTable(schema: string, table: string) {
   if (!tableColumnsExt[key] && props.prefillConnectionId && props.prefillDatabase) {
     tableColumnsLoading[key] = true;
     try {
-      const cols = await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table);
+      const cols = await tableReads.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table);
       tableColumnsExt[key] = cols;
     } catch {
       // ignore
@@ -206,7 +207,7 @@ async function loadColumns(schema: string, table: string) {
   const key = tableKey(schema, table);
   if (configs[key]) return configs[key];
   if (!props.prefillConnectionId || !props.prefillDatabase) return null;
-  const cols = tableColumnsExt[key] ?? (await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table));
+  const cols = tableColumnsExt[key] ?? (await tableReads.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table));
   const uniqueColumns = await singleColumnUniqueConstraints(props.prefillConnectionId, props.prefillDatabase, schema, table);
   tableColumnsExt[key] = cols;
   const cfg: TableGenerateConfig = {

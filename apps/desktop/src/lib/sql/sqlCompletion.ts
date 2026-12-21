@@ -2538,7 +2538,8 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
   if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
   if (isSqlCompletionSuppressedContext(sql, safeCursor, options)) return null;
   const dialectId = resolveSqlDialectId(options);
-  const window = resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
+  const whitespaceWindow = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.whitespaceWindow : undefined;
+  const window = whitespaceWindow ?? resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const statementPrefix = sql.slice(window.from, safeCursor);
   if (showCreateTableTarget(statementPrefix, statementPrefix.length, options) === "table") return "show-create-table";
@@ -2887,6 +2888,7 @@ export function isSqlCommentContext(sql: string, cursor: number, options: SqlSem
 
 function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticBuildOptions): { inLineComment: boolean; inBlockComment: boolean; inStringLiteral: boolean } {
   const end = Math.max(0, Math.min(cursor, sql.length));
+  if (options.cursorSyntax?.cursor === end) return options.cursorSyntax.lexical;
   const editorState = options.editorState;
   if (editorState && isEditorStatePlausibleFor(editorState, sql)) {
     const treeContext = resolveLexicalLeafFromSyntaxTree(editorState, end);
@@ -3017,7 +3019,7 @@ function activeSqlCompletionStatementSpan(sql: string, cursor: number, options: 
   // resolveSqlStatementWindow) and translate spans back. Pass dialectId through so the
   // window boundary agrees with tokenizeSqlSemantic below on dialect-sensitive lexing
   // (e.g. '#' as a MySQL comment vs a PostgreSQL operator) when falling back to the scanner.
-  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
+  const window = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.window : resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const windowCursor = safeCursor - window.from;
   const tokens = tokenizeSqlSemantic(windowSql, dialectId, { parameterOptions: options.parameterOptions });

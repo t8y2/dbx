@@ -1,14 +1,15 @@
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { nextTick } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { requestDetachedTableOpen } from "@/lib/tabs/detachedTableOpen";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
-import type { QueryTab, TreeNode } from "@/types/database";
+import type { TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { effectiveDatabaseTypeForConnection, connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewOracleTable, createTablePreview, type TablePreviewMetadata, getCachedTableMetadata, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS, tableMetadataToDataTabMeta, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, dataTabMetadataNeedsRefresh, findExistingDataTabCandidate, isDataTabMetadataLifecycleStale, type DataTabOpenMode, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import { hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
@@ -25,7 +26,6 @@ import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
 import type { NavigationOpenOptions } from "@/composables/useNavigationTargets";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
-type TablePreviewMetadata = Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
 
 function hasNodeDatabaseContext(node: TreeNode): node is TreeNode & { connectionId: string; database: string } {
   return !!node.connectionId && hasTreeNodeDatabaseContext(node);
@@ -204,11 +204,7 @@ export function useSidebarDataOpenRuntime() {
       tab.resultSortColumnIndex = undefined;
       tab.resultSortDirection = undefined;
       tab.resultSortMode = undefined;
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+      clearLegacySortBaseline(tab);
       tab.resultSortedSql = undefined;
       tab.resultPageSql = undefined;
       tab.resultPageLimit = undefined;
@@ -417,34 +413,19 @@ export function useSidebarDataOpenRuntime() {
         logPhase("metadata-started", { tabId });
       }
 
-      let resolveFirstPageMetadata: ((preview: TablePreviewMetadata) => void) | undefined;
-      // A confirmed MySQL primary key is sufficient for the first page and
-      // large-value previews. Full metadata still owns the row-editing gate.
-      const firstPageMetadataReady =
-        shouldRefreshTableMeta && config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !isMysqlHttpTunnel && defaultSortMode === "none"
-          ? new Promise<TablePreviewMetadata>((resolve) => {
-              resolveFirstPageMetadata = resolve;
-            })
-          : undefined;
-      const metadataRefresh =
-        shouldRefreshTableMeta && !deferTableMetaRefresh && !isMysqlHttpTunnel
-          ? refreshTableMetaInBackground(
-              tabId,
-              false,
-              resolveFirstPageMetadata
-                ? (columns) => {
-                    const primaryKeys = physicalTablePrimaryKeys(columns, undefined, effectiveDbType);
-                    if (primaryKeys.length > 0 && isActive()) resolveFirstPageMetadata?.({ columns, primaryKeys });
-                  }
-                : undefined,
-            )
-          : undefined;
+      const oracleDefaults = config?.db_type === "oracle" ? loadTableDataQueryDefaults(dataTabTarget) : undefined;
+      const mysqlPreview = config?.db_type === "mysql" && effectiveDbType === "mysql" && tableType === "TABLE" && !isMysqlHttpTunnel && defaultSortMode === "none";
+      const oraclePreview = canPreviewOracleTable(config, effectiveDbType, tableType, defaultSortMode, oracleDefaults?.whereInput, oracleDefaults?.orderBy);
+      const preview = shouldRefreshTableMeta && (mysqlPreview || oraclePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
+      const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh && !isMysqlHttpTunnel ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady) : undefined;
       let firstPageMetadata: TablePreviewMetadata | undefined;
       if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
         // No query is in flight yet, so deferred drivers can safely load metadata serially.
         if (deferTableMetaRefresh) await refreshTableMetaInBackground(tabId);
-        if (firstPageMetadataReady && metadataRefresh) firstPageMetadata = await Promise.race([firstPageMetadataReady, metadataRefresh.then(() => undefined)]);
-        else await metadataRefresh;
+        if (preview && metadataRefresh) {
+          firstPageMetadata = await Promise.race([preview.ready, metadataRefresh.then(() => undefined)]);
+          if (firstPageMetadata) logPhase("preview-ready", { tabId, columnCount: firstPageMetadata.columns.length });
+        } else await metadataRefresh;
       }
 
       // Check if superseded by a newer openData call
@@ -457,7 +438,7 @@ export function useSidebarDataOpenRuntime() {
       const columns = firstPageMetadata?.columns ?? loadedTableMeta?.columns ?? [];
       const primaryKeys = firstPageMetadata?.primaryKeys ?? loadedTableMeta?.primaryKeys ?? [];
       const defaultSort = resolveTableDefaultSort(settingsStore.editorSettings, effectiveDbType, loadedTableMeta?.physicalPrimaryKeys ?? physicalTablePrimaryKeys(columns, undefined, effectiveDbType), connectionStore.connectionIdentifierQuote?.(node.connectionId));
-      const savedQuery = loadTableDataQueryDefaults(dataTabTarget);
+      const savedQuery = config?.db_type === "oracle" ? oracleDefaults : loadTableDataQueryDefaults(dataTabTarget);
       const savedOrderBy = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : savedQuery?.orderBy;
       const initialOrderBy = savedOrderBy ?? defaultSort.orderBy;
       // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则

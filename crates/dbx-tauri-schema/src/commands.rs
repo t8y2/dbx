@@ -584,6 +584,14 @@ pub async fn prepare_oracle_type_evolution(
 }
 
 #[tauri::command]
+pub async fn get_table_metadata_batch(
+    state: State<'_, Arc<AppState>>,
+    request: dbx_core::schema::metadata_batch::Request,
+) -> Result<Vec<dbx_core::schema::metadata_batch::Metadata>, String> {
+    dbx_core::schema::metadata_batch::load(&state, request).await
+}
+
+#[tauri::command]
 pub async fn get_columns(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

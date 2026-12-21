@@ -261,6 +261,7 @@ export const buildOracleTypeManagementSql = forward("buildOracleTypeManagementSq
 export const verifyOracleTypeData = forward("verifyOracleTypeData");
 export const prepareOracleTypeEvolution = forward("prepareOracleTypeEvolution");
 export const getColumns = forward("getColumns");
+export const getTableMetadataBatch = forward("getTableMetadataBatch");
 export const getPluginTableMetadata = forward("getPluginTableMetadata");
 export const getAllColumns = forward("getAllColumns");
 export const getSqlServerColumnMetadata = forward("getSqlServerColumnMetadata");

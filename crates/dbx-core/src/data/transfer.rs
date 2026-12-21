@@ -65,7 +65,7 @@ use crate::sql_dialect::type_rewrite::{
 };
 use crate::sql_dialect::{
     build_iris_table_select_sql, normalize_len_params, qualified_transfer_table, quote_transfer_identifier,
-    transfer_column_identifier,
+    sqlserver_select_top_clause, transfer_column_identifier,
 };
 
 static CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
@@ -223,11 +223,12 @@ fn ensure_transfer_columns_supported(
     }
     Ok(())
 }
-// An inline FK constraint *definition line*: an optional `CONSTRAINT <name>`
-// prefix followed by `FOREIGN KEY (`. Anchored to the line start so column
-// definitions whose COMMENT/DEFAULT strings mention "foreign key" never match.
+// An inline FK constraint item inside `CREATE TABLE (...)`: an optional
+// `CONSTRAINT <name>` prefix followed by `FOREIGN KEY (`. Anchored to the
+// item start so column definitions whose COMMENT/DEFAULT strings mention
+// "foreign key" never match.
 static INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r#"(?i)^\s*(?:CONSTRAINT\s+(?:`[^`]*`|"[^"]*"|\S+)\s+)?FOREIGN\s+KEY\s*\("#)
+    Regex::new(r#"(?i)^\s*(?:CONSTRAINT\s+(?:`(?:[^`]|``)*`|"(?:[^"]|"")*"|\S+)\s+)?FOREIGN\s+KEY\s*\("#)
         .expect("valid inline foreign key constraint line regex")
 });
 
@@ -2231,14 +2232,24 @@ pub(crate) fn normalize_integer_literal(
         _ => None,
     }?;
 
-    // Excel numeric cells arrive as f64; normalize only an explicit zero fraction so real decimals,
-    // scientific notation, and values outside the target integer range stay untouched.
+    // Excel numeric cells arrive as f64. Only collapse a fractional part if it is all
+    // zeroes; keep scientific notation and out-of-range values untouched.
     if value.bytes().any(|byte| matches!(byte, b'e' | b'E')) {
         return None;
     }
-    let (integer, fraction) = value.split_once('.')?;
-    if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
-        return None;
+    let (integer, fraction) = match value.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        // SQL Server stringifies integers above JS' safe range (safe_i64_to_json), and a
+        // multi-row VALUES list unifies each column to the highest-precedence literal type:
+        // int outranks nvarchar, so a bare `89` beside `N'2128...'` makes SQL Server convert
+        // the big value to int and fail with error 248. Keep such values as numeric literals.
+        None if *db_type == DatabaseType::SqlServer => (value, None),
+        None => return None,
+    };
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
     }
     let digits = integer.strip_prefix('-').or_else(|| integer.strip_prefix('+')).unwrap_or(integer);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2543,14 +2554,32 @@ fn resolve_transfer_target_column_names_or(
         .iter()
         .zip(fallbacks)
         .map(|(name, fallback)| {
-            target_columns
-                .iter()
-                .find(|column| column.name == *name)
-                .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+            transfer_target_column(target_columns, name)
                 .map(|column| column.name.clone())
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect()
+}
+
+fn transfer_target_column<'a>(target_columns: &'a [db::ColumnInfo], name: &str) -> Option<&'a db::ColumnInfo> {
+    target_columns
+        .iter()
+        .find(|column| column.name == name)
+        .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+}
+
+// A source type (for example SQLite INTEGER) does not establish the bounds or the
+// literal syntax of the SQL Server destination. Match in write order, not table order.
+fn apply_sqlserver_write_types(
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    target_columns: &[db::ColumnInfo],
+) {
+    for (name, data_type) in write_names.iter().zip(write_types) {
+        if let Some(target) = transfer_target_column(target_columns, name) {
+            *data_type = Some(target.data_type.clone());
+        }
+    }
 }
 
 fn missing_transfer_target_columns(
@@ -4389,6 +4418,13 @@ pub fn escape_value(val: &serde_json::Value, db_type: &DatabaseType) -> String {
     escape_value_typed(val, db_type, None)
 }
 
+fn is_sqlserver_text_type(data_type: &str) -> bool {
+    let base = data_type.trim().split(['(', ' ']).next().unwrap_or_default();
+    ["char", "nchar", "varchar", "nvarchar", "text", "ntext", "sysname"]
+        .iter()
+        .any(|name| base.eq_ignore_ascii_case(name))
+}
+
 pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, column_type: Option<&str>) -> String {
     if *db_type == DatabaseType::H2
         && !val.is_null()
@@ -4399,6 +4435,18 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
     }
     match val {
         serde_json::Value::Null => "NULL".to_string(),
+        // SQL Server resolves a VALUES column's type before assigning it to the target.
+        // A bare 89 would force N'00123' to int even for a varchar destination.
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{n}'")
+        }
+        serde_json::Value::Bool(b)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{}'", u8::from(*b))
+        }
         serde_json::Value::Bool(b) => match db_type {
             DatabaseType::Mysql
             | DatabaseType::Sqlite
@@ -8443,7 +8491,10 @@ pub fn keyset_pagination_sql_with_identifier_quote(
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
         }
         DatabaseType::SqlServer => {
-            format!("SELECT TOP ({limit}) {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
+            format!(
+                "SELECT {} {col_list} FROM {full_table}{where_clause} ORDER BY {order}",
+                sqlserver_select_top_clause(limit)
+            )
         }
         DatabaseType::Dameng => {
             format!(
@@ -9512,7 +9563,7 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
         } else {
             statements
                 .into_iter()
-                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement))
+                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement, db_type))
                 .filter(|statement| {
                     !is_postgres_post_table_index_statement(statement)
                         && !is_postgres_post_table_foreign_key_alter_statement(statement)
@@ -9557,48 +9608,279 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
 /// Strips inline `CONSTRAINT ... FOREIGN KEY ... REFERENCES ...` lines from a
 /// `CREATE TABLE` statement, fixing up a trailing comma only when removing the
 /// foreign key leaves one immediately before the table's closing parenthesis.
-/// Dialect-agnostic: relies only on the definition-line shape shared by Postgres
-/// and MySQL-family DDL dumps.
+/// Quoted defaults and comments follow the dialect that produced the DDL.
 ///
 /// Only genuine constraint definition lines match (`CONSTRAINT <name> FOREIGN
 /// KEY (` / bare `FOREIGN KEY (`); a column line whose COMMENT or DEFAULT text
 /// merely mentions the words must survive (#7660).
-fn strip_inline_foreign_key_constraint_lines(statement: &str) -> String {
-    strip_inline_foreign_key_constraint_lines_collecting(statement).0
+fn strip_inline_foreign_key_constraint_lines(statement: &str, ddl_dialect: &DatabaseType) -> String {
+    strip_inline_foreign_key_constraint_lines_collecting(statement, ddl_dialect).0
+}
+
+fn skip_create_table_leading_trivia(sql: &str, mut i: usize) -> usize {
+    let bytes = sql.as_bytes();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+struct CreateTableDefinitionBody {
+    open_paren: usize,
+    close_paren: usize,
+    items: Vec<(usize, usize)>,
+}
+
+/// Locates the `CREATE TABLE` column/constraint body `(open_paren, close_paren)`
+/// and splits it into top-level comma-separated `(start, end)` byte spans.
+/// Returns `None` for non-`CREATE TABLE` statements, `CREATE TABLE ... AS (...)`,
+/// or malformed/unbalanced parentheses.
+fn split_create_table_definition_items(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> Option<CreateTableDefinitionBody> {
+    let bytes = statement.as_bytes();
+    let mysql = is_mysql_family_target(ddl_dialect);
+    let skip_quoted = |pos: usize| {
+        if mysql && bytes[pos] == b'\'' {
+            scan_single_quoted(bytes, pos, true)
+        } else {
+            crate::db::ddl_scan::skip_quoted(statement, pos, char::from(bytes[pos]))
+        }
+    };
+    let mut i = skip_create_table_leading_trivia(statement, 0);
+
+    let read_word = |pos: usize| -> Option<(&str, usize)> {
+        if pos >= bytes.len() || !(bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_') {
+            return None;
+        }
+        let mut end = pos + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+        Some((&statement[pos..end], end))
+    };
+
+    let (first, next) = read_word(i)?;
+    if !first.eq_ignore_ascii_case("CREATE") {
+        return None;
+    }
+    i = skip_create_table_leading_trivia(statement, next);
+
+    let mut found_table_keyword = false;
+    while let Some((word, after_word)) = read_word(i) {
+        i = skip_create_table_leading_trivia(statement, after_word);
+        if word.eq_ignore_ascii_case("TABLE") {
+            found_table_keyword = true;
+            break;
+        }
+        if !(word.eq_ignore_ascii_case("OR")
+            || word.eq_ignore_ascii_case("REPLACE")
+            || word.eq_ignore_ascii_case("GLOBAL")
+            || word.eq_ignore_ascii_case("LOCAL")
+            || word.eq_ignore_ascii_case("TEMP")
+            || word.eq_ignore_ascii_case("TEMPORARY")
+            || word.eq_ignore_ascii_case("UNLOGGED")
+            || word.eq_ignore_ascii_case("FOREIGN"))
+        {
+            return None;
+        }
+    }
+    if !found_table_keyword {
+        return None;
+    }
+
+    // Scan to the first top-level `(` after the table name; reject CTAS (`AS (...)`).
+    let mut open_paren = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(i);
+            }
+            b'$' if !mysql => {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'(' => {
+                open_paren = Some(i);
+                i += 1;
+                break;
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let Some((word, after_word)) = read_word(i) else {
+                    i += 1;
+                    continue;
+                };
+                if word.eq_ignore_ascii_case("AS") {
+                    return None;
+                }
+                i = after_word;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let open_paren = open_paren?;
+    let mut depth: usize = 1;
+    let mut item_start = i;
+    let mut items = Vec::new();
+    let mut close_paren = None;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(i);
+                continue;
+            }
+            b'$' if !mysql => {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
+                    i = end;
+                    continue;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    items.push((item_start, i));
+                    close_paren = Some(i);
+                    break;
+                }
+            }
+            b',' if depth == 1 => {
+                items.push((item_start, i));
+                item_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Some(CreateTableDefinitionBody { open_paren, close_paren: close_paren?, items })
 }
 
 /// Same as [`strip_inline_foreign_key_constraint_lines`], but also returns every
 /// removed `CONSTRAINT ... FOREIGN KEY ...` clause (whitespace-trimmed, trailing
 /// comma dropped) so callers can re-create each constraint later — e.g. database
-/// export defers PostgreSQL foreign keys to the end of the script, where restore
-/// order no longer has to satisfy foreign key dependencies (issue #10575).
-pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(statement: &str) -> (String, Vec<String>) {
-    if !statement.trim_start().to_ascii_uppercase().starts_with("CREATE TABLE ") {
+/// export defers PostgreSQL and Dameng foreign keys to the end of the script,
+/// where restore order no longer has to satisfy foreign key dependencies
+/// (issues #10575, #17256).
+///
+/// Parses the `CREATE TABLE (...)` top-level comma-separated definition list
+/// rather than matching whole lines, so dialects like Dameng whose
+/// `DBMS_METADATA.GET_DDL` places `) STORAGE(...) ;` on the same line as the
+/// final constraint keep their closing parenthesis and table options intact.
+pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> (String, Vec<String>) {
+    let Some(CreateTableDefinitionBody { open_paren, close_paren, items }) =
+        split_create_table_definition_items(statement, ddl_dialect)
+    else {
+        return (statement.to_string(), Vec::new());
+    };
+
+    let mut kept_items: Vec<&str> = Vec::with_capacity(items.len());
+    let mut removed_foreign_keys: Vec<String> = Vec::new();
+    let mut first_item_removed = false;
+    let mut last_item_removed = false;
+
+    for (idx, &(start, end)) in items.iter().enumerate() {
+        let raw = &statement[start..end];
+        let code_offset = skip_create_table_leading_trivia(raw, 0);
+        let code = &raw[code_offset..];
+        if INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE.is_match(code) {
+            removed_foreign_keys.push(code.trim().to_string());
+            if idx == 0 {
+                first_item_removed = true;
+            }
+            if idx + 1 == items.len() {
+                last_item_removed = true;
+            }
+        } else {
+            kept_items.push(raw);
+        }
+    }
+
+    if removed_foreign_keys.is_empty() || kept_items.is_empty() {
         return (statement.to_string(), Vec::new());
     }
 
-    let mut lines: Vec<String> = Vec::new();
-    let mut removed_foreign_keys: Vec<String> = Vec::new();
-    for line in statement.lines() {
-        if INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE.is_match(line) {
-            removed_foreign_keys.push(line.trim().trim_end_matches(',').trim_end().to_string());
-            continue;
+    let mut out = String::with_capacity(statement.len());
+    out.push_str(&statement[..open_paren + 1]);
+    for (idx, slice) in kept_items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
         }
-        lines.push(line.to_string());
-    }
-
-    if !removed_foreign_keys.is_empty() {
-        if let Some(closing_index) = lines.iter().rposition(|line| line.trim_start().starts_with(')')) {
-            if let Some(previous) = lines[..closing_index].iter_mut().rfind(|line| !line.trim().is_empty()) {
-                let trimmed_len = previous.trim_end_matches(char::is_whitespace).len();
-                if previous[..trimmed_len].ends_with(',') {
-                    previous.remove(trimmed_len - 1);
-                }
-            }
+        if idx == 0 && first_item_removed {
+            let first_raw = &statement[items[0].0..items[0].1];
+            let first_leading_ws = &first_raw[..first_raw.len() - first_raw.trim_start().len()];
+            out.push_str(first_leading_ws);
+            out.push_str(slice.trim_start());
+        } else {
+            out.push_str(slice);
         }
     }
+    if last_item_removed {
+        let last_raw = &statement[items[items.len() - 1].0..items[items.len() - 1].1];
+        let trailing_ws = &last_raw[last_raw.trim_end().len()..];
+        out.push_str(trailing_ws);
+    }
+    out.push_str(&statement[close_paren..]);
 
-    (lines.join("\n"), removed_foreign_keys)
+    (out, removed_foreign_keys)
 }
 
 fn is_postgres_post_table_index_statement(statement: &str) -> bool {
@@ -12622,7 +12904,10 @@ pub(crate) fn sort_table_names_by_dependencies(
     }
     let mut seen_dependencies = HashSet::new();
     for (table, ref_table) in dependencies {
-        if !table_set.contains(table.as_str()) || !table_set.contains(ref_table.as_str()) {
+        // A self-referencing foreign key does not constrain ordering between
+        // two distinct tables; feeding `(T, T)` into Kahn's algorithm traps `T`
+        // and every table depending on `T` in the unsorted cycle fallback.
+        if table == ref_table || !table_set.contains(table.as_str()) || !table_set.contains(ref_table.as_str()) {
             continue;
         }
         if !seen_dependencies.insert((table.as_str(), ref_table.as_str())) {
@@ -12932,6 +13217,29 @@ where
                             target_table
                         );
                     }
+                }
+
+                // MongoDB infers types from the first document batch. Resolve the SQL
+                // destination once after CREATE and before any destructive overwrite.
+                if *target_db_type == DatabaseType::SqlServer {
+                    let target_columns = get_columns_for_transfer(
+                        state,
+                        target_pool_key,
+                        &request.target_connection_id,
+                        &request.target_database,
+                        &request.target_schema,
+                        &target_table,
+                        request.target_catalog.as_deref(),
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("Failed to inspect target table '{target_table}' columns before transfer: {error}")
+                    })?;
+                    apply_sqlserver_write_types(
+                        &sql_target_column_names,
+                        &mut sql_target_column_types,
+                        &target_columns,
+                    );
                 }
 
                 if request.mode == TransferMode::Overwrite {
@@ -14414,6 +14722,10 @@ where
     } else {
         target_col_names
     };
+
+    if *target_db_type == DatabaseType::SqlServer {
+        apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
 
     // PostgreSQL computes generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
@@ -17344,6 +17656,49 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn table_dependency_sort_ignores_self_referencing_foreign_keys() {
+        // Regression for #17256: Flowable's ACT_RU_EXECUTION has self-referencing
+        // foreign keys (PARENT_ID_, PROC_INST_ID_, SUPER_EXEC_). Previously that
+        // self-edge trapped ACT_RU_EXECUTION and every table depending on it in
+        // Kahn's unsorted cycle fallback, placing ACT_RU_DEADLETTER_JOB and
+        // ACT_RU_EVENT_SUBSCR before ACT_RU_EXECUTION.
+        let tables = vec![
+            "ACT_GE_BYTEARRAY".to_string(),
+            "ACT_RE_DEPLOYMENT".to_string(),
+            "ACT_RE_PROCDEF".to_string(),
+            "ACT_RU_DEADLETTER_JOB".to_string(),
+            "ACT_RU_EVENT_SUBSCR".to_string(),
+            "ACT_RU_EXECUTION".to_string(),
+            "ACT_RU_TASK".to_string(),
+        ];
+        let dependencies = vec![
+            ("ACT_GE_BYTEARRAY".to_string(), "ACT_RE_DEPLOYMENT".to_string()),
+            ("ACT_RU_EXECUTION".to_string(), "ACT_RE_PROCDEF".to_string()),
+            ("ACT_RU_EXECUTION".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_DEADLETTER_JOB".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_DEADLETTER_JOB".to_string(), "ACT_GE_BYTEARRAY".to_string()),
+            ("ACT_RU_EVENT_SUBSCR".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_TASK".to_string(), "ACT_RU_EXECUTION".to_string()),
+        ];
+
+        let parents_first = sort_table_names_by_dependencies(&tables, &dependencies, true);
+        let pos = |name: &str| parents_first.iter().position(|table| table == name).unwrap();
+        assert!(pos("ACT_RE_DEPLOYMENT") < pos("ACT_GE_BYTEARRAY"), "{parents_first:?}");
+        assert!(pos("ACT_RE_PROCDEF") < pos("ACT_RU_EXECUTION"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_DEADLETTER_JOB"), "{parents_first:?}");
+        assert!(pos("ACT_GE_BYTEARRAY") < pos("ACT_RU_DEADLETTER_JOB"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_EVENT_SUBSCR"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_TASK"), "{parents_first:?}");
+
+        let children_first = sort_table_names_by_dependencies(&tables, &dependencies, false);
+        let pos_child = |name: &str| children_first.iter().position(|table| table == name).unwrap();
+        assert!(pos_child("ACT_RU_DEADLETTER_JOB") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_EVENT_SUBSCR") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_TASK") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_EXECUTION") < pos_child("ACT_RE_PROCDEF"), "{children_first:?}");
+    }
+
+    #[test]
     fn postgres_dependency_batch_query_keeps_agent_fallback() {
         let agent = PoolKind::agent(crate::db::agent_driver::AgentDriverClient::test_stub());
 
@@ -18440,10 +18795,32 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn strips_inline_foreign_keys_using_the_ddl_string_dialect() {
+            for dialect in [DatabaseType::Mysql, DatabaseType::Goldendb, DatabaseType::Sundb] {
+                for clause in [r"DEFAULT 'it\'s'", r"COMMENT 'it\'s, (ok)'", r"DEFAULT 'it''s'"] {
+                    let ddl = format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}, CONSTRAINT `fk` FOREIGN KEY (`id`) REFERENCES `p`(`id`)) ENGINE=InnoDB");
+                    let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &dialect);
+                    assert_eq!(
+                        stripped,
+                        format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}) ENGINE=InnoDB"),
+                        "{dialect:?}"
+                    );
+                }
+            }
+            for literal in [r"'\'", r"E'it\'s, (ok)'"] {
+                let ddl = format!(
+                    "CREATE TABLE child (id int, label text DEFAULT {literal}, FOREIGN KEY (id) REFERENCES p(id))"
+                );
+                let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &DatabaseType::Postgres);
+                assert_eq!(stripped, format!("CREATE TABLE child (id int, label text DEFAULT {literal})"));
+            }
+        }
+
+        #[test]
         fn strips_inline_foreign_keys_from_mysql_create_table() {
             let ddl = "CREATE TABLE `child` (\n  `id` int NOT NULL,\n  `parent_id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  KEY `fk_child_parent` (`parent_id`),\n  CONSTRAINT `fk_child_parent` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(!stripped.to_ascii_uppercase().contains("FOREIGN KEY"), "{stripped}");
             assert!(stripped.contains("KEY `fk_child_parent` (`parent_id`)"), "{stripped}");
@@ -18457,7 +18834,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // created target table.
             let ddl = "CREATE TABLE `title_task` (\n  `id` varchar(32) NOT NULL,\n  `review_result` varchar(100) DEFAULT NULL,\n  `review_mode` tinyint NOT NULL DEFAULT '0' COMMENT 'foreign key of review flow',\n  `score_snapshot_json` text COMMENT 'snapshot json, see foreign key docs',\n  `task_status` int DEFAULT '0',\n  PRIMARY KEY (`id`),\n  KEY `idx_task_status` (`task_status`),\n  CONSTRAINT `fk_title_task_org` FOREIGN KEY (`org_id`) REFERENCES `org` (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("`review_mode` tinyint NOT NULL DEFAULT '0'"), "{stripped}");
             assert!(stripped.contains("`score_snapshot_json` text"), "{stripped}");
@@ -18472,10 +18849,71 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // dialects emit it) is still stripped.
             let ddl = "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `kind` varchar(10) NOT NULL,\n  CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key'),\n  FOREIGN KEY (`id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key')"), "{stripped}");
             assert!(!stripped.contains("REFERENCES"), "{stripped}");
+        }
+
+        #[test]
+        fn strips_inline_foreign_keys_from_dameng_create_table_preserving_storage_and_closing_paren() {
+            let ddl = concat!(
+                "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
+                "(\n",
+                "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+                "\"EXECUTION_ID_\" NVARCHAR2(64),\n",
+                "\"EXCEPTION_STACK_ID_\" NVARCHAR2(64),\n",
+                "\"NOTE\" VARCHAR(100) DEFAULT 'FOREIGN KEY (fake)',\n",
+                "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+                "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\"),\n",
+                "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
+            );
+
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ddl, &DatabaseType::Dameng);
+
+            assert!(!stripped.contains("ACT_FK_DJOB_EXECUTION"), "{stripped}");
+            assert!(!stripped.contains("ACT_FK_DJOB_EXCEPTION"), "{stripped}");
+            assert!(stripped.contains("DEFAULT 'FOREIGN KEY (fake)'"), "{stripped}");
+            assert!(
+                stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+                "{stripped}"
+            );
+            assert_eq!(
+                removed,
+                vec![
+                    "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\")".to_string(),
+                    "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX".to_string(),
+                ]
+            );
+        }
+
+        #[test]
+        fn strips_multiline_and_single_line_inline_foreign_keys_without_touching_ctas() {
+            let single_line = "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT, FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")) STORAGE(ON \"MAIN\");";
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(single_line, &DatabaseType::Dameng);
+            assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT) STORAGE(ON \"MAIN\");");
+            assert_eq!(removed, vec!["FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")".to_string()]);
+
+            let multiline_fk = concat!(
+                "CREATE TABLE \"S\".\"CHILD\" (\n",
+                "  \"ID\" INT,\n",
+                "  \"PID\" INT,\n",
+                "  CONSTRAINT \"FK_MULTI\"\n",
+                "    FOREIGN KEY (\"PID\")\n",
+                "    REFERENCES \"S\".\"PARENT\"(\"ID\") ON DELETE CASCADE\n",
+                ");"
+            );
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(multiline_fk, &DatabaseType::Dameng);
+            assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\n  \"ID\" INT,\n  \"PID\" INT\n);");
+            assert_eq!(removed.len(), 1);
+            assert!(removed[0].contains("ON DELETE CASCADE"), "{removed:?}");
+
+            let ctas = "CREATE TABLE \"S\".\"SNAPSHOT\" AS (SELECT \"ID\" FROM \"S\".\"SRC\");";
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ctas, &DatabaseType::Dameng);
+            assert_eq!(stripped, ctas);
+            assert!(removed.is_empty());
         }
 
         #[test]
@@ -23046,7 +23484,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             100,
         );
 
-        assert_eq!(sql, "SELECT TOP (100) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
+        assert_eq!(sql, "SELECT TOP 100 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
     }
 
     #[test]
@@ -23147,7 +23585,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
         assert_eq!(
             sql,
-            "SELECT TOP (100) [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
+            "SELECT TOP 100 [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
         );
     }
 
@@ -24392,6 +24830,117 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         );
 
         assert_eq!(sql, "INSERT INTO [dbo].[customers] ([name], [note]) VALUES\n(N'Tiếng Việt', N'O''Brien')");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_js_stringified_bigints_numeric_in_mixed_batches() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("name"), String::from("code")],
+            &[Some(String::from("bigint")), Some(String::from("nvarchar(100)")), Some(String::from("varchar(50)"))],
+            &[
+                vec![json!("2128703114673438721"), json!("a"), json!("00123")],
+                vec![json!(89), json!("b"), json!("00123")],
+            ],
+            "hkkqsj",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO [dbo].[hkkqsj] ([id], [name], [code]) VALUES\n(2128703114673438721, N'a', N'00123'),\n(89, N'b', N'00123')"
+        );
+    }
+
+    #[test]
+    fn sqlserver_transfer_uses_target_types_for_mixed_insert_and_merge_batches() {
+        let names = [String::from("id"), String::from("code"), String::from("payload")];
+        let mut types = [Some("INTEGER".into()), Some("INTEGER".into()), Some("BLOB".into())];
+        let target =
+            [test_column("CODE", "varchar(20)"), test_column("payload", "varbinary(max)"), test_column("ID", "bigint")];
+        let write_names = resolve_transfer_target_column_names_or(&names, &target, &names);
+        apply_sqlserver_write_types(&write_names, &mut types, &target);
+        assert_eq!(write_names, ["ID", "CODE", "payload"]);
+        let rows = [
+            vec![json!("2128703114673438721"), json!("00123"), json!("0x00FF")],
+            vec![json!(89), json!(42), json!(null)],
+        ];
+
+        for mode in [TransferMode::Append, TransferMode::Overwrite, TransferMode::Upsert] {
+            let sql = generate_transfer_write_sql_batches(
+                &mode,
+                &write_names,
+                &types,
+                &rows,
+                "events",
+                "dbo",
+                &DatabaseType::SqlServer,
+                &[String::from("ID")],
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            assert_eq!(sql.len(), 1);
+            assert!(
+                sql[0].contains("VALUES\n(2128703114673438721, N'00123', 0x00FF),\n(89, N'42', NULL)"),
+                "{}",
+                sql[0]
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_transfer_resolves_exact_then_folded_target_types_and_preserves_other_literals() {
+        let names = ["id", "CODE", "flag", "ts", "amount", "unknown"].map(String::from);
+        let mut types = ["INTEGER", "INTEGER", "BOOLEAN", "TEXT", "TEXT", "varchar"].map(|ty| Some(ty.to_string()));
+        let target = [
+            test_column("ID", "bigint"),
+            test_column("id", "int"),
+            test_column("code", "NVARCHAR(64)"),
+            test_column("flag", "bit"),
+            test_column("ts", "datetime"),
+            test_column("amount", "decimal(20,4)"),
+        ];
+        apply_sqlserver_write_types(&names, &mut types, &target);
+        assert_eq!(types[0].as_deref(), Some("int"));
+        assert_eq!(types[1].as_deref(), Some("NVARCHAR(64)"));
+        assert_eq!(types[5].as_deref(), Some("varchar"));
+        let sql = generate_insert_typed(
+            &names,
+            &types,
+            &[vec![
+                json!("2147483648"),
+                json!("00007"),
+                json!(true),
+                json!("2026-06-29 10:11:12.896666666"),
+                json!("12.3400"),
+                json!(false),
+            ]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+        assert!(sql.ends_with("(N'2147483648', N'00007', 1, N'2026-06-29 10:11:12.897', N'12.3400', N'0')"), "{sql}");
+        assert_eq!(escape_value_typed(&json!("00123"), &DatabaseType::Postgres, Some("bigint")), "'00123'");
+        assert_eq!(escape_value_typed(&json!(89), &DatabaseType::Postgres, Some("varchar")), "89");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_out_of_range_integer_strings_as_text() {
+        let sql = generate_insert_typed(
+            &[String::from("id")],
+            &[Some(String::from("int"))],
+            &[vec![json!("2128703114673438721")]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(sql, "INSERT INTO [dbo].[events] ([id]) VALUES\n(N'2128703114673438721')");
     }
 
     #[test]

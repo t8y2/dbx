@@ -3707,6 +3707,7 @@ export default withEnglishFallback({
     copyColumnComment: "Copier le commentaire de la colonne",
     columnDragChipMany: "{names} ({count} colonnes)",
     copyAlterColumnSql: "Copier comme SQL ALTER",
+    copyAddColumnSql: "Copier comme SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copié dans le presse-papiers",
     alterSqlCopiedWithWarnings: "SQL ALTER copié dans le presse-papiers ({count} avertissement(s))",
     noAlterSqlAvailable: "Aucun SQL ALTER disponible pour cette colonne",

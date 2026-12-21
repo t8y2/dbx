@@ -4275,6 +4275,7 @@ export default {
     copyColumnComment: "Copy Column Comment",
     columnDragChipMany: "{names} ({count} columns)",
     copyAlterColumnSql: "Copy as SQL ALTER",
+    copyAddColumnSql: "Copy as SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER copied to clipboard",
     alterSqlCopiedWithWarnings: "SQL ALTER copied to clipboard ({count} warning(s))",
     noAlterSqlAvailable: "No ALTER SQL available for this column",

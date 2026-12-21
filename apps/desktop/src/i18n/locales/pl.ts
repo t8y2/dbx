@@ -3205,6 +3205,7 @@ export default withEnglishFallback({
     copyColumnName: "Kopiuj nazwę kolumny",
     columnDragChipMany: "{names} (kolumn: {count})",
     copyAlterColumnSql: "Kopiuj jako SQL ALTER",
+    copyAddColumnSql: "Kopiuj jako SQL ADD COLUMN",
     alterSqlCopied: "Skopiowano SQL ALTER do schowka",
     alterSqlCopiedWithWarnings: "Skopiowano SQL ALTER do schowka (ostrzeżenia: {count})",
     noAlterSqlAvailable: "Brak polecenia ALTER SQL dla tej kolumny",

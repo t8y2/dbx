@@ -3150,6 +3150,7 @@ export default withEnglishFallback({
     copyColumnComment: "Salin Komentar Kolom",
     columnDragChipMany: "{names} ({count} kolom)",
     copyAlterColumnSql: "Salin sebagai SQL ALTER",
+    copyAddColumnSql: "Salin sebagai SQL ADD COLUMN",
     alterSqlCopied: "SQL ALTER disalin ke clipboard",
     alterSqlCopiedWithWarnings: "SQL ALTER disalin ke clipboard ({count} peringatan)",
     noAlterSqlAvailable: "Tidak ada SQL ALTER yang tersedia untuk kolom ini",

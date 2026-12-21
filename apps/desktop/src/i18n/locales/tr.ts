@@ -2842,6 +2842,7 @@ export default withEnglishFallback({
     copyColumnComment: "Sütun Açıklamasını Kopyala",
     columnDragChipMany: "{names} ({count} sütun)",
     copyAlterColumnSql: "SQL ALTER Olarak Kopyala",
+    copyAddColumnSql: "SQL ADD COLUMN Olarak Kopyala",
     alterSqlCopied: "SQL ALTER panoya kopyalandı",
     alterSqlCopiedWithWarnings: "SQL ALTER panoya kopyalandı ({count} uyarı)",
     noAlterSqlAvailable: "Bu sütun için ALTER SQL yok",

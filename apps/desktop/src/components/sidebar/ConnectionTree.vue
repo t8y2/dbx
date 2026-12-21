@@ -85,7 +85,7 @@ import {
   type ActiveTabSidebarTarget,
   type SidebarNodeScrollAlign,
 } from "@/lib/sidebar/sidebarActiveTabTarget";
-import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, querySelectedTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
 import { createFlatTreeIndex, flatTreeRowsChanged, getSidebarTreeRowHeight, SIDEBAR_TREE_PRERENDER_COUNT, SIDEBAR_TREE_SCROLL_BUFFER, SIDEBAR_TREE_VIRTUALIZE_HYSTERESIS, SIDEBAR_TREE_VIRTUALIZE_THRESHOLD, flattenTree, shouldVirtualizeFlatTree, type FlatTreeNode } from "@/composables/useFlatTree";
 import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
@@ -2145,7 +2145,22 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   const tabTarget = activeTabSidebarTarget(tab);
   const locatesSavedSql = tabTarget?.type === "saved-sql-file";
   const savedSqlFile = locatesSavedSql ? savedSqlStore.getFile(tabTarget.savedSqlId) : undefined;
-  const connId = savedSqlFile?.connectionId ?? tab.connectionId;
+  const candidateTab: QueryTab =
+    locatesSavedSql && savedSqlFile
+      ? {
+          ...tab,
+          connectionId: tab.connectionId || savedSqlFile.connectionId,
+          database: tab.database || savedSqlFile.database,
+          schema: tab.schema ?? savedSqlFile.schema,
+          catalog: tab.catalog ?? savedSqlFile.catalog,
+        }
+      : tab;
+  const tabConnectionId = candidateTab.connectionId || savedSqlFile?.connectionId;
+  const tabConfig = tabConnectionId ? store.getConfig(tabConnectionId) : undefined;
+  // Saved SQL tabs normally locate their saved file node. A selected table name
+  // is an explicit request to locate that table instead.
+  const rawCursorCandidate = locatesSavedSql ? querySelectedTableCandidate(candidateTab, effectiveDatabaseTypeForConnection(tabConfig)) : queryCursorTableCandidate(candidateTab, effectiveDatabaseTypeForConnection(tabConfig));
+  const connId = rawCursorCandidate?.connectionId ?? savedSqlFile?.connectionId ?? tab.connectionId;
 
   // Reconnect if the connection was disconnected (children are cleared on disconnect)
   if (connId && !store.connectedIds.has(connId)) {
@@ -2159,11 +2174,11 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   }
 
   const config = connId ? store.getConfig(connId) : undefined;
-  const rawCursorCandidate = locatesSavedSql ? null : queryCursorTableCandidate(tab, effectiveDatabaseTypeForConnection(config));
   const cursorCandidate = rawCursorCandidate ? normalizeLocateCandidate(rawCursorCandidate, store.treeNodes, config) : null;
-  const tabTableCandidate = locatesSavedSql || cursorCandidate ? null : tableLocateCandidateFromTarget(tabTarget, config);
+  const tabTableCandidate = cursorCandidate ? null : tableLocateCandidateFromTarget(tabTarget, config);
   let locateTableCandidate = cursorCandidate ?? tabTableCandidate;
-  let fallbackTarget = locatesSavedSql ? tabTarget : (queryContextTargetFromCandidate(tab, locateTableCandidate ?? rawCursorCandidate) ?? tabTarget);
+  const locatesSavedSqlOnly = locatesSavedSql && !locateTableCandidate;
+  let fallbackTarget = locatesSavedSqlOnly ? tabTarget : (queryContextTargetFromCandidate(tab, locateTableCandidate ?? rawCursorCandidate) ?? tabTarget);
   if (fallbackTarget?.type === "query-context" && connectionUsesConnectionRootSchemaMode(config)) {
     const schema = resolveConnectionRootLocateSchema(store.treeNodes, connId, fallbackTarget.schema || fallbackTarget.database, config);
     fallbackTarget = { ...fallbackTarget, database: schema, schema };
@@ -2179,7 +2194,7 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   // Saved SQL rows live below their database's runtime Queries node. Loading
   // the database context first also makes explicit locate work after reconnect.
   const treeLoadTarget: ActiveTabSidebarTarget =
-    locatesSavedSql && savedSqlFile?.connectionId && savedSqlFile.database
+    locatesSavedSqlOnly && savedSqlFile?.connectionId && savedSqlFile.database
       ? {
           type: "query-context",
           connectionId: savedSqlFile.connectionId,
@@ -2187,9 +2202,9 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
           database: savedSqlFile.database,
         }
       : initialTarget;
-  await ensureTreeLoadedForTarget(treeLoadTarget, { requireDatabaseChildren: locatesSavedSql });
+  await ensureTreeLoadedForTarget(treeLoadTarget, { requireDatabaseChildren: locatesSavedSqlOnly });
 
-  if (!locatesSavedSql && locateTableCandidate && connectionUsesConnectionRootSchemaMode(config)) {
+  if (locateTableCandidate && connectionUsesConnectionRootSchemaMode(config)) {
     const normalizedAfterLoad = normalizeLocateCandidate(locateTableCandidate, store.treeNodes, config);
     if (normalizedAfterLoad.database !== locateTableCandidate.database || normalizedAfterLoad.schema !== locateTableCandidate.schema) {
       locateTableCandidate = normalizedAfterLoad;
@@ -2208,7 +2223,7 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
 
   let target = resolveLoadedLocateTarget(store.treeNodes, initialTarget, locateTableCandidate, config);
   let nodePath = target ? findNodePathForTarget(target, store.treeNodes) : null;
-  if (!nodePath && !locatesSavedSql) {
+  if (!nodePath && !locatesSavedSqlOnly) {
     // The first load may have served a stale schema cache whose async refresh
     // replaced the database node before its tables finished loading, so the
     // table isn't in the tree yet. Force a synchronous reload and retry once so

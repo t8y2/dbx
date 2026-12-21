@@ -2111,13 +2111,28 @@ async function exportResultArchive() {
   }
 }
 
+// Store actions can outlive this view. Superseded actions must not emit,
+// focus, pin or report a cache miss on behalf of a different selection.
+let resultInteraction = 0;
+onUnmounted(() => {
+  resultInteraction++;
+});
+function beginResultInteraction() {
+  const tab = props.activeTab;
+  const request = ++resultInteraction;
+  return () => request === resultInteraction && props.activeTab === tab;
+}
+
 async function removeResultRun(runId: string) {
   if (executionCompletion) executionCompletion.revoked = true;
   const removedActiveRun = props.activeTab.activeResultRunId === runId;
-  const removed = await queryStore.removeResultRun(props.activeTab.id, runId);
-  if (!removed) return;
+  const tab = props.activeTab;
+  const current = removedActiveRun ? beginResultInteraction() : () => props.activeTab === tab;
+  const removed = await queryStore.removeResultRun(tab.id, runId);
+  if (!removed || !current()) return;
   if (removedActiveRun) emit("update:activeOutputView", props.activeTab.id, "result");
   await nextTick();
+  if (!current()) return;
   const activeRunTab = resultTabsScrollerRef.value?.querySelector<HTMLElement>('[data-active-result-run="true"]');
   activeRunTab?.focus({ preventScroll: true });
   activeRunTab?.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -2127,19 +2142,11 @@ function toggleResultRunPinned(runId: string) {
   queryStore.toggleResultRunPinned(props.activeTab.id, runId);
 }
 
-async function closeOtherResultRuns(runId: string) {
-  if (!(await queryStore.closeOtherResultRuns(props.activeTab.id, runId))) return;
-  await selectResultRun(runId);
-}
-
-async function closeResultRunsToLeft(runId: string) {
-  if (!(await queryStore.closeResultRunsToLeft(props.activeTab.id, runId))) return;
-  await selectResultRun(runId);
-}
-
-async function closeResultRunsToRight(runId: string) {
-  if (!(await queryStore.closeResultRunsToRight(props.activeTab.id, runId))) return;
-  await selectResultRun(runId);
+async function closeResultRange(runId: string, action: "closeOtherResultRuns" | "closeResultRunsToLeft" | "closeResultRunsToRight") {
+  const current = beginResultInteraction();
+  const tab = props.activeTab;
+  if (tab.activeResultRunId !== runId) dispatchBeforeResultTabSwitch();
+  if ((await queryStore[action](tab.id, runId)) && current() && tab.activeResultRunId === runId) emit("update:activeOutputView", tab.id, "result");
 }
 
 function openResultRunRename(run: (typeof resultRuns.value)[number]) {
@@ -2182,19 +2189,19 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     { label: "", separator: true },
     {
       label: t("tabs.closeOtherResultRuns"),
-      action: () => void closeOtherResultRuns(run.id),
+      action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
       disabled: resultRuns.value.length <= 1,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToLeft"),
-      action: () => void closeResultRunsToLeft(run.id),
+      action: () => void closeResultRange(run.id, "closeResultRunsToLeft"),
       disabled: resultRuns.value.findIndex((item) => item.id === run.id) <= 0,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToRight"),
-      action: () => void closeResultRunsToRight(run.id),
+      action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
       disabled: resultRuns.value.findIndex((item) => item.id === run.id) >= resultRuns.value.length - 1,
       icon: X,
     },
@@ -2202,14 +2209,20 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
 }
 
 async function closeCurrentQueryResult() {
-  if (!(await queryStore.closeQueryResult(props.activeTab.id))) return;
+  const current = beginResultInteraction();
+  if (!(await queryStore.closeQueryResult(props.activeTab.id)) || !current()) return;
   emit("update:activeOutputView", props.activeTab.id, "result");
 }
 
 async function selectResultRun(runId: string) {
-  if (runId !== props.activeTab.activeResultRunId) dispatchBeforeResultTabSwitch();
-  if (!(await queryStore.setActiveResultRun(props.activeTab.id, runId))) {
-    toast(t("tabs.missingResultRun"), 4000);
+  const current = beginResultInteraction();
+  const tab = props.activeTab;
+  const { activeResultRunId, resultViewGeneration } = tab;
+  if (runId !== activeResultRunId) dispatchBeforeResultTabSwitch();
+  const selected = await queryStore.setActiveResultRun(tab.id, runId, { isCurrent: current });
+  if (!current()) return false;
+  if (!selected) {
+    if (tab.activeResultRunId === activeResultRunId && tab.resultViewGeneration === resultViewGeneration && !tab.isExecuting && tab.resultRuns?.some((run) => run.id === runId)) toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
   emit("update:activeOutputView", props.activeTab.id, "result");
@@ -2235,7 +2248,8 @@ function dispatchBeforeResultTabSwitch() {
  */
 async function selectResultRunFromTab(runId: string) {
   const wasActive = runId === props.activeTab.activeResultRunId;
-  if (!(await selectResultRun(runId))) return;
+  const tab = props.activeTab;
+  if (!(await selectResultRun(runId)) || tab !== props.activeTab || tab.activeResultRunId !== runId) return;
   const run = resultRuns.value.find((item) => item.id === runId);
   if (shouldPinResultRunOnClick(run, settingsStore.editorSettings.pinResultTabOnClick, wasActive)) toggleResultRunPinned(runId);
 }
@@ -2243,8 +2257,10 @@ async function selectResultRunFromTab(runId: string) {
 async function focusResultRunByIndex(index: number) {
   const run = resultRuns.value[index];
   if (!run) return;
+  const tab = props.activeTab;
   if (!(await selectResultRun(run.id))) return;
   await nextTick();
+  if (tab !== props.activeTab || tab.activeResultRunId !== run.id || resultRuns.value[index]?.id !== run.id) return;
   const runTabs = resultTabsScrollerRef.value?.querySelectorAll<HTMLElement>("[data-result-run-tab]");
   const runTab = runTabs?.[index];
   runTab?.focus({ preventScroll: true });
@@ -2269,6 +2285,7 @@ function toggleResultAutoSave() {
 }
 
 function selectResultItem(item: (typeof visibleResultItems.value)[number]) {
+  resultInteraction++;
   if (item.index !== (props.activeTab.activeResultIndex ?? 0)) dispatchBeforeResultTabSwitch();
   queryStore.setActiveResultIndex(props.activeTab.id, item.index);
   emit("update:activeOutputView", props.activeTab.id, "result");

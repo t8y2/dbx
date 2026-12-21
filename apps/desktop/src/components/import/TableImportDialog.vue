@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, DatabaseBackup, FileCode, FileJson, FileSpreadsheet, FileText, FileUp, Loader2, Maximize2, Minimize2, Plus, RefreshCw, Square, Trash2, Upload, X } from "@lucide/vue";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, DatabaseBackup, FileCode, FileJson, FileSpreadsheet, FileText, FileUp, Loader2, Minimize2, Plus, RefreshCw, Square, Trash2, Upload, X } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
@@ -46,6 +46,8 @@ import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
 import { connectionObjectTreeNodeSchema, metadataSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
+import { useViewportDrag } from "@/composables/useViewportDrag";
+import TaskPill from "@/components/common/TaskPill.vue";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 import * as api from "@/lib/backend/api";
 
@@ -56,6 +58,9 @@ const { toast } = useToast();
 const open = defineModel<boolean>("open", { default: false });
 const minimized = ref(false);
 const backgroundMode = ref(false);
+// 最小化药丸的拖拽：行为与数据泵药丸一致，统一在 useViewportDrag 实现（#16827）。
+const minimizePillRef = ref<HTMLElement | null>(null);
+const { style: pillDragStyle, startDrag: startPillDrag } = useViewportDrag(minimizePillRef);
 const dialogDragOffset = ref({ x: 0, y: 0 });
 const isDraggingDialog = ref(false);
 let activeDialogDrag:
@@ -3030,18 +3035,20 @@ watch(rawProgressPercent, (percent) => {
   </Dialog>
 
   <Teleport to="body">
-    <div v-if="minimized" class="fixed bottom-4 right-4 z-[100] flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-md border bg-popover px-3 py-2 text-popover-foreground shadow-lg" :title="running ? t('tableImport.backgroundWarning') : undefined">
-      <Loader2 v-if="running" class="h-4 w-4 shrink-0 animate-spin text-primary" />
-      <CheckCircle2 v-else-if="progress?.status === 'done'" class="h-4 w-4 shrink-0 text-emerald-600" />
-      <AlertTriangle v-else class="h-4 w-4 shrink-0 text-destructive" />
-      <span class="min-w-0 truncate text-xs">{{ t(progressLabelKey) }} · {{ progressPercent }}%</span>
-      <span v-if="activeImportFile" class="max-w-44 truncate font-mono text-xs text-muted-foreground" :title="activeImportFile">{{ activeImportFile }}</span>
-      <Button variant="ghost" size="icon-sm" :aria-label="t('tableImport.restoreImport')" :title="t('tableImport.restoreImport')" @click="restoreImport">
-        <Maximize2 class="h-4 w-4" />
-      </Button>
-      <Button v-if="!running" variant="ghost" size="icon-sm" :aria-label="t('common.close')" :title="t('common.close')" @click="handleOpenChange(false)">
-        <X class="h-4 w-4" />
-      </Button>
+    <!-- 外层壳承载定位+拖拽+点击打开（ref 必须落在真实 DOM 元素上，否则 useViewportDrag
+         钳制取不到药丸尺寸，药丸会被拖出屏幕）；TaskPill 只负责视觉。
+         结构与数据泵 Indicator 相同：外层元素管拖拽，TaskPill 管皮。 -->
+    <div v-if="minimized" ref="minimizePillRef" class="dbx-floating-drag-handle fixed bottom-4 right-4 z-[100] max-w-[calc(100vw-2rem)]" :style="pillDragStyle" @pointerdown="startPillDrag" @click="restoreImport">
+      <TaskPill
+        :state="running ? 'running' : progress?.status === 'done' ? 'success' : 'error'"
+        :label="`${t(progressLabelKey)} · ${progressPercent}%`"
+        :detail="activeImportFile"
+        :warning-title="running ? t('tableImport.backgroundWarning') : undefined"
+        :close-label="t('common.close')"
+        :show-restore="false"
+        :show-close="!running"
+        @close="handleOpenChange(false)"
+      />
     </div>
   </Teleport>
 </template>

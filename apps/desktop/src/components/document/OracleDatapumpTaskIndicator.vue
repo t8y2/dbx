@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, CheckCircle2, Loader2, Maximize2, X } from "@lucide/vue";
-import { Button } from "@/components/ui/button";
-import { useOracleDatapumpTask } from "@/composables/useOracleDatapumpTask";
+import { useOracleDatapumpTask, type OracleDatapumpTaskState } from "@/composables/useOracleDatapumpTask";
 import { useDialogSources } from "@/composables/useDialogSources";
+import { useViewportDrag } from "@/composables/useViewportDrag";
+import TaskPill from "@/components/common/TaskPill.vue";
 
 // 常驻右下角的任务药丸（独立于对话框生命周期）：
 // 对话框打开且非最小化时，隐藏"正在对话框里展示"的那个任务；
@@ -34,27 +34,41 @@ function restore(taskId: string) {
     dpTask.focusTask(taskId);
   });
 }
+
+function pillState(task: OracleDatapumpTaskState): "running" | "success" | "error" {
+  return task.running ? "running" : task.progress?.status === "Done" ? "success" : "error";
+}
+
+function pillLabel(task: OracleDatapumpTaskState): string {
+  const title = t(task.kind === "export" ? "oracleDatapump.exportTitle" : "oracleDatapump.importTitle");
+  const status = task.running ? (task.progress?.percent != null ? `${Math.round(task.progress.percent)}%` : "…") : task.error || task.progress?.status === "Error" ? t("oracleDatapump.failed") : t("oracleDatapump.done");
+  return `${title} · ${status}`;
+}
+
+// 整堆拖拽：行为统一在 useViewportDrag（表格导入药丸共用同一实现）——
+// 视口内钳制、按钮不触发拖拽、会话内有效不持久化。
+const stackRef = ref<HTMLElement | null>(null);
+const { style: pillDragStyle, startDrag: startPillDrag } = useViewportDrag(stackRef);
 </script>
 
 <template>
   <Teleport to="body">
-    <div v-if="pills.length > 0" class="fixed bottom-4 right-4 z-[100] flex max-w-[calc(100vw-2rem)] flex-col gap-2">
-      <div v-for="task in pills" :key="task.taskId" class="flex items-center gap-2 rounded-md border bg-popover px-3 py-2 text-popover-foreground shadow-lg" :title="task.running ? t('oracleDatapump.backgroundWarning') : undefined">
-        <Loader2 v-if="task.running" class="h-4 w-4 shrink-0 animate-spin text-primary" />
-        <CheckCircle2 v-else-if="task.progress?.status === 'Done'" class="h-4 w-4 shrink-0 text-emerald-600" />
-        <AlertTriangle v-else class="h-4 w-4 shrink-0 text-destructive" />
-        <span class="min-w-0 truncate text-xs">
-          {{ t(task.kind === "export" ? "oracleDatapump.exportTitle" : "oracleDatapump.importTitle") }} ·
-          {{ task.running ? (task.progress?.percent != null ? Math.round(task.progress.percent) + "%" : "…") : task.error || task.progress?.status === "Error" ? t("oracleDatapump.failed") : t("oracleDatapump.done") }}
-        </span>
-        <span class="max-w-44 truncate font-mono text-xs text-muted-foreground" :title="task.dumpfile">{{ task.dumpfile }}</span>
-        <Button variant="ghost" size="icon-sm" :aria-label="t('oracleDatapump.restore')" :title="t('oracleDatapump.restore')" @click="restore(task.taskId)">
-          <Maximize2 class="h-4 w-4" />
-        </Button>
-        <Button variant="ghost" size="icon-sm" :aria-label="t('common.close')" :title="t('common.close')" @click="dpTask.dismiss(task.taskId)">
-          <X class="h-4 w-4" />
-        </Button>
-      </div>
+    <div v-if="pills.length > 0" ref="stackRef" class="fixed bottom-4 right-4 z-[100] flex max-w-[calc(100vw-2rem)] flex-col gap-2" :style="pillDragStyle">
+      <TaskPill
+        v-for="task in pills"
+        :key="task.taskId"
+        :state="pillState(task)"
+        :label="pillLabel(task)"
+        :detail="task.dumpfile"
+        :warning-title="task.running ? t('oracleDatapump.backgroundWarning') : undefined"
+        :close-label="t('common.close')"
+        :show-restore="false"
+        show-close
+        class="dbx-floating-drag-handle"
+        @pointerdown="startPillDrag"
+        @click="restore(task.taskId)"
+        @close="dpTask.dismiss(task.taskId)"
+      />
     </div>
   </Teleport>
 </template>

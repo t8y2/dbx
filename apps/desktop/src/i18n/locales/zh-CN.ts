@@ -3218,6 +3218,7 @@ export default withEnglishFallback({
     esDeepPageJumpContinue: "继续跳转",
     allLoaded: "已全部加载",
     loadAllRows: "加载全部",
+    appendNextPage: "追加下一页",
     loadAllAndGoToLastRow: "加载全部并转到末行",
     loadAllRowsConfirmTitle: "确认加载全部行",
     loadAllRowsConfirmMessage: "加载全部将通过一次请求最多再获取 {count} 行。超大结果集会占用大量内存并可能耗时较长。是否继续？",

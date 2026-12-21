@@ -3293,6 +3293,7 @@ export default {
     esDeepPageJumpContinue: "Continue",
     allLoaded: "all loaded",
     loadAllRows: "Load all",
+    appendNextPage: "Append the next page",
     loadAllAndGoToLastRow: "Load all and go to the last row",
     loadAllRowsConfirmTitle: "Confirm loading all rows",
     loadAllRowsConfirmMessage: "Loading everything fetches up to {count} more rows in one request. Very large results consume significant memory and can take a long time. Continue?",

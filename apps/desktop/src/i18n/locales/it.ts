@@ -3980,6 +3980,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "Utilizza REPLACE INTO (sostituisce il record originale in caso di conflitto di chiave)",
     filterBuilderLikePattern: "Corrisponde al modello LIKE",
     filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
+    appendNextPage: "Aggiungi pagina successiva",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

@@ -4291,6 +4291,7 @@ export default withEnglishFallback({
     copyExtractorReplaceInto: "REPLACE INTO を使用（キー衝突時に元のレコードを置換）",
     filterBuilderLikePattern: "LIKE パターンに一致",
     filterBuilderNotLikePattern: "LIKE パターンに一致しない",
+    appendNextPage: "次のページを追加",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

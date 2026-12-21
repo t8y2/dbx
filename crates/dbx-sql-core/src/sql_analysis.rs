@@ -9,12 +9,15 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 use sqlparser::dialect::{
-    ClickHouseDialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect,
-    SparkSqlDialect,
+    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
+    SQLiteDialect, SparkSqlDialect,
 };
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
+
+mod grouping_dialect;
+use grouping_dialect::GroupingDialect;
 
 use crate::models::connection::DatabaseType;
 use crate::sql::{
@@ -240,7 +243,10 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
 
     let parsed_statements = match normalized_dialect.id {
         "postgres" => Parser::parse_sql(&PostgreSqlDialect {}, &parser_sql),
-        "mysql" => parse_mysql(&parser_sql),
+        "mysql" if normalized_dialect.mysql_grouping_sets => {
+            parse_mysql(&parser_sql, &GroupingDialect(MySqlDialect {}))
+        }
+        "mysql" => parse_mysql(&parser_sql, &MySqlDialect {}),
         "sqlite" => Parser::parse_sql(&SQLiteDialect {}, &parser_sql),
         "sqlserver" => parse_sqlserver(&parser_sql),
         "clickhouse" => Parser::parse_sql(&ClickHouseDialect {}, &parser_sql),
@@ -266,7 +272,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
                 unknown_qualifiers: vec![],
             });
         }
-        Err(error) => match oracle_admin_ddl_gap_statements(dialect, &parser_sql) {
+        Err(error) => match oracle_ddl_gap_statements(normalized_dialect.id, &parser_sql) {
             Some(statements) => statements,
             None => return Err(error.to_string()),
         },
@@ -304,14 +310,41 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
     Ok(analysis)
 }
 
+/// sqlparser treats every CUBE/ROLLUP at the start of a grouping item as an
+/// operator, even without '('. Keep bare column names and their original spans
+/// intact, without changing legacy WITH ROLLUP or function calls.
+fn tokenize_grouping_sql(sql: &str, dialect: &dyn Dialect) -> Result<Vec<TokenWithSpan>, ParserError> {
+    let mut tokens = Tokenizer::new(dialect, sql).tokenize_with_location()?;
+    if dialect.supports_group_by_expr() {
+        let mut item_start = false;
+        for index in 0..tokens.len() {
+            if matches!(tokens[index].token, Token::Whitespace(_)) {
+                continue;
+            }
+            let keyword = unquoted_token_keyword(&tokens[index]);
+            if item_start
+                && matches!(keyword, Some(Keyword::CUBE | Keyword::ROLLUP))
+                && !next_significant_token_index(&tokens, index + 1)
+                    .is_some_and(|next| matches!(tokens[next].token, Token::LParen))
+            {
+                if let Token::Word(word) = &mut tokens[index].token {
+                    word.keyword = Keyword::NoKeyword;
+                }
+            }
+            item_start = keyword == Some(Keyword::BY) || matches!(tokens[index].token, Token::Comma);
+        }
+    }
+    Ok(tokens)
+}
+
 /// Recover MySQL syntax gaps after normal parsing fails. Keep original token
 /// spans so diagnostics still point into the user's unchanged SQL.
-fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
-    let dialect = MySqlDialect {};
-    match Parser::parse_sql(&dialect, sql) {
+fn parse_mysql(sql: &str, dialect: &dyn Dialect) -> Result<Vec<Statement>, ParserError> {
+    let tokens = tokenize_grouping_sql(sql, dialect)?;
+    match Parser::new(dialect).with_tokens_with_locations(tokens).parse_statements() {
         Ok(statements) => Ok(statements),
         Err(original_error) => {
-            let tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+            let tokens = tokenize_grouping_sql(sql, dialect)?;
             let mut remaining = Vec::with_capacity(tokens.len());
             let mut start = 0;
             let mut changed = false;
@@ -343,7 +376,7 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
             if !changed {
                 return Err(original_error);
             }
-            Parser::new(&dialect).with_tokens_with_locations(remaining).parse_statements()
+            Parser::new(dialect).with_tokens_with_locations(remaining).parse_statements()
         }
     }
 }
@@ -579,13 +612,13 @@ fn is_mysql_table_comment(tokens: &[TokenWithSpan]) -> bool {
 }
 
 fn parse_sqlserver(sql: &str) -> Result<Vec<Statement>, ParserError> {
-    let dialect = MsSqlDialect {};
-    let mut tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+    let dialect = GroupingDialect(MsSqlDialect {});
+    let mut tokens = tokenize_grouping_sql(sql, &dialect)?;
     normalize_sqlserver_create_proc_tokens(&mut tokens);
     match Parser::new(&dialect).with_tokens_with_locations(tokens).parse_statements() {
         Ok(statements) => Ok(statements),
         Err(error) => {
-            let mut fallback_tokens = Tokenizer::new(&dialect, sql).tokenize_with_location()?;
+            let mut fallback_tokens = tokenize_grouping_sql(sql, &dialect)?;
             normalize_sqlserver_create_proc_tokens(&mut fallback_tokens);
             let mut changed = normalize_sqlserver_cursor_tokens(&mut fallback_tokens);
             changed |= normalize_sqlserver_alter_table_add_tokens(&mut fallback_tokens);
@@ -1086,7 +1119,7 @@ fn sqlserver_query_hint_removal_parses_statement(tokens: &[TokenWithSpan], range
 }
 
 fn parse_sqlserver_tokens(tokens: Vec<TokenWithSpan>) -> Result<Vec<Statement>, ParserError> {
-    Parser::new(&MsSqlDialect {}).with_tokens_with_locations(tokens).parse_statements()
+    Parser::new(&GroupingDialect(MsSqlDialect {})).with_tokens_with_locations(tokens).parse_statements()
 }
 
 fn sqlserver_query_hint_range(tokens: &[TokenWithSpan], option_index: usize) -> Option<(usize, usize)> {
@@ -1233,51 +1266,45 @@ fn starts_with_duckdb_parser_gap_sql(sql: &str) -> bool {
         && starts_with_executable_sql_keyword(sql, &["FROM", "SUMMARIZE", "SUMMARISE", "PIVOT", "UNPIVOT"])
 }
 
-/// Oracle-compatible dialects whose statements the analyzer parses with sqlparser's
-/// generic dialect. Oracle connections report the PL/SQL formatter id (`oracle`) as
-/// their analysis dialect, and Dameng follows the same Oracle-compatible grammar.
-fn is_oracle_compatible_analysis_dialect(dialect: Option<&str>) -> bool {
-    let Some(name) = dialect else {
+/// Generic ALTER TABLE expects an identifier directly after ADD. Reuse the
+/// column-list grammar for Oracle's ADD (...) and require the whole clause to parse.
+fn is_oracle_add_columns(sql: &str) -> bool {
+    if !starts_with_executable_sql_keyword(sql, &["ALTER"]) {
         return false;
-    };
-    let name = name.trim().to_ascii_lowercase();
-    matches!(name.as_str(), "oracle" | "dameng")
+    }
+    let dialect = GenericDialect {};
+    let Ok(mut parser) = Parser::new(&dialect).try_with_sql(sql) else { return false };
+    if !parser.parse_keywords(&[Keyword::ALTER, Keyword::TABLE])
+        || parser.parse_object_name(false).is_err()
+        || !parser.parse_keyword(Keyword::ADD)
+    {
+        return false;
+    }
+    let Ok((columns, constraints)) = parser.parse_columns() else { return false };
+    !columns.is_empty() && constraints.is_empty() && matches!(parser.next_token().token, Token::EOF)
 }
 
-/// Re-parses `sql` with every Oracle administrative DDL statement blanked out, so the
-/// statements around it keep their diagnostics instead of the whole script failing on a
-/// false syntax error. Returns `None` when nothing matched or when the rest of the script
-/// still does not parse, in which case the caller keeps the original parser error.
-fn oracle_admin_ddl_gap_statements(dialect: Option<&str>, sql: &str) -> Option<Vec<Statement>> {
-    if !is_oracle_compatible_analysis_dialect(dialect) {
+/// Mask only recognized Oracle DDL gaps, leaving the surrounding statements for
+/// reference analysis. Preserve character positions even for non-ASCII identifiers.
+fn oracle_ddl_gap_statements(dialect: &str, sql: &str) -> Option<Vec<Statement>> {
+    if !matches!(dialect, "oracle" | "dameng") {
         return None;
     }
-    let mut masked: Option<String> = None;
+    let mut masked = String::new();
+    let mut start = 0;
     for range in statement_ranges_for_database(sql, DatabaseType::Oracle) {
-        if !ORACLE_ADMIN_DDL_RE.is_match(&range.text) {
+        if !ORACLE_ADMIN_DDL_RE.is_match(&range.text) && !is_oracle_add_columns(&range.text) {
             continue;
         }
-        let target = masked.get_or_insert_with(|| sql.to_string());
-        let blanked = blank_out_statement_text(target.get(range.start..range.end)?);
-        target.replace_range(range.start..range.end, &blanked);
+        masked.push_str(&sql[start..range.start]);
+        masked.extend(range.text.chars().map(|ch| if matches!(ch, '\n' | '\r') { ch } else { ' ' }));
+        start = range.end;
     }
-    Parser::parse_sql(&GenericDialect {}, masked.as_deref()?).ok()
-}
-
-/// Replaces every character of a statement with a space while keeping line breaks and the
-/// original byte length, so token positions of the statements that follow stay exact.
-fn blank_out_statement_text(statement: &str) -> String {
-    let mut blanked = String::with_capacity(statement.len());
-    for character in statement.chars() {
-        if character == '\n' || character == '\r' {
-            blanked.push(character);
-        } else {
-            for _ in 0..character.len_utf8() {
-                blanked.push(' ');
-            }
-        }
+    if start == 0 {
+        return None;
     }
-    blanked
+    masked.push_str(&sql[start..]);
+    Parser::parse_sql(&GenericDialect {}, &masked).ok()
 }
 
 fn starts_with_postgres_parser_gap_sql(sql: &str) -> bool {
@@ -1501,30 +1528,32 @@ fn normalize_clickhouse_join_order_for_parser(sql: &str) -> String {
 pub(crate) struct NormalizedDialect {
     pub(crate) id: &'static str,
     scopes_qualifiers: bool,
+    mysql_grouping_sets: bool,
 }
 
 impl NormalizedDialect {
     /// The FROM scope owns the qualifier: `alias.column` has to resolve to a
     /// table or an alias of the statement's scope.
     const fn scoped(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: true }
+        Self { id, scopes_qualifiers: true, mysql_grouping_sets: false }
     }
 
     /// The qualifier may name something outside the scope (a schema), so the
     /// unknown-alias check does not apply.
     const fn opaque(id: &'static str) -> Self {
-        Self { id, scopes_qualifiers: false }
+        Self { id, scopes_qualifiers: false, mysql_grouping_sets: false }
     }
 }
 
 pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
-    match dialect.unwrap_or("generic").to_ascii_lowercase().as_str() {
+    match dialect.unwrap_or("generic").trim().to_ascii_lowercase().as_str() {
+        "oracle" | "oceanbase-oracle" => NormalizedDialect::opaque("oracle"),
+        "dameng" => NormalizedDialect::opaque("dameng"),
         "postgres" | "postgresql" | "redshift" | "opengauss" | "gaussdb" | "highgo" | "uxdb" | "questdb" => {
             NormalizedDialect::scoped("postgres")
         }
-        "mysql" | "mariadb" | "doris" | "starrocks" | "manticoresearch" | "oceanbase" => {
-            NormalizedDialect::scoped("mysql")
-        }
+        "doris" | "starrocks" => NormalizedDialect { mysql_grouping_sets: true, ..NormalizedDialect::scoped("mysql") },
+        "mysql" | "mariadb" | "manticoresearch" | "oceanbase" => NormalizedDialect::scoped("mysql"),
         "sqlite" => NormalizedDialect::scoped("sqlite"),
         "sqlserver" | "mssql" => NormalizedDialect::scoped("sqlserver"),
         "clickhouse" => NormalizedDialect::scoped("clickhouse"),
@@ -1917,6 +1946,11 @@ impl Analyzer {
 
     fn visit_expr(&mut self, expr: &Expr) {
         match expr {
+            Expr::GroupingSets(sets) | Expr::Cube(sets) | Expr::Rollup(sets) => {
+                for expr in sets.iter().flatten() {
+                    self.visit_expr(expr);
+                }
+            }
             Expr::Identifier(ident) => self.push_column(None, ident),
             Expr::CompoundIdentifier(idents) => {
                 if idents.len() >= 2 {
@@ -2834,6 +2868,52 @@ mod unknown_qualifier_tests {
         // Narrowing that list would otherwise keep this suite green.
         for dialect in ["mysql", "postgres", "sqlite", "sqlserver", "clickhouse", "duckdb", "spark"] {
             assert_eq!(qualifiers("SELECT b.id FROM t a", Some(dialect)), vec!["b".to_string()], "{dialect}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod oracle_add_columns_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_parenthesized_add_and_preserves_following_references() {
+        let sql = r#"ALTER TABLE DEMO_1 ADD (TYPE_SOURCE VARCHAR2 (1));
+ALTER TABLE DEMO_2 ADD (TYPE_SOURCE VARCHAR2 (1));
+ALTER TABLE DEMO_3 ADD (TYPE_SOURCE VARCHAR2 (1));
+alter table "APP"."T" add /* columns */ ("Source" VARCHAR2(1) DEFAULT 'A' NOT NULL, amount NUMBER(10, 2));
+SELECT t.id FROM items t;"#;
+        for dialect in ["oracle", "oceanbase-oracle", "dameng"] {
+            let analysis = analyze_sql_references(sql, Some(dialect)).unwrap();
+            assert_eq!(analysis.tables.len(), 1);
+            assert_eq!(analysis.tables[0].name, "items");
+            assert_eq!(analysis.tables[0].span.start_line, 5);
+            assert_eq!(analysis.tables[0].span.start_column, 18);
+        }
+    }
+
+    #[test]
+    fn keeps_same_line_offsets_after_quoted_identifiers() {
+        let sql = r#"ALTER TABLE t ADD ("来源" VARCHAR2(1)); SELECT * FROM items;"#;
+        let analysis = analyze_sql_references(sql, Some("oracle")).unwrap();
+        let prefix = sql.split_once("items").unwrap().0;
+        assert_eq!(analysis.tables[0].span.start_column, prefix.chars().count() + 1);
+    }
+
+    #[test]
+    fn rejects_malformed_add_and_keeps_other_dialects_unchanged() {
+        for sql in [
+            "ALTER TABLE t ADD ();",
+            "ALTER TABLE t ADD (c);",
+            "ALTER TABLE t ADD (VARCHAR2(1));",
+            "ALTER TABLE t ADD (c NUMBER,);",
+            "ALTER TABLE t ADD (c VARCHAR2(1);",
+            "ALTER TABLE t ADD (c NUMBER) nonsense;",
+        ] {
+            assert!(analyze_sql_references(sql, Some("oracle")).is_err(), "{sql}");
+        }
+        for dialect in ["generic", "postgres", "sqlite"] {
+            assert!(analyze_sql_references("ALTER TABLE t ADD (c NUMBER);", Some(dialect)).is_err(), "{dialect}");
         }
     }
 }

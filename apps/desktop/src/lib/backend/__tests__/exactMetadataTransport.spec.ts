@@ -32,6 +32,24 @@ describe("exact metadata transports", () => {
     }
   });
 
+  test("Tauri and HTTP send the same structured table pairs to batch metadata", async () => {
+    const request = {
+      connectionId: "conn",
+      database: "db",
+      tables: [
+        { schema: owner, name: table },
+        { schema: "public", name: "t.a" },
+      ],
+    };
+    await tauri.getTableMetadataBatch(request);
+    expect(invoke.mock.calls[0]).toEqual(["get_table_metadata_batch", { request }]);
+    await http.getTableMetadataBatch(request);
+    const [path, init] = vi.mocked(fetch).mock.calls[0];
+    expect(new URL(String(path), "http://localhost").pathname).toBe("/api/schema/table-metadata-batch");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual(request);
+  });
+
   const calls = [
     ["tables", (api: typeof tauri | typeof http, exact?: boolean) => api.listTables("conn", "db", owner, "Ix", 2, 1, ["TABLE"], undefined, undefined, exact)],
     ["objects", (api: typeof tauri | typeof http, exact?: boolean) => api.listObjects("conn", "db", owner, ["INDEX"], "Ix", 2, 1, undefined, undefined, "request", exact)],

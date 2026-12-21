@@ -89,6 +89,8 @@ class DriverReleasePackagesTest(unittest.TestCase):
             vastbase_source.write_bytes(b"\x7fELFtest-vastbase-agent")
             duckdb_source = release_dir / "dbx-agent-duckdb-macos-aarch64"
             duckdb_source.write_bytes(b"\xcf\xfa\xed\xfetest-duckdb-agent")
+            duckdb2_source = release_dir / "dbx-agent-duckdb-2-linux-x64"
+            duckdb2_source.write_bytes(b"\x7fELFtest-duckdb-2-agent")
             rabbitmq_source = release_dir / "dbx-agent-rabbitmq-linux-x64"
             rabbitmq_source.write_bytes(b"\x7fELFtest-rabbitmq-agent")
             rocketmq_source = release_dir / "dbx-agent-rocketmq-windows-x64.exe"
@@ -116,6 +118,7 @@ class DriverReleasePackagesTest(unittest.TestCase):
                 "nebula": "0.1.0",
                 "vastbase": "0.1.37",
                 "duckdb": "0.1.0",
+                "duckdb-2": "0.1.0",
                 "rabbitmq": "0.1.0",
                 "rocketmq": "0.1.0",
                 "zookeeper": "0.1.0",
@@ -135,6 +138,7 @@ class DriverReleasePackagesTest(unittest.TestCase):
             versioned_native = release_dir / "dbx-agent-kingbase-0.1.34-windows-x64.exe"
             versioned_vastbase = release_dir / "dbx-agent-vastbase-0.1.37-linux-x64"
             versioned_duckdb = release_dir / "dbx-agent-duckdb-0.1.0-macos-aarch64"
+            versioned_duckdb2 = release_dir / "dbx-agent-duckdb-2-0.1.0-linux-x64"
             versioned_rabbitmq = release_dir / "dbx-agent-rabbitmq-0.1.0-linux-x64"
             versioned_rocketmq = release_dir / "dbx-agent-rocketmq-0.1.0-windows-x64.exe"
             versioned_cassandra = release_dir / "dbx-agent-cassandra-0.1.37-linux-x64"
@@ -151,6 +155,7 @@ class DriverReleasePackagesTest(unittest.TestCase):
                     versioned_nebula,
                     versioned_vastbase,
                     versioned_duckdb,
+                    versioned_duckdb2,
                     versioned_rabbitmq,
                     versioned_rocketmq,
                     versioned_tdengine,
@@ -332,6 +337,7 @@ class DriverReleasePackagesTest(unittest.TestCase):
                 [
                     versioned_cassandra,
                     versioned_duckdb,
+                    versioned_duckdb2,
                     versioned_etcd,
                     versioned_etcd2,
                     versioned_java,

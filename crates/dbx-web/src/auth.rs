@@ -287,6 +287,7 @@ pub async fn change_password(
         }
         sessions.retain(|token| *token == current_token);
     }
+    crate::routes::desktop_transactions::revoke_logged_out(&state).await;
 
     Ok((StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response())
 }
@@ -298,6 +299,7 @@ pub async fn logout(State(state): State<Arc<WebState>>, req: Request<axum::body:
             sessions.remove(&token);
             dbx_core::query::pl_debug::pl_debug_revoke_web_owner_core(&state.app, &token);
         }
+        crate::routes::desktop_transactions::revoke_logged_out(&state).await;
         // 登出只清除当前登录会话的临时密码，不影响其他会话与桌面端凭据。
         state.app.session_credentials.clear_owner(&token);
     }

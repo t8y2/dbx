@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
@@ -155,8 +156,8 @@ async function loadLineage() {
       const loaded = await Promise.all(
         batch.map(async (table) => {
           try {
-            const columns = await api.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table.name);
-            const foreignKeys = await api.listForeignKeys(props.prefillConnectionId, props.prefillDatabase, schema, table.name);
+            const columns = await tableReads.getColumns(props.prefillConnectionId, props.prefillDatabase, schema, table.name);
+            const foreignKeys = await tableReads.listForeignKeys(props.prefillConnectionId, props.prefillDatabase, schema, table.name);
             return {
               schema,
               name: table.name,

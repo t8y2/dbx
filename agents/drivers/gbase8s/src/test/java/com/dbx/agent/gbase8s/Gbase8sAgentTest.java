@@ -20,6 +20,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -1110,6 +1111,110 @@ class Gbase8sAgentTest {
 
         Assertions.assertEquals("create view v1 as select 1 as id;", ddl);
         Assertions.assertFalse(ddl.contains("\0"));
+    }
+
+    @Test
+    void getTableDdlEmitsTableAndColumnCommentsFromSyscommsAndSyscolcomms() {
+        List<String> sql = new ArrayList<>();
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(
+            sql,
+            // 1. tableType(schema, table)
+            resultSet(new String[]{"tabtype"}, new Object[][]{{"T"}}),
+            // 2. listIndexes: loadColumnNamesByNumber + sysindexes
+            resultSet(new String[]{"colno", "colname"}, new Object[][]{{1, "id"}, {2, "title"}}),
+            resultSet(new String[0], new Object[0][]),
+            // 3. listTables (via getTableComment)
+            resultSet(
+                new String[]{"tabname", "tabtype", "comments"},
+                new Object[][]{{"orders", "T", "table's 订单表\0"}}
+            ),
+            // 4. getColumns: primaryKeyColumnNumbers, sysdefaults, sysdefaultsexpr, syscolumns+syscolcomms
+            resultSet(
+                new String[]{
+                    "part1", "part2", "part3", "part4", "part5", "part6", "part7", "part8",
+                    "part9", "part10", "part11", "part12", "part13", "part14", "part15", "part16"
+                },
+                new Object[][]{{1, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null}}
+            ),
+            resultSet(new String[]{"colname", "coltype", "column_default", "default_class"}, new Object[0][]),
+            resultSet(new String[]{"colname", "column_default"}, new Object[0][]),
+            resultSet(
+                new String[]{"colname", "coltype", "colno", "collength", "comments", "extended_name"},
+                new Object[][]{
+                    {"id", 258, 1, 4, "owner's 主键\0", null},
+                    {"title", 13, 2, 64, "标题说明", null},
+                    {"note", 13, 3, 32, "   ", null}
+                }
+            )
+        ));
+
+        String ddl = agent.getTableDdl("gbasedbt", "orders");
+
+        Assertions.assertEquals(
+            "CREATE TABLE \"gbasedbt\".\"orders\" (\n"
+                + "  \"id\" INTEGER NOT NULL,\n"
+                + "  \"title\" VARCHAR(64),\n"
+                + "  \"note\" VARCHAR(32),\n"
+                + "  PRIMARY KEY (\"id\")\n"
+                + ");\n"
+                + "\nCOMMENT ON TABLE \"gbasedbt\".\"orders\" IS 'table''s 订单表';"
+                + "\nCOMMENT ON COLUMN \"gbasedbt\".\"orders\".\"id\" IS 'owner''s 主键';"
+                + "\nCOMMENT ON COLUMN \"gbasedbt\".\"orders\".\"title\" IS '标题说明';",
+            ddl
+        );
+        Assertions.assertFalse(ddl.contains("\0"), ddl);
+    }
+
+    @Test
+    void executeQueryInvalidatesTableCacheOnCommentStatements() {
+        List<String> sql = new ArrayList<>();
+        int[] listCalls = {0};
+        ResultSet firstTables = resultSet(
+            new String[]{"tabname", "tabtype", "comments"},
+            new Object[][]{{"orders", "T", "old comment"}}
+        );
+        ResultSet secondTables = resultSet(
+            new String[]{"tabname", "tabtype", "comments"},
+            new Object[][]{{"orders", "T", "new comment"}}
+        );
+        Statement ddlStatement = proxy(Statement.class, (method, args) -> {
+            if ("execute".equals(method.getName())) {
+                sql.add(String.valueOf(args[0]));
+                return false;
+            }
+            if ("getUpdateCount".equals(method.getName())) {
+                return 0;
+            }
+            return defaultValue(method.getReturnType());
+        });
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) -> {
+            if ("getCatalog".equals(method.getName())) {
+                return "appdb";
+            }
+            if ("createStatement".equals(method.getName())) {
+                return ddlStatement;
+            }
+            if ("prepareStatement".equals(method.getName())) {
+                sql.add(String.valueOf(args[0]));
+                return proxy(PreparedStatement.class, (stmtMethod, stmtArgs) -> {
+                    if ("executeQuery".equals(stmtMethod.getName())) {
+                        return listCalls[0]++ == 0 ? firstTables : secondTables;
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            if ("isClosed".equals(method.getName())) {
+                return false;
+            }
+            return defaultValue(method.getReturnType());
+        }));
+
+        Assertions.assertEquals("old comment", agent.listTables("gbasedbt").get(0).getComment());
+        agent.executeQuery("COMMENT ON TABLE orders IS 'new comment'", null);
+        Assertions.assertEquals("new comment", agent.listTables("gbasedbt").get(0).getComment());
+        Assertions.assertEquals(2, listCalls[0]);
     }
 
     private static Connection preparedConnection(List<String> sql, ResultSet... resultSets) {

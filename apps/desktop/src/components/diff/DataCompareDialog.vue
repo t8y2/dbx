@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
 import { createBoundedTextPreview } from "@/lib/common/boundedTextPreview";
@@ -389,7 +390,7 @@ async function fetchTableColumns(table: string): Promise<CompareKeyColumnOption[
   const generation = columnMetadataGeneration;
   loadingColumnTables.value = [...loadingColumnTables.value, table];
   try {
-    const columns = (await api.getColumns(connectionId, database, schema, table)) as CompareKeyColumnOption[];
+    const columns = (await tableReads.getColumns(connectionId, database, schema, table)) as CompareKeyColumnOption[];
     if (generation !== columnMetadataGeneration) return [];
     tableColumns.value = { ...tableColumns.value, [table]: columns };
     delete tableColumnErrors.value[table];

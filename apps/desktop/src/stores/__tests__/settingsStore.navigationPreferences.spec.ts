@@ -25,6 +25,18 @@ function desktopSettingsStorage(saved: Record<string, unknown>) {
 }
 
 describe("new menu preferences and discarded legacy settings", () => {
+  it("migrates a full layout from upstream without overriding a new profile", async () => {
+    backend.loadEditorSettings.mockResolvedValue({ sidebarMenuLayout: "full", sidebarMenuPinnedActions: { table: ["contextMenu.exportData"] } });
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    expect(store.editorSettings.navigationMenuCustomization.fullLayout).toBe(true);
+    expect(store.editorSettings.navigationMenuCustomization.legacy?.table?.pinned).toEqual(["contextMenu.exportData"]);
+    expect(store.editorSettings.sqlEditorMenuCustomization.fullLayout).toBe(true);
+    await store.updateEditorSettingsAndPersist({ navigationMenuCustomization: { hidden: ["view"], order: {} } });
+    expect(store.editorSettings.navigationMenuCustomization.fullLayout).toBeUndefined();
+    expect(store.editorSettings.sqlEditorMenuCustomization.fullLayout).toBe(true);
+  });
+
   it("initializes both fresh and legacy installations with the new defaults", async () => {
     for (const input of [null, { ...DEFAULT_EDITOR_SETTINGS, sidebarMenuLayout: "full", sidebarMenuPinnedActions: { table: ["contextMenu.dropTable"] } }]) {
       setActivePinia(createPinia());

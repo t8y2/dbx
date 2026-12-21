@@ -29,6 +29,7 @@ export interface MenuCustomizationProfile {
 type LegacyMenuChoices = { pinned: string[]; hidden: string[]; order: string[] };
 type LegacyMenuPreferences = Partial<Record<SidebarMenuScope, LegacyMenuChoices>>;
 export interface StoredMenuCustomizationProfile extends MenuCustomizationProfile {
+  fullLayout?: true;
   legacy?: LegacyMenuPreferences;
 }
 export const MENU_CUSTOMIZATION_SETTING = { navigation: "navigationMenuCustomization", editor: "sqlEditorMenuCustomization" } as const;
@@ -93,7 +94,8 @@ function legacyProfile(value: unknown, scope: MenuCustomizationScope, upstream: 
 }
 
 export function normalizeStoredMenuCustomizationProfile(value: unknown, scope: MenuCustomizationScope): StoredMenuCustomizationProfile {
-  const profile = normalizeMenuCustomizationProfile(value, scope);
+  const profile: StoredMenuCustomizationProfile = normalizeMenuCustomizationProfile(value, scope);
+  if (fields(value).fullLayout === true) profile.fullLayout = true;
   const legacy = legacyProfile(fields(value).legacy, scope);
   return legacy ? { ...profile, legacy } : profile;
 }
@@ -117,6 +119,7 @@ export function menuCustomizationSettingsPatch(value: unknown): Partial<MenuCust
     // snapshot has no marker and its scope still matters when choices disagree.
     const upstream = settings.menuCustomization == null || combined.version === 2 ? settings : {};
     const legacy = legacyProfile(undefined, scope, upstream);
+    if (upstream.sidebarMenuLayout === "full") return { ...emptyMenuCustomizationProfile(), fullLayout: true, legacy };
     if (legacy) return { ...emptyMenuCustomizationProfile(), legacy };
 
     // An explicitly empty old scope is a reset. An absent scope must not create a patch.
@@ -149,6 +152,14 @@ export function restoreLegacySidebarMenuChoices(profile: StoredMenuCustomization
     }
     if (choices.pinned.length || choices.hidden.length || choices.order.length) legacy[target] = choices;
     else delete legacy[target];
+  }
+  const layout = selected.sidebarMenuLayout;
+  if (layout === "full" || layout === "grouped") {
+    const restored = { ...profile };
+    if (layout === "full") restored.fullLayout = true;
+    else delete restored.fullLayout;
+    if (imported) restored.legacy = Object.keys(legacy).length ? legacy : undefined;
+    return restored;
   }
   if (imported) return { ...profile, legacy: Object.keys(legacy).length ? legacy : undefined };
 }

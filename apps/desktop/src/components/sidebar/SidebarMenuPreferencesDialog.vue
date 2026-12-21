@@ -18,7 +18,10 @@ const partition = computed(() => (props.scope === "sql-editor" ? "editor" : "nav
 const draft = ref<MenuCustomizationProfile>(emptyMenuCustomizationProfile());
 const initialProfile = ref("");
 const resetLegacy = ref(false);
-const draftProfile = computed(() => ({ ...draft.value, legacy: resetLegacy.value ? undefined : menuCustomizationProfile(settings.editorSettings, partition.value).legacy }));
+const draftProfile = computed(() => {
+  const previous = resetLegacy.value ? undefined : menuCustomizationProfile(settings.editorSettings, partition.value);
+  return { ...draft.value, legacy: previous?.legacy, fullLayout: previous?.fullLayout };
+});
 const saving = ref(false);
 const error = ref("");
 const dragging = ref<{ domain: MenuRegion; id: string } | null>(null);

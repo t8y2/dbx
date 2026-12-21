@@ -150,6 +150,14 @@ describe("universal navigation layout", () => {
     expect(buildUniversalNavigationMenu([more], "view", t, profile)).toEqual([copyView]);
   });
 
+  it("keeps full menus intact until the user customizes the profile", () => {
+    const query = { sidebarActionId: "contextMenu.newQuery", label: "Query", action: vi.fn() };
+    const view = { sidebarActionId: "contextMenu.viewData", label: "Data", action: vi.fn() };
+    const items = [query, { label: "", separator: true }, view];
+    expect(buildCustomizedSidebarMenu(items, "table", t, { fullLayout: true, hidden: [], order: {} })).toEqual(items);
+    expect(buildCustomizedSidebarMenu(items, "table", t, { fullLayout: true, hidden: ["view"], order: {} })).not.toContain(view);
+  });
+
   it("reorders only matching legacy slots and hides raw submenu commands before grouping", () => {
     const exportData = { sidebarActionId: "contextMenu.exportData", label: "Export", action: vi.fn() };
     const query = { sidebarActionId: "contextMenu.newQuery", label: "Query", action: vi.fn() };

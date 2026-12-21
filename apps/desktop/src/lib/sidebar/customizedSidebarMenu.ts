@@ -7,6 +7,10 @@ import { RETIRED_MENU_ACTIONS } from "./menuActionCatalog";
 
 export function buildCustomizedSidebarMenu(items: ContextMenuItem[], type: SidebarMenuTargetType, t: (key: string) => string, profile: StoredMenuCustomizationProfile): ContextMenuItem[] {
   const scope = sidebarMenuScope(type);
+  // A saved customization takes precedence over the imported layout.
+  if (scope && profile.fullLayout && !profile.hidden.length && !Object.values(profile.order).some((order) => order?.length)) {
+    return buildSidebarMenuLayout(items, scope, "full", [], t);
+  }
   const legacy = scope ? profile.legacy?.[scope] : undefined;
   if (scope && legacy) {
     const navigationAction = navigationMenuClassifier(t);

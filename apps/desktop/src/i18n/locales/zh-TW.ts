@@ -8864,6 +8864,7 @@ export default withEnglishFallback({
     tabSort: "排序方式",
     tabSortManual: "手動排序",
     tabSortCreated: "依建立時間",
+    tabSortRecent: "依最近使用",
     tabSortTitle: "依標籤頁名稱",
     tabOrganizationDescription: "分組和排序只影響顯示順序；只有手動排序時可拖曳。",
     tabDoubleClickAction: "標籤雙擊行為",

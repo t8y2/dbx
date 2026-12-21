@@ -8291,6 +8291,7 @@ export default withEnglishFallback({
     tabSort: "Sıralama meyarı",
     tabSortManual: "Əl ilə sıralama",
     tabSortCreated: "Yaradılma vaxtı",
+    tabSortRecent: "Son istifadə olunanlar",
     tabSortTitle: "Vərəq adı",
     tabOrganizationDescription: "Qruplaşdırma və sıralama yalnız göstərilən ardıcıllığa təsir edir. Əl ilə sıralamada sürükləmə mümkündür.",
     tabDoubleClickAction: "Vərəqə iki dəfə klik əməliyyatı",

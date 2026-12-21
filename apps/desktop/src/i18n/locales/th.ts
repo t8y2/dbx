@@ -11739,6 +11739,7 @@ export default withEnglishFallback({
     tabSort: "เรียงตาม",
     tabSortManual: "ลำดับด้วยตนเอง",
     tabSortCreated: "เวลาสร้าง",
+    tabSortRecent: "ใช้ล่าสุด",
     tabSortTitle: "ชื่อแท็บ",
     tabOrganizationDescription: "การจัดกลุ่มและการเรียงมีผลเฉพาะลำดับที่แสดง การลากใช้ได้เมื่อเรียงด้วยตนเอง",
     tabDoubleClickAction: "การทำงานเมื่อดับเบิลคลิกแท็บ",

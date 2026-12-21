@@ -10014,6 +10014,7 @@ export default withEnglishFallback({
     tabSort: "Ordenar por",
     tabSortManual: "Orden manual",
     tabSortCreated: "Hora de creación",
+    tabSortRecent: "Uso reciente",
     tabSortTitle: "Nombre de pestaña",
     tabOrganizationDescription: "La agrupación y la ordenación solo afectan al orden visible. Arrastre disponible en orden manual.",
     tabDoubleClickAction: "Acción al hacer doble clic en una pestaña",

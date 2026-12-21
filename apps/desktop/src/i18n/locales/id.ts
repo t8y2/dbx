@@ -9046,6 +9046,7 @@ export default withEnglishFallback({
     tabSort: "Urutkan berdasarkan",
     tabSortManual: "Urutan manual",
     tabSortCreated: "Waktu pembuatan",
+    tabSortRecent: "Terakhir digunakan",
     tabSortTitle: "Nama tab",
     tabOrganizationDescription: "Pengelompokan dan pengurutan hanya memengaruhi urutan tampilan. Menyeret tab tersedia dalam urutan manual.",
     tabDoubleClickAction: "Tindakan klik ganda pada tab",

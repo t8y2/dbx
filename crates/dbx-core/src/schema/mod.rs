@@ -13237,7 +13237,7 @@ fn is_opengauss_family_config(config: &ConnectionConfig) -> bool {
         || matches!(config.driver_profile.as_deref(), Some("opengauss" | "gaussdb"))
 }
 
-fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
+pub(crate) fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Postgres && matches!(config.driver_profile.as_deref(), None | Some("postgres"))
 }
 
@@ -19927,7 +19927,10 @@ macro_rules! postgres_metadata_batch {
     // reject one facet with an opaque message (`db error`), and an unlabeled batch
     // gives the user nothing to act on.
     ($pool:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
-        if postgres_pool_serves_one_request_at_a_time($pool) {
+        postgres_metadata_batch!(@limited $pool, false, $(($facet, $call)),+)
+    }};
+    (@limited $pool:expr, $serial:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
+        if $serial || postgres_pool_serves_one_request_at_a_time($pool) {
             Ok(($(
                 $call.await.map_err(|error| format!("{}: {error}", $facet))?,
             )+))
@@ -19945,6 +19948,8 @@ macro_rules! postgres_metadata_batch {
         }
     }};
 }
+
+pub mod metadata_batch;
 
 /// DDL for a single relation. Callers that already iterate a relation set
 /// themselves (database export, table transfer) must use this rather than

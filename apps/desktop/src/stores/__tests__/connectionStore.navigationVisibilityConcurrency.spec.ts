@@ -40,6 +40,7 @@ async function fixture() {
     savePostgresSchemaRenamePreferences,
     listDatabases,
     getColumns,
+    listIndexes: vi.fn().mockResolvedValue([]),
     listForeignKeys: vi.fn().mockResolvedValue([{ name: "FK_ORDERS", column: "BUYER", ref_schema: "SALES", ref_table: "CUSTOMERS", ref_column: "CODE" }]),
     getTableDisplayDdl,
     saveSchemaCache: vi.fn().mockResolvedValue(undefined),
@@ -268,6 +269,34 @@ describe("navigation visibility coordinated saves", () => {
     expect(store.lookupLocalCompletionForeignKeys("a", "app", "ORDERS", "SALES")).toEqual(keys);
     expect(store.lookupLocalCompletionForeignKeys("a", "app", "ORDERS", "Sales")).toEqual([]);
     expect(store.lookupLocalCompletionForeignKeys("a", "app", "Orders", "SALES")).toEqual([]);
+  });
+
+  it.each(["postgres", "oracle", "oceanbase-oracle"] as const)("shares a pending %s column read between navigation and completion but refreshes explicitly", async (dbType) => {
+    const { store, getColumns } = await fixture();
+    store.connections[0] = { ...store.connections[0], db_type: dbType };
+    store.connectedIds.add("a");
+    store.treeNodes = [{ id: "columns", type: "group-columns", label: "Columns", connectionId: "a", database: "app", schema: "SALES", tableName: "ORDERS" }];
+
+    let finish!: (columns: { name: string; data_type: string }[]) => void;
+    getColumns.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const navigation = store.loadColumns("a", "app", "ORDERS", "SALES", "columns");
+    await vi.waitFor(() => expect(getColumns).toHaveBeenCalledOnce());
+    const onRemote = vi.fn();
+    const completion = store.listCompletionColumns("a", "app", "ORDERS", "SALES", undefined, undefined, { requireComplete: true, onRemote });
+    await vi.waitFor(() => expect(onRemote).toHaveBeenCalled());
+    finish([{ name: "SHARED_ID", data_type: "integer" }]);
+    await navigation;
+    expect(await completion).toMatchObject([{ name: "SHARED_ID" }]);
+    expect(store.treeNodes[0].children?.[0].label).toContain("SHARED_ID");
+    expect(getColumns).toHaveBeenCalledOnce();
+
+    await store.loadColumns("a", "app", "ORDERS", "SALES", "columns", undefined, { preserveExpansion: true });
+    expect(getColumns).toHaveBeenCalledTimes(2);
+    expect(store.treeNodes[0].children?.[0].label).toContain("id");
   });
 
   it("refreshes visible navigation without discarding unrelated column or DDL caches", async () => {

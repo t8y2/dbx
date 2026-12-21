@@ -272,19 +272,19 @@ jobs:
           # Bundle GTK input-method modules from the same Jammy ABI baseline
           # instead of loading potentially incompatible modules from the host.
           sudo python3 .github/scripts/ci-install-system-deps.py --group release
-          # The ARM hosted runner has 16 GB RAM and no swap; the serialized
-          # release build plus the final lld link of the dbx binary still
-          # exhausts memory and the runner loses communication with the
-          # server. Back it with a swapfile so the link peak pages to disk
-          # instead of starving the runner agent.
-          if [ "${{ matrix.platform }}" = "ubuntu-22.04-arm" ]; then
-            df -h /
-            sudo fallocate -l 14G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=14336
-            sudo chmod 600 /mnt/swapfile
-            sudo mkswap /mnt/swapfile
-            sudo swapon /mnt/swapfile
-            free -h
-          fi
+
+      # Even a single release link can starve the 16 GiB runner. Keep the
+      # swap setup in the workflow so it also works when rebuilding older tags.
+      - &arm64-swap
+        name: Add swap for Linux ARM64 release builds
+        if: matrix.platform == 'ubuntu-22.04-arm'
+        run: |
+          df -h /mnt
+          sudo fallocate -l 14G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=14336
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
 
       - name: Prepare Wayland-capable AppImage bundler
         if: startsWith(matrix.platform, 'ubuntu')
@@ -981,10 +981,19 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - *arm64-swap
+
       - name: Build static web binary
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            export CARGO_BUILD_JOBS=1
+            # Leave memory samples in the log even if the runner shuts down mid-link.
+            stdbuf -oL free -h -s 60 &
+            monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          fi
           cargo zigbuild --release -p dbx-web --target ${{ matrix.target }} \
             --no-default-features --features "embed-static,duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled"
 

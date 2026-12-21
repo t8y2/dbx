@@ -5843,6 +5843,34 @@ pub async fn fetch_postgres_partition_tree(
         .collect())
 }
 
+/// Resolve enumerated relation names in pairs. An absent relation must stay
+/// absent so callers can retry it through the ordinary name resolution path.
+pub async fn resolve_relation_oids(
+    pool: &Pool,
+    names: &[(String, String)],
+) -> Result<Vec<(i64, String, String)>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let schemas: Vec<_> = names.iter().map(|(schema, _)| schema.as_str()).collect();
+    let tables: Vec<_> = names.iter().map(|(_, name)| name.as_str()).collect();
+    let rows = postgres_query_cached(
+        &client,
+        "SELECT c.oid::pg_catalog.int8, n.nspname, c.relname
+         FROM pg_catalog.generate_subscripts($1::pg_catalog.text[], 1) AS rel(i)
+         JOIN pg_catalog.pg_namespace n ON n.nspname = ($1::pg_catalog.text[])[rel.i]
+         JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = ($2::pg_catalog.text[])[rel.i]
+         WHERE c.relkind IN ('r','p','f','v','m')",
+        &[&schemas, &tables],
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    rows.iter()
+        .map(|row| {
+            let oid = row.try_get(0).map_err(|error| error.to_string())?;
+            Ok((oid, pg_row_try_string(row, 1), pg_row_try_string(row, 2)))
+        })
+        .collect()
+}
+
 /// Batched sibling of get_columns, fetching every relation through a bounded
 /// sequence of OID-scoped catalog queries. The compatibility tier avoids
 /// PostgreSQL 12+ catalog fields so PostgreSQL 10-compatible servers remain supported.

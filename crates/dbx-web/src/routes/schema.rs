@@ -640,6 +640,13 @@ pub async fn get_plugin_table_metadata(
     Ok(Json(result))
 }
 
+pub async fn get_table_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<dbx_core::schema::metadata_batch::Request>,
+) -> Result<Json<Vec<dbx_core::schema::metadata_batch::Metadata>>, AppError> {
+    dbx_core::schema::metadata_batch::load(&state.app, request).await.map(Json).map_err(AppError::from)
+}
+
 pub async fn list_columns(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,

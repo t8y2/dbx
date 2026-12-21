@@ -1,5 +1,5 @@
 import { normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
-import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
+import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
@@ -32,6 +32,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showExecutionTargetPicker",
   "showStatementRunButtons",
   "locateCursorOnGutterExecute",
+  "notifySlowQueryCompletion",
   "showLineNumbers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
@@ -109,6 +110,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridAutoTransposeSingleRow",
   "dataGridCellDetailButtonVisible",
   "dataGridCellDetailDialogDefault",
+  "dataGridSqlPreviewDialogDefault",
   "dataGridCrosshairHighlight",
   "dataGridCrosshairRowBg",
   "dataGridCrosshairColBg",
@@ -149,6 +151,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarPinDefaultDatabase",
   "sidebarBrowseObjectsOnDatabaseActivation",
   "sidebarAutoExpandOnDatabaseActivation",
+  "sidebarPreloadSqlServerLinkedServers",
   "sidebarTableDoubleClickAction",
   "openTabsRestoreMode",
   "autoReloadRestoredDataTabsOnOpen",
@@ -179,6 +182,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarAllowHorizontalScroll",
   "sidebarShowConnectionEndpoints",
   "sidebarShowGroupConnectionCounts",
+  "sidebarShowPinnedObjects",
   "sidebarHoverEnabled",
   "sidebarHoverDelay",
   "sidebarShowTooltips",
@@ -197,6 +201,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "autoOpenExportFolder",
   "applyColumnFormattersOnExport",
   "csvWithoutBom",
+  "csvLongIntegerAsText",
   "csvQuoteMode",
   "csvNullMode",
   "queryResultExportFileNameSource",
@@ -278,6 +283,7 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "backgroundImage") return normalizeBackgroundImageSettings(value);
   if (key === "snippetTriggerKey") return value === "space" || value === "both" ? value : "tab";
   if (key === "tabDoubleClickAction") return normalizeTabDoubleClickAction(value);
+  if (key === "duplicateTabTitleMode") return normalizeDuplicateTabTitleMode(value);
   if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);

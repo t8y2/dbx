@@ -1,3 +1,4 @@
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import type { ExplainPlanNode, ParsedExplainPlan } from "@/lib/diagram/explainPlan";
 import { formatExplainPlanDetails } from "@/lib/diagram/explainPlan";
 import * as api from "@/lib/backend/api";
@@ -44,7 +45,9 @@ export async function saveExplainPlanExport(plan: ParsedExplainPlan, format: Exp
     return saveDiagramBinaryExport(defaultPath, png, "png");
   }
 
-  const { csvQuoteMode, csvWithoutBom } = useSettingsStore().editorSettings;
+  const { editorSettings } = useSettingsStore();
+  const csvQuoteMode = csvExportMode(editorSettings);
+  const { csvWithoutBom } = editorSettings;
   let path = defaultPath;
   if (isTauriRuntime()) {
     const selectedPath = await promptExportSavePath({

@@ -1,8 +1,5 @@
 use std::future::Future;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
-};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use super::update_cache::DownloadedUpdate;
@@ -12,6 +9,7 @@ use super::{
 };
 pub use dbx_core::update::UpdateChannel;
 pub use dbx_core::update::UpdateInfo;
+use dbx_platform::resumable_download::{resumable_download_bytes, ResumableDownloadConfig, ResumableDownloadError};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -32,9 +30,19 @@ const UPDATE_DOWNLOAD_PROGRESS_EVENT: &str = "update-download-progress";
 const DOWNLOAD_CANCELED_ERROR: &str = "Download canceled by user.";
 const UPDATE_BUSY_ERROR: &str = "UPDATE_BUSY";
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(15);
-const MAX_PORTABLE_ARCHIVE_BYTES: usize = 512 * 1024 * 1024;
+const UPDATE_DOWNLOAD_CHUNK_SIZE: u64 = 4 * 1024 * 1024;
+const UPDATE_DOWNLOAD_PARALLELISM: usize = 4;
+const MAX_UPDATE_PACKAGE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_PORTABLE_SIGNATURE_BYTES: usize = 64 * 1024;
 const IS_WINDOWS_7_TARGET: bool = cfg!(target_vendor = "win7");
+
+fn release_page_url(source: &UpdateDownloadSource, release_tag: &str) -> String {
+    let base = match source {
+        UpdateDownloadSource::Cnb => "https://cnb.cool/dbxio.com/dbx/-/releases/tag/",
+        UpdateDownloadSource::Official => "https://github.com/t8y2/dbx/releases/tag/",
+    };
+    format!("{base}{release_tag}")
+}
 
 fn dbx_updater_builder(app: &AppHandle) -> UpdaterBuilder {
     let cleanup_app = app.clone();
@@ -212,6 +220,10 @@ impl DownloadCancellation {
 
     fn is_canceled(&self) -> bool {
         *self.canceled.borrow()
+    }
+
+    fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.canceled.subscribe()
     }
 
     async fn canceled(&self) {
@@ -451,32 +463,14 @@ impl UpdateDownloadSource {
         }
     }
 
-    fn endpoints(&self, latest_version: Option<&str>, channel: UpdateChannel) -> Result<Vec<String>, String> {
+    fn endpoints(&self, _latest_version: Option<&str>, channel: UpdateChannel) -> Result<Vec<String>, String> {
         let official: Vec<String> = match channel {
             UpdateChannel::Stable => OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
             UpdateChannel::Beta => BETA_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
         };
-        // Beta checks use the official manifest even when the asset is downloaded from CNB.
-        if matches!(channel, UpdateChannel::Beta) {
-            return Ok(official);
-        }
-        let cnb =
-            latest_version.map(|version| format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{}/latest.json", tag_version(version)));
-        match self {
-            Self::Official => {
-                let mut endpoints = official;
-                if let Some(cnb) = cnb {
-                    endpoints.push(cnb);
-                }
-                Ok(endpoints)
-            }
-            Self::Cnb => {
-                let cnb = cnb.ok_or_else(|| "Latest version is required for CNB updates.".to_string())?;
-                let mut endpoints = vec![cnb];
-                endpoints.extend(official);
-                Ok(endpoints)
-            }
-        }
+        // Version checks use the CDN manifest even when the package is
+        // downloaded from CNB. CNB is reserved for the actual asset request.
+        Ok(official)
     }
 
     fn rewrite_download_url(&self, url: &str) -> Result<Option<String>, String> {
@@ -649,6 +643,13 @@ fn requires_manual_update(is_windows_7_target: bool) -> bool {
     is_windows_7_target
 }
 
+fn channel_key(channel: UpdateChannel) -> &'static str {
+    match channel {
+        UpdateChannel::Stable => "stable",
+        UpdateChannel::Beta => "beta",
+    }
+}
+
 #[tauri::command]
 pub async fn fetch_changelog(lang: Option<String>) -> Result<dbx_core::changelog::ChangelogData, String> {
     let lang = lang.unwrap_or_else(|| "en".to_string());
@@ -803,19 +804,35 @@ pub async fn download_update(
         let cache_root = update_cache::root(&app)?;
         update_cache::discard(&cache_root)?;
         update_cache::ensure_writable(&cache_root)?;
+        let resume_dir = cache_root.join("resume");
         let (ready, manifest, signature, notes) = if portable_mode {
-            let (archive, signature) =
-                download_portable_update_inner(&app, &source, channel, &version, &release_tag, &cancellation).await?;
+            let (archive, signature) = download_portable_update_inner(
+                &app,
+                &source,
+                channel,
+                &version,
+                &release_tag,
+                &resume_dir,
+                &cancellation,
+            )
+            .await?;
             (ReadyUpdate::Portable { archive, version: version.clone() }, None, Some(signature), String::new())
         } else {
-            let (update, bytes) =
-                download_update_inner(&app, &source, channel, Some(&latest_version), Some(&release_tag), &cancellation)
-                    .await?;
+            let (update, bytes) = download_update_inner(
+                &app,
+                &source,
+                channel,
+                Some(&latest_version),
+                Some(&release_tag),
+                &resume_dir,
+                &cancellation,
+            )
+            .await?;
             let manifest = Some(update.raw_json.clone());
             let notes = update.body.clone().unwrap_or_default();
             (ReadyUpdate::Installer { update: Box::new(update), bytes }, manifest, None, notes)
         };
-        let release_url = format!("https://github.com/t8y2/dbx/releases/tag/{release_tag}");
+        let release_url = release_page_url(&source, &release_tag);
         let info = DownloadedUpdate {
             cache_id: uuid::Uuid::new_v4().to_string(),
             version: version.to_string(),
@@ -905,13 +922,25 @@ fn rate_limit_delay(retry_after: Option<&str>, reset: Option<&str>) -> Option<u6
         })
 }
 
+fn map_resumable_download_error(error: ResumableDownloadError) -> AssetError {
+    match error {
+        ResumableDownloadError::Canceled => AssetError::Other(DOWNLOAD_CANCELED_ERROR.to_string()),
+        ResumableDownloadError::RateLimited { retry_after, reset } => {
+            AssetError::RateLimited(rate_limit_delay(retry_after.as_deref(), reset.as_deref()))
+        }
+        ResumableDownloadError::Other(message) => AssetError::Other(message),
+    }
+}
+
 async fn download_with_retries<T, F: Future<Output = Result<T, AssetError>>>(
     route: &DownloadRoute,
     cancellation: &DownloadCancellation,
     mut report: impl FnMut(&DownloadRoute),
     mut download: impl FnMut() -> F,
 ) -> Result<T, AssetError> {
-    const BACKOFF: [u64; 2] = [2, 5];
+    const MAX_RETRY_DELAY: u64 = 10;
+    const BACKOFF: [u64; 3] = [1, 5, MAX_RETRY_DELAY];
+    let mut remaining_wait: u64 = BACKOFF.iter().sum();
     let mut retries = 0;
     loop {
         if cancellation.is_canceled() {
@@ -924,10 +953,12 @@ async fn download_with_retries<T, F: Future<Output = Result<T, AssetError>>>(
             result => return result,
         };
         let seconds = delay.unwrap_or(BACKOFF[retries]).max(1);
-        // Do not retry early or let an unbounded server hint block the other mirrors.
-        if seconds > 60 {
+        // Honor short hints in full. Switch mirrors if a hint exceeds the longest
+        // backoff or would push the total countdown past the 16-second budget.
+        if seconds > MAX_RETRY_DELAY || seconds > remaining_wait {
             return Err(AssetError::RateLimited(delay));
         }
+        remaining_wait -= seconds;
         retries += 1;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         let mut waiting = route.clone();
@@ -956,6 +987,7 @@ async fn download_update_inner(
     channel: UpdateChannel,
     latest_version: Option<&str>,
     release_tag: Option<&str>,
+    resume_dir: &std::path::Path,
     cancellation: &Arc<DownloadCancellation>,
 ) -> Result<(Update, Vec<u8>), String> {
     let endpoint_urls = source.endpoints(latest_version, channel)?;
@@ -995,6 +1027,14 @@ async fn download_update_inner(
 
     let mut failures = Vec::new();
     let mut previous = None;
+    let client = update_http_client()?;
+    let resume_key = format!(
+        "installer:{}:{}:{}:{}",
+        channel_key(channel),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        latest_version.unwrap_or_default()
+    );
 
     for candidate_url in candidates {
         if cancellation.is_canceled() {
@@ -1017,35 +1057,28 @@ async fn download_update_inner(
             cancellation,
             |status| cancellation.emit_progress(app, status, 0, None),
             || async {
-                let downloaded = AtomicU64::new(0);
-                let mut progress_gate = UpdateDownloadProgressGate::default();
-                let (progress_tx, progress_rx) = tokio::sync::mpsc::channel::<()>(16);
-                let download_fut = async {
-                    candidate_update
-                        .download(
-                            |chunk_len, total| {
-                                let downloaded = downloaded
-                                    .fetch_add(chunk_len as u64, Ordering::Relaxed)
-                                    .saturating_add(chunk_len as u64);
-                                if progress_gate.should_emit(downloaded, total) {
-                                    cancellation.emit_progress(app, &route, downloaded, total);
-                                }
-                                let _ = progress_tx.try_send(());
-                            },
-                            || {
-                                let downloaded = downloaded.load(Ordering::Relaxed);
-                                cancellation.emit_progress(app, &route, downloaded, Some(downloaded));
-                            },
-                        )
-                        .await
-                        .map_err(|error| match error {
-                            tauri_plugin_updater::Error::RateLimited { retry_after, reset } => {
-                                AssetError::RateLimited(rate_limit_delay(retry_after.as_deref(), reset.as_deref()))
-                            }
-                            other => AssetError::Other(format!("Failed to download update: {other}")),
-                        })
+                let config = ResumableDownloadConfig {
+                    url: &candidate_url,
+                    label: "update package",
+                    max_bytes: MAX_UPDATE_PACKAGE_BYTES,
+                    resume_dir,
+                    resume_key: &resume_key,
+                    chunk_size: UPDATE_DOWNLOAD_CHUNK_SIZE,
+                    parallelism: UPDATE_DOWNLOAD_PARALLELISM,
+                    stall_timeout: DOWNLOAD_STALL_TIMEOUT,
                 };
-                wait_for_progressing_download(download_fut, progress_rx, cancellation, DOWNLOAD_STALL_TIMEOUT).await
+                let mut progress_gate = UpdateDownloadProgressGate::default();
+                let bytes = resumable_download_bytes(&client, config, cancellation.subscribe(), |downloaded, total| {
+                    if progress_gate.should_emit(downloaded, total) {
+                        cancellation.emit_progress(app, &route, downloaded, total);
+                    }
+                })
+                .await
+                .map_err(map_resumable_download_error)?;
+                candidate_update
+                    .verify(&bytes)
+                    .map_err(|error| AssetError::Other(format!("Failed to download update: {error}")))?;
+                Ok(bytes)
             },
         )
         .await;
@@ -1072,14 +1105,22 @@ async fn download_portable_update_inner(
     channel: UpdateChannel,
     latest_version: &Version,
     release_tag: &str,
+    resume_dir: &std::path::Path,
     cancellation: &Arc<DownloadCancellation>,
 ) -> Result<(Vec<u8>, String), String> {
     let latest_version_text = latest_version.to_string();
     let candidates =
         source.portable_asset_candidates(&latest_version_text, std::env::consts::ARCH, channel, Some(release_tag))?;
-    let client = portable_update_http_client()?;
+    let client = update_http_client()?;
     let mut failures = Vec::new();
     let mut previous = None;
+    let resume_key = format!(
+        "portable:{}:{}:{}:{}",
+        channel_key(channel),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        latest_version_text
+    );
 
     for candidate in candidates {
         if cancellation.is_canceled() {
@@ -1096,20 +1137,30 @@ async fn download_portable_update_inner(
                     &client,
                     &candidate.signature_url,
                     MAX_PORTABLE_SIGNATURE_BYTES,
-                    None,
                     cancellation,
                 )
                 .await?;
                 let signature = String::from_utf8(signature)
                     .map_err(|error| format!("Portable update signature is not valid UTF-8: {error}"))?;
-                let archive = download_bounded_bytes(
-                    &client,
-                    &candidate.archive_url,
-                    MAX_PORTABLE_ARCHIVE_BYTES,
-                    Some((app, &route)),
-                    cancellation,
-                )
-                .await?;
+                let config = ResumableDownloadConfig {
+                    url: &candidate.archive_url,
+                    label: "portable update archive",
+                    max_bytes: MAX_UPDATE_PACKAGE_BYTES,
+                    resume_dir,
+                    resume_key: &resume_key,
+                    chunk_size: UPDATE_DOWNLOAD_CHUNK_SIZE,
+                    parallelism: UPDATE_DOWNLOAD_PARALLELISM,
+                    stall_timeout: DOWNLOAD_STALL_TIMEOUT,
+                };
+                let mut progress_gate = UpdateDownloadProgressGate::default();
+                let archive =
+                    resumable_download_bytes(&client, config, cancellation.subscribe(), |downloaded, total| {
+                        if progress_gate.should_emit(downloaded, total) {
+                            cancellation.emit_progress(app, &route, downloaded, total);
+                        }
+                    })
+                    .await
+                    .map_err(map_resumable_download_error)?;
                 update_portable::verify_portable_archive(&archive, &signature, latest_version, std::env::consts::ARCH)?;
                 Ok((archive, signature))
             },
@@ -1132,23 +1183,22 @@ async fn download_portable_update_inner(
     Err(format!("Failed to download a verified portable update. {}", failures.join("; ")))
 }
 
-fn portable_update_http_client() -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(15 * 60));
+fn update_http_client() -> Result<reqwest::Client, String> {
+    // No client-wide total timeout: large single-stream fallbacks (servers without Range) must
+    // stay bounded by the stalled-connection timeout instead of failing after a fixed wall clock.
+    let mut builder =
+        reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).read_timeout(Duration::from_secs(15));
     if let Some(proxy_url) = dbx_core::update::system_proxy_url() {
         let proxy = reqwest::Proxy::all(&proxy_url).map_err(|error| format!("Invalid system proxy URL: {error}"))?;
         builder = builder.proxy(proxy);
     }
-    builder.build().map_err(|error| format!("Failed to create portable update client: {error}"))
+    builder.build().map_err(|error| format!("Failed to create update client: {error}"))
 }
 
 async fn download_bounded_bytes(
     client: &reqwest::Client,
     url: &str,
     max_bytes: usize,
-    progress: Option<(&AppHandle, &DownloadRoute)>,
     cancellation: &DownloadCancellation,
 ) -> Result<Vec<u8>, AssetError> {
     if cancellation.is_canceled() {
@@ -1176,11 +1226,6 @@ async fn download_bounded_bytes(
         return Err(format!("Update asset exceeds the {max_bytes} byte limit.").into());
     }
 
-    if let Some((app, route)) = progress {
-        cancellation.emit_progress(app, route, 0, total);
-    }
-    let mut progress_gate = UpdateDownloadProgressGate::default();
-    progress_gate.should_emit(0, total);
     let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(max_bytes as u64) as usize);
 
     loop {
@@ -1207,41 +1252,8 @@ async fn download_bounded_bytes(
             return Err(format!("Update asset exceeds the {max_bytes} byte limit.").into());
         }
         bytes.extend_from_slice(&chunk);
-        if progress_gate.should_emit(bytes.len() as u64, total) {
-            if let Some((app, route)) = progress {
-                cancellation.emit_progress(app, route, bytes.len() as u64, total);
-            }
-        }
     }
     Ok(bytes)
-}
-
-async fn wait_for_progressing_download<T>(
-    download: impl Future<Output = Result<T, AssetError>>,
-    mut progress: tokio::sync::mpsc::Receiver<()>,
-    cancellation: &DownloadCancellation,
-    stall_timeout: Duration,
-) -> Result<T, AssetError> {
-    tokio::pin!(download);
-    let stall = tokio::time::sleep(stall_timeout);
-    tokio::pin!(stall);
-    let mut progress_open = true;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancellation.canceled() => return Err(DOWNLOAD_CANCELED_ERROR.to_string().into()),
-            result = &mut download => return result,
-            update = progress.recv(), if progress_open => {
-                if update.is_some() {
-                    stall.as_mut().reset(tokio::time::Instant::now() + stall_timeout);
-                } else {
-                    progress_open = false;
-                }
-            }
-            _ = &mut stall => return Err("Download stalled: no data received for 15 seconds".to_string().into()),
-        }
-    }
 }
 
 async fn wait_for_download_step<T>(
@@ -1317,11 +1329,10 @@ fn schedule_portable_update_exit(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::{
-        requires_manual_update, tag_version, wait_for_download_step, wait_for_progressing_download,
-        DownloadCancellation, PendingUpdateState, UpdateChannel, UpdateDownloadProgressGate, UpdateDownloadSource,
-        CNB_RELEASE_DOWNLOAD_PREFIX, DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX,
-        OFFICIAL_UPDATE_ENDPOINTS, R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX,
-        R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
+        requires_manual_update, tag_version, wait_for_download_step, DownloadCancellation, PendingUpdateState,
+        UpdateChannel, UpdateDownloadProgressGate, UpdateDownloadSource, CNB_RELEASE_DOWNLOAD_PREFIX,
+        DOWNLOAD_CANCELED_ERROR, GITHUB_RELEASE_DOWNLOAD_PREFIX, OFFICIAL_UPDATE_ENDPOINTS,
+        R2_BETA_RELEASE_DOWNLOAD_PREFIX, R2_LATEST_RELEASE_DOWNLOAD_PREFIX, R2_STABLE_RELEASE_DOWNLOAD_PREFIX,
     };
     use semver::Version;
     use std::{future::pending, sync::Arc, time::Duration};
@@ -1518,34 +1529,38 @@ mod tests {
     }
 
     #[test]
+    fn release_page_follows_selected_download_source() {
+        assert_eq!(
+            super::release_page_url(&UpdateDownloadSource::Cnb, "v0.6.81"),
+            "https://cnb.cool/dbxio.com/dbx/-/releases/tag/v0.6.81"
+        );
+        assert_eq!(
+            super::release_page_url(&UpdateDownloadSource::Official, "v0.6.81"),
+            "https://github.com/t8y2/dbx/releases/tag/v0.6.81"
+        );
+    }
+
+    #[test]
     fn builds_official_update_endpoints() {
         let endpoints = UpdateDownloadSource::Official.endpoints(None, UpdateChannel::Stable).unwrap();
         assert_eq!(endpoints, OFFICIAL_UPDATE_ENDPOINTS);
     }
 
     #[test]
-    fn builds_official_update_endpoints_with_cnb_fallback() {
+    fn builds_update_endpoints_without_cnb_release_checks() {
         let endpoints = UpdateDownloadSource::Official.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
         assert_eq!(
             endpoints,
-            vec![
-                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
-                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
-            ]
+            OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect::<Vec<_>>()
         );
     }
 
     #[test]
-    fn builds_cnb_update_endpoints_with_official_fallbacks() {
+    fn cnb_update_uses_cdn_manifest_before_asset_download() {
         let endpoints = UpdateDownloadSource::Cnb.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
         assert_eq!(
             endpoints,
-            vec![
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
-                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
-                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
-            ]
+            OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect::<Vec<_>>()
         );
     }
 
@@ -1868,7 +1883,7 @@ mod tests {
             &route,
             &cancellation,
             |status| reports.push(status.retry.map(|retry| (retry.attempt, retry.seconds))),
-            || super::download_bounded_bytes(&client, &url, 32, None, &cancellation),
+            || super::download_bounded_bytes(&client, &url, 32, &cancellation),
         )
         .await
         .unwrap();
@@ -1877,7 +1892,34 @@ mod tests {
         assert_eq!(reports, [None, Some((1, 1)), None, Some((2, 1)), None]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn cnb_without_hints_counts_down_three_retries_before_fallback() {
+        let cancellation = DownloadCancellation::default();
+        let route = super::DownloadRoute::new(CNB_RELEASE_DOWNLOAD_PREFIX, None);
+        let mut reports = Vec::new();
+        let start = tokio::time::Instant::now();
+        let mut request_times = Vec::new();
+        let result = super::download_with_retries(
+            &route,
+            &cancellation,
+            |status| reports.push(status.retry.map(|retry| (retry.attempt, retry.limit, retry.seconds))),
+            || {
+                request_times.push(start.elapsed().as_secs());
+                std::future::ready(Err::<(), _>(super::AssetError::RateLimited(None)))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(super::AssetError::RateLimited(None))));
+        assert_eq!(request_times, [0, 1, 6, 16]);
+        let mut expected = vec![None];
+        for (attempt, delay) in [(1, 1), (2, 5), (3, 10)] {
+            expected.extend((1..=delay).rev().map(|seconds| Some((attempt, 3, seconds))));
+            expected.push(None);
+        }
+        assert_eq!(reports, expected);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn cnb_retry_budget_and_fallback_are_limited_to_rate_limits() {
         use super::{download_with_retries, AssetError, DownloadRoute};
         let cancellation = DownloadCancellation::default();
@@ -1893,10 +1935,18 @@ mod tests {
         let pinned = DownloadRoute::new("https://dl.dbxio.com/releases/beta/v1/pkg", Some((official.clone(), false)));
         assert_eq!(pinned.fallback_from, official.fallback_from);
         assert!(!pinned.rate_limited);
-        for (route, limit, expected) in
-            [(&cnb, Some(1), 3), (&github, Some(1), 1), (&official, Some(1), 1), (&cnb, Some(61), 1), (&cnb, None, 1)]
-        {
+        for (route, limit, expected, wait) in [
+            (&cnb, Some(1), 4, 3),
+            (&cnb, Some(8), 3, 16),
+            (&cnb, Some(10), 2, 10),
+            (&cnb, Some(11), 1, 0),
+            (&cnb, Some(60), 1, 0),
+            (&github, Some(1), 1, 0),
+            (&official, Some(1), 1, 0),
+            (&cnb, None, 1, 0),
+        ] {
             let mut attempts = 0;
+            let start = tokio::time::Instant::now();
             let result = download_with_retries(
                 route,
                 &cancellation,
@@ -1911,8 +1961,12 @@ mod tests {
                 },
             )
             .await;
-            assert!(result.is_err());
+            match limit {
+                Some(seconds) => assert!(matches!(result, Err(AssetError::RateLimited(Some(s))) if s == seconds)),
+                None => assert!(matches!(result, Err(AssetError::Other(_)))),
+            }
             assert_eq!(attempts, expected);
+            assert_eq!(start.elapsed().as_secs(), wait);
         }
     }
 
@@ -1926,7 +1980,7 @@ mod tests {
             &cancellation,
             |status| {
                 if let Some(retry) = status.retry {
-                    assert_eq!(retry.seconds, 2);
+                    assert_eq!(retry.seconds, 1);
                     cancellation.cancel();
                 }
             },
@@ -1938,28 +1992,6 @@ mod tests {
         let error = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap_err();
         assert_eq!(error.to_string(), DOWNLOAD_CANCELED_ERROR);
         assert_eq!(attempts, 1);
-    }
-
-    #[tokio::test]
-    async fn cancel_wakes_installer_download_without_waiting_for_stall_timeout() {
-        let cancellation = Arc::new(DownloadCancellation::default());
-        let task_cancellation = Arc::clone(&cancellation);
-        let (_progress_tx, progress_rx) = tokio::sync::mpsc::channel(1);
-        let task = tokio::spawn(async move {
-            wait_for_progressing_download(
-                pending::<Result<(), super::AssetError>>(),
-                progress_rx,
-                &task_cancellation,
-                Duration::from_secs(30),
-            )
-            .await
-        });
-
-        tokio::task::yield_now().await;
-        cancellation.cancel();
-
-        let result = tokio::time::timeout(Duration::from_secs(1), task).await.unwrap().unwrap();
-        assert_eq!(result.unwrap_err().to_string(), DOWNLOAD_CANCELED_ERROR);
     }
 
     #[tokio::test]

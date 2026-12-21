@@ -59,18 +59,26 @@ export function useToolbarOverflow(rootRef: Ref<HTMLElement | null>, revalidateS
     }
   }
 
-  // Hiding or restoring controls changes the row content without resizing the
-  // toolbar box, so every tier change re-measures until the row settles.
-  watch(tier, () => {
-    void nextTick(measure);
-  });
+  // Resetting a condensed row also triggers the tier watcher. Measure once
+  // per render so the next tier never uses the previous tier's DOM width.
+  let measureQueued = false;
+  function queueMeasure() {
+    if (measureQueued) return;
+    measureQueued = true;
+    void nextTick(() => {
+      measureQueued = false;
+      measure();
+    });
+  }
+
+  watch(tier, queueMeasure);
 
   if (revalidateSources.length > 0) {
     watch(revalidateSources, () => {
       tier.value = 0;
       condensedAtWidth.value = 0;
       expandedTierRequiredWidths = {};
-      void nextTick(measure);
+      queueMeasure();
     });
   }
 
@@ -89,7 +97,7 @@ export function useToolbarOverflow(rootRef: Ref<HTMLElement | null>, revalidateS
         resizeObserver = new ResizeObserver(measure);
         resizeObserver.observe(element);
       }
-      void nextTick(measure);
+      queueMeasure();
     },
     { flush: "post" },
   );

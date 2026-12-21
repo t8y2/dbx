@@ -9,7 +9,7 @@ The read-only Constraints tab uses the existing `list_constraints` protocol for 
 - `columns` preserves `ALL_CONS_COLUMNS.POSITION` for composite keys. Primary and unique definitions quote every column identifier. CHECK text is returned without whitespace normalization or truncation.
 - `enabled`, `valid`, `deferrable` and `initially_deferred` are nullable. Missing or unrecognized dictionary states remain unknown through Core and the UI. Existing explicit boolean responses from native Oracle and other drivers retain their meaning.
 - The query starts at `ALL_TABLES` and joins the visible P/U/C constraints by owner and table. A visible table with no constraints returns `[]`; an inaccessible or missing table returns an error without disclosing whether it exists. Dictionary query failures propagate. Drivers without this metadata method return an unsupported error.
-- Confirmed system-generated NOT NULL checks are omitted because the columns tab already shows nullability. Named CHECK constraints remain visible.
+- Confirmed system-generated NOT NULL checks are reported with constraint type `NOT NULL` (keeping their raw `oracle_metadata.constraintType = "C"`, definition, column list and state) so the constraints tab shows them beside user-defined CHECK constraints. Named and unconfirmed CHECK constraints remain `CHECK`.
 
 ## Automated checks
 

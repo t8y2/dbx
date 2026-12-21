@@ -92,13 +92,19 @@ def acquisition_failure(output, timed_out=False):
     requests = re.findall(r"Could not (?:GET|HEAD) '([^']+)'", section)
     if timed_out and "* What went wrong:" not in output and not requests:
         return "transient"
-    if not requests or not all(public_maven_url(url) for url in requests):
+    # Gradle wraps a rate-limited parent POM fetch in a "Could not parse POM"
+    # diagnostic. Require the actual failed request as well as a public POM.
+    poms = re.findall(r"^\s*>\s*Could not parse POM (\S+)$", section, re.M)
+    resources = re.findall(r"Could not get resource '([^']+)'", section)
+    if not requests or not all(public_maven_url(url) for url in requests + poms + resources):
         return None
     network = re.compile(r"timed out|Connection (?:reset|refused)|UnknownHostException|"
                          r"Temporary failure|Name or service not known|Remote host terminated|"
                          r"Received status code (?:403|429|500|502|503|504)\b", re.I)
     context = re.compile(r"^(?:A problem occurred configuring |Could not resolve |"
-                         r"Could not get resource |Could not (?:GET|HEAD) '|"
+                         r"Repository (?:Gradle Central Plugin Repository|MavenRepo) is disabled due to earlier error below:$|"
+                         r"Could not get resource |Could not (?:GET|HEAD) '|Could not parse POM \S+$|"
+                         r"Could not download \S+ \([^)]+\)|"
                          r"There (?:is|are) \d+ more failure)")
     details = re.findall(r"^\s*>\s*(.+)$", section, re.M)
     if not details or any(not context.search(line) and not network.search(line) for line in details):
@@ -152,6 +158,12 @@ def acquire_and_run(project, scope, command, runner=run_process, sleep=time.slee
                 print(f"Gradle phase=acquire source={source} attempt={attempt + 1} budget=600s", flush=True)
                 code, output, timed_out = runner([*wrapper, "dbxCiAcquireDependencies"], project, env, 600)
                 if code == 0 and not timed_out:
+                    # CNB invokes Gradle tests separately after packaging. Gradle
+                    # caches artifacts by repository, so remember the mirror for this build.
+                    if scope == "jdbc" and env.get("CNB_BUILD_ID"):
+                        marker = project / "build" / "dbx-ci-mirror-build"
+                        marker.parent.mkdir(parents=True, exist_ok=True)
+                        marker.write_text(env["CNB_BUILD_ID"] if source == "backup" else "", encoding="utf-8")
                     env["DBX_CI_GRADLE_PHASE"] = "execute"
                     print(f"Gradle phase=execute source={source} offline=true attempts=1", flush=True)
                     code, _output, _timed_out = runner(command, project, env, None, capture=False)
@@ -174,17 +186,18 @@ def acquire_and_run(project, scope, command, runner=run_process, sleep=time.slee
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("project", choices=["agents", "jdbc"])
+    parser.add_argument("scope", choices=["agents", "jdbc", "jdbc-test"])
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("an original command is required after --")
-    project = ROOT / ("agents" if args.project == "agents" else "plugins/jdbc")
+    # The init script restricts "jdbc" to packaging dependencies. "jdbc-test" also needs the test classpaths.
+    project = ROOT / ("agents" if args.scope == "agents" else "plugins/jdbc")
     signal.signal(signal.SIGINT, cancel)
     signal.signal(signal.SIGTERM, cancel)
     try:
-        return acquire_and_run(project, args.project, command)
+        return acquire_and_run(project, args.scope, command)
     except Cancelled as error:
         print("Gradle cancelled; no acquisition retry", file=sys.stderr)
         return 128 + error.signum

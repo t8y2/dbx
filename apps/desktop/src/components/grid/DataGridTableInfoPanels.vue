@@ -4,10 +4,11 @@ import { KeyRound, Loader2, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import TablePartitionsPanel from "@/components/structure/TablePartitionsPanel.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
 import { formatObjectBrowserBytes, formatObjectBrowserCount } from "@/lib/table/objectBrowserRows";
-import type { ColumnInfo, ConstraintInfo, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TableInfoTab, TriggerInfo } from "@/types/database";
+import type { ColumnInfo, ConstraintInfo, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TableInfoTab, TriggerInfo } from "@/types/database";
 
 interface DataGridTableInfoPanelsProps {
   activeTab: TableInfoTab;
@@ -37,6 +38,9 @@ interface DataGridTableInfoPanelsProps {
   partitioning: PgTablePartitioning | null;
   partitionsLoading: boolean;
   partitionsError: string;
+  layout: DorisTableLayout | null;
+  layoutLoading: boolean;
+  layoutError: string;
   isProtectedMongoIndex: (index: IndexInfo) => boolean;
   formatColumnType: (dataType: string) => string;
 }
@@ -102,7 +106,7 @@ const overviewRows = computed(() => {
 </script>
 
 <template>
-  <div v-if="props.activeTab === 'columns'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-if="props.activeTab === 'columns'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.columnsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -180,7 +184,7 @@ const overviewRows = computed(() => {
     </table>
   </div>
 
-  <div v-else-if="props.activeTab === 'indexes'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'indexes'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.indexesLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -216,7 +220,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'foreignKeys'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'foreignKeys'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.foreignKeysLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -237,7 +241,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'triggers'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'triggers'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.triggersLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -258,7 +262,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'constraints'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'constraints'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.constraintsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -285,7 +289,7 @@ const overviewRows = computed(() => {
       </div>
     </div>
   </div>
-  <div v-else-if="props.activeTab === 'info'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'info'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.overviewLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -301,39 +305,5 @@ const overviewRows = computed(() => {
   </div>
 
   <TablePartitionsPanel v-else-if="props.activeTab === 'partitions'" :partitioning="props.partitioning" :loading="props.partitionsLoading" :error="props.partitionsError" :search-query="props.searchQuery" />
+  <DorisLayoutPanel v-else-if="props.activeTab === 'layout'" :layout="props.layout" :loading="props.layoutLoading" :error="props.layoutError" :search-query="props.searchQuery" />
 </template>
-
-<style scoped>
-/* Unified scrollbar look for the Table Info panel tabs (matches structure editor). */
-.table-info-scroller::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-.table-info-scroller::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.table-info-scroller::-webkit-scrollbar-thumb {
-  background: rgba(82, 82, 82, 0.3);
-  background: color-mix(in oklab, var(--foreground) 30%, transparent);
-  border: 3px solid transparent;
-  background-clip: padding-box;
-  border-radius: 999px;
-}
-
-.table-info-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(82, 82, 82, 0.48);
-  background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
-  background-clip: padding-box;
-}
-
-html.dbx-legacy-webview.dark .table-info-scroller::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.3);
-}
-
-html.dbx-legacy-webview.dark .table-info-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(212, 212, 216, 0.48);
-}
-</style>

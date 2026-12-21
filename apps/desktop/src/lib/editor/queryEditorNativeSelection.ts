@@ -1,6 +1,7 @@
 import type { EditorView, ViewPlugin, ViewUpdate } from "@codemirror/view";
 import { uiTuning } from "@/lib/app/uiTuning";
 import { appendDebugLog } from "@/lib/backend/debugLog";
+import { normalizeMultilineImeText, toMultilineImeEditorText } from "./queryEditorMultilineIme";
 
 /**
  * macOS 26/27 asks the web view to serialize the browser selection into an
@@ -316,7 +317,7 @@ interface NativeSelectionParkConfig {
   suppressWrites?: boolean;
   insideContent?: boolean;
   /**
-   * Restore the browser selection on the next frame instead of inside
+   * For long selections, restore on the next frame instead of inside
    * `release()`, and skip the restore when the browser selection is no longer
    * parked by then.
    *
@@ -414,7 +415,9 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
         if (live && isDisplacedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
       };
       if (restoreSelection) {
-        if (deferReleaseRestore) win.requestAnimationFrame(restore);
+        // WebKit can insert at the parked offset zero before the next frame.
+        // Only long selections need to avoid the cost of restoring on mouseup.
+        if (deferReleaseRestore && isLargeEditorSelection(currentView)) win.requestAnimationFrame(restore);
         else restore();
       }
       if (parkedOnce) {
@@ -560,6 +563,10 @@ export function keepNativeSelectionParkedDuringDrag(currentView: EditorView, opt
     shouldKeepParked: () => !currentView.state.selection.main.empty && (options.shouldKeepParked?.() ?? true),
     finalizeClipboardText: options.finalizeClipboardText ?? ((text: string) => text),
     suppressWrites: options.suppressEditorSelectionWrites ?? true,
+    // Keep the caret inside the editable during a drag. Chromium pulls a
+    // caret parked on the editor chrome back into the content and CodeMirror
+    // can mistake that move for a real selection change.
+    insideContent: true,
     // A gesture ends by dispatching a selection change, and that write is both
     // the correct one and the cheap one to land first. See `deferReleaseRestore`.
     deferReleaseRestore: true,
@@ -665,10 +672,11 @@ export function createQueryEditorNativeSelectionGuard(
           // WebKit snapshots the native target before beforeinput. Restoring
           // here is too late for dictation/emoji input without a keydown.
           const view = this.currentView;
-          const text = replacementText;
+          const text = normalizeMultilineImeText(replacementText);
+          const insertDoc = toMultilineImeEditorText(view.state, text);
           const selection = view.state.selection.main;
           const userEvent = event.inputType.startsWith("delete") ? "delete.selection" : "input.type";
-          const insert = () => view.state.update({ ...view.state.replaceSelection(text), scrollIntoView: true, userEvent });
+          const insert = () => view.state.update({ ...view.state.replaceSelection(insertDoc), scrollIntoView: true, userEvent });
           if (!view.state.facet(options.inputHandler).some((handler) => handler(view, selection.from, selection.to, text, insert))) view.dispatch(insert());
           return;
         }

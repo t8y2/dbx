@@ -119,6 +119,38 @@
   }
 }
 
+/* Shared workspace scrollbar: 4px resting pill inset inside a fixed 10px track
+ * that widens to the full 10px on thumb hover/active without reflowing layout,
+ * matching QueryEditor and DataGrid. */
+.dbx-workspace-scrollbar::-webkit-scrollbar {
+  width: var(--dbx-workspace-scrollbar-size);
+  height: var(--dbx-workspace-scrollbar-size);
+}
+
+.dbx-workspace-scrollbar::-webkit-scrollbar-track,
+.dbx-workspace-scrollbar::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.dbx-workspace-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--dbx-workspace-scrollbar-thumb);
+  background-clip: padding-box;
+  border: var(--dbx-workspace-scrollbar-inset) solid transparent;
+  border-radius: 999px;
+}
+
+.dbx-workspace-scrollbar::-webkit-scrollbar-thumb:hover,
+.dbx-workspace-scrollbar::-webkit-scrollbar-thumb:active {
+  background: var(--dbx-workspace-scrollbar-thumb-active);
+  border: 0 solid transparent;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .dbx-workspace-scrollbar {
+    scrollbar-width: thin;
+  }
+}
+
 /* Reka caches the content's computed z-index on its positioning wrapper.
  * Keep it above the live dialog stack through positioning and stack updates. */
 [data-dbx-floating-layer] {

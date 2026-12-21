@@ -1,7 +1,8 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { CompletionContext } from "@codemirror/autocomplete";
 import { syntaxParserRunning, syntaxTreeAvailable } from "@codemirror/language";
 import { type QueryCompletionOption } from "./useQueryEditorBatchSelection";
-import { type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { firstStatementStartingAfter, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, statementGutterStartIndexHasStartAt } from "@/lib/sql/executableStatementRangeCache";
 import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
 import { currentStatementFrameRangeTo } from "@/lib/sql/currentStatementFrame";
@@ -13,6 +14,7 @@ import { createStatementGutterMarkerDom } from "@/lib/editor/codemirrorStatement
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
+import { createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { elasticsearchLanguage } from "@/lib/elasticsearch/elasticsearchLanguage";
 import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec, supportsQueryEditorSqlLanguage } from "@/lib/editor/codemirrorSqlDialect";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
@@ -20,7 +22,8 @@ import { createSqlWindowTreeParser } from "@/lib/editor/codemirrorSqlWindowTree"
 import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { graphQueryLanguage, isGraphQueryDatabase } from "@/lib/graph/graphQueryLanguage";
 import { getGraphFunctionSignatureHelp } from "@/lib/graph/graphSignatureHelp";
-import { sqlSemanticTableNameSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import { sqlSemanticHighlightSpansForSyntaxTree } from "@/lib/editor/codemirrorSqlSemanticHighlight";
+import type { SqlSemanticHighlightSpan, SqlSemanticHighlightTokenKind } from "@/lib/sql/semantic/types";
 import { queryEditorCommentTokens, queryEditorLineCommentToken, queryEditorWordLanguageData } from "@/lib/editor/queryEditorLineComment";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { createShellLineCommentHighlight } from "@/lib/editor/codemirrorShellLineCommentHighlight";
@@ -328,7 +331,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       const cursor = currentState.selection.main.head;
       // Signature detection only scans backward from the cursor, so window the
       // text instead of materializing the whole document prefix on every
-      // keystroke — doc.toString() was O(document) per key on large scripts.
+      // keystroke. Flattening the text was O(document) per key on large scripts.
       const windowFrom = Math.max(0, cursor - SQL_SIGNATURE_HELP_WINDOW_CHARS);
       const source = currentState.doc.sliceString(windowFrom, cursor);
       return { cursor, source, truncatedPrefix: windowFrom > 0 };
@@ -493,6 +496,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });
+  const sqlFunctionHighlightPlugin = createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
 
   codeMirrorRuntime.parseSqlWindowTree = createSqlWindowTreeParser(langSql, {
     key: () => `${options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect}|${props.databaseType}|${sqlDriverProfile.value}`,
@@ -537,6 +541,27 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
 
   const refreshSqlSemanticHighlightEffect = StateEffect.define<null>();
 
+  const semanticHighlightMarks: Record<SqlSemanticHighlightTokenKind, ReturnType<typeof Decoration.mark>> = {
+    table: Decoration.mark({
+      class: "cm-sql-table-name",
+      attributes: {
+        "data-sql-token": "table",
+      },
+    }),
+    schema: Decoration.mark({
+      class: "cm-sql-schema-name",
+      attributes: {
+        "data-sql-token": "schema",
+      },
+    }),
+    alias: Decoration.mark({
+      class: "cm-sql-table-alias",
+      attributes: {
+        "data-sql-token": "alias",
+      },
+    }),
+  };
+
   codeMirrorRuntime.buildSqlSemanticHighlightExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType) || isGraphQueryDatabase(props.databaseType)) return [];
     return [
@@ -555,7 +580,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           private cachedWindows: Array<{
             from: number;
             to: number;
-            spans: Array<{ start: number; end: number }>;
+            spans: SqlSemanticHighlightSpan[];
           }> = [];
 
           constructor(private currentView: import("@codemirror/view").EditorView) {
@@ -602,7 +627,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             const doc = currentView.state.doc;
             if (this.cachedDoc !== doc || this.cachedDialectId !== dialectId || this.cachedDatabaseType !== props.databaseType) {
               this.cachedDoc = doc;
-              this.cachedSql = doc.toString();
+              this.cachedSql = sqlDocumentText(doc);
               this.cachedDialectId = dialectId;
               this.cachedDatabaseType = props.databaseType;
               this.cachedWindows = [];
@@ -613,7 +638,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             const windows: Array<{
               from: number;
               to: number;
-              spans: Array<{ start: number; end: number }>;
+              spans: SqlSemanticHighlightSpan[];
             }> = [];
             const pendingWindows: Array<{ from: number; to: number }> = [];
             const rangesToHighlight = shouldPrewarmFullDocument ? [{ from: 0, to: sql.length }] : currentView.visibleRanges;
@@ -654,9 +679,10 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
                 for (const window of pendingWindows) {
                   const windowSql = sql.slice(window.from, window.to);
                   const windowTree = parseWindowTree(windowSql);
-                  const spans = sqlSemanticTableNameSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
+                  const spans = sqlSemanticHighlightSpansForSyntaxTree(windowSql, { from: 0, to: windowSql.length }, windowTree, highlightOptions).map((span) => ({
                     start: span.start + window.from,
                     end: span.end + window.from,
+                    kind: span.kind,
                   }));
                   const entry = { ...window, spans };
                   this.cachedWindows.push(entry);
@@ -692,7 +718,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
                   for (const window of pendingWindows) {
                     const entry = {
                       ...window,
-                      spans: sqlSemanticTableNameSpansForSyntaxTree(sql, window, tree, highlightOptions),
+                      spans: sqlSemanticHighlightSpansForSyntaxTree(sql, window, tree, highlightOptions),
                     };
                     this.cachedWindows.push(entry);
                     windows.push(entry);
@@ -705,16 +731,9 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             }
 
             const allRanges = windows.flatMap((window) => window.spans);
-            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
+            const ranges = !shouldPrewarmFullDocument && allRanges.length > MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS ? allRanges.filter((span) => currentView.visibleRanges.some((visible) => span.end > visible.from && span.start < visible.to)).slice(0, MAX_SQL_SEMANTIC_HIGHLIGHT_SPANS) : allRanges;
             return Decoration.set(
-              ranges.map((range) =>
-                Decoration.mark({
-                  class: "cm-sql-table-name",
-                  attributes: {
-                    "data-sql-token": "table",
-                  },
-                }).range(range.start, range.end),
-              ),
+              ranges.map((range) => semanticHighlightMarks[range.kind].range(range.start, range.end)),
               true,
             );
           }
@@ -722,6 +741,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         { decorations: (value) => value.decorations },
       ),
       sqlSemanticHighlightTheme(EditorView),
+      sqlFunctionHighlightPlugin,
       shellLineCommentTheme(EditorView),
     ];
   };
@@ -740,7 +760,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           // repaints the exact frame once typing pauses.
           return { from: boundaries.frameRange.from, to: currentStatementFrameTo(view, { from: boundaries.frameRange.from, to: boundaries.frameRange.to, sql: "" }) };
         }
-        if (boundedAnalysisEnabled() && !boundaries.fresh) return null;
+        if (!boundaries.fresh) return null;
         let range = currentExecutableStatementRange(view);
         if (!range) {
           const cursorLine = view.state.doc.lineAt(cursorPos);
@@ -750,22 +770,14 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           // ultra-long comments splitting a statement).
           let mergedFrom = cursorLine.from;
           let mergedTo = cursorLine.from;
-          let changed = true;
-          while (changed) {
-            changed = false;
-            for (const cachedRange of cache.value.ranges) {
-              // Only merge ranges that overlap the cursor line or are adjacent
-              // to the current merged region
-              if (cachedRange.from <= mergedTo && cachedRange.to >= mergedFrom) {
-                const newFrom = Math.min(mergedFrom, cachedRange.from);
-                const newTo = Math.max(mergedTo, cachedRange.to);
-                if (newFrom !== mergedFrom || newTo !== mergedTo) {
-                  mergedFrom = newFrom;
-                  mergedTo = newTo;
-                  changed = true;
-                }
-              }
-            }
+          const ranges = cache.value.ranges;
+          const next = firstStatementStartingAfter(ranges, cursorLine.from);
+          for (let i = next - 1; i >= 0 && ranges[i].to >= mergedFrom; i--) {
+            mergedFrom = ranges[i].from;
+            mergedTo = Math.max(mergedTo, ranges[i].to);
+          }
+          for (let i = next; i < ranges.length && ranges[i].from <= mergedTo; i++) {
+            mergedTo = Math.max(mergedTo, ranges[i].to);
           }
           if (mergedTo > mergedFrom) {
             range = { from: mergedFrom, to: mergedTo, sql: view.state.doc.sliceString(mergedFrom, mergedTo) };

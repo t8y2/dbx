@@ -141,6 +141,27 @@ mod data_grid_extractor_openapi_tests {
     }
 }
 
+// On desktop the GTK shutdown callback waits for the server while WebKit
+// still owns its SSE subscriptions. End those streams on SIGTERM so graceful
+// shutdown can drain normal requests and run database cleanup immediately.
+async fn close_desktop_event_streams(
+    axum::extract::State(shutdown): axum::extract::State<tokio_util::sync::CancellationToken>,
+    response: Response,
+) -> Response {
+    use futures::StreamExt;
+
+    let is_sse = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    if !is_sse {
+        return response;
+    }
+    response.map(|body| axum::body::Body::from_stream(body.into_data_stream().take_until(shutdown.cancelled_owned())))
+}
+
 fn web_compression_predicate() -> impl Predicate {
     // XLSX exports are already compressed ZIP archives, so gzip would only add CPU overhead.
     DefaultPredicate::new().and(NotForContentType::const_new(XLSX_CONTENT_TYPE))
@@ -459,6 +480,7 @@ fn add_mq_routes(router: Router<Arc<WebState>>) -> Router<Arc<WebState>> {
         .route("/mq/topics/delete", post(routes::mq::delete_topic))
         .route("/mq/topics/update-partitions", post(routes::mq::update_partitions))
         .route("/mq/topics/stats", post(routes::mq::get_topic_stats))
+        .route("/mq/topics/message-counts", post(routes::mq::get_topic_message_counts))
         .route("/mq/topics/internal-stats", post(routes::mq::get_topic_internal_stats))
         .route("/mq/topics/route", post(routes::mq::get_topic_route))
         .route("/mq/topics/alter-config", post(routes::mq::alter_topic_config))
@@ -652,6 +674,7 @@ async fn serve() -> Result<(), String> {
         password_viewer_enabled,
         password_hash: RwLock::new(password_hash),
         sessions: RwLock::new(HashSet::new()),
+        manual_transactions: Default::default(),
         sse_channels: RwLock::new(HashMap::new()),
         transfer_progress_channels: RwLock::new(HashMap::new()),
         table_import_channels: RwLock::new(HashMap::new()),
@@ -703,9 +726,11 @@ async fn serve() -> Result<(), String> {
         // Connection
         .route("/connection/test", post(routes::connection::test_connection))
         .route("/connection/test-info", post(routes::connection::test_connection_with_info))
+        .route("/connection/change-expired-password", post(routes::connection::change_expired_password))
         .route("/connection/parameters", post(routes::connection::connection_parameters))
         .route("/connection/test-ssh-tunnel", post(routes::connection::test_ssh_tunnel))
         .route("/connection/connect", post(routes::connection::connect_db))
+        .route("/connection/connect-info", post(routes::connection::connect_db_with_info))
         .route("/connection/database-info", post(routes::connection::connected_database_info))
         .route("/connection/database-info/save", post(routes::connection::save_connection_database_info))
         .route("/connection/write-unlock", post(routes::connection::unlock_connection_writes))
@@ -717,6 +742,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/is-open", post(routes::connection::connection_is_open))
         .route("/connection/liveness-events", get(routes::connection::connection_liveness_events))
         .route("/connection/idle-closed-events", get(routes::connection::connection_idle_closed_events))
+        .route("/events", get(routes::events::app_events))
         .route("/connection/prewarm", post(routes::connection::prewarm_connection))
         .route("/connection/session-credential-status", post(routes::connection::session_credential_status))
         .route("/connection/forget-session-credential", post(routes::connection::forget_session_credential))
@@ -729,6 +755,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/save", post(routes::connection::save_connections))
         .route("/connection/list", get(routes::connection::load_connections))
         .route("/connection/mcp/add", post(routes::connection::mcp_add_connection))
+        .route("/connection/mcp/update", post(routes::connection::mcp_update_connection))
         .route("/connection/mcp/duplicate", post(routes::connection::mcp_duplicate_connection))
         .route("/connection/mcp/remove", post(routes::connection::mcp_remove_connection))
         .route(
@@ -863,6 +890,7 @@ async fn serve() -> Result<(), String> {
             get(routes::schema::get_oracle_type_management_snapshot)
                 .post(routes::schema::read_oracle_type_management_snapshot),
         )
+        .route("/schema/table-metadata-batch", post(routes::schema::get_table_metadata_batch))
         .route("/schema/columns", get(routes::schema::list_columns))
         .route("/plugin/table-metadata", post(routes::schema::get_plugin_table_metadata))
         .route("/schema/all-columns", get(routes::schema::get_all_columns))
@@ -877,6 +905,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/partitions", get(routes::schema::list_partitions))
         .route("/schema/table-partition-status", get(routes::schema::get_table_partition_status))
         .route("/schema/table-partitioning", get(routes::schema::get_table_partitioning))
+        .route("/schema/doris-partitions", get(routes::schema::list_doris_partitions))
         .route("/schema/invalid-indexes", get(routes::schema::list_invalid_indexes))
         .route("/schema/subpartitions", get(routes::schema::list_subpartitions))
         .route("/schema/functions", get(routes::schema::list_functions))
@@ -928,6 +957,8 @@ async fn serve() -> Result<(), String> {
         .route("/query/execute-in-transaction", post(routes::query::execute_in_transaction))
         .route("/query/execute-script-2pc", post(routes::query::execute_script_with_2pc))
         .route("/query/analyze-sql-references", post(routes::query::analyze_sql_references))
+        .route("/query/analyze-sql-syntax", post(routes::query::analyze_sql_syntax))
+        .route("/query/analyze-sql-editor", post(routes::query::analyze_sql_editor))
         .route("/query/find-statement-at-cursor", post(routes::query::find_statement_at_cursor))
         .route("/query/prepare-pagination-plan", post(routes::query::prepare_query_pagination_execution_plan))
         .route("/query/build-sorted-sql", post(routes::query::build_sorted_query_sql))
@@ -971,6 +1002,7 @@ async fn serve() -> Result<(), String> {
             "/query/build-executable-object-source-statements",
             post(routes::query::build_executable_object_source_statements),
         )
+        .route("/query/build-new-object-source-statements", post(routes::query::build_new_object_source_statements))
         .route(
             "/query/validate-oracle-executable-object-source",
             post(routes::query::validate_oracle_executable_object_source),
@@ -1641,7 +1673,19 @@ async fn serve() -> Result<(), String> {
     let api =
         api.route("/query/build-duckdb-attach-database-sql", post(routes::query::build_duckdb_attach_database_sql));
 
-    let api = add_mq_routes(api)
+    let server_shutdown = tokio_util::sync::CancellationToken::new();
+    let api = add_mq_routes(api);
+    let api = if !password_disabled
+        && !demo_mode
+        && std::env::var("DBX_KYLIN_DESKTOP").as_deref() == Ok("1")
+        && std::env::var("DBX_BIND_ADDR").as_deref() == Ok("127.0.0.1")
+    {
+        api.merge(routes::desktop_transactions::router())
+            .layer(middleware::map_response_with_state(server_shutdown.clone(), close_desktop_event_streams))
+    } else {
+        api
+    };
+    let api = api
         .layer(middleware::from_fn_with_state(web_state.clone(), migration_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), demo::demo_mode_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), auth::auth_middleware))
@@ -1723,7 +1767,6 @@ async fn serve() -> Result<(), String> {
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("Failed to bind address");
     let shutdown_state = web_state.app.clone();
-    let server_shutdown = tokio_util::sync::CancellationToken::new();
     let server_shutdown_trigger = server_shutdown.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -1814,6 +1857,29 @@ mod tests {
     use axum::routing::{get, post};
     use axum::Router;
     use tower_http::compression::predicate::Predicate;
+
+    #[tokio::test]
+    async fn desktop_shutdown_ends_idle_event_streams_but_drains_regular_responses() {
+        use futures::{stream, StreamExt};
+        let stop = tokio_util::sync::CancellationToken::new();
+        let events = stream::iter([Ok::<_, std::convert::Infallible>("data: ready\n\n")]).chain(stream::pending());
+        let response = Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream; charset=utf-8")
+            .body(Body::from_stream(events))
+            .unwrap();
+        let mut events = super::close_desktop_event_streams(axum::extract::State(stop.clone()), response)
+            .await
+            .into_body()
+            .into_data_stream();
+        assert_eq!(events.next().await.unwrap().unwrap(), "data: ready\n\n");
+        assert!(futures::poll!(events.next()).is_pending());
+        stop.cancel();
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), events.next()).await.unwrap().is_none());
+
+        let response =
+            super::close_desktop_event_streams(axum::extract::State(stop), Response::new(Body::from("saved"))).await;
+        assert_eq!(axum::body::to_bytes(response.into_body(), 128).await.unwrap(), "saved");
+    }
 
     #[tokio::test]
     async fn migration_http_gate_blocks_business_until_ready_but_allows_cleanup_handler() {

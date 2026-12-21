@@ -1,5 +1,6 @@
 import type { EditorState } from "@codemirror/state";
 import { expandToSqlStatementWindow, type TextRange } from "@/lib/sql/insertValueHints";
+import { hasExplicitMyBatisParameterSyntax, type SqlBracedParameterOptions } from "@/lib/sql/sqlBracedParameter";
 
 type EditorStatementWindowResolver = (state: EditorState, cursor: number) => TextRange | null;
 
@@ -18,11 +19,11 @@ export function isEditorStatePlausibleFor(state: EditorState, sql: string): bool
   return state.doc.length === sql.length;
 }
 
-export function resolveSqlStatementWindow(sql: string, cursor: number, editorState: EditorState | undefined, dialectId: string): TextRange {
+export function resolveSqlStatementWindow(sql: string, cursor: number, editorState: EditorState | undefined, dialectId: string, parameterOptions?: SqlBracedParameterOptions): TextRange {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
   if (editorState && editorStatementWindowResolver && isEditorStatePlausibleFor(editorState, sql)) {
     const window = editorStatementWindowResolver(editorState, safeCursor);
     if (window) return window;
   }
-  return expandToSqlStatementWindow(sql, safeCursor, safeCursor, dialectId);
+  return expandToSqlStatementWindow(sql, safeCursor, safeCursor, dialectId, hasExplicitMyBatisParameterSyntax(parameterOptions));
 }

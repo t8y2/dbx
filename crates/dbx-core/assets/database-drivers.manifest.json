@@ -290,6 +290,20 @@
           "label": "DuckDB",
           "storeVisible": true,
           "storeOrder": 43
+        },
+        {
+          "key": "duckdb-2",
+          "label": "DuckDB 2.0.1 (Preview)",
+          "storeVisible": true,
+          "storeOrder": 57
+        }
+      ],
+      "driverProfiles": [
+        {
+          "profile": "duckdb-2",
+          "agentKey": "duckdb-2",
+          "label": "DuckDB 2.0.1 (Preview)",
+          "storeVisible": false
         }
       ],
       "singleConnectionPool": true,
@@ -2795,7 +2809,7 @@
         "schemaAware": true,
         "treeSchema": true
       },
-      "supportLevel": "browse",
+      "supportLevel": "operate",
       "capabilities": {
         "queryExecution": true,
         "metadataBrowse": true,
@@ -2805,7 +2819,7 @@
         "diagram": false,
         "tableDataEdit": true,
         "tableStructureEdit": true,
-        "tableImport": false,
+        "tableImport": true,
         "dataTransfer": false,
         "sqlFileExecution": true,
         "databaseCreate": false,

@@ -4,8 +4,8 @@ import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { chunkLegacyLargeValueRequests, fetchLegacyLargeValueRequestChunk, legacyLargeValueRowPredicate, resolveCapturedLegacyLargeValueCells, type LegacyLargeValueContext } from "@/lib/dataGrid/legacyLargeValueExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
-import { postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { DBX_ROWID_COLUMN, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
@@ -399,14 +399,24 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
           tableDataPreview: true,
           timeoutSecs: queryTimeoutSecsForConnection(connection, options.globalQueryTimeoutSecs.value),
         });
-      results = await executePreview(sql);
+      try {
+        results = await executePreview(sql);
+      } catch (error) {
+        const errorText = error instanceof Error ? error.message : String(error);
+        if (!sql.includes(DBX_ROWID_COLUMN) || !isPostgresTupleLocatorRejection(errorText)) throw error;
+        const fallbackResults = await executePreview(await buildPreviewSql(false));
+        if (!shouldKeepRowIdLocatorDisabled(fallbackResults[0])) throw error;
+        if (options.connectionId.value) markRowIdLocatorUnsupportedForError(options.connectionId.value, locatorTableKey, errorText);
+        results = fallbackResults;
+      }
       // Engines that reject the tuple locator (PolarDB column-store tables,
-      // #15865) fail this preview outright; retry once without it, mirroring
-      // the grid's main load fallback, and remember the table on success.
+      // #15865; Hologres, #15066) fail this preview outright; retry once without
+      // it, mirroring the grid's main load fallback, and remember the failure.
       if (shouldRetryWithoutRowIdLocator(sql, results[0])) {
+        const failedPreviewResult = results[0];
         const fallbackResults = await executePreview(await buildPreviewSql(false));
         if (shouldKeepRowIdLocatorDisabled(fallbackResults[0]) && options.connectionId.value) {
-          markRowIdLocatorUnsupported(options.connectionId.value, locatorTableKey);
+          markRowIdLocatorUnsupportedForError(options.connectionId.value, locatorTableKey, queryResultErrorText(failedPreviewResult));
           results = fallbackResults;
         }
       }

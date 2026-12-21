@@ -584,6 +584,14 @@ pub async fn prepare_oracle_type_evolution(
 }
 
 #[tauri::command]
+pub async fn get_table_metadata_batch(
+    state: State<'_, Arc<AppState>>,
+    request: dbx_core::schema::metadata_batch::Request,
+) -> Result<Vec<dbx_core::schema::metadata_batch::Metadata>, String> {
+    dbx_core::schema::metadata_batch::load(&state, request).await
+}
+
+#[tauri::command]
 pub async fn get_columns(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -844,6 +852,19 @@ pub async fn get_table_partitioning(
     table: String,
 ) -> Result<dbx_core::db::PgTablePartitioning, String> {
     dbx_core::schema::get_table_partitioning_core(&state, &connection_id, &database, &schema, &table).await
+}
+
+#[tauri::command]
+pub async fn list_doris_partitions(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    schema: String,
+    table: String,
+    catalog: Option<String>,
+) -> Result<dbx_core::db::DorisPartitionsResult, String> {
+    dbx_core::schema::list_doris_partitions_core(&state, &connection_id, &database, &schema, &table, catalog.as_deref())
+        .await
 }
 
 #[tauri::command]

@@ -12,8 +12,12 @@ export interface SqlExecutionSnapshot {
   cursorPos: number;
   selectionFrom: number;
   selectionTo: number;
+  /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
+  disjointSelection?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
+  /** This run must not be stopped by the client-side query deadline. */
+  noClientTimeout?: boolean;
 }
 
 export type SqlExecutionOverride = string | SqlExecutionSnapshot;
@@ -43,6 +47,15 @@ export interface SqlExecutionChoiceRequest {
   candidates: SqlExecutionCandidate[];
 }
 
+/**
+ * Deadline override a snapshot asks for. `noClientTimeout` maps to `0`, which
+ * the query store reads as "no client-side deadline for this run"; every other
+ * run keeps the configured deadline.
+ */
+export function executionDeadlineOverride(override?: SqlExecutionOverride): number | undefined {
+  return isSqlExecutionSnapshot(override) && override.noClientTimeout === true ? 0 : undefined;
+}
+
 export function isSqlExecutionSnapshot(value: SqlExecutionOverride | undefined): value is SqlExecutionSnapshot {
   return typeof value === "object" && value !== null && typeof value.fullSql === "string" && typeof value.selectedSql === "string" && typeof value.cursorPos === "number" && typeof value.selectionFrom === "number" && typeof value.selectionTo === "number";
 }
@@ -62,6 +75,35 @@ export function executionCandidateForMode(candidates: SqlExecutionCandidate[], m
   const candidate = candidates.find((item) => item.supportedKinds.includes("all"));
   if (candidate || !options.executeAllOnBlankLine) return candidate ?? null;
   return null;
+}
+
+export interface SqlSelectionRange {
+  from: number;
+  to: number;
+}
+
+export interface SqlSelectionExecution {
+  sql: string;
+  from: number;
+  to: number;
+  disjointSelection?: true;
+}
+
+/**
+ * SQL a manual selection submits, or null when only carets are present.
+ * Ranges arrive in document order; disjoint ranges are joined with a newline so
+ * the statements still share one session (for example MySQL `SET @var`), the
+ * multi-range semantics established for #16633.
+ */
+export function resolveSelectionExecutionSql(fullSql: string, ranges: ReadonlyArray<SqlSelectionRange>): SqlSelectionExecution | null {
+  const selected = ranges.filter((range) => range.to > range.from);
+  if (selected.length === 0) return null;
+  return {
+    sql: selected.map((range) => fullSql.slice(range.from, range.to)).join("\n"),
+    from: selected[0]!.from,
+    to: selected[selected.length - 1]!.to,
+    ...(selected.length > 1 ? { disjointSelection: true as const } : {}),
+  };
 }
 
 export function resolveExecutableSql(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number }): string {

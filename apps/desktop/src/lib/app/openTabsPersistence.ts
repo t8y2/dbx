@@ -200,6 +200,25 @@ function restoredTabUiState(tab: SavedOpenTab): QueryTab["uiState"] {
   return Object.keys(restored).length > 0 ? restored : undefined;
 }
 
+function serializeDdlViewer(viewer: NonNullable<QueryTab["ddlViewer"]>): NonNullable<QueryTab["ddlViewer"]> {
+  // Omit the raw/formatted runtime caches from open-tabs.json so huge DDLs are not duplicated on disk.
+  const { originalSource: _originalSource, formattedSource: _formattedSource, ...persisted } = viewer;
+  return {
+    ...persisted,
+    ...(persisted.preferences ? { preferences: { ...persisted.preferences } } : {}),
+  };
+}
+
+function restoreDdlViewer(viewer: QueryTab["ddlViewer"]): QueryTab["ddlViewer"] {
+  if (!viewer) return undefined;
+  const { originalSource: _originalSource, formattedSource: _formattedSource, displayMode, ...rest } = viewer;
+  return {
+    ...rest,
+    ...(displayMode === "formatted" || displayMode === "original" ? { displayMode } : {}),
+    ...(rest.preferences ? { preferences: { ...rest.preferences } } : {}),
+  };
+}
+
 function truncateForPersistence(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   return value.length > MAX_PERSISTED_TAB_SQL_CHARS ? value.slice(0, MAX_PERSISTED_TAB_SQL_CHARS) : value;
@@ -283,7 +302,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.typeManagementDraft ? { typeManagementDraft: JSON.parse(JSON.stringify(tab.typeManagementDraft)) } : {}),
       ...(tab.objectDetails ? { objectDetails: { ...tab.objectDetails } } : {}),
       ...(tab.sourceView ? { sourceView: true } : {}),
-      ...(tab.ddlViewer ? { ddlViewer: { ...tab.ddlViewer } } : {}),
+      ...(tab.ddlViewer ? { ddlViewer: serializeDdlViewer(tab.ddlViewer) } : {}),
       ...(tab.tableComment !== undefined ? { tableComment: tab.tableComment } : {}),
       tableMeta: tab.tableMeta,
       ...(tab.mongoEditTarget !== undefined ? { mongoEditTarget: tab.mongoEditTarget } : {}),
@@ -378,6 +397,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         // sourceLoad 是纯运行期态（serializeOpenTabs 不落盘）。这里显式清空，
         // 让「恢复后的 tab 不会停在加载中」成为不变量，而不是依赖白名单的副作用。
         sourceLoad: undefined,
+        ddlViewer: restoreDdlViewer(tab.ddlViewer),
         typeManagementDraft: mode === "query" ? restoreOracleTypeManagementDraft(tab.typeManagementDraft) : undefined,
         typeSourceEditing: false,
         executingResultRunId: undefined,

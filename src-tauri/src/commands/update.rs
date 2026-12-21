@@ -470,7 +470,6 @@ impl UpdateDownloadSource {
         };
         // Version checks use the CDN manifest even when the package is
         // downloaded from CNB. CNB is reserved for the actual asset request.
-        let _ = self;
         Ok(official)
     }
 

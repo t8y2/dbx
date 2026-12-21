@@ -1495,6 +1495,8 @@ export default {
     locateActiveTab: "Locate in sidebar",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL replacement script",
+    mysqlReplacementInvalidSource: "Use one CREATE definition for the current MySQL routine.",
     openDefaultQuery: "Open Default Query",
     saveToLibrary: "Save to SQL Library",
     saveToFile: "Save Locally",

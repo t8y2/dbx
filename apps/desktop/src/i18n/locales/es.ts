@@ -1288,6 +1288,8 @@ export default withEnglishFallback({
     searchAllDatabases: "Buscar en todas las bases de datos",
   },
   savedSql: {
+    mysqlReplacementScript: "Script de reemplazo para MySQL",
+    mysqlReplacementInvalidSource: "Usa una única definición CREATE de la rutina MySQL actual.",
     openDefaultQuery: "Abrir consulta predeterminada",
     saveToLibrary: "Guardar en biblioteca SQL",
     saveToFile: "Guardar localmente",

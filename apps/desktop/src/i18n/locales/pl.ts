@@ -840,6 +840,8 @@ export default withEnglishFallback({
     locateActiveTab: "Znajdź na pasku bocznym",
   },
   savedSql: {
+    mysqlReplacementScript: "Skrypt zastąpienia MySQL",
+    mysqlReplacementInvalidSource: "Użyj jednej definicji CREATE dla bieżącej procedury lub funkcji MySQL.",
     saveToLibrary: "Zapisz w bibliotece SQL",
     saveToFile: "Zapisz lokalnie",
     saveTo: "Zapisz w...",

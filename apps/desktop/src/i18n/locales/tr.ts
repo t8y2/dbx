@@ -582,6 +582,8 @@ export default withEnglishFallback({
     locateActiveTab: "Kenar çubuğunda bul",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL değiştirme betiği",
+    mysqlReplacementInvalidSource: "Geçerli MySQL yordamı için tek bir CREATE tanımı kullanın.",
     openDefaultQuery: "Varsayılan sorguyu aç",
     saveToLibrary: "SQL Kitaplığına Kaydet",
     saveToFile: "Yerel Olarak Kaydet",

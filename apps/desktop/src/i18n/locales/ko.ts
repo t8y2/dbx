@@ -1286,6 +1286,8 @@ export default withEnglishFallback({
     searchAllDatabases: "모든 데이터베이스 검색",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL 교체 스크립트",
+    mysqlReplacementInvalidSource: "현재 MySQL 루틴에 대한 CREATE 정의 하나를 사용하세요.",
     openDefaultQuery: "기본 쿼리 열기",
     saveToLibrary: "SQL 라이브러리에 저장",
     saveToFile: "로컬에 저장",

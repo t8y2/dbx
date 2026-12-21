@@ -1265,6 +1265,8 @@ export default withEnglishFallback({
     locateActiveTab: "在側邊欄中定位",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL 取代指令碼",
+    mysqlReplacementInvalidSource: "請保留目前 MySQL 預存程序或函式的一條 CREATE 定義。",
     openDefaultQuery: "開啟預設查詢",
     saveToLibrary: "儲存到 SQL 庫",
     saveToFile: "儲存到本機",

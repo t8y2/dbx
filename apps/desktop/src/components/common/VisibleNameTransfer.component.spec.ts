@@ -90,3 +90,61 @@ it("stages checked search results before moving them and preserves the existing 
     host.remove();
   }
 });
+
+it("discards staged checks when parent changes remove or move an object", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const names = shallowRef(["orders", "mysql"]);
+  const selection = shallowRef(new Set(["mysql"]));
+  const patternMatches = shallowRef(new Set<string>());
+  const app = createApp({
+    render: () =>
+      h(VisibleNameTransfer, {
+        names: names.value,
+        searchHint: "% wildcard",
+        patternMatches: patternMatches.value,
+        modelValue: selection.value,
+        "onUpdate:modelValue": (value) => (selection.value = value),
+      }),
+  });
+  app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
+  app.mount(host);
+  const checkbox = (name: string) => host.querySelector<HTMLInputElement>(`[data-visible-transfer-row="${name}"] input`)!;
+  const arrow = (side: string) => host.querySelector<HTMLButtonElement>(`[data-visible-transfer-move="${side}"]`)!;
+  try {
+    checkbox("mysql").click();
+    checkbox("orders").click();
+    await nextTick();
+    expect(arrow("selected").disabled).toBe(false);
+
+    // The system-object toggle updates the names and the saved selection together.
+    names.value = ["orders"];
+    selection.value = new Set();
+    await nextTick();
+    names.value = ["orders", "mysql"];
+    await nextTick();
+    expect(checkbox("orders").checked).toBe(true);
+    checkbox("orders").click();
+    checkbox("mysql").click();
+    await nextTick();
+    arrow("available").click();
+    await nextTick();
+    expect(selection.value.has("mysql")).toBe(true);
+    expect(checkbox("mysql").checked).toBe(false);
+    expect(arrow("selected").disabled).toBe(true);
+
+    checkbox("mysql").click();
+    await nextTick();
+    patternMatches.value = new Set(["mysql"]);
+    selection.value = new Set();
+    await nextTick();
+    expect(checkbox("mysql").disabled).toBe(true);
+    selection.value = new Set(["mysql"]);
+    await nextTick();
+    expect(checkbox("mysql").checked).toBe(false);
+    expect(arrow("selected").disabled).toBe(true);
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});

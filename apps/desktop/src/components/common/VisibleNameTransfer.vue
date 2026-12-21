@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive } from "vue";
+import { computed, reactive, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { ArrowLeft, ArrowRight, Asterisk, Search } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -36,6 +36,17 @@ const checkedResults = computed(() => ({
   available: movable.value.available.filter((name) => checked.available.has(name)),
   selected: movable.value.selected.filter((name) => checked.selected.has(name)),
 }));
+
+// Prune against the unfiltered panes so typing a search does not drop staged checks.
+watch(bySide, (panes) => {
+  for (const side of sides) {
+    if (!checked[side].size) continue;
+    const names = new Set(panes[side]);
+    for (const name of checked[side]) {
+      if (!names.has(name) || (side === "selected" && !selection.value.has(name))) checked[side].delete(name);
+    }
+  }
+});
 
 function allResultsChecked(side: Side): boolean {
   return movable.value[side].length > 0 && checkedResults.value[side].length === movable.value[side].length;

@@ -13334,6 +13334,11 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     return;
   }
   if (isTransposeMode.value) {
+    if (transposeCanBrowseSingleRecord.value && !editingCell.value && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      transposeNav(event.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
     if (event.key === "ArrowUp" && moveSelectedCell(0, -1, event.shiftKey)) {
       event.preventDefault();
       return;
@@ -13910,6 +13915,11 @@ const transposeScopeRecordIndexes = computed(() => {
   return selectedRowIdsAsDisplayIndexes(transposeSelectedRowIds.value).sort((a, b) => a - b);
 });
 const transposeActivePosition = computed(() => transposeScopeRecordIndexes.value.indexOf(transposeRowIndex.value ?? -1));
+const transposeCanBrowseSingleRecord = computed(() => !multiRowTranspose.value && transposeSelectedRowIds.value?.size === 1);
+const transposeNavigation = computed(() => {
+  if (transposeCanBrowseSingleRecord.value) return { index: transposeScopeRecordIndexes.value[0] ?? -1, count: displayRowCount.value };
+  return { index: transposeActivePosition.value, count: transposeScopeRecordIndexes.value.length };
+});
 
 watch(transposeScopeRecordIndexes, (indexes) => {
   if (!showTranspose.value) return;
@@ -14359,8 +14369,22 @@ function moveTransposeRecordSelection(delta: number): boolean {
   return true;
 }
 
-function transposeNav(delta: number) {
-  moveTransposeRecordSelection(delta);
+function transposeNav(delta: DataGridDetailNavigationDelta) {
+  if (!transposeCanBrowseSingleRecord.value) {
+    moveTransposeRecordSelection(delta);
+    return;
+  }
+
+  const { index, count } = transposeNavigation.value;
+  const next = adjacentDataGridDetailIndex(index, delta, count);
+  const row = next === null ? undefined : displayItemAt(next);
+  if (next === null || !row) return;
+
+  // Move the selection with the visible record so row actions cannot target a hidden record.
+  transposeSelectedRowIds.value = new Set([row.id]);
+  transposeRowIndex.value = next;
+  invalidateContextMenuTarget();
+  selectRow(next);
 }
 
 watch(isTransposeMode, (active) => {
@@ -17707,10 +17731,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 >
                   <TableProperties class="w-3 h-3" />
                 </Button>
-                <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="transposeActivePosition <= 0" @click="transposeNav(-1)">
+                <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="transposeNavigation.index <= 0" @click="transposeNav(-1)">
                   <ChevronLeft class="w-3 h-3" />
                 </Button>
-                <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="transposeActivePosition >= transposeScopeRecordIndexes.length - 1" @click="transposeNav(1)">
+                <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="transposeNavigation.index < 0 || transposeNavigation.index >= transposeNavigation.count - 1" @click="transposeNav(1)">
                   <ChevronRight class="w-3 h-3" />
                 </Button>
                 <Button variant="ghost" size="icon" class="h-5 w-5" @click="closeTranspose">

@@ -3607,7 +3607,7 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
     queryStore.openDatabaseJobAdmin(node.connectionId, node.schema && currentDatabaseType() !== "dameng" ? { kind: "scheduler", owner: node.schema, name: node.objectName || node.label } : undefined);
     return;
   }
-  if (!node.connectionId || !node.database) return;
+  if (!hasNodeDatabaseContext(node)) return;
   if (viewPackageBody && (node.type !== "package" || node.xuguPackageBodyAvailable !== true || currentDatabaseType() !== "xugu")) return;
   const sourceNode: TreeNode = viewPackageBody ? { ...node, type: "package-body" } : node;
   // TYPE/TYPE_BODY source is available for Oracle-family databases and Xugu;
@@ -3644,7 +3644,7 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
 
 function openProcedureExecution() {
   const node = activeNode.value;
-  if (node.type !== "procedure" || !node.connectionId || !node.database) return;
+  if (node.type !== "procedure" || !hasNodeDatabaseContext(node)) return;
   emit("open-procedure", node);
 }
 

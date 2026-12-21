@@ -2909,14 +2909,14 @@ function clearSidebarTableNameFilters() {
 
 function openSidebarProcedureSql(sql: string) {
   const target = sidebarProcedureTarget.value;
-  if (!target?.connectionId || !target.database || !sql) return;
+  if (!target?.connectionId || !hasTreeNodeDatabaseContext(target) || !sql) return;
   const tabId = queryStore.createTab(target.connectionId, target.database, `Execute - ${target.label}`, "query", target.schema, undefined, target.catalog);
   queryStore.updateSql(tabId, sql);
 }
 
 async function executeSidebarProcedureSql(sql: string) {
   const target = sidebarProcedureTarget.value;
-  if (!target?.connectionId || !target.database || !sql) return;
+  if (!target?.connectionId || !hasTreeNodeDatabaseContext(target) || !sql) return;
   const tabId = queryStore.createTab(target.connectionId, target.database, `Execute - ${target.label}`, "query", target.schema, undefined, target.catalog);
   queryStore.updateSql(tabId, sql);
   await queryStore.executeTabSql(tabId, sql);
@@ -3844,7 +3844,7 @@ defineExpose({
     />
 
     <SidebarProcedureExecutionDialog
-      v-if="sidebarProcedureTarget?.connectionId && sidebarProcedureTarget.database"
+      v-if="sidebarProcedureTarget?.connectionId && hasTreeNodeDatabaseContext(sidebarProcedureTarget)"
       v-model:open="sidebarProcedureOpen"
       :connection-id="sidebarProcedureTarget.connectionId"
       :database="sidebarProcedureTarget.database"

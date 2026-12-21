@@ -10750,6 +10750,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
     duplicateTabTitleModeNone: "Tidak dibedakan",
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
+    sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
+    sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

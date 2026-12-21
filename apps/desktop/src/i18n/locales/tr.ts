@@ -9813,6 +9813,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "NULL olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Ayrım yok",
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
+    sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
+    sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

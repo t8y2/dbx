@@ -2956,6 +2956,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomes das colunas no eixo X",
   },
   grid: {
+    formatterEnumMapping: "Mapeamento de valores",
+    formatterEnumMappingInvalid: "Insira um objeto JSON com rótulos de texto não vazios.",
     duplicateColumnTitle: "Nomes de coluna duplicados",
     duplicateColumnDisplay: "Apenas os cabeçalhos mudaram",
     duplicateColumnHint: "O nome da coluna “{name}” está duplicado. Use AS para atribuir um alias exclusivo.",

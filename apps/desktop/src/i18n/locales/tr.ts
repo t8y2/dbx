@@ -2026,6 +2026,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "X ekseninde sütun adları",
   },
   grid: {
+    formatterEnumMapping: "Değer eşleme",
+    formatterEnumMappingInvalid: "Etiketleri boş olmayan metinlerden oluşan bir JSON nesnesi girin.",
     duplicateColumnTitle: "Yinelenen sütun adları",
     duplicateColumnDisplay: "Yalnızca başlıklar değişti",
     duplicateColumnHint: "“{name}” sütun adı yineleniyor. AS ile benzersiz bir takma ad verin.",

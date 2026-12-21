@@ -3178,6 +3178,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {
+    formatterEnumMapping: "枚举映射",
+    formatterEnumMappingInvalid: "请输入 JSON 对象，标签须为非空文本。",
     duplicateColumnTitle: "结果列重名",
     duplicateColumnDisplay: "仅调整表头显示",
     duplicateColumnHint: "结果列名“{name}”重复，建议用 AS 指定不同的别名。",

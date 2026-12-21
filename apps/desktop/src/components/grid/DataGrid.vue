@@ -6857,6 +6857,8 @@ const {
   formatterMaskSuffix,
   formatterNumberGrouping,
   formatterNumberDecimalPlaces,
+  formatterEnumMappingJson,
+  formatterEnumMappingDraft,
   formatterCustomId,
   formatterCustomName,
   formatterCustomTemplate,
@@ -9296,6 +9298,8 @@ const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
+const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
+const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const columnFormatterSignatures = computed(() => displayColumnFormatters.value.map(formatterSignature));
 // BSON dates carry their type with each value. Mixed columns and subdocuments
 // may contain dates even when the column itself has no temporal type.
@@ -9343,8 +9347,8 @@ function primitiveCellFormatKey(value: CellValue, columnIndex?: number): string 
   return `${columnIndex ?? -1}\u0000${typeof value}\u0000${String(value)}`;
 }
 
-function formatCell(value: CellValue, columnIndex?: number, originalBytes?: number, limitDisplay = true): string {
-  const formatter = columnIndex === undefined ? undefined : displayColumnFormatters.value[columnIndex];
+function formatCell(value: CellValue, columnIndex?: number, originalBytes?: number, limitDisplay = true, formatters?: readonly (ColumnFormatterConfig | undefined)[]): string {
+  const formatter = columnIndex === undefined ? undefined : (formatters ?? displayColumnFormatters.value)[columnIndex];
   if (usesMongoDocumentGridValues.value) {
     const documentGridText = mongoDocumentGridDisplayText(value, formatter ?? mongoDateDisplayFormatter.value);
     if (documentGridText !== undefined) return documentGridText;
@@ -10824,9 +10828,9 @@ const {
   columnComments: visibleColumnComments,
   allColumnComments,
   waitForColumnMetadata: () => queryStore.waitForQueryDisplayMetadata(props.result),
-  displayValue: (value, index) => formatCell(value, index, undefined, false),
+  displayValue: (value, index) => formatCell(value, index, undefined, false, exportDisplayColumnFormatters.value),
   captureColumnFormatterDisplay: () => {
-    const formatters = resolvedColumnFormatters.value.map((formatter) => (formatter ? (JSON.parse(JSON.stringify(formatter)) as ColumnFormatterConfig) : undefined));
+    const formatters = exportColumnFormatters.value.map((formatter) => (formatter ? (JSON.parse(JSON.stringify(formatter)) as ColumnFormatterConfig) : undefined));
     const mongo = usesMongoDocumentGridValues.value;
     const mongoDateFormatter = mongoDateDisplayFormatter.value;
     const foreignKeys = new Map([...foreignKeyDisplayLabels.value].map(([index, state]) => [index, { ...state, labels: new Map(state.labels) }]));
@@ -10844,7 +10848,7 @@ const {
     };
   },
   editValue: (value, index) => cellEditorTextForValue(value, index),
-  hasColumnFormatter: (index: number) => Boolean(resolvedColumnFormatters.value[index]),
+  hasColumnFormatter: (index: number) => Boolean(exportColumnFormatters.value[index]),
   hasBinaryColumnFormatter: (index: number) => isBinaryColumnFormat(resolvedColumnFormatters.value[index]?.kind),
   applyColumnFormattersOnExport: computed(() => settingsStore.editorSettings.applyColumnFormattersOnExport),
   cellClipboardText: (value) => (usesMongoDocumentGridValues.value ? mongoDocumentGridClipboardText(value) : undefined),
@@ -18156,6 +18160,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                     <SelectItem value="json-path">{{ t("grid.formatterJsonPath") }}</SelectItem>
                                     <SelectItem value="mask">{{ t("grid.formatterMask") }}</SelectItem>
                                     <SelectItem value="number">{{ t("grid.formatterNumber") }}</SelectItem>
+                                    <SelectItem value="enum-mapping">{{ t("grid.formatterEnumMapping") }}</SelectItem>
                                     <template v-if="canFormatBinaryColumn(col.actualColIdx)">
                                       <SelectItem v-for="kind in BINARY_COLUMN_FORMATS" :key="kind" :value="kind">{{ t(`grid.binaryColumnFormats.${kind}`) }}</SelectItem>
                                     </template>
@@ -18228,6 +18233,22 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                   <input v-model.number="formatterNumberDecimalPlaces" type="number" min="0" max="20" step="1" :placeholder="t('grid.formatterNumberAutomatic')" class="h-8 w-full rounded border bg-background px-2 text-xs outline-none focus:border-primary" />
                                 </label>
                                 <div class="text-[11px] leading-4 text-muted-foreground">{{ t("grid.formatterNumberHint") }}</div>
+                              </div>
+
+                              <div v-else-if="formatterKind === 'enum-mapping'" class="space-y-1.5">
+                                <label class="block space-y-1.5">
+                                  <span class="text-xs font-medium text-muted-foreground">{{ t("grid.formatterEnumMapping") }}</span>
+                                  <textarea
+                                    v-model="formatterEnumMappingJson"
+                                    rows="4"
+                                    class="w-full resize-y rounded border bg-background px-2 py-1.5 font-mono text-xs outline-none focus:border-primary"
+                                    :placeholder="`{&quot;0&quot;:&quot;Pending&quot;,&quot;1&quot;:&quot;Paid&quot;}`"
+                                    :aria-invalid="Boolean(formatterEnumMappingJson.trim()) && !formatterEnumMappingDraft"
+                                    autocapitalize="off"
+                                    spellcheck="false"
+                                  ></textarea>
+                                </label>
+                                <div v-if="formatterEnumMappingJson.trim() && !formatterEnumMappingDraft" class="text-[11px] text-destructive">{{ t("grid.formatterEnumMappingInvalid") }}</div>
                               </div>
 
                               <div v-else-if="formatterKind === 'json-path'" class="space-y-1.5">

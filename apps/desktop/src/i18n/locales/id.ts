@@ -2289,6 +2289,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    formatterEnumMapping: "Pemetaan Enum",
+    formatterEnumMappingInvalid: "Masukkan objek JSON dengan label teks yang tidak kosong.",
     duplicateColumnTitle: "Nama kolom duplikat",
     duplicateColumnDisplay: "Hanya judul kolom yang berubah",
     duplicateColumnHint: "Nama kolom “{name}” berulang. Gunakan AS untuk memberikan alias yang unik.",

@@ -2950,6 +2950,8 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    formatterEnumMapping: "Сопоставление значений",
+    formatterEnumMappingInvalid: "Введите объект JSON с непустыми текстовыми метками.",
     duplicateColumnTitle: "Повторяющиеся имена столбцов",
     duplicateColumnDisplay: "Изменены только заголовки",
     duplicateColumnHint: "Имя столбца «{name}» повторяется. Задайте уникальный псевдоним с помощью AS.",

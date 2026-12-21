@@ -10031,18 +10031,6 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function notifyConnectionMayBeLost() {
-    const stuck = tabs.value.filter((t) => t.isExecuting);
-    if (stuck.length > 0) {
-      const connStore = useConnectionStore();
-      stuck.forEach((tab) => {
-        const error = new Error(t("editor.connectionMayBeLost"));
-        setErrorResult(tab.id, error);
-        connStore.markConnectionLost(tab.connectionId, error);
-      });
-    }
-  }
-
   function rememberActiveTab(id: string | null) {
     if (!id || !tabs.value.some((tab) => tab.id === id)) return;
     activeTabHistory.value = [...activeTabHistory.value.filter((tabId) => tabId !== id), id];
@@ -11115,6 +11103,5 @@ export const useQueryStore = defineStore("query", () => {
     exportQuerySqlDirect,
     applyQueryMetadataPatch,
     getResourceLifecycleDiagnostics: () => resourceLifecycleDiagnostics(tabs.value),
-    notifyConnectionMayBeLost,
   };
 });

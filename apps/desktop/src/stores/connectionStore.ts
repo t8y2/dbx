@@ -5483,18 +5483,9 @@ export const useConnectionStore = defineStore("connection", () => {
     node.isLoading = true;
     try {
       await ensureConnected(connectionId);
-      // MQTT subscription state belongs to the console. The global sidebar only
-      // exposes a single navigation entry and must not keep a second topic tree.
-      const consoleNode: TreeNode = {
-        id: `${connectionId}:mqtt-topic:__console__`,
-        label: "connection.mqttConsoleTitle",
-        type: "mqtt-topic" as const,
-        connectionId,
-        children: [],
-        isExpanded: false,
-      };
-      setChildren(node, [consoleNode]);
-      node.isExpanded = true;
+      // 订阅状态由连接打开的工作台管理，侧栏不再保留控制台子节点。
+      setChildren(node, []);
+      node.isExpanded = false;
     } catch (e) {
       recordMetadataLoadError(connectionId, e);
       throw e;

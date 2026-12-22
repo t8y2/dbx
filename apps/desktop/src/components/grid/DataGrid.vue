@@ -4962,10 +4962,14 @@ function selectAndRevealLastLoadedRow() {
 // SQL-page counts can come from another session. Explicit load-all must
 // observe exhaustion on the original execution path, even at a cached total.
 const loadsSqlPages = computed(() => isResultsContext.value && !!props.pageSql);
-// Oracle can order ties differently in two independent ROWNUM windows.
-// A cursor can continue the original execution. Without one, load a fresh
-// prefix so the displayed rows all come from the same execution.
-const oracleLoadAllNeedsReload = computed(() => loadsSqlPages.value && (resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") && !(props.result.has_more && props.result.session_id));
+// SQL Server TOP/ROWCOUNT and Oracle ROWNUM can return a different prefix
+// on re-execution. Without a live cursor, replace the first page so load-all
+// cannot duplicate one row and skip another across the page boundary.
+const sqlLoadAllNeedsReload = computed(() => {
+  if (!loadsSqlPages.value || (props.result.has_more && props.result.session_id)) return false;
+  const type = resolvedDatabaseType.value;
+  return type === "sqlserver" || type === "oracle" || type === "oceanbase-oracle";
+});
 const sqlPageExhausted = computed(() => {
   if (typeof props.result.page_has_more === "boolean") return !props.result.page_has_more;
   if (props.result.truncated === true) return false;
@@ -5005,7 +5009,7 @@ function nextLoadAllSegment() {
 }
 
 function loadAllRowsAndGoToLast() {
-  if (!props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || oracleLoadAllWouldDiscardEdits.value) return;
+  if (!props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value) return;
   // search_after cursor paging fetches page by page; a single giant append
   // against those cursors is untested, so ES/Easysearch grids keep the
   // reveal-only shortcut instead of loading everything.
@@ -5036,7 +5040,7 @@ function loadAllRowsAndGoToLast() {
   }
   const knownTotal = paginationTotalRowCount.value ?? displayedTotalRowCount.value;
   const remaining = typeof knownTotal === "number" && Number.isFinite(knownTotal) && knownTotal >= props.result.rows.length ? knownTotal - props.result.rows.length : segment.limit;
-  const reloadFromFirstRow = oracleLoadAllNeedsReload.value;
+  const reloadFromFirstRow = sqlLoadAllNeedsReload.value;
   if (remaining > LOAD_ALL_ROWS_CONFIRM_ROW_THRESHOLD) {
     pendingLoadAllRows.value = { remaining, reloadFromFirstRow };
     loadAllRowsConfirmOpen.value = true;
@@ -5046,7 +5050,7 @@ function loadAllRowsAndGoToLast() {
 }
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
-  if (reloadFromFirstRow && oracleLoadAllWouldDiscardEdits.value) return;
+  if (reloadFromFirstRow && loadAllWouldDiscardEdits.value) return;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5111,7 +5115,7 @@ function confirmLoadAllRows() {
   pendingLoadAllRows.value = undefined;
   loadAllRowsConfirmOpen.value = false;
   if (pending.reloadFromFirstRow) {
-    if (oracleLoadAllNeedsReload.value && (props.pageOffset ?? 0) === 0) {
+    if (sqlLoadAllNeedsReload.value && (props.pageOffset ?? 0) === 0) {
       startLoadAllRows({ offset: 0, limit: infiniteScrollMaxRows.value }, true);
       return;
     }
@@ -8899,8 +8903,8 @@ const {
 resyncDetailEditOnDiscard = resyncDetailEdit;
 
 const hasPendingDataEditorDraft = computed(() => hasPendingDetailEditorDraft.value || hasPendingInlineEditorDraft.value);
-const oracleLoadAllWouldDiscardEdits = computed(() => {
-  if (!oracleLoadAllNeedsReload.value || !(hasPendingChanges.value || hasPendingDataEditorDraft.value)) return false;
+const loadAllWouldDiscardEdits = computed(() => {
+  if (!sqlLoadAllNeedsReload.value || !(hasPendingChanges.value || hasPendingDataEditorDraft.value)) return false;
   return (props.pageOffset ?? 0) > 0 || (!sqlPageExhausted.value && props.result.rows.length < infiniteScrollMaxRows.value);
 });
 
@@ -11323,7 +11327,7 @@ const exportWarning = computed(() => {
 const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
-  disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || oracleLoadAllWouldDiscardEdits.value,
+  disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || loadAllWouldDiscardEdits.value,
 }));
 
 function selectExportMenuItem(value: string) {
@@ -14490,13 +14494,18 @@ watch(
       } else {
         if (!props.result.truncated && props.result.has_more !== true && (props.result.has_more === false || props.result.rows.length < reloadLimit)) {
           infiniteScrollAllLoaded = true;
+          loadAllRowsActive.value = true;
         }
         selectAndRevealLastLoadedRow();
       }
     } else {
       infiniteScrollAllLoaded = false;
     }
-    if (getResetScrollAfterResult()) {
+    // A load-all replacement already schedules a scroll to the last row.
+    // A second scroll on the same animation frame would send it back to the top.
+    if (reloadedFromFirstRow) {
+      clearResetScrollAfterResult();
+    } else if (getResetScrollAfterResult()) {
       clearResetScrollAfterResult();
       resetGridVerticalScroll();
     } else if (!inPlaceRefreshPending) {
@@ -19531,7 +19540,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :infinite-scroll-all-loaded="infiniteScrollAllLoaded"
         :load-all-rows-active="loadAllRowsActive"
         :load-all-rows-enabled="loadAllRowsEnabled && !(context === 'results' && hasResultToolbarActionsSlot && settingsStore.editorSettings.dataGridLoadAllInToolbar)"
-        :can-load-all-rows="result.rows.length > 0 && !oracleLoadAllWouldDiscardEdits"
+        :can-load-all-rows="result.rows.length > 0 && !loadAllWouldDiscardEdits"
         :can-export="result.columns.length > 0 && !(context === 'results' && hasResultToolbarActionsSlot && settingsStore.editorSettings.dataGridExportInToolbar)"
         :page-size="pageSize"
         :effective-page-size="effectivePageSize"

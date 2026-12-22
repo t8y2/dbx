@@ -11540,6 +11540,7 @@ export default withEnglishFallback({
     sidebarObjectInfoModeCommentInline: "注释（紧跟名称）",
     sidebarObjectInfoModeCommentAligned: "注释（同级对齐）",
     sidebarObjectInfoModeCommentRight: "注释（右侧对齐）",
+    sidebarObjectInfoModeCommentBelow: "注释（显示在名称下方）",
     sidebarObjectInfoModeSize: "对象大小",
     sidebarObjectInfoModeCommentAndSize: "注释 + 对象大小",
     sidebarObjectInfoModeHidden: "不显示",

@@ -165,6 +165,10 @@ export function sidebarTreeNodeComment(node: TreeNode, showConnectionNotes: bool
   return node.comment || null;
 }
 
+export function sidebarTreeCommentBelowName(node: TreeNode): boolean {
+  return (node.type === "table" || node.type === "view" || node.type === "materialized_view") && !!node.comment?.trim();
+}
+
 export function isSidebarCommentSupportedType(type: TreeNodeType): boolean {
   return commentTypes.has(type);
 }

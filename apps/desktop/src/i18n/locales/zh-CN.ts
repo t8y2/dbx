@@ -11193,6 +11193,8 @@ export default withEnglishFallback({
     tabDoubleClickActionNone: "不执行操作",
     tabDoubleClickActionDescription: "重命名标签：查询标签重命名，数据标签切换禅模式。关闭标签：双击关闭标签，也适用于数据标签。",
     tabMaxWidth: "标签最大宽度",
+    dataTabShowTableComment: "数据标签页显示表注释",
+    dataTabShowTableCommentDescription: "在数据标签页标题下方显示已知的表注释，悬停可查看完整注释。",
     tabMaxWidthDescription: "限制水平标签页的最大显示宽度，超出时省略显示，悬停显示完整标题。",
     tabMaxWidthUnlimited: "不限制（完整自适应）",
     tabMaxWidthCompact: "紧凑 (160px)",

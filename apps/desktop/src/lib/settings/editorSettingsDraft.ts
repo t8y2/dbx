@@ -80,6 +80,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabGroupMode",
   "tabSortMode",
   "tabMaxWidth",
+  "dataTabShowTableComment",
   "tabDoubleClickAction",
   "tabGroupRows",
   "showColumnCommentsInHeader",

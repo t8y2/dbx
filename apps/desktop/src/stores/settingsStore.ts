@@ -1182,6 +1182,7 @@ export interface EditorSettings {
   tabSortMode: TabSortMode;
   /** 水平标签页最大显示宽度（像素，0 表示不限制）。 */
   tabMaxWidth: number;
+  dataTabShowTableComment: boolean;
   tabDoubleClickAction: "default" | "close" | "none";
   /** 分组标签在水平标签栏中的行数：single 为分组与标签混排一行，two-row 为分组独占一行。 */
   tabGroupRows: TabGroupRowMode;
@@ -1674,6 +1675,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabGroupOrders: {},
   tabSortMode: "manual",
   tabMaxWidth: 0,
+  dataTabShowTableComment: false,
   tabDoubleClickAction: "default",
   tabGroupRows: "single",
   appLayout: "classic",
@@ -2530,6 +2532,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabGroupOrders: normalizeTabGroupOrders(settings.tabGroupOrders),
     tabSortMode: normalizeTabSortMode(settings.tabSortMode),
     tabMaxWidth: normalizeTabMaxWidth(settings.tabMaxWidth),
+    dataTabShowTableComment: settings.dataTabShowTableComment === true,
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
     tabGroupRows: normalizeTabGroupRows(settings.tabGroupRows),
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
@@ -3619,6 +3622,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabGroupOrders !== undefined) editorSettings.value.tabGroupOrders = normalizeTabGroupOrders(partial.tabGroupOrders);
     if (partial.tabSortMode !== undefined) editorSettings.value.tabSortMode = normalizeTabSortMode(partial.tabSortMode);
     if (partial.tabMaxWidth !== undefined) editorSettings.value.tabMaxWidth = normalizeTabMaxWidth(partial.tabMaxWidth);
+    if (partial.dataTabShowTableComment !== undefined) editorSettings.value.dataTabShowTableComment = partial.dataTabShowTableComment === true;
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
     if (partial.tabGroupRows !== undefined) editorSettings.value.tabGroupRows = normalizeTabGroupRows(partial.tabGroupRows);
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;

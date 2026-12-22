@@ -225,6 +225,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "colorizeConnectionTabsScope",
     "tabSortMode",
     "tabMaxWidth",
+    "dataTabShowTableComment",
     "tabDoubleClickAction",
     "tabGroupRows",
     "sidebarActivation",

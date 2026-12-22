@@ -262,6 +262,15 @@ describe("when the engine reports its position only in the error message", () =>
     expect(sqlErrorEditorOffset({ editorSql: sql, result })).toEqual({ offset: 14, line: 2, column: 6 });
   });
 
+  it("maps PostgreSQL-compatible Position fields from Kingbase errors", () => {
+    const sql = "SELECT *\nFROM missing";
+    const cursor = sql.indexOf("missing") + 1;
+    const result = errorResult({ editorStatement: sql, message: `kb: column missing does not exist\n  Position: ${cursor}` });
+
+    expect(sqlErrorEditorOffset({ editorSql: sql, result, databaseType: "kingbase" })).toEqual({ offset: cursor - 1, line: 2, column: 6 });
+    expect(sqlErrorDisplayPosition({ editorSql: sql, result, databaseType: "kingbase" })).toEqual({ line: 2, column: 6 });
+  });
+
   it("returns undefined when neither the envelope nor the message carries a position", () => {
     const sql = "SELECT nope_col FROM dual";
     const result = errorResult({ editorStatement: sql, message: 'ORA-00904: "NOPE_COL": invalid identifier' });
@@ -281,6 +290,7 @@ describe("sqlErrorHasMessagePosition", () => {
   it("detects the positions engines put in the message text", () => {
     expect(sqlErrorHasMessagePosition('ORA-00904: "X": invalid identifier error occur at position: 9')).toBe(true);
     expect(sqlErrorHasMessagePosition("syntax error at line 2, column 4")).toBe(true);
+    expect(sqlErrorHasMessagePosition("kb: syntax error\n  Position: 12")).toBe(true);
     expect(sqlErrorHasMessagePosition("ERROR 1054 (42S22): Unknown column 'nope_col' in 'field list'")).toBe(false);
     expect(sqlErrorHasMessagePosition("")).toBe(false);
   });

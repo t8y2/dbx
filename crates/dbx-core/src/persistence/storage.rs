@@ -8877,6 +8877,22 @@ impl Storage {
         .await
     }
 
+    /// A backup worker may have probed an empty OS credential store before
+    /// the desktop saved its first password. OS key creation changes no key
+    /// file digest. Retry absence once per job without retrying access denials.
+    pub(crate) async fn load_backup_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+        {
+            let mut cache = self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cache
+                .as_ref()
+                .is_some_and(|entry| matches!(entry.error.as_str(), "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY"))
+            {
+                *cache = None;
+            }
+        }
+        self.load_connections().await
+    }
+
     pub async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
         let rows: Vec<(String, String)> = self
             .with_conn(|conn| {
@@ -12021,6 +12037,23 @@ mod tests {
             .await
             .unwrap()
             .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir)
+    }
+
+    #[tokio::test]
+    async fn backup_rechecks_absent_credentials_but_respects_locked_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let desktop = crate::persistence::test_storage::open(&path).await.unwrap();
+        desktop.save_connections(&[plain_connection("backup", "fixture")]).await.unwrap();
+        let worker = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
+        // A platform credential created by the desktop leaves disk digests unchanged.
+        worker.cache_secret_key_error("KEY_PROVIDER_UNAVAILABLE", worker.key_file_digests());
+        assert_eq!(worker.load_connections().await.unwrap_err(), "KEY_PROVIDER_UNAVAILABLE");
+        assert_eq!(worker.load_backup_connections().await.unwrap()[0].password, "fixture");
+
+        let locked = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
+        cache_locked_keyring_error(&locked);
+        assert_eq!(locked.load_backup_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
     }
 
     #[tokio::test]

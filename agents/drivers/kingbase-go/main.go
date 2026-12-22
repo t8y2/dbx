@@ -2255,7 +2255,31 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: err.Error()}}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+}
+
+// rpcErrorMessage keeps the server-reported cursor position from Kingbase's
+// PostgreSQL-compatible error packet. gokb exposes the Position field on its
+// typed error, but its Error() string intentionally contains only the primary
+// message. The position is part of the user-facing diagnostic because DBX can
+// map it back to the SQL editor.
+func rpcErrorMessage(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	message := err.Error()
+	var driverErr *gokb.Error
+	if !errors.As(err, &driverErr) {
+		return message
+	}
+	position := strings.TrimSpace(driverErr.Position)
+	if position == "" || strings.Contains(strings.ToLower(message), "position:") {
+		return message
+	}
+	if _, parseErr := strconv.ParseUint(position, 10, 32); parseErr != nil {
+		return message
+	}
+	return message + "\n  Position: " + position
 }
 
 func trimStatementSQL(sqlText string) string {

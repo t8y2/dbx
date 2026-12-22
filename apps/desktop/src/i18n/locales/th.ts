@@ -5993,6 +5993,7 @@ export default withEnglishFallback({
     closeTabsBelow: "ปิดแท็บด้านล่าง",
     dropDatabaseCloseConnections: "ลบหลังจากบังคับปิดการเชื่อมต่อที่มีอยู่",
     dropDatabaseCloseConnectionsHint: "SQL Server ไม่อนุญาตให้ลบฐานข้อมูลที่ยังถูกใช้งานโดยเซสชันอื่น ก่อนลบ ระบบจะบังคับตัดการเชื่อมต่อเซสชันเหล่านั้น (SET SINGLE_USER WITH ROLLBACK IMMEDIATE) และคิวรีที่กำลังดำเนินการอยู่กับธุรกรรมที่ยังไม่ได้คอมมิตจะถูกย้อนกลับ",
+    tableNameFilterCopyFrom: "คัดลอกกฎการกรองที่มีอยู่",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",

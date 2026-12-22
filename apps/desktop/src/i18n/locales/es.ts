@@ -5890,6 +5890,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Eliminar forzando el cierre de las conexiones existentes",
     dropDatabaseCloseConnectionsHint:
       "SQL Server no permite eliminar una base de datos que todavía está en uso por otras sesiones. Antes de eliminarla, se forzará la desconexión de esas sesiones (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); las consultas que estén ejecutando y las transacciones sin confirmar se revertirán.",
+    tableNameFilterCopyFrom: "Copiar reglas de filtro existentes",
   },
   visibleDatabases: {
     title: "Bases de datos visibles",

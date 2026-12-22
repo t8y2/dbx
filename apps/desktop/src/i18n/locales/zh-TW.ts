@@ -5673,6 +5673,7 @@ export default withEnglishFallback({
     copyDdlWithoutAutoIncrement: "複製 DDL 並省略 AUTO_INCREMENT 初始值",
     dropDatabaseCloseConnections: "強制關閉現有連線後刪除",
     dropDatabaseCloseConnectionsHint: "SQL Server 不允許刪除仍被其他工作階段佔用的資料庫。刪除前會強制中斷這些工作階段（SET SINGLE_USER WITH ROLLBACK IMMEDIATE），它們正在執行的查詢和未提交的交易將會復原。",
+    tableNameFilterCopyFrom: "複製現有的篩選規則",
   },
   visibleDatabases: {
     title: "顯示資料庫",

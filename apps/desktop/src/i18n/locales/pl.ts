@@ -4928,6 +4928,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Usuń po wymuszeniu zamknięcia istniejących połączeń",
     dropDatabaseCloseConnectionsHint:
       "SQL Server nie pozwala usunąć bazy danych, która jest nadal używana przez inne sesje. Przed usunięciem nastąpi wymuszone rozłączenie tych sesji (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); wykonywane przez nie zapytania i niezatwierdzone transakcje zostaną wycofane.",
+    tableNameFilterCopyFrom: "Kopiuj istniejące reguły filtrowania",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",

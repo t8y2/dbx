@@ -373,14 +373,27 @@ pub fn prepare_data_compare(options: DataComparePreparationOptions) -> Result<Da
     Ok(DataComparePreparation { result, sync_statements: sync_plan.sync_statements, sync_sql: sync_plan.sync_sql })
 }
 
+// Count, sampling and row queries receive only a schema. TDengine uses the
+// selected database as that namespace, including when the sidebar has no schema.
+fn compare_table_schema(database_type: DatabaseType, database: &str, schema: String) -> String {
+    if database_type == DatabaseType::Tdengine {
+        return crate::sql_dialect::tdengine_table_database(Some(database), Some(&schema))
+            .unwrap_or_default()
+            .to_owned();
+    }
+    schema
+}
+
 pub async fn prepare_data_compare_from_tables(
     state: &AppState,
-    options: DataCompareFromTablesOptions,
+    mut options: DataCompareFromTablesOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
 
     let source_count_sql =
@@ -570,12 +583,14 @@ pub async fn prepare_data_compare_from_tables(
 
 pub async fn prepare_data_compare_missing_target(
     state: &AppState,
-    options: DataCompareMissingTargetOptions,
+    mut options: DataCompareMissingTargetOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
     let source_columns = get_columns_core(
         state,
@@ -3841,6 +3856,16 @@ mod tests {
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[Value::Null], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!({"a": 1})], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!(1)], &[3]), None);
+    }
+
+    #[test]
+    fn tdengine_comparison_counts_use_the_selected_database() {
+        let schema = compare_table_schema(DatabaseType::Tdengine, "metrics", String::new());
+        assert_eq!(
+            build_count_table_sql(Some(DatabaseType::Tdengine), Some(&schema), "meters"),
+            "SELECT COUNT(*) AS row_count FROM `metrics`.`meters`"
+        );
+        assert_eq!(compare_table_schema(DatabaseType::Postgres, "metrics", "public".into()), "public");
     }
 
     #[test]

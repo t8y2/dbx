@@ -887,6 +887,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Riwayat publikasi (50 terakhir)",
+    mqttDeletePublishHistory: "Hapus dari riwayat publikasi: {topic}",
     defaultSqlSaveDirectory: "Folder penyimpanan SQL bawaan",
     chooseSqlSaveDirectory: "Pilih folder penyimpanan SQL",
     clearSqlSaveDirectory: "Hapus folder penyimpanan SQL",

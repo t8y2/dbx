@@ -691,6 +691,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Yayın geçmişi (son 50)",
+    mqttDeletePublishHistory: "Yayın geçmişinden sil: {topic}",
     defaultSqlSaveDirectory: "Varsayılan SQL kayıt klasörü",
     chooseSqlSaveDirectory: "SQL kayıt klasörünü seç",
     clearSqlSaveDirectory: "SQL kayıt klasörünü temizle",

@@ -1398,6 +1398,8 @@ export default withEnglishFallback({
     displayModeConnection: "연결별 그룹화",
   },
   connection: {
+    mqttPublishHistory: "발행 기록 (최근 50개)",
+    mqttDeletePublishHistory: "발행 기록 삭제: {topic}",
     defaultSqlSaveDirectory: "기본 SQL 저장 폴더",
     chooseSqlSaveDirectory: "SQL 저장 폴더 선택",
     clearSqlSaveDirectory: "SQL 저장 폴더 지우기",

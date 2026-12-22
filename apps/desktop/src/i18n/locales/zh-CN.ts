@@ -2188,6 +2188,8 @@ export default withEnglishFallback({
     mqttDirectionFilterSent: "已发送",
     mqttRetained: "保留",
     mqttTopic: "Topic",
+    mqttPublishHistory: "发布历史（最近 50 条）",
+    mqttDeletePublishHistory: "删除发布历史：{topic}",
     mqttTopicExample: "例如 sensors/temperature",
     mqttRetainMessage: "保留消息",
     mqttPayloadEncoding: "Payload 编码",

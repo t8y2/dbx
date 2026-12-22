@@ -1370,6 +1370,8 @@ export default withEnglishFallback({
     displayModeConnection: "По подключениям",
   },
   connection: {
+    mqttPublishHistory: "История публикаций (последние 50)",
+    mqttDeletePublishHistory: "Удалить из истории: {topic}",
     defaultSqlSaveDirectory: "Папка сохранения SQL по умолчанию",
     chooseSqlSaveDirectory: "Выбрать папку для сохранения SQL",
     clearSqlSaveDirectory: "Очистить путь к папке сохранения SQL",

@@ -691,6 +691,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Dərc tarixçəsi (son 50)",
+    mqttDeletePublishHistory: "Dərc tarixçəsindən sil: {topic}",
     defaultSqlSaveDirectory: "SQL faylları üçün standart qovluq",
     chooseSqlSaveDirectory: "SQL faylları üçün qovluq seçin",
     clearSqlSaveDirectory: "SQL faylları üçün qovluğu təmizləyin",

@@ -15967,17 +15967,28 @@ const referencingSource = computed(() => {
 });
 
 const referencingDependencies = [currentForeignKeyTableIdentity, () => props.result, () => props.connectionId && connectionStore.metadataGenerationFor(props.connectionId, props.database)] as const;
-let hasAttemptedHoverLoad = false;
+const hasReferencingLoadError = ref(false);
 watch(referencingDependencies, () => {
-  hasAttemptedHoverLoad = false;
+  hasReferencingLoadError.value = false;
   referencingSelection.value = undefined;
   referencingMetadata = undefined;
   loadedReferencingKeys.value = undefined;
 });
 
+function isDisplayedReferencingRow(rowId: number) {
+  const index = displayRowIndexById(rowId);
+  return index >= 0 && index < displayRowModel.value.dataLength && transposeIncludesRow(rowId);
+}
+
 function selectedReferencingRowIds(cell: { rowId: number; rowIndex: number; col: number }): number[] {
-  if (hasRowSelection.value && isRowSelected(cell.rowId)) return affectedRowIds();
-  if (!cellIsSelected(cell.rowIndex, visibleColumnIndexes.value.indexOf(cell.col))) return [cell.rowId];
+  const visibleColumn = visibleColumnIndexes.value.indexOf(cell.col);
+  if (hasRowSelection.value && isRowSelected(cell.rowId)) {
+    return [...selectedRowIds.value];
+  }
+  if (hasColumnSelection.value && selectedColumnIndexes.value.has(visibleColumn)) {
+    return displayRowModel.value.ids();
+  }
+  if (!cellIsSelected(cell.rowIndex, visibleColumn)) return [cell.rowId];
   if (selectedCellKeys.value.size) {
     const ids = new Set([cell.rowId]);
     for (const key of selectedCellKeys.value) {
@@ -15992,22 +16003,27 @@ function selectedReferencingRowIds(cell: { rowId: number; rowIndex: number; col:
   return ids.includes(cell.rowId) ? ids : [cell.rowId];
 }
 
-function loadReferencingKeys() {
+async function loadReferencingKeys() {
   if (referencingMetadata) return referencingMetadata;
   const source = referencingSource.value;
-  if (!source) return Promise.resolve([]);
+  if (!source) return [];
   const sql = postgresReferencingKeysSql(source.schema, source.table);
   const request = api.executeQuery(source.connectionId, source.database, sql, source.schema).then(referencingKeys);
   referencingMetadata = request;
-  request.then(
-    (keys) => {
-      if (referencingMetadata === request) loadedReferencingKeys.value = keys;
-    },
-    () => {
-      if (referencingMetadata === request) referencingMetadata = undefined;
-    },
-  );
-  return request;
+  try {
+    const keys = await request;
+    if (referencingMetadata === request) {
+      loadedReferencingKeys.value = keys;
+      hasReferencingLoadError.value = false;
+    }
+    return keys;
+  } catch (error) {
+    if (referencingMetadata === request) {
+      referencingMetadata = undefined;
+      hasReferencingLoadError.value = true;
+    }
+    throw error;
+  }
 }
 
 function referencingCell(rowIndex: number, col: number) {
@@ -16025,7 +16041,7 @@ function referencingSelectionFor(cell: ReferencingCell): ReferencingSelection {
   return {
     source: cell.source,
     rowIds: selectedReferencingRowIds(cell),
-    load: async () => referencingTargets(await loadReferencingKeys(), cell.columns, cell.col),
+    load: async () => referencingTargets(await loadReferencingKeys(), cell.columns, cell.col, cell.data),
   };
 }
 
@@ -16034,22 +16050,26 @@ const hoveredReferencingCell = computed(() => {
   return cell && referencingCell(cell.rowIndex, cell.col);
 });
 
-// Defer the catalog read until the first hover. On failure the menu still offers a retry.
-watch([() => !!hoveredReferencingCell.value, ...referencingDependencies], ([hasCell]) => {
-  if (!hasCell || hasAttemptedHoverLoad) return;
-  hasAttemptedHoverLoad = true;
-  void loadReferencingKeys();
+// Do not retry on every mouse move after a failed catalog read. The retry
+// button opens the same dialog as the context menu, which shows any error.
+watch([() => !!hoveredReferencingCell.value, ...referencingDependencies], async ([hasCell]) => {
+  if (!hasCell || referencingMetadata || hasReferencingLoadError.value) return;
+  try {
+    await loadReferencingKeys();
+  } catch {
+    // loadReferencingKeys exposes a retry only for the current request.
+  }
 });
 
 const referencingHover = computed(() => {
   const cell = hoveredReferencingCell.value;
-  if (!cell || !loadedReferencingKeys.value) return;
-  const targets = referencingTargets(loadedReferencingKeys.value, cell.columns, cell.col, cell.data);
-  if (!targets.length) return;
+  if (!cell) return;
+  const targets = referencingTargets(loadedReferencingKeys.value ?? [], cell.columns, cell.col, cell.data);
+  if (!targets.length && !hasReferencingLoadError.value) return;
   return {
     ...cell,
     targets,
-    domStyle: { paddingLeft: "4px", paddingRight: cellDetailButtonEnabled.value ? "56px" : "32px" },
+    canRetry: hasReferencingLoadError.value,
     navigate: (target?: ReferencingTarget) => {
       const selection = referencingSelectionFor(cell);
       if (target) void openReferencingRows(target, selection);
@@ -16063,7 +16083,14 @@ function referencingHoverAt(rowIndex: number, col: number) {
   return hover?.rowIndex === rowIndex && hover.col === col ? hover : undefined;
 }
 
-watch(loadedReferencingKeys, () => scheduleCanvasDraw());
+function referencingDomStyleAt(rowIndex: number, col: number) {
+  if (!referencingHoverAt(rowIndex, col)) return;
+  const extraActions = [cellDetailButtonEnabled.value, canQuickDownloadCellValue(rowIndex, col), canOpenCellExternalUrl(rowIndex, col)];
+  // The DOM toolbar uses 20px buttons, 4px gaps and an 8px right inset.
+  return { paddingLeft: "4px", paddingRight: `${8 + 24 * (1 + extraActions.filter(Boolean).length)}px` };
+}
+
+watch([loadedReferencingKeys, hasReferencingLoadError], () => scheduleCanvasDraw());
 
 function contextReferencingRowsMenuItem(): ContextMenuItem | null {
   const cell = contextCell.value;
@@ -16085,18 +16112,23 @@ async function openReferencingRows(target: ReferencingTarget, selection = refere
   const identity = currentForeignKeyTableIdentity.value;
   if (!selection || !props.connectionId) return;
   try {
-    const resolved = await resolveLargeValueCells(selection.rowIds, target.indexes);
+    const rowIds = selection.rowIds.filter(isDisplayedReferencingRow);
+    const resolved = await resolveLargeValueCells(rowIds, target.indexes);
     if (props.result !== sourceResult || currentForeignKeyTableIdentity.value !== identity || referencingSelection.value !== dialog) return;
-    const rows = selection.rowIds.map((id) => {
+    const rows: CellValue[][] = [];
+    for (const id of rowIds) {
+      // A local filter can change while full values are loading.
       const item = getRowItem(id);
+      if (!item || !transposeIncludesRow(id)) continue;
       const full = resolved.get(id);
-      if (!item) throw new Error(t("grid.largeValueRowUnavailable"));
-      return target.indexes.map((index) => {
-        if (full?.has(index)) return full.get(index) ?? null;
-        if (isLargeValuePreview(item, index) || isPendingDecode(item, index)) throw new Error(t("grid.largeValueRowUnavailable"));
-        return item.data[index];
-      });
-    });
+      rows.push(
+        target.indexes.map((index) => {
+          if (full?.has(index)) return full.get(index) ?? null;
+          if (isLargeValuePreview(item, index) || isPendingDecode(item, index)) throw new Error(t("grid.largeValueRowUnavailable"));
+          return item.data[index];
+        }),
+      );
+    }
     const whereInput = referencingRowsFilter(target, rows);
     if (!whereInput) throw new Error(t("common.noResults"));
     referencingSelection.value = undefined;
@@ -18084,6 +18116,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         ]"
                         :style="{
                           width: `${getTransposeRecordWidth(cell.recordIndex)}px`,
+                          ...referencingDomStyleAt(cell.recordIndex, cell.valueIndex),
                         }"
                         :title="cell.display"
                         @mousedown="prepareTransposeCellMouseDown(cell.recordIndex, cell.valueIndex)"
@@ -18198,7 +18231,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             >
                               <ExternalLink class="h-3 w-3" />
                             </button>
-                            <DataGridReferencingRowsButton v-if="referencingHover && referencingHoverAt(cell.recordIndex, cell.valueIndex)" :targets="referencingHover.targets" @navigate="referencingHover.navigate" />
+                            <DataGridReferencingRowsButton v-if="referencingHover && referencingHoverAt(cell.recordIndex, cell.valueIndex)" :targets="referencingHover.targets" :can-retry="referencingHover.canRetry" @navigate="referencingHover.navigate" />
                             <button
                               v-if="cellDetailButtonEnabled"
                               class="flex h-5 w-5 items-center justify-center rounded bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground"
@@ -18952,7 +18985,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         >
                           <ArrowUpRight class="h-3 w-3" />
                         </button>
-                        <DataGridReferencingRowsButton v-if="canvasDetailButtonCell.referencing" :targets="canvasDetailButtonCell.referencing.targets" @navigate="canvasDetailButtonCell.referencing.navigate" />
+                        <DataGridReferencingRowsButton v-if="canvasDetailButtonCell.referencing" :targets="canvasDetailButtonCell.referencing.targets" :can-retry="canvasDetailButtonCell.referencing.canRetry" @navigate="canvasDetailButtonCell.referencing.navigate" />
                         <button
                           v-if="cellDetailButtonEnabled"
                           class="flex h-5 w-5 items-center justify-center rounded bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground"
@@ -19031,7 +19064,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           v-for="col in renderedGridColumns"
                           :key="col.actualColIdx"
                           class="data-grid-cell group/cell shrink-0 px-3 py-1 border-r border-border whitespace-nowrap overflow-hidden text-ellipsis relative select-none inline-block items-center tabular-nums"
-                          :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx), referencingHoverAt(item.displayIndex, col.actualColIdx)?.domStyle]"
+                          :style="[renderedColumnStyle(col.visibleColIdx), domCellColumnColorStyle(item, col.actualColIdx, col.visibleColIdx), referencingDomStyleAt(item.displayIndex, col.actualColIdx)]"
                           :class="[
                             gridCellTextColorClass(item, col.actualColIdx, col.visibleColIdx),
                             selectionFrameEdgeClass(item.displayIndex, col.visibleColIdx),
@@ -19192,7 +19225,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                               >
                                 <ExternalLink class="h-3 w-3" />
                               </button>
-                              <DataGridReferencingRowsButton v-if="referencingHover && referencingHoverAt(item.displayIndex, col.actualColIdx)" :targets="referencingHover.targets" @navigate="referencingHover.navigate" />
+                              <DataGridReferencingRowsButton v-if="referencingHover && referencingHoverAt(item.displayIndex, col.actualColIdx)" :targets="referencingHover.targets" :can-retry="referencingHover.canRetry" @navigate="referencingHover.navigate" />
                               <button
                                 v-if="cellDetailButtonEnabled"
                                 class="flex h-5 w-5 items-center justify-center rounded bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border hover:text-foreground"

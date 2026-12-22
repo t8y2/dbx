@@ -57,6 +57,29 @@ describe("PostgreSQL referencing rows", () => {
     expect(referencingRowsFilter(target, [[1, null], [2]])).toBeUndefined();
   });
 
+  it("preserves binary payloads and numeric precision in a composite filter", () => {
+    const typed = referencingKeys({
+      rows: [
+        ["s", "events", "fk", "id", "action_id", 1, 2, "numeric"],
+        ["s", "events", "fk", "hash", "payload", 2, 2, "bytea"],
+      ],
+    });
+    const [target] = referencingTargets(typed, ["hash", "id"], 0);
+    const filter = referencingRowsFilter(target, [
+      ["1.00", "0x0102"],
+      ["1.00", "\\x0102"],
+      ["1.50", "0x"],
+    ]);
+    expect(filter).toBe(`("action_id", "payload") IN ((E'1.00'::pg_catalog.numeric, pg_catalog.decode('0102', 'hex')), (E'1.50'::pg_catalog.numeric, pg_catalog.decode('', 'hex')))`);
+    expect(() => referencingRowsFilter(target, [["1.00", "0x012"]])).toThrow("bytea");
+  });
+
+  it("leaves hex-looking text alone and never inserts arbitrary type names into SQL", () => {
+    const typed = referencingKeys({ rows: [["s", "t", "fk", "id", "name", 1, 1, "custom type"]] });
+    const [target] = referencingTargets(typed, ["id"], 0);
+    expect(referencingRowsFilter(target, [["0x0102"]])).toBe(`"name" = E'0x0102'`);
+  });
+
   it("quotes metadata names, identifiers and PostgreSQL string values", () => {
     const sql = postgresReferencingKeysSql("O'Reilly", "a\\b");
     expect(sql).toContain(String.raw`E'O''Reilly' AND parent.relname = E'a\\b'`);

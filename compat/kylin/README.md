@@ -51,7 +51,7 @@ bash compat/kylin/package.sh --version "$(bash compat/kylin/version.sh)" --arch 
   --dist dist-kylin --icon src-tauri/icons/128x128.png --out out/kylin
 ```
 
-本地构建默认读取根目录 `package.json`，每个架构生成一个 `dbx-kylin_<版本>_<架构>.deb` 和对应的 SHA256 校验文件。主线发布以发布标签为准，两个架构共用一份带版本号的 SHA256 校验文件。
+本地构建默认读取根目录 `package.json`，每个架构生成一个 `dbx-kylin_<版本>_<架构>.deb` 和对应的 SHA256 校验文件。主线发布以发布标签为准，CI 内部使用校验文件验证完整性，公开下载附件仅包含 amd64 和 arm64 两个 DEB。
 
 ## 主线发布
 

@@ -11085,6 +11085,7 @@ export default withEnglishFallback({
     uiFontFamilyDescription: "用于顶部栏、标签页、侧边栏、弹窗等非编辑器界面。",
     selectFont: "选择字体...",
     searchFont: "搜索字体...",
+    searchFontStack: "搜索或输入字体，逗号分隔",
     loadingFonts: "正在加载字体...",
     noFontsFound: "未找到字体",
     useCustomFont: "使用“{font}”",

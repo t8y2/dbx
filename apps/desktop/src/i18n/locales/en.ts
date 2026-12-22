@@ -11128,6 +11128,7 @@ export default {
     uiFontFamilyDescription: "Applies to app chrome such as the toolbar, tabs, sidebar, dialogs, and other non-editor UI.",
     selectFont: "Select font...",
     searchFont: "Search fonts...",
+    searchFontStack: "Search or type fonts (A, B)",
     loadingFonts: "Loading fonts...",
     noFontsFound: "No fonts found",
     useCustomFont: "Use “{font}”",

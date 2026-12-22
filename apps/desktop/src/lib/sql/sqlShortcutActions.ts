@@ -162,6 +162,22 @@ export function sqlShortcutDisplaySql(action: SqlShortcutAction, databaseType?: 
   return resolveSqlShortcutBody(action, databaseType);
 }
 
+/**
+ * SQL shown in the settings table. A scoped action keeps its edited body under
+ * `sqlByDatabaseType[db]` while `sql` stays the fallback default, so without a
+ * database type the column would keep showing the stale default after an edit
+ * (issue #17163). Resolve against the first scoped database that has an edited
+ * body, so editing any scoped database (not only the first) updates the column.
+ */
+export function sqlShortcutListDisplaySql(action: SqlShortcutAction): string {
+  const scoped = action.databaseTypes ?? [];
+  const databaseWithBody = scoped.find((db) => {
+    const body = action.sqlByDatabaseType?.[db];
+    return body != null && body !== "";
+  });
+  return sqlShortcutDisplaySql(action, databaseWithBody ?? scoped[0]);
+}
+
 export function findSqlShortcutConflicts(actions: readonly SqlShortcutAction[], fixedShortcuts: ShortcutSettings, platform = globalThis.navigator?.platform || ""): string[] {
   const conflicts = new Set<string>();
   const editorFixedShortcuts = SHORTCUT_DEFINITIONS.filter((item) => item.scope === "editor" || item.scope === "global");

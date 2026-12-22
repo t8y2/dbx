@@ -711,6 +711,10 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     const ranges = sqlSemanticDiagnosticRangesForViewport(sql, [{ from: 0, to: sql.length }], props.databaseType, props.databaseType === "sqlserver" ? undefined : runtime.executableStatementRangeCache?.ranges, sqlStatementParameterOptions(), MAX_SQL_UNKNOWN_OBJECT_STATEMENTS);
     if (ranges.length === 0) return [];
 
+    // The routine-specific checker owns MySQL routine bodies. The reference
+    // parser cannot distinguish their valid statements from syntax errors.
+    const mysqlRoutineRanges = props.databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(sqlDriverProfile.value) ? analyzeMysqlRoutineSyntax(sql, runtime.executableStatementRangeCache?.ranges).routineRanges : [];
+
     const metadataEpoch = `${resolveSqlDialectId({ databaseType: props.databaseType, dialect: sqlBehaviorDialect() })}|${props.connectionId}|${props.database}|${props.schema ?? ""}|${props.databaseType}|${semanticDiagnosticRunId}|${metadata.cachedColumnsByTable.size}:${metadata.loadedColumnsByTable.size}|${JSON.stringify(sqlStatementParameterOptions())}`;
 
     const spans: SqlUnknownObjectSpan[] = [];
@@ -719,6 +723,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     let columnMetadataLoads = 0;
 
     for (const range of ranges) {
+      if (mysqlRoutineRanges.some((routineRange) => rangesOverlap(routineRange, range))) continue;
       const memoKey = sqlUnknownObjectMemoKey(range, metadataEpoch);
       const cachedSpans = sqlUnknownObjectSpanMemo.get(memoKey);
       if (cachedSpans) {

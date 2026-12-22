@@ -6416,7 +6416,7 @@ async fn execute_hana_prepared_import_batch(
         .map(|statement| statement.sql.as_str())
         .ok_or_else(|| "HANA prepared import received an empty batch".to_string())?;
     crate::query::check_read_only_for_connection(state, pool_key, read_only_sql).await?;
-    let timeout = crate::query::operation_budget_for_pool_key(state, pool_key, None).await.query_timeout;
+    let timeout = crate::query::configured_operation_budget_for_pool_key(state, pool_key).await.query_timeout;
     let started_at = Instant::now();
     let previews = statements.iter().map(|statement| statement.preview_sql.clone()).collect::<Vec<_>>();
     let result = {

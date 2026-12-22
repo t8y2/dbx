@@ -2126,7 +2126,7 @@ pub async fn operation_budget_for_pool_key(
     budget
 }
 
-async fn configured_operation_budget_for_pool_key(state: &AppState, pool_key: &str) -> DbOperationBudget {
+pub(crate) async fn configured_operation_budget_for_pool_key(state: &AppState, pool_key: &str) -> DbOperationBudget {
     let configs = state.configs.read().await;
     crate::connection::config_for_pool_key(pool_key, &configs)
         .map(DbOperationBudget::from_connection_config)

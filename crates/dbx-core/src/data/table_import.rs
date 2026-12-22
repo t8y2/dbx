@@ -5467,16 +5467,15 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
         DatabaseType::Iris => 1,
         // HANA does not accept `INSERT ... VALUES (...), (...)`, so the SQL
         // generator still emits one row per statement. The JDBC prepared
-        // batch path can safely submit 10,000 single-row statements at once,
-        // matching the useful commit granularity used by DBeaver.
-        DatabaseType::SapHana => 10_000,
+        // batch path submits the caller's requested number of single-row
+        // statements at once.
+        DatabaseType::SapHana => usize::MAX,
         DatabaseType::Oscar => 1,
         DatabaseType::CloudflareD1 | DatabaseType::Transwarp => 100,
         DatabaseType::SqlServer => 1000,
         DatabaseType::Sqlite => SQLITE_APPEND_COMMIT_ROWS,
         _ => usize::MAX,
     };
-    let requested = if *db_type == DatabaseType::SapHana { requested.max(10_000) } else { requested };
     requested.max(1).min(max_rows)
 }
 
@@ -6412,23 +6411,43 @@ async fn execute_hana_prepared_import_batch(
             _ => return Err("HANA import requires an Agent-backed JDBC connection".to_string()),
         }
     };
+    let read_only_sql = statements
+        .first()
+        .map(|statement| statement.sql.as_str())
+        .ok_or_else(|| "HANA prepared import received an empty batch".to_string())?;
+    crate::query::check_read_only_for_connection(state, pool_key, read_only_sql).await?;
+    let timeout = crate::query::operation_budget_for_pool_key(state, pool_key, None).await.query_timeout;
     let started_at = Instant::now();
-    let mut client = client.lock().await;
     let previews = statements.iter().map(|statement| statement.preview_sql.clone()).collect::<Vec<_>>();
-    let result = client
-        .execute_blob_bound_typed::<crate::db::QueryResult>(
-            (!database.trim().is_empty()).then_some(database),
-            &previews,
-            statements,
-            (!schema.trim().is_empty()).then_some(schema),
-            false,
-            None,
-        )
-        .await
-        .map_err(|error| error.into_legacy_string());
+    let result = {
+        let mut client = client.lock().await;
+        client
+            .execute_blob_bound_typed::<crate::db::QueryResult>(
+                (!database.trim().is_empty()).then_some(database),
+                &previews,
+                statements,
+                (!schema.trim().is_empty()).then_some(schema),
+                false,
+                timeout,
+            )
+            .await
+    };
     *db_write_ms += started_at.elapsed().as_millis();
     *statement_count += statements.len();
-    result
+    match result {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            crate::query::discard_agent_pool_after_typed_error(
+                state,
+                pool_key,
+                &client,
+                &error,
+                crate::agent_recovery::RecoveryScope::UserOperation,
+            )
+            .await;
+            Err(error.into_legacy_string())
+        }
+    }
 }
 
 fn postgres_copy_text_value(value: &serde_json::Value) -> Result<String, String> {
@@ -15247,7 +15266,8 @@ second</t></si>
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1000), 500);
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::Iris, 1000), 1);
-        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 10_000);
+        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1000);
+        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 10_000), 10_000);
         assert_eq!(effective_import_batch_size(&DatabaseType::Oscar, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::CloudflareD1, 1000), 100);
         assert_eq!(effective_import_batch_size(&DatabaseType::SqlServer, 1001), 1000);

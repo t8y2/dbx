@@ -11649,6 +11649,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
+    dataTabShowTableComment: "데이터 탭에 테이블 주석 표시",
+    dataTabShowTableCommentDescription: "데이터 탭 제목 아래에 알려진 테이블 주석을 표시하며, 마우스를 올리면 전체 주석을 볼 수 있습니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

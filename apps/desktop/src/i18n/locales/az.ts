@@ -9929,6 +9929,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
+    dataTabShowTableComment: "Məlumat nişanında cədvəl şərhini göstər",
+    dataTabShowTableCommentDescription: "Məlum cədvəl şərhlərini məlumat nişanının başlığı altında göstər; tam şərhi görmək üçün üzərinə gətirin.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

@@ -12309,6 +12309,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
     sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
+    dataTabShowTableComment: "Afficher les commentaires de table dans l'onglet Données",
+    dataTabShowTableCommentDescription: "Afficher les commentaires de table connus sous le titre de l'onglet Données ; survolez pour voir le commentaire complet.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

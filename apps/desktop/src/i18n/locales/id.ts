@@ -10765,7 +10765,7 @@ export default withEnglishFallback({
     sidebarActivationScopeDatabase: "Database dan Schema",
     sidebarActivationScopeTable: "Tabel",
     sidebarActivationInherit: "Ikuti pengaturan default sidebar",
-    sidebarActivationTableOverrideUnavailable: "Tersedia setelah \"Tindakan klik ganda node tabel\" diatur sebagai perilaku default.",
+    sidebarActivationTableOverrideUnavailable: 'Tersedia setelah "Tindakan klik ganda node tabel" diatur sebagai perilaku default.',
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

@@ -11951,7 +11951,7 @@ export default withEnglishFallback({
     sidebarActivationScopeDatabase: "Banco de dados e Schema",
     sidebarActivationScopeTable: "Tabela",
     sidebarActivationInherit: "Seguir a configuração padrão da barra lateral",
-    sidebarActivationTableOverrideUnavailable: "Disponível após definir \"Ação de clique duplo em nó de tabela\" como comportamento padrão.",
+    sidebarActivationTableOverrideUnavailable: 'Disponível após definir "Ação de clique duplo em nó de tabela" como comportamento padrão.',
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

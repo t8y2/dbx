@@ -9828,7 +9828,7 @@ export default withEnglishFallback({
     sidebarActivationScopeDatabase: "Veritabanı ve Schema",
     sidebarActivationScopeTable: "Tablo",
     sidebarActivationInherit: "Kenar çubuğu varsayılan ayarlarını izle",
-    sidebarActivationTableOverrideUnavailable: "\"Tablo düğümü çift tıklama eylemi\" varsayılan davranış olarak ayarlandıktan sonra kullanılabilir.",
+    sidebarActivationTableOverrideUnavailable: '"Tablo düğümü çift tıklama eylemi" varsayılan davranış olarak ayarlandıktan sonra kullanılabilir.',
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

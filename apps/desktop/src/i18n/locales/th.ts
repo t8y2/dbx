@@ -13511,7 +13511,7 @@ export default withEnglishFallback({
     sidebarActivationScopeDatabase: "ฐานข้อมูลและ Schema",
     sidebarActivationScopeTable: "ตาราง",
     sidebarActivationInherit: "ใช้การตั้งค่าเริ่มต้นของแถบด้านข้าง",
-    sidebarActivationTableOverrideUnavailable: "ใช้งานได้หลังจากตั้งค่า \"การดำเนินการเมื่อดับเบิลคลิกโหนดตาราง\" เป็นค่าเริ่มต้นแล้ว",
+    sidebarActivationTableOverrideUnavailable: 'ใช้งานได้หลังจากตั้งค่า "การดำเนินการเมื่อดับเบิลคลิกโหนดตาราง" เป็นค่าเริ่มต้นแล้ว',
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

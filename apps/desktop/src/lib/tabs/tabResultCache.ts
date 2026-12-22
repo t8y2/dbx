@@ -82,9 +82,13 @@ let dbPromise: Promise<IDBDatabase | null> | undefined;
 // finishing after a newer write/delete. Order each key independently, including
 // reads that may promote a legacy entry back to the primary backend.
 const cacheTails = new Map<string, Promise<void>>();
+// Decoded rows are mutable. Only overlapping restores for the same tab
+// can share them, and only until another operation enters this key's queue.
+const pendingReads = new Map<string, { owner: object; result: Promise<TabResultSnapshot | undefined> }>();
 const pendingWrites = new Map<string, symbol>();
 
 async function withCacheKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  pendingReads.delete(key);
   const previous = cacheTails.get(key) ?? Promise.resolve();
   const result = previous.then(operation);
   const tail = result.then(
@@ -95,7 +99,10 @@ async function withCacheKey<T>(key: string, operation: () => Promise<T>): Promis
   try {
     return await result;
   } finally {
-    if (cacheTails.get(key) === tail) cacheTails.delete(key);
+    if (cacheTails.get(key) === tail) {
+      cacheTails.delete(key);
+      pendingReads.delete(key);
+    }
   }
 }
 
@@ -510,8 +517,10 @@ export async function writeTabResultSnapshot(key: string, snapshot: TabResultSna
   }
 }
 
-export async function readTabResultSnapshot(key: string): Promise<TabResultSnapshot | undefined> {
-  return withCacheKey(key, async () => {
+export async function readTabResultSnapshot(key: string, owner?: object): Promise<TabResultSnapshot | undefined> {
+  const pending = pendingReads.get(key);
+  if (owner && pending?.owner === owner) return pending.result;
+  const result = withCacheKey(key, async () => {
     const backends = availableResultCacheBackends(true);
     const cached = await readResultCacheBackends(backends, key);
     if (!cached) return undefined;
@@ -526,6 +535,8 @@ export async function readTabResultSnapshot(key: string): Promise<TabResultSnaps
     }
     return snapshot;
   });
+  if (owner) pendingReads.set(key, { owner, result });
+  return result;
 }
 
 export async function deleteTabResultSnapshot(key: string): Promise<void> {
@@ -541,6 +552,7 @@ export async function deleteTabResultSnapshot(key: string): Promise<void> {
 export async function pruneTabResultSnapshots(liveKeys: Iterable<string>, options: Partial<Omit<ResultCachePruneOptions, "liveKeys">> = {}): Promise<ResultCachePruneResult | undefined> {
   const primary = availableResultCacheBackends(false)[0];
   if (!primary) return undefined;
+  pendingReads.clear();
   const result = await primary.prune({
     liveKeys: [...new Set(liveKeys)],
     maxBytes: options.maxBytes ?? DEFAULT_PERSISTENT_CACHE_BYTES,
@@ -554,5 +566,6 @@ export async function pruneTabResultSnapshots(liveKeys: Iterable<string>, option
 }
 
 export async function deleteTabResultSnapshotsForOwner(ownerId: string): Promise<void> {
+  pendingReads.clear();
   await Promise.all(availableResultCacheBackends(true).map((backend) => backend.deleteOwner(ownerId)));
 }

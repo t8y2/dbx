@@ -1,7 +1,7 @@
 use super::{
     estimated_value_bytes, normalized_name_eq, write_bytes, DataGridExtractError, DataGridExtractErrorCode,
     DataGridExtractWarning, DataGridExtractWarningCode, DataGridTemporalFormat, ExtractContext, WriteMetadata,
-    DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES,
+    DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES,
 };
 use crate::data_grid_sql::{
     build_column_predicate, build_data_grid_copy_insert_statement_with_formatters,
@@ -509,6 +509,9 @@ fn reject_selected_opaque_aggregate_states(context: &ExtractContext<'_>) -> Resu
 }
 
 fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGridExtractError> {
+    if context.request.destination == super::DataGridExtractDestination::File {
+        return Ok(());
+    }
     let value_bytes = context
         .request
         .rows
@@ -547,7 +550,7 @@ fn ensure_sql_builder_budget(context: &ExtractContext<'_>) -> Result<(), DataGri
         .saturating_add(256)
         .saturating_mul(if repeats_identifiers_per_row { context.request.rows.len() } else { 1 });
     let estimated_bytes = value_bytes.saturating_mul(6).saturating_add(statement_overhead);
-    if estimated_bytes > DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES {
+    if estimated_bytes > DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES {
         return Err(DataGridExtractError::new(
             DataGridExtractErrorCode::OutputTooLarge,
             "Estimated SQL clipboard output exceeds 32 MiB; export the data to a file instead.",

@@ -4962,14 +4962,9 @@ function selectAndRevealLastLoadedRow() {
 // SQL-page counts can come from another session. Explicit load-all must
 // observe exhaustion on the original execution path, even at a cached total.
 const loadsSqlPages = computed(() => isResultsContext.value && !!props.pageSql);
-// SQL Server TOP/ROWCOUNT and Oracle ROWNUM can return a different prefix
-// on re-execution. Without a live cursor, replace the first page so load-all
-// cannot duplicate one row and skip another across the page boundary.
-const sqlLoadAllNeedsReload = computed(() => {
-  if (!loadsSqlPages.value || (props.result.has_more && props.result.session_id)) return false;
-  const type = resolvedDatabaseType.value;
-  return type === "sqlserver" || type === "oracle" || type === "oceanbase-oracle";
-});
+// Without a live cursor, fetching the tail runs the query again. Rows can
+// cross the page boundary, so load-all must replace the entire prefix.
+const sqlLoadAllNeedsReload = computed(() => loadsSqlPages.value && !(props.result.has_more && props.result.session_id));
 const sqlPageExhausted = computed(() => {
   if (typeof props.result.page_has_more === "boolean") return !props.result.page_has_more;
   if (props.result.truncated === true) return false;

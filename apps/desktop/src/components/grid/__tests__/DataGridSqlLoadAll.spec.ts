@@ -8,18 +8,18 @@ import i18n from "@/i18n";
 import { summarizeSelection } from "@/lib/dataGrid/gridSelection";
 import { appendQueryResultSegment } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { QueryResult } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
-async function clickLoadAll(first: QueryResult, totalRowCount: number, nextRows?: QueryResult["rows"]) {
+async function clickLoadAll(first: QueryResult, totalRowCount: number, { databaseType = "sqlserver", nextRows, maxRows = 100_000 }: { databaseType?: DatabaseType; nextRows?: QueryResult["rows"]; maxRows?: number } = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
-  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false, queryResultMaxRowsEnabled: true, queryResultMaxRows: 100_000 });
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false, queryResultMaxRowsEnabled: true, queryResultMaxRows: maxRows });
   const result = shallowRef(first);
   const paginate = vi.fn((offset: number, limit: number, _where?: string, _orderBy?: string, append?: boolean) => {
     if (!nextRows) return;
     const page = { ...first, rows: nextRows.slice(offset, offset + limit), page_has_more: false };
-    result.value = append ? appendQueryResultSegment(first, page, 100_000) : page;
+    result.value = append ? appendQueryResultSegment(first, page, maxRows) : page;
   });
   const host = document.createElement("div");
   document.body.append(host);
@@ -27,12 +27,12 @@ async function clickLoadAll(first: QueryResult, totalRowCount: number, nextRows?
     h(TooltipProvider, null, () =>
       h(DataGrid, {
         context: "results",
-        databaseType: "sqlserver",
+        databaseType,
         result: result.value,
         pageOffset: 0,
         pageLimit: 100,
         totalRowCount,
-        pageSql: "SELECT TOP 100 Row_ID, ManufacturerDeliveryQuantity FROM Deliveries",
+        pageSql: databaseType === "sqlserver" ? "SELECT TOP 100 Row_ID, ManufacturerDeliveryQuantity FROM Deliveries" : "SELECT Row_ID, ManufacturerDeliveryQuantity FROM Deliveries LIMIT 100",
         paginationEnabled: true,
         onPaginate: paginate,
       }),
@@ -52,7 +52,7 @@ async function clickLoadAll(first: QueryResult, totalRowCount: number, nextRows?
   }
 }
 
-it("loads SQL Server rows from a single execution even when the page boundary moves", async () => {
+it.each(["sqlserver", "mysql", "postgres"] as const)("loads %s rows from a single execution even when the page boundary moves", async (databaseType) => {
   const rows = Array.from({ length: 369 }, (_, i) => [i + 1, "40680.000000"]);
   rows[99][1] = "34710.000000";
   rows[100][1] = "44310.000000";
@@ -60,7 +60,7 @@ it("loads SQL Server rows from a single execution even when the page boundary mo
   // The same unordered query can swap two rows across the first page boundary.
   const reordered = rows.slice();
   [reordered[99], reordered[100]] = [rows[100], rows[99]];
-  const { calls, result, showsPageCount } = await clickLoadAll(first, rows.length, reordered);
+  const { calls, result, showsPageCount } = await clickLoadAll(first, rows.length, { databaseType, nextRows: reordered });
   expect(calls).toHaveLength(1);
   const [offset, limit, , , append] = calls[0];
   expect({
@@ -80,4 +80,11 @@ it("continues a live result cursor and does not requery an exhausted SQL Server 
   const [offset, , , , append] = calls[0];
   expect([offset, append]).toEqual([1, true]);
   expect((await clickLoadAll({ ...page, has_more: false, page_has_more: false }, 1)).calls).toHaveLength(0);
+});
+
+it.each([100, 101])("keeps the existing %i rows when the SQL result has reached the row cap", async (count) => {
+  const first: QueryResult = { columns: ["Row_ID"], rows: Array.from({ length: count }, (_, i) => [i + 1]), truncated: true, page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
+  const { calls, result } = await clickLoadAll(first, 369, { maxRows: 100 });
+  expect(calls).toHaveLength(0);
+  expect(result).toBe(first);
 });

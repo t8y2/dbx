@@ -531,6 +531,9 @@ where
         };
 
         for (i, table) in sorted_tables.iter().enumerate() {
+            // A table may finish, fail or be cancelled before its first batch.
+            last_rows_transferred = 0;
+            last_total_rows = None;
             if super::transfer::is_cancelled(&transfer_id).await {
                 emit_terminal_progress(
                     &app,
@@ -600,6 +603,8 @@ where
             .await;
             match result {
                 Ok(result) => {
+                    last_rows_transferred = result.moved_rows;
+                    last_total_rows = result.source_row_count.or(last_total_rows);
                     if let Some(journal) = history.as_ref() {
                         journal
                             .finish_table(

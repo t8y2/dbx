@@ -609,8 +609,10 @@ function hasBalancedExpressionDelimiters(expression: string): boolean {
   return depth === 0 && quote === null;
 }
 
-function isReservedImplicitAlias(alias: string): boolean {
-  return new Set(["ALL", "AND", "AS", "ASC", "BETWEEN", "CASE", "COLLATE", "DESC", "DISTINCT", "ELSE", "END", "FALSE", "FROM", "IN", "IS", "LIKE", "LIMIT", "NOT", "NULL", "OFFSET", "OR", "ORDER", "THEN", "TRUE", "WHEN", "WHERE", "XOR"]).has(alias.toUpperCase());
+const reservedImplicitAliases = new Set(["ALL", "AND", "AS", "ASC", "BETWEEN", "CASE", "COLLATE", "DESC", "DISTINCT", "ELSE", "END", "FALSE", "FROM", "IN", "IS", "LIKE", "LIMIT", "NOT", "NULL", "OFFSET", "OR", "ORDER", "THEN", "TRUE", "WHEN", "WHERE", "XOR"]);
+
+export function isReservedImplicitAlias(alias: string): boolean {
+  return reservedImplicitAliases.has(alias.toUpperCase());
 }
 
 function parseColumnAlias(rest: string): { value: string; quoted: boolean } | undefined | null {

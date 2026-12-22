@@ -107,6 +107,7 @@ export function calculateDataGridColumnWidth(options: {
   valueTextLimit?: number;
   density?: ColumnWidthDensity;
   compactColumnHeaderActions?: boolean;
+  hideColumnHeaderActions?: boolean;
   includeValues?: boolean;
   headerTextWidth?: number;
   valueWidthScale?: number;
@@ -117,7 +118,8 @@ export function calculateDataGridColumnWidth(options: {
   const maxAllowedWidth = options.maxWidth ?? preset.maxWidth;
   const valueTextLimit = options.valueTextLimit ?? preset.valueTextLimit;
   const valueCharWidth = preset.charWidth * (options.valueWidthScale ?? 1);
-  const headerControl = options.compactColumnHeaderActions ? preset.headerControlWidthCompact : preset.headerControlWidth;
+  // Allow the header padding, resize affordance and an active sort indicator.
+  const headerControl = options.hideColumnHeaderActions ? 34 : options.compactColumnHeaderActions ? preset.headerControlWidthCompact : preset.headerControlWidth;
   const headerTextWidth = options.headerTextWidth ?? estimateTextWidth(options.columnName, 0, preset.charWidth);
   // Protect the grid from pathological identifiers while keeping normal names density-independent.
   const indexIndicatorWidth = options.hasIndexIndicator ? DATA_GRID_HEADER_INDEX_INDICATOR_WIDTH : 0;

@@ -204,6 +204,7 @@ export function createDataGridColumnContextMenuItems(options: {
     clearRememberedColumnWidths?: () => void;
   };
   filterSubmenu: DataGridContextMenuItem;
+  headerTools?: readonly DataGridContextMenuItem[];
   formatterSubmenu?: DataGridContextMenuItem;
   highlightSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
@@ -219,6 +220,7 @@ export function createDataGridColumnContextMenuItems(options: {
     if (options.copyAddColumnItem) items.push(options.copyAddColumnItem);
     if (options.formatterSubmenu) items.push({ label: "", separator: true }, options.formatterSubmenu);
     if (options.highlightSubmenu) items.push(...(options.formatterSubmenu ? [] : [{ label: "", separator: true }]), { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
+    if (options.headerTools?.length) items.push({ label: "", separator: true }, ...options.headerTools);
   }
   if (!options.contextColumn && !options.headerColumn) return items;
   if (options.contextColumn) {

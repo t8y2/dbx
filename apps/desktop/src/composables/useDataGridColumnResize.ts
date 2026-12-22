@@ -37,6 +37,7 @@ export interface UseDataGridColumnResizeOptions {
   density: Ref<ColumnWidthDensity>;
   widthMode: Ref<DataGridColumnWidthMode>;
   compactColumnHeaderActions: ComputedRef<boolean>;
+  hideColumnHeaderActions?: ComputedRef<boolean>;
   columnIndexIndicators?: ComputedRef<readonly boolean[]>;
   cacheKey?: ComputedRef<string | undefined>;
   resultKey?: ComputedRef<string | undefined>;
@@ -90,6 +91,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       sampleValues: sampleColumnValues(colIdx),
       density: density.value,
       compactColumnHeaderActions: compactColumnHeaderActions.value,
+      hideColumnHeaderActions: options.hideColumnHeaderActions?.value,
       headerTextWidth: measureHeaderText?.(colName),
       valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,
@@ -246,6 +248,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       valueTextLimit: DATA_GRID_AUTO_FIT_VALUE_TEXT_LIMIT,
       density: density.value,
       compactColumnHeaderActions: compactColumnHeaderActions.value,
+      hideColumnHeaderActions: options.hideColumnHeaderActions?.value,
       includeValues: true,
       headerTextWidth: measureHeaderText?.(colName),
       valueWidthScale: options.valueWidthScale?.value,

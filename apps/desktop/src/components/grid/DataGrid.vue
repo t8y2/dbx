@@ -1058,7 +1058,8 @@ const primaryKeyColumnNames = computed(() => {
   return [...names];
 });
 const columnIndexMap = computed(() => buildColumnIndexMap(indexes.value, primaryKeyColumnNames.value));
-const compactColumnHeaderActions = computed(() => settingsStore.editorSettings.compactColumnHeaderActions);
+const hideColumnHeaderActions = computed(() => settingsStore.editorSettings.hideColumnHeaderActions);
+const compactColumnHeaderActions = computed(() => hideColumnHeaderActions.value || settingsStore.editorSettings.compactColumnHeaderActions);
 const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
@@ -3455,7 +3456,7 @@ const columnWidthCacheKey = computed(() => props.columnWidthCacheKey?.trim() || 
 const columnStructureSignature = computed(() => createDataGridColumnStructureSignature(props.result.columns, props.result.column_types));
 // The configured header font is re-measured once ready (grown-only, never clearing user
 // adjustments), without reacting to unrelated fonts loaded elsewhere in the application.
-const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value]);
+const columnHeaderMeasurementKey = computed(() => (hideColumnHeaderActions.value ? [tableFontSize.value, tableFontFamily.value, "no-tools"] : [tableFontSize.value, tableFontFamily.value]));
 let columnHeaderMeasureContext: CanvasRenderingContext2D | null | undefined;
 let triggerGrowColumnWidths: (() => void) | undefined;
 
@@ -3515,6 +3516,7 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   density: columnWidthDensity,
   widthMode: columnWidthMode,
   compactColumnHeaderActions,
+  hideColumnHeaderActions,
   columnIndexIndicators: visibleColumnIndexIndicators,
   cacheKey: columnWidthCacheKey,
   resultKey: computed(() => props.columnWidthResultKey),
@@ -16909,6 +16911,21 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const canHideIdenticalColumns = identicalColumnIndexes.length > 0;
   const identicalColumnCount = identicalColumnIndexes.length;
 
+  const headerColumnIndex = contextHeaderColumnIndex.value;
+  const headerColumn = contextHeaderColumn.value;
+  const headerTools: CellMenuItem[] = [];
+  if (hideColumnHeaderActions.value && headerColumnIndex !== null && headerColumn) {
+    if (headerColumnSortable(headerColumnIndex)) {
+      const sortItems = sortMenuItems(headerColumn, headerColumnIndex).flatMap(({ label, value, icon, checked, disabled, separatorBefore }) => [
+        ...(separatorBefore ? [{ label: "", separator: true }] : []),
+        { label, icon, checked, disabled, action: () => selectHeaderSort(value, headerColumn, headerColumnIndex) },
+      ]);
+      headerTools.push({ label: t("grid.sortOptions"), icon: ArrowUpDown, children: sortItems });
+    }
+    headerTools.push({ label: t("grid.localFilter"), icon: Filter, action: () => openCompactLocalFilter(headerColumnIndex, "local") });
+    if (canUseServerColumnFilter.value) headerTools.push({ label: t("grid.databaseValueFilter"), icon: Database, action: () => openCompactLocalFilter(headerColumnIndex, "server") });
+  }
+
   return createDataGridContextMenuItems(
     createDataGridColumnContextMenuItems({
       headerColumn: !!contextHeaderColumn.value,
@@ -17018,6 +17035,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canDeleteColumn: canShowContextDeleteColumn ? !deleteColumnToolbarCapability.value.disabled : undefined,
       deferDeleteToDangerousMenu: true,
       filterSubmenu: filterSubmenu(),
+      headerTools,
       formatterSubmenu: columnFormatterContextMenuItem(),
       highlightSubmenu: highlightSubmenu(),
     }),
@@ -18116,7 +18134,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         }"
                       >
                         <LightDropdownMenu
-                          v-if="headerColumnSortable(col.actualColIdx)"
+                          v-if="!hideColumnHeaderActions && headerColumnSortable(col.actualColIdx)"
                           :items="sortMenuItems(col.name, col.actualColIdx)"
                           :open="headerSortMenuOpenColumn === col.actualColIdx"
                           :selected-value="selectedSortMenuValue(col.name, col.actualColIdx)"
@@ -18150,7 +18168,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           </template>
                         </LightDropdownMenu>
                         <LightDropdownMenu
-                          v-if="compactColumnHeaderActions"
+                          v-if="compactColumnHeaderActions && !hideColumnHeaderActions"
                           :items="compactColumnActionMenuItems(col.actualColIdx)"
                           :open="headerActionMenuOpenColumn === col.actualColIdx"
                           check-position="none"
@@ -18175,6 +18193,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             </button>
                           </template>
                         </LightDropdownMenu>
+                        <span v-if="hideColumnHeaderActions && columnIsSorted(col.name, col.actualColIdx)" class="shrink-0 text-primary" :aria-label="`${t('grid.sort')}: ${sortDir.toUpperCase()}`">
+                          <ArrowUp v-if="sortDir === 'asc'" class="size-3" />
+                          <ArrowDown v-else class="size-3" />
+                        </span>
                         <Popover :open="formatterOpenColumn === col.actualColIdx" @update:open="(value: boolean) => handleColumnFormatterOpenChange(value, col.actualColIdx)">
                           <PopoverAnchor v-if="compactColumnHeaderActions" as-child>
                             <span class="pointer-events-none absolute right-3 top-1/2 h-px w-px -translate-y-1/2" />

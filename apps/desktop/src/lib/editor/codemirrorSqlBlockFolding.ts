@@ -1,6 +1,6 @@
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { foldService, syntaxTree } from "@codemirror/language";
-import type { EditorState } from "@codemirror/state";
+import type { EditorState, Text } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
 import { elasticsearchRestRequestRanges, executableStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -314,9 +314,44 @@ function addPostgresDoFoldRanges(state: EditorState, ranges: Map<number, FoldRan
   }
 }
 
+export function sqlTransactionFoldRanges(doc: Text, statements: readonly SqlTextRange[], databaseType: DatabaseType): Map<number, FoldRange> {
+  const ranges = new Map<number, FoldRange>();
+  const postgres = databaseType === "postgres";
+  if (!postgres && databaseType !== "mysql") return ranges;
+
+  let opener: SqlTextRange | undefined;
+  for (const statement of statements) {
+    if (!/^(?:begin|start|commit|rollback|end|abort|prepare)\b/i.test(statement.sql)) continue;
+    const tokens = tokenizeSqlSemantic(statement.sql, postgres ? "postgres" : "mysql", { mysqlBackslashEscape: !postgres, mysqlDashCommentRequiresWhitespace: !postgres }).filter((token) => token.kind !== "comment" && token.text !== ";");
+    const command = tokens[0]?.normalized;
+    const argument = tokens[1]?.normalized;
+    const begin = command === "begin" && (!argument || argument === "work" || (postgres && ["transaction", "isolation", "read", "deferrable", "not"].includes(argument)));
+    if (begin || (command === "start" && argument === "transaction")) {
+      opener = statement;
+      continue;
+    }
+    if (!opener) continue;
+    const completion = command === "commit" || command === "rollback" || (postgres && (command === "end" || command === "abort"));
+    const completionModifier = !argument || ["work", "transaction", "and", "no", "release"].includes(argument);
+    const rollbackToSavepoint = command === "rollback" && tokens.slice(1, 3).some((token) => token.normalized === "to");
+    // PREPARE TRANSACTION ends the current transaction. COMMIT PREPARED and
+    // ROLLBACK TO SAVEPOINT operate on a different scope.
+    const prepare = postgres && command === "prepare" && argument === "transaction";
+    if (!prepare && !(completion && completionModifier && !rollbackToSavepoint)) continue;
+
+    const startLine = doc.lineAt(opener.from);
+    const endLine = doc.lineAt(statement.from);
+    if (endLine.number > startLine.number + 1) {
+      ranges.set(startLine.number, { from: startLine.to, to: statement.from });
+    }
+    opener = undefined;
+  }
+  return ranges;
+}
+
 export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state), statementRanges?: readonly SqlTextRange[]): Map<number, FoldRange> {
   const cacheByDatabaseType = rangeCache.get(tree);
-  const cacheKey = databaseType ?? "auto-detect";
+  const cacheKey = (databaseType ?? "auto-detect") + (statementRanges ? ":indexed" : "");
   const cached = cacheByDatabaseType?.get(cacheKey);
   if (cached) return cached;
 
@@ -326,8 +361,14 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
       addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
-    if (databaseType === "postgres") {
-      addPostgresDoFoldRanges(state, byOpenerLine, statementRanges ?? executableStatementRanges(sqlDocumentText(state.doc), databaseType));
+    if (databaseType === "postgres" || databaseType === "mysql") {
+      const statements = statementRanges ?? (databaseType === "postgres" ? executableStatementRanges(sqlDocumentText(state.doc), databaseType) : undefined);
+      if (statements) {
+        if (databaseType === "postgres") addPostgresDoFoldRanges(state, byOpenerLine, statements);
+        for (const [line, range] of sqlTransactionFoldRanges(state.doc, statements, databaseType)) {
+          byOpenerLine.set(line, range);
+        }
+      }
     }
     if (supportsSqlRegionFolding(databaseType)) {
       for (const [line, range] of sqlRegionFoldRanges(state)) byOpenerLine.set(line, range);

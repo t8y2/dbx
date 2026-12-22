@@ -55,6 +55,7 @@ export interface SchemaDiffSession {
   config: SchemaDiffSessionConfig;
   progress: SchemaDiffSessionProgress | null;
   result: SchemaDiffPreparation | null;
+  tableSearchText?: ReadonlyMap<string, string>;
   routineSnapshots?: { source?: OracleRoutineSnapshot; target?: OracleRoutineSnapshot };
   oracleRoutineContext?: OracleRoutineCompareContext;
   routineDeployment?: OracleRoutineDeployment;
@@ -93,6 +94,13 @@ function cloneOptions(options: SchemaDiffCompareOptions): SchemaDiffCompareOptio
     routineMappings: options.routineMappings?.map((mapping) => ({ ...mapping })),
     fieldMappings: options.fieldMappings?.map((mapping) => ({ ...mapping })),
   };
+}
+
+// Keep only searchable text for objects in the result, not the complete schema snapshots.
+function tableSearchText(tables: TableInfo[], details: Awaited<ReturnType<typeof loadSchemaDetails>>) {
+  const comments = new Map(tables.map((table) => [table.name, table.comment]));
+  const columns = new Map(details.map((detail) => [detail.name, detail.columns]));
+  return (name: string) => [comments.get(name), ...(columns.get(name) ?? []).flatMap((column) => [column.name, column.comment])].filter(Boolean).join("\n");
 }
 
 export function resultObjectCount(result: SchemaDiffPreparation): number {
@@ -381,6 +389,19 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
         if (saved) Object.assign(draft, saved, { identity: { ...saved.identity }, confirmPackagePair: false });
       }
       session.routineDeployment = state;
+    }
+    if (result.diffs.length) {
+      const sourceText = tableSearchText(sourceTables, sourceDetails);
+      const targetText = tableSearchText(targetTables, targetDetails);
+      const renames = new Map(result.renameCandidates?.map((pair) => [pair.sourceName, pair.targetName]));
+      session.tableSearchText = new Map(
+        result.diffs.map((diff) => {
+          const source = diff.type === "removed" ? "" : sourceText(diff.name);
+          const targetName = diff.type === "renamed" ? renames.get(diff.name) : diff.targetName;
+          const target = diff.type === "added" ? "" : targetText(targetName ?? diff.name);
+          return [diff.name, (source === target ? source : source + "\n" + target).toLowerCase()];
+        }),
+      );
     }
     session.result = result;
     session.progress = { phase: "complete" };

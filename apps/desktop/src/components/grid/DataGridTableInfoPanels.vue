@@ -106,7 +106,7 @@ const overviewRows = computed(() => {
 </script>
 
 <template>
-  <div v-if="props.activeTab === 'columns'" class="flex-1 min-h-0 overflow-auto">
+  <div v-if="props.activeTab === 'columns'" class="table-info-columns flex-1 min-h-0 overflow-auto">
     <div v-if="props.columnsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -146,7 +146,7 @@ const overviewRows = computed(() => {
           class="border-b cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-800/30"
           role="button"
           tabindex="0"
-          :title="column.name"
+          :title="column.comment ? `${column.name}\n${column.comment}` : column.name"
           @click="emit('tableInfoColumnClick', column.name)"
           @keydown.enter.prevent="emit('scrollToTableInfoColumn', column.name)"
           @keydown.space.prevent="emit('scrollToTableInfoColumn', column.name)"
@@ -154,7 +154,7 @@ const overviewRows = computed(() => {
           <td class="px-3 py-2 text-muted-foreground w-8">
             {{ index + 1 }}
           </td>
-          <td class="cursor-text select-text px-3 py-2 font-medium">
+          <td class="table-info-column-name cursor-text select-text px-3 py-2 font-medium">
             <span class="inline-flex items-center gap-1.5">
               <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
               {{ column.name }}

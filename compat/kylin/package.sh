@@ -64,9 +64,9 @@ if [ -z "$max_glibc" ]; then
   echo "无法从 $SHELL_BIN 读取 GLIBC 符号（不是动态 ELF？）" >&2
   exit 1
 fi
-echo "  外壳最高 GLIBC 符号: $max_glibc（上限 GLIBC_$GLIBC_FLOOR）"
+echo "  外壳最高 GLIBC 符号: ${max_glibc}（上限 GLIBC_${GLIBC_FLOOR}）"
 if [ "$(printf '%s\n%s\n' "GLIBC_$GLIBC_FLOOR" "$max_glibc" | sort -V | tail -1)" != "GLIBC_$GLIBC_FLOOR" ]; then
-  echo "外壳 GLIBC 符号超出 $GLIBC_FLOOR，不能在麒麟 V10 上启动" >&2
+  echo "外壳 GLIBC 符号超出 ${GLIBC_FLOOR}，不能在麒麟 V10 上启动" >&2
   exit 1
 fi
 

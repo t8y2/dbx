@@ -1,3 +1,4 @@
+import { SIDEBAR_ACTIVATION_SCOPES } from "@/lib/sidebar/sidebarActivation";
 import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
@@ -228,6 +229,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabDoubleClickAction",
     "tabGroupRows",
     "sidebarActivation",
+    "sidebarActivationOverrides",
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",
     "sidebarSimpleHideIndexes",
@@ -713,6 +715,7 @@ const NESTED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: un
  * inside `customThemes`).
  */
 const RAW_STRUCTURED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: unknown) => boolean>> = {
+  sidebarActivationOverrides: (value) => isPlainObject(value) && Object.entries(value).every(([key, entry]) => SIDEBAR_ACTIVATION_SCOPES.some((scope) => scope === key) && (entry === "single" || entry === "double")),
   preferredTableAlias: (value) => typeof value === "string" && (!value.trim() || !!normalizePreferredTableAlias(value)),
   customThemes: (value) => isArrayOfShape(value, isCustomThemeItem),
   dataGridTypeColorSchemes: (value) => isArrayOfShape(value, isDataGridTypeColorSchemeItem),

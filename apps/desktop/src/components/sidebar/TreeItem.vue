@@ -126,6 +126,7 @@ import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
+import { activationForSidebarNode } from "@/lib/sidebar/sidebarActivation";
 
 const { t } = useI18n();
 
@@ -1664,7 +1665,8 @@ function onClick(event: MouseEvent) {
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
   const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
-  if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
+  const activation = activationForSidebarNode(props.node.type, settingsStore.editorSettings.sidebarActivation, settingsStore.editorSettings.sidebarActivationOverrides);
+  if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, activation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;

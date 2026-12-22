@@ -624,7 +624,7 @@ const emit = defineEmits<{
   "peek-structure": [node: TreeNode];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
-  "open-postgres-sequence": [node: TreeNode];
+  "open-postgres-sequence": [node: TreeNode, fallbackToSource?: () => void];
   "open-procedure": [node: TreeNode];
   "open-settings": [initialTab: string];
   "open-connection-settings": [connectionId: string];
@@ -1501,7 +1501,7 @@ function runRowClickAction(clickDetail: number) {
     void openObjectBrowser(false, false, true);
     if (!node.isExpanded) void toggle(requestId);
   } else if (action === "open-source") {
-    openObjectSourceDialog(false);
+    openObjectFromRow(requestId);
   } else if (action === "open-extension-details") {
     emit("open-extension-details", node);
   } else if (action === "open-event-trigger-details") {
@@ -2071,7 +2071,7 @@ function onDoubleClick(event: MouseEvent) {
   } else if (action === "open-structure-editor") {
     if (canOpenStructureEditor.value) openStructureEditor();
   } else if (action === "open-source") {
-    openObjectSourceDialog(false);
+    openObjectFromRow(requestId);
   } else if (action === "open-extension-details") {
     emit("open-extension-details", activeNode.value);
   } else if (action === "open-event-trigger-details") {
@@ -3597,6 +3597,21 @@ async function refreshDropTableChildObjectPreviewSql() {
   const options = dropTableChildObjectSqlOptions();
   dropTableChildObjectPreviewSql.value = "";
   dropTableChildObjectPreviewSql.value = options ? await buildDropTableChildObjectSql(options).catch(() => "") : "";
+}
+
+function canOpenPostgresSequenceProperties(node: TreeNode): boolean {
+  return node.type === "sequence" && node.postgresSequenceExactIdentity === true && !!node.objectName && !!node.connectionId && !!node.database && !!node.schema && connectionStore.getConfig(node.connectionId)?.db_type === "postgres";
+}
+
+function openObjectFromRow(requestId: number) {
+  const node = activeNode.value;
+  if (canOpenPostgresSequenceProperties(node)) {
+    emit("open-postgres-sequence", createSidebarActionTarget(node), () => {
+      if (isCurrentNavigationRequest(requestId) && activeNode.value.id === node.id) openObjectSourceDialog(false);
+    });
+    return;
+  }
+  openObjectSourceDialog(false);
 }
 
 function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false, dependencyNode?: TreeNode) {
@@ -9464,14 +9479,14 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     if (node.type === "sequence" && connectionStore.getConfig(node.connectionId || "")?.db_type === "postgres") {
       const sequenceTarget = createSidebarActionTarget(node);
-      const exactIdentity = sequenceTarget.postgresSequenceExactIdentity === true && !!sequenceTarget.objectName && !!sequenceTarget.schema;
+      const canOpenProperties = canOpenPostgresSequenceProperties(sequenceTarget);
       items.push({
         label: t("postgresSequence.title"),
         action: () => {
-          if (exactIdentity) emit("open-postgres-sequence", sequenceTarget);
+          if (canOpenProperties) emit("open-postgres-sequence", sequenceTarget);
         },
         icon: Pencil,
-        disabled: !exactIdentity,
+        disabled: !canOpenProperties,
       });
     }
     if (currentDatabaseType() === "oceanbase-oracle") {

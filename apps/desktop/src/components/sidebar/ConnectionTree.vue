@@ -225,6 +225,7 @@ const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean;
 const sidebarObjectSourceOpen = ref(false);
 const sidebarPostgresSequenceTarget = ref<TreeNode | null>(null);
 const sidebarPostgresSequenceOpen = ref(false);
+const sidebarPostgresSequenceFallback = shallowRef<() => void>();
 const sidebarProcedureTarget = ref<TreeNode | null>(null);
 const sidebarProcedureOpen = ref(false);
 const sidebarOracleDatabaseLinksTarget = shallowRef<{ connectionId: string; database: string; name?: string; owner?: string } | null>(null);
@@ -2787,12 +2788,19 @@ function openSidebarObjectSource(node: TreeNode, initialEditing: boolean, initia
   sidebarObjectSourceOpen.value = true;
 }
 
-function openSidebarPostgresSequence(node: TreeNode) {
+function openSidebarPostgresSequence(node: TreeNode, fallbackToSource?: () => void) {
   if (node.type !== "sequence" || node.postgresSequenceExactIdentity !== true || !node.objectName || !node.connectionId || !node.database || !node.schema || store.getConfig(node.connectionId)?.db_type !== "postgres") return;
   const target = createSidebarActionTarget(node);
   beginSidebarAction();
   sidebarPostgresSequenceTarget.value = target;
+  sidebarPostgresSequenceFallback.value = fallbackToSource;
   sidebarPostgresSequenceOpen.value = true;
+}
+
+function openSidebarPostgresSequenceSource() {
+  if (!sidebarPostgresSequenceOpen.value) return;
+  sidebarPostgresSequenceOpen.value = false;
+  sidebarPostgresSequenceFallback.value?.();
 }
 
 function openSidebarSettings(initialTab: string) {
@@ -2958,6 +2966,7 @@ watch(sidebarPostgresSequenceOpen, (open) => {
   if (!open) {
     const nodeId = sidebarPostgresSequenceTarget.value?.id;
     sidebarPostgresSequenceTarget.value = null;
+    sidebarPostgresSequenceFallback.value = undefined;
     restoreSidebarTreeFocusAfterDialog(nodeId);
   }
 });
@@ -3840,6 +3849,7 @@ defineExpose({
       :database="sidebarPostgresSequenceTarget.database"
       :schema="sidebarPostgresSequenceTarget.schema"
       :name="sidebarPostgresSequenceTarget.objectName!"
+      :on-unsupported-version="sidebarPostgresSequenceFallback ? openSidebarPostgresSequenceSource : undefined"
       @saved="refreshSidebarActionTarget"
     />
 

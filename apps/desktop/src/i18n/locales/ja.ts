@@ -12158,6 +12158,8 @@ export default withEnglishFallback({
     title: "データベースをエクスポート",
     options: "オプション",
     includeStructure: "テーブル構造 (DDL)",
+    structureOnly: "構造のみ",
+    structureOnlyHint: "{count} 件のテーブルが「構造のみ」に設定されています。構造のエクスポートを無効にするには、先にこの設定を解除してください。",
     includeCreateDatabase: "データベース作成文を含める（CREATE DATABASE / USE）",
     dropTableIfExists: "DDLの前にDROP TABLE IF EXISTSを追加",
     dropTableIfExistsWithoutObjects: "エクスポートに含まれない依存ビューが復元先にある場合、復元を中止して既存のオブジェクトを保持します。",

@@ -10949,6 +10949,8 @@ export default withEnglishFallback({
     title: "Ekspor Database",
     options: "Opsi",
     includeStructure: "Struktur tabel (DDL)",
+    structureOnly: "Hanya struktur",
+    structureOnlyHint: "Tabel yang ditandai “Hanya struktur”: {count}. Hapus tanda ini sebelum menonaktifkan ekspor struktur.",
     includeCreateDatabase: "Sertakan pengaturan database (CREATE DATABASE / USE)",
     dropTableIfExists: "Tambahkan DROP TABLE IF EXISTS sebelum DDL",
     dropTableIfExistsWithoutObjects: "Pemulihan berhenti dan mempertahankan objek yang ada jika target memiliki view dependen yang tidak disertakan dalam ekspor.",

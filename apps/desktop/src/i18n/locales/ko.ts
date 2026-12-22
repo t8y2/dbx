@@ -11833,6 +11833,8 @@ export default withEnglishFallback({
     title: "데이터베이스 내보내기",
     options: "옵션",
     includeStructure: "테이블 구조 (DDL)",
+    structureOnly: "구조만",
+    structureOnlyHint: "테이블 {count}개에 ‘구조만’이 설정되어 있습니다. 구조 내보내기를 끄려면 먼저 이 설정을 해제하세요.",
     includeCreateDatabase: "데이터베이스 설정 포함 (CREATE DATABASE / USE)",
     dropTableIfExists: "DDL 앞에 DROP TABLE IF EXISTS 추가",
     dropTableIfExistsWithoutObjects: "대상에 내보내기에 포함되지 않은 종속 뷰가 있으면 복원을 중지하고 기존 객체를 보존합니다.",

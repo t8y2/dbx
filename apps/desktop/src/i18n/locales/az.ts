@@ -580,6 +580,8 @@ export default withEnglishFallback({
     locateTargetNotFound: "Element yan paneldə mövcud deyil. O, silinmiş və ya gizlədilmiş ola bilər.",
     locateSqlFile: "SQL fayl siyahısında tap",
     locateActiveTab: "Yan paneldə tap",
+    searchSelectedDatabaseOnly: "Yalnız seçilmiş verilənlər bazasında axtar",
+    searchInSelectedDatabase: "Axtar: {name}",
   },
   savedSql: {
     openDefaultQuery: "Standart sorğunu aç",

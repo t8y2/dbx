@@ -1483,6 +1483,8 @@ export default {
     regexSearch: "Regex search",
     regexSearchTooltip: "Match sidebar names, comments, and aliases with JavaScript regular expressions.",
     listOptions: "Sort and filter",
+    searchSelectedDatabaseOnly: "Search only the selected database",
+    searchInSelectedDatabase: "Search {name}",
     searchAllDatabases: "Search all databases",
     searchMatchMode: "Search matching",
     searchMatchModeFuzzy: "Smart matching",

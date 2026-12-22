@@ -8,7 +8,7 @@ import { releaseManualExport, submitManualExport, type ManualExportMode } from "
 import { acceptOraclePackageTransferApproval, acceptOraclePackageTransferPreflight, acceptOracleRoutineDeploymentOperation, type OracleRoutineDeployment } from "@/lib/schema/oracleRoutineDeploy";
 import { loadPersistedExportTasks, savePersistedExportTasks } from "@/lib/export/exportTaskPersistence";
 
-export type BackgroundTaskKind = "table-export" | "table-copy" | "database-export" | "data-dictionary" | "sql-file" | "data-transfer" | "data-generation" | "multi-db-execution" | "schema-diff" | "data-compare";
+export type BackgroundTaskKind = "table-export" | "table-copy" | "database-export" | "data-dictionary" | "sql-file" | "data-transfer" | "data-generation" | "multi-db-execution" | "schema-diff" | "data-compare" | "redis-key-export";
 export type BackgroundTaskStatus = "Queued" | "Unknown" | "PreparingSnapshot" | "Running" | "Writing" | "Cancelling" | "Done" | "Error" | "Cancelled";
 export type DatabaseExportSource = "manual" | "scheduled";
 
@@ -116,6 +116,10 @@ export interface ExportTask {
   dictionaryCurrent?: string;
   dictionaryWarnings?: number;
   dictionaryProgressKnown?: boolean;
+  /** Redis batch key export: scanning, reading keys, then zipping and saving. Key counts use objectIndex/totalObjects, items use rowsExported. */
+  redisExportPhase?: "scanning" | "reading" | "packing" | "saving";
+  redisExportSkipped?: number;
+  redisExportChanged?: number;
   canCancel?: boolean;
   canRemove?: boolean;
   canRecoverCancellation?: boolean;
@@ -489,7 +493,7 @@ function finishDataTransferTask(task: ExportTask) {
 
 function finishExportTask(task: ExportTask) {
   task.finishedAt ??= Date.now();
-  if (task.status === "Done" && (task.kind === "table-export" || task.kind === "database-export" || task.kind === "data-dictionary") && task.databaseExportSource !== "scheduled" && task.filePath) {
+  if (task.status === "Done" && (task.kind === "table-export" || task.kind === "database-export" || task.kind === "data-dictionary" || task.kind === "redis-key-export") && task.databaseExportSource !== "scheduled" && task.filePath) {
     void autoRevealExportedPathIfConfigured(task.filePath);
   }
 }
@@ -673,6 +677,37 @@ export function useExportTracker() {
     if (!task || task.kind !== "data-dictionary") return;
     Object.assign(task, changes);
     if (task.status === "Done" || task.status === "Error") finishExportTask(task);
+  }
+
+  function addRedisKeyExportTask(exportId: string, label: string, filePath: string): ExportTask {
+    const task = reactive<ExportTask>({
+      exportId,
+      kind: "redis-key-export",
+      tableName: label,
+      format: "zip",
+      filePath,
+      rowsExported: 0,
+      totalRows: null,
+      status: "Running",
+      errorMessage: null,
+      redisExportPhase: "reading",
+      objectIndex: 0,
+      totalObjects: 0,
+      canCancel: true,
+      startedAt: Date.now(),
+    });
+    taskMap.set(exportId, task);
+    return task;
+  }
+
+  function updateRedisKeyExportTask(exportId: string, changes: Partial<ExportTask>): void {
+    const task = taskMap.get(exportId);
+    if (!task || task.kind !== "redis-key-export") return;
+    Object.assign(task, changes);
+    if (task.status === "Done" || task.status === "Error" || task.status === "Cancelled") {
+      task.canCancel = false;
+      finishExportTask(task);
+    }
   }
 
   function addSqlFileTask(executionId: string, fileName: string, filePath: string): ExportTask {
@@ -1183,6 +1218,8 @@ export function useExportTracker() {
     addDatabaseExportTask,
     addDataDictionaryTask,
     updateDataDictionaryTask,
+    addRedisKeyExportTask,
+    updateRedisKeyExportTask,
     addSqlFileTask,
     addDataTransferTask,
     addDataGenerationTask,

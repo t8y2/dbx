@@ -12018,6 +12018,8 @@ export default withEnglishFallback({
     title: "Exportar base de datos",
     options: "Opciones",
     includeStructure: "Estructura de tablas (DDL)",
+    structureOnly: "Solo estructura",
+    structureOnlyHint: "Tablas marcadas como «Solo estructura»: {count}. Desmarca esta opción antes de desactivar la exportación de la estructura.",
     includeCreateDatabase: "Incluir creación de base de datos (CREATE DATABASE / USE)",
     dropTableIfExists: "Agregar DROP TABLE IF EXISTS antes del DDL",
     dropTableIfExistsWithoutObjects: "La restauración se detiene y conserva los objetos existentes si el destino tiene una vista dependiente que no está en la exportación.",

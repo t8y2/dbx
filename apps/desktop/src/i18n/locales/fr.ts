@@ -12498,6 +12498,8 @@ export default withEnglishFallback({
     title: "Exporter la base de données",
     options: "Options",
     includeStructure: "Structure des tables (DDL)",
+    structureOnly: "Structure seule",
+    structureOnlyHint: "Tables en mode « Structure seule » : {count}. Décochez cette option avant de désactiver l’export de la structure.",
     includeCreateDatabase: "Inclure la configuration de la base de données (CREATE DATABASE / USE)",
     dropTableIfExists: "Ajouter DROP TABLE IF EXISTS avant le DDL",
     dropTableIfExistsWithoutObjects: "La restauration s’arrête et conserve les objets existants si une vue dépendante de la base cible ne figure pas dans l’export.",

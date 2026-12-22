@@ -8334,6 +8334,26 @@ export const useQueryStore = defineStore("query", () => {
                 });
                 break;
               }
+              case "showCollections": {
+                const entries = await commandTiming.run(api.mongoListCollections, executionConnectionId, currentDatabase);
+                const collections = entries.filter(({ kind }) => kind !== "bucket");
+                const rows = collections.slice(0, agentProtocolQueryResultMaxRows(mongoResultMaxRows)).map(({ name }) => [name]);
+                const truncated = rows.length < collections.length;
+                allResults.push(
+                  markQueryResultRowsRaw(
+                    annotateMongoResult({
+                      columns: ["name"],
+                      rows,
+                      affected_rows: collections.length,
+                      execution_time_ms: Math.max(0, Math.round(performance.now() - commandStartedAt)),
+                      truncated,
+                      has_more: truncated,
+                    }),
+                  ),
+                );
+                mongoEditTarget = undefined;
+                break;
+              }
               case "countDocuments": {
                 queryExecutionLog("info", "mongo-count:start", { traceId, collection: mongoCommand.collection, database: currentDatabase });
                 const total = await commandTiming.run(api.mongoCountDocuments, executionConnectionId, currentDatabase, mongoCommand.collection, mongoCommand.filter, mongoCommand.mode, executionId);
@@ -10031,18 +10051,6 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function notifyConnectionMayBeLost() {
-    const stuck = tabs.value.filter((t) => t.isExecuting);
-    if (stuck.length > 0) {
-      const connStore = useConnectionStore();
-      stuck.forEach((tab) => {
-        const error = new Error(t("editor.connectionMayBeLost"));
-        setErrorResult(tab.id, error);
-        connStore.markConnectionLost(tab.connectionId, error);
-      });
-    }
-  }
-
   function rememberActiveTab(id: string | null) {
     if (!id || !tabs.value.some((tab) => tab.id === id)) return;
     activeTabHistory.value = [...activeTabHistory.value.filter((tabId) => tabId !== id), id];
@@ -11115,6 +11123,5 @@ export const useQueryStore = defineStore("query", () => {
     exportQuerySqlDirect,
     applyQueryMetadataPatch,
     getResourceLifecycleDiagnostics: () => resourceLifecycleDiagnostics(tabs.value),
-    notifyConnectionMayBeLost,
   };
 });

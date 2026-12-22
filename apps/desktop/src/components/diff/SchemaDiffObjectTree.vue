@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
 import { useI18n } from "vue-i18n";
 import { schemaDiffObjectSelectionState, schemaDiffSelectionTargets, type SchemaDiffObject, type DiffOperationType, type DiffObjectKind, type OperationGroup } from "@/lib/schema/schemaDiff";
-import { Table, Eye, FunctionSquare, ListOrdered, ScrollText, UserCog, Columns3, ListTree, Link2, Zap, SlidersHorizontal, ChevronDown, ChevronRight, ArrowRightLeft, PlusCircle, XCircle, MinusCircle } from "@lucide/vue";
+import { Table, Eye, FunctionSquare, ListOrdered, ScrollText, UserCog, Columns3, ListTree, Link2, Zap, SlidersHorizontal, ChevronUp, ChevronDown, ChevronRight, ArrowRightLeft, PlusCircle, XCircle, MinusCircle } from "@lucide/vue";
 
 const { t } = useI18n();
 const expandedObjectIds = ref(new Set<string>());
 
 const props = defineProps<{
   groups: OperationGroup[];
+  tableSearchText?: ReadonlyMap<string, string>;
   selectedObjectId?: string | null;
 }>();
 
@@ -102,6 +105,48 @@ function groupObjects(group: OperationGroup): SchemaDiffObject[] {
   return group.typeGroups.flatMap((typeGroup) => typeGroup.objects);
 }
 
+const tree = ref<HTMLElement | null>(null);
+const search = ref("");
+const query = computed(() => search.value.trim().toLowerCase());
+const matchIndex = ref(0);
+const matches = computed(() => {
+  const term = query.value;
+  if (!term) return [];
+  return props.groups.flatMap(groupObjects).filter((object) => {
+    if ([object.name, object.sourceName, object.targetName].some((name) => name?.toLowerCase().includes(term))) return true;
+    return (object.objectKind === "table" || object.objectKind === "view") && props.tableSearchText?.get(object.name)?.includes(term);
+  });
+});
+const currentMatch = computed(() => matches.value[matchIndex.value]);
+
+async function moveMatch(offset: number) {
+  const count = matches.value.length;
+  matchIndex.value = count ? (matchIndex.value + offset + count) % count : 0;
+  const match = currentMatch.value;
+  if (!match) return;
+  const group = props.groups.find((item) => item.operationType === match.operationType);
+  if (group && !group.expanded) emit("toggleGroup", group.operationType);
+  await nextTick();
+  tree.value?.querySelector('[data-search-match="true"]')?.scrollIntoView({ block: "center" });
+}
+
+watch(query, () => {
+  matchIndex.value = 0;
+  void moveMatch(0);
+});
+
+function onSearchKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    void moveMatch(event.shiftKey ? -1 : 1);
+  } else if (event.key === "Escape" && search.value) {
+    event.stopPropagation();
+    event.preventDefault();
+    search.value = "";
+  }
+}
+
 function groupSelectionState(group: OperationGroup): { checked: boolean; indeterminate: boolean } {
   const targets = groupObjects(group).flatMap(schemaDiffSelectionTargets);
   const selectedCount = targets.filter((target) => target.selected).length;
@@ -150,7 +195,15 @@ function targetObjectName(object: SchemaDiffObject): string {
 </script>
 
 <template>
-  <div class="space-y-1">
+  <div ref="tree" class="space-y-1">
+    <div v-if="props.groups.some((group) => group.typeGroups.length)" class="sticky top-0 z-10 flex max-w-[calc(100vw-4rem)] items-center gap-1 bg-background px-1 py-1">
+      <Input v-model="search" type="search" class="h-7 min-w-0 flex-1 text-xs" :placeholder="t('diff.findInResults')" :aria-label="t('diff.findInResults')" @keydown="onSearchKeydown" />
+      <template v-if="query">
+        <span class="px-1 text-xs text-muted-foreground tabular-nums" role="status">{{ matches.length ? matchIndex + 1 : 0 }} / {{ matches.length }}</span>
+        <Button type="button" variant="ghost" size="icon" class="size-7" :disabled="!matches.length" :title="t('editor.search.prevMatch')" :aria-label="t('editor.search.prevMatch')" @click="moveMatch(-1)"><ChevronUp class="size-4" /></Button>
+        <Button type="button" variant="ghost" size="icon" class="size-7" :disabled="!matches.length" :title="t('editor.search.nextMatch')" :aria-label="t('editor.search.nextMatch')" @click="moveMatch(1)"><ChevronDown class="size-4" /></Button>
+      </template>
+    </div>
     <div class="grid grid-cols-[1fr_60px_1fr] gap-2 px-2 py-1.5 text-xs font-medium text-muted-foreground border-b">
       <div class="text-center">{{ t("diff.sourceObject") }}</div>
       <div class="text-center">{{ t("diff.operation") }}</div>
@@ -169,7 +222,12 @@ function targetObjectName(object: SchemaDiffObject): string {
 
       <div v-if="group.expanded" class="divide-y divide-border/30">
         <div v-for="object in groupObjects(group)" :key="object.id">
-          <div class="grid grid-cols-[1fr_60px_1fr] gap-2 px-3 py-1.5 items-center hover:bg-accent/30 cursor-pointer" :class="{ 'bg-primary/10': selectedObjectId === object.id }" @click="$emit('selectObject', object)">
+          <div
+            class="grid grid-cols-[1fr_60px_1fr] gap-2 px-3 py-1.5 items-center hover:bg-accent/30 cursor-pointer"
+            :data-search-match="currentMatch?.id === object.id || undefined"
+            :class="{ 'bg-primary/10': selectedObjectId === object.id, 'ring-2 ring-inset ring-primary bg-accent': currentMatch?.id === object.id }"
+            @click="$emit('selectObject', object)"
+          >
             <div v-if="object.operationType !== 'delete'" class="flex items-center gap-2 min-w-0 pl-6">
               <button v-if="object.children?.length" type="button" class="shrink-0" @click.stop="toggleObjectExpanded(object.id)">
                 <ChevronDown v-if="isObjectExpanded(object.id)" class="w-3.5 h-3.5" />

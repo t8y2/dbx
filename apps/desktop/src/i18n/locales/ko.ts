@@ -11649,6 +11649,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
+    dataTabShowConnectionName: "데이터 탭에 연결 이름 표시",
+    dataTabShowConnectionNameDescription: "데이터 탭에서 「테이블 이름{'@'}연결 이름」을 제목으로 사용하며, 탭 제목 줄이기를 활성화한 경우에도 마찬가지입니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

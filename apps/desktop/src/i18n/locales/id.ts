@@ -10760,6 +10760,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
+    dataTabShowConnectionName: "Tab data menampilkan nama koneksi",
+    dataTabShowConnectionNameDescription: "Tab data menggunakan \"nama tabel{'@'}nama koneksi\" sebagai judul, termasuk saat judul tab yang dipendekkan diaktifkan.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

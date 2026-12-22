@@ -13148,6 +13148,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
+    dataTabShowConnectionName: "Показывать имя подключения на вкладках данных",
+    dataTabShowConnectionNameDescription: "На вкладках данных использовать «Имя таблицы{'@'}Имя подключения» в качестве заголовка, в том числе при включённом сокращении заголовков вкладок.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

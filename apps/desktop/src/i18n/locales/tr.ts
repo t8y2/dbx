@@ -9823,6 +9823,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
     sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
+    dataTabShowConnectionName: "Veri sekmesinde bağlantı adını göster",
+    dataTabShowConnectionNameDescription: "Veri sekmesi, kısaltılmış sekme başlıkları etkinleştirildiğinde de dahil olmak üzere başlık olarak \"tablo adı{'@'}bağlantı adı\" ifadesini kullanır.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

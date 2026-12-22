@@ -11968,6 +11968,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
     sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
     sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
+    dataTabShowConnectionName: "データタブに接続名を表示",
+    dataTabShowConnectionNameDescription: "データタブでは「テーブル名{'@'}接続名」をタイトルとして使用します。タブタイトルの短縮が有効な場合も含みます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

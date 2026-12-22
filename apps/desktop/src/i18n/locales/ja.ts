@@ -3077,6 +3077,7 @@ export default withEnglishFallback({
     recentTablesSearch: "最近開いたテーブルを検索",
     recentTableOpen: "開いています",
     recentTableClosed: "最近閉じた",
+    recentTabsTitle: "最近のタブ",
   },
   executionSummary: {
     empty: "サマリーはありません",

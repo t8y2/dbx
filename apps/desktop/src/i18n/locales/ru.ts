@@ -2812,6 +2812,7 @@ export default withEnglishFallback({
     recentTablesSearch: "Поиск недавно открытых таблиц",
     recentTableOpen: "Открытые",
     recentTableClosed: "Недавно закрытые",
+    recentTabsTitle: "Недавние вкладки",
   },
   databaseBrowser: {
     search: "Поиск баз данных...",

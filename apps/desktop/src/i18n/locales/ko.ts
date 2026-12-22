@@ -2724,6 +2724,7 @@ export default withEnglishFallback({
     recentTablesSearch: "최근에 연 테이블 검색",
     recentTableOpen: "열림",
     recentTableClosed: "최근에 닫음",
+    recentTabsTitle: "최근 탭",
   },
   databaseBrowser: {
     search: "데이터베이스 검색...",

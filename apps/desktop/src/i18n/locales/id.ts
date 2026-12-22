@@ -2215,6 +2215,7 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Ubah akhiran",
     suffixDuplicateUseAnyway: "Tetap gunakan",
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
+    recentTabsTitle: "Tab Terbaru",
   },
   databaseBrowser: {
     search: "Cari database...",

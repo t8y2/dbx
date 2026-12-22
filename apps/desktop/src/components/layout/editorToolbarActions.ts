@@ -48,6 +48,7 @@ export interface EditorToolbarActions {
   saveObjectSourcePayloadToLibrary?(payload: ObjectSourceSavePayload): void;
   saveRoutineToDatabase(tabId: string): void;
   saveAllTabs(tabIds?: string[]): void;
+  openRecentTabs?(): void;
   openRecentTables?(): void;
   openSqlFile(): void;
   importResultArchive(): void;

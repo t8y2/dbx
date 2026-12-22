@@ -66,6 +66,7 @@ defineExpose({
   copyActiveResult,
   focusResultGrid,
   focusSqlEditor,
+  focusActiveTabSurface,
   focusSearch: (target: Element | null = null) => {
     const element = commandTargetElement(target);
     if (sharedResultOwnsTarget(element)) {
@@ -298,6 +299,13 @@ function focusSqlEditor(): boolean {
   ++focusRequest;
   resultSurfaceRef.value?.cancelResultGridFocus();
   return withResultFullscreenClosed(() => activeEditorGroup()?.focusSqlEditor() ?? false);
+}
+
+function focusActiveTabSurface(tabId: string): boolean {
+  if (props.contentSuppressed || queryStore.activeTabId !== tabId) return false;
+  ++focusRequest;
+  resultSurfaceRef.value?.cancelResultGridFocus();
+  return withResultFullscreenClosed(() => queryStore.activeTabId === tabId && (activeEditorGroup()?.focusActiveSurface() ?? false));
 }
 
 // Restores the pre-split "running a query re-expands the results pane"

@@ -3087,6 +3087,7 @@ export default {
     pluginTabs: "Plugins",
     expandTabBar: "Expand tab bar",
     switcherTitle: "Switch Tab",
+    recentTabsTitle: "Recent Tabs",
     recentClosedTitle: "Recently Closed Tabs",
     recentClosedSearch: "Search title, connection, database or SQL preview",
     recentTablesTitle: "Recent Tables",

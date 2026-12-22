@@ -69,6 +69,9 @@ dbx query local "select count(*) as total from users" --json
 dbx query local "select id, name from users" --format csv
 dbx query local "select * from users" --limit 50 --timeout 10s --json
 dbx query local --file ./query.sql --json
+dbx transfer preview local app app remote app_copy app_copy --tables users,orders --json
+dbx transfer start local app app remote app_copy app_copy --tables users,orders --create-table --confirm --json
+dbx transfer status <transfer_id> --json
 dbx context local --tables users,orders
 dbx dbml local --out schema.dbml
 dbx docs local --out schema.html
@@ -88,6 +91,10 @@ dbx open local users
 | `dbx schema describe <connection> <table>`  | Show table columns                                    |
 | `dbx query <connection> <sql>`              | Execute one SQL statement                             |
 | `dbx query <connection> --file ./query.sql` | Execute SQL from a file                               |
+| `dbx transfer preview <source> <source-database> <source-schema> <target> <target-database> <target-schema>` | Preview a MySQL-compatible transfer |
+| `dbx transfer start <source> <source-database> <source-schema> <target> <target-database> <target-schema>` | Start a confirmed MySQL-compatible transfer |
+| `dbx transfer status <transfer_id>`         | Show transfer status and item results                 |
+| `dbx transfer cancel <transfer_id>`         | Request transfer cancellation                         |
 | `dbx context <connection>`                  | Print compact schema context for prompts              |
 | `dbx dbml <connection>`                     | Export the schema as DBML                             |
 | `dbx docs <connection>`                     | Export standalone HTML schema documentation           |
@@ -98,6 +105,8 @@ dbx open local users
 Use `--json` or `--format json` for stable machine-readable output. Use `--format csv` for query, connection, and schema data that should be piped into other command line tools.
 
 Errors are written to stderr and return a non-zero exit code.
+
+Transfer commands support MySQL-compatible connections, including OceanBase MySQL mode. Pass an explicit table list with `--tables`. The `start` command requires `--confirm`, prints table-level progress during execution, waits for the transfer to reach a terminal state, and prints the final task result. With `--json`, only the final JSON result is written to stdout. Transfer output is JSON or a readable JSON document, while CSV is unavailable for these commands.
 
 ## Query Controls
 

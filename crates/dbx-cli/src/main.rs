@@ -108,6 +108,13 @@ struct Flags {
     skills_dir: Option<PathBuf>,
     allow_writes: bool,
     allow_dangerous: bool,
+    transfer_content: Option<String>,
+    transfer_mode: Option<String>,
+    transfer_batch_size: Option<usize>,
+    transfer_create_table: bool,
+    transfer_confirm: bool,
+    transfer_skip_target_foreign_key_checks: bool,
+    transfer_transaction_per_table: bool,
     force: bool,
     help: bool,
     version: bool,
@@ -261,6 +268,9 @@ async fn run_with_backend(backend: &dyn DbxBackend, flags: Flags) -> Result<Stri
     if args.first().is_some_and(|arg| arg == "query") {
         return run_query(backend, &flags).await;
     }
+    if args.first().is_some_and(|arg| arg == "transfer") {
+        return run_transfer(backend, &flags).await;
+    }
     if args.first().is_some_and(|arg| arg == "context") {
         return run_context(backend, &flags).await;
     }
@@ -308,6 +318,206 @@ async fn run_with_backend(backend: &dyn DbxBackend, flags: Flags) -> Result<Stri
         return Ok(format!("Opened {table} in DBX\n"));
     }
     Err(CliError::new("USAGE", usage()))
+}
+
+async fn run_transfer(backend: &dyn DbxBackend, flags: &Flags) -> Result<String, CliError> {
+    let args = &flags.args;
+    let action = required(args.get(1), "Transfer action is required.")?;
+    match action {
+        "status" | "cancel" => {
+            ensure_arg_count(args, 3, "dbx transfer")?;
+            let transfer_id = required(args.get(2), "transfer_id is required.")?;
+            let existing = backend
+                .transfer_status(transfer_id)
+                .await
+                .map_err(command_error)?
+                .ok_or_else(|| CliError::new("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found.")))?;
+            if action == "cancel" {
+                backend.cancel_transfer(transfer_id).await.map_err(command_error)?;
+                return format_transfer_value(&json!({ "transfer_id": transfer_id, "cancelled": true }), flags.format);
+            }
+            return format_transfer_value(&existing, flags.format);
+        }
+        "preview" | "start" => {}
+        _ => return Err(CliError::new("INVALID_ARGUMENT", "Transfer action must be preview, start, status, or cancel.")),
+    }
+    ensure_arg_count(args, 8, "dbx transfer")?;
+    let request = build_transfer_request(backend, flags, action == "start").await?;
+    if action == "preview" {
+        let preview = backend.preview_transfer(request).await.map_err(command_error)?;
+        return format_transfer_value(&serde_json::to_value(preview).map_err(|error| command_error(error.to_string()))?, flags.format);
+    }
+    if !flags.transfer_confirm {
+        return Err(CliError::new("TRANSFER_CONFIRMATION_REQUIRED", "Pass --confirm after reviewing dbx transfer preview."));
+    }
+    let operation_timeout_secs = flags.timeout_ms.map(|value| value.div_ceil(1000));
+    let started = backend
+        .start_transfer(request, operation_timeout_secs, flags.transfer_skip_target_foreign_key_checks)
+        .await
+        .map_err(command_error)?;
+    let transfer_id = started
+        .get("transferId")
+        .or_else(|| started.get("transfer_id"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| CliError::new("TRANSFER_START_ERROR", "The transfer backend did not return transfer_id."))?
+        .to_string();
+    let status_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut last_progress = None;
+    loop {
+        if let Some(value) = backend.transfer_status(&transfer_id).await.map_err(command_error)? {
+            if flags.format != OutputFormat::Json {
+                if let Some(progress) = transfer_progress_message(&value) {
+                    if last_progress.as_deref() != Some(progress.as_str()) {
+                        eprintln!("{progress}");
+                        last_progress = Some(progress);
+                    }
+                }
+            }
+            let status = value.pointer("/run/status").and_then(Value::as_str).unwrap_or_default();
+            if !status.is_empty() && status != "running" {
+                return format_transfer_value(&value, flags.format);
+            }
+        }
+        if std::time::Instant::now() >= status_deadline {
+            return Err(CliError::new(
+                "TRANSFER_STATUS_UNAVAILABLE",
+                format!("Transfer {transfer_id} started, but its status was unavailable for 30 seconds."),
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+async fn build_transfer_request(
+    backend: &dyn DbxBackend,
+    flags: &Flags,
+    write: bool,
+) -> Result<dbx_core::transfer::TransferRequest, CliError> {
+    let args = &flags.args;
+    let source = find_connection(backend, required(args.get(2), "Source connection is required.")?).await?;
+    let target = find_connection(backend, required(args.get(5), "Target connection is required.")?).await?;
+    if source.db_type != DatabaseType::Mysql || target.db_type != DatabaseType::Mysql {
+        return Err(CliError::new(
+            "TRANSFER_UNSUPPORTED",
+            "CLI transfer currently supports MySQL-compatible connections, including OceanBase MySQL mode.",
+        ));
+    }
+    let content = match flags.transfer_content.as_deref().unwrap_or("structure_and_data") {
+        "structure_and_data" | "structureAndData" => dbx_core::transfer::TransferContent::StructureAndData,
+        "structure_only" | "structureOnly" => dbx_core::transfer::TransferContent::StructureOnly,
+        "data_only" | "dataOnly" => dbx_core::transfer::TransferContent::DataOnly,
+        value => return Err(CliError::new("INVALID_OPTION", format!("Unsupported --content value: {value}"))),
+    };
+    let mode = match flags.transfer_mode.as_deref().unwrap_or("append") {
+        "append" => dbx_core::transfer::TransferMode::Append,
+        "overwrite" => dbx_core::transfer::TransferMode::Overwrite,
+        "upsert" => dbx_core::transfer::TransferMode::Upsert,
+        "skip_duplicates" | "skipDuplicates" => dbx_core::transfer::TransferMode::SkipDuplicates,
+        value => return Err(CliError::new("INVALID_OPTION", format!("Unsupported --mode value: {value}"))),
+    };
+    if flags.tables.is_empty() {
+        return Err(CliError::new("TRANSFER_NO_TABLES", "Pass --tables table_a,table_b for the source tables to transfer."));
+    }
+    let source_database = required(args.get(3), "Source database is required.")?.trim().to_string();
+    let source_schema = required(args.get(4), "Source schema is required.")?.trim().to_string();
+    let target_database = required(args.get(6), "Target database is required.")?.trim().to_string();
+    let target_schema = required(args.get(7), "Target schema is required.")?.trim().to_string();
+    if source_database.trim().is_empty()
+        || source_schema.trim().is_empty()
+        || target_database.trim().is_empty()
+        || target_schema.trim().is_empty()
+    {
+        return Err(CliError::new(
+            "INVALID_TRANSFER_TARGET",
+            "Source and target database and schema values cannot be empty.",
+        ));
+    }
+    let source_policy = load_policy_and_group_ids(backend, &source).await?;
+    let target_policy = load_policy_and_group_ids(backend, &target).await?;
+    ensure_database_in_connection_scope(&source_policy.0, &source.id, &source_database)?;
+    ensure_database_in_connection_scope(&target_policy.0, &target.id, &target_database)?;
+    let (target_read_only, _) = dbx_core::mcp_policy::effective_database_execution_policy_with_groups(
+        &target_policy.0,
+        &target_policy.1,
+        &target.id,
+        &target_database,
+    );
+    if write {
+        if target_read_only || target.read_only {
+            return Err(CliError::new("TRANSFER_BLOCKED", "The target database or connection is read-only."));
+        }
+        if is_production_database(&target, &target_database) {
+            return Err(CliError::new("TRANSFER_BLOCKED", "Transfers into production databases are blocked."));
+        }
+    }
+    Ok(dbx_core::transfer::TransferRequest {
+        transfer_id: uuid::Uuid::new_v4().to_string(),
+        source_connection_id: source.id,
+        source_database,
+        source_schema,
+        source_catalog: None,
+        target_connection_id: target.id,
+        target_database,
+        target_schema,
+        target_catalog: None,
+        tables: flags.tables.clone(),
+        create_table: flags.transfer_create_table,
+        content,
+        objects: None,
+        mode,
+        target_table_name_case: dbx_core::transfer::TransferTableNameCase::Preserve,
+        target_table_names: Default::default(),
+        target_column_name_case: dbx_core::transfer::TransferColumnNameCase::Preserve,
+        quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: flags.transfer_transaction_per_table,
+        ownership_policy: dbx_core::transfer::TransferOwnershipPolicy::Preserve,
+        batch_size: flags.transfer_batch_size.unwrap_or(0),
+        table_filters: Default::default(),
+        drop_target_before_create: false,
+        drop_target_confirmed: false,
+        oracle_packages: None,
+    })
+}
+
+fn format_transfer_value(value: &Value, format: OutputFormat) -> Result<String, CliError> {
+    if format == OutputFormat::Csv {
+        return Err(CliError::new("INVALID_OPTION", "CSV format is not supported for dbx transfer."));
+    }
+    if format == OutputFormat::Json {
+        return json_string(value);
+    }
+    serde_json::to_string_pretty(value)
+        .map(|value| format!("{value}\n"))
+        .map_err(|error| CliError::new("ERROR", error.to_string()))
+}
+
+fn transfer_progress_message(value: &Value) -> Option<String> {
+    let status = value.pointer("/run/status").and_then(Value::as_str).unwrap_or("unknown");
+    let items = value.get("items").and_then(Value::as_array)?;
+    let total = value
+        .pointer("/transfer/tableTotal")
+        .and_then(Value::as_i64)
+        .filter(|total| *total >= 0)
+        .map(|total| total as usize)
+        .unwrap_or(items.len());
+    let completed = items
+        .iter()
+        .filter(|item| {
+            matches!(
+                item.get("status").and_then(Value::as_str),
+                Some("succeeded" | "skipped" | "failed" | "cancelled" | "incomplete")
+            )
+        })
+        .count();
+    let current = items
+        .iter()
+        .find(|item| item.get("status").and_then(Value::as_str) == Some("running"))
+        .and_then(|item| item.get("sourceObject").and_then(Value::as_str));
+    Some(match current {
+        Some(table) => format!("Transfer progress: {completed}/{total} tables, current {table}, status {status}"),
+        None => format!("Transfer progress: {completed}/{total} tables, status {status}"),
+    })
 }
 
 async fn run_query(backend: &dyn DbxBackend, flags: &Flags) -> Result<String, CliError> {
@@ -733,6 +943,13 @@ fn parse_flags(argv: &[String]) -> Result<Flags, CliError> {
         skills_dir: None,
         allow_writes: false,
         allow_dangerous: false,
+        transfer_content: None,
+        transfer_mode: None,
+        transfer_batch_size: None,
+        transfer_create_table: false,
+        transfer_confirm: false,
+        transfer_skip_target_foreign_key_checks: false,
+        transfer_transaction_per_table: false,
         force: false,
         help: false,
         version: false,
@@ -782,6 +999,15 @@ fn parse_flags(argv: &[String]) -> Result<Flags, CliError> {
             "--skills-dir" => flags.skills_dir = Some(PathBuf::from(option_value(argv, &mut index, "--skills-dir")?)),
             "--allow-writes" => flags.allow_writes = true,
             "--allow-dangerous-sql" => flags.allow_dangerous = true,
+            "--content" => flags.transfer_content = Some(option_value(argv, &mut index, "--content")?),
+            "--mode" => flags.transfer_mode = Some(option_value(argv, &mut index, "--mode")?),
+            "--batch-size" => {
+                flags.transfer_batch_size = Some(positive_usize(&option_value(argv, &mut index, "--batch-size")?, "--batch-size")?)
+            }
+            "--create-table" => flags.transfer_create_table = true,
+            "--confirm" => flags.transfer_confirm = true,
+            "--skip-target-foreign-key-checks" => flags.transfer_skip_target_foreign_key_checks = true,
+            "--transaction-per-table" => flags.transfer_transaction_per_table = true,
             "--force" => flags.force = true,
             value if value.starts_with('-') => {
                 return Err(CliError::new("UNKNOWN_OPTION", format!("Unknown option: {value}")))
@@ -1155,7 +1381,7 @@ fn csv_cell(value: &str) -> String {
 }
 
 fn usage() -> &'static str {
-    "Usage:\n  dbx doctor [--json]\n  dbx capabilities [--json]\n  dbx agent setup [--skills-dir path] [--force] [--json]\n  dbx agent status [--skills-dir path] [--json]\n  dbx connections list [--json]\n  dbx schema list <connection> [--schema name] [--json]\n  dbx schema describe <connection> <table> [--schema name] [--json]\n  dbx query <connection> <sql> [--file path] [--limit n] [--timeout 10s] [--allow-writes] [--allow-dangerous-sql] [--json]\n  dbx context <connection> [--schema name] [--tables a,b] [--max-tables n] [--json]\n  dbx dbml <connection> [--out path] [--notes path] [--schema name] [--database name] [--tables a,b]\n  dbx docs <connection> [--out path] [--notes path] [--lang code] [--schema name] [--database name] [--tables a,b]\n  dbx open <connection> <table> [--schema name] [--database name] [--json]"
+    "Usage:\n  dbx doctor [--json]\n  dbx capabilities [--json]\n  dbx agent setup [--skills-dir path] [--force] [--json]\n  dbx agent status [--skills-dir path] [--json]\n  dbx connections list [--json]\n  dbx schema list <connection> [--schema name] [--json]\n  dbx schema describe <connection> <table> [--schema name] [--json]\n  dbx query <connection> <sql> [--file path] [--limit n] [--timeout 10s] [--allow-writes] [--allow-dangerous-sql] [--json]\n  dbx transfer preview <source> <source-database> <source-schema> <target> <target-database> <target-schema> --tables a,b [--content structure_and_data|structure_only|data_only] [--mode append|overwrite|upsert|skip_duplicates] [--create-table] [--transaction-per-table] [--json]\n  dbx transfer start <source> <source-database> <source-schema> <target> <target-database> <target-schema> --tables a,b --confirm [--content structure_and_data|structure_only|data_only] [--mode append|overwrite|upsert|skip_duplicates] [--create-table] [--batch-size n] [--transaction-per-table] [--skip-target-foreign-key-checks] [--timeout 1m] [--json]\n  dbx transfer status <transfer_id> [--json]\n  dbx transfer cancel <transfer_id> [--json]\n  dbx context <connection> [--schema name] [--tables a,b] [--max-tables n] [--json]\n  dbx dbml <connection> [--out path] [--notes path] [--schema name] [--database name] [--tables a,b]\n  dbx docs <connection> [--out path] [--notes path] [--lang code] [--schema name] [--database name] [--tables a,b]\n  dbx open <connection> <table> [--schema name] [--database name] [--json]"
 }
 
 #[cfg(test)]

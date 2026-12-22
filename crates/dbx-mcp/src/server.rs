@@ -123,6 +123,70 @@ pub struct ConnectionSelector {
     pub connection_name: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TransferEndpoint {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Database name")]
+    pub database: String,
+    #[schemars(description = "Schema name")]
+    pub schema: String,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransferContent {
+    #[default]
+    StructureAndData,
+    StructureOnly,
+    DataOnly,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransferMode {
+    #[default]
+    Append,
+    Overwrite,
+    Upsert,
+    SkipDuplicates,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TransferRequest {
+    pub source: TransferEndpoint,
+    pub target: TransferEndpoint,
+    #[serde(default)]
+    pub tables: Vec<String>,
+    #[serde(default)]
+    pub create_table: bool,
+    #[serde(default)]
+    pub content: McpTransferContent,
+    #[serde(default)]
+    pub mode: McpTransferMode,
+    #[serde(default)]
+    pub batch_size: Option<usize>,
+    #[serde(default)]
+    pub transaction_per_table: bool,
+    #[serde(default)]
+    pub table_filters: HashMap<String, String>,
+    #[serde(default)]
+    pub drop_target_before_create: bool,
+    #[serde(default)]
+    pub drop_target_confirmed: bool,
+    #[serde(default)]
+    pub skip_target_foreign_key_checks: bool,
+    #[serde(default)]
+    pub operation_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub confirm: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct TransferStatusRequest {
+    pub transfer_id: String,
+}
+
 // ---------- Product providers: Nacos ----------
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1334,6 +1398,165 @@ impl McpScope {
 }
 
 impl DbxMcpServer {
+    async fn resolve_transfer_request(
+        &self,
+        request: &TransferRequest,
+    ) -> Result<(dbx_core::transfer::TransferRequest, ResolvedConnection, ResolvedConnection), CallToolResult> {
+        let source = self.resolve_connection(&request.source.selector).await?;
+        let target = self.resolve_connection(&request.target.selector).await?;
+        if source.connection.db_type != DatabaseType::Mysql || target.connection.db_type != DatabaseType::Mysql {
+            return Err(tool_error(
+                "TRANSFER_UNSUPPORTED",
+                "The MCP transfer tool currently supports MySQL-compatible to MySQL-compatible transfers only, including OceanBase MySQL mode.",
+            ));
+        }
+        let content = match &request.content {
+            McpTransferContent::StructureAndData => dbx_core::transfer::TransferContent::StructureAndData,
+            McpTransferContent::StructureOnly => dbx_core::transfer::TransferContent::StructureOnly,
+            McpTransferContent::DataOnly => dbx_core::transfer::TransferContent::DataOnly,
+        };
+        let mode = match &request.mode {
+            McpTransferMode::Append => dbx_core::transfer::TransferMode::Append,
+            McpTransferMode::Overwrite => dbx_core::transfer::TransferMode::Overwrite,
+            McpTransferMode::Upsert => dbx_core::transfer::TransferMode::Upsert,
+            McpTransferMode::SkipDuplicates => dbx_core::transfer::TransferMode::SkipDuplicates,
+        };
+        let source_database = request.source.database.trim().to_string();
+        let source_schema = request.source.schema.trim().to_string();
+        let target_database = request.target.database.trim().to_string();
+        let target_schema = request.target.schema.trim().to_string();
+        if source_database.is_empty() || source_schema.is_empty() || target_database.is_empty() || target_schema.is_empty() {
+            return Err(tool_error(
+                "INVALID_TRANSFER_TARGET",
+                "source.database, source.schema, target.database, and target.schema are required.",
+            ));
+        }
+        self.resolve_database(Some(source_database.clone()), &source)?;
+        self.resolve_database(Some(target_database.clone()), &target)?;
+        self.resolve_schema(Some(source_schema.clone()))?;
+        self.resolve_schema(Some(target_schema.clone()))?;
+        if request.tables.iter().any(|table| table.trim().is_empty()) {
+            return Err(tool_error("INVALID_TRANSFER_TABLES", "tables cannot contain empty names."));
+        }
+        if request.tables.is_empty() {
+            return Err(tool_error(
+                "TRANSFER_NO_TABLES",
+                "Provide at least one source table. Use dbx_list_tables to discover tables first.",
+            ));
+        }
+        let tables = request.tables.iter().map(|table| table.trim().to_string()).collect::<Vec<_>>();
+        let transfer = dbx_core::transfer::TransferRequest {
+            transfer_id: Uuid::new_v4().to_string(),
+            source_connection_id: source.connection.id.clone(),
+            source_database,
+            source_schema,
+            source_catalog: None,
+            target_connection_id: target.connection.id.clone(),
+            target_database,
+            target_schema,
+            target_catalog: None,
+            tables,
+            create_table: request.create_table,
+            content,
+            objects: None,
+            mode,
+            target_table_name_case: dbx_core::transfer::TransferTableNameCase::Preserve,
+            target_table_names: HashMap::new(),
+            target_column_name_case: dbx_core::transfer::TransferColumnNameCase::Preserve,
+            quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: request.transaction_per_table,
+            ownership_policy: dbx_core::transfer::TransferOwnershipPolicy::Preserve,
+            batch_size: request.batch_size.unwrap_or(0),
+            table_filters: request.table_filters.clone(),
+            drop_target_before_create: request.drop_target_before_create,
+            drop_target_confirmed: request.drop_target_confirmed,
+            oracle_packages: None,
+        };
+        Ok((transfer, source, target))
+    }
+
+    async fn authorize_transfer(
+        &self,
+        tool: &'static str,
+        source: &ResolvedConnection,
+        target: &ResolvedConnection,
+        source_database: &str,
+        target_database: &str,
+        write: bool,
+    ) -> Result<(), CallToolResult> {
+        if let Err(error) = self.ensure_tool_allowed(tool).await {
+            return Err(error);
+        }
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let source_scope = access.resolve(&source.group_ids, &source.connection.id, Some(("database", source_database)));
+        let source_level = access
+            .toolset_ceiling(&source.connection.id, "data.transfer")
+            .map_or(source_scope.level, |ceiling| source_scope.level.min(ceiling));
+        if !source_scope.visible || source_level < dbx_core::mcp_access::McpAccessLevel::Read {
+            return Err(tool_error("SCOPE_OUT_OF_POLICY", "The source database is outside the MCP transfer scope."));
+        }
+        let target_scope = access.resolve(&target.group_ids, &target.connection.id, Some(("database", target_database)));
+        let target_level = access
+            .toolset_ceiling(&target.connection.id, "data.transfer")
+            .map_or(target_scope.level, |ceiling| target_scope.level.min(ceiling));
+        if !target_scope.visible || target_level < dbx_core::mcp_access::McpAccessLevel::Read {
+            return Err(tool_error("SCOPE_OUT_OF_POLICY", "The target database is outside the MCP transfer scope."));
+        }
+        if write {
+            if target_level < dbx_core::mcp_access::McpAccessLevel::Write {
+                return Err(tool_error("MCP_READ_ONLY", "The target database does not have MCP Write access."));
+            }
+            if target.connection.read_only {
+                return Err(tool_error("CONNECTION_READ_ONLY", "The target connection is read-only."));
+            }
+            if is_production_database(&target.connection, target_database) {
+                return Err(tool_error("PRODUCTION_WRITE_BLOCKED", "MCP transfer into a production database is blocked."));
+            }
+        }
+        Ok(())
+    }
+
+    async fn ensure_transfer_detail_visible(&self, value: &serde_json::Value) -> Result<(), CallToolResult> {
+        let run = value.get("run").and_then(serde_json::Value::as_object).ok_or_else(|| {
+            tool_error("TRANSFER_STATUS_ERROR", "The transfer status has an invalid shape.")
+        })?;
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        for endpoint in ["source", "target"] {
+            let details = run.get(endpoint).and_then(serde_json::Value::as_object).ok_or_else(|| {
+                tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing an endpoint.")
+            })?;
+            let connection_id = details
+                .get("connectionId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing a connection id."))?;
+            let database = details
+                .get("database")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing a database."))?;
+            let resolved = self
+                .resolve_connection(&ConnectionSelector { connection_id: Some(connection_id.to_string()), connection_name: None })
+                .await?;
+            self.resolve_database(Some(database.to_string()), &resolved)?;
+            let scope = access.resolve(&resolved.group_ids, &resolved.connection.id, Some(("database", database)));
+            let level = access
+                .toolset_ceiling(&resolved.connection.id, "data.transfer")
+                .map_or(scope.level, |ceiling| scope.level.min(ceiling));
+            if !scope.visible || level < dbx_core::mcp_access::McpAccessLevel::Read {
+                return Err(tool_error("SCOPE_OUT_OF_POLICY", "The transfer endpoint is outside the MCP transfer scope."));
+            }
+        }
+        Ok(())
+    }
+
     /// Shared gate for product-provider tools (design §5): tool allowlist,
     /// connection resolution and product type, sub-scope admission and level
     /// from the v2 policy, connection read-only and production protection for
@@ -1950,6 +2173,141 @@ impl DbxMcpServer {
 
 #[tool_router]
 impl DbxMcpServer {
+    #[tool(
+        name = "dbx_prepare_transfer",
+        description = "Validate a MySQL-compatible transfer and return the ownership or structure preview when applicable, without changing the target database. OceanBase MySQL mode is supported.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn prepare_transfer(&self, Parameters(request): Parameters<TransferRequest>) -> CallToolResult {
+        let (transfer, source, target) = match self.resolve_transfer_request(&request).await {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        if let Err(error) = self
+            .authorize_transfer(
+                "dbx_prepare_transfer",
+                &source,
+                &target,
+                &transfer.source_database,
+                &transfer.target_database,
+                false,
+            )
+            .await
+        {
+            return error;
+        }
+        match self.backend.preview_transfer(transfer).await {
+            Ok(preview) => structured_text(
+                serde_json::to_value(&preview).unwrap_or_else(|_| json!({})),
+                "Transfer preview generated. No data was changed.",
+            ),
+            Err(error) => backend_tool_error("TRANSFER_PREVIEW_ERROR", error),
+        }
+    }
+
+    #[tool(
+        name = "dbx_start_transfer",
+        description = "Start a confirmed MySQL-compatible transfer. OceanBase MySQL mode is supported. Returns a transfer_id for dbx_transfer_status and dbx_cancel_transfer.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    async fn start_transfer(&self, Parameters(request): Parameters<TransferRequest>) -> CallToolResult {
+        let (transfer, source, target) = match self.resolve_transfer_request(&request).await {
+            Ok(value) => value,
+            Err(error) => return error,
+        };
+        if !request.confirm {
+            return tool_error(
+                "TRANSFER_CONFIRMATION_REQUIRED",
+                "Set confirm=true only after reviewing dbx_prepare_transfer output.",
+            );
+        }
+        if let Err(error) = self
+            .authorize_transfer(
+                "dbx_start_transfer",
+                &source,
+                &target,
+                &transfer.source_database,
+                &transfer.target_database,
+                true,
+            )
+            .await
+        {
+            return error;
+        }
+        match self
+            .backend
+            .start_transfer(transfer, request.operation_timeout_secs, request.skip_target_foreign_key_checks)
+            .await
+        {
+            Ok(value) => structured_text(value, "Transfer started. Use dbx_transfer_status to monitor progress."),
+            Err(error) => backend_tool_error("TRANSFER_START_ERROR", error),
+        }
+    }
+
+    #[tool(
+        name = "dbx_transfer_status",
+        description = "Get the status and item results of a database transfer by transfer_id.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn transfer_status(&self, Parameters(request): Parameters<TransferStatusRequest>) -> CallToolResult {
+        if let Err(error) = self.ensure_tool_allowed("dbx_transfer_status").await {
+            return error;
+        }
+        if let Err(error) = self
+            .ensure_global_mcp_access(dbx_core::mcp_access::McpAccessLevel::Read, "dbx_transfer_status")
+            .await
+        {
+            return error;
+        }
+        let transfer_id = request.transfer_id.trim();
+        if transfer_id.is_empty() {
+            return tool_error("INVALID_TRANSFER_ID", "transfer_id is required.");
+        }
+        match self.backend.transfer_status(transfer_id).await {
+            Ok(Some(value)) => {
+                if let Err(error) = self.ensure_transfer_detail_visible(&value).await {
+                    return error;
+                }
+                structured_text(value, format!("Transfer status for {transfer_id}."))
+            }
+            Ok(None) => tool_error("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found.")),
+            Err(error) => backend_tool_error("TRANSFER_STATUS_ERROR", error),
+        }
+    }
+
+    #[tool(
+        name = "dbx_cancel_transfer",
+        description = "Cancel a running database transfer by transfer_id.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn cancel_transfer(&self, Parameters(request): Parameters<TransferStatusRequest>) -> CallToolResult {
+        if let Err(error) = self.ensure_tool_allowed("dbx_cancel_transfer").await {
+            return error;
+        }
+        if let Err(error) = self
+            .ensure_global_mcp_access(dbx_core::mcp_access::McpAccessLevel::Write, "dbx_cancel_transfer")
+            .await
+        {
+            return error;
+        }
+        let transfer_id = request.transfer_id.trim();
+        if transfer_id.is_empty() {
+            return tool_error("INVALID_TRANSFER_ID", "transfer_id is required.");
+        }
+        let detail = match self.backend.transfer_status(transfer_id).await {
+            Ok(Some(value)) => value,
+            Ok(None) => return tool_error("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found.")),
+            Err(error) => return backend_tool_error("TRANSFER_STATUS_ERROR", error),
+        };
+        if let Err(error) = self.ensure_transfer_detail_visible(&detail).await {
+            return error;
+        }
+        match self.backend.cancel_transfer(transfer_id).await {
+            Ok(()) => structured_text(json!({ "transfer_id": transfer_id, "cancelled": true }), "Transfer cancellation requested."),
+            Err(error) => backend_tool_error("TRANSFER_CANCEL_ERROR", error),
+        }
+    }
+
     #[tool(
         name = "dbx_nacos_list_namespaces",
         description = "List the namespaces of a Nacos connection that DBX can display. Use the namespace id in other dbx_nacos_* tools.",
@@ -12391,12 +12749,12 @@ mod tests {
         let server = DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), McpScope::default(), false);
         let tools = server.tool_router.list_all();
         let names = tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
-        // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
+        // 22 product-provider tools (14 Nacos + 8 Consul), plus the four
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 58);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 56);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -12427,6 +12785,10 @@ mod tests {
         assert!(names.contains(&"dbx_execute_and_show"));
         assert!(names.contains(&"dbx_open_session"));
         assert!(names.contains(&"dbx_close_session"));
+        assert!(names.contains(&"dbx_prepare_transfer"));
+        assert!(names.contains(&"dbx_start_transfer"));
+        assert!(names.contains(&"dbx_transfer_status"));
+        assert!(names.contains(&"dbx_cancel_transfer"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_send_message"));
     }
@@ -13026,9 +13388,9 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 45);
+        assert_eq!(names.len(), 49);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 43);
+        assert_eq!(names.len(), 47);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));

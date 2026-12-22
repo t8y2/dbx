@@ -163,6 +163,7 @@ const DoltVersionControl = defineAsyncComponent(() => import("@/components/dolt/
 const DatabaseSearchPanel = defineAsyncComponent(() => import("@/components/search/DatabaseSearchPanel.vue"));
 const DatabaseBrowser = defineAsyncComponent(() => import("@/components/objects/DatabaseBrowser.vue"));
 const ObjectBrowser = defineAsyncComponent(() => import("@/components/objects/ObjectBrowser.vue"));
+const DatabaseSavedQueries = defineAsyncComponent(() => import("@/components/objects/DatabaseSavedQueries.vue"));
 const TableStructureEditor = defineAsyncComponent(() => import("@/components/structure/TableStructureEditor.vue"));
 const DatabaseUserAdmin = defineAsyncComponent(() => import("@/components/admin/DatabaseUserAdmin.vue"));
 const XuguUserPermissions = defineAsyncComponent(() => import("@/components/admin/XuguUserPermissions.vue"));
@@ -4358,7 +4359,9 @@ defineExpose({
     <!-- Objects mode: virtualized database object browser -->
     <template v-else-if="activeTab.mode === 'objects' && activeConnection">
       <div class="min-w-0 flex-1 min-h-0">
+        <DatabaseSavedQueries v-if="activeTab.objectBrowser?.objectType === 'queries'" ref="objectBrowserRef" :key="activeTab.id" :connection-id="activeTab.connectionId" :database="activeTab.database" :catalog="activeTab.objectBrowser.catalog" />
         <ObjectBrowser
+          v-else
           ref="objectBrowserRef"
           :key="`${activeTab.id}-${activeTab.objectBrowser?.schema || ''}`"
           :connection="activeConnection"

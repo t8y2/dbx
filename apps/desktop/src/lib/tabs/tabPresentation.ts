@@ -138,7 +138,7 @@ function queryTitle(tab: QueryTab): string | undefined {
 }
 
 export function isEventObjectBrowserTab(tab: QueryTab): boolean {
-  return tab.mode === "objects" && (tab.objectBrowser?.initialObjectFilter === "events" || tab.objectBrowser?.eventName !== undefined || tab.objectBrowser?.eventCreateRequestId !== undefined);
+  return tab.mode === "objects" && tab.objectBrowser?.objectType !== "queries" && (tab.objectBrowser?.initialObjectFilter === "events" || tab.objectBrowser?.eventName !== undefined || tab.objectBrowser?.eventCreateRequestId !== undefined);
 }
 
 /**
@@ -438,6 +438,10 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
     return `${t("tabs.databases")}@${connectionDisplayName(tab.connectionId)}`;
   }
   if (tab.mode === "objects") {
+    if (tab.objectBrowser?.objectType === "queries") {
+      const label = t("tree.queries");
+      return compact ? label : `${label}@${tab.objectBrowser.catalog ? `${tab.objectBrowser.catalog}.` : ""}${database}`;
+    }
     if (isEventObjectBrowserTab(tab)) {
       const eventTitle = tab.objectBrowser?.eventName || t("tree.events");
       if (compact) return eventTitle;

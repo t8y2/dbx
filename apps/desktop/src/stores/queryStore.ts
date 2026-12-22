@@ -3519,6 +3519,7 @@ export const useQueryStore = defineStore("query", () => {
     const title = catalog ? `${catalog}.${database} objects` : schema ? `${schema} objects` : `${database} objects`;
     const existing = tabs.value.find((tab) => tab.mode === "objects" && tab.connectionId === connectionId && tab.database === database && (tab.objectBrowser?.catalog || "") === (catalog || "") && (tab.objectBrowser?.schema || "") === (schema || ""));
     if (existing) {
+      if (existing.objectBrowser?.objectType === "queries") existing.objectBrowser.objectType = "tables";
       if (eventCreateRequestId !== undefined) {
         // 新建事件：显式 CREATE 请求优先，并清掉可能残留的"编辑已有事件"状态，
         // 保证同一 tab 被复用时每次点击都能重新进入 CREATE 编辑器（请求号单调递增）。
@@ -3586,6 +3587,13 @@ export const useQueryStore = defineStore("query", () => {
       },
     };
     return registerOpenTab(tab);
+  }
+
+  function openDatabaseSavedQueries(connectionId: string, database: string, catalog?: string) {
+    const id = openObjectBrowser(connectionId, database, undefined, catalog);
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    if (tab) tab.objectBrowser = { ...tab.objectBrowser, objectType: "queries" };
+    return id;
   }
 
   function openDatabaseSearch(connectionId: string, database: string, schema?: string, initialState?: DatabaseSearchTabState) {
@@ -11021,6 +11029,7 @@ export const useQueryStore = defineStore("query", () => {
     openDatabaseSearch,
     openDriverProfileWorkspace,
     openObjectBrowser,
+    openDatabaseSavedQueries,
     openObjectProperties,
     openMongoGridFs,
     openMongoBucket,

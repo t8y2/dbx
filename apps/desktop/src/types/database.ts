@@ -3064,7 +3064,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   objectBrowser?: {
     catalog?: string;
     schema?: string;
-    objectType?: "tables";
+    objectType?: "tables" | "queries";
     eventName?: string;
     eventReadOnly?: boolean;
     eventOpenRequestId?: number;

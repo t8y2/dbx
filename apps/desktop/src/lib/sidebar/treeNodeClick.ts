@@ -98,8 +98,14 @@ export function isRepeatableNavigationTreeNode(type: TreeNodeType): boolean {
   return repeatableNavigationTreeNodeTypes.has(type);
 }
 
+const objectBrowserCategoryNodeTypes = new Set<TreeNodeType>(["group-tables", "group-views", "group-procedures", "group-functions", "saved-sql-root"]);
+
+export function isObjectBrowserCategoryNode(type: TreeNodeType): boolean {
+  return objectBrowserCategoryNodeTypes.has(type);
+}
+
 export function shouldActivateTreeNodeOnSingleClick(type: TreeNodeType, activation: SidebarActivation = "single"): boolean {
-  return activation !== "double" || isDirectNavigationTreeNode(type);
+  return activation !== "double" || isDirectNavigationTreeNode(type) || isObjectBrowserCategoryNode(type);
 }
 const databaseActivationNodeTypes = new Set<TreeNodeType>(["database", "schema", "mongo-db"]);
 

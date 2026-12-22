@@ -195,6 +195,7 @@ import {
   isDocumentBrowserTreeNode,
   isRepeatableNavigationTreeNode,
   objectBrowserFilterForGroupNode,
+  isObjectBrowserCategoryNode,
   objectSourceTargetForTreeNode,
   packageMemberFocusForTreeNode,
   shouldOpenQueryOnTreeNodeActivation,
@@ -1477,7 +1478,7 @@ function runRowClickAction(clickDetail: number) {
   // WebKit can keep incrementing click.detail while the pointer moves quickly
   // between adjacent rows. Nacos entries are idempotent navigation targets, so
   // do not mistake that rapid one-click switching for a double-click toggle.
-  if (!shouldRunTreeNodeRowAction(action, clickDetail, isGroupLabel(node) || isRepeatableNavigationTreeNode(node.type))) return;
+  if (!shouldRunTreeNodeRowAction(action, clickDetail, (isGroupLabel(node) && !isObjectBrowserCategoryNode(node.type)) || isRepeatableNavigationTreeNode(node.type))) return;
   // A double click emits click(detail=2) before dblclick. Claim ownership only
   // after that follow-up click has resolved to a real action, otherwise it
   // makes the first click's pending connection/expansion request look stale.
@@ -2021,24 +2022,28 @@ function onDoubleClick(event: MouseEvent) {
     void openObjectBrowser(false, true);
     return;
   }
-  // 双击对象分组行：与数据库行共用“激活时浏览对象”设置，开启时打开对象浏览器并直接选中该分组的分类；
-  // 关闭时走后面的通用逻辑（双击激活模式下展开/折叠）。
-  // 表级触发器分组带 tableName，属于表节点自身，继续走后面的展开逻辑。
-  const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
-  if (groupObjectFilter) {
+  const category = activeNode.value;
+  if (category.type === "saved-sql-root" && category.connectionId && hasTreeNodeDatabaseContext(category)) {
+    beginNavigationRequest();
+    connectionStore.activeConnectionId = category.connectionId;
+    const tabId = queryStore.openDatabaseSavedQueries(category.connectionId, category.database, category.catalog);
+    void nextTick(() => requestObjectBrowserSearchFocus(tabId));
+    return;
+  }
+  // The primary SQL categories always open their list on a double click.
+  // Other groups still follow the database activation preference.
+  const directCategory = isObjectBrowserCategoryNode(category.type);
+  const groupObjectFilter = directCategory || settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(category.type, category.tableName) : undefined;
+  const canBrowseCategory = hasTreeNodeDatabaseContext(category) && supportsObjectBrowserTreeNode(rawDatabaseType(), category.schema != null ? "schema" : "database");
+  if (groupObjectFilter && (!directCategory || canBrowseCategory)) {
     const requestId = beginNavigationRequest();
-    void openObjectBrowser(false, false, false, groupObjectFilter);
-    if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
+    void openObjectBrowser(false, false, directCategory, groupObjectFilter);
+    if (!directCategory && settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !category.isExpanded) {
       void toggle(requestId);
     }
     return;
   }
-  // “查询”分组不是数据库对象，没有对应分类；单击激活模式下首次单击已切换过展开状态，
-  // 尾随的双击只保证列表处于展开状态。双击激活模式下走通用的展开/折叠逻辑。
-  if (activeNode.value.type === "saved-sql-root" && settingsStore.editorSettings.sidebarActivation !== "double") {
-    if (!activeNode.value.isExpanded) void toggle(beginNavigationRequest());
-    return;
-  }
+  if (directCategory) return;
   const action = treeNodeRowDoubleClickAction(
     activeNode.value.type,
     canOpenObjectBrowser.value,

@@ -48,6 +48,6 @@ export class SqlStatementAnalysisEngine {
     const state = this.state;
     let tree = ensureSyntaxTree(state, state.doc.length, 1000);
     while (!tree) tree = ensureSyntaxTree(state, state.doc.length, 1000);
-    return { ...result, folds: computeBlockFoldRanges(state, request.databaseType, tree) };
+    return { ...result, folds: computeBlockFoldRanges(state, request.databaseType, tree, result.ranges) };
   }
 }

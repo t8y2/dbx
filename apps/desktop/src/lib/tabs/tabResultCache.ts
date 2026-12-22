@@ -1,6 +1,7 @@
-import type { QueryResult, QueryTab } from "@/types/database";
-import { decode, encode } from "@msgpack/msgpack";
-import { toRaw } from "vue";
+import { decodeSnapshot, encodeTabResultSnapshot } from "@/lib/query/results/resultCodec";
+import { resultStats, type TabResultSnapshot } from "@/lib/query/results/resultSnapshot";
+export { buildTabResultSnapshot, type TabResultSnapshot } from "@/lib/query/results/resultSnapshot";
+export { encodeTabResultSnapshot } from "@/lib/query/results/resultCodec";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { apiUrl } from "@/lib/common/webPath";
 
@@ -11,119 +12,6 @@ const RESULT_METADATA_STORE = "resultSnapshotMetadata";
 const DEFAULT_PERSISTENT_CACHE_BYTES = 512 * 1024 * 1024;
 const DEFAULT_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-const PAYLOAD_MAGIC = "DBX_TAB_RESULT_CACHE";
-const PAYLOAD_VERSION = 1;
-// Private cache entries can refer back to an earlier result in the same
-// snapshot. Exported archives keep their original, self-contained v1 layout.
-const SHARED_RESULTS_VERSION = 2;
-const PAYLOAD_CODEC = "msgpack-columnar";
-type CellValue = QueryResult["rows"][number][number];
-
-export interface TabResultSnapshot {
-  result?: QueryResult;
-  results?: QueryResult[];
-  activeResultIndex?: number;
-  resultEditorFingerprint?: string;
-  /**
-   * Source ordering retained while a local grid sort is active. It must travel
-   * with the snapshot so clearing the sort after a cache/archive restore can
-   * still return to the original result order.
-   */
-  resultLocalSortOriginalRows?: QueryResult["rows"];
-  resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
-  resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
-  resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
-  resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
-  resultRuns?: QueryTab["resultRuns"];
-  activeResultRunId?: string;
-  /**
-   * Logical-result identity for the tab-switch view snapshot cache. Required at
-   * the tab level because a data tab has no result run to carry it; query tabs
-   * additionally carry it per run through `resultRuns`.
-   */
-  resultViewGeneration?: string;
-  queryAnalysis?: QueryTab["queryAnalysis"];
-  querySourceColumns?: QueryTab["querySourceColumns"];
-  queryWriteTargets?: QueryTab["queryWriteTargets"];
-  resultColumnComments?: QueryTab["resultColumnComments"];
-  resultColumnTypeLabels?: QueryTab["resultColumnTypeLabels"];
-  queryDisplaySourceColumns?: QueryTab["queryDisplaySourceColumns"];
-  queryEditabilityReason?: QueryTab["queryEditabilityReason"];
-  mongoEditTarget?: QueryTab["mongoEditTarget"];
-  tableMeta?: QueryTab["tableMeta"];
-  resultPageSql?: string;
-  resultPageLimit?: number;
-  resultPageOffset?: number;
-  resultExecutedPageLimit?: number;
-  resultExecutedPageOffset?: number;
-  resultCountSql?: string;
-  resultTotalRowCount?: number;
-  cachedAt: number;
-}
-
-interface ColumnarQueryResult {
-  columns: string[];
-  neo4j_node_cells?: QueryResult["neo4j_node_cells"];
-  spatial_columns?: QueryResult["spatial_columns"];
-  spatial_values?: QueryResult["spatial_values"];
-  large_value_cells?: QueryResult["large_value_cells"];
-  raw_key_cells?: QueryResult["raw_key_cells"];
-  execution_error?: true;
-  statement_index?: number;
-  column_types?: string[];
-  local_column_filters?: QueryResult["local_column_filters"];
-  columnValues: CellValue[][];
-  rowCount: number;
-  mongo_documents?: unknown[];
-  mongo_copy_documents?: unknown[];
-  redis_console_output?: string;
-  affected_rows: number;
-  execution_time_ms: number;
-  server_execute_time_us?: number;
-  client_request_wait_ms?: number;
-  query_timings_ms?: QueryResult["query_timings_ms"];
-  client_prepare_ms?: number;
-  client_result_ms?: number;
-  timing_page_count?: number;
-  truncated?: boolean;
-  has_more?: boolean;
-  page_has_more?: boolean;
-  sqlPage?: QueryResult["sqlPage"];
-  executedStatement?: string;
-  sourceLabel?: string;
-  sourceLabelKind?: QueryResult["sourceLabelKind"];
-  sourceQualifier?: string;
-  sourceName?: string;
-  sourceStatement?: string;
-  sourceFrom?: number;
-  sourceTo?: number;
-}
-
-type QueryResultRunSnapshot = NonNullable<QueryTab["resultRuns"]>[number];
-
-type CachedResult = ColumnarQueryResult | number;
-
-interface ColumnarQueryResultRun extends Omit<QueryResultRunSnapshot, "result" | "results"> {
-  result?: CachedResult;
-  results?: CachedResult[];
-}
-
-interface TabResultSnapshotPayload extends Omit<TabResultSnapshot, "result" | "results" | "resultRuns"> {
-  result?: CachedResult;
-  results?: CachedResult[];
-  resultRuns?: ColumnarQueryResultRun[];
-}
-
-interface TabResultCacheEnvelope {
-  magic: typeof PAYLOAD_MAGIC;
-  version: typeof PAYLOAD_VERSION | typeof SHARED_RESULTS_VERSION;
-  codec: typeof PAYLOAD_CODEC;
-  cachedAt: number;
-  rowCount: number;
-  columnCount: number;
-  payload: TabResultSnapshotPayload;
-}
-
 export type ResultCacheBackendName = "indexed-db" | "runtime";
 
 export interface ResultCacheMetadata {
@@ -194,9 +82,13 @@ let dbPromise: Promise<IDBDatabase | null> | undefined;
 // finishing after a newer write/delete. Order each key independently, including
 // reads that may promote a legacy entry back to the primary backend.
 const cacheTails = new Map<string, Promise<void>>();
+// Decoded rows are mutable. Only overlapping restores for the same tab
+// can share them, and only until another operation enters this key's queue.
+const pendingReads = new Map<string, { owner: object; result: Promise<TabResultSnapshot | undefined> }>();
 const pendingWrites = new Map<string, symbol>();
 
 async function withCacheKey<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  pendingReads.delete(key);
   const previous = cacheTails.get(key) ?? Promise.resolve();
   const result = previous.then(operation);
   const tail = result.then(
@@ -207,7 +99,10 @@ async function withCacheKey<T>(key: string, operation: () => Promise<T>): Promis
   try {
     return await result;
   } finally {
-    if (cacheTails.get(key) === tail) cacheTails.delete(key);
+    if (cacheTails.get(key) === tail) {
+      cacheTails.delete(key);
+      pendingReads.delete(key);
+    }
   }
 }
 
@@ -354,228 +249,6 @@ async function pruneIndexedDbCache(options: ResultCachePruneOptions): Promise<Re
 async function deleteIndexedDbCacheOwner(ownerId: string): Promise<void> {
   const metadata = await listIndexedDbCacheMetadata();
   await Promise.all(metadata.filter((entry) => entry.ownerId === ownerId).map((entry) => deleteIndexedDbCache(entry.key)));
-}
-
-function clonePlain<T>(value: T): T {
-  const raw = toRaw(value);
-  if (typeof structuredClone === "function") return structuredClone(raw);
-  try {
-    return JSON.parse(JSON.stringify(raw)) as T;
-  } catch {
-    return raw;
-  }
-}
-
-function cloneLocalColumnFilters(filters: QueryResult["local_column_filters"]): QueryResult["local_column_filters"] {
-  return filters ? Object.fromEntries(Object.entries(filters).map(([columnIndex, values]) => [columnIndex, [...values]])) : undefined;
-}
-
-function stripSessionIds(result: QueryResult | undefined): QueryResult | undefined {
-  if (!result) return undefined;
-  return {
-    columns: [...result.columns],
-    neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
-    execution_error: result.execution_error,
-    statement_index: result.statement_index,
-    column_types: result.column_types ? [...result.column_types] : undefined,
-    local_column_filters: cloneLocalColumnFilters(result.local_column_filters),
-    spatial_columns: result.spatial_columns?.map((entry) => ({ column_index: entry.column_index, srid: entry.srid })),
-    spatial_values: result.spatial_values?.map((row) => [...row]),
-    large_value_cells: result.large_value_cells?.map((cell) => ({ ...cell })),
-    raw_key_cells: result.raw_key_cells?.map((cell) => ({ ...cell })),
-    rows: result.rows.map((row) => [...row]),
-    mongo_documents: result.mongo_documents ? clonePlain(result.mongo_documents) : undefined,
-    mongo_copy_documents: result.mongo_copy_documents ? clonePlain(result.mongo_copy_documents) : undefined,
-    redis_console_output: result.redis_console_output,
-    affected_rows: result.affected_rows,
-    execution_time_ms: result.execution_time_ms,
-    server_execute_time_us: result.server_execute_time_us,
-    client_request_wait_ms: result.client_request_wait_ms,
-    query_timings_ms: result.query_timings_ms ? { ...result.query_timings_ms } : undefined,
-    client_prepare_ms: result.client_prepare_ms,
-    client_result_ms: result.client_result_ms,
-    timing_page_count: result.timing_page_count,
-    truncated: result.truncated,
-    session_id: undefined,
-    has_more: result.has_more,
-    page_has_more: result.page_has_more,
-    sqlPage: result.sqlPage ? { ...result.sqlPage } : undefined,
-    executedStatement: result.executedStatement,
-    sourceLabel: result.sourceLabel,
-    sourceLabelKind: result.sourceLabelKind,
-    sourceQualifier: result.sourceQualifier,
-    sourceName: result.sourceName,
-    sourceStatement: result.sourceStatement,
-    sourceFrom: result.sourceFrom,
-    sourceTo: result.sourceTo,
-  };
-}
-
-function stripResultRunSessionIds(resultRuns: QueryTab["resultRuns"], copy: (result: QueryResult) => QueryResult): QueryTab["resultRuns"] {
-  return resultRuns?.map((run) => ({
-    ...run,
-    result: run.result && copy(run.result),
-    results: run.results?.map(copy),
-    resultLocalSortOriginalRows: run.resultLocalSortOriginalRows?.map((row) => [...row]),
-    resultLocalSortOriginalLargeValueCells: run.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell })),
-    resultLocalSortOriginalRawKeyCells: run.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell })),
-    resultLocalSortOriginalMongoDocuments: run.resultLocalSortOriginalMongoDocuments ? clonePlain(run.resultLocalSortOriginalMongoDocuments) : undefined,
-    resultLocalSortOriginalMongoCopyDocuments: run.resultLocalSortOriginalMongoCopyDocuments ? clonePlain(run.resultLocalSortOriginalMongoCopyDocuments) : undefined,
-    resultSessionId: undefined,
-  }));
-}
-
-function toColumnarResult(result: QueryResult | undefined): ColumnarQueryResult | undefined {
-  if (!result) return undefined;
-  const rowCount = result.rows.length;
-  const columnValues = result.columns.map(() => {
-    const values: CellValue[] = [];
-    values.length = rowCount;
-    return values;
-  });
-  for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
-    const row = result.rows[rowIndex];
-    for (let columnIndex = 0; columnIndex < columnValues.length; columnIndex++) {
-      columnValues[columnIndex][rowIndex] = row?.[columnIndex] ?? null;
-    }
-  }
-  const metadata = removeUndefinedFields({
-    columns: [...result.columns],
-    neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
-    execution_error: result.execution_error,
-    statement_index: result.statement_index,
-    column_types: result.column_types ? [...result.column_types] : undefined,
-    local_column_filters: cloneLocalColumnFilters(result.local_column_filters),
-    spatial_columns: result.spatial_columns?.map((entry) => ({ column_index: entry.column_index, srid: entry.srid })),
-    spatial_values: result.spatial_values?.map((row) => [...row]),
-    large_value_cells: result.large_value_cells?.map((cell) => ({ ...cell })),
-    raw_key_cells: result.raw_key_cells?.map((cell) => ({ ...cell })),
-    rowCount,
-    mongo_documents: result.mongo_documents ? clonePlain(result.mongo_documents) : undefined,
-    mongo_copy_documents: result.mongo_copy_documents ? clonePlain(result.mongo_copy_documents) : undefined,
-    redis_console_output: result.redis_console_output,
-    affected_rows: result.affected_rows,
-    execution_time_ms: result.execution_time_ms,
-    server_execute_time_us: result.server_execute_time_us,
-    client_request_wait_ms: result.client_request_wait_ms,
-    query_timings_ms: result.query_timings_ms ? { ...result.query_timings_ms } : undefined,
-    client_prepare_ms: result.client_prepare_ms,
-    client_result_ms: result.client_result_ms,
-    timing_page_count: result.timing_page_count,
-    truncated: result.truncated,
-    has_more: result.has_more,
-    page_has_more: result.page_has_more,
-    sqlPage: result.sqlPage ? { ...result.sqlPage } : undefined,
-    executedStatement: result.executedStatement,
-    sourceLabel: result.sourceLabel,
-    sourceLabelKind: result.sourceLabelKind,
-    sourceQualifier: result.sourceQualifier,
-    sourceName: result.sourceName,
-    sourceStatement: result.sourceStatement,
-    sourceFrom: result.sourceFrom,
-    sourceTo: result.sourceTo,
-  });
-  return { ...metadata, columnValues };
-}
-
-function fromColumnarResult(result: ColumnarQueryResult | undefined): QueryResult | undefined {
-  if (!result) return undefined;
-  const rows = Array.from({ length: result.rowCount }, (_, rowIndex) => result.columnValues.map((values) => values[rowIndex] ?? null));
-  return {
-    columns: [...result.columns],
-    neo4j_node_cells: result.neo4j_node_cells ? clonePlain(result.neo4j_node_cells) : undefined,
-    execution_error: result.execution_error,
-    statement_index: result.statement_index,
-    column_types: result.column_types ? [...result.column_types] : undefined,
-    local_column_filters: cloneLocalColumnFilters(result.local_column_filters),
-    spatial_columns: result.spatial_columns?.map((entry) => ({ column_index: entry.column_index, srid: entry.srid })),
-    spatial_values: result.spatial_values?.map((row) => [...row]),
-    large_value_cells: result.large_value_cells?.map((cell) => ({ ...cell })),
-    raw_key_cells: result.raw_key_cells?.map((cell) => ({ ...cell })),
-    rows,
-    mongo_documents: result.mongo_documents ? clonePlain(result.mongo_documents) : undefined,
-    mongo_copy_documents: result.mongo_copy_documents ? clonePlain(result.mongo_copy_documents) : undefined,
-    redis_console_output: result.redis_console_output,
-    affected_rows: result.affected_rows,
-    execution_time_ms: result.execution_time_ms,
-    server_execute_time_us: result.server_execute_time_us,
-    client_request_wait_ms: result.client_request_wait_ms,
-    query_timings_ms: result.query_timings_ms ? { ...result.query_timings_ms } : undefined,
-    client_prepare_ms: result.client_prepare_ms,
-    client_result_ms: result.client_result_ms,
-    timing_page_count: result.timing_page_count,
-    truncated: result.truncated,
-    session_id: undefined,
-    has_more: result.has_more,
-    page_has_more: result.page_has_more,
-    sqlPage: result.sqlPage ? { ...result.sqlPage } : undefined,
-    executedStatement: result.executedStatement,
-    sourceLabel: result.sourceLabel,
-    sourceLabelKind: result.sourceLabelKind,
-    sourceQualifier: result.sourceQualifier,
-    sourceName: result.sourceName,
-    sourceStatement: result.sourceStatement,
-    sourceFrom: result.sourceFrom,
-    sourceTo: result.sourceTo,
-  };
-}
-
-function snapshotToPayload(snapshot: TabResultSnapshot, shared: boolean): TabResultSnapshotPayload {
-  const seen = new Map<QueryResult, number>();
-  function store(result: QueryResult): CachedResult {
-    if (shared) {
-      const raw = toRaw(result);
-      const id = seen.get(raw);
-      if (id !== undefined) return id;
-      seen.set(raw, seen.size);
-    }
-    return toColumnarResult(result)!;
-  }
-  const { result, results, resultRuns, ...metadata } = snapshot;
-  return {
-    ...removeUndefinedFields(metadata),
-    result: result && store(result),
-    results: results?.map(store),
-    resultRuns: resultRuns?.map(({ result, results, ...run }) => ({
-      ...removeUndefinedFields(run),
-      result: result && store(result),
-      results: results?.map(store),
-    })),
-  };
-}
-
-function payloadToSnapshot(payload: TabResultSnapshotPayload, shared: boolean): TabResultSnapshot {
-  // Visit in the same order as snapshotToPayload. Only fully decoded entries
-  // may be referenced, so malformed forward or cyclic references are rejected.
-  const decoded: QueryResult[] = [];
-  function restore(result: CachedResult): QueryResult {
-    if (typeof result === "number") {
-      if (!shared || !Number.isInteger(result) || result < 0 || result >= decoded.length) throw new Error("Invalid result cache reference");
-      return decoded[result]!;
-    }
-    const value = fromColumnarResult(result)!;
-    if (shared) decoded.push(value);
-    return value;
-  }
-  return {
-    ...payload,
-    result: payload.result == null ? undefined : restore(payload.result),
-    results: payload.results?.map(restore),
-    resultRuns: payload.resultRuns?.map((run) => ({
-      ...run,
-      result: run.result == null ? undefined : restore(run.result),
-      results: run.results?.map(restore),
-    })),
-  };
-}
-
-function resultStats(snapshot: TabResultSnapshot): { rowCount: number; columnCount: number } {
-  const activeRun = snapshot.resultRuns?.find((run) => run.id === snapshot.activeResultRunId) ?? snapshot.resultRuns?.[0];
-  const result = snapshot.result ?? snapshot.results?.[snapshot.activeResultIndex ?? 0] ?? snapshot.results?.[0] ?? activeRun?.result ?? activeRun?.results?.[activeRun.activeResultIndex ?? 0] ?? activeRun?.results?.[0];
-  return {
-    rowCount: result?.rows.length ?? 0,
-    columnCount: result?.columns.length ?? 0,
-  };
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -789,106 +462,18 @@ export async function promoteFallbackResultCacheRead(backends: ResultCacheBacken
   return primary.write(key, cached.bytes, stats, ownerId);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function removeUndefinedFields<T>(value: T): T {
-  if (Array.isArray(value)) return value.map((item) => removeUndefinedFields(item)) as T;
-  if (!isRecord(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([, entryValue]) => entryValue !== undefined)
-      .map(([key, entryValue]) => [key, removeUndefinedFields(entryValue)]),
-  ) as T;
-}
-
 function isBinaryPayload(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array || value instanceof ArrayBuffer;
 }
 
-export function encodeTabResultSnapshot(snapshot: TabResultSnapshot, options?: { shareResults: boolean }): Uint8Array {
-  const shared = options?.shareResults === true;
-  const stats = resultStats(snapshot);
-  const envelope: TabResultCacheEnvelope = {
-    magic: PAYLOAD_MAGIC,
-    version: shared ? SHARED_RESULTS_VERSION : PAYLOAD_VERSION,
-    codec: PAYLOAD_CODEC,
-    cachedAt: snapshot.cachedAt,
-    rowCount: stats.rowCount,
-    columnCount: stats.columnCount,
-    payload: snapshotToPayload(snapshot, shared),
-  };
-  return encode(envelope, { ignoreUndefined: true });
-}
-
 export function decodeTabResultSnapshot(bytes: Uint8Array | ArrayBuffer): TabResultSnapshot | undefined {
-  let decoded: unknown;
-  try {
-    decoded = decode(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
-  } catch {
+  return decodeSnapshot(bytes, () => {
     resultCacheDiagnostics.corruptSnapshots += 1;
-    return undefined;
-  }
-  if (!isRecord(decoded)) return undefined;
-  if (decoded.magic !== PAYLOAD_MAGIC || (decoded.version !== PAYLOAD_VERSION && decoded.version !== SHARED_RESULTS_VERSION) || decoded.codec !== PAYLOAD_CODEC) {
-    return undefined;
-  }
-  if (!isRecord(decoded.payload)) return undefined;
-  try {
-    return payloadToSnapshot(decoded.payload as unknown as TabResultSnapshotPayload, decoded.version === SHARED_RESULTS_VERSION);
-  } catch {
-    resultCacheDiagnostics.corruptSnapshots += 1;
-    return undefined;
-  }
+  });
 }
 
 export function tabResultCacheKey(tabId: string): string {
   return `tab:${tabId}:result`;
-}
-
-export function buildTabResultSnapshot(tab: QueryTab): TabResultSnapshot | undefined {
-  if (!tab.result && !tab.results && !tab.resultRuns?.length) return undefined;
-  const copies = new Map<QueryResult, QueryResult>();
-  function copy(result: QueryResult): QueryResult {
-    const raw = toRaw(result);
-    const existing = copies.get(raw);
-    if (existing) return existing;
-    const value = stripSessionIds(raw)!;
-    copies.set(raw, value);
-    return value;
-  }
-  return {
-    result: tab.result && copy(tab.result),
-    results: tab.results?.map(copy),
-    activeResultIndex: tab.activeResultIndex,
-    resultEditorFingerprint: tab.resultEditorFingerprint,
-    resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows?.map((row) => [...row]),
-    resultLocalSortOriginalLargeValueCells: tab.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell })),
-    resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell })),
-    resultLocalSortOriginalMongoDocuments: tab.resultLocalSortOriginalMongoDocuments ? clonePlain(tab.resultLocalSortOriginalMongoDocuments) : undefined,
-    resultLocalSortOriginalMongoCopyDocuments: tab.resultLocalSortOriginalMongoCopyDocuments ? clonePlain(tab.resultLocalSortOriginalMongoCopyDocuments) : undefined,
-    resultRuns: stripResultRunSessionIds(tab.resultRuns, copy),
-    activeResultRunId: tab.activeResultRunId,
-    resultViewGeneration: tab.resultViewGeneration,
-    queryAnalysis: tab.queryAnalysis ? clonePlain(tab.queryAnalysis) : undefined,
-    querySourceColumns: tab.querySourceColumns ? [...tab.querySourceColumns] : undefined,
-    queryWriteTargets: tab.queryWriteTargets?.map((target) => ({ ...target, sourceColumns: [...target.sourceColumns] })),
-    resultColumnComments: tab.resultColumnComments ? clonePlain(tab.resultColumnComments) : undefined,
-    resultColumnTypeLabels: tab.resultColumnTypeLabels ? clonePlain(tab.resultColumnTypeLabels) : undefined,
-    queryDisplaySourceColumns: tab.queryDisplaySourceColumns ? [...tab.queryDisplaySourceColumns] : undefined,
-    queryEditabilityReason: tab.queryEditabilityReason,
-    mongoEditTarget: tab.mongoEditTarget ? clonePlain(tab.mongoEditTarget) : undefined,
-    tableMeta: tab.tableMeta ? clonePlain(tab.tableMeta) : undefined,
-    resultPageSql: tab.resultPageSql,
-    resultPageLimit: tab.resultPageLimit,
-    resultPageOffset: tab.resultPageOffset,
-    resultExecutedPageLimit: tab.resultExecutedPageLimit,
-    resultExecutedPageOffset: tab.resultExecutedPageOffset,
-    resultCountSql: tab.resultCountSql,
-    resultTotalRowCount: tab.resultTotalRowCount,
-    cachedAt: Date.now(),
-  };
 }
 
 function afterActiveResultPaint(): Promise<void> {
@@ -932,8 +517,10 @@ export async function writeTabResultSnapshot(key: string, snapshot: TabResultSna
   }
 }
 
-export async function readTabResultSnapshot(key: string): Promise<TabResultSnapshot | undefined> {
-  return withCacheKey(key, async () => {
+export async function readTabResultSnapshot(key: string, owner?: object): Promise<TabResultSnapshot | undefined> {
+  const pending = pendingReads.get(key);
+  if (owner && pending?.owner === owner) return pending.result;
+  const result = withCacheKey(key, async () => {
     const backends = availableResultCacheBackends(true);
     const cached = await readResultCacheBackends(backends, key);
     if (!cached) return undefined;
@@ -948,6 +535,8 @@ export async function readTabResultSnapshot(key: string): Promise<TabResultSnaps
     }
     return snapshot;
   });
+  if (owner) pendingReads.set(key, { owner, result });
+  return result;
 }
 
 export async function deleteTabResultSnapshot(key: string): Promise<void> {
@@ -963,6 +552,7 @@ export async function deleteTabResultSnapshot(key: string): Promise<void> {
 export async function pruneTabResultSnapshots(liveKeys: Iterable<string>, options: Partial<Omit<ResultCachePruneOptions, "liveKeys">> = {}): Promise<ResultCachePruneResult | undefined> {
   const primary = availableResultCacheBackends(false)[0];
   if (!primary) return undefined;
+  pendingReads.clear();
   const result = await primary.prune({
     liveKeys: [...new Set(liveKeys)],
     maxBytes: options.maxBytes ?? DEFAULT_PERSISTENT_CACHE_BYTES,
@@ -976,5 +566,6 @@ export async function pruneTabResultSnapshots(liveKeys: Iterable<string>, option
 }
 
 export async function deleteTabResultSnapshotsForOwner(ownerId: string): Promise<void> {
+  pendingReads.clear();
   await Promise.all(availableResultCacheBackends(true).map((backend) => backend.deleteOwner(ownerId)));
 }

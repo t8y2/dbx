@@ -145,3 +145,67 @@ export function buildOrderedGridRows(sourceIndices: readonly number[], newRowMet
   }
   return order;
 }
+
+// The natural source order is implicit. Keep only anchor rows, the row
+// immediately before each anchor (to distinguish gaps before "above"
+// inserts), and the last row (to locate appends). The existing placement
+// algorithm still resolves token chains, siblings and missing anchors.
+export function naturalGridInserts(count: number, meta: readonly GridNewRowMeta[], newRowCount: number) {
+  const anchors = new Set<number>();
+  if (count > 0) anchors.add(count - 1);
+  for (const row of meta) {
+    const id = row?.placement?.anchorId;
+    if (id === undefined || id < 0 || id >= count || !Number.isInteger(id)) continue;
+    anchors.add(id);
+    if (id > 0) anchors.add(id - 1);
+  }
+  const entries = buildOrderedGridRows(
+    [...anchors].sort((a, b) => a - b),
+    meta,
+    newRowCount,
+  );
+  const offsets: number[] = [];
+  const positions: number[] = [];
+  const ids: number[] = [];
+  const byNewIndex: number[] = [];
+  let before = 0;
+  for (const entry of entries) {
+    if (entry.kind === "source") {
+      before = entry.sourceIndex + 1;
+      continue;
+    }
+    // Each insert occupies one display position but no source position.
+    const position = before + ids.length;
+    offsets.push(before);
+    positions.push(position);
+    ids.push(-entry.newIndex - 1);
+    byNewIndex[entry.newIndex] = position;
+  }
+  return {
+    // RecycleScroller requests all IDs. Merge once instead of doing a
+    // binary search per source row.
+    ids() {
+      let next = 0;
+      return Array.from({ length: count + ids.length }, (_, index) => (positions[next] === index ? ids[next++] : index - next));
+    },
+    idAt(index: number) {
+      const prior = lowerBound(positions, index);
+      return positions[prior] === index ? ids[prior] : index - prior;
+    },
+    indexOf(id: number) {
+      if (id < 0) return byNewIndex[-id - 1] ?? -1;
+      return id < count ? id + lowerBound(offsets, id + 1) : -1;
+    },
+  };
+}
+
+function lowerBound(sorted: readonly number[], value: number) {
+  let start = 0;
+  let end = sorted.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (sorted[middle] < value) start = middle + 1;
+    else end = middle;
+  }
+  return start;
+}

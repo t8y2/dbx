@@ -19,7 +19,7 @@ import DateTimePicker from "@/components/ui/date-time-picker/DateTimePicker.vue"
 import KeyCap from "@/components/ui/KeyCap.vue";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { redisDeleteGroupPreview, redisDeleteKeysPreview } from "@/lib/redis/redisCommandPreview";
+import { quoteRedisKeyRaw, redisDeleteGroupPreview, redisDeleteKeysPreview } from "@/lib/redis/redisCommandPreview";
 import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 import RedisValueViewer from "./RedisValueViewer.vue";
 import RedisPubSubPanel from "./RedisPubSubPanel.vue";
@@ -32,6 +32,7 @@ import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStor
 import type { RedisKeyInfo, RedisKeyMetadata, RedisScanResult, RedisValue, HistoryEntry } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { continuousQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
@@ -87,6 +88,7 @@ import { restoreRedisKeyBrowserState, saveRedisKeyBrowserState } from "@/lib/tab
 const { t, locale } = useI18n();
 const { toast } = useToast();
 const connectionStore = useConnectionStore();
+const queryStore = useQueryStore();
 const activePinia = getCurrentInstance()?.appContext.config.globalProperties.$pinia;
 const readOnlyUnlockStore = activePinia ? useReadOnlyUnlockStore(activePinia) : null;
 const isReadOnlyConnection = computed(() => {
@@ -2565,6 +2567,13 @@ function requestKeyDelete(node: RedisKeyTreeNode, event: Event) {
   showDangerConfirm.value = true;
 }
 
+async function queryRedisCollection(keyRaw: string, kind: "list" | "zset") {
+  const key = quoteRedisKeyRaw(keyRaw);
+  const command = kind === "list" ? `LRANGE ${key} 0 99` : `ZRANGE ${key} 0 99 WITHSCORES`;
+  const tabId = queryStore.createTab(props.connectionId, String(props.db), undefined, "query", undefined, command, undefined, { insertAfterActive: true });
+  await queryStore.executeTabSql(tabId, command);
+}
+
 async function copyRedisKeyName(keyName: string) {
   try {
     await copyToClipboard(keyName);
@@ -4667,6 +4676,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                 @deleted="onKeyDeleted"
                 @renamed="onKeyRenamed"
                 @loaded="onKeyLoaded"
+                @query-collection="queryRedisCollection"
               />
               <div v-else class="flex-1 flex items-center justify-center text-xs text-muted-foreground">
                 {{ t("redis.selectKeyForDetail") }}

@@ -10763,6 +10763,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
+    hideColumnHeaderActions: "Pindahkan alat header kolom ke menu klik kanan",
+    hideColumnHeaderActionsDescription: "Klik kanan header kolom untuk menggunakan pengurutan, pemformatan, dan pemfilteran berdasarkan nilai. Header menyediakan lebih banyak ruang untuk menampilkan nama kolom.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

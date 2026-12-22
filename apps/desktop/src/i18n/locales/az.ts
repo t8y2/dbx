@@ -9932,6 +9932,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
+    hideColumnHeaderActions: "Sütun başlığı alətlərini sağ klik menyusuna köçürün",
+    hideColumnHeaderActionsDescription: "Sütun başlığına sağ klikləməklə sıralama, formatlama və dəyərə görə filtrdən istifadə edə bilərsiniz. Başlıqda sahə adını göstərmək üçün daha çox yer qalır.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

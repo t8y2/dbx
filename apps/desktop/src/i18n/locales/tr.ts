@@ -9826,6 +9826,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Otomatik olarak sıra numarası veya bağlantı adı son eki eklemez; özgün başlığı korur (manuel olarak ayarlanmış özel son ekler yine de görüntülenir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
     sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
+    hideColumnHeaderActions: "Sütun başlığı araçlarını sağ tık menüsüne taşı",
+    hideColumnHeaderActionsDescription: "Sıralama, biçimlendirme ve değere göre filtrelemeyi kullanmak için sütun başlığına sağ tıklayın. Başlıkta alan adını göstermek için daha fazla alan kalır.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

@@ -13509,6 +13509,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "จะไม่เพิ่มหมายเลขลำดับหรือคำต่อท้ายชื่อการเชื่อมต่อโดยอัตโนมัติ และคงชื่อเดิมไว้ (คำต่อท้ายแบบกำหนดเองที่ตั้งไว้ด้วยตนเองจะยังคงแสดงอยู่)",
     sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
     sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
+    hideColumnHeaderActions: "ย้ายเครื่องมือหัวคอลัมน์ฟิลด์ไปยังเมนูคลิกขวา",
+    hideColumnHeaderActionsDescription: "คลิกขวาที่หัวคอลัมน์ฟิลด์เพื่อใช้การเรียงลำดับ การจัดรูปแบบ และการกรองตามค่า หัวคอลัมน์จะมีพื้นที่มากขึ้นสำหรับแสดงชื่อฟิลด์",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

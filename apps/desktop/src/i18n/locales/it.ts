@@ -11547,6 +11547,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
     sidebarPreloadSqlServerLinkedServers: "Precarica server collegati di SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Se disattivato, quando si espande una connessione SQL Server si salta l'enumerazione dei server collegati e li si carica quando si espande il gruppo «Server collegati».",
+    hideColumnHeaderActions: "Sposta gli strumenti dell'intestazione della colonna del campo nel menu contestuale",
+    hideColumnHeaderActionsDescription: "Fai clic con il pulsante destro del mouse sull'intestazione della colonna del campo per usare ordinamento, formattazione e filtro per valore. L'intestazione lascia più spazio per visualizzare il nome del campo.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

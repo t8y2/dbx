@@ -12312,6 +12312,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
     sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
+    hideColumnHeaderActions: "Déplacer les outils d'en-tête de champ vers le menu contextuel",
+    hideColumnHeaderActionsDescription: "Cliquez avec le bouton droit sur un en-tête de champ pour trier, mettre en forme et filtrer par valeur. L'en-tête dispose ainsi de plus d'espace pour afficher le nom du champ.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

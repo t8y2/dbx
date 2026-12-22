@@ -5475,11 +5475,7 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
         DatabaseType::Sqlite => SQLITE_APPEND_COMMIT_ROWS,
         _ => usize::MAX,
     };
-    let requested = if *db_type == DatabaseType::SapHana {
-        requested.max(10_000)
-    } else {
-        requested
-    };
+    let requested = if *db_type == DatabaseType::SapHana { requested.max(10_000) } else { requested };
     requested.max(1).min(max_rows)
 }
 
@@ -6286,7 +6282,10 @@ fn hana_parameterized_import_statements(
         return Ok(Vec::new());
     }
     if plan.column_sources.iter().any(|source| {
-        matches!(source, ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate))
+        matches!(
+            source,
+            ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate)
+        )
     }) || rows.iter().flatten().any(sql_import_is_current_timestamp_value)
     {
         return Ok(Vec::new());
@@ -6298,7 +6297,7 @@ fn hana_parameterized_import_statements(
         .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = std::iter::repeat("?").take(plan.target_columns.len()).collect::<Vec<_>>().join(", ");
+    let placeholders = std::iter::repeat_n("?", plan.target_columns.len()).collect::<Vec<_>>().join(", ");
     let sql = format!("INSERT INTO {table_sql} ({columns}) VALUES ({placeholders})");
     let mut result = Vec::with_capacity(rows.len());
     for (row_index, row) in rows.iter().enumerate() {
@@ -7037,28 +7036,20 @@ async fn execute_import_rows_batch(
         start_row_offset,
     )
     .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-    // SAP HANA requires one-row INSERT statements, but its JDBC driver can
-    // execute a list of those statements as one batch. Keep the existing
-    // SQL shape and use the Agent batch path. Include the pending TRUNCATE
-    // when this is the first batch of a truncate import.
-    // Continue-on-error stays on the portable per-statement path so failed
-    // rows can still be attributed individually.
-    let hana_agent_batch_available = if *db_type == DatabaseType::SapHana {
-        matches!(state.pool_handle(pool_key).await.as_ref(), Some(PoolKind::Agent(_)))
-    } else {
-        false
-    };
-    if !continue_on_error
-        && conflict_policy == TableImportConflictPolicy::Error
-        && !pending_truncate
-        && hana_agent_batch_available
-        && !batches.is_empty()
-        && plan.is_some()
-    {
+    // Keep pending TRUNCATE and row-level error handling on the portable SQL path.
+    let hana_agent_batch_available = *db_type == DatabaseType::SapHana
+        && matches!(state.pool_handle(pool_key).await.as_ref(), Some(PoolKind::Agent(_)));
+    if let Some(plan) = plan.filter(|_| {
+        hana_agent_batch_available
+            && !continue_on_error
+            && conflict_policy == TableImportConflictPolicy::Error
+            && !pending_truncate
+            && !batches.is_empty()
+    }) {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
         let prepared = hana_parameterized_import_statements(
             rows,
-            plan.expect("checked above"),
+            plan,
             table,
             schema,
             db_type,

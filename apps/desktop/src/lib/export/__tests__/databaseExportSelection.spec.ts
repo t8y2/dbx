@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DatabaseExportSelectedObject } from "@/lib/backend/api";
-import { buildSelectedTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
+import { buildSelectedTablesPayload, buildStructureOnlyTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
 
 const picked = (objectType: string, name: string, signature?: string): DatabaseExportSelectedObject => ({ objectType, name, ...(signature === undefined ? {} : { signature }) });
 
@@ -62,6 +62,22 @@ describe("buildSelectedTablesPayload", () => {
     const selectedTables: string[] = [];
 
     expect(buildSelectedTablesPayload(allTables, selectedTables)).toEqual([]);
+  });
+});
+
+describe("buildStructureOnlyTablesPayload", () => {
+  it("keeps overrides even when select-all omits the ordinary table list", () => {
+    const all = ["logs", "orders"];
+    expect(buildSelectedTablesPayload(all, all)).toBeUndefined();
+    expect(buildStructureOnlyTablesPayload(all, new Set(["logs"]), new Set())).toEqual(["logs"]);
+    expect(buildStructureOnlyTablesPayload(all, new Set(), new Set())).toBeUndefined();
+  });
+
+  it("keeps exact selected names in selection order without views, duplicates or stale entries", () => {
+    const marked = new Set(["logs", "orders.view", "gone", " Audit "]);
+    const views = new Set(["orders.view"]);
+    expect(buildStructureOnlyTablesPayload([" Audit ", "Logs", "logs", "logs", "orders.view"], marked, views)).toEqual([" Audit ", "logs"]);
+    expect(buildStructureOnlyTablesPayload(["Logs", "orders.view"], marked, views)).toBeUndefined();
   });
 });
 

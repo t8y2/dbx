@@ -5736,6 +5736,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Ver dados por alias",
     elasticsearchViewMapping: "Ver mapping",
     elasticsearchViewSettings: "Ver configurações do índice",
+    elasticsearchNewFieldHint: "Comece com uma letra ou número. Depois, também são permitidos _ e -. Revise e execute a solicitação no editor.",
+    elasticsearchFieldExists: "Este campo já existe. Escolha outro nome.",
     elasticsearchViewStats: "Ver estatísticas do índice",
     elasticsearchClearIndex: "Limpar dados do índice",
     elasticsearchClearIndexMessage: "Todos os documentos do índice {index} serão excluídos. Mapping, configurações e aliases são mantidos. Continuar?",

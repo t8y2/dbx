@@ -5523,6 +5523,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "별칭으로 데이터 보기",
     elasticsearchViewMapping: "매핑 보기",
     elasticsearchViewSettings: "인덱스 설정 보기",
+    elasticsearchNewFieldHint: "문자나 숫자로 시작하고 그 뒤에 문자, 숫자, _ 또는 -를 사용하세요. 편집기에서 요청을 확인하고 실행하세요.",
+    elasticsearchFieldExists: "이미 있는 필드입니다. 다른 이름을 입력하세요.",
     elasticsearchViewStats: "인덱스 통계 보기",
     elasticsearchClearIndex: "인덱스 데이터 비우기",
     elasticsearchClearIndexMessage: "인덱스 {index}의 모든 문서를 삭제합니다. 매핑, 설정, 별칭은 유지됩니다. 계속할까요?",

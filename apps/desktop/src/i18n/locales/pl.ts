@@ -4892,6 +4892,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Wyświetl dane według aliasu",
     elasticsearchViewMapping: "Pokaż mapowanie (Mapping)",
     elasticsearchViewSettings: "Pokaż ustawienia indeksu",
+    elasticsearchNewFieldHint: "Zacznij od litery lub cyfry. Dalej można też użyć _ i -. Sprawdź i wykonaj żądanie w edytorze.",
+    elasticsearchFieldExists: "To pole już istnieje. Wybierz inną nazwę.",
     elasticsearchViewStats: "Pokaż statystyki indeksu",
     elasticsearchClearIndex: "Wyczyść dane indeksu",
     elasticsearchClearIndexMessage: "Spowoduje to usunięcie każdego dokumentu w indeksie {index}. Mapowanie, ustawienia i aliasy zostaną zachowane. Kontynuować?",

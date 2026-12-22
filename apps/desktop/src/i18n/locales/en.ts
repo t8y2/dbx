@@ -6147,6 +6147,8 @@ export default {
     elasticsearchViewByAlias: "View Data by Alias",
     elasticsearchViewMapping: "View Mapping",
     elasticsearchViewSettings: "View Index Settings",
+    elasticsearchNewFieldHint: "Start with a letter or number. Use letters, numbers, underscores or hyphens. Review and run the request in the editor.",
+    elasticsearchFieldExists: "This field already exists. Choose another name.",
     elasticsearchViewStats: "View Index Stats",
     elasticsearchClearIndex: "Clear Index Data",
     elasticsearchClearIndexMessage: "This deletes every document in index {index}. The mapping, settings, and aliases are kept. Continue?",

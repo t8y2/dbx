@@ -5746,6 +5746,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Просмотреть данные по псевдониму",
     elasticsearchViewMapping: "Просмотреть mapping",
     elasticsearchViewSettings: "Просмотреть настройки индекса",
+    elasticsearchNewFieldHint: "Начните с буквы или цифры. Далее также допустимы _ и -. Проверьте и выполните запрос в редакторе.",
+    elasticsearchFieldExists: "Поле уже существует. Выберите другое имя.",
     elasticsearchViewStats: "Просмотреть статистику индекса",
     elasticsearchClearIndex: "Очистить данные индекса",
     elasticsearchClearIndexMessage: "Это удалит все документы в индексе {index}. Mapping, настройки и псевдонимы сохранятся. Продолжить?",

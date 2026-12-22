@@ -4482,6 +4482,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Takma Ada Göre Verileri Görüntüle",
     elasticsearchViewMapping: "Eşlemeyi Görüntüle",
     elasticsearchViewSettings: "Dizin Ayarlarını Görüntüle",
+    elasticsearchNewFieldHint: "Harf veya rakamla başlayın. Sonrasında _ ve - de kullanılabilir. İsteği düzenleyicide kontrol edip çalıştırın.",
+    elasticsearchFieldExists: "Bu alan zaten var. Başka bir ad seçin.",
     elasticsearchViewStats: "Dizin İstatistiklerini Görüntüle",
     elasticsearchClearIndex: "Dizin Verilerini Temizle",
     elasticsearchClearIndexMessage: "Bu işlem {index} dizinindeki her belgeyi siler. Eşleme, ayarlar ve takma adlar korunur. Devam edilsin mi?",

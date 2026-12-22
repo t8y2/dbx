@@ -1149,6 +1149,7 @@ const editRememberConnectionDatabaseOnDelete = ref(settingsStore.editorSettings.
 const editDeepLinkConnectionConfirmMode = ref<DeepLinkConnectionConfirmMode>(settingsStore.editorSettings.deepLinkConnectionConfirmMode);
 const editDuplicateTabTitleMode = ref<DuplicateTabTitleMode>(settingsStore.editorSettings.duplicateTabTitleMode);
 const editConnectionTabTitleFormat = ref<ConnectionTabTitleFormat>(settingsStore.editorSettings.connectionTabTitleFormat);
+const editDataTabShowConnectionName = ref(settingsStore.editorSettings.dataTabShowConnectionName);
 // 「记住的连接名 → 数据库」是累积数据而非偏好设置，不进弹窗草稿；这里直接读写 store，
 // 让清除操作立即生效，不受弹窗的保存/取消影响。
 const rememberedConnectionDatabaseCount = computed(() => Object.keys(settingsStore.editorSettings.rememberedConnectionDatabases).length);
@@ -1614,6 +1615,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode.value,
     duplicateTabTitleMode: editDuplicateTabTitleMode.value,
     connectionTabTitleFormat: editConnectionTabTitleFormat.value,
+    dataTabShowConnectionName: editDataTabShowConnectionName.value,
     dataTabReuseMode: editDataTabReuseMode.value,
     openDataTabsNextToActive: editOpenDataTabsNextToActive.value,
     openTablesInDetachedWindow: editOpenTablesInDetachedWindow.value,
@@ -2498,6 +2500,7 @@ function syncEditorSettingsDraftFromStore() {
   editDeepLinkConnectionConfirmMode.value = settingsStore.editorSettings.deepLinkConnectionConfirmMode;
   editDuplicateTabTitleMode.value = settingsStore.editorSettings.duplicateTabTitleMode;
   editConnectionTabTitleFormat.value = settingsStore.editorSettings.connectionTabTitleFormat;
+  editDataTabShowConnectionName.value = settingsStore.editorSettings.dataTabShowConnectionName;
   editDataTabReuseMode.value = settingsStore.editorSettings.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = settingsStore.editorSettings.openDataTabsNextToActive;
   editOpenTablesInDetachedWindow.value = settingsStore.editorSettings.openTablesInDetachedWindow;
@@ -2712,6 +2715,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode,
   duplicateTabTitleMode: editDuplicateTabTitleMode,
   connectionTabTitleFormat: editConnectionTabTitleFormat,
+  dataTabShowConnectionName: editDataTabShowConnectionName,
   dataTabReuseMode: editDataTabReuseMode,
   openDataTabsNextToActive: editOpenDataTabsNextToActive,
   openTablesInDetachedWindow: editOpenTablesInDetachedWindow,
@@ -3394,6 +3398,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
     editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
     editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
+    editDataTabShowConnectionName.value = DEFAULT_EDITOR_SETTINGS.dataTabShowConnectionName;
     editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
     editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
     editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
@@ -3669,6 +3674,7 @@ function resetAllDefaults() {
   editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
   editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
   editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
+  editDataTabShowConnectionName.value = DEFAULT_EDITOR_SETTINGS.dataTabShowConnectionName;
   editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
   editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
@@ -11110,6 +11116,13 @@ onUnmounted(() => {
                 <p class="text-xs text-muted-foreground">
                   {{ t(`settings.${connectionTabTitleFormatDescriptionKey}`) }}
                 </p>
+              </div>
+              <div data-settings-search-id="data-tab-show-connection-name" :class="['settings-item flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('data-tab-show-connection-name')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="data-tab-show-connection-name">{{ t("settings.dataTabShowConnectionName") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.dataTabShowConnectionNameDescription") }}</p>
+                </div>
+                <Switch id="data-tab-show-connection-name" v-model="editDataTabShowConnectionName" />
               </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">

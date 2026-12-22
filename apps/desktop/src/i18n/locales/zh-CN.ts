@@ -11502,6 +11502,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "不区分",
     duplicateTabTitleModeNoneDescription: "不自动添加序号或连接名后缀，保留原始标题（已手动设置的自定义后缀仍会显示）。",
     connectionTabTitleFormat: "连接标签页标题格式",
+    dataTabShowConnectionName: "数据标签页显示连接名",
+    dataTabShowConnectionNameDescription: "数据标签页使用「表名{'@'}连接名」作为标题，包括启用缩短标签标题时。",
     connectionTabTitleFormatDescription: "选择数据库连接标签页中连接名称的显示格式，便于区分同名但不同用户的连接。",
     connectionTabTitleFormatConnection: "连接名",
     connectionTabTitleFormatConnectionDescription: "仅显示连接名称，如 order-db（默认）。",

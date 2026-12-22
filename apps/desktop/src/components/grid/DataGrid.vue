@@ -4976,6 +4976,9 @@ const sqlPageExhausted = computed(() => {
     executedPageLimit: props.executedPageLimit,
   });
 });
+// The SQL planner can clamp a reload to the per-request cap. A full page
+// without a cursor can still have a next page, even when has_more is false.
+const sqlLoadAllCapped = computed(() => sqlLoadAllNeedsReload.value && !sqlPageExhausted.value && props.result.rows.length >= infiniteScrollMaxRows.value);
 function nextLoadAllSegment() {
   if (loadsSqlPages.value) {
     if (sqlPageExhausted.value) return null;
@@ -5028,8 +5031,8 @@ function loadAllRowsAndGoToLast() {
   }
   const segment = nextLoadAllSegment();
   if (!segment) {
-    loadAllRowsActive.value = true;
-    infiniteScrollAllLoaded = true;
+    loadAllRowsActive.value = !sqlLoadAllCapped.value;
+    infiniteScrollAllLoaded = !sqlLoadAllCapped.value;
     selectAndRevealLastLoadedRow();
     return;
   }
@@ -14480,7 +14483,9 @@ watch(
     loadAllRowsActive.value = false;
     loadAllRowsLoopActive = false;
     if (reloadedFromFirstRow) {
-      if (props.result.page_has_more === true || (props.result.has_more === true && !props.result.truncated)) {
+      if (sqlLoadAllCapped.value) {
+        selectAndRevealLastLoadedRow();
+      } else if (props.result.page_has_more === true || (props.result.has_more === true && !props.result.truncated)) {
         loadAllRowsActive.value = true;
         loadAllRowsLoopActive = true;
         nextTick(() => {

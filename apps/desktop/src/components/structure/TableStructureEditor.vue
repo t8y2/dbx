@@ -15,6 +15,7 @@ import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/data
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
+import StructureCellPopup from "./StructureCellPopup.vue";
 import StructureColumnFilterPopover from "./StructureColumnFilterPopover.vue";
 import StructureIndexColumnPicker from "./StructureIndexColumnPicker.vue";
 import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
@@ -80,10 +81,11 @@ import {
   UserRound,
   X,
 } from "@lucide/vue";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import StarRocksAlterStatus from "@/components/structure/StarRocksAlterStatus.vue";
 import StarRocksSortKeyEditor from "@/components/structure/StarRocksSortKeyEditor.vue";
@@ -101,6 +103,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { detectBlockedDdl, isInteractiveDdlBlockingEnabled } from "@/lib/sql/ddlExecutionGuard";
 import { useQueryStore } from "@/stores/queryStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
@@ -182,7 +185,7 @@ import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type {
@@ -279,6 +282,7 @@ const historyStore = useHistoryStore();
 const settingsStore = useSettingsStore();
 const { toast } = useToast();
 const rootRef = ref<HTMLElement>();
+const embeddedShell = typeof window !== "undefined" && !!(window as Window & { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__;
 const useColumnVirtualFlowMode = isTauriRuntime() && isMacOS();
 type StructureScrollerRef =
   | HTMLElement
@@ -443,6 +447,7 @@ function formatStructureDdl(ddl: string): Promise<string> {
     ddl,
     {
       dialect: sqlFormatDialectForDbType(databaseType.value),
+      quoteFoldingDialect: ddlQuoteFoldingDialect.value,
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
@@ -614,7 +619,7 @@ function applyDdlGenerationPreferences(sql: string, dialect: SqlFormatDialect): 
   // Kingbase can resolve an unqualified DDL target to a system table with the same name.
   const targetSql = databaseType.value === "kingbase" ? sql : applyDdlDatabaseQualifier(sql, dialect, databaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
   if (settingsStore.editorSettings.generateSqlQuoteIdentifiers) return targetSql;
-  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
+  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { databaseType: databaseType.value, preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
 }
 
 type StructureDdlRequest = {
@@ -1470,8 +1475,10 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
-const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = 320;
-const STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS = 24;
+// WebKitGTK pays for every mounted control, including off-screen rows. Let
+// the scroller measure tall viewports instead of always constructing 24 rows.
+const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = embeddedShell ? 144 : 320;
+const STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS = embeddedShell ? 12 : 24;
 const STRUCTURE_COLUMN_SCROLL_INTERACTION_DELAY_MS = 120;
 const STRUCTURE_SCROLL_DRAFT_SYNC_DELAY_MS = 180;
 const STRUCTURE_COLUMN_WIDTH_COUNT = 12;
@@ -1892,6 +1899,9 @@ function onIndexColResize(e: MouseEvent, col: number) {
 
 const connection = computed(() => (props.connectionId ? store.getConfig(props.connectionId) : undefined));
 const databaseType = computed(() => tableStructureDatabaseTypeForConnection(connection.value));
+// Kingbase compatibility modes fold identifiers like their mode dialect;
+// generated/displayed DDL quote stripping must follow that folding (#17260).
+const ddlQuoteFoldingDialect = computed(() => sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(connection.value) ?? databaseType.value));
 const postgresForeignTable = ref(emptyPostgresForeignTableDraft());
 const canCreateForeignTable = computed(() => !props.tableName && supportsPostgresForeignTableCreation(connection.value));
 const isCreatingForeignTable = computed(() => canCreateForeignTable.value && postgresForeignTable.value.enabled);
@@ -2365,6 +2375,14 @@ function columnIndexes(column: EditableStructureColumn): EditableStructureIndex[
 
 const indexKindOrder: StructureIndexKind[] = ["primary", "unique", "index", "fulltext", "spatial"];
 
+const structureIndexKindHintKeys: Record<StructureIndexKind, string> = {
+  primary: "grid.columnPrimaryIndexHint",
+  unique: "grid.columnUniqueIndexHint",
+  index: "grid.columnRegularIndexHint",
+  fulltext: "grid.columnFulltextIndexHint",
+  spatial: "grid.columnSpatialIndexHint",
+};
+
 function indexIconClass(kind: StructureIndexKind): string {
   return {
     primary: "text-amber-600 dark:text-amber-400",
@@ -2373,6 +2391,15 @@ function indexIconClass(kind: StructureIndexKind): string {
     fulltext: "text-purple-600 dark:text-purple-300",
     spatial: "text-cyan-700 dark:text-cyan-300",
   }[kind];
+}
+
+function indexKindHint(kind: StructureIndexKind): string {
+  return t(structureIndexKindHintKeys[kind]);
+}
+
+function indexKindTooltip(kind: StructureIndexKind, details?: string): string {
+  const hint = indexKindHint(kind);
+  return details ? `${hint}\n${details}` : hint;
 }
 
 function columnIndexKind(column: EditableStructureColumn): StructureIndexKind | "none" {
@@ -4175,7 +4202,7 @@ async function refreshSqlPreview() {
     const exactChanges = options.triggers?.some((trigger) => trigger.oracleExact && triggerChanged(trigger));
     if (exactChanges && !result.warnings.length && !("oracleTriggerContract" in result && result.oracleTriggerContract === 1) && !triggerOperations?.length) throw new Error("Update the trigger SQL provider and regenerate the table preview; exact trigger operations are missing");
     const exactStatement = (index: number) => triggerOperations?.some((operation) => index >= operation.statementIndex && index < operation.statementIndex + operation.statementCount);
-    const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, sqlFormatDialectForDbType(databaseType.value))));
+    const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, ddlQuoteFoldingDialect.value)));
     if (triggerOperations?.length && !result.warnings.length) {
       const plan = await prepareOracleTriggerStructurePlan({
         target: {
@@ -8044,6 +8071,15 @@ async function applyChanges() {
       store.connectionStateRevision(exactTarget.connectionId) === exactRevision &&
       (store.getConfig(exactTarget.connectionId) ? connectionConfigFingerprint(store.getConfig(exactTarget.connectionId)!) : "") === exactConfig);
   const exactDraftCurrent = () => exactContextCurrent() && (!exactTarget || (sql === previewSqlText.value && exactDraft === JSON.stringify(structureChangeOptions())));
+  if (isInteractiveDdlBlockingEnabled(settingsStore.editorSettings.confirmDangerousSqlExecution, settingsStore.editorSettings.blockDdlExecution)) {
+    const ddlAssessment = detectBlockedDdl(sql, databaseType.value);
+    if (ddlAssessment.blocked) {
+      const message = `${t("settings.ddlExecutionBlocked", { operation: ddlAssessment.operations.join(", ") })} ${t("settings.blockDdlExecutionScopeHint")}`;
+      errorMessage.value = message;
+      toast(message, 5000);
+      return false;
+    }
+  }
   const productionContext = productionContextForDatabase(connection, props.database);
   if (productionContext.active) {
     const confirmed = await productionSafetyStore.requestConfirmation({
@@ -9629,7 +9665,17 @@ watch(
                             <div class="flex min-w-0 items-center">
                               <div class="flex shrink-0 items-center justify-center gap-1 border-r pr-0.5 text-muted-foreground" :style="{ width: columnOrdinalIndicatorWidth + 'px' }">
                                 <span class="tabular-nums">{{ index + 1 }}</span>
-                                <KeyRound v-for="indicator in columnIndexIndicators(column)" :key="indicator.kind" :class="[structureIconClass, indexIconClass(indicator.kind), 'shrink-0']" :title="indicator.title" :aria-label="indicator.title" :data-index-kind="indicator.kind" />
+                                <LightTooltip v-for="indicator in columnIndexIndicators(column)" :key="indicator.kind" :text="indexKindTooltip(indicator.kind, indicator.title)" side="top" :side-offset="6" :delay="150" content-class="max-w-[320px]">
+                                  <span class="inline-flex shrink-0 cursor-help items-center justify-center">
+                                    <KeyRound :class="[structureIconClass, indexIconClass(indicator.kind), 'shrink-0']" :aria-label="indexKindTooltip(indicator.kind, indicator.title)" :data-index-kind="indicator.kind" />
+                                  </span>
+                                  <template #content>
+                                    <div class="space-y-1 px-3 py-1.5 text-xs leading-relaxed">
+                                      <div class="font-medium">{{ indexKindHint(indicator.kind) }}</div>
+                                      <div v-if="indicator.title" class="whitespace-pre-line break-all font-mono text-[11px] opacity-75">{{ indicator.title }}</div>
+                                    </div>
+                                  </template>
+                                </LightTooltip>
                               </div>
                               <div class="flex min-w-0 items-center gap-0.5 pl-0.5">
                                 <Button
@@ -9710,6 +9756,7 @@ watch(
                           <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
                             <SearchableSelect
                               v-if="!isColumnTypeDisabled(column)"
+                              :defer-popup="embeddedShell"
                               :model-value="dataTypeBaseInputValue(databaseType, column.dataType)"
                               :options="dataTypeOptions"
                               :placeholder="t('structureEditor.typePlaceholder')"
@@ -9822,29 +9869,29 @@ watch(
                           <td v-if="columnEditorControls.defaultValue" :class="[structureCellClass, 'structure-column-default-value', structureDefaultValueToneClass(column.defaultValue, column.dataType), structureColumnSelectionClass('defaultValue')]" :title="column.defaultValue || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.defaultValue" :class="[structureControlClass, 'flex-1']" :disabled="isColumnDefaultDisabled(column)" />
-                              <DropdownMenu>
-                                <DropdownMenuTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
+                              <StructureCellPopup :defer="embeddedShell" menu>
+                                <template #trigger="{ attrs }">
+                                  <Button v-bind="attrs" variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
                                     <ChevronDown :class="structureIconClass" />
                                   </Button>
-                                </DropdownMenuTrigger>
+                                </template>
                                 <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureDensityStyle">
                                   <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" @click="column.defaultValue = preset.value">
                                     <code :class="['structure-data-type-option block truncate [font-family:inherit] text-[length:var(--structure-font-size)]', structureDefaultValueToneClass(preset.value, preset.dataType)]">{{ preset.label }}</code>
                                   </DropdownMenuItem>
                                 </DropdownMenuContent>
-                              </DropdownMenu>
+                              </StructureCellPopup>
                             </div>
                           </td>
                           <td v-if="columnEditorControls.comment" :class="[structureCellClass, structureColumnSelectionClass('comment')]" :title="column.comment || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.comment" :class="[structureControlClass, 'flex-1', columnSearchFieldClass(column, column.comment)]" :disabled="isColumnCommentDisabled(column)" />
-                              <Popover>
-                                <PopoverTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
+                              <StructureCellPopup :defer="embeddedShell">
+                                <template #trigger="{ attrs }">
+                                  <Button v-bind="attrs" variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
                                     <Maximize2 :class="structureIconClass" />
                                   </Button>
-                                </PopoverTrigger>
+                                </template>
                                 <PopoverContent align="end" class="w-[420px] p-2.5">
                                   <div class="mb-2 flex items-center justify-between gap-2">
                                     <span class="min-w-0 truncate text-xs font-medium">
@@ -9861,11 +9908,12 @@ watch(
                                     :disabled="isColumnCommentDisabled(column)"
                                   />
                                 </PopoverContent>
-                              </Popover>
+                              </StructureCellPopup>
                             </div>
                           </td>
                           <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('characterSet')]" :title="columnCharset(column) || undefined">
                             <SearchableSelect
+                              :defer-popup="embeddedShell"
                               :model-value="columnCharset(column)"
                               :options="mysqlCharsetOptions"
                               :placeholder="t('structureEditor.charsetPlaceholder')"
@@ -9879,6 +9927,7 @@ watch(
                           </td>
                           <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('collation')]" :title="columnCollation(column) || undefined">
                             <SearchableSelect
+                              :defer-popup="embeddedShell"
                               :model-value="columnCollation(column)"
                               :options="collationOptionsForCharset(columnCharset(column))"
                               :placeholder="t('structureEditor.collationPlaceholder')"
@@ -10140,7 +10189,7 @@ watch(
             <div v-else-if="secondaryMetadataErrors.indexes || indexMetadataReadError" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
               {{ secondaryMetadataErrors.indexes || indexMetadataReadError }}
             </div>
-            <table v-else ref="indexesTableRef" class="structure-edit-grid border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }">
+            <table v-else ref="indexesTableRef" class="structure-edit-grid dbx-data-grid-font-family border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ minWidth: indexColWidths.reduce((a, w) => a + w, 0) + 'px' }">
               <thead class="sticky top-0 z-10 bg-background-solid">
                 <tr>
                   <th
@@ -10166,7 +10215,11 @@ watch(
                 <tr v-for="(index, rowIndex) in displayedIndexes" :key="index.id" :class="indexRowClass(index)" :data-index-row-id="index.id" :data-new-index-row="!index.original ? 'true' : undefined" :data-index-row-index="rowIndex">
                   <td :class="[structureCellClass, 'structure-index-name']">
                     <div class="flex min-w-0 items-center gap-1">
-                      <KeyRound :class="[structureIconClass, 'structure-column-key-icon shrink-0']" :title="index.isPrimary ? 'PRIMARY' : index.isUnique ? 'UNIQUE' : index.indexType || 'INDEX'" />
+                      <LightTooltip :text="indexKindHint(structureIndexKind(index))" side="top" :side-offset="6" :delay="150">
+                        <span class="inline-flex shrink-0 cursor-help items-center justify-center">
+                          <KeyRound :class="[structureIconClass, 'structure-column-key-icon shrink-0']" :aria-label="indexKindHint(structureIndexKind(index))" :data-index-row-kind="structureIndexKind(index)" />
+                        </span>
+                      </LightTooltip>
                       <Input
                         :model-value="index.name"
                         :class="[structureControlClass, 'flex-1', { 'disabled:opacity-100': index.isPrimary }, indexSearchFieldClass(index, index.name)]"
@@ -10208,7 +10261,7 @@ watch(
                       :selected="index.columns"
                       :options="indexColumnPickerOptions(index)"
                       :placeholder="t('structureEditor.indexColumnsPlaceholder')"
-                      :trigger-class="structureMonoControlClass"
+                      :trigger-class="structureControlClass"
                       @toggle="toggleIndexColumn(index, $event)"
                       @move="(name, direction) => moveIndexColumn(index, name, direction)"
                     >
@@ -10216,7 +10269,7 @@ watch(
                         <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
                       </template>
                     </StructureIndexColumnPicker>
-                    <span v-else class="font-mono text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
+                    <span v-else class="text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(index.columns) }}</span>
                   </td>
                   <td :class="[structureCellClass, 'text-center']">
                     <input
@@ -10231,17 +10284,14 @@ watch(
                   </td>
                   <td :class="structureCellClass">
                     <Select v-if="indexTypeOptions.length > 0" :model-value="index.indexType || 'BTREE'" :disabled="!canEditIndexDraft(index)" data-index-type @update:model-value="(value: unknown) => onIndexTypeChange(index, value)">
-                      <SelectTrigger
-                        size="sm"
-                        class="structure-grid-control h-[var(--structure-control-height)] w-full rounded-[6px] px-[var(--structure-control-px)] py-0 font-mono text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25"
-                      >
+                      <SelectTrigger size="sm" class="structure-grid-control h-[var(--structure-control-height)] w-full rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
                         <SelectValue />
                       </SelectTrigger>
-                      <SelectContent>
+                      <SelectContent class="dbx-data-grid-font-family">
                         <SelectItem v-for="opt in indexTypeOptions" :key="opt" :value="opt" :disabled="!!indexColumnsIssue(index, index.columns, opt, false)">{{ opt }}</SelectItem>
                       </SelectContent>
                     </Select>
-                    <Input v-else :model-value="index.indexType" :class="structureMonoControlClass" placeholder="BTREE" :disabled="!canEditIndexDraft(index) || !structureCapabilities.indexType" @update:model-value="(value: unknown) => onIndexTypeChange(index, value)" />
+                    <Input v-else :model-value="index.indexType" :class="structureControlClass" placeholder="BTREE" :disabled="!canEditIndexDraft(index) || !structureCapabilities.indexType" @update:model-value="(value: unknown) => onIndexTypeChange(index, value)" />
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
                     <StructureIndexColumnPicker
@@ -10249,7 +10299,7 @@ watch(
                       :selected="index.includedColumns"
                       :options="indexColumnPickerOptions(index, true)"
                       :placeholder="t('structureEditor.includedColumnsPlaceholder')"
-                      :trigger-class="structureMonoControlClass"
+                      :trigger-class="structureControlClass"
                       @toggle="toggleIncludedColumn(index, $event)"
                     >
                       <template #type="{ column }">
@@ -10423,7 +10473,7 @@ watch(
                       <SelectItem v-for="action in foreignKeyActionOptions" :key="`update-${action || 'default'}`" :value="action || '__default'">{{ action || t("structureEditor.defaultAction") }}</SelectItem>
                     </SelectContent>
                   </Select>
-                  <div class="truncate font-mono text-muted-foreground">{{ fk.column }} -> {{ fk.refSchema ? `${fk.refSchema}.` : "" }}{{ fk.refTable }}.{{ fk.refColumn }}</div>
+                  <div class="col-span-full min-w-0 whitespace-normal break-words font-mono text-muted-foreground [overflow-wrap:anywhere]">{{ fk.column }} -> {{ fk.refSchema ? `${fk.refSchema}.` : "" }}{{ fk.refTable }}.{{ fk.refColumn }}</div>
                 </div>
               </div>
             </div>
@@ -10948,7 +10998,7 @@ watch(
               {{ t("common.loading") }}
             </div>
             <template v-else>
-              <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-3 top-3 z-10 flex items-center gap-1.5">
+              <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-end gap-1.5 rounded-md border bg-background-solid p-1 shadow-sm">
                 <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
@@ -10960,7 +11010,9 @@ watch(
                 </Button>
               </div>
               <p v-if="ddlLoadError" role="alert" class="pt-10 text-sm text-destructive">{{ ddlLoadError }}</p>
-              <div v-else ref="ddlEditorContainer" class="structure-ddl-editor h-full min-h-full min-w-0 w-full"></div>
+              <div v-else :class="['h-full min-h-full min-w-0', ddlSearchOpen ? '' : 'pt-11']">
+                <div ref="ddlEditorContainer" class="structure-ddl-editor h-full min-h-0 min-w-0 w-full"></div>
+              </div>
               <EditorSearchPanel v-if="ddlEditorView && !ddlLoadError" ref="ddlSearchPanelRef" :view="ddlEditorView" @open="ddlSearchOpen = true" @close="ddlSearchOpen = false" />
             </template>
           </TabsContent>

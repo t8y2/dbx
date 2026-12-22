@@ -137,11 +137,11 @@ test("stable Rust, Agent and overall gates always inspect selected upstream resu
   }
 });
 
-test("frontend tests use two shards on separate runners", () => {
+test("frontend tests use four shards on separate runners", () => {
   const content = job("frontend-test");
   assert.match(content, /fail-fast: false/);
-  assert.match(content, /shard: \[1, 2\]/);
-  assert.ok(content.includes("--shard=${{ matrix.shard }}/2"));
+  assert.match(content, /shard: \[1, 2, 3, 4\]/);
+  assert.ok(content.includes("--shard=${{ matrix.shard }}/4"));
   assert.ok(content.includes("--reporter=github-actions"));
   assert.ok(content.includes("ci-vitest-file-timing-reporter.mjs"));
   assert.doesNotMatch(job("frontend-typecheck"), /vitest|oxfmt|oxlint/);
@@ -339,6 +339,9 @@ test("Java CI acquires before original commands without retrying packaging or te
   for (const name of ["jdbc", "offline-jdbc-release"]) {
     assert.ok(job(name).includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   }
+  assert.ok(job("jdbc").includes("python3 .github/scripts/ci-gradle.py jdbc-test -- ./gradlew --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest"));
+  const release = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
+  assert.ok(release.includes("python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-gradle.test.py"));
 });
 
@@ -348,8 +351,8 @@ test("mold downloads are isolated from extraction in CI and keepalive", () => {
   }
   assert.ok(job("agent-rust").includes("run: bash ../.github/scripts/ci-install-mold.sh"));
   const keepalive = readFileSync(new URL("../workflows/cache-keepalive.yml", import.meta.url), "utf8");
-  assert.ok(keepalive.includes("run: bash .github/scripts/ci-install-mold.sh"));
-  assert.ok(keepalive.includes("sudo python3 .github/scripts/ci-install-system-deps.py"));
+  assert.ok(keepalive.includes("prune-sccache-entries"));
+  assert.ok(!keepalive.includes("rust-test-keepalive"));
   assert.ok(job("github-scripts").includes("python3 .github/scripts/ci-install-mold.test.py"));
   assert.ok(job("github-scripts").includes("./.github/scripts/prepare-webview2-win7-runtime.test.ps1"));
 });
@@ -539,6 +542,41 @@ test("path filtering and the planner use the exact test merge first parent", () 
     assert.ok(changes.includes(`steps.plan.outputs.${flag}`));
   }
   assert.doesNotMatch(changes, /steps\.filter\.outputs\.windows_win7_bundle|github\.event\.pull_request\.base\.sha|WIN7_CURRENT/);
+});
+
+test("the Linux ARM64 browser release shares desktop swap and limits Cargo jobs without overriding LTO", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const swap = job("build", release).match(/- &arm64-swap\n([\s\S]*?)\n      - /)?.[1];
+  assert.ok(swap?.includes("if: matrix.platform == 'ubuntu-22.04-arm'"));
+  assert.match(swap, /fallocate -l 14G [\s\S]*sudo swapon \/mnt\/swapfile/);
+
+  const browser = job("static-browser", release);
+  assert.match(browser, /- \*arm64-swap\s+- name: Build static web binary/);
+  assert.doesNotMatch(browser, /CARGO_PROFILE_RELEASE_LTO/);
+  const script = browser.match(/- name: Build static web binary[\s\S]*?run: \|\n([\s\S]*?)\n      - /)?.[1];
+  assert.ok(script);
+  const mocks = `
+    stdbuf() { exec sleep 30; }
+    cargo() { echo "\${CARGO_BUILD_JOBS:-default}"; return "$CARGO_STATUS"; }
+  `;
+  for (const arch of ["ARM64", "X64"]) {
+    for (const status of [0, 101]) {
+      const result = spawnSync("bash", ["-e", "-c", mocks + script.replace("${{ matrix.target }}", "test-target")], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, RUNNER_ARCH: arch, CARGO_STATUS: String(status) },
+        timeout: 5000,
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(result.stdout.trim(), arch === "ARM64" ? "1" : "default");
+    }
+  }
+});
+
+test("the Win7 browser release disables LLVM LTO and limits build concurrency", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const browser = job("build-windows-7-static-browser", release);
+  assert.match(browser, /^      CARGO_PROFILE_RELEASE_LTO: "off"$/m);
+  assert.match(browser, /^      CARGO_BUILD_JOBS: "1"$/m);
 });
 
 test("legacy Windows builds keep the 8 MiB main-thread stack", () => {

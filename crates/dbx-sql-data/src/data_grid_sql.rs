@@ -30,10 +30,12 @@ use data_grid_salesforce_sql::{
 
 use crate::models::connection::DatabaseType;
 use crate::sql_dialect::{
-    firebird_rows_clause, quote_table_identifier, table_pagination_strategy, uses_oracle_row_id, uses_postgres_ctid,
-    uses_single_row_insert_statements, uses_synthetic_row_id, uses_xugu_row_id, TablePaginationStrategy,
+    firebird_rows_clause, quote_table_identifier, sqlserver_select_top_clause, table_pagination_strategy,
+    uses_oracle_row_id, uses_postgres_ctid, uses_single_row_insert_statements, uses_synthetic_row_id, uses_xugu_row_id,
+    TablePaginationStrategy,
 };
 use crate::value_literals::{format_ch_array_sql_literal, format_pg_array_sql_literal};
+use crate::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
 
 const DBX_ROWID_COLUMN: &str = "__DBX_ROWID";
@@ -466,6 +468,9 @@ pub fn prepare_data_grid_save_for_driver_profile(
     mut options: DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
 ) -> DataGridSavePreparation {
+    if crate::sql_dialect::is_tdengine_jdbc(options.database_type, driver_profile) {
+        options.database_type = Some(DatabaseType::Tdengine);
+    }
     let validation_error =
         prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
@@ -568,8 +573,8 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
     }
     if options.rows.iter().any(|row| {
         writable_indexes.iter().any(|(_, index, info)| {
-            is_oceanbase_blob_column(options.database_type, *info)
-                && row.get(*index).is_some_and(|value| !value.is_null() && oceanbase_blob_hex(value).is_none())
+            is_oracle_blob_column(options.database_type, *info)
+                && row.get(*index).is_some_and(|value| !value.is_null() && oracle_blob_hex(value).is_none())
         })
     }) {
         return Vec::new();
@@ -745,8 +750,8 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     }
     if options.rows.iter().any(|row| {
         insert_columns.iter().any(|(_, index, info)| {
-            is_oceanbase_blob_column(options.database_type, info.as_ref())
-                && row.get(*index).is_some_and(|value| !value.is_null() && oceanbase_blob_hex(value).is_none())
+            is_oracle_blob_column(options.database_type, info.as_ref())
+                && row.get(*index).is_some_and(|value| !value.is_null() && oracle_blob_hex(value).is_none())
         })
     }) {
         return None;
@@ -755,9 +760,8 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     let table = options.table_meta.as_ref().map_or_else(
         || "table_name".to_string(),
         |meta| {
-            // This copy option controls every namespace prefix, including
-            // SQLite's main schema and external catalogs.
-            if !options.include_database_name {
+            // The TDengine database is required even when optional prefixes are off.
+            if !options.include_database_name && options.database_type != Some(DatabaseType::Tdengine) {
                 return data_grid_identifier(
                     options.database_type,
                     &meta.table_name,
@@ -862,7 +866,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             .iter()
             .map(|values| {
                 let sql = format!("{insert_keyword} INTO {table} ({columns}){overriding} VALUES {values}");
-                if options.database_type == Some(DatabaseType::OceanbaseOracle) {
+                if is_oracle_family(options.database_type) {
                     data_grid_statement(options.database_type, sql)
                 } else {
                     format!("{sql};")
@@ -927,6 +931,15 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
         options.identifier_quote.as_deref(),
     );
     let value = &options.value;
+    let literal_like = |operator, template| {
+        Some(data_grid_like_condition(
+            &like_column,
+            operator,
+            &value_to_filter_text(value),
+            template,
+            options.database_type,
+        ))
+    };
     match options.mode {
         DataGridContextFilterMode::IsNull => Some(format!("{column} IS NULL")),
         DataGridContextFilterMode::IsNotNull => Some(format!("{column} IS NOT NULL")),
@@ -944,18 +957,8 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
         DataGridContextFilterMode::IsNotBlank => Some(format!("({column} IS NOT NULL AND {column} <> '')")),
         DataGridContextFilterMode::Equals if value.is_null() => Some(format!("{column} IS NULL")),
         DataGridContextFilterMode::NotEquals if value.is_null() => Some(format!("{column} IS NOT NULL")),
-        DataGridContextFilterMode::Like => Some(data_grid_like_condition(
-            &like_column,
-            "LIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
-            options.database_type,
-        )),
-        DataGridContextFilterMode::NotLike => Some(data_grid_like_condition(
-            &like_column,
-            "NOT LIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
-            options.database_type,
-        )),
+        DataGridContextFilterMode::Like => literal_like("LIKE", DataGridLikeTemplate::Contains),
+        DataGridContextFilterMode::NotLike => literal_like("NOT LIKE", DataGridLikeTemplate::Contains),
         DataGridContextFilterMode::LikePattern | DataGridContextFilterMode::NotLikePattern => {
             let pattern = value.as_str()?;
             let operator = match options.mode {
@@ -965,42 +968,12 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
             let literal = format_grid_sql_literal(&Value::String(pattern.to_owned()), options.database_type, None);
             Some(format!("{column} {operator} {literal}"))
         }
-        DataGridContextFilterMode::Ilike => Some(data_grid_like_condition(
-            &like_column,
-            "ILIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
-            options.database_type,
-        )),
-        DataGridContextFilterMode::NotIlike => Some(data_grid_like_condition(
-            &like_column,
-            "NOT ILIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
-            options.database_type,
-        )),
-        DataGridContextFilterMode::BeginsWith => Some(data_grid_like_condition(
-            &like_column,
-            "LIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::StartsWith, options.database_type),
-            options.database_type,
-        )),
-        DataGridContextFilterMode::EndsWith => Some(data_grid_like_condition(
-            &like_column,
-            "LIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::EndsWith, options.database_type),
-            options.database_type,
-        )),
-        DataGridContextFilterMode::NotBeginsWith => Some(data_grid_like_condition(
-            &like_column,
-            "NOT LIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::StartsWith, options.database_type),
-            options.database_type,
-        )),
-        DataGridContextFilterMode::NotEndsWith => Some(data_grid_like_condition(
-            &like_column,
-            "NOT LIKE",
-            data_grid_like_pattern(value, DataGridLikeTemplate::EndsWith, options.database_type),
-            options.database_type,
-        )),
+        DataGridContextFilterMode::Ilike => literal_like("ILIKE", DataGridLikeTemplate::Contains),
+        DataGridContextFilterMode::NotIlike => literal_like("NOT ILIKE", DataGridLikeTemplate::Contains),
+        DataGridContextFilterMode::BeginsWith => literal_like("LIKE", DataGridLikeTemplate::StartsWith),
+        DataGridContextFilterMode::EndsWith => literal_like("LIKE", DataGridLikeTemplate::EndsWith),
+        DataGridContextFilterMode::NotBeginsWith => literal_like("NOT LIKE", DataGridLikeTemplate::StartsWith),
+        DataGridContextFilterMode::NotEndsWith => literal_like("NOT LIKE", DataGridLikeTemplate::EndsWith),
         DataGridContextFilterMode::LessThan => Some(format!(
             "{column} < {}",
             format_data_grid_context_filter_literal(
@@ -1290,7 +1263,10 @@ pub fn build_data_grid_column_values_filter_condition(
     }
 }
 
-pub fn build_data_grid_column_distinct_values_sql(options: DataGridColumnDistinctValuesSqlOptions) -> String {
+pub fn build_data_grid_column_distinct_values_sql(mut options: DataGridColumnDistinctValuesSqlOptions) -> String {
+    if crate::sql_dialect::is_tdengine_jdbc(options.database_type, options.driver_profile.as_deref()) {
+        options.database_type = Some(DatabaseType::Tdengine);
+    }
     if options.database_type == Some(DatabaseType::Neo4j) {
         return build_neo4j_data_grid_column_distinct_values_sql(&options);
     }
@@ -1339,7 +1315,9 @@ pub fn build_data_grid_column_distinct_values_sql(options: DataGridColumnDistinc
         // Totality arm: the guard above already handled Teradata (`TeradataTop` is
         // mapped only from Teradata), so this shape can never be selected at runtime.
         TablePaginationStrategy::TeradataTop => format!("SELECT TOP {limit} {select_list}{from_clause}"),
-        TablePaginationStrategy::SqlServerTop => format!("SELECT TOP ({limit}) {select_list}{from_clause}"),
+        TablePaginationStrategy::SqlServerTop => {
+            format!("SELECT {} {select_list}{from_clause}", sqlserver_select_top_clause(limit))
+        }
         TablePaginationStrategy::IrisTop => format!("SELECT TOP {limit} {select_list}{from_clause}"),
         TablePaginationStrategy::InformixFirst => format!("SELECT FIRST {limit} {select_list}{from_clause}"),
         TablePaginationStrategy::FirebirdRows => {
@@ -1491,8 +1469,13 @@ fn data_grid_column_distinct_values_search_predicate(
         options.column_info.as_ref(),
         options.identifier_quote.as_deref(),
     );
-    let pattern = Value::String(format!("%{search}%"));
-    Some(format!("{column} LIKE {}", format_grid_sql_literal(&pattern, options.database_type, None)))
+    let dialect = match (options.database_type, options.driver_profile.as_deref()) {
+        (Some(DatabaseType::Mysql), Some(profile)) if profile.trim().eq_ignore_ascii_case("starrocks") => {
+            Some(DatabaseType::StarRocks)
+        }
+        _ => options.database_type,
+    };
+    Some(data_grid_like_condition(&column, "LIKE", search, DataGridLikeTemplate::Contains, dialect))
 }
 
 fn build_neo4j_data_grid_column_distinct_values_sql(options: &DataGridColumnDistinctValuesSqlOptions) -> String {
@@ -1531,7 +1514,7 @@ fn allows_before_insert_trigger_populated_not_null(database_type: Option<Databas
 }
 
 fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if let Some(error) = validate_oceanbase_blob_save(options) {
+    if let Some(error) = validate_oracle_blob_save(options) {
         return Some(error);
     }
     if let Some(error) = validate_opaque_aggregate_state_write(options) {
@@ -2050,7 +2033,7 @@ fn build_data_grid_save_statements(
             column_info,
             options.identifier_quote.as_deref(),
         );
-        let guarded_lob = append_oceanbase_lob_save_guards(
+        let guarded_lob = append_oracle_lob_save_guards(
             options,
             &save_columns,
             row,
@@ -2101,7 +2084,7 @@ fn build_data_grid_save_statements(
             options.identifier_quote.as_deref(),
         );
         let guarded_lob =
-            append_oceanbase_lob_save_guards(options, &save_columns, row, 0..save_columns.len(), &mut predicate.sql);
+            append_oracle_lob_save_guards(options, &save_columns, row, 0..save_columns.len(), &mut predicate.sql);
         if guarded_lob {
             predicate.plain = None;
         }
@@ -2928,7 +2911,7 @@ pub(crate) fn format_grid_copy_insert_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
-    if is_oracle_temporal_literal_database(database_type) {
+    if is_oracle_family(database_type) {
         if let Some(text) = value.as_str() {
             if let Some(literal) =
                 format_oracle_temporal_literal(text, column_info.map(|column| column.data_type.as_str()))
@@ -2956,11 +2939,11 @@ fn format_grid_assignment_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
-    if is_oceanbase_blob_column(database_type, column_info) {
+    if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return "NULL".to_string();
         }
-        if let Some(hex) = oceanbase_blob_hex(value) {
+        if let Some(hex) = oracle_blob_hex(value) {
             return if hex.is_empty() { "EMPTY_BLOB()".to_string() } else { format!("TO_BLOB(HEXTORAW('{hex}'))") };
         }
         // Invalid input must fail in SQL rather than storing the display text as bytes.
@@ -3132,6 +3115,15 @@ pub fn format_grid_sql_literal_with_spatial(
             return timestamp.to_string();
         }
     }
+    if database_type == Some(DatabaseType::Cassandra)
+        && column_info.is_some_and(|column| is_cassandra_uuid_column_type(&column.data_type))
+        && is_canonical_uuid_literal(&text)
+    {
+        // CQL has no implicit text->uuid coercion: a quoted UUID string is
+        // rejected as an invalid STRING constant for uuid columns, so emit the
+        // bare UUID literal.
+        return text;
+    }
     if column_info.map(|column| is_uuid_column_type(&column.data_type)).unwrap_or(false) {
         if let Some(literal) = format_hex_uuid_literal(&text) {
             return literal;
@@ -3203,7 +3195,7 @@ pub fn format_grid_sql_literal_with_spatial(
             return format!("{spatial_type}::STGeomFromText('{escaped}', {srid})");
         }
     }
-    if is_oracle_temporal_literal_database(database_type) {
+    if is_oracle_family(database_type) {
         if let Some(literal) =
             format_oracle_temporal_literal(&text, column_info.map(|column| column.data_type.as_str()))
         {
@@ -3236,9 +3228,10 @@ pub fn format_grid_sql_literal_with_spatial(
     if database_type == Some(DatabaseType::SqlServer) {
         return format_sqlserver_unicode_literal(&literal_text);
     }
-    let escaped_text = if matches!(database_type, Some(DatabaseType::Neo4j | DatabaseType::Spark)) {
-        literal_text.replace('\\', "\\\\").replace('\'', "\\'")
-    } else if is_sqlite_literal_database(database_type) || keeps_literal_backslashes(database_type) {
+    if matches!(database_type, Some(DatabaseType::Neo4j | DatabaseType::Spark)) {
+        return quote_backslash_escaped_grid_string(&literal_text);
+    }
+    let escaped_text = if is_sqlite_literal_database(database_type) || keeps_literal_backslashes(database_type) {
         // These engines keep backslashes literal in ordinary string literals,
         // so only the quote delimiter needs escaping.
         literal_text.replace('\'', "''")
@@ -3251,6 +3244,10 @@ pub fn format_grid_sql_literal_with_spatial(
     };
     let escaped = format!("'{escaped_text}'");
     escaped
+}
+
+fn quote_backslash_escaped_grid_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// How a backslash-escaping dialect spells the 0x1A (SUB / Ctrl-Z) byte,
@@ -3440,7 +3437,7 @@ enum OracleTemporalKind {
     TimestampWithTimeZone,
 }
 
-fn is_oracle_temporal_literal_database(database_type: Option<DatabaseType>) -> bool {
+fn is_oracle_family(database_type: Option<DatabaseType>) -> bool {
     matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
 }
 
@@ -3638,6 +3635,24 @@ fn is_uuid_column_type(data_type: &str) -> bool {
     matches!(base, "uuid" | "uniqueidentifier")
 }
 
+fn is_cassandra_uuid_column_type(data_type: &str) -> bool {
+    let lower = data_type.trim().to_ascii_lowercase();
+    let base = lower.split(['(', ':', ' ']).next().unwrap_or("").trim();
+    matches!(base, "uuid" | "timeuuid")
+}
+
+fn is_canonical_uuid_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(idx, &b)| {
+            if idx == 8 || idx == 13 || idx == 18 || idx == 23 {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+}
+
 fn format_hex_uuid_literal(text: &str) -> Option<String> {
     let trimmed = text.trim();
     let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
@@ -3727,8 +3742,9 @@ fn is_postgres_binary_literal_column(
 
 fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex.len() % 2 == 0 && hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
+    // The text protocol returns PostgreSQL's native \x prefix instead of DBX's 0x.
+    let hex = strip_postgres_bytea_hex_prefix(trimmed)?;
+    if is_postgres_bytea_hex_payload(hex) {
         Some(format!("decode('{hex}', 'hex')"))
     } else {
         None
@@ -3736,7 +3752,7 @@ fn format_postgres_binary_literal_text(text: &str) -> Option<String> {
 }
 
 fn is_oracle_raw_literal_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    is_oracle_temporal_literal_database(database_type)
+    is_oracle_family(database_type)
         && column_info.map(|column| is_oracle_raw_column_type(&column.data_type)).unwrap_or(false)
 }
 
@@ -4247,7 +4263,7 @@ fn build_column_predicate_with_plain(
     if value.is_null() {
         return (format!("{ident} IS NULL"), None);
     }
-    if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
+    if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         return (predicate, None);
     }
     if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
@@ -4280,7 +4296,7 @@ fn build_save_column_predicate(
     let ident = predicate_ident(database_type, column, identifier_quote);
     if value.is_null() || empty_string_saves_as_null(value, column_info) {
         format!("{ident} IS NULL")
-    } else if let Some(predicate) = oceanbase_lob_predicate(database_type, &ident, value, column_info) {
+    } else if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         predicate
     } else if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
         format!(
@@ -4298,17 +4314,17 @@ fn build_save_column_predicate(
     }
 }
 
-fn oceanbase_lob_predicate(
+fn oracle_lob_predicate(
     database_type: Option<DatabaseType>,
     ident: &str,
     value: &Value,
     column_info: Option<&DataGridColumnInfo>,
 ) -> Option<String> {
-    if is_oceanbase_blob_column(database_type, column_info) {
+    if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return Some(format!("{ident} IS NULL"));
         }
-        let Some(hex) = oceanbase_blob_hex(value) else {
+        let Some(hex) = oracle_blob_hex(value) else {
             return Some("1 = 0".to_string());
         };
         if hex.len() > 4000 {
@@ -4363,7 +4379,7 @@ fn oceanbase_lob_predicate(
     Some(format!("({})", predicates.join(" AND ")))
 }
 
-fn append_oceanbase_lob_save_guards(
+fn append_oracle_lob_save_guards(
     options: &DataGridSaveStatementOptions,
     columns: &[Option<String>],
     row: &[Value],
@@ -4377,7 +4393,7 @@ fn append_oceanbase_lob_save_guards(
             continue;
         };
         let ident = predicate_ident(options.database_type, column, options.identifier_quote.as_deref());
-        if let Some(predicate) = oceanbase_lob_predicate(
+        if let Some(predicate) = oracle_lob_predicate(
             options.database_type,
             &ident,
             row.get(index).unwrap_or(&Value::Null),
@@ -4400,7 +4416,7 @@ fn data_grid_save_statement(
     bound: &mut Vec<dbx_types::types::BlobBoundStatement>,
 ) -> String {
     let preview = if guard_row_count {
-        oceanbase_guarded_lob_statement(sql.clone())
+        oracle_guarded_lob_statement(sql.clone())
     } else {
         data_grid_statement(database_type, sql.clone())
     };
@@ -4422,7 +4438,7 @@ fn data_grid_save_statement(
     preview
 }
 
-fn oceanbase_guarded_lob_statement(sql: String) -> String {
+fn oracle_guarded_lob_statement(sql: String) -> String {
     if let Some(statement) = oceanbase_blob_statement(&sql, true) {
         return statement;
     }
@@ -4530,7 +4546,7 @@ pub(crate) fn clickhouse_float_predicate_literal(
 }
 
 pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: String) -> String {
-    if database_type == Some(DatabaseType::OceanbaseOracle) {
+    if is_oracle_family(database_type) {
         if let Some(statement) = oceanbase_blob_statement(&sql, false) {
             return statement;
         }
@@ -4542,12 +4558,12 @@ pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: Stri
     }
 }
 
-fn is_oceanbase_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    database_type == Some(DatabaseType::OceanbaseOracle)
+fn is_oracle_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
+    is_oracle_family(database_type)
         && column_info.is_some_and(|column| column.data_type.trim().eq_ignore_ascii_case("BLOB"))
 }
 
-fn oceanbase_blob_hex(value: &Value) -> Option<&str> {
+fn oracle_blob_hex(value: &Value) -> Option<&str> {
     let hex = value.as_str()?.strip_prefix("0x")?;
     (hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hex)
 }
@@ -4558,7 +4574,7 @@ pub fn format_oracle_lob_export_literal(
     database_type: Option<DatabaseType>,
     data_type: Option<&str>,
 ) -> Result<Option<String>, String> {
-    if !is_oracle_temporal_literal_database(database_type) {
+    if !is_oracle_family(database_type) {
         return Ok(None);
     }
     let Some(data_type) = data_type else { return Ok(None) };
@@ -4569,7 +4585,7 @@ pub fn format_oracle_lob_export_literal(
     if !blob && value.as_str() == Some("") {
         return Ok(Some("EMPTY_CLOB()".to_string()));
     }
-    if blob && !value.is_null() && oceanbase_blob_hex(value).is_none() {
+    if blob && !value.is_null() && oracle_blob_hex(value).is_none() {
         return Err(
             "OceanBase BLOB export requires NULL or 0x followed by complete hexadecimal byte pairs.".to_string()
         );
@@ -4586,18 +4602,18 @@ pub fn format_oracle_lob_export_literal(
     Ok(Some(format_grid_assignment_sql_literal(value, database_type, Some(&column), None)))
 }
 
-fn validate_oceanbase_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
-    if options.database_type != Some(DatabaseType::OceanbaseOracle) {
+fn validate_oracle_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
+    if !is_oracle_family(options.database_type) {
         return None;
     }
     let columns = effective_columns(options);
     let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
     let valid = |index: usize, value: &Value| {
-        !is_oceanbase_blob_column(
+        !is_oracle_blob_column(
             options.database_type,
             columns.get(index).and_then(|column| column.as_deref()).and_then(|column| column_info_for(info, column)),
         ) || value.is_null()
-            || oceanbase_blob_hex(value).is_some()
+            || oracle_blob_hex(value).is_some()
     };
     for (row_index, changes) in &options.dirty_rows {
         for (index, value) in changes {
@@ -4607,13 +4623,13 @@ fn validate_oceanbase_blob_save(options: &DataGridSaveStatementOptions) -> Optio
                     .get(*row_index)
                     .is_some_and(|row| !valid(*index, row.get(*index).unwrap_or(&Value::Null)))
             {
-                return Some("OceanBase BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
+                return Some("BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
             }
         }
     }
     for row in options.deleted_rows.iter().filter_map(|index| options.rows.get(*index)).chain(options.new_rows.iter()) {
         if row.iter().enumerate().any(|(index, value)| !valid(index, value)) {
-            return Some("OceanBase BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
+            return Some("BLOB values must be NULL or 0x followed by complete hexadecimal byte pairs; reload the original value before saving.".to_string());
         }
     }
     None
@@ -5278,12 +5294,12 @@ enum DataGridLikeTemplate {
 /// filter keeps the same meaning as those patterns.
 const DATA_GRID_LIKE_ESCAPE_CHAR: char = '~';
 
-/// Doris 2.1 uses backslash as the default LIKE escape and cannot parse an
-/// explicit ESCAPE clause. TDengine and ClickHouse keep their raw patterns
+/// Doris 2.1 and StarRocks use backslash as the default LIKE escape and cannot
+/// parse an explicit ESCAPE clause. TDengine and ClickHouse keep their raw patterns
 /// because the clause is also unsupported by their older parsers.
 fn data_grid_like_escape_char(database_type: Option<DatabaseType>) -> Option<char> {
     match database_type {
-        Some(DatabaseType::Doris) => Some('\\'),
+        Some(DatabaseType::Doris | DatabaseType::StarRocks) => Some('\\'),
         Some(DatabaseType::Tdengine | DatabaseType::ClickHouse) => None,
         _ => Some(DATA_GRID_LIKE_ESCAPE_CHAR),
     }
@@ -5294,15 +5310,10 @@ fn data_grid_like_escape_char(database_type: Option<DatabaseType>) -> Option<cha
 /// The value matches literally, so `%`, `_` and the escape character itself are
 /// escaped before the wildcard template is applied (#14365 review): typing `a_`
 /// must not match `abc`. Only the wrapper wildcards stay unescaped.
-fn data_grid_like_pattern(
-    value: &Value,
-    template: DataGridLikeTemplate,
-    database_type: Option<DatabaseType>,
-) -> String {
-    let raw = value_to_filter_text(value);
+fn data_grid_like_pattern(raw: &str, template: DataGridLikeTemplate, database_type: Option<DatabaseType>) -> String {
     let body = match data_grid_like_escape_char(database_type) {
-        Some(escape_char) => escape_data_grid_like_literal(&raw, escape_char),
-        None => raw,
+        Some(escape_char) => escape_data_grid_like_literal(raw, escape_char),
+        None => raw.to_owned(),
     };
     match template {
         DataGridLikeTemplate::Contains => format!("%{body}%"),
@@ -5322,14 +5333,33 @@ fn escape_data_grid_like_literal(value: &str, escape_char: char) -> String {
     escaped
 }
 
-/// Render `column LIKE|NOT LIKE <pattern>`, declaring the escape character where
-/// the dialect understands it.
+/// Render a literal text filter. User-supplied LIKE patterns bypass this function.
 fn data_grid_like_condition(
     like_column: &str,
     operator: &str,
-    pattern: String,
+    raw: &str,
+    template: DataGridLikeTemplate,
     database_type: Option<DatabaseType>,
 ) -> String {
+    if database_type == Some(DatabaseType::Hive) {
+        // Hive's UDFLike only escapes '%' and '_'. A trailing backslash in the
+        // input would escape our closing wildcard even if we doubled it. INSTR
+        // searches literal text and preserves NULL for negated filters too.
+        let literal = quote_backslash_escaped_grid_string(raw);
+        let negated = operator == "NOT LIKE";
+        let prefix_test = if negated { "<> 1" } else { "= 1" };
+        return match template {
+            DataGridLikeTemplate::Contains => {
+                let found = if negated { "= 0" } else { "> 0" };
+                format!("INSTR({like_column}, {literal}) {found}")
+            }
+            DataGridLikeTemplate::StartsWith => format!("INSTR({like_column}, {literal}) {prefix_test}"),
+            DataGridLikeTemplate::EndsWith => {
+                format!("INSTR(REVERSE({like_column}), REVERSE({literal})) {prefix_test}")
+            }
+        };
+    }
+    let pattern = data_grid_like_pattern(raw, template, database_type);
     let literal = format_grid_sql_literal(&Value::String(pattern), database_type, None);
     if data_grid_like_escape_char(database_type) == Some(DATA_GRID_LIKE_ESCAPE_CHAR) {
         format!("{like_column} {operator} {literal} ESCAPE '{DATA_GRID_LIKE_ESCAPE_CHAR}'")
@@ -8865,7 +8895,13 @@ mod tests {
             Some("\"status\"::text ILIKE '%Act~_ve%' ESCAPE '~'")
         );
         // Targets without ILIKE get no condition instead of invalid SQL.
-        for database_type in [None, Some(DatabaseType::Mysql), Some(DatabaseType::Sqlite)] {
+        for database_type in [
+            None,
+            Some(DatabaseType::Mysql),
+            Some(DatabaseType::Sqlite),
+            Some(DatabaseType::Hive),
+            Some(DatabaseType::StarRocks),
+        ] {
             for mode in [DataGridContextFilterMode::Ilike, DataGridContextFilterMode::NotIlike] {
                 assert_eq!(condition(database_type, mode, "varchar"), None);
             }
@@ -8898,11 +8934,37 @@ mod tests {
             for mode in [DataGridContextFilterMode::BeginsWith, DataGridContextFilterMode::NotEndsWith] {
                 let sql = condition(database_type, mode, "a_");
                 assert!(!sql.contains("ESCAPE"), "{database_type:?} has no ESCAPE clause: {sql}");
-                // Doris/StarRocks MySQL-literal escaping may backslash the
-                // underscore inside the literal; the ESCAPE-absence above is
-                // the contract, not the in-literal escaping shape.
                 assert!(sql.contains("a") && sql.contains("%"), "{sql}");
             }
+        }
+    }
+
+    #[test]
+    fn starrocks_and_hive_literal_like_filters_preserve_wildcards_and_backslashes() {
+        use DataGridContextFilterMode::{BeginsWith, EndsWith, Like, NotBeginsWith, NotEndsWith, NotLike};
+        let condition = |database_type, mode| {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                column_name: "code".to_string(),
+                mode,
+                value: json!(r"a%_\"),
+                values: Vec::new(),
+                end_value: None,
+                column_info: Some(column("code", "varchar", false, None)),
+            })
+            .unwrap()
+        };
+        for (mode, starrocks, hive) in [
+            (Like, r"`code` LIKE '%a\\%\\_\\\\%'", r"INSTR(`code`, 'a%_\\') > 0"),
+            (NotLike, r"`code` NOT LIKE '%a\\%\\_\\\\%'", r"INSTR(`code`, 'a%_\\') = 0"),
+            (BeginsWith, r"`code` LIKE 'a\\%\\_\\\\%'", r"INSTR(`code`, 'a%_\\') = 1"),
+            (NotBeginsWith, r"`code` NOT LIKE 'a\\%\\_\\\\%'", r"INSTR(`code`, 'a%_\\') <> 1"),
+            (EndsWith, r"`code` LIKE '%a\\%\\_\\\\'", r"INSTR(REVERSE(`code`), REVERSE('a%_\\')) = 1"),
+            (NotEndsWith, r"`code` NOT LIKE '%a\\%\\_\\\\'", r"INSTR(REVERSE(`code`), REVERSE('a%_\\')) <> 1"),
+        ] {
+            assert_eq!(condition(DatabaseType::StarRocks, mode), starrocks);
+            assert_eq!(condition(DatabaseType::Hive, mode), hive);
         }
     }
 
@@ -9443,7 +9505,7 @@ mod tests {
                 include_counts: true,
                 exclude_nulls: true,
             }),
-            "SELECT \"status\" AS dbx_value, COUNT(*) AS dbx_count FROM \"public\".\"users\" WHERE (deleted_at IS NULL) AND \"status\" IS NOT NULL AND \"status\" LIKE '%act%' GROUP BY \"status\" ORDER BY dbx_count DESC, dbx_value LIMIT 1000"
+            "SELECT \"status\" AS dbx_value, COUNT(*) AS dbx_count FROM \"public\".\"users\" WHERE (deleted_at IS NULL) AND \"status\" IS NOT NULL AND \"status\" LIKE '%act%' ESCAPE '~' GROUP BY \"status\" ORDER BY dbx_count DESC, dbx_value LIMIT 1000"
         );
         assert_eq!(
             build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
@@ -9462,7 +9524,7 @@ mod tests {
                 include_counts: false,
                 exclude_nulls: true,
             }),
-            "SELECT TOP (25) [status] AS dbx_value FROM [users] WHERE [status] IS NOT NULL GROUP BY [status] ORDER BY dbx_value"
+            "SELECT TOP 25 [status] AS dbx_value FROM [users] WHERE [status] IS NOT NULL GROUP BY [status] ORDER BY dbx_value"
         );
         assert_eq!(
             build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
@@ -9481,7 +9543,7 @@ mod tests {
                 include_counts: true,
                 exclude_nulls: false,
             }),
-            "SELECT TOP (25) [id] AS dbx_value, COUNT(*) AS dbx_count FROM [users] WHERE [id] = 42 GROUP BY [id] ORDER BY dbx_count DESC, dbx_value"
+            "SELECT TOP 25 [id] AS dbx_value, COUNT(*) AS dbx_count FROM [users] WHERE [id] = 42 GROUP BY [id] ORDER BY dbx_count DESC, dbx_value"
         );
         assert_eq!(
             build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
@@ -9670,6 +9732,64 @@ mod tests {
 
         assert!(sql.starts_with("SELECT TOP 10 "), "{sql}");
         assert!(!sql.to_uppercase().contains("LIMIT"), "{sql}");
+    }
+
+    /// The distinct-values search matches the typed text literally, like the
+    /// grid's Contains filter: `a_b` must not list `axb`, `100%` must not list `1000`.
+    #[test]
+    fn distinct_values_search_escapes_like_wildcards() {
+        let cases = [
+            (DatabaseType::Postgres, "a_b", "\"code\" LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Postgres, "100%", "\"code\" LIKE '%100~%%' ESCAPE '~'"),
+            (DatabaseType::Postgres, "x~y", "\"code\" LIKE '%x~~y%' ESCAPE '~'"),
+            (DatabaseType::Mysql, "a_b", "`code` LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Mysql, "50%_off", "`code` LIKE '%50~%~_off%' ESCAPE '~'"),
+            (DatabaseType::SqlServer, "a_b", "[code] LIKE N'%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Oracle, "a_b", "\"code\" LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Sqlite, "a_b", "\"code\" LIKE '%a~_b%' ESCAPE '~'"),
+            (DatabaseType::Postgres, "act", "\"code\" LIKE '%act%' ESCAPE '~'"),
+            (DatabaseType::Doris, "a_b", "`code` LIKE '%a\\\\_b%'"),
+            (DatabaseType::ClickHouse, "a_b", "`code` LIKE '%a_b%'"),
+            (DatabaseType::StarRocks, "act", "`code` LIKE '%act%'"),
+            (DatabaseType::StarRocks, r"a\%_~", r"`code` LIKE '%a\\\\\\%\\_~%'"),
+            (DatabaseType::StarRocks, r"end\", r"`code` LIKE '%end\\\\%'"),
+            (DatabaseType::Hive, "act", "INSTR(`code`, 'act') > 0"),
+            (DatabaseType::Hive, r"a\%_~", r"INSTR(`code`, 'a\\%_~') > 0"),
+            (DatabaseType::Hive, r"end\", r"INSTR(`code`, 'end\\') > 0"),
+            (DatabaseType::Hive, "O'Brien", r"INSTR(`code`, 'O\'Brien') > 0"),
+        ];
+        for (database_type, search, expected) in cases {
+            let check = |database_type, driver_profile: Option<&str>| {
+                let sql = build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
+                    database_type: Some(database_type),
+                    driver_profile: driver_profile.map(str::to_owned),
+                    identifier_quote: None,
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "t".to_string(),
+                    column_name: "code".to_string(),
+                    column_info: Some(column("code", "varchar", true, None)),
+                    where_input: None,
+                    search_value: Some(search.to_string()),
+                    limit: Some(10),
+                    include_counts: false,
+                    exclude_nulls: false,
+                });
+                let predicate = sql
+                    .split_once(" WHERE ")
+                    .and_then(|(_, rest)| rest.split_once(" GROUP BY "))
+                    .map(|(predicate, _)| predicate)
+                    .unwrap_or_else(|| panic!("{database_type:?} {search:?}: no WHERE clause in {sql}"));
+                assert_eq!(predicate, expected, "{database_type:?} {driver_profile:?} {search:?}: {sql}");
+            };
+            check(database_type, None);
+            if database_type == DatabaseType::StarRocks {
+                check(DatabaseType::Mysql, Some(" StarRocks "));
+            } else if database_type == DatabaseType::Mysql {
+                check(DatabaseType::Mysql, Some("mysql"));
+            }
+        }
     }
 
     #[test]
@@ -10233,6 +10353,63 @@ mod tests {
             format_grid_sql_literal(&json!("2022-08-25T00:00:00Z"), Some(DatabaseType::Oracle), Some(&date)),
             "DATE '2022-08-25'"
         );
+    }
+
+    #[test]
+    fn oracle_blob_grid_saves_preserve_bytes_and_guard_original_values() {
+        let database_type = Some(DatabaseType::Oracle);
+        let blob = column("CONTENT", "BLOB", true, None);
+        let original = "0x00ff";
+        let new_value = "0x80ab";
+        let mut options = DataGridSaveStatementOptions {
+            database_type,
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: Some("APP".into()),
+                table_name: "FILES".into(),
+                primary_keys: vec!["ID".into()],
+                columns: Some(vec![column("ID", "NUMBER", false, None), blob]),
+            },
+            columns: vec!["ID".into(), "CONTENT".into()],
+            source_columns: None,
+            rows: vec![vec![json!(1), json!(original)]],
+            dirty_rows: vec![(0, vec![(1, json!(new_value))])],
+            deleted_rows: vec![],
+            new_rows: vec![],
+            include_database_name: false,
+        };
+        let update = prepare_data_grid_save(options.clone());
+        assert_eq!(update.validation_error, None);
+        assert!(update.statements[0].contains("TO_BLOB(HEXTORAW('80ab'))"));
+        assert!(update.statements[0].contains("DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff')"));
+        assert!(update.statements[0].contains("SQL%ROWCOUNT <> 1"));
+        for invalid in ["0x123", "0xgg", "text"] {
+            options.dirty_rows[0].1[0].1 = json!(invalid);
+            assert!(prepare_data_grid_save(options.clone()).validation_error.is_some());
+        }
+        options.dirty_rows.clear();
+        options.new_rows = vec![vec![json!(2), json!("0x")]];
+        let insert = prepare_data_grid_save(options.clone());
+        assert!(insert.statements[0].contains("EMPTY_BLOB()"));
+        let large_value = json!(format!("0x{}", "ab".repeat(2001)));
+        options.new_rows[0][1] = large_value.clone();
+        let large = prepare_data_grid_save(options.clone());
+        assert!(large.bound_statements.is_empty());
+        assert_eq!(large.statements[0].matches("WRITEAPPEND(").count(), 3);
+        assert!(large.statements[0].contains("INSERT INTO"));
+
+        options.new_rows.clear();
+        options.rows[0][1] = large_value;
+        options.dirty_rows = vec![(0, vec![(1, json!("0x00"))])];
+        let replace = prepare_data_grid_save(options.clone());
+        assert_eq!(replace.validation_error, None);
+        assert!(replace.statements[0].contains("DBMS_LOB.COMPARE"));
+        assert!(replace.statements[0].contains("SQL%ROWCOUNT <> 1"));
+        options.table_meta.primary_keys.clear();
+        assert!(prepare_data_grid_save(options).validation_error.is_some());
     }
 
     #[test]
@@ -12967,6 +13144,52 @@ mod tests {
     }
 
     #[test]
+    fn cassandra_uuid_column_literals_are_unquoted() {
+        let uuid_col = column("id", "uuid", false, None);
+        let timeuuid_col = column("id", "timeuuid", false, None);
+        let text_col = column("id", "text", false, None);
+
+        assert_eq!(
+            format_grid_sql_literal(
+                &json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"),
+                Some(DatabaseType::Cassandra),
+                Some(&uuid_col)
+            ),
+            "1bb9ebcf-e598-4c48-b9ea-0931cebdee97"
+        );
+        assert_eq!(
+            format_grid_sql_literal(
+                &json!("f47ac10b-58cc-11cf-a447-001122334455"),
+                Some(DatabaseType::Cassandra),
+                Some(&timeuuid_col)
+            ),
+            "f47ac10b-58cc-11cf-a447-001122334455"
+        );
+        // Non-uuid columns and malformed values stay quoted.
+        assert_eq!(
+            format_grid_sql_literal(
+                &json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"),
+                Some(DatabaseType::Cassandra),
+                Some(&text_col)
+            ),
+            "'1bb9ebcf-e598-4c48-b9ea-0931cebdee97'"
+        );
+        assert_eq!(
+            format_grid_sql_literal(&json!("not-a-uuid"), Some(DatabaseType::Cassandra), Some(&uuid_col)),
+            "'not-a-uuid'"
+        );
+        // Other databases keep their quoted UUID literals.
+        assert_eq!(
+            format_grid_sql_literal(
+                &json!("1bb9ebcf-e598-4c48-b9ea-0931cebdee97"),
+                Some(DatabaseType::Postgres),
+                Some(&uuid_col)
+            ),
+            "'1bb9ebcf-e598-4c48-b9ea-0931cebdee97'"
+        );
+    }
+
+    #[test]
     fn uuid_column_literals_handle_malformed_unicode_safely() {
         let uuid_col = column("id", "uuid", false, None);
 
@@ -13018,6 +13241,12 @@ mod tests {
             "decode('', 'hex')"
         );
         assert_eq!(format_grid_sql_literal(&json!("0xabc"), Some(DatabaseType::Postgres), Some(&bytea)), "'0xabc'");
+        for value in [r"\xabc", r"\xzz", r"\x00..."] {
+            assert_eq!(
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&bytea)),
+                format_grid_sql_literal(&json!(value), Some(DatabaseType::Postgres), Some(&text))
+            );
+        }
         assert_eq!(format_grid_sql_literal(&json!("0x00ab"), Some(DatabaseType::Postgres), Some(&text)), "'0x00ab'");
     }
 
@@ -13745,6 +13974,59 @@ mod tests {
                 "INSERT INTO [game].[player states] ([role id], [state], [updated at]) VALUES (43, N'new', N'2026-05-05');",
             ]
         );
+    }
+
+    #[test]
+    fn tdengine_grid_reads_and_copy_use_the_selected_database() {
+        let mut request = json!({
+            "databaseType": "tdengine", "database": " metrics ", "tableName": "meter`01",
+            "columnName": "reading", "includeCounts": true, "limit": 100
+        });
+        let count = build_data_grid_count_sql(serde_json::from_value(request.clone()).unwrap());
+        assert_eq!(count, "SELECT COUNT(*) AS cnt FROM `metrics`.`meter``01`");
+        let distinct = build_data_grid_column_distinct_values_sql(serde_json::from_value(request.clone()).unwrap());
+        assert!(distinct.contains("FROM `metrics`.`meter``01` GROUP BY"), "{distinct}");
+        let mut jdbc = request.clone();
+        jdbc["databaseType"] = json!("jdbc");
+        jdbc["driverProfile"] = json!("tdengine");
+        assert_eq!(build_data_grid_column_distinct_values_sql(serde_json::from_value(jdbc).unwrap()), distinct);
+        request["schema"] = json!("other");
+        for include in [false, true] {
+            let insert = build_data_grid_copy_insert_statement(
+                serde_json::from_value(json!({
+                    "databaseType": "tdengine", "tableMeta": request, "columns": ["reading"],
+                    "rows": [[42]], "includeDatabaseName": include
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(insert.starts_with("INSERT INTO `metrics`.`meter``01`"), "{insert}");
+        }
+    }
+
+    #[test]
+    fn tdengine_grid_save_and_rollback_qualify_child_and_stable_without_schema() {
+        let mut options: DataGridSaveStatementOptions = serde_json::from_value(json!({
+            "databaseType": "tdengine",
+            "tableMeta": {"database": "metrics", "tableName": "meters", "primaryKeys": ["tbname", "ts"]},
+            "columns": ["tbname", "ts", "reading"],
+            "rows": [["meter_01", "2026-07-10T16:00:00.111+08:00", 42]],
+            "deletedRows": [0],
+            "newRows": [["meter_02", "2026-07-10T16:00:00.222+08:00", 43]]
+        }))
+        .unwrap();
+        let result = prepare_data_grid_save(options.clone());
+        options.database_type = Some(DatabaseType::Jdbc);
+        let jdbc = prepare_data_grid_save_for_driver_profile(options, Some("tdengine"));
+        assert_eq!(jdbc.statements, result.statements);
+        assert_eq!(jdbc.rollback_statements, result.rollback_statements);
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements.len(), 2);
+        assert_eq!(result.rollback_statements.len(), 2);
+        assert!(result.statements[0].starts_with("DELETE FROM `metrics`.`meter_01` WHERE"));
+        assert!(result.statements[1].starts_with("INSERT INTO `metrics`.`meters`"));
+        assert!(result.rollback_statements[0].starts_with("DELETE FROM `metrics`.`meter_02` WHERE"));
+        assert!(result.rollback_statements[1].starts_with("INSERT INTO `metrics`.`meters`"));
     }
 
     #[test]

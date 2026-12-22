@@ -1,7 +1,9 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { foldService, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
-import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
+import { elasticsearchRestRequestRanges, executableStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 import { sqlRegionFoldRanges } from "./sqlRegionFoldRanges";
 import { supportsSqlRegionFolding } from "./sqlRegionDialectPolicy";
@@ -254,7 +256,7 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
 
 function addRestRequestFoldRanges(state: EditorState, ranges: Map<number, FoldRange>, databaseType?: DatabaseType): boolean {
   if (databaseType && !isElasticsearchCompatibleDatabaseType(databaseType) && !isMeilisearchDatabaseType(databaseType) && !isSolrDatabaseType(databaseType)) return false;
-  const requests = elasticsearchRestRequestRanges(state.doc.toString(), databaseType ?? "elasticsearch");
+  const requests = elasticsearchRestRequestRanges(sqlDocumentText(state.doc), databaseType ?? "elasticsearch");
   if (requests.length === 0) return false;
 
   for (const request of requests) {
@@ -299,7 +301,20 @@ function sqlBlockPairs(state: EditorState, tree: Tree) {
   return pairs;
 }
 
-export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state)): Map<number, FoldRange> {
+function addPostgresDoFoldRanges(state: EditorState, ranges: Map<number, FoldRange>, statements: readonly SqlTextRange[]) {
+  // The highlighting tree exposes the SQL inside dollar quotes, including its
+  // semicolons. Use the execution splitter's boundaries for the outer block.
+  for (const statement of statements) {
+    if (!/^do\b/i.test(statement.sql)) continue;
+    const [command, first, , afterLanguage] = tokenizeSqlSemantic(statement.sql, "postgres").filter((token) => token.kind !== "comment");
+    if (command?.normalized !== "do") continue;
+    const body = first?.normalized === "language" ? afterLanguage : first;
+    if (body?.kind !== "string" || !body.closed || !body.quote?.startsWith("$")) continue;
+    addMultilineFoldRange(state, ranges, statement.from, statement.from + body.span.end - body.quote.length, true);
+  }
+}
+
+export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state), statementRanges?: readonly SqlTextRange[]): Map<number, FoldRange> {
   const cacheByDatabaseType = rangeCache.get(tree);
   const cacheKey = databaseType ?? "auto-detect";
   const cached = cacheByDatabaseType?.get(cacheKey);
@@ -311,6 +326,9 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
       addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
+    if (databaseType === "postgres") {
+      addPostgresDoFoldRanges(state, byOpenerLine, statementRanges ?? executableStatementRanges(sqlDocumentText(state.doc), databaseType));
+    }
     if (supportsSqlRegionFolding(databaseType)) {
       for (const [line, range] of sqlRegionFoldRanges(state)) byOpenerLine.set(line, range);
     }

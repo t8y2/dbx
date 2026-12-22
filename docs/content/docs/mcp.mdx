@@ -45,6 +45,22 @@ For Homebrew client configurations, use the absolute path printed by `echo "$(br
 
 The npm/npx channel remains supported unchanged. DBX desktop now installs the standalone native server by default and shows existing npm users a recommended native migration action. Migration keeps the npm package as a fallback and does not rewrite external client files automatically: replace their launch command with the generated native absolute path, remove Node/npx arguments, and preserve `env`. Removing the old global package with `npm rm -g @dbx-app/mcp-server` remains optional. The desktop can update and uninstall the active standalone or Homebrew native installation; uninstalling a standalone native installation reveals any retained npm installation again.
 
+### Windows 11 x64 without PowerShell
+
+For a client that supports Streamable HTTP, enable and save **Settings → MCP → HTTP service** in DBX. Keep the default loopback address and configure the client securely with the displayed URL and Bearer token. No standalone installation is required. Keep DBX running.
+
+For stdio-only clients, use Command Prompt if your organization permits downloads and scripts. Run each line separately in an empty writable directory. Stop if the download fails. The second line takes the [MCP package version](https://github.com/t8y2/dbx/releases/tag/packages-v0.4.154). To upgrade, use the three numbers following `packages-v` in the target release tag. Desktop has a separate version number.
+
+```bat
+curl.exe -q -fSLo install-mcp.cmd https://dbxio.com/install-mcp.cmd
+install-mcp.cmd 0.4.154
+"%USERPROFILE%\.dbx\bin\dbx-mcp.exe" --version
+```
+
+The CMD script uses only GitHub Releases and the system copies of `curl.exe`, `certutil.exe` and `tar.exe` to download, verify and extract the package. It keeps equal or newer installations. Close clients using MCP before upgrading. The script leaves PATH and client files unchanged. Set the client's `command` to the printed absolute path, remove Node/npx arguments and keep `env`. For portable DBX, set `DBX_DATA_DIR` to the directory containing `dbx.db`.
+
+For manual installation, download `dbx-mcp-win32-x64.zip` and `SHA256SUMS` from the same official release. Run `certutil.exe -hashfile dbx-mcp-win32-x64.zip SHA256` in CMD. Only if the hash matches the unique entry for that filename, extract the root-level `dbx-mcp.exe` to `%USERPROFILE%\.dbx\bin`. Stop if verification fails.
+
 ## Quick Start with npm
 
 <Steps>

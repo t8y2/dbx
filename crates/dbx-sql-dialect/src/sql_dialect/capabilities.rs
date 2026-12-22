@@ -197,6 +197,12 @@ pub(super) fn is_simple_informix_identifier(name: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
 }
 
+/// SQL Server 2000 only accepts an unparenthesized integer in SELECT TOP.
+/// Keep expression-valued TOP and DML outside this SELECT-only helper.
+pub fn sqlserver_select_top_clause(limit: usize) -> String {
+    format!("TOP {limit}")
+}
+
 pub fn firebird_rows_clause(limit: usize, offset: usize) -> String {
     if offset > 0 {
         let start = offset + 1;

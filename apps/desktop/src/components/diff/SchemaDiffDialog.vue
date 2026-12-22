@@ -64,6 +64,7 @@ import {
   injectColumnRenameSql,
   schemaDiffDeployTargetSchema,
   normalizeDialectKind,
+  canRefreshSchemaSyncDatabaseName,
   databaseTypeToDialectKind,
   schemaDiffEngineDatabaseType,
   findSchemaDiffObject,
@@ -409,6 +410,26 @@ const ignoreForeignKeyChecks = ref(false);
 const continueOnError = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
+
+const canRefreshDatabaseName = computed(
+  () =>
+    !!lastDiffResult.value &&
+    !isOracleRoutineDeploy.value &&
+    canRefreshSchemaSyncDatabaseName(targetEngineDbType.value ?? getDbType(), {
+      dirty: deploySqlDirty.value,
+      confirming: showConfirmDialog.value,
+      busy: deployIsBusy.value,
+    }),
+);
+
+watch(
+  () => settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+  () => {
+    if (!canRefreshDatabaseName.value) return;
+    void regenerateSelectedDeploySql({ preferenceOnly: true });
+    void regenerateFocusedDeploySql();
+  },
+);
 
 // Ticking the box rewrites the script through the plan generator, so the header
 // and trailer come from the same backend implementation the copy, export and
@@ -1189,6 +1210,7 @@ function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
     fieldMappings: options.fieldMappings,
     enableRollback: options.enableRollback,
     ignoreForeignKeyChecks: effectiveIgnoreForeignKeyChecks.value,
+    includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     ...(ddlPreferences.value.separateDdlIndexes && (engineDbType === "oracle" || engineDbType === "oceanbase-oracle")
       ? {
           oracleDdl: {
@@ -1222,10 +1244,11 @@ function clearSelectedDeploySql() {
   missingRollbackObjects.value = [];
 }
 
-async function regenerateSelectedDeploySql() {
+async function regenerateSelectedDeploySql({ preferenceOnly = false } = {}) {
   const result = lastDiffResult.value;
   const generation = ++selectedDeploySqlGeneration;
-  selectedPlanCurrent.value = false;
+  // An edit made during a preference refresh must keep the displayed plan usable.
+  if (!preferenceOnly) selectedPlanCurrent.value = false;
   if (!result) {
     clearSelectedDeploySql();
     return;
@@ -1245,6 +1268,7 @@ async function regenerateSelectedDeploySql() {
     return;
   }
   if (componentUnmounted || generation !== selectedDeploySqlGeneration) return;
+  if (preferenceOnly && !canRefreshDatabaseName.value) return;
 
   const formatted = formatSchemaSyncPlan(plan, input, options);
   rollbackCompleteness.value = plan.rollbackCompleteness ?? "complete";
@@ -1752,6 +1776,7 @@ const targetConnectionInfo = computed(() => {
   const config = store.getConfig(targetConnectionId.value);
   if (!config) return null;
   return {
+    name: config.name || targetConnectionId.value,
     host: config.host || "-",
     port: config.port || "-",
     dbType: config.db_type || "-",
@@ -1948,7 +1973,16 @@ const targetConnectionInfo = computed(() => {
               <Splitpanes horizontal class="min-h-0 flex-1" @resized="handleSplitpanesResized">
                 <Pane :size="splitpanesSize" min-size="20">
                   <div class="h-full overflow-auto">
-                    <SchemaDiffObjectTree :groups="tableDiffGroups" :selected-object-id="selectedTableObjectId" @toggle-group="handleToggleGroup" @toggle-group-selection="handleToggleGroupSelection" @toggle-object-selection="handleToggleObjectSelection" @select-object="handleSelectObject" />
+                    <SchemaDiffObjectTree
+                      :key="comparisonSession?.id"
+                      :table-search-text="comparisonSession?.tableSearchText"
+                      :groups="tableDiffGroups"
+                      :selected-object-id="selectedTableObjectId"
+                      @toggle-group="handleToggleGroup"
+                      @toggle-group-selection="handleToggleGroupSelection"
+                      @toggle-object-selection="handleToggleObjectSelection"
+                      @select-object="handleSelectObject"
+                    />
                   </div>
                 </Pane>
                 <Pane :size="100 - splitpanesSize" min-size="20">
@@ -2103,7 +2137,7 @@ const targetConnectionInfo = computed(() => {
 
       <!-- Deploy Confirm Dialog -->
       <Dialog v-model:open="showConfirmDialog">
-        <DialogContent class="sm:max-w-[520px]">
+        <DialogContent class="flex flex-col sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle class="flex items-center gap-2 text-destructive">
               <AlertTriangle class="h-5 w-5" />
@@ -2111,14 +2145,20 @@ const targetConnectionInfo = computed(() => {
             </DialogTitle>
           </DialogHeader>
 
-          <div class="py-2 space-y-3 min-w-0">
+          <div class="min-h-0 min-w-0 space-y-3 overflow-y-auto py-2">
             <p class="text-sm text-muted-foreground">{{ t("diff.deployConfirmMessage") }}</p>
 
-            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1">
-              <div v-if="targetConnectionInfo">
-                {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
-                <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
-              </div>
+            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1 wrap-anywhere">
+              <template v-if="targetConnectionInfo">
+                <div>
+                  {{ t("transfer.targetConnection") }}:
+                  <span class="text-primary font-bold">{{ targetConnectionInfo.name }}</span>
+                </div>
+                <div>
+                  {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
+                  <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
+                </div>
+              </template>
               <div v-if="targetDbVersion">{{ t("diff.dbVersion") }}: {{ targetDbVersion }}</div>
               <div>
                 {{ t("diff.targetDatabase") }}:

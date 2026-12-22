@@ -121,6 +121,28 @@ pub struct S3Client {
     endpoint: Url,
 }
 
+// macOS native-tls cannot negotiate TLS 1.3. Keep system and enterprise
+// trust anchors local to this S3 client instead of changing every reqwest user.
+#[cfg(any(target_os = "macos", test))]
+fn macos_s3_tls(
+    builder: reqwest::ClientBuilder,
+    certs: Vec<rustls::pki_types::CertificateDer<'static>>,
+) -> Result<reqwest::ClientBuilder, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    // Like reqwest's native-roots backend, tolerate individual legacy certificates.
+    roots.add_parsable_certificates(certs);
+    if roots.is_empty() {
+        return Err("No usable system trust anchors for S3 HTTPS".to_string());
+    }
+    let tls =
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|error| format!("Failed to configure S3 TLS: {error}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    Ok(builder.use_preconfigured_tls(tls))
+}
+
 impl S3Client {
     pub fn new(mut config: S3Config) -> Result<Self, String> {
         config.bucket = config.bucket.trim().to_string();
@@ -139,6 +161,12 @@ impl S3Client {
         let region = region.to_string();
         let endpoint = parse_endpoint(config.endpoint.as_deref(), &region)?;
         let builder = Client::builder();
+        #[cfg(target_os = "macos")]
+        let builder = if endpoint.scheme() == "https" {
+            macos_s3_tls(builder, rustls_native_certs::load_native_certs().certs)?
+        } else {
+            builder
+        };
         let builder =
             if webdav_endpoint_uses_direct_connection(endpoint.as_str()) { builder.no_proxy() } else { builder };
         let http = builder.build().map_err(|e| format!("Failed to build S3 HTTP client: {e}"))?;
@@ -243,7 +271,11 @@ impl S3Client {
 
     fn url(&self, object_key: Option<&str>) -> Result<Url, String> {
         let bucket = &self.config.bucket;
-        let path_style = self.config.force_path_style || !virtual_host_compatible_bucket(bucket);
+        // A bucket prefix cannot be prepended to an IP literal host: Url
+        // rejects `bucket.192.0.2.1` as an invalid IPv4 address. IP endpoints
+        // (RustFS, MinIO without virtual hosting) must be addressed path-style.
+        let endpoint_is_ip = matches!(self.endpoint.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)));
+        let path_style = self.config.force_path_style || endpoint_is_ip || !virtual_host_compatible_bucket(bucket);
         let mut url = self.endpoint.clone();
         if !path_style {
             let host = url.host_str().ok_or_else(|| "S3 endpoint must include a host".to_string())?;
@@ -515,6 +547,19 @@ mod tests {
         assert_eq!(host_header(&default_port).unwrap(), "s3.amazonaws.com");
     }
 
+    #[test]
+    fn s3_tls_rejects_an_empty_trust_store() {
+        assert!(macos_s3_tls(Client::builder(), Vec::new()).is_err());
+        assert!(macos_s3_tls(Client::builder(), vec![vec![0_u8; 4].into()]).is_err());
+    }
+
+    #[test]
+    fn s3_tls_accepts_system_roots_alongside_invalid_certificates() {
+        let mut roots = rustls_native_certs::load_native_certs().certs;
+        roots.push(vec![0_u8; 4].into());
+        macos_s3_tls(Client::builder(), roots).unwrap().build().unwrap();
+    }
+
     fn client(config: S3Config) -> S3Client {
         S3Client::new(config).unwrap()
     }
@@ -550,6 +595,21 @@ mod tests {
         // Dotted buckets fall back to path style to keep TLS hostnames valid.
         let dotted = client(config(Some("https://s3.example.com/base"), "my.bucket", false));
         assert_eq!(dotted.url(None).unwrap().as_str(), "https://s3.example.com/base/my.bucket");
+    }
+
+    #[test]
+    fn ip_endpoints_use_path_style_without_force_path_style() {
+        // Prefixing an IP literal with a bucket name is not a valid host:
+        // `dbx-backup.192.168.1.10` fails to parse as an IPv4 address.
+        let ipv4 = client(config(Some("http://192.168.1.10:9000"), "dbx-backup", false));
+        assert_eq!(ipv4.url(None).unwrap().as_str(), "http://192.168.1.10:9000/dbx-backup");
+        assert_eq!(
+            ipv4.url(Some("DBX/sync/snapshot.json")).unwrap().as_str(),
+            "http://192.168.1.10:9000/dbx-backup/DBX/sync/snapshot.json"
+        );
+
+        let ipv6 = client(config(Some("http://[::1]:9000"), "dbx-backup", false));
+        assert_eq!(ipv6.url(None).unwrap().as_str(), "http://[::1]:9000/dbx-backup");
     }
 
     #[test]

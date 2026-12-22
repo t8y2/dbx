@@ -1,0 +1,16 @@
+# DBX KingbaseES driver patch
+
+This directory contains the build sources produced by `go mod vendor` from
+`gitea.com/kingbase/gokb v0.0.0-20201021123113-29bd62a876c3`
+(module checksum `h1:QjslQNaH5Nuap5i4nijS0OYV6GMk5kqrAmgU90zBKd4=`).
+See LICENSE.md and the notices in scram/scram.go.
+
+The agent uses a local module replacement so both standard builds and
+`-mod=mod` builds include the patch. The changes are in conn.go (authentication
+code 13 and salt validation), sm3_auth.go (HMAC-SM3 response) and the module
+files. Authentication still runs inside the driver's existing TLS connection.
+This does not implement a separate GM/TLS transport.
+
+When replacing this copy with an upstream release, remove the replacement,
+run `go mod tidy` and run `go test ./...` from the agent directory.
+The password handshake test checks both SM3 and legacy MD5 packets.

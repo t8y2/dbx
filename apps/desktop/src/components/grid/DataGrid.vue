@@ -12664,6 +12664,25 @@ async function cutSelection() {
   }
 }
 
+function selectedStoredRowIndex(): number | undefined {
+  if (hasColumnSelection.value || isSelectingAll.value) return;
+
+  let row: RowItem | undefined;
+  if (hasRowSelection.value) {
+    if (selectedRowIds.value.size !== 1) return;
+    const rowId = selectedRowIds.value.values().next().value;
+    if (rowId !== undefined) row = getRowItem(rowId);
+  } else if (selectedCellKeys.value.size) {
+    const indexes = selectedCellMatrix.value?.rowIndexes;
+    if (indexes?.length === 1) row = displayItemAt(indexes[0]!);
+  } else {
+    const range = selectedRange.value;
+    if (range && range.startRow === range.endRow) row = displayItemAt(range.startRow);
+  }
+
+  return row && !row.isDeleted ? row.sourceIndex : undefined;
+}
+
 function currentSelectedCellPosition() {
   const range = selectedRange.value;
   if (!range) return null;
@@ -16395,6 +16414,7 @@ defineExpose({
   editSelectedCell,
   selectSingleCell,
   selectRow,
+  selectedStoredRowIndex,
   hasRowSelection,
   displayItems,
   hasPendingChanges,

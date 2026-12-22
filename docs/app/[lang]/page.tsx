@@ -452,8 +452,8 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
   const testimonialItems = localizedTestimonials[l];
   const softwareStructuredData = buildSoftwareApplicationStructuredData(l, initialDownloadVersion);
   const sponsorItems = [
-    { name: "Modelflare", href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx", logo: "/sponsors/modelflare-tight.png" },
     { name: "APINebula", href: "https://apinebula.ai/ref/8b5a4897ead99fda", logo: "/sponsors/apinebula-tight.png" },
+    { name: "Modelflare", href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx", logo: "/sponsors/modelflare-tight.png" },
     { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
     { name: "HuaLongAI", href: "https://dbx.hualong.online/", logo: "/sponsors/hualong-tight.png" },
     { name: "AstraFlow", href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx", logo: "/sponsors/astraflow-tight.png" },

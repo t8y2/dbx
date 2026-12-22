@@ -262,7 +262,7 @@ pub(in crate::schema) async fn table_ddl(
         PoolKind::Postgres(p) if config.is_some_and(is_opengauss_family_config) => {
             match super::super::opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
-                Err(_) => super::super::pg_ddl(p, schema, table).await,
+                Err(_) => super::super::pg_ddl_compat_first(p, schema, table).await,
             }
         }
         PoolKind::Postgres(p) if config.is_some_and(is_questdb_config) => {

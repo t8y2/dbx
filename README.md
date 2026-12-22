@@ -69,17 +69,6 @@
 ## ❤️ Sponsors
 
 <p align="center">
-  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
-    <img src="docs/public/sponsors/modelflare-banner.jpg" alt="Modelflare" width="900" />
-  </a>
-</p>
-
-<p align="center">
-  Modelflare is a full-capacity model API platform operated by Havenbyte LLC (a US company), delivering GPT, Claude, Gemini, Grok and 80+ other models including image and video through one stable, low-cost gateway, with corporate partnerships and invoicing available. Eligible OpenAI-priced priority, stable and premium groups come with daily cache hit guarantees of 65%, 75% and 85%, and the platform credits the difference when a target is missed. A single US$20 top-up unlocks the 0.015x GPT deal group, and a single US$50 top-up unlocks the 0.03x Claude deal group. Register through this link to claim a $0.25 bonus.
-  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">Visit Modelflare</a>
-</p>
-
-<p align="center">
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">
     <img src="docs/public/sponsors/apinebula-banner.jpg" alt="APINebula" width="900" />
   </a>
@@ -88,6 +77,17 @@
 <p align="center">
   APINebula is an enterprise-grade AI aggregation platform from Galaxy Recording Bureau, offering Claude, GPT, Gemini and other full-capacity models through one API, from as low as 60% of list price, with high concurrency, formal contracts, corporate payment and invoicing. Register through this link and enter promo code "DBX" when topping up for 10% off.
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">Visit APINebula</a>
+</p>
+
+<p align="center">
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
+    <img src="docs/public/sponsors/modelflare-banner.jpg" alt="Modelflare" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  Modelflare is a full-capacity model API platform operated by Havenbyte LLC (a US company), delivering GPT, Claude, Gemini, Grok and 80+ other models including image and video through one stable, low-cost gateway, with corporate partnerships and invoicing available. Eligible OpenAI-priced priority, stable and premium groups come with daily cache hit guarantees of 65%, 75% and 85%, and the platform credits the difference when a target is missed. A single US$20 top-up unlocks the 0.015x GPT deal group, and a single US$50 top-up unlocks the 0.03x Claude deal group. Register through this link to claim a $0.25 bonus.
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">Visit Modelflare</a>
 </p>
 
 <table>

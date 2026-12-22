@@ -100,20 +100,20 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
   const t = i18n[locale];
   const sponsorItems = [
     {
-      name: "Modelflare",
-      href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx",
-      logo: "/sponsors/modelflare-tight.png",
-      logoClass: "w-full object-contain",
-      description: t.modelflareSponsorDesc,
-      action: t.modelflareSponsorAction,
-    },
-    {
       name: "APINebula",
       href: "https://apinebula.ai/ref/8b5a4897ead99fda",
       logo: "/sponsors/apinebula-tight.png",
       logoClass: "w-full object-contain",
       description: t.apinebulaSponsorDesc,
       action: t.apinebulaSponsorAction,
+    },
+    {
+      name: "Modelflare",
+      href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx",
+      logo: "/sponsors/modelflare-tight.png",
+      logoClass: "w-full object-contain",
+      description: t.modelflareSponsorDesc,
+      action: t.modelflareSponsorAction,
     },
     {
       name: "RainYun",

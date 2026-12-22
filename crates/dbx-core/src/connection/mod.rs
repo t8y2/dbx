@@ -28,6 +28,7 @@ use crate::agent_connection::{
 };
 use crate::agent_manager::{AgentManager, JavaRuntimeMode, DEFAULT_JRE_KEY};
 use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
+use crate::agent_runtime::{SharedConnectionOpenError, SharedConnectionOpenErrorKind};
 use crate::database_capabilities;
 use crate::db;
 use crate::db::agent_driver::{AgentCallError, AgentMethod};
@@ -316,6 +317,7 @@ enum ConnectionDatabaseInfoSource {
     NativeMysql(db::mysql::MySqlPool),
     NativeGaussdbDws(deadpool_postgres::Pool),
     NativePostgres(deadpool_postgres::Pool),
+    NativeSqlServer(Arc<tokio::sync::Mutex<db::sqlserver::SqlServerClient>>),
     NativeHBase(db::hbase_driver::HBaseClient),
     NativeMongo(mongodb::Client, Option<String>),
     Meilisearch(db::meilisearch_driver::MeilisearchClient),
@@ -325,6 +327,33 @@ enum ConnectionDatabaseInfoSource {
     Consul(Box<crate::consul::ConsulClient>),
     #[cfg(feature = "mq-admin")]
     MessageQueue,
+}
+
+async fn native_sqlserver_database_info(
+    client: &mut db::sqlserver::SqlServerClient,
+    current_database: Option<String>,
+) -> DatabaseConnectionInfo {
+    let product_version = db::sqlserver::execute_simple_batch_with_max_rows(
+        client,
+        "SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128))",
+        Some(1),
+    )
+    .await
+    .ok()
+    .and_then(|results| {
+        results
+            .into_iter()
+            .find_map(|result| result.rows.into_iter().next())
+            .and_then(|row| row.into_iter().next())
+            .and_then(|value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+    });
+    DatabaseConnectionInfo {
+        product_name: Some("Microsoft SQL Server".to_string()),
+        product_version,
+        current_database,
+        driver_name: Some("DBX SQL Server driver".to_string()),
+        ..Default::default()
+    }
 }
 
 async fn gaussdb_dws_product_version_from_pool(pool: &deadpool_postgres::Pool) -> Option<String> {
@@ -533,7 +562,9 @@ impl ConnectionLifecycleSnapshot {
     }
 }
 
+#[derive(Default)]
 struct ConnectionLifecycle {
+    oracle_metadata: Option<Arc<crate::schema::OracleMetadataSessions>>,
     generation: u64,
     cancellation: CancellationToken,
 }
@@ -1009,7 +1040,7 @@ pub(crate) fn uses_metadata_gate(db_type: DatabaseType) -> bool {
 /// while useful work was still making progress. Honor the configured connect
 /// timeout (already clamped to 1-300 s by `effective_connect_timeout_secs`)
 /// without going below the old 5 s floor, so fast links keep today's behavior.
-fn metadata_pool_acquire_timeout(config: Option<&ConnectionConfig>) -> Duration {
+pub(crate) fn metadata_pool_acquire_timeout(config: Option<&ConnectionConfig>) -> Duration {
     let configured = config.map(ConnectionConfig::effective_connect_timeout_secs);
     Duration::from_secs(
         configured
@@ -1594,7 +1625,18 @@ pub fn sqlserver_uses_legacy_driver(config: &ConnectionConfig) -> bool {
         .is_some_and(|profile| profile.eq_ignore_ascii_case(db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE))
 }
 
-fn metadata_pool_database<'a>(config: Option<&ConnectionConfig>, database: Option<&'a str>) -> Option<&'a str> {
+fn metadata_pool_database<'a>(
+    config: Option<&ConnectionConfig>,
+    database: Option<&'a str>,
+    client_session_id: Option<&str>,
+) -> Option<&'a str> {
+    // Native MySQL metadata names its target in the query. Reuse the database
+    // list pool across catalogs, but keep explicit sessions on their own pools.
+    if client_session_id.is_none_or(|id| id.trim().is_empty())
+        && config.is_some_and(crate::schema::is_native_mysql_browser_config)
+    {
+        return None;
+    }
     if config.is_some_and(sqlserver_uses_legacy_driver) {
         // The legacy SQL Server Agent switches catalogs on the borrowed JDBC connection for
         // each metadata request. Reuse the connection-level pool so expanding a database does
@@ -1934,11 +1976,18 @@ impl AppState {
         Ok(semaphore)
     }
 
+    pub(crate) fn oracle_metadata_sessions(
+        &self,
+        id: &str,
+    ) -> (Arc<crate::schema::OracleMetadataSessions>, CancellationToken) {
+        let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        let lifecycle = lifecycles.entry(id.to_string()).or_default();
+        (lifecycle.oracle_metadata.get_or_insert_with(Default::default).clone(), lifecycle.cancellation.clone())
+    }
+
     pub fn connection_lifecycle_snapshot(&self, connection_id: &str) -> ConnectionLifecycleSnapshot {
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-        let lifecycle = lifecycles
-            .entry(connection_id.to_string())
-            .or_insert_with(|| ConnectionLifecycle { generation: 0, cancellation: CancellationToken::new() });
+        let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
         ConnectionLifecycleSnapshot { generation: lifecycle.generation, cancellation: lifecycle.cancellation.clone() }
     }
 
@@ -1951,9 +2000,8 @@ impl AppState {
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-            let lifecycle = lifecycles
-                .entry(connection_id.to_string())
-                .or_insert_with(|| ConnectionLifecycle { generation: 0, cancellation: CancellationToken::new() });
+            let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
+            lifecycle.oracle_metadata = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
             previous
@@ -1967,6 +2015,7 @@ impl AppState {
             lifecycles
                 .values_mut()
                 .map(|lifecycle| {
+                    lifecycle.oracle_metadata = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
                 })
@@ -2075,9 +2124,14 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         }?;
-        let pool_database = metadata_pool_database(Some(&config), database);
+        let pool_database = metadata_pool_database(Some(&config), database, client_session_id);
         let mut base_pool_keys =
             vec![base_pool_key_for_config(Some(&config), connection_id, pool_database, None, false)];
+        // A native MySQL workload may already have opened just the target
+        // database. A read-only lookup must not create the shared pool.
+        if config.db_type == DatabaseType::Mysql && pool_database != database {
+            base_pool_keys.push(base_pool_key_for_config(Some(&config), connection_id, database, None, false));
+        }
         // MongoDB document operations use a connection-level pool and send the
         // requested database in the command. A host connection can therefore
         // legitimately be registered either under the selected database or
@@ -2180,14 +2234,15 @@ impl AppState {
         self.session_credentials.pool_owner_mismatch(pool_key, &owner)
     }
 
+    /// Applies runtime replacement once, retaining the classification and message for the caller.
     async fn handle_shared_connection_open_error(
         &self,
-        error: crate::agent_runtime::SharedConnectionOpenError,
-    ) -> String {
-        if let Some(runtime) = error.runtime.as_ref() {
-            self.pool_routing_control().replace_runtime_after_open_failure(runtime).await;
+        mut error: SharedConnectionOpenError,
+    ) -> SharedConnectionOpenError {
+        if let Some(runtime) = error.runtime.take() {
+            self.pool_routing_control().replace_runtime_after_open_failure(&runtime).await;
         }
-        error.message
+        error
     }
 
     /// Resolves the agent-process environment a connection needs.
@@ -2242,7 +2297,7 @@ impl AppState {
         agent_session_id: String,
         connect_params: serde_json::Value,
         connect_timeout: Duration,
-    ) -> Result<db::agent_driver::AgentDriverClient, String> {
+    ) -> Result<db::agent_driver::AgentDriverClient, SharedConnectionOpenError> {
         match self
             .agent_manager
             .spawn_shared_connection_client(
@@ -2406,17 +2461,22 @@ impl AppState {
         db_type: DatabaseType,
         client_session_id: Option<&str>,
     ) -> Result<OwnedSemaphorePermit, String> {
-        let key = metadata_gate_key(connection_id, database, db_type, client_session_id);
+        let (key, acquire_timeout) = {
+            let configs = self.configs.read().await;
+            let config = configs.get(connection_id);
+            let scope = if db_type == DatabaseType::Mysql {
+                metadata_pool_database(config, database, client_session_id)
+            } else {
+                database
+            };
+            (metadata_gate_key(connection_id, scope, db_type, client_session_id), metadata_pool_acquire_timeout(config))
+        };
         let has_session = client_session_id.map(str::trim).is_some_and(|session| !session.is_empty());
         let max_connections = if has_session { metadata_gate_session_allowance(db_type) } else { 10 };
         let limit = metadata_concurrency_limit(db_type, max_connections);
         let gate = {
             let mut gates = self.metadata_gates.lock().await;
             gates.entry(key.clone()).or_insert_with(|| Arc::new(Semaphore::new(limit))).clone()
-        };
-        let acquire_timeout = {
-            let configs = self.configs.read().await;
-            metadata_pool_acquire_timeout(configs.get(connection_id))
         };
         let started = Instant::now();
         let queued = gate.available_permits() == 0;
@@ -2684,7 +2744,8 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        self.http_tunnels
+        let mut client = self
+            .http_tunnels
             .with_connection_errors(host, port, |port| {
                 db::sqlserver::connect_with_port_explicit_and_init_script(
                     host,
@@ -2699,7 +2760,9 @@ impl AppState {
                 )
             })
             .await?;
-        Ok(ConnectionTestResult::success("Connection successful"))
+        let database_info =
+            native_sqlserver_database_info(&mut client, config.effective_database().map(str::to_string)).await;
+        Ok(ConnectionTestResult::success("Connection successful").with_database_info(Some(database_info)))
     }
 
     pub async fn connect_sqlserver_pool(
@@ -3567,7 +3630,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
         self.get_or_create_pool_for_session_inner(
             connection_id,
             pool_database,
@@ -4382,7 +4445,7 @@ impl AppState {
                         .await;
                     if initial_result.as_ref().is_err_and(|err| {
                         normalize_client_session_id(client_session_id).is_some()
-                            && is_connection_slot_exhausted_error(err)
+                            && err.open_session_message().is_some_and(is_connection_slot_exhausted_error)
                     }) && self.reclaim_idle_base_pool_for_session(connection_id, &base_pool_key).await
                     {
                         log::warn!(
@@ -4407,7 +4470,9 @@ impl AppState {
                                     agent_connect_timeout(&db_config),
                                 )
                                 .await;
-                            if !initial_result.as_ref().is_err_and(|err| is_connection_slot_exhausted_error(err)) {
+                            if !initial_result.as_ref().is_err_and(|err| {
+                                err.open_session_message().is_some_and(is_connection_slot_exhausted_error)
+                            }) {
                                 break;
                             }
                         }
@@ -4415,9 +4480,11 @@ impl AppState {
                     let mut client = match initial_result {
                         Ok(client) => client,
                         Err(err) => {
-                            let alternate_configs = oracle_alternate_connect_configs(&db_config, &err);
+                            let alternate_configs = err.open_session_message()
+                                .map(|message| oracle_alternate_connect_configs(&db_config, message))
+                                .unwrap_or_default();
                             if alternate_configs.is_empty() {
-                                if err.contains("does not support multi_session protocol v2") {
+                                if err.kind == SharedConnectionOpenErrorKind::UnsupportedProtocol {
                                     let mut client = crate::agent_runtime::spawn_connection_client_with_env(
                                         &self.agent_manager,
                                         &db_config.db_type,
@@ -4441,7 +4508,10 @@ impl AppState {
                                         .await?;
                                     client
                                 } else {
-                                    return Err(oracle_error_with_driver_hint(&db_config, &err));
+                                    return Err(match err.open_session_message() {
+                                        Some(message) => oracle_error_with_driver_hint(&db_config, message),
+                                        None => err.message,
+                                    });
                                 }
                             } else {
                                 let mut fallback_errors = Vec::new();
@@ -4598,13 +4668,11 @@ impl AppState {
                 // reconnect fast-path caching only applies to durable connection ids;
                 // drain_connection_pools no longer drops MQ adapters (reconnect reuse).
                 if connection_id.starts_with(crate::runtime_config::TEST_PROBE_ID_PREFIX) {
-                    let adapter = self.mq_registry.build_transient_config(mqc, agent_launch).await?;
-                    adapter.test_connection().await?;
+                    self.mq_registry.test_transient_config(mqc, agent_launch).await?;
                     if let Err(err) = self.ensure_current_connection_attempt(connection_id, connection_attempt).await {
                         self.reset_connection_transport_if_current(connection_id, &transport_stamp).await;
                         return Err(err);
                     }
-                    // adapter drops here and kills agent-backed processes (RocketMQ/Kafka/RabbitMQ).
                     PoolKind::MessageQueue
                 } else {
                     let build = match self.mq_registry.get_or_build_config(connection_id, mqc, agent_launch).await {
@@ -5980,7 +6048,7 @@ impl AppState {
         }
 
         let (host, port) = self.connection_host_port(connection_id, config).await?;
-        let nacos_config = nacos_config.with_server_endpoint(&host, port)?;
+        let nacos_config = nacos_config.with_forwarded_endpoint(&host, port)?;
         let transport_layers = self.resolved_transport_layers(config).await?;
         if transport_layers.is_empty() {
             return Ok(nacos_config);
@@ -6595,7 +6663,7 @@ impl AppState {
         };
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
         let pool_database = if session_role == AgentSessionRole::Metadata {
-            metadata_pool_database(config.as_ref(), database)
+            metadata_pool_database(config.as_ref(), database, client_session_id)
         } else {
             database
         };
@@ -6669,7 +6737,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, Some(client_session_id));
         let Some((pool_key, pool)) = self
             .take_client_session_pool(connection_id, pool_database, client_session_id, AgentSessionRole::Metadata)
             .await?
@@ -6722,7 +6790,7 @@ impl AppState {
             configs.get(connection_id).cloned()
         };
         let pool_database = if session_role == AgentSessionRole::Metadata {
-            metadata_pool_database(config.as_ref(), database)
+            metadata_pool_database(config.as_ref(), database, Some(client_session_id))
         } else {
             database
         };
@@ -6764,7 +6832,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -6783,7 +6851,7 @@ impl AppState {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
         };
-        let pool_database = metadata_pool_database(config.as_ref(), database);
+        let pool_database = metadata_pool_database(config.as_ref(), database, client_session_id);
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, None, false);
         let pool_key =
             pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, AgentSessionRole::Metadata);
@@ -7227,6 +7295,14 @@ impl AppState {
         drop(conns);
         let closed = !removed.is_empty();
         self.clear_metadata_gate_for_database(connection_id, database).await;
+        // Closing the default database can also remove the pool used to browse
+        // every database. Other database closes must leave its budget intact.
+        if database.is_some()
+            && config.as_ref().is_some_and(crate::schema::is_native_mysql_browser_config)
+            && removed.iter().any(|(key, _)| key == connection_id)
+        {
+            self.clear_metadata_gate_for_database(connection_id, None).await;
+        }
         for (key, pool) in removed {
             self.pool_routing_control().close_pool_with_timeout(key, pool).await;
         }
@@ -7314,6 +7390,11 @@ impl AppState {
             .get(connection_id)
             .cloned()
             .ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
+        // Native MySQL has no runtime quote override. In particular, reading
+        // view DDL must not open a workload pool just to discover this.
+        if crate::schema::is_native_mysql_browser_config(&config) {
+            return Ok(None);
+        }
         let pool_key = self.get_or_create_pool(connection_id, database).await?;
         enum IdentifierQuoteSource {
             NativeGaussdb(deadpool_postgres::Pool),
@@ -7406,6 +7487,9 @@ impl AppState {
                 }
                 Some(PoolKind::Postgres(pool)) => Some(ConnectionDatabaseInfoSource::NativePostgres(pool.clone())),
                 Some(PoolKind::Mysql(pool, _)) => Some(ConnectionDatabaseInfoSource::NativeMysql(pool.clone())),
+                Some(PoolKind::SqlServer(client)) => {
+                    Some(ConnectionDatabaseInfoSource::NativeSqlServer(client.clone()))
+                }
                 Some(PoolKind::HBase(client)) => Some(ConnectionDatabaseInfoSource::NativeHBase(client.clone())),
                 Some(PoolKind::MongoDb(client)) => {
                     Some(ConnectionDatabaseInfoSource::NativeMongo(client.clone(), database.map(str::to_string)))
@@ -7509,6 +7593,12 @@ impl AppState {
                         ..Default::default()
                     }))
                 }
+            }
+            Some(ConnectionDatabaseInfoSource::NativeSqlServer(client)) => {
+                let mut client = client.lock().await;
+                let current_database =
+                    database.map(str::to_string).or_else(|| config.effective_database().map(str::to_string));
+                Ok(Some(native_sqlserver_database_info(&mut client, current_database).await))
             }
             Some(ConnectionDatabaseInfoSource::NativeHBase(client)) => {
                 db::hbase_driver::database_connection_info(&client).await
@@ -10829,13 +10919,24 @@ mod tests {
     }
 
     #[test]
+    fn only_sessionless_native_mysql_metadata_shares_the_database_list_pool() {
+        let mut config = mysql_config(Some("other"));
+        for session in [None, Some(""), Some("  ")] {
+            assert_eq!(metadata_pool_database(Some(&config), Some("app"), session), None);
+        }
+        assert_eq!(metadata_pool_database(Some(&config), Some("app"), Some("tab")), Some("app"));
+        config.driver_profile = Some("mariadb".into());
+        assert_eq!(metadata_pool_database(Some(&config), Some("app"), None), Some("app"));
+    }
+
+    #[test]
     fn legacy_sqlserver_metadata_reuses_connection_pool_across_databases() {
         let mut config = mysql_config(Some("master"));
         config.db_type = DatabaseType::SqlServer;
         let legacy = sqlserver_legacy_agent_config(&config);
 
-        assert_eq!(metadata_pool_database(Some(&legacy), Some("app")), None);
-        assert_eq!(metadata_pool_database(Some(&config), Some("app")), Some("app"));
+        assert_eq!(metadata_pool_database(Some(&legacy), Some("app"), None), None);
+        assert_eq!(metadata_pool_database(Some(&config), Some("app"), None), Some("app"));
     }
 
     #[test]
@@ -13884,7 +13985,7 @@ sleep 30
         let legacy = sqlserver_legacy_agent_config(&config);
 
         let metadata_key = |database: Option<&str>, client_session_id: Option<&str>| {
-            let pool_database = super::metadata_pool_database(Some(&legacy), database);
+            let pool_database = super::metadata_pool_database(Some(&legacy), database, client_session_id);
             let base_pool_key = super::base_pool_key_for(Some(legacy.db_type), "conn", pool_database, false);
             super::pool_key_for_session_role(
                 Some(&legacy),
@@ -15984,7 +16085,7 @@ for line in sys.stdin:
         state.configs.write().await.insert(legacy.id.clone(), legacy.clone());
 
         let metadata_pool_key = {
-            let pool_database = super::metadata_pool_database(Some(&legacy), Some("a"));
+            let pool_database = super::metadata_pool_database(Some(&legacy), Some("a"), Some("metadata-session"));
             let base_pool_key = super::base_pool_key_for(Some(legacy.db_type), "conn", pool_database, false);
             super::pool_key_for_session_role(
                 Some(&legacy),
@@ -16631,6 +16732,119 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn launch_diagnostics_do_not_trigger_legacy_fallback() {
+        assert_launch_diagnostics_do_not_trigger_recovery("does not support multi_session protocol v2").await;
+    }
+
+    #[tokio::test]
+    async fn launch_diagnostics_do_not_trigger_alternate_oracle_descriptors() {
+        assert_launch_diagnostics_do_not_trigger_recovery("ORA-12514").await;
+    }
+
+    #[tokio::test]
+    async fn launch_diagnostics_do_not_trigger_pool_reclamation() {
+        assert_launch_diagnostics_do_not_trigger_recovery("ORA-00018").await;
+    }
+
+    async fn assert_launch_diagnostics_do_not_trigger_recovery(marker: &str) {
+        let (state, directory, base_pool_key) = launch_diagnostics_fixture(marker, false).await;
+        let result = state.get_or_create_pool_for_session("conn", Some("testdb"), Some("query-tab")).await;
+        let kept_base_pool = state.connections.read().await.contains_key(&base_pool_key);
+        let requests = std::fs::read_to_string(directory.path().join(marker).join("requests"));
+        state.shutdown(Duration::from_secs(2)).await;
+
+        let error = result.expect_err("an ordinary handshake failure must not fall back to the legacy protocol");
+        let requests =
+            requests.unwrap_or_else(|trace_error| panic!("{marker}: {trace_error}; connection failed: {error}"));
+        assert_eq!(requests.lines().collect::<Vec<_>>(), ["handshake"], "{marker}: {error}");
+        assert!(kept_base_pool, "an idle pool was reclaimed because of {marker} in the launch diagnostic");
+        assert!(!error.contains("Fallback with alternate Oracle connection descriptors"), "{error}");
+        assert!(error.contains("fixture handshake failure"), "{error}");
+        assert!(error.contains("launch command:") && error.contains(marker), "{error}");
+        assert!(!error.contains("fixture-private-argument"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn launch_diagnostics_preserve_genuine_legacy_fallback() {
+        let (state, directory, _) = launch_diagnostics_fixture("legacy agent", true).await;
+        let result = state.get_or_create_pool_for_session("conn", Some("testdb"), Some("query-tab")).await;
+        let requests = std::fs::read_to_string(directory.path().join("legacy agent").join("requests"));
+        state.shutdown(Duration::from_secs(2)).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        // The dedicated legacy process also probes the optional handshake before connect.
+        assert_eq!(
+            requests.expect("legacy fallback must issue requests").lines().collect::<Vec<_>>(),
+            ["handshake", "handshake", "connect"]
+        );
+    }
+
+    async fn launch_diagnostics_fixture(marker: &str, legacy: bool) -> (AppState, tempfile::TempDir, String) {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            directory.path().join("plugins"),
+            directory.path().join("agents"),
+            "test",
+        );
+        let working_dir = directory.path().join(marker);
+        std::fs::create_dir(&working_dir).unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        std::fs::write(
+            working_dir.join("agent.py"),
+            r#"import json, sys
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    if method in ('handshake', 'connect', 'open_session'):
+        with open('requests', 'a') as requests:
+            requests.write(method + '\n')
+    reply = {'jsonrpc': '2.0', 'id': request['id']}
+    if method == 'handshake':
+        message = 'Unknown method: handshake' if sys.argv[1] == 'legacy' else 'fixture handshake failure'
+        reply['error'] = {'code': -32000, 'message': message}
+    else:
+        reply['result'] = {}
+    print(json.dumps(reply), flush=True)
+"#,
+        )
+        .unwrap();
+        let manager = &state.agent_manager;
+        std::fs::create_dir_all(manager.driver_dir("oracle")).unwrap();
+        std::fs::write(
+            manager.driver_launch_config_path("oracle"),
+            serde_json::json!({
+                "command": python,
+                "args": ["agent.py", if legacy { "legacy" } else { "ordinary" }, "fixture-private-argument"],
+                "working_dir": working_dir,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut config = mysql_config(Some("testdb"));
+        config.db_type = DatabaseType::Oracle;
+        config.host = "127.0.0.1".into();
+        config.port = 1521;
+        config.keepalive_interval_secs = 0;
+        let base_pool_key = super::base_pool_key_for_config(Some(&config), "conn", Some("testdb"), None, false);
+        state.configs.write().await.insert("conn".into(), config);
+        let idle_dir = directory.path().join("idle agent");
+        std::fs::create_dir(&idle_dir).unwrap();
+        let script_path = working_dir.join("agent.py");
+        let idle_agent = crate::db::agent_driver::AgentDriverClient::spawn(
+            crate::db::agent_driver::AgentLaunchSpec::new(python)
+                .with_args([script_path.to_str().unwrap(), "idle"])
+                .with_working_dir(idle_dir),
+        )
+        .await
+        .expect("start an idle metadata agent that can acknowledge disconnect");
+        state.connections.write().await.insert(base_pool_key.clone(), PoolKind::agent(idle_agent));
+        (state, directory, base_pool_key)
+    }
+
+    #[tokio::test]
     async fn open_session_replace_runtime_error_detaches_existing_shared_runtime_pools() {
         let (state, dir) = test_app_state().await;
         let (runtime, first_client, second_client) = replace_runtime_on_error_clients(&dir, "unused").await;
@@ -16640,13 +16854,14 @@ for line in sys.stdin:
             connections.insert("conn:billing".to_string(), PoolKind::Agent(second_client));
         }
         let error = crate::agent_runtime::SharedConnectionOpenError {
+            kind: crate::agent_runtime::SharedConnectionOpenErrorKind::OpenSession,
             message: "open session requested runtime replacement".to_string(),
             runtime: Some(runtime.clone()),
         };
 
-        let message = state.handle_shared_connection_open_error(error).await;
+        let error = state.handle_shared_connection_open_error(error).await;
 
-        assert_eq!(message, "open session requested runtime replacement");
+        assert_eq!(error.open_session_message(), Some("open session requested runtime replacement"));
         assert!(state.connections.read().await.is_empty());
         assert!(runtime.is_failed());
         let _ = std::fs::remove_dir_all(dir);

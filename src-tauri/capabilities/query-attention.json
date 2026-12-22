@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "query-attention",
+  "description": "Let query windows request attention when a background query has finished",
+  "windows": ["main", "dbx-tab-*", "detached-tab-*"],
+  "permissions": ["core:window:allow-request-user-attention"]
+}

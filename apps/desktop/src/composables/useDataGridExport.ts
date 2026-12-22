@@ -1,3 +1,4 @@
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { computed, type ComputedRef, type Ref, createApp, nextTick, watch, getCurrentScope, onScopeDispose } from "vue";
 import { getActivePinia } from "pinia";
 import { useI18n } from "vue-i18n";
@@ -1470,10 +1471,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           if (writeWorkbook) assertSnapshotXlsxCellLengths(selected.rows as CellValue[][]);
           onProgress(progress("Writing"));
           let writing: Promise<void>;
-          if (format === "csv" && !hasLocators) writing = api.exportQueryResultCsv(outputPath, names, selected.rows as CellValue[][], editorSettings.csvQuoteMode, csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode), editorSettings.csvWithoutBom);
+          if (format === "csv" && !hasLocators) writing = api.exportQueryResultCsv(outputPath, names, selected.rows as CellValue[][], csvExportMode(editorSettings), csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode), editorSettings.csvWithoutBom);
           else if (format === "json" && !hasLocators) writing = api.exportQueryResultJson(outputPath, names, selected.rows as CellValue[][]);
           else if (format === "csv" || format === "json") {
-            const request = { ...selected, context: { ...selected.context, executionId }, format, quoteMode: editorSettings.csvQuoteMode, nullLiteral: csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode) };
+            const request = { ...selected, context: { ...selected.context, executionId }, format, quoteMode: csvExportMode(editorSettings), nullLiteral: csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode) };
             writing = native ? api.exportSnapshotResult(request, outputPath, undefined, true) : api.exportSnapshotResult(request, outputPath, controller.signal);
           } else if (writeWorkbook) writing = writeWorkbook(outputPath, { columns: names, columnTypes: types, columnComments: xlsxComments, rows: selected.rows as CellValue[][] });
           else if (format === "markdown") writing = writeMarkdown(outputPath, names, selected.rows as CellValue[][], exportOptions.transposeMarkdown);
@@ -1617,7 +1618,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const sqlData = insertOptions ? captureSqlInsertExportData(result, selectedSqlColumns, sqlContext)(result.rows) : undefined;
         onProgress({ exportId, tableName: title, rowsExported: result.rows.length, totalRows: result.rows.length, status: "Writing" });
         if (writeWorkbook) await writeWorkbook(outputPath, result);
-        else if (format === "csv") await api.exportQueryResultCsv(outputPath, result.columns, result.rows, settings.csvQuoteMode, csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
+        else if (format === "csv") await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
         else if (format === "json") await api.exportQueryResultJson(outputPath, result.columns, result.rows);
         else if (format === "markdown") await writeMarkdown(outputPath, result.columns, result.rows, exportOptions.transposeMarkdown);
         else if (format === "html") await api.exportQueryResultHtml(outputPath, title, result.columns, result.rows);
@@ -1660,7 +1661,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
 
         switch (format) {
           case "csv":
-            await api.exportQueryResultCsv(path, result.columns, result.rows, settings.csvQuoteMode, csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
+            await api.exportQueryResultCsv(path, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForExportContext(context.value, settings.csvNullMode), settings.csvWithoutBom);
             break;
           case "xlsx":
             await writeXlsxResult(path, result, options.includeSqlSheet === true, xlsx?.autoFilter ?? false);
@@ -1748,7 +1749,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
           outputPath = path;
         }
-        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, useSettingsStore().editorSettings.csvQuoteMode, csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
+        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(useSettingsStore().editorSettings), csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
         if (needsFullExport && exportProgressState) {
           exportProgressState.value = {
             ...exportProgressState.value,
@@ -1789,7 +1790,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           outputPath = path;
         }
         const result = await resultToExport({ columnIndexes }, undefined, false);
-        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, useSettingsStore().editorSettings.csvQuoteMode, csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
+        await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(useSettingsStore().editorSettings), csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
         notifyExportSuccess(outputPath);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
@@ -2649,7 +2650,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
         : {}),
       csvWithoutBom: editorSettings.csvWithoutBom,
-      csvQuoteMode: editorSettings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(editorSettings),
       nullLiteral: csvNullLiteralForMode(editorSettings.csvNullMode),
       columns: exportedColumns,
       columnTypes: columnTypes.value ? (projectedColumns?.map((entry) => columnTypes.value?.[entry.index]) ?? [...columnTypes.value]) : undefined,
@@ -2906,7 +2907,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const requestOptions = {
       ...(format === "sql" ? { selectedColumns: sqlExportOptions?.selectedColumns?.map((column) => ({ ...column })) } : {}),
       csvWithoutBom: editorSettings.csvWithoutBom,
-      csvQuoteMode: editorSettings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(editorSettings),
       // #16284 only covers CSV: TXT keeps writing the configured marker. The local TXT fallback
       // (`formatTsv`) has always used the default `\N` and is untouched by this issue.
       nullLiteral: format === "csv" ? csvNullLiteralForExportContext(context.value, editorSettings.csvNullMode) : csvNullLiteralForMode(editorSettings.csvNullMode),

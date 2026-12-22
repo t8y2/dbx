@@ -3616,11 +3616,11 @@ func oracleSystemNotNullConstraint(kind string, generated sql.NullString, defini
 	return strings.EqualFold(matches[2], column.String)
 }
 
-// listConstraints returns primary key, unique, and check constraints for a
-// table. Oracle represents every NOT NULL column as a system-generated CHECK
-// constraint (e.g. "COL" IS NOT NULL); those are excluded here so the result
-// only contains constraints a user would recognize as such, matching how
-// tools like DBeaver/Navicat present Oracle constraints.
+// listConstraints returns primary key, unique, check, and system-generated
+// NOT NULL constraints for a table. Oracle represents every NOT NULL column as
+// a system-generated CHECK constraint (e.g. "COL" IS NOT NULL); those are
+// reported as "NOT NULL" so the constraints tab can show them alongside
+// user-defined CHECK constraints without mixing them into CHECK.
 func (s *server) listConstraints(schema, table string) ([]constraintInfo, error) {
 	return s.listConstraintsWithIdentity(schema, table, false)
 }
@@ -3670,7 +3670,6 @@ ORDER BY ac.CONSTRAINT_NAME, acc.POSITION`, []any{schema, table})
 	defer s.closeRows(rows)
 
 	byName := map[string]*constraintInfo{}
-	skipped := map[string]bool{}
 	order := []string{}
 	for rows.Next() {
 		var name, kind string
@@ -3679,22 +3678,19 @@ ORDER BY ac.CONSTRAINT_NAME, acc.POSITION`, []any{schema, table})
 		if err := rows.Scan(&name, &kind, &condition, &generated, &status, &deferrable, &deferred, &validated, &rely, &indexOwner, &indexName, &column, &position, &nullable); err != nil {
 			return nil, err
 		}
-		if skipped[name] {
-			continue
-		}
 		item := byName[name]
 		if item == nil {
 			definition := ""
 			if condition.Valid {
 				definition = strings.TrimSpace(condition.String)
 			}
+			constraintType := oracleConstraintTypeName(kind)
 			if oracleSystemNotNullConstraint(kind, generated, definition, column, nullable) {
-				skipped[name] = true
-				continue
+				constraintType = "NOT NULL"
 			}
 			item = &constraintInfo{
 				Name:              name,
-				ConstraintType:    oracleConstraintTypeName(kind),
+				ConstraintType:    constraintType,
 				Definition:        definition,
 				Columns:           []string{},
 				RefColumns:        []string{},

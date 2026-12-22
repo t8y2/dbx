@@ -19,6 +19,7 @@ import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
 import { normalizePreferredTableAlias, requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
 import { isFullwidthParenthesis, isSqlIdentifierStart, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
 import { identifierMatchScore, matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
+import { joinContinuation, updateContinuation, type JoinContinuation, type UpdateContinuation } from "./sqlClauseCompletion";
 import type { SqlCompletionMatchMode } from "./sqlCompletionMatchMode";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
 import { quoteTableIdentifier, quoteTableIdentifierIfNeeded } from "@/lib/table/tableSelectSql";
@@ -38,6 +39,7 @@ import { HIVE_SPARK_FUNCTION_APPLY_TEMPLATES, HIVE_SPARK_FUNCTION_SIGNATURES } f
 import { ORACLE_FUNCTION_APPLY_TEMPLATES, ORACLE_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/oracle";
 import { POSTGRES_FUNCTION_APPLY_TEMPLATES, POSTGRES_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/postgres";
 import { SAPHANA_FUNCTION_APPLY_TEMPLATES, SAPHANA_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/saphana";
+import { STARROCKS_FUNCTION_APPLY_TEMPLATES, STARROCKS_FUNCTION_DOCS, STARROCKS_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/starrocks";
 import { TRINO_FUNCTION_APPLY_TEMPLATES, TRINO_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/trino";
 import { rejectsAliasReferenceInHaving } from "@/lib/database/databaseFeatureSupport";
 import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
@@ -1682,7 +1684,7 @@ const TRINO_COMPAT_FUNCTION_DATABASES = new Set<DatabaseType>(["trino", "prestos
 
 /**
  * Apache Doris / StarRocks 有意兼容 MySQL 语法，因此以 MySQL 函数表作为基线，
- * 再叠加 Doris / StarRocks 特有的分析/位图/HLL/数组函数（同名函数以 Doris 表为准）。
+ * 再叠加 Doris 函数。StarRocks 的专属签名优先于兼容目录。
  */
 const DORIS_COMPAT_FUNCTION_SIGNATURES = new Map<string, string[]>([...MYSQL_FUNCTION_SIGNATURES, ...DORIS_FUNCTION_SIGNATURES]);
 
@@ -1694,7 +1696,7 @@ const DATABASE_FUNCTION_SIGNATURES: Partial<Record<DatabaseType, Map<string, str
   sqlserver: SQLSERVER_FUNCTION_SIGNATURES,
   manticoresearch: MANTICORESEARCH_FUNCTION_SIGNATURES,
   doris: DORIS_COMPAT_FUNCTION_SIGNATURES,
-  starrocks: DORIS_COMPAT_FUNCTION_SIGNATURES,
+  starrocks: new Map([...DORIS_COMPAT_FUNCTION_SIGNATURES, ...STARROCKS_FUNCTION_SIGNATURES]),
   duckdb: DUCKDB_FUNCTION_SIGNATURES,
   saphana: SAPHANA_FUNCTION_SIGNATURES,
 };
@@ -1713,7 +1715,7 @@ for (const [databaseTypes, signatures] of [
 /**
  * 取当前方言的「函数插入模板」：EXTRACT / POSITION / LISTAGG / PERCENTILE_CONT 这类函数的参数
  * 不是逗号列表，必须按模板插入；模板与签名表同源于方言族。DuckDB 沿用 PG 风格语法，共用 PG 模板。
- * Doris 和 StarRocks 沿用 MySQL 风格语法，共用 MySQL 模板。
+ * Doris 和 StarRocks 沿用 MySQL 模板，StarRocks 的数组条件函数使用自己的模板。
  */
 function functionApplyTemplate(databaseType: DatabaseType | undefined, name: string): string | undefined {
   if (!databaseType) return undefined;
@@ -1722,7 +1724,8 @@ function functionApplyTemplate(databaseType: DatabaseType | undefined, name: str
   if (databaseType === "duckdb" || POSTGRES_COMPAT_FUNCTION_DATABASES.has(databaseType)) return POSTGRES_FUNCTION_APPLY_TEMPLATES.get(name);
   if (HIVE_SPARK_COMPAT_FUNCTION_DATABASES.has(databaseType)) return HIVE_SPARK_FUNCTION_APPLY_TEMPLATES.get(name);
   if (TRINO_COMPAT_FUNCTION_DATABASES.has(databaseType)) return TRINO_FUNCTION_APPLY_TEMPLATES.get(name);
-  if (MYSQL_COMPAT_FUNCTION_DATABASES.has(databaseType) || databaseType === "doris" || databaseType === "starrocks") return MYSQL_FUNCTION_APPLY_TEMPLATES.get(name);
+  if (databaseType === "starrocks") return STARROCKS_FUNCTION_APPLY_TEMPLATES.get(name) ?? MYSQL_FUNCTION_APPLY_TEMPLATES.get(name);
+  if (MYSQL_COMPAT_FUNCTION_DATABASES.has(databaseType) || databaseType === "doris") return MYSQL_FUNCTION_APPLY_TEMPLATES.get(name);
   return undefined;
 }
 
@@ -1926,7 +1929,7 @@ export function shouldChainSqlCompletionAfterAccept(item: { type?: string; apply
 
 export type SqlKeywordCase = "preserve" | "upper" | "lower";
 
-type SqlCompletionApplyDialect = "mysql" | "postgres" | "sqlserver" | "oracle" | "upper" | "clickhouse";
+type SqlCompletionApplyDialect = "mysql" | "postgres" | "sqlserver" | "oracle" | "upper" | "clickhouse" | "elasticsearch";
 
 // QueryEditor may use another dialect as a CodeMirror syntax fallback.
 // Completion apply text must still follow the connected database's identifier
@@ -1938,7 +1941,7 @@ const UPPER_FOLDING_IDENTIFIER_DATABASES = new Set<DatabaseType>(["dameng", "db2
 
 function sqlCompletionApplyDialect(databaseType: DatabaseType | undefined, fallback: "mysql" | "postgres" | "sqlserver" | undefined): SqlCompletionApplyDialect | undefined {
   if (!databaseType) return fallback;
-  if (databaseType === "clickhouse") return "clickhouse";
+  if (databaseType === "clickhouse" || databaseType === "elasticsearch") return databaseType;
   if (MYSQL_LIKE_IDENTIFIER_DATABASES.has(databaseType)) return "mysql";
   if (POSTGRES_LIKE_IDENTIFIER_DATABASES.has(databaseType)) return "postgres";
   if (ORACLE_COMPAT_IDENTIFIER_DATABASES.has(databaseType)) return "oracle";
@@ -1979,6 +1982,8 @@ export interface SqlCompletionContext {
   suggestKeywords: boolean;
   suggestRoutines: boolean;
   suggestJoinConditions: boolean;
+  joinContinuation?: JoinContinuation;
+  updateContinuation?: UpdateContinuation;
   exclusiveTableSuggestions: boolean;
   exclusiveColumnSuggestions: boolean;
   exclusiveRoutineSuggestions: boolean;
@@ -2082,7 +2087,7 @@ function isStandaloneSelectWildcard(sql: string, cursor: number, selectListColum
   return next.text === "," || next.text === ";" || (next.kind === "word" && SELECT_WILDCARD_FOLLOWING_CLAUSES.has(next.normalized));
 }
 
-export function prepareSqlCompletionReplacement(sql: string, cursor: number, context: Pick<SqlCompletionContext, "prefix" | "qualifier" | "replacementRange" | "selectListWildcardAfterCursor">, items: SqlCompletionItem[]): { from: number; items: SqlCompletionItem[] } {
+export function prepareSqlCompletionReplacement(sql: string, cursor: number, context: Pick<SqlCompletionContext, "prefix" | "qualifier" | "replacementRange" | "selectListWildcardAfterCursor" | "joinContinuation">, items: SqlCompletionItem[]): { from: number; items: SqlCompletionItem[] } {
   const range = context.replacementRange;
   const rangeWidth = range ? cursor - range.start : -1;
   // Semantic and legacy parsers can disagree about a multi-line prefix. Never let
@@ -2093,6 +2098,12 @@ export function prepareSqlCompletionReplacement(sql: string, cursor: number, con
   const closingQuote = from < cursor ? SQL_COMPLETION_CLOSING_QUOTES[sql[from] ?? ""] : undefined;
   const replaceClosingQuote = sql[cursor] === closingQuote ? closingQuote : undefined;
   const replaceSelectWildcard = from === cursor && context.selectListWildcardAfterCursor === true;
+  // A zero-width CodeMirror snippet without fields leaves the caret before
+  // the inserted SQL. JOIN conditions are literal SQL, including any braces
+  // in quoted identifiers, and typing should resume after the condition.
+  if (context.joinContinuation) {
+    items = items.map((item) => (item.type === "snippet" && item.apply ? { ...item, apply: item.apply.replace(/[{}]/g, "\\$&") + "${0}" } : item));
+  }
   if (!closingQuote && !replaceSelectWildcard) return { from, items };
   return {
     from,
@@ -2261,6 +2272,22 @@ class SqlCompletionProvider {
   build(): SqlCompletionItem[] {
     const { context } = this;
     if (context.suppressSqlServerTableAliasCompletion || context.showCreateTableTarget === "complete") return [];
+    if (context.joinContinuation && context.joinContinuation !== "condition") {
+      const on = applySqlKeywordCase("ON", this.input.keywordCase);
+      const conditions = buildJoinConditionItems(context, this.columnsByTable, this.input, this.dialect);
+      const aliases = context.joinContinuation === "table" && supportsTableAliases(this.databaseType) ? buildAliasItems(context, this.matchMode) : [];
+      const results = dedupeAndSort([...conditions, ...aliases], context);
+      results.push({ label: on, type: "keyword", apply: on, boost: 1000, exactMatch: context.joinContinuation === "on" });
+      return results;
+    }
+    if (context.updateContinuation) {
+      const { includeSet, column, comparisons } = context.updateContinuation;
+      const predicate = comparisons.join(keywordJoiner(this.input.keywordCase));
+      const set = includeSet ? applySqlKeywordCase("SET", this.input.keywordCase) + " " : "";
+      const where = applySqlKeywordCase("WHERE", this.input.keywordCase);
+      const template = (value: string) => `${set}${column} = ${value} ${where} ${predicate}`;
+      this.items.push({ label: template("…"), apply: template("${1}"), type: "snippet", detail: "WHERE from previous SELECT", boost: 7200 });
+    }
     const pendingJoinKeyword = isPendingJoinKeywordContext(context);
     const completionTables = [
       ...this.input.tables.map((table) => {
@@ -2346,7 +2373,7 @@ class SqlCompletionProvider {
     }
 
     if (!context.exclusiveTableSuggestions && !context.exclusiveColumnSuggestions && !context.exclusiveRoutineSuggestions && context.suggestJoinConditions) {
-      this.items.push(...buildJoinConditionItems(context, this.columnsByTable, this.input.foreignKeysByTable, this.dialect, this.input.keywordCase, this.input.currentSchema, this.matchMode));
+      this.items.push(...buildJoinConditionItems(context, this.columnsByTable, this.input, this.dialect));
     }
 
     if (context.suggestKeywords && !context.exclusiveRoutineSuggestions && !pendingJoinKeyword) {
@@ -2358,7 +2385,7 @@ class SqlCompletionProvider {
 
     if (!context.exclusiveTableSuggestions && context.suggestColumns) {
       this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables));
-      this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.matchMode));
+      this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode));
       this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.input.keywordCase, this.matchMode));
       if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context)) {
         const profileObjects = driverProfileCompletionObjects(this.input.driverProfile, context);
@@ -2443,6 +2470,7 @@ class SqlCompletionProvider {
       const starItem = buildStarExpansionItem(context, this.columnsByTable, this.t, this.dialect, this.databaseType, {
         autoAliasTables: this.input.autoAliasTables,
         qualifyColumnCompletions: this.input.qualifyColumnCompletions,
+        quoteIdentifiers: this.input.quoteIdentifiers,
       });
       if (starItem) this.items.push(starItem);
     }
@@ -2490,6 +2518,7 @@ export function shouldAutoOpenSqlCompletion(sql: string, cursor: number, options
   if (/\bcall\s+(?:[A-Za-z_][\w$]*\.)?$/i.test(beforeCursor)) return true;
   const context = precomputedContext ?? getSqlCompletionContext(sql, cursor, options);
   if (context.suppressSqlServerTableAliasCompletion || context.showCreateTableTarget === "complete") return false;
+  if (context.joinContinuation || context.updateContinuation) return true;
   if (previousChar === "(" && (context.insertTable || context.preferredValueKeywords?.length)) return true;
   if (/[,;()[\]]/.test(previousChar)) return false;
   if (context.exclusiveTableSuggestions || context.exclusiveRoutineSuggestions || context.suggestTables) {
@@ -2506,13 +2535,14 @@ const WHITESPACE_PROJECTION_BOUNDARIES = new Set(["from", "where", "group", "ord
  * SQL positions where a whitespace-only edit requests completion. Keep the
  * check token-based so ordinary formatting spaces stay free of schema work.
  */
-export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | "show-create-table" | "from" | "where" | null {
+export function sqlWhitespaceCompletionContext(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): "select-list" | "update-set" | "show-create-table" | "from" | "where" | "join-condition" | "update-target" | null {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
   if (!/\s/.test(sql[safeCursor - 1] ?? "")) return null;
   if (isSqlIdentifierStart(sql[safeCursor]) || /[`"[]/.test(sql[safeCursor] ?? "")) return null;
   if (isSqlCompletionSuppressedContext(sql, safeCursor, options)) return null;
   const dialectId = resolveSqlDialectId(options);
-  const window = resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
+  const whitespaceWindow = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.whitespaceWindow : undefined;
+  const window = whitespaceWindow ?? resolveSqlStatementWindow(sql, safeCursor - 1, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const statementPrefix = sql.slice(window.from, safeCursor);
   if (showCreateTableTarget(statementPrefix, statementPrefix.length, options) === "table") return "show-create-table";
@@ -2604,6 +2634,10 @@ export function sqlWhitespaceCompletionContext(sql: string, cursor: number, opti
     while (sql[next] === " " || sql[next] === "\t") next++;
     if (isSqlIdentifierStart(sql[next]) || /[`"[]/.test(sql[next] ?? "")) return null;
     return afterFrom ? "from" : "where";
+  }
+  if (safeCursor >= window.to || /^\s*(?:;|$)/.test(sql.slice(safeCursor, window.to))) {
+    if (active.from && active.select && joinContinuation(tokens, true)) return "join-condition";
+    if (active.update && !active.set && updateContinuation(sql, window.from + tokens[0]!.span.start, tokens, options)) return "update-target";
   }
   if (active.boundary) return null;
 
@@ -2857,6 +2891,7 @@ export function isSqlCommentContext(sql: string, cursor: number, options: SqlSem
 
 function getSqlLexicalContext(sql: string, cursor: number, options: SqlSemanticBuildOptions): { inLineComment: boolean; inBlockComment: boolean; inStringLiteral: boolean } {
   const end = Math.max(0, Math.min(cursor, sql.length));
+  if (options.cursorSyntax?.cursor === end) return options.cursorSyntax.lexical;
   const editorState = options.editorState;
   if (editorState && isEditorStatePlausibleFor(editorState, sql)) {
     const treeContext = resolveLexicalLeafFromSyntaxTree(editorState, end);
@@ -2987,7 +3022,7 @@ function activeSqlCompletionStatementSpan(sql: string, cursor: number, options: 
   // resolveSqlStatementWindow) and translate spans back. Pass dialectId through so the
   // window boundary agrees with tokenizeSqlSemantic below on dialect-sensitive lexing
   // (e.g. '#' as a MySQL comment vs a PostgreSQL operator) when falling back to the scanner.
-  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
+  const window = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.window : resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialectId, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const windowCursor = safeCursor - window.from;
   const tokens = tokenizeSqlSemantic(windowSql, dialectId, { parameterOptions: options.parameterOptions });
@@ -3759,6 +3794,16 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const selectListColumnContext = selectListScan.inSelectList;
   const inColumnContext = selectListColumnContext || selectListScan.inSelectListParens || isInColumnContext(beforeCursor, options.databaseType) || !!insertInfo;
   const inJoinConditionContext = isInJoinConditionContext(beforeCursor);
+  let joinSlot: JoinContinuation | undefined;
+  let updateSlot: UpdateContinuation | undefined;
+  if (cursor >= statementSpan.end && !qualifier && !exclusiveTableSuggestions) {
+    const space = /\s$/.test(beforeCursor);
+    if (statementKind === "select" && referencedTables.length >= 2 && (space || prefix.toLowerCase() === "on")) {
+      joinSlot = joinContinuation(tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId(options), { parameterOptions: options.parameterOptions }), space);
+    } else if (statementKind === "update" && space && statementSpan.start > 0) {
+      updateSlot = updateContinuation(sql, statementSpan.start, tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId(options), { parameterOptions: options.parameterOptions }), options);
+    }
+  }
   const prioritizeSelectAliases = isInOrderOrGroupByContext(beforeCursor, options.databaseType);
   const inCallRoutineContext = isCallRoutineContext(beforeCursor);
   const inPotentialPackageMemberContext = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !updateInfo?.inSetClause && !oracleTableFunctionContext;
@@ -3801,7 +3846,9 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     suggestColumns,
     suggestKeywords: !exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !inCallRoutineContext,
     suggestRoutines,
-    suggestJoinConditions: insertInfo ? false : inJoinConditionContext && referencedTables.length >= 2,
+    suggestJoinConditions: insertInfo ? false : !!joinSlot || (inJoinConditionContext && referencedTables.length >= 2),
+    joinContinuation: joinSlot,
+    updateContinuation: updateSlot,
     exclusiveTableSuggestions: insertInfo ? false : exclusiveTableSuggestions,
     exclusiveColumnSuggestions: exclusiveColumnSuggestions || !!insertInfo || !!updateInfo?.inSetClause,
     exclusiveRoutineSuggestions: inCallRoutineContext,
@@ -6406,7 +6453,7 @@ export function quoteSqlIdentifier(identifier: string, dialect?: SqlCompletionAp
     if (!requiresClickhouseIdentifierQuote(identifier, POSTGRES_IDENTIFIER_KEYWORDS)) return identifier;
     return `\`${identifier.replaceAll("`", "``")}\``;
   }
-  if (dialect !== "postgres" || !requiresPostgresIdentifierQuote(identifier, POSTGRES_IDENTIFIER_KEYWORDS)) return identifier;
+  if ((dialect !== "postgres" && dialect !== "elasticsearch") || !requiresPostgresIdentifierQuote(identifier, POSTGRES_IDENTIFIER_KEYWORDS)) return identifier;
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
@@ -6501,7 +6548,14 @@ function quoteCompletionRoutineName(applyName: string, dialect?: SqlCompletionAp
   return parts.map((part) => (isQuotedIdentifier(part) ? part : quoteCompletionRoutineIdentifier(part, dialect))).join(".");
 }
 
-function quoteSelectStarColumnIdentifier(identifier: string, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType): string {
+function quoteSelectStarColumnIdentifier(identifier: string, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean): string {
+  // "Quote identifiers in generated SQL" off: the single-column path emits bare
+  // names for Oracle-like / upper-folding dialects (#9775); star expansions must
+  // follow the same setting instead of forcing quotes for mixed-case names.
+  if (quoteIdentifiers === false) {
+    const applyDialect = databaseType ? sqlCompletionApplyDialect(databaseType, undefined) : dialect;
+    if (applyDialect === "oracle" || applyDialect === "upper") return identifier;
+  }
   if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || (databaseType === undefined && dialect === "oracle")) return quoteTableIdentifierIfNeeded("oracle", identifier);
   if (databaseType === "clickhouse" || (databaseType === undefined && dialect === "clickhouse")) {
     return quoteTableIdentifierIfNeeded("clickhouse", identifier);
@@ -7190,6 +7244,8 @@ function selectStarExpansionColumns(context: SqlCompletionContext, columnsByTabl
 export interface SqlSelectStarExpansionOptions {
   autoAliasTables?: boolean;
   qualifyColumnCompletions?: boolean;
+  /** "Quote identifiers in generated SQL" setting; false keeps Oracle-like / upper-folding columns bare. */
+  quoteIdentifiers?: boolean;
 }
 
 export function selectStarResultColumnsMatch(options: { currentSql: string; targetFrom: number; targetTo: number; statementSql: string; sourceStatement?: string; sourceFrom?: number; sourceTo?: number }): boolean {
@@ -7208,7 +7264,7 @@ export function buildSelectStarExpansion(context: SqlCompletionContext, columnsB
   const columns = selectStarExpansionColumns(context, columnsByTable);
   if (columns.length === 0) return null;
   // `alias.*` replaces only the `*`, so the first column must continue the already typed `alias.`.
-  if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType);
+  if (qualifierSql) return buildSelectAllColumnExpansion(columns, qualifierSql, true, dialect, databaseType, options?.quoteIdentifiers);
 
   const references = referencedTablesForSelectAllColumns(context);
   if (references.length <= 1) {
@@ -7216,15 +7272,15 @@ export function buildSelectStarExpansion(context: SqlCompletionContext, columnsB
     const shouldQualifySingleAlias = !!singleReference?.alias && !!options?.autoAliasTables && options?.qualifyColumnCompletions !== false;
     if (shouldQualifySingleAlias) {
       const qualifier = referencedTableQualifierApplySql(singleReference, dialect);
-      return columns.map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`).join(", ");
+      return columns.map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, options?.quoteIdentifiers)}`).join(", ");
     }
-    return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)).join(", ");
+    return columns.map((column) => quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, options?.quoteIdentifiers)).join(", ");
   }
 
   return references
     .flatMap((reference) => {
       const qualifier = referencedTableQualifierApplySql(reference, dialect);
-      return uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)).map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType)}`);
+      return uniqueColumnsByName(columnsForSelectAllReferencedTable(reference, columnsByTable)).map((column) => `${qualifier}.${quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, options?.quoteIdentifiers)}`);
     })
     .join(", ");
 }
@@ -7242,7 +7298,15 @@ function buildStarExpansionItem(context: SqlCompletionContext, columnsByTable: M
   };
 }
 
-function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, t?: SqlCompletionTranslations, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy"): SqlCompletionItem[] {
+function buildSelectAllColumnItems(
+  context: SqlCompletionContext,
+  columnsByTable: Map<string, SqlCompletionColumn[]>,
+  t?: SqlCompletionTranslations,
+  dialect?: SqlCompletionApplyDialect,
+  databaseType?: DatabaseType,
+  quoteIdentifiers?: boolean,
+  matchMode: SqlCompletionMatchMode = "fuzzy",
+): SqlCompletionItem[] {
   if (!context.selectListColumnContext || context.statementKind !== "select" || context.onStar || context.referencedTables.length === 0) {
     return [];
   }
@@ -7265,7 +7329,7 @@ function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable
     if (!selectAllColumnItemMatchesPrefix(label, ref, columns, context.prefix, matchMode)) continue;
 
     const qualifier = context.qualifier ? (completionBatchSelectionQualifier(context, dialect) ?? context.qualifier) : ref.alias || shouldQualify ? referencedTableQualifierApplySql(ref, dialect) : undefined;
-    const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType);
+    const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType, quoteIdentifiers);
     const countText = (t?.starExpansionColumns ?? "{count} columns").replace("{count}", String(columns.length));
     items.push({
       label,
@@ -7314,10 +7378,10 @@ function referencedTablesForSelectAllColumns(context: SqlCompletionContext): Sql
   return context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, qualifier, qualifierLower, qualifiedTarget));
 }
 
-function buildSelectAllColumnExpansion(columns: SqlCompletionColumn[], qualifier: string | undefined, qualifierAlreadyTyped: boolean, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType): string {
+function buildSelectAllColumnExpansion(columns: SqlCompletionColumn[], qualifier: string | undefined, qualifierAlreadyTyped: boolean, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean): string {
   return columns
     .map((column, index) => {
-      const columnName = quoteSelectStarColumnIdentifier(column.name, dialect, databaseType);
+      const columnName = quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, quoteIdentifiers);
       if (!qualifier || (qualifierAlreadyTyped && index === 0)) return columnName;
       return `${qualifier}.${columnName}`;
     })
@@ -7476,7 +7540,8 @@ function buildAliasItems(context: SqlCompletionContext, matchMode: SqlCompletion
   const items: SqlCompletionItem[] = [];
   const existingAliases = new Set(context.referencedTables.map((ref) => ref.alias?.toLowerCase()).filter((alias): alias is string => !!alias));
   const seen = new Set<string>(existingAliases);
-  for (const ref of context.referencedTables) {
+  const targets = context.joinContinuation === "table" ? context.referencedTables.slice(-1) : context.referencedTables;
+  for (const ref of targets) {
     if (ref.alias) continue;
     if (context.prefix && !matchesPrefix(ref.name, context.prefix, matchMode)) continue;
     const candidate = generateAlias(ref.name, seen);
@@ -7983,29 +8048,38 @@ function buildColumnInfo(column: SqlCompletionColumn): string | undefined {
   return [title, ...details].join("\n");
 }
 
-function buildJoinConditionItems(
-  context: SqlCompletionContext,
-  columnsByTable: Map<string, SqlCompletionColumn[]>,
-  foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
-  dialect?: SqlCompletionApplyDialect,
-  keywordCase?: SqlKeywordCase,
-  currentSchema?: string,
-  matchMode: SqlCompletionMatchMode = "fuzzy",
-): SqlCompletionItem[] {
+// Key-based predicates outrank unfiltered ID columns (2501 + type priority),
+// while catalog foreign keys (3200+) remain ahead of inferred relationships.
+const JOIN_SHARED_KEY_BOOST = 2700;
+const JOIN_NAMED_KEY_BOOST = 2800;
+
+function buildJoinConditionItems(context: SqlCompletionContext, columnsByTable: Map<string, SqlCompletionColumn[]>, input: SqlCompletionProviderInput, dialect?: SqlCompletionApplyDialect): SqlCompletionItem[] {
+  const { foreignKeysByTable, keywordCase, currentSchema, completionMatchMode: matchMode = "fuzzy" } = input;
   const refs = context.referencedTables;
   if (refs.length < 2) return [];
 
-  const latest = refs[refs.length - 1];
+  let latest = refs[refs.length - 1]!;
   const previousRefs = refs.slice(0, -1);
   const items: SqlCompletionItem[] = [];
-
+  const prefix = context.joinContinuation === "on" ? "" : context.prefix;
+  let alias = "";
+  if (context.joinContinuation === "table" && !latest.alias && input.autoAliasTables && supportsTableAliases(input.databaseType)) {
+    const used = new Set(previousRefs.map((ref) => (ref.alias || ref.name).toLowerCase()));
+    const preferred = normalizePreferredTableAlias(input.preferredTableAlias) || normalizePreferredTableAlias(latest.name[0]?.toLowerCase());
+    alias = generateTableCompletionAlias(latest.name, used, preferred);
+    latest = { ...latest, alias, aliasSql: alias };
+  }
+  const latestColumns = columnsForReferencedTable(latest, columnsByTable, currentSchema);
   for (const previous of previousRefs) {
     const previousColumns = columnsForReferencedTable(previous, columnsByTable, currentSchema);
-    const latestColumns = columnsForReferencedTable(latest, columnsByTable, currentSchema);
-    items.push(...buildForeignKeyJoinConditionItemsForPair(previous, latest, foreignKeysByTable, context.prefix, dialect, keywordCase, currentSchema, matchMode), ...buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, context.prefix, dialect, keywordCase, matchMode));
+    const foreignKeys = buildForeignKeyJoinConditionItemsForPair(previous, latest, foreignKeysByTable, prefix, dialect, keywordCase, currentSchema, matchMode);
+    const inferred = buildJoinConditionItemsForPair(previous, previousColumns, latest, latestColumns, prefix, dialect, keywordCase, matchMode);
+    items.push(...foreignKeys, ...(foreignKeys.length ? inferred.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST) : inferred));
   }
 
-  return items;
+  if (!context.joinContinuation || context.joinContinuation === "condition") return items;
+  const lead = (alias ? alias + " " : "") + applySqlKeywordCase("ON", keywordCase) + " ";
+  return items.filter((item) => item.boost >= JOIN_SHARED_KEY_BOOST).map((item) => ({ ...item, label: lead + item.label, apply: lead + item.apply }));
 }
 
 type CompletionCacheTableReference = { name: string; schema?: string | null; nameQuoted?: boolean; schemaQuoted?: boolean };
@@ -8219,16 +8293,16 @@ function buildJoinConditionItemsForPair(
   const rightId = rightByName.get("id")?.[0];
 
   // Pattern 1: a.id = b.{singular_a}_id  (e.g., users.id = orders.user_id)
-  addPair(leftId, rightByName.get(`${leftTableKey}_id`)?.[0], 2300);
+  addPair(leftId, rightByName.get(`${leftTableKey}_id`)?.[0], JOIN_NAMED_KEY_BOOST);
   // Pattern 2: a.{singular_b}_id = b.id  (e.g., orders.user_id = users.id)
-  addPair(leftByName.get(`${rightTableKey}_id`)?.[0], rightId, 2300);
+  addPair(leftByName.get(`${rightTableKey}_id`)?.[0], rightId, JOIN_NAMED_KEY_BOOST);
 
   // Pattern 3/4: same-name columns, with FK-looking names above generic shared columns.
   for (const [name, leftMatches] of leftByName.entries()) {
     if (name === "id") continue;
     const rightMatches = rightByName.get(name);
     if (!rightMatches?.length) continue;
-    addPair(leftMatches[0], rightMatches[0], name.endsWith("_id") ? 2000 : 1700);
+    addPair(leftMatches[0], rightMatches[0], name.endsWith("_id") ? JOIN_SHARED_KEY_BOOST : 1700);
   }
 
   // Pattern 5: parent_id -> id (self-referencing / hierarchical)
@@ -8244,15 +8318,16 @@ function buildJoinConditionItemsForPair(
   }
 
   // Pattern 7: Generic FK column -> id when table names do not reveal the relationship.
-  for (const leftColumn of leftColumns) {
-    const leftName = leftColumn.name.toLowerCase();
-    if (leftName !== "id" && leftName.endsWith("_id")) addPair(leftColumn, rightId, 1650);
+  if (!items.some((item) => item.boost >= JOIN_SHARED_KEY_BOOST)) {
+    for (const leftColumn of leftColumns) {
+      const leftName = leftColumn.name.toLowerCase();
+      if (leftName !== "id" && leftName.endsWith("_id")) addPair(leftColumn, rightId, 1650);
+    }
+    for (const rightColumn of rightColumns) {
+      const rightName = rightColumn.name.toLowerCase();
+      if (rightName !== "id" && rightName.endsWith("_id")) addPair(leftId, rightColumn, 1650);
+    }
   }
-  for (const rightColumn of rightColumns) {
-    const rightName = rightColumn.name.toLowerCase();
-    if (rightName !== "id" && rightName.endsWith("_id")) addPair(leftId, rightColumn, 1650);
-  }
-
   items.push(...buildCompositeHeuristicJoinConditionItems(left, leftColumns, right, leftByName, rightByName, prefix, dialect, keywordCase, matchMode));
 
   return items;
@@ -8299,7 +8374,7 @@ function buildCompositeHeuristicJoinConditionItems(
     .map((leftColumn) => {
       const name = leftColumn.name.toLowerCase();
       const rightColumn = rightByName.get(name)?.[0];
-      if (!rightColumn || !isLikelyScopeColumnName(name) || !areJoinColumnTypesCompatible(leftColumn, rightColumn)) {
+      if (!rightColumn || candidates.some((candidate) => candidate.childFk.name.toLowerCase() === name) || !isLikelyScopeColumnName(name) || !areJoinColumnTypesCompatible(leftColumn, rightColumn)) {
         return null;
       }
       return { leftColumn, rightColumn };
@@ -8329,7 +8404,7 @@ function buildCompositeHeuristicJoinConditionItems(
       type: "snippet",
       detail: "Likely composite JOIN condition",
       apply: parts.map((part) => part.apply).join(joiner),
-      boost: 2400 + parts.length,
+      boost: 2900 + parts.length,
     });
   }
 
@@ -8407,7 +8482,7 @@ export function buildSnippetItemsForTest(prefix: string, snippets: SqlSnippet[],
 /** Match scores at or above this are prefix-tier or better; pinyin substring and subsequence matches stay below it (see computeMatchScore). */
 const SNIPPET_BASE_BOOST_MIN_MATCH_SCORE = 1900;
 
-function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy", singleLine = false): SqlCompletionItem[] {
+export function buildSnippetItems(prefix: string, snippets: SqlSnippet[], keywordCase?: SqlKeywordCase, databaseType?: DatabaseType, matchMode: SqlCompletionMatchMode = "fuzzy", singleLine = false): SqlCompletionItem[] {
   if (!prefix) return [];
   return snippets
     .filter((snippet) => {
@@ -8458,10 +8533,12 @@ function activeFunctionSignatures(databaseType?: DatabaseType, driverProfile?: s
 }
 
 const DORIS_FUNCTION_DESCRIPTIONS = new Map(DORIS_FUNCTION_DOCS);
+const STARROCKS_FUNCTION_DESCRIPTIONS = new Map([...DORIS_FUNCTION_DOCS, ...STARROCKS_FUNCTION_DOCS]);
 const EMPTY_FUNCTION_DESCRIPTIONS = new Map<string, string>();
 
 function activeFunctionDescriptions(databaseType?: DatabaseType): Map<string, string> {
-  return databaseType === "doris" || databaseType === "starrocks" ? DORIS_FUNCTION_DESCRIPTIONS : EMPTY_FUNCTION_DESCRIPTIONS;
+  if (databaseType === "starrocks") return STARROCKS_FUNCTION_DESCRIPTIONS;
+  return databaseType === "doris" ? DORIS_FUNCTION_DESCRIPTIONS : EMPTY_FUNCTION_DESCRIPTIONS;
 }
 
 function formatFunctionSignatureApply(definition: ClickHouseFunctionDefinition, omitOpeningParen: boolean, includeParams = true): string {

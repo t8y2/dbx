@@ -1265,7 +1265,7 @@ async fn connection_database_type(state: &AppState, connection_id: &str) -> Resu
         .read()
         .await
         .get(connection_id)
-        .map(|config| config.db_type)
+        .map(super::table_read_dialect)
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))
 }
 
@@ -3858,13 +3858,28 @@ mod tests {
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!(1)], &[3]), None);
     }
 
-    #[test]
-    fn tdengine_comparison_counts_use_the_selected_database() {
-        let schema = compare_table_schema(DatabaseType::Tdengine, "metrics", String::new());
-        assert_eq!(
-            build_count_table_sql(Some(DatabaseType::Tdengine), Some(&schema), "meters"),
-            "SELECT COUNT(*) AS row_count FROM `metrics`.`meters`"
-        );
+    #[tokio::test]
+    async fn tdengine_jdbc_comparison_uses_the_selected_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("state.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "jdbc", "driver_profile": "tdengine",
+            "host": "localhost", "port": 6041, "username": "", "password": "", "database": ""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let dialect = connection_database_type(&state, "compare").await.unwrap();
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        ensure_data_compare_supported(dialect, "source").unwrap();
+        let schema = compare_table_schema(dialect, "metrics", String::new());
+        for sql in [
+            build_count_table_sql(Some(dialect), Some(&schema), "meters"),
+            build_data_compare_select_sql(dialect, &schema, "meters", &[], &[], 20, 0),
+            build_sampling_select_sql(dialect, &schema, "meters", &[], &[], &SamplingStrategy::Hybrid, 20),
+        ] {
+            assert!(sql.contains("FROM `metrics`.`meters`"), "{sql}");
+        }
         assert_eq!(compare_table_schema(DatabaseType::Postgres, "metrics", "public".into()), "public");
     }
 

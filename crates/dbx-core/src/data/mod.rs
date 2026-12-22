@@ -22,7 +22,7 @@ pub mod transfer;
 pub mod transfer_rebuild;
 pub mod transfer_runner;
 
-/// CSV and sample queries can be built without the desktop's effective JDBC dialect.
+/// Backend table reads can run without the desktop's effective JDBC dialect.
 pub(crate) fn table_read_dialect(
     config: &crate::models::connection::ConnectionConfig,
 ) -> crate::models::connection::DatabaseType {

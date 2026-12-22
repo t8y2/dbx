@@ -289,21 +289,23 @@ export function fitCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWi
   return result;
 }
 
-export function canvasDataGridActionReservedWidth(canQuickDownload: boolean, canNavigateForeignKey = false, showCellDetail = true, canOpenExternalUrl = false): number {
-  const overlayWidth = canvasDataGridActionOverlayWidth(canQuickDownload, canNavigateForeignKey, showCellDetail, canOpenExternalUrl);
+export function canvasDataGridActionReservedWidth(canQuickDownload: boolean, canNavigateForeignKey = false, showCellDetail = true, canOpenExternalUrl = false, canNavigateReferencingRows = false): number {
+  const overlayWidth = canvasDataGridActionOverlayWidth(canQuickDownload, canNavigateForeignKey, showCellDetail, canOpenExternalUrl, canNavigateReferencingRows);
   return overlayWidth > 0 ? overlayWidth + 6 : 0;
 }
 
 /** 悬浮按钮组宽度：每个已启用按钮 20px + 2px 间距。 */
-export function canvasDataGridActionOverlayWidth(canQuickDownload: boolean, canNavigateForeignKey = false, showCellDetail = true, canOpenExternalUrl = false): number {
-  return (showCellDetail ? 22 : 0) + (canQuickDownload ? 22 : 0) + (canNavigateForeignKey ? 22 : 0) + (canOpenExternalUrl ? 22 : 0);
+export function canvasDataGridActionOverlayWidth(canQuickDownload: boolean, canNavigateForeignKey = false, showCellDetail = true, canOpenExternalUrl = false, canNavigateReferencingRows = false): number {
+  return (showCellDetail ? 22 : 0) + (canQuickDownload ? 22 : 0) + (canNavigateForeignKey ? 22 : 0) + (canOpenExternalUrl ? 22 : 0) + (canNavigateReferencingRows ? 22 : 0);
 }
 
 export function resolveCanvasCellTextLayout(options: { drawX: number; colWidth: number; dpr: number; isRightAlign: boolean; reservedWidth?: number }): { textAnchorX: number; maxWidth: number } {
   const reservedWidth = options.isRightAlign ? Math.max(0, options.reservedWidth ?? 0) : 0;
+  // Keep short IDs readable when multiple hover buttons share a narrow column.
+  const padding = reservedWidth > canvasDataGridActionReservedWidth(false) ? 4 : 12;
   return {
-    textAnchorX: alignCanvasPixel(options.isRightAlign ? options.drawX + options.colWidth - 12 - reservedWidth : options.drawX + 12, options.dpr),
-    maxWidth: Math.max(0, options.colWidth - 24 - reservedWidth),
+    textAnchorX: alignCanvasPixel(options.isRightAlign ? options.drawX + options.colWidth - padding - reservedWidth : options.drawX + padding, options.dpr),
+    maxWidth: Math.max(0, options.colWidth - 2 * padding - reservedWidth),
   };
 }
 

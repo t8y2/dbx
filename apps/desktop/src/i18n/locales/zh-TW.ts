@@ -3681,6 +3681,8 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "全文索引：用於加速文字內容的全文檢索",
     columnSpatialIndexHint: "空間索引：用於加速幾何與地理空間資料的查詢",
     tableInfoForeignKeys: "外鍵",
+    referencingRows: "參照此列的記錄",
+    noReferencingKeys: "可用欄位沒有相符的傳入外鍵。",
     foreignKeyNavigate: "跳轉到 {table}",
     openUrl: "在瀏覽器中開啟 URL",
     tableInfoConstraints: "約束",

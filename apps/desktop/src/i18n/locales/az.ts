@@ -2900,6 +2900,8 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Tam mətn indeksi: mətn məzmununda tam mətn axtarışını sürətləndirir",
     columnSpatialIndexHint: "Məkan indeksi: həndəsi və coğrafi məkan məlumatları üzrə sorğuları sürətləndirir",
     tableInfoForeignKeys: "Xarici açarlar",
+    referencingRows: "İstinad edən sətirlər",
+    noReferencingKeys: "Mövcud sütunlara uyğun gələn xarici açar yoxdur.",
     foreignKeyNavigate: "{table} cədvəlinə keç",
     openUrl: "URL-i brauzerdə aç",
     tableInfoConstraints: "Məhdudiyyətlər",

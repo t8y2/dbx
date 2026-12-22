@@ -2893,6 +2893,8 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Tam metin dizini: metin içeriğinde tam metin aramalarını hızlandırır",
     columnSpatialIndexHint: "Uzamsal dizin: geometrik ve coğrafi uzamsal verilerde sorguları hızlandırır",
     tableInfoForeignKeys: "Yabancı Anahtarlar",
+    referencingRows: "Başvuran satırlar",
+    noReferencingKeys: "Kullanılabilir sütunlarla eşleşen gelen yabancı anahtar yok.",
     foreignKeyNavigate: "{table} tablosuna git",
     openUrl: "URL'yi tarayıcıda aç",
     tableInfoConstraints: "Kısıtlar",

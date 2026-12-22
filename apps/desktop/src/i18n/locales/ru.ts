@@ -3941,6 +3941,8 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Полнотекстовый индекс: ускоряет полнотекстовый поиск по текстовому содержимому",
     columnSpatialIndexHint: "Пространственный индекс: ускоряет запросы по геометрическим и географическим данным",
     tableInfoForeignKeys: "Внешние ключи",
+    referencingRows: "Ссылающиеся строки",
+    noReferencingKeys: "Для доступных столбцов нет входящих внешних ключей.",
     foreignKeyNavigate: "Перейти к {table}",
     openUrl: "Открыть URL в браузере",
     tableInfoConstraints: "Ограничения",

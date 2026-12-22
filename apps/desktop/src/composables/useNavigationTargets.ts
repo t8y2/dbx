@@ -196,7 +196,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       });
       firstExecuteStarted = true;
       if (targetTab) {
-        if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
+        if (whereInput) targetTab.whereInput = whereInput;
         targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
       }
       await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 } });
@@ -306,7 +306,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"
     const cancelCountBeforeExecute = queryStore.tabs.find((tab) => tab.id === tabId)?.cancelRequestCount ?? 0;
     if (targetTab) {
-      if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
+      if (whereInput) targetTab.whereInput = whereInput;
       targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
     }
     await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 }, ...(firstPage ? { tablePreviewMetadata: firstPage } : {}) });

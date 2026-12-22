@@ -3201,6 +3201,8 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "Indeks teks lengkap: mempercepat pencarian teks lengkap pada konten teks",
     columnSpatialIndexHint: "Indeks spasial: mempercepat kueri pada data geometris dan geospasial",
     tableInfoForeignKeys: "Kunci Asing",
+    referencingRows: "Baris yang merujuk",
+    noReferencingKeys: "Tidak ada kunci asing masuk yang cocok dengan kolom yang tersedia.",
     foreignKeyNavigate: "Buka {table}",
     openUrl: "Buka URL di browser",
     tableInfoConstraints: "Constraint",

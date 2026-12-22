@@ -4331,6 +4331,8 @@ export default {
     columnFulltextIndexHint: "Full-text index: speeds up full-text searches on text content",
     columnSpatialIndexHint: "Spatial index: speeds up queries on geometric and geospatial data",
     tableInfoForeignKeys: "Foreign Keys",
+    referencingRows: "Referencing rows",
+    noReferencingKeys: "No incoming foreign keys match the available columns.",
     foreignKeyNavigate: "Go to {table}",
     openUrl: "Open URL in browser",
     tableInfoConstraints: "Constraints",

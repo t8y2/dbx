@@ -156,6 +156,10 @@ The grid supports individual cells, rectangular ranges, full rows, and multiple 
 
 When DBX can resolve a foreign-key relationship, a cell can navigate to the referenced record. This depends on metadata and target-connection permissions.
 
+In PostgreSQL, hover over a key cell and click **↙** to open the rows that reference its value in a new tab. If several foreign keys reference the cell, choose one from the list. You can also right-click the cell and choose **Referencing rows** to search by table, column, or constraint.
+
+Select multiple cells in the same column to follow several values together. For composite keys, include all key columns in the result. Rows with a missing key value are skipped.
+
 ## Export
 
 | Format | Best for |

@@ -3800,6 +3800,8 @@ export default withEnglishFallback({
     columnFulltextIndexHint: "전문 인덱스: 텍스트 콘텐츠의 전문 검색 속도를 높입니다",
     columnSpatialIndexHint: "공간 인덱스: 기하 및 지리 공간 데이터에 대한 쿼리 속도를 높입니다",
     tableInfoForeignKeys: "외래 키",
+    referencingRows: "참조하는 행",
+    noReferencingKeys: "사용 가능한 열을 참조하는 외래 키가 없습니다.",
     foreignKeyNavigate: "{table}(으)로 이동",
     openUrl: "브라우저에서 URL 열기",
     tableInfoConstraints: "제약 조건",

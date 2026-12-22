@@ -11544,6 +11544,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
     sidebarPreloadSqlServerLinkedServers: "Precarica server collegati di SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Se disattivato, quando si espande una connessione SQL Server si salta l'enumerazione dei server collegati e li si carica quando si espande il gruppo «Server collegati».",
+    sidebarActivationOverrides: "Imposta la modalità di apertura per tipo di nodo",
+    sidebarActivationScopeConnection: "Connessione",
+    sidebarActivationScopeDatabase: "Database e Schema",
+    sidebarActivationScopeTable: "Tabella",
+    sidebarActivationInherit: "Segui le impostazioni predefinite della barra laterale",
+    sidebarActivationTableOverrideUnavailable: "Disponibile dopo aver impostato «Azione doppio clic del nodo Tabella» come comportamento predefinito.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

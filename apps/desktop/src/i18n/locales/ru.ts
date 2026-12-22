@@ -13148,6 +13148,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
+    sidebarActivationOverrides: "Настроить способ открытия по типу узла",
+    sidebarActivationScopeConnection: "Подключение",
+    sidebarActivationScopeDatabase: "Базы данных и схемы",
+    sidebarActivationScopeTable: "Таблицы",
+    sidebarActivationInherit: "Наследовать настройки боковой панели по умолчанию",
+    sidebarActivationTableOverrideUnavailable: "Доступно после выбора значения по умолчанию для параметра «Действие двойного щелчка для узла таблицы».",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

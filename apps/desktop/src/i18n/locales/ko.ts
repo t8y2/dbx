@@ -11649,6 +11649,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
+    sidebarActivationOverrides: "노드 유형별 열기 방식 설정",
+    sidebarActivationScopeConnection: "연결",
+    sidebarActivationScopeDatabase: "데이터베이스 및 Schema",
+    sidebarActivationScopeTable: "테이블",
+    sidebarActivationInherit: "사이드바 기본 설정 따르기",
+    sidebarActivationTableOverrideUnavailable: "「테이블 노드 두 번 클릭 동작」을 기본 동작으로 설정하면 사용할 수 있습니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

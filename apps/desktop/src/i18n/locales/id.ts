@@ -10760,6 +10760,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
+    sidebarActivationOverrides: "Atur cara membuka berdasarkan jenis node",
+    sidebarActivationScopeConnection: "Koneksi",
+    sidebarActivationScopeDatabase: "Database dan Schema",
+    sidebarActivationScopeTable: "Tabel",
+    sidebarActivationInherit: "Ikuti pengaturan default sidebar",
+    sidebarActivationTableOverrideUnavailable: "Tersedia setelah \"Tindakan klik ganda node tabel\" diatur sebagai perilaku default.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

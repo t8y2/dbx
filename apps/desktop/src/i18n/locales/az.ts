@@ -9929,6 +9929,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
+    sidebarActivationOverrides: "Node növlərinə görə açılma üsulunu təyin et",
+    sidebarActivationScopeConnection: "Bağlantı",
+    sidebarActivationScopeDatabase: "Verilənlər bazası və Schema",
+    sidebarActivationScopeTable: "Cədvəl",
+    sidebarActivationInherit: "Yan panelin standart ayarlarına uyğunlaş",
+    sidebarActivationTableOverrideUnavailable: "“Cədvəl qovşağının iki dəfə klikləmə hərəkəti”ni standart davranış kimi təyin etdikdən sonra əlçatan olur.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

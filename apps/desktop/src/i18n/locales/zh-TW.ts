@@ -10639,6 +10639,12 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "非空（NOT NULL）欄",
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
+    sidebarActivationOverrides: "依節點類型設定開啟方式",
+    sidebarActivationScopeConnection: "連線",
+    sidebarActivationScopeDatabase: "資料庫和 Schema",
+    sidebarActivationScopeTable: "資料表",
+    sidebarActivationInherit: "跟隨側邊欄預設設定",
+    sidebarActivationTableOverrideUnavailable: "將「資料表節點雙擊動作」設為預設行為後即可使用。",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

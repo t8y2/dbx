@@ -10824,6 +10824,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
     sidebarPreloadSqlServerLinkedServers: "Wstępne wczytywanie serwerów połączonych SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
+    sidebarActivationOverrides: "Ustaw sposób otwierania według typu węzła",
+    sidebarActivationScopeConnection: "Połączenie",
+    sidebarActivationScopeDatabase: "Baza danych i schemat",
+    sidebarActivationScopeTable: "Tabela",
+    sidebarActivationInherit: "Dziedzicz domyślne ustawienia paska bocznego",
+    sidebarActivationTableOverrideUnavailable: "Dostępne po ustawieniu „Akcji dwukrotnego kliknięcia węzła tabeli” jako zachowania domyślnego.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

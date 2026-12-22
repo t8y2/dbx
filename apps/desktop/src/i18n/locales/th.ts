@@ -13506,6 +13506,12 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "จะไม่เพิ่มหมายเลขลำดับหรือคำต่อท้ายชื่อการเชื่อมต่อโดยอัตโนมัติ และคงชื่อเดิมไว้ (คำต่อท้ายแบบกำหนดเองที่ตั้งไว้ด้วยตนเองจะยังคงแสดงอยู่)",
     sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
     sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
+    sidebarActivationOverrides: "ตั้งค่าวิธีเปิดตามประเภทโหนด",
+    sidebarActivationScopeConnection: "การเชื่อมต่อ",
+    sidebarActivationScopeDatabase: "ฐานข้อมูลและ Schema",
+    sidebarActivationScopeTable: "ตาราง",
+    sidebarActivationInherit: "ใช้การตั้งค่าเริ่มต้นของแถบด้านข้าง",
+    sidebarActivationTableOverrideUnavailable: "ใช้งานได้หลังจากตั้งค่า \"การดำเนินการเมื่อดับเบิลคลิกโหนดตาราง\" เป็นค่าเริ่มต้นแล้ว",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

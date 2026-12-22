@@ -101,7 +101,7 @@ pub struct QueryResultExportRequest {
     pub csv_without_bom: bool,
     /// CSV 里 NULL 写成什么。默认 `\N`；空字符串表示关闭该字面量，
     /// 退回「NULL 写成空字段」的旧行为（此时 NULL 与空字符串在文件里无法区分）。
-    #[serde(default = "dbx_formats::csv_export::default_csv_null_literal")]
+    #[serde(default = "dbx_formats::csv_export::default_query_result_csv_null_literal")]
     pub null_literal: String,
     #[serde(default)]
     pub include_sql_sheet: bool,

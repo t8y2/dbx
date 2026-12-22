@@ -32,7 +32,8 @@ export function formatSidebarDdlTemplateForDisplay(
   quoteIdentifiers: boolean,
   textPreferences: { includeDdlStorage: boolean; compactDdlSql: boolean },
   catalog?: string,
+  quoteFoldingDialect: SqlFormatDialect = dialect,
 ): string {
   const unqualified = applyDdlDatabaseQualifier(sql, dialect, databaseType, includeDatabaseName, database, catalog);
-  return applyDdlTextPreferences(quoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, dialect), databaseType, textPreferences);
+  return applyDdlTextPreferences(quoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, quoteFoldingDialect), databaseType, textPreferences);
 }

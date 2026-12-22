@@ -1,5 +1,5 @@
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
-import { connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+import { connectionObjectTreeNodeSchema, connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { ActiveTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
@@ -23,14 +23,19 @@ export interface QueryTableCandidateAtPositionInput {
   position: number;
 }
 
-export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "edit-view" | "view-source" | "view-ddl";
+export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "import-data" | "edit-view" | "view-source" | "view-ddl";
 
 export type QueryContextObjectRoute =
   | { event: "viewTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "peekTableStructure"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "editTableStructure"; payload: [target: SqlObjectNavigationTarget] }
+  | { event: "importTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "openObjectSource"; payload: [target: SqlObjectNavigationTarget, initialEditing: boolean] }
   | { event: "viewTableDdl"; payload: [target: SqlObjectNavigationTarget] };
+
+export interface QueryContextObjectActionsOptions {
+  canImportData?: boolean;
+}
 
 export function extractQualifiedIdentifierPartsAt(sql: string, pos: number) {
   let parts = extractIdentifierPartsAt(sql, pos);
@@ -89,10 +94,12 @@ export function queryTableNavigationTargetAtSqlPosition(input: QueryTableCandida
   const candidate = queryTableCandidateAtSqlPosition(input);
   if (!candidate) return sqlObjectNavigationTarget(target);
 
+  // Preserve authoritative metadata casing when the resolved target already names the same schema.
+  const schema = target.schema && candidate.schema && sameIdentifier(target.schema, candidate.schema) ? target.schema : candidate.schema;
   return sqlObjectNavigationTarget({
     ...target,
     database: candidate.database,
-    schema: candidate.schema,
+    schema,
   });
 }
 
@@ -125,12 +132,15 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
   });
 }
 
-export function queryContextObjectActions(type?: SqlObjectNavigationType): QueryContextObjectAction[] {
+export function queryContextObjectActions(type?: SqlObjectNavigationType, options?: QueryContextObjectActionsOptions): QueryContextObjectAction[] {
   if (type === "view" || type === "materialized_view") {
     return ["view-data", "peek-table-structure", "edit-view", "view-source", "view-ddl"];
   }
-  // Unknown metadata preserves the historical table actions instead of disabling existing entry points.
-  return ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"];
+  // Unknown metadata preserves the historical table actions so cold caches still expose entry points;
+  // Data Import shares that menu entry for table and uncached candidates, then verifies the target against
+  // live connection metadata when invoked before opening the write wizard.
+  const canOfferImport = (type === undefined || type === "table") && Boolean(options?.canImportData);
+  return ["view-data", "peek-table-structure", "edit-table-structure", ...(canOfferImport ? (["import-data"] as const) : []), "view-ddl"];
 }
 
 export function queryContextObjectRoute(action: QueryContextObjectAction, target: SqlObjectNavigationTarget): QueryContextObjectRoute {
@@ -141,6 +151,8 @@ export function queryContextObjectRoute(action: QueryContextObjectAction, target
       return { event: "peekTableStructure", payload: [target] };
     case "edit-table-structure":
       return { event: "editTableStructure", payload: [target] };
+    case "import-data":
+      return { event: "importTableData", payload: [target] };
     case "edit-view":
       return { event: "openObjectSource", payload: [target, true] };
     case "view-source":
@@ -234,12 +246,17 @@ export function resolveConnectionRootLocateSchema(nodes: readonly TreeNode[], co
   return candidateSchema || "";
 }
 
-/**
- * Aligns a locate candidate's `database` and `schema` fields with how the sidebar tree
- * indexes connection-root-schema engines so loaded lookups and lazy expansion hit the schema node.
- */
+export function sidebarLocateSchema(connection: JdbcDialectConnection | undefined, database: string, schema?: string): string | undefined {
+  // Some drivers report the database name in the schema field even on a flat tree.
+  return schema && sameIdentifier(schema, database) ? connectionObjectTreeNodeSchema(connection, database, schema) : schema;
+}
+
+/** Align locate candidates with the sidebar tree's namespace model. */
 export function normalizeLocateCandidate(candidate: QueryCursorTableCandidate, nodes: readonly TreeNode[], connection?: JdbcDialectConnection & { username?: string }): QueryCursorTableCandidate {
-  if (!connectionUsesConnectionRootSchemaMode(connection)) return candidate;
+  if (!connectionUsesConnectionRootSchemaMode(connection)) {
+    const schema = sidebarLocateSchema(connection, candidate.database, candidate.schema);
+    return schema === candidate.schema ? candidate : { ...candidate, schema };
+  }
   if (candidate.schema) {
     return { ...candidate, database: candidate.schema };
   }

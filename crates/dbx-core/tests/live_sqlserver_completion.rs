@@ -1039,6 +1039,7 @@ async fn live_sqlserver_table_structure_default_changes_drop_existing_constraint
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
         primary_key_change: None,
@@ -1338,6 +1339,7 @@ async fn live_sqlserver_sql_file_import_executes_go_batches() {
         skip_relational_constraints: false,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
     let done_seen = AtomicBool::new(false);
@@ -1440,6 +1442,8 @@ async fn live_sqlserver_transfer_table_skips_rowversion_insert_column() {
         target_table_name_case: dbx_core::transfer::TransferTableNameCase::Upper,
         target_column_name_case: dbx_core::transfer::TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: dbx_core::transfer::TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };

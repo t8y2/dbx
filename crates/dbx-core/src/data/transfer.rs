@@ -2,10 +2,11 @@ pub use dbx_sql::value_literals::quote_string_literal;
 pub use dbx_sql::value_literals::{
     format_ch_array_element, format_ch_array_sql_literal, format_pg_array_element, format_pg_array_sql_literal,
     format_postgres_vector_element, format_postgres_vector_sql_literal, is_postgres_vector_type,
-    quote_postgres_string_literal,
+    quote_postgres_string_literal, recover_string_literal,
 };
 
 use dbx_sql::postgres_index_key::decorate_postgres_index_key;
+use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -19,11 +20,22 @@ use futures::{SinkExt, StreamExt};
 mod rebuild_tests;
 
 #[cfg(test)]
+#[path = "transfer/foreign_key_checks_tests.rs"]
+mod foreign_key_checks_tests;
+
+#[cfg(test)]
 #[path = "transfer/iris_tests.rs"]
 mod iris_tests;
 
 mod db2;
 mod ddl_plan;
+mod mysql_batch;
+mod mysql_binary;
+use mysql_remote_read::CompressedSession;
+mod mysql_load;
+mod mysql_local_copy;
+mod mysql_remote_read;
+mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -37,7 +49,7 @@ use crate::connection::{config_for_pool_key, AppState, PoolKind};
 use crate::db;
 use crate::db::agent_driver::AgentTableReadStartParams;
 use crate::db::mongo_driver::MongoDocumentResult;
-use crate::models::connection::{ConnectionConfig, DatabaseType};
+use crate::models::connection::{ConnectionConfig, DatabaseType, HttpTunnelProtocol, TransportLayerConfig};
 use crate::object_source_sql::{
     build_executable_object_source_statements, build_mysql_routine_replacement_statements, EditableObjectSourceSqlInput,
 };
@@ -53,7 +65,7 @@ use crate::sql_dialect::type_rewrite::{
 };
 use crate::sql_dialect::{
     build_iris_table_select_sql, normalize_len_params, qualified_transfer_table, quote_transfer_identifier,
-    transfer_column_identifier,
+    sqlserver_select_top_clause, transfer_column_identifier,
 };
 
 static CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
@@ -62,14 +74,46 @@ pub const MAX_TRANSFER_OPERATION_TIMEOUT_SECS: u64 = 3600;
 
 tokio::task_local! {
     static TRANSFER_OPERATION_TIMEOUT_SECS: Option<u64>;
-    static MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
+    static TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
 }
+
+const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES: &[&str] =
+    &["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"];
 
 pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
     target_pool_key: Option<String>,
     future: impl std::future::Future<Output = T>,
 ) -> T {
-    MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+    TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+}
+
+pub(super) fn target_foreign_key_checks_disabled_for_pool(pool_key: &str) -> bool {
+    TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+        .try_with(|target_key| target_key.as_deref() == Some(pool_key))
+        .unwrap_or(false)
+}
+
+/// Returns whether a transfer target supports temporarily disabling session-scoped
+/// foreign key checks with guaranteed restoration on the pinned connection.
+pub fn supports_transfer_target_foreign_key_checks(config: &ConnectionConfig) -> bool {
+    match config.db_type {
+        DatabaseType::Mysql => {
+            let profile_supported = config.driver_profile.as_deref().is_none_or(|profile| {
+                let normalized = profile.trim().to_ascii_lowercase();
+                normalized.is_empty() || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.contains(&normalized.as_str())
+            });
+            let stateless_http_tunnel = config.effective_transport_layers().iter().any(|layer| {
+                matches!(
+                    layer,
+                    TransportLayerConfig::HttpTunnel(tunnel)
+                        if matches!(tunnel.protocol, HttpTunnelProtocol::NavicatMysql | HttpTunnelProtocol::SqlyogMysql)
+                )
+            });
+            profile_supported && !stateless_http_tunnel
+        }
+        DatabaseType::Sqlite => !config.has_effective_transport_layers(),
+        _ => false,
+    }
 }
 
 pub async fn validate_transfer_target_foreign_key_checks(
@@ -82,17 +126,16 @@ pub async fn validate_transfer_target_foreign_key_checks(
     }
     let configs = state.configs.read().await;
     if request.content == TransferContent::StructureOnly
+        || request.transaction_per_table
+        || request.mode == TransferMode::SkipDuplicates
         || request.tables.is_empty()
         || request.drop_target_before_create
-        || !configs.get(&request.target_connection_id).is_some_and(|config| {
-            config.db_type == DatabaseType::Mysql
-                && config
-                    .driver_profile
-                    .as_deref()
-                    .is_none_or(|profile| profile.trim().is_empty() || profile.trim().eq_ignore_ascii_case("mysql"))
-        })
+        || !configs.get(&request.target_connection_id).is_some_and(supports_transfer_target_foreign_key_checks)
     {
-        return Err("Skipping foreign key checks requires a native MySQL target and a transfer with data without rebuilding tables".into());
+        return Err(
+            "Skipping foreign key checks requires a supported MySQL-compatible or local SQLite target and a transfer with data without rebuilding tables"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -180,11 +223,12 @@ fn ensure_transfer_columns_supported(
     }
     Ok(())
 }
-// An inline FK constraint *definition line*: an optional `CONSTRAINT <name>`
-// prefix followed by `FOREIGN KEY (`. Anchored to the line start so column
-// definitions whose COMMENT/DEFAULT strings mention "foreign key" never match.
+// An inline FK constraint item inside `CREATE TABLE (...)`: an optional
+// `CONSTRAINT <name>` prefix followed by `FOREIGN KEY (`. Anchored to the
+// item start so column definitions whose COMMENT/DEFAULT strings mention
+// "foreign key" never match.
 static INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r#"(?i)^\s*(?:CONSTRAINT\s+(?:`[^`]*`|"[^"]*"|\S+)\s+)?FOREIGN\s+KEY\s*\("#)
+    Regex::new(r#"(?i)^\s*(?:CONSTRAINT\s+(?:`(?:[^`]|``)*`|"(?:[^"]|"")*"|\S+)\s+)?FOREIGN\s+KEY\s*\("#)
         .expect("valid inline foreign key constraint line regex")
 });
 
@@ -219,7 +263,7 @@ impl SqlBatchLimits {
         let max_rows = requested_max_rows.max(1).min(match db_type {
             DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
             DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-            DatabaseType::Iris => 1,
+            DatabaseType::Iris | DatabaseType::Oscar => 1,
             DatabaseType::Transwarp => 100,
             _ => usize::MAX,
         });
@@ -243,6 +287,7 @@ pub enum TransferMode {
     Append,
     Overwrite,
     Upsert,
+    SkipDuplicates,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -391,8 +436,16 @@ pub struct TransferRequest {
     pub target_column_name_case: TransferColumnNameCase,
     #[serde(default = "default_quote_target_column_names")]
     pub quote_target_column_names: bool,
+    /// When true, omit `NOT NULL` constraints on non-primary-key columns when creating target
+    /// tables on cross-dialect transfers so empty strings (`''`) treated as `NULL` by dialects
+    /// like Oracle can be inserted. Same-dialect transfers keep native DDL reuse unchanged.
+    #[serde(default)]
+    pub strip_not_null: bool,
+    #[serde(default)]
+    pub transaction_per_table: bool,
     #[serde(default)]
     pub ownership_policy: TransferOwnershipPolicy,
+    /// 0 selects a batch size automatically. A positive value is an explicit row count.
     pub batch_size: usize,
     /// Optional per-table source filter for this transfer.
     ///
@@ -1236,6 +1289,23 @@ pub fn validate_transfer_database_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
 ) -> Result<(), String> {
+    if request.transaction_per_table
+        && (*target_db_type != DatabaseType::Mysql
+            || request.mode != TransferMode::Append
+            || !should_copy_data(&request.content)
+            || request.drop_target_before_create
+            || request.target_schema != request.target_database
+            || request.target_catalog.is_some())
+    {
+        return Err("Per-table transactions require MySQL append mode without rebuilding tables".into());
+    }
+    if request.mode == TransferMode::SkipDuplicates
+        && (*target_db_type != DatabaseType::Mysql
+            || request.drop_target_before_create
+            || !should_copy_data(&request.content))
+    {
+        return Err("Skipping duplicate keys requires a MySQL data transfer without rebuilding tables".into());
+    }
     if request.has_package_selection()
         && !(matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
             && request.oracle_packages.is_none())
@@ -2162,14 +2232,24 @@ pub(crate) fn normalize_integer_literal(
         _ => None,
     }?;
 
-    // Excel numeric cells arrive as f64; normalize only an explicit zero fraction so real decimals,
-    // scientific notation, and values outside the target integer range stay untouched.
+    // Excel numeric cells arrive as f64. Only collapse a fractional part if it is all
+    // zeroes; keep scientific notation and out-of-range values untouched.
     if value.bytes().any(|byte| matches!(byte, b'e' | b'E')) {
         return None;
     }
-    let (integer, fraction) = value.split_once('.')?;
-    if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
-        return None;
+    let (integer, fraction) = match value.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        // SQL Server stringifies integers above JS' safe range (safe_i64_to_json), and a
+        // multi-row VALUES list unifies each column to the highest-precedence literal type:
+        // int outranks nvarchar, so a bare `89` beside `N'2128...'` makes SQL Server convert
+        // the big value to int and fail with error 248. Keep such values as numeric literals.
+        None if *db_type == DatabaseType::SqlServer => (value, None),
+        None => return None,
+    };
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
     }
     let digits = integer.strip_prefix('-').or_else(|| integer.strip_prefix('+')).unwrap_or(integer);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2474,14 +2554,32 @@ fn resolve_transfer_target_column_names_or(
         .iter()
         .zip(fallbacks)
         .map(|(name, fallback)| {
-            target_columns
-                .iter()
-                .find(|column| column.name == *name)
-                .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+            transfer_target_column(target_columns, name)
                 .map(|column| column.name.clone())
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect()
+}
+
+fn transfer_target_column<'a>(target_columns: &'a [db::ColumnInfo], name: &str) -> Option<&'a db::ColumnInfo> {
+    target_columns
+        .iter()
+        .find(|column| column.name == name)
+        .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+}
+
+// A source type (for example SQLite INTEGER) does not establish the bounds or the
+// literal syntax of the SQL Server destination. Match in write order, not table order.
+fn apply_sqlserver_write_types(
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    target_columns: &[db::ColumnInfo],
+) {
+    for (name, data_type) in write_names.iter().zip(write_types) {
+        if let Some(target) = transfer_target_column(target_columns, name) {
+            *data_type = Some(target.data_type.clone());
+        }
+    }
 }
 
 fn missing_transfer_target_columns(
@@ -2879,6 +2977,55 @@ fn mysql_zero_date_tolerant_write_sql(sql: &str) -> Option<String> {
     ))
 }
 
+// One ordinary INSERT per row keeps strict-mode failures visible. Never replay a failed
+// multi-row write or turn other errors into warnings with INSERT IGNORE.
+async fn insert_unless_duplicate(conn: &mut mysql_async::Conn, sql: &str) -> Result<bool, String> {
+    use mysql_async::prelude::Queryable;
+    match conn.query_drop(sql).await {
+        Ok(()) => Ok(true),
+        Err(mysql_async::Error::Server(error)) if error.code == 1062 && error.state == "23000" => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+async fn write_mysql_unique_rows(
+    state: &AppState,
+    pool_key: &str,
+    transfer_id: &str,
+    statements: &[String],
+    offset: u64,
+    table: &str,
+) -> Result<u64, String> {
+    let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, pool_key).await? else {
+        return Err("Skipping duplicate keys requires native MySQL".into());
+    };
+    if pool.is_stateless_http_tunnel() || target_foreign_key_checks_disabled_for_pool(pool_key) {
+        return Err("Skipping duplicate keys requires a persistent MySQL session with foreign key checks".into());
+    }
+    let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
+    let timeout = query_timeout_duration(seconds);
+    let mut conn = db::mysql::get_conn_with_timeout(&pool, pool.checkout_timeout()).await?;
+    let mut inserted = 0;
+    for (index, sql) in statements.iter().enumerate() {
+        if is_cancelled(transfer_id).await {
+            return Err("Cancelled".into());
+        }
+        crate::query::check_read_only_for_connection(state, pool_key, sql).await?;
+        let write = insert_unless_duplicate(&mut conn, sql);
+        let result = match timeout {
+            Some(limit) => {
+                tokio::time::timeout(limit, write).await.map_err(|_| "MySQL insert timed out".to_string())?
+            }
+            None => write.await,
+        };
+        let row = offset + index as u64 + 1;
+        if result.map_err(|error| format!("Insert failed for table '{table}' at row {row}: {error}"))? {
+            inserted += 1;
+        }
+    }
+    Ok(inserted)
+}
+
 async fn execute_transfer_write_statement(
     state: &AppState,
     target_pool_key: &str,
@@ -3172,6 +3319,7 @@ fn keeps_backslash_literal(target_db: &DatabaseType) -> bool {
         DatabaseType::Oracle
             | DatabaseType::OceanbaseOracle
             | DatabaseType::Dameng
+            | DatabaseType::Oscar
             | DatabaseType::Xugu
             | DatabaseType::Sqlite
             | DatabaseType::Rqlite
@@ -3257,8 +3405,10 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
     }
-    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
-        return trimmed.to_string();
+    // Quoted metadata: keep complete literals, recover the closing quote of a
+    // truncated one so the rendered statement never leaves a literal open.
+    if trimmed.starts_with('\'') {
+        return recover_string_literal(trimmed);
     }
     if is_mysql_numeric_base_type(data_type) && looks_like_numeric_literal(trimmed) {
         return trimmed.to_string();
@@ -4268,6 +4418,13 @@ pub fn escape_value(val: &serde_json::Value, db_type: &DatabaseType) -> String {
     escape_value_typed(val, db_type, None)
 }
 
+fn is_sqlserver_text_type(data_type: &str) -> bool {
+    let base = data_type.trim().split(['(', ' ']).next().unwrap_or_default();
+    ["char", "nchar", "varchar", "nvarchar", "text", "ntext", "sysname"]
+        .iter()
+        .any(|name| base.eq_ignore_ascii_case(name))
+}
+
 pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, column_type: Option<&str>) -> String {
     if *db_type == DatabaseType::H2
         && !val.is_null()
@@ -4278,6 +4435,18 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
     }
     match val {
         serde_json::Value::Null => "NULL".to_string(),
+        // SQL Server resolves a VALUES column's type before assigning it to the target.
+        // A bare 89 would force N'00123' to int even for a varchar destination.
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{n}'")
+        }
+        serde_json::Value::Bool(b)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{}'", u8::from(*b))
+        }
         serde_json::Value::Bool(b) => match db_type {
             DatabaseType::Mysql
             | DatabaseType::Sqlite
@@ -4516,8 +4685,8 @@ fn format_postgres_binary_sql_literal(
         return None;
     }
 
-    let hex = value.strip_prefix("0x").or_else(|| value.strip_prefix("0X"))?;
-    if hex.len() % 2 != 0 || !hex.as_bytes().iter().all(|byte| byte.is_ascii_hexdigit()) {
+    let hex = strip_postgres_bytea_hex_prefix(value)?;
+    if !is_postgres_bytea_hex_payload(hex) {
         return None;
     }
 
@@ -5435,6 +5604,7 @@ fn generate_create_table_ddl_with_column_quoting(
         table_comment,
         catalog,
         quote_target_column_names,
+        false,
     )
 }
 
@@ -5450,6 +5620,7 @@ fn generate_create_table_ddl_with_source_profile(
     table_comment: Option<&str>,
     catalog: Option<&str>,
     quote_target_column_names: bool,
+    strip_not_null: bool,
 ) -> String {
     let full_table = qualified_table(table, schema, target_db, catalog);
     // MySQL-compatible profiles can return SQL literals instead of raw string values.
@@ -5583,6 +5754,7 @@ fn generate_create_table_ddl_with_source_profile(
                         }
                     }
                     if !c.is_nullable
+                        && (!strip_not_null || c.is_primary_key)
                         && !matches!(
                             target_db,
                             DatabaseType::Hive
@@ -6366,7 +6538,8 @@ fn generate_upsert_typed_for_transfer(
 
 fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize {
     match (db_type, mode) {
-        (DatabaseType::Iris, _) => 1,
+        (_, TransferMode::SkipDuplicates) => 1,
+        (DatabaseType::Iris | DatabaseType::Oscar, _) => 1,
         (DatabaseType::SqlServer, TransferMode::Append | TransferMode::Overwrite) => MAX_SQLSERVER_INSERT_ROWS,
         (
             DatabaseType::Hive
@@ -6436,12 +6609,11 @@ fn mysql_collations_for_transfer_ddl_recovery(
     (!names.is_empty()).then_some(names)
 }
 
-fn can_reuse_source_table_ddl(
+pub(crate) fn is_same_ddl_dialect_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
     source_driver_profile: Option<&str>,
     target_driver_profile: Option<&str>,
-    preserves_target_table_name: bool,
 ) -> bool {
     if db::oceanbase_mysql::is_profile(source_db_type, source_driver_profile)
         && !db::oceanbase_mysql::is_profile(target_db_type, target_driver_profile)
@@ -6449,9 +6621,34 @@ fn can_reuse_source_table_ddl(
         return false;
     }
 
-    let same_dialect_pair = source_db_type == target_db_type
+    source_db_type == target_db_type
         || (is_mysql_family_target(source_db_type) && is_mysql_family_target(target_db_type))
-        || (is_postgres_family_target(source_db_type) && is_postgres_family_target(target_db_type));
+        || (is_postgres_family_target(source_db_type) && is_postgres_family_target(target_db_type))
+}
+
+/// Whether `TransferRequest.strip_not_null` applies to this transfer pair.
+///
+/// Restricting `strip_not_null` to cross-dialect table creation keeps same-dialect
+/// transfers on the lossless native DDL reuse path so generated columns, CHECK
+/// constraints, defaults, and table-level options are preserved verbatim.
+pub(crate) fn supports_transfer_strip_not_null(
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_driver_profile: Option<&str>,
+    target_driver_profile: Option<&str>,
+) -> bool {
+    !is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile)
+}
+
+fn can_reuse_source_table_ddl(
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_driver_profile: Option<&str>,
+    target_driver_profile: Option<&str>,
+    preserves_target_table_name: bool,
+) -> bool {
+    let same_dialect_pair =
+        is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile);
     // MySQL-family reuse rewrites the CREATE TABLE header to the target name, so a
     // case-converted table no longer falls into the lossy generated-DDL path (which
     // drops partitions, secondary indexes, and table options). Other dialects keep
@@ -7455,7 +7652,7 @@ pub(crate) fn generate_insert_typed_sql_batches_from_value_rows_with_options(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -7658,7 +7855,7 @@ fn generate_insert_sql_batches_from_value_rows(
     let max_rows = limits.max_rows.max(1).min(match db_type {
         DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-        DatabaseType::Iris => 1,
+        DatabaseType::Iris | DatabaseType::Oscar => 1,
         _ => usize::MAX,
     });
     let target_sql_bytes = limits.target_sql_bytes.max(1);
@@ -7785,7 +7982,7 @@ fn generate_transfer_write_sql_batches_with_column_quoting(
         return Ok(Vec::new());
     }
 
-    if matches!(mode, TransferMode::Append | TransferMode::Overwrite) {
+    if matches!(mode, TransferMode::Append | TransferMode::Overwrite | TransferMode::SkipDuplicates) {
         return Ok(generate_insert_typed_sql_batches_for_transfer(
             columns,
             column_types,
@@ -8294,7 +8491,10 @@ pub fn keyset_pagination_sql_with_identifier_quote(
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
         }
         DatabaseType::SqlServer => {
-            format!("SELECT TOP ({limit}) {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
+            format!(
+                "SELECT {} {col_list} FROM {full_table}{where_clause} ORDER BY {order}",
+                sqlserver_select_top_clause(limit)
+            )
         }
         DatabaseType::Dameng => {
             format!(
@@ -9363,7 +9563,7 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
         } else {
             statements
                 .into_iter()
-                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement))
+                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement, db_type))
                 .filter(|statement| {
                     !is_postgres_post_table_index_statement(statement)
                         && !is_postgres_post_table_foreign_key_alter_statement(statement)
@@ -9408,48 +9608,279 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
 /// Strips inline `CONSTRAINT ... FOREIGN KEY ... REFERENCES ...` lines from a
 /// `CREATE TABLE` statement, fixing up a trailing comma only when removing the
 /// foreign key leaves one immediately before the table's closing parenthesis.
-/// Dialect-agnostic: relies only on the definition-line shape shared by Postgres
-/// and MySQL-family DDL dumps.
+/// Quoted defaults and comments follow the dialect that produced the DDL.
 ///
 /// Only genuine constraint definition lines match (`CONSTRAINT <name> FOREIGN
 /// KEY (` / bare `FOREIGN KEY (`); a column line whose COMMENT or DEFAULT text
 /// merely mentions the words must survive (#7660).
-fn strip_inline_foreign_key_constraint_lines(statement: &str) -> String {
-    strip_inline_foreign_key_constraint_lines_collecting(statement).0
+fn strip_inline_foreign_key_constraint_lines(statement: &str, ddl_dialect: &DatabaseType) -> String {
+    strip_inline_foreign_key_constraint_lines_collecting(statement, ddl_dialect).0
+}
+
+fn skip_create_table_leading_trivia(sql: &str, mut i: usize) -> usize {
+    let bytes = sql.as_bytes();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+struct CreateTableDefinitionBody {
+    open_paren: usize,
+    close_paren: usize,
+    items: Vec<(usize, usize)>,
+}
+
+/// Locates the `CREATE TABLE` column/constraint body `(open_paren, close_paren)`
+/// and splits it into top-level comma-separated `(start, end)` byte spans.
+/// Returns `None` for non-`CREATE TABLE` statements, `CREATE TABLE ... AS (...)`,
+/// or malformed/unbalanced parentheses.
+fn split_create_table_definition_items(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> Option<CreateTableDefinitionBody> {
+    let bytes = statement.as_bytes();
+    let mysql = is_mysql_family_target(ddl_dialect);
+    let skip_quoted = |pos: usize| {
+        if mysql && bytes[pos] == b'\'' {
+            scan_single_quoted(bytes, pos, true)
+        } else {
+            crate::db::ddl_scan::skip_quoted(statement, pos, char::from(bytes[pos]))
+        }
+    };
+    let mut i = skip_create_table_leading_trivia(statement, 0);
+
+    let read_word = |pos: usize| -> Option<(&str, usize)> {
+        if pos >= bytes.len() || !(bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_') {
+            return None;
+        }
+        let mut end = pos + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+        Some((&statement[pos..end], end))
+    };
+
+    let (first, next) = read_word(i)?;
+    if !first.eq_ignore_ascii_case("CREATE") {
+        return None;
+    }
+    i = skip_create_table_leading_trivia(statement, next);
+
+    let mut found_table_keyword = false;
+    while let Some((word, after_word)) = read_word(i) {
+        i = skip_create_table_leading_trivia(statement, after_word);
+        if word.eq_ignore_ascii_case("TABLE") {
+            found_table_keyword = true;
+            break;
+        }
+        if !(word.eq_ignore_ascii_case("OR")
+            || word.eq_ignore_ascii_case("REPLACE")
+            || word.eq_ignore_ascii_case("GLOBAL")
+            || word.eq_ignore_ascii_case("LOCAL")
+            || word.eq_ignore_ascii_case("TEMP")
+            || word.eq_ignore_ascii_case("TEMPORARY")
+            || word.eq_ignore_ascii_case("UNLOGGED")
+            || word.eq_ignore_ascii_case("FOREIGN"))
+        {
+            return None;
+        }
+    }
+    if !found_table_keyword {
+        return None;
+    }
+
+    // Scan to the first top-level `(` after the table name; reject CTAS (`AS (...)`).
+    let mut open_paren = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(i);
+            }
+            b'$' if !mysql => {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'(' => {
+                open_paren = Some(i);
+                i += 1;
+                break;
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let Some((word, after_word)) = read_word(i) else {
+                    i += 1;
+                    continue;
+                };
+                if word.eq_ignore_ascii_case("AS") {
+                    return None;
+                }
+                i = after_word;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let open_paren = open_paren?;
+    let mut depth: usize = 1;
+    let mut item_start = i;
+    let mut items = Vec::new();
+    let mut close_paren = None;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(i);
+                continue;
+            }
+            b'$' if !mysql => {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
+                    i = end;
+                    continue;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    items.push((item_start, i));
+                    close_paren = Some(i);
+                    break;
+                }
+            }
+            b',' if depth == 1 => {
+                items.push((item_start, i));
+                item_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Some(CreateTableDefinitionBody { open_paren, close_paren: close_paren?, items })
 }
 
 /// Same as [`strip_inline_foreign_key_constraint_lines`], but also returns every
 /// removed `CONSTRAINT ... FOREIGN KEY ...` clause (whitespace-trimmed, trailing
 /// comma dropped) so callers can re-create each constraint later — e.g. database
-/// export defers PostgreSQL foreign keys to the end of the script, where restore
-/// order no longer has to satisfy foreign key dependencies (issue #10575).
-pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(statement: &str) -> (String, Vec<String>) {
-    if !statement.trim_start().to_ascii_uppercase().starts_with("CREATE TABLE ") {
+/// export defers PostgreSQL and Dameng foreign keys to the end of the script,
+/// where restore order no longer has to satisfy foreign key dependencies
+/// (issues #10575, #17256).
+///
+/// Parses the `CREATE TABLE (...)` top-level comma-separated definition list
+/// rather than matching whole lines, so dialects like Dameng whose
+/// `DBMS_METADATA.GET_DDL` places `) STORAGE(...) ;` on the same line as the
+/// final constraint keep their closing parenthesis and table options intact.
+pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> (String, Vec<String>) {
+    let Some(CreateTableDefinitionBody { open_paren, close_paren, items }) =
+        split_create_table_definition_items(statement, ddl_dialect)
+    else {
+        return (statement.to_string(), Vec::new());
+    };
+
+    let mut kept_items: Vec<&str> = Vec::with_capacity(items.len());
+    let mut removed_foreign_keys: Vec<String> = Vec::new();
+    let mut first_item_removed = false;
+    let mut last_item_removed = false;
+
+    for (idx, &(start, end)) in items.iter().enumerate() {
+        let raw = &statement[start..end];
+        let code_offset = skip_create_table_leading_trivia(raw, 0);
+        let code = &raw[code_offset..];
+        if INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE.is_match(code) {
+            removed_foreign_keys.push(code.trim().to_string());
+            if idx == 0 {
+                first_item_removed = true;
+            }
+            if idx + 1 == items.len() {
+                last_item_removed = true;
+            }
+        } else {
+            kept_items.push(raw);
+        }
+    }
+
+    if removed_foreign_keys.is_empty() || kept_items.is_empty() {
         return (statement.to_string(), Vec::new());
     }
 
-    let mut lines: Vec<String> = Vec::new();
-    let mut removed_foreign_keys: Vec<String> = Vec::new();
-    for line in statement.lines() {
-        if INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE.is_match(line) {
-            removed_foreign_keys.push(line.trim().trim_end_matches(',').trim_end().to_string());
-            continue;
+    let mut out = String::with_capacity(statement.len());
+    out.push_str(&statement[..open_paren + 1]);
+    for (idx, slice) in kept_items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
         }
-        lines.push(line.to_string());
-    }
-
-    if !removed_foreign_keys.is_empty() {
-        if let Some(closing_index) = lines.iter().rposition(|line| line.trim_start().starts_with(')')) {
-            if let Some(previous) = lines[..closing_index].iter_mut().rfind(|line| !line.trim().is_empty()) {
-                let trimmed_len = previous.trim_end_matches(char::is_whitespace).len();
-                if previous[..trimmed_len].ends_with(',') {
-                    previous.remove(trimmed_len - 1);
-                }
-            }
+        if idx == 0 && first_item_removed {
+            let first_raw = &statement[items[0].0..items[0].1];
+            let first_leading_ws = &first_raw[..first_raw.len() - first_raw.trim_start().len()];
+            out.push_str(first_leading_ws);
+            out.push_str(slice.trim_start());
+        } else {
+            out.push_str(slice);
         }
     }
+    if last_item_removed {
+        let last_raw = &statement[items[items.len() - 1].0..items[items.len() - 1].1];
+        let trailing_ws = &last_raw[last_raw.trim_end().len()..];
+        out.push_str(trailing_ws);
+    }
+    out.push_str(&statement[close_paren..]);
 
-    (lines.join("\n"), removed_foreign_keys)
+    (out, removed_foreign_keys)
 }
 
 fn is_postgres_post_table_index_statement(statement: &str) -> bool {
@@ -9730,9 +10161,7 @@ async fn execute_on_pool_once(
             // resets for every row the server delivers, so a large table is no
             // longer cancelled just for taking longer than the timeout overall.
             let progress_clock = Arc::new(StreamProgressClock::new());
-            let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
-                .try_with(|target_key| target_key.as_deref() == Some(pool_key))
-                .unwrap_or(false);
+            let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(pool_key);
             if skip_foreign_key_checks && p.is_stateless_http_tunnel() {
                 return Err("Skipping foreign key checks requires a persistent MySQL session".into());
             }
@@ -9761,7 +10190,16 @@ async fn execute_on_pool_once(
         PoolKind::Sqlite(p) => {
             let p = p.clone();
             let progress_clock = Arc::new(StreamProgressClock::new());
-            db::sqlite::execute_query_with_max_rows_progress(&p, sql, max_rows, progress_clock, query_timeout).await
+            let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(pool_key);
+            db::sqlite::execute_query_with_max_rows_progress_and_foreign_key_policy(
+                &p,
+                sql,
+                max_rows,
+                progress_clock,
+                query_timeout,
+                skip_foreign_key_checks,
+            )
+            .await
         }
         PoolKind::ClickHouse(client) => {
             let client = client.clone();
@@ -12466,7 +12904,10 @@ pub(crate) fn sort_table_names_by_dependencies(
     }
     let mut seen_dependencies = HashSet::new();
     for (table, ref_table) in dependencies {
-        if !table_set.contains(table.as_str()) || !table_set.contains(ref_table.as_str()) {
+        // A self-referencing foreign key does not constrain ordering between
+        // two distinct tables; feeding `(T, T)` into Kahn's algorithm traps `T`
+        // and every table depending on `T` in the unsorted cycle fallback.
+        if table == ref_table || !table_set.contains(table.as_str()) || !table_set.contains(ref_table.as_str()) {
             continue;
         }
         if !seen_dependencies.insert((table.as_str(), ref_table.as_str())) {
@@ -12735,7 +13176,7 @@ where
 
                 if request.create_table {
                     if !target_table_preexisting {
-                        let ddl = generate_create_table_ddl_with_column_quoting(
+                        let ddl = generate_create_table_ddl_with_source_profile(
                             &sql_target_columns,
                             &target_table,
                             &request.source_schema,
@@ -12743,8 +13184,10 @@ where
                             target_db_type,
                             source_db_type,
                             None,
+                            None,
                             request.target_catalog.as_deref(),
                             request.quote_target_column_names,
+                            request.strip_not_null,
                         );
                         let target_table_created = transfer_create_table_created(
                             execute_on_pool(state, target_pool_key, &ddl).await.map(|_| ()),
@@ -12776,19 +13219,36 @@ where
                     }
                 }
 
+                // MongoDB infers types from the first document batch. Resolve the SQL
+                // destination once after CREATE and before any destructive overwrite.
+                if *target_db_type == DatabaseType::SqlServer {
+                    let target_columns = get_columns_for_transfer(
+                        state,
+                        target_pool_key,
+                        &request.target_connection_id,
+                        &request.target_database,
+                        &request.target_schema,
+                        &target_table,
+                        request.target_catalog.as_deref(),
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("Failed to inspect target table '{target_table}' columns before transfer: {error}")
+                    })?;
+                    apply_sqlserver_write_types(
+                        &sql_target_column_names,
+                        &mut sql_target_column_types,
+                        &target_columns,
+                    );
+                }
+
                 if request.mode == TransferMode::Overwrite {
-                    let full_table = qualified_table(
+                    let truncate_sql = transfer_clear_table_sql(
                         &target_table,
                         &request.target_schema,
                         target_db_type,
                         request.target_catalog.as_deref(),
                     );
-                    let truncate_sql = match target_db_type {
-                        DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb => {
-                            format!("DELETE FROM {full_table}")
-                        }
-                        _ => format!("TRUNCATE TABLE {full_table}"),
-                    };
                     execute_on_pool(state, target_pool_key, &truncate_sql)
                         .await
                         .map_err(|e| format!("Failed to truncate MongoDB transfer target table: {e}"))?;
@@ -14263,6 +14723,10 @@ where
         target_col_names
     };
 
+    if *target_db_type == DatabaseType::SqlServer {
+        apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
+
     // PostgreSQL computes generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
     let postgres_generated_columns: Vec<String> = if *target_db_type == DatabaseType::Postgres {
@@ -14369,7 +14833,16 @@ where
     let overrides_postgres_system_values = matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
     // Transfer data in batches
-    let batch_size = if request.batch_size == 0 { 1000 } else { request.batch_size };
+    let batch_size = mysql_batch::rows_per_page(
+        state,
+        request,
+        *source_db_type,
+        *target_db_type,
+        [source_pool_key, target_pool_key],
+        table_filter.is_some(),
+        &writable_columns,
+    )
+    .await;
     let mut offset: u64 = 0;
     let mut total_transferred: u64 = 0;
 
@@ -14405,6 +14878,47 @@ where
             terminal: false,
         });
         return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+    }
+
+    if mysql_local_copy::is_candidate(
+        request,
+        *source_db_type,
+        *target_db_type,
+        target_table_preexisting,
+        table_filter.is_some(),
+        &col_names,
+    ) {
+        let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
+        if let Some(copied) = Box::pin(mysql_local_copy::try_copy(
+            state,
+            request,
+            source_pool_key,
+            target_pool_key,
+            table,
+            &target_table,
+            &col_names,
+            &primary_key_columns,
+            skip_foreign_key_checks,
+        ))
+        .await?
+        {
+            log::info!("[transfer] {table}: MySQL server-side copy moved {copied} rows");
+            progress_callback(TransferProgress {
+                oracle_package_approval: None,
+                oracle_package_preflight: None,
+                oracle_routine_operation: None,
+                transfer_id: request.transfer_id.clone(),
+                table: table.to_string(),
+                table_index,
+                total_tables,
+                rows_transferred: copied,
+                total_rows,
+                status: TransferStatus::Running,
+                error: None,
+                terminal: false,
+            });
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
     }
 
     // COPY fast path: PG-family append/overwrite transfers stream the whole
@@ -14566,8 +15080,187 @@ where
         None
     };
 
+    // Compression reduces network traffic independently of the chosen row budget.
+    let mut compressed_reader = if request.batch_size == 0
+        && keyset_indexes.is_some()
+        && total_rows.is_some_and(|rows| rows > batch_size as u64)
+    {
+        mysql_remote_read::CompressedSession::connect(
+            state,
+            request,
+            source_pool_key,
+            mysql_remote_read::TransferSide::Source,
+        )
+        .await
+    } else {
+        None
+    };
+    let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
+    if let (Some(source), Some(expected_rows)) = (compressed_reader.as_mut(), total_rows) {
+        if !request.transaction_per_table
+            && expected_rows >= 40_000
+            && source.binary_utf8()
+            && request.source_connection_id != request.target_connection_id
+            && request.create_table
+            && matches!(request.mode, TransferMode::Append | TransferMode::Overwrite)
+            && !request.drop_target_before_create
+            && !target_table_preexisting
+            && !default_rows_only
+            && !skip_foreign_key_checks
+            && table_filter.is_none()
+            && mysql_load::supports_columns(&writable_columns)
+        {
+            let select = transfer_cursor_sql(&col_names, table, &request.source_schema, source_db_type, None);
+            let order = primary_key_columns
+                .iter()
+                .map(|column| quote_identifier(column, source_db_type))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let select = format!("{select} ORDER BY {order}");
+            let qualified = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            let started = std::time::Instant::now();
+            let loaded = mysql_load::try_copy(
+                source,
+                mysql_load::Plan {
+                    state,
+                    request,
+                    source_pool_key,
+                    target_pool_key,
+                    select: &select,
+                    table: &target_table,
+                    target: &qualified,
+                    names: &write_col_names,
+                    columns: &writable_columns,
+                    expected_rows,
+                },
+            )
+            .await;
+            if !matches!(loaded, Ok(None)) {
+                compressed_reader.take().expect("MySQL bulk source").close().await;
+                let moved_rows = loaded?.expect("MySQL bulk result");
+                log::debug!("[transfer] {table}: LOAD DATA moved {moved_rows} rows in {:?}", started.elapsed());
+                progress_callback(TransferProgress {
+                    oracle_package_approval: None,
+                    oracle_package_preflight: None,
+                    oracle_routine_operation: None,
+                    transfer_id: request.transfer_id.clone(),
+                    table: table.to_string(),
+                    table_index,
+                    total_tables,
+                    rows_transferred: moved_rows,
+                    total_rows,
+                    status: TransferStatus::Running,
+                    error: None,
+                    terminal: false,
+                });
+                return Ok(TransferTableResult { moved_rows, source_row_count: total_rows });
+            }
+        }
+    }
+    let mut compressed_writer = if !request.transaction_per_table
+        && request.batch_size == 0
+        && request.source_connection_id != request.target_connection_id
+        && matches!(effective_mode, TransferMode::Append | TransferMode::Overwrite)
+        && !target_table_preexisting
+        && table_filter.is_none()
+        && !skip_foreign_key_checks
+        && total_rows.is_some_and(|rows| rows >= batch_size as u64)
+    {
+        mysql_remote_read::CompressedSession::connect(
+            state,
+            request,
+            target_pool_key,
+            mysql_remote_read::TransferSide::Target,
+        )
+        .await
+    } else {
+        None
+    };
+    let measure_phases = log::log_enabled!(log::Level::Debug);
+    let mut elapsed_read = std::time::Duration::ZERO;
+    let mut elapsed_encode = std::time::Duration::ZERO;
+    let mut elapsed_write = std::time::Duration::ZERO;
+    let mut prefetched_page: Option<(Result<db::QueryResult, String>, bool)> = None;
     // Query once for the whole table: caps every write batch page below.
     let write_hard_limit = transfer_write_mysql_hard_limit(state, target_pool_key).await;
+    if let (Some(source), Some(target), Some(packet_limit)) =
+        (compressed_reader.as_mut(), compressed_writer.as_mut(), write_hard_limit)
+    {
+        if packet_limit > TRANSFER_WRITE_SQL_FALLBACK_BYTES
+            && source.binary_utf8()
+            && target.binary_utf8()
+            && request.create_table
+            && !request.drop_target_before_create
+            && !default_rows_only
+            && total_rows.is_some_and(|rows| rows >= 40_000)
+            && mysql_binary::supports_columns(&writable_columns)
+            && primary_key_columns
+                .iter()
+                .all(|key| writable_columns.iter().any(|column| column.name == *key && column.is_primary_key))
+        {
+            let select = transfer_cursor_sql(&col_names, table, &request.source_schema, source_db_type, None);
+            let order = primary_key_columns
+                .iter()
+                .map(|column| quote_identifier(column, source_db_type))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let select = format!("{select} ORDER BY {order}");
+            let qualified = qualified_table(&target_table, &request.target_schema, target_db_type, None);
+            let started = std::time::Instant::now();
+            let copied = mysql_binary::copy(
+                source,
+                target,
+                mysql_binary::Plan {
+                    state,
+                    transfer_id: &request.transfer_id,
+                    source_pool_key,
+                    target_pool_key,
+                    select: &select,
+                    target_table: &qualified,
+                    target_columns: &write_col_names,
+                    packet_limit,
+                },
+                |rows| {
+                    progress_callback(TransferProgress {
+                        oracle_package_approval: None,
+                        oracle_package_preflight: None,
+                        oracle_routine_operation: None,
+                        transfer_id: request.transfer_id.clone(),
+                        table: table.to_string(),
+                        table_index,
+                        total_tables,
+                        rows_transferred: rows,
+                        total_rows,
+                        status: TransferStatus::Running,
+                        error: None,
+                        terminal: false,
+                    });
+                },
+            )
+            .await;
+            compressed_reader.take().expect("binary transfer source").close().await;
+            compressed_writer.take().expect("binary transfer target").close().await;
+            let copied = copied?;
+            log::debug!("[transfer] {table}: binary transfer moved {copied} rows in {:?}", started.elapsed());
+            return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
+        }
+    }
+    let mut target_conn;
+    let mut transaction = if request.transaction_per_table {
+        use mysql_table_transaction::TableTransaction;
+        target_conn = mysql_table_transaction::checkout(state, target_pool_key, request).await?;
+        let (_, _, _, seconds) = transfer_pool_context(state, target_pool_key).await;
+        let limit = query_timeout_duration(seconds);
+        let begin = TableTransaction::begin(&mut target_conn, &request.target_schema, &target_table, limit);
+        Some(Box::new(match limit {
+            Some(duration) => tokio::time::timeout(duration, begin)
+                .await
+                .map_err(|_| "MySQL transaction setup timed out".to_string())??,
+            None => begin.await?,
+        }))
+    } else {
+        None
+    };
     let transfer_result: Result<(), String> = async {
         if copy_rows.is_some() {
             // The COPY fast path already streamed the whole table.
@@ -14578,7 +15271,10 @@ where
                 return Err("Cancelled".to_string());
             }
 
-            let (mut result, mysql_spatial_markers) = if let Some(sql) = agent_transfer_sql.as_deref() {
+            let read_started = measure_phases.then(std::time::Instant::now);
+            let (mut result, mysql_spatial_markers) = if let Some((page, spatial_markers)) = prefetched_page.take() {
+                (page?, spatial_markers)
+            } else if let Some(sql) = agent_transfer_sql.as_deref() {
                 (
                     fetch_agent_transfer_batch(state, source_pool_key, request, sql, batch_size, &mut agent_cursor)
                         .await?,
@@ -14653,10 +15349,24 @@ where
                 // Cap the result at `batch_size` (not the 10k default row limit), so a
                 // large batch is never truncated into looking like a short final page.
                 (
-                    execute_on_pool_with_max_rows(state, source_pool_key, &sql, Some(batch_size)).await?,
+                    mysql_remote_read::read_page_with_fallback(
+                        state,
+                        request,
+                        source_pool_key,
+                        &mut compressed_reader,
+                        &sql,
+                        batch_size,
+                    )
+                    .await?,
                     mysql_spatial_markers,
                 )
             };
+            if let Some(started) = read_started {
+                elapsed_read += started.elapsed();
+            }
+            if is_cancelled(&request.transfer_id).await {
+                return Err("Cancelled".to_string());
+            }
             let has_more = result.has_more;
             let row_count = result.rows.len();
             normalize_xugu_transfer_clobs(&mut result.rows, &writable_columns, &xugu_clob_indexes)?;
@@ -14712,68 +15422,151 @@ where
                     row.clear();
                 }
             }
-            let write_statements = if mysql_to_xugu || oracle_to_xugu {
-                mysql_xugu::write_batches(
-                    &write_col_names,
-                    &col_types,
-                    &result.rows,
-                    &target_table,
-                    &request.target_schema,
-                    request.target_catalog.as_deref(),
-                    SqlBatchLimits::for_database(
+            let write_rows = result.rows;
+            let elapsed_encode = &mut elapsed_encode;
+            let elapsed_write = &mut elapsed_write;
+            let (write_col_names, col_types, target_table, pk_columns, effective_mode) =
+                (&write_col_names, &col_types, &target_table, &pk_columns, &effective_mode);
+            let mut writer = compressed_writer.as_mut();
+            let mut tx = transaction.as_mut();
+            let write_page = async move {
+                let encode_started = measure_phases.then(std::time::Instant::now);
+                let write_statements = if mysql_to_xugu || oracle_to_xugu {
+                    mysql_xugu::write_batches(
+                        write_col_names,
+                        col_types,
+                        &write_rows,
+                        target_table,
+                        &request.target_schema,
+                        request.target_catalog.as_deref(),
+                        SqlBatchLimits::for_database(
+                            target_db_type,
+                            max_transfer_write_rows(target_db_type, effective_mode),
+                        )
+                        .with_hard_sql_bytes(write_hard_limit),
+                        request.quote_target_column_names,
+                    )?
+                } else {
+                    generate_transfer_write_sql_batches_with_column_quoting(
+                        effective_mode,
+                        write_col_names,
+                        col_types,
+                        &write_rows,
+                        target_table,
+                        &request.target_schema,
                         target_db_type,
-                        max_transfer_write_rows(target_db_type, &effective_mode),
-                    )
-                    .with_hard_sql_bytes(write_hard_limit),
-                    request.quote_target_column_names,
-                )?
-            } else {
-                generate_transfer_write_sql_batches_with_column_quoting(
-                    &effective_mode,
-                    &write_col_names,
-                    &col_types,
-                    &result.rows,
-                    &target_table,
-                    &request.target_schema,
-                    target_db_type,
-                    &pk_columns,
-                    request.target_catalog.as_deref(),
-                    overrides_postgres_system_values,
-                    mysql_spatial_markers,
-                    request.quote_target_column_names,
-                    write_hard_limit,
-                )?
-            };
-            for (statement_index, batch_sql) in write_statements.iter().enumerate() {
-                execute_transfer_write_statement(
-                    state,
-                    target_pool_key,
-                    batch_sql,
-                    target_db_type,
-                    &target_table,
-                    &request.target_schema,
-                    writes_identity_insert_columns,
-                )
-                .await
-                .map_err(|e| {
-                    let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
-                    match absolute_row {
-                        Some(row) => format!(
-                            "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                        None => format!(
-                            "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
+                        pk_columns,
+                        request.target_catalog.as_deref(),
+                        overrides_postgres_system_values,
+                        mysql_spatial_markers,
+                        request.quote_target_column_names,
+                        write_hard_limit,
+                    )?
+                };
+                if let Some(started) = encode_started {
+                    *elapsed_encode += started.elapsed();
+                }
+                drop(write_rows);
+                let write_started = measure_phases.then(std::time::Instant::now);
+                if *effective_mode == TransferMode::SkipDuplicates {
+                    if write_statements.len() != row_count {
+                        return Err("Expected one MySQL insert per source row".into());
                     }
-                })?;
-            }
+                    return write_mysql_unique_rows(
+                        state,
+                        target_pool_key,
+                        &request.transfer_id,
+                        &write_statements,
+                        offset,
+                        target_table,
+                    )
+                    .await;
+                }
+                for (statement_index, batch_sql) in write_statements.iter().enumerate() {
+                    let result = if let Some(tx) = tx.as_mut() {
+                        tx.write(state, target_pool_key, &request.transfer_id, batch_sql).await
+                    } else {
+                        match writer.as_deref_mut() {
+                            Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
+                                writer.write(state, target_pool_key, batch_sql).await
+                            }
+                            _ => {
+                                execute_transfer_write_statement(
+                                    state,
+                                    target_pool_key,
+                                    batch_sql,
+                                    target_db_type,
+                                    target_table,
+                                    &request.target_schema,
+                                    writes_identity_insert_columns,
+                                )
+                                .await
+                            }
+                        }
+                    };
+                    result.map_err(|e| {
+                        let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
+                        match absolute_row {
+                            Some(row) => format!(
+                                "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
+                                statement_index + 1,
+                                write_statements.len()
+                            ),
+                            None => format!(
+                                "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
+                                statement_index + 1,
+                                write_statements.len()
+                            ),
+                        }
+                    })?;
+                }
 
-            total_transferred += row_count as u64;
-            log::info!("[transfer] {} batch +{} rows (total {})", table, row_count, total_transferred);
+                if let Some(started) = write_started {
+                    *elapsed_write += started.elapsed();
+                }
+                Ok::<_, String>(row_count as u64)
+            };
+
+            // One read may run ahead while the current page is written in order.
+            // Keep it in this task so failure drops the pending read before cleanup
+            // and database task-local policies remain in scope.
+            let inserted = if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
+                let sql = keyset_pagination_sql(
+                    &col_names,
+                    table,
+                    &request.source_schema,
+                    source_db_type,
+                    &primary_key_columns,
+                    &keyset_cursor,
+                    batch_size,
+                );
+                let (sql, spatial_markers) =
+                    mysql_spatial_transfer_select_sql(sql, &col_names, col_types, source_db_type, target_db_type);
+                let read_page = async {
+                    let started = measure_phases.then(std::time::Instant::now);
+                    let page = mysql_remote_read::read_page_with_fallback(
+                        state,
+                        request,
+                        source_pool_key,
+                        &mut compressed_reader,
+                        &sql,
+                        batch_size,
+                    )
+                    .await;
+                    if let Some(started) = started {
+                        elapsed_read += started.elapsed();
+                    }
+                    // Consume the read error only after acknowledging the current write.
+                    Ok::<_, String>(page)
+                };
+                let (page, inserted) = tokio::try_join!(biased; read_page, write_page)?;
+                prefetched_page = Some((page, spatial_markers));
+                inserted
+            } else {
+                write_page.await?
+            };
+            total_transferred += inserted;
+            log::info!("[transfer] {} batch +{} rows (total {})", table, inserted, total_transferred);
             offset += row_count as u64;
 
             progress_callback(TransferProgress {
@@ -14804,7 +15597,25 @@ where
     }
     .await;
     close_agent_transfer_cursor(state, source_pool_key, &mut agent_cursor).await;
-    transfer_result?;
+    if let Some(reader) = compressed_reader {
+        reader.close().await;
+    }
+    if let Some(writer) = compressed_writer {
+        writer.close().await;
+    }
+    if measure_phases {
+        log::debug!(
+            "[transfer] {table}: read_ms={} build_ms={} write_ms={}",
+            elapsed_read.as_millis(),
+            elapsed_encode.as_millis(),
+            elapsed_write.as_millis()
+        );
+    }
+    if let Some(tx) = transaction {
+        tx.finish(&request.transfer_id, transfer_result).await?;
+    } else {
+        transfer_result?;
+    }
 
     if *target_db_type == DatabaseType::Xugu && total_transferred > 0 {
         sync_xugu_identity_sequences(
@@ -14869,7 +15680,10 @@ where
         .await?;
     }
 
-    Ok(TransferTableResult { moved_rows: total_transferred, source_row_count: total_rows })
+    Ok(TransferTableResult {
+        moved_rows: total_transferred,
+        source_row_count: if effective_mode == TransferMode::SkipDuplicates { Some(offset) } else { total_rows },
+    })
 }
 
 /// Free the constraint names the backups are still holding (MySQL family).
@@ -15232,6 +16046,9 @@ where
 {
     check_data_charset_transfer(state, request).await?;
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    if request.transaction_per_table && source_pool_key == target_pool_key {
+        return Err("Per-table transactions require separate source and target pools".into());
+    }
     let state = state.clone();
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         let mut table_request = request.clone();
@@ -15265,13 +16082,13 @@ where
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(TRANSFER_PROGRESS_CHANNEL_CAPACITY);
     let (source_count_tx, mut source_count_rx) = tokio::sync::mpsc::channel(1);
     let operation_timeout_secs = current_transfer_operation_timeout_secs();
-    let checks_disabled_pool = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
+    let checks_disabled_pool = TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
 
     let transfer_table = async move {
         let mut task_pending_fk_alters = Vec::new();
         let result = with_transfer_operation_timeout(
             operation_timeout_secs,
-            transfer_table_inner(
+            Box::pin(transfer_table_inner(
                 &state,
                 &request,
                 &table,
@@ -15290,7 +16107,7 @@ where
                 move |source_count| {
                     let _ = source_count_tx.try_send(source_count);
                 },
-            ),
+            )),
         )
         .await;
         (result, task_pending_fk_alters)
@@ -16839,6 +17656,49 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn table_dependency_sort_ignores_self_referencing_foreign_keys() {
+        // Regression for #17256: Flowable's ACT_RU_EXECUTION has self-referencing
+        // foreign keys (PARENT_ID_, PROC_INST_ID_, SUPER_EXEC_). Previously that
+        // self-edge trapped ACT_RU_EXECUTION and every table depending on it in
+        // Kahn's unsorted cycle fallback, placing ACT_RU_DEADLETTER_JOB and
+        // ACT_RU_EVENT_SUBSCR before ACT_RU_EXECUTION.
+        let tables = vec![
+            "ACT_GE_BYTEARRAY".to_string(),
+            "ACT_RE_DEPLOYMENT".to_string(),
+            "ACT_RE_PROCDEF".to_string(),
+            "ACT_RU_DEADLETTER_JOB".to_string(),
+            "ACT_RU_EVENT_SUBSCR".to_string(),
+            "ACT_RU_EXECUTION".to_string(),
+            "ACT_RU_TASK".to_string(),
+        ];
+        let dependencies = vec![
+            ("ACT_GE_BYTEARRAY".to_string(), "ACT_RE_DEPLOYMENT".to_string()),
+            ("ACT_RU_EXECUTION".to_string(), "ACT_RE_PROCDEF".to_string()),
+            ("ACT_RU_EXECUTION".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_DEADLETTER_JOB".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_DEADLETTER_JOB".to_string(), "ACT_GE_BYTEARRAY".to_string()),
+            ("ACT_RU_EVENT_SUBSCR".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_TASK".to_string(), "ACT_RU_EXECUTION".to_string()),
+        ];
+
+        let parents_first = sort_table_names_by_dependencies(&tables, &dependencies, true);
+        let pos = |name: &str| parents_first.iter().position(|table| table == name).unwrap();
+        assert!(pos("ACT_RE_DEPLOYMENT") < pos("ACT_GE_BYTEARRAY"), "{parents_first:?}");
+        assert!(pos("ACT_RE_PROCDEF") < pos("ACT_RU_EXECUTION"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_DEADLETTER_JOB"), "{parents_first:?}");
+        assert!(pos("ACT_GE_BYTEARRAY") < pos("ACT_RU_DEADLETTER_JOB"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_EVENT_SUBSCR"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_TASK"), "{parents_first:?}");
+
+        let children_first = sort_table_names_by_dependencies(&tables, &dependencies, false);
+        let pos_child = |name: &str| children_first.iter().position(|table| table == name).unwrap();
+        assert!(pos_child("ACT_RU_DEADLETTER_JOB") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_EVENT_SUBSCR") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_TASK") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_EXECUTION") < pos_child("ACT_RE_PROCDEF"), "{children_first:?}");
+    }
+
+    #[test]
     fn postgres_dependency_batch_query_keeps_agent_fallback() {
         let agent = PoolKind::agent(crate::db::agent_driver::AgentDriverClient::test_stub());
 
@@ -17055,6 +17915,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -17172,6 +18034,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_name_case: TransferTableNameCase::Preserve,
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 table_filters: std::collections::HashMap::new(),
@@ -17353,6 +18217,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_name_case: TransferTableNameCase::Preserve,
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::DataOnly,
@@ -17397,6 +18263,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_name_case: TransferTableNameCase::Preserve,
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
+                strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::StructureAndData,
@@ -17927,10 +18795,32 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn strips_inline_foreign_keys_using_the_ddl_string_dialect() {
+            for dialect in [DatabaseType::Mysql, DatabaseType::Goldendb, DatabaseType::Sundb] {
+                for clause in [r"DEFAULT 'it\'s'", r"COMMENT 'it\'s, (ok)'", r"DEFAULT 'it''s'"] {
+                    let ddl = format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}, CONSTRAINT `fk` FOREIGN KEY (`id`) REFERENCES `p`(`id`)) ENGINE=InnoDB");
+                    let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &dialect);
+                    assert_eq!(
+                        stripped,
+                        format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}) ENGINE=InnoDB"),
+                        "{dialect:?}"
+                    );
+                }
+            }
+            for literal in [r"'\'", r"E'it\'s, (ok)'"] {
+                let ddl = format!(
+                    "CREATE TABLE child (id int, label text DEFAULT {literal}, FOREIGN KEY (id) REFERENCES p(id))"
+                );
+                let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &DatabaseType::Postgres);
+                assert_eq!(stripped, format!("CREATE TABLE child (id int, label text DEFAULT {literal})"));
+            }
+        }
+
+        #[test]
         fn strips_inline_foreign_keys_from_mysql_create_table() {
             let ddl = "CREATE TABLE `child` (\n  `id` int NOT NULL,\n  `parent_id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  KEY `fk_child_parent` (`parent_id`),\n  CONSTRAINT `fk_child_parent` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(!stripped.to_ascii_uppercase().contains("FOREIGN KEY"), "{stripped}");
             assert!(stripped.contains("KEY `fk_child_parent` (`parent_id`)"), "{stripped}");
@@ -17944,7 +18834,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // created target table.
             let ddl = "CREATE TABLE `title_task` (\n  `id` varchar(32) NOT NULL,\n  `review_result` varchar(100) DEFAULT NULL,\n  `review_mode` tinyint NOT NULL DEFAULT '0' COMMENT 'foreign key of review flow',\n  `score_snapshot_json` text COMMENT 'snapshot json, see foreign key docs',\n  `task_status` int DEFAULT '0',\n  PRIMARY KEY (`id`),\n  KEY `idx_task_status` (`task_status`),\n  CONSTRAINT `fk_title_task_org` FOREIGN KEY (`org_id`) REFERENCES `org` (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("`review_mode` tinyint NOT NULL DEFAULT '0'"), "{stripped}");
             assert!(stripped.contains("`score_snapshot_json` text"), "{stripped}");
@@ -17959,10 +18849,71 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // dialects emit it) is still stripped.
             let ddl = "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `kind` varchar(10) NOT NULL,\n  CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key'),\n  FOREIGN KEY (`id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key')"), "{stripped}");
             assert!(!stripped.contains("REFERENCES"), "{stripped}");
+        }
+
+        #[test]
+        fn strips_inline_foreign_keys_from_dameng_create_table_preserving_storage_and_closing_paren() {
+            let ddl = concat!(
+                "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
+                "(\n",
+                "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+                "\"EXECUTION_ID_\" NVARCHAR2(64),\n",
+                "\"EXCEPTION_STACK_ID_\" NVARCHAR2(64),\n",
+                "\"NOTE\" VARCHAR(100) DEFAULT 'FOREIGN KEY (fake)',\n",
+                "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+                "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\"),\n",
+                "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
+            );
+
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ddl, &DatabaseType::Dameng);
+
+            assert!(!stripped.contains("ACT_FK_DJOB_EXECUTION"), "{stripped}");
+            assert!(!stripped.contains("ACT_FK_DJOB_EXCEPTION"), "{stripped}");
+            assert!(stripped.contains("DEFAULT 'FOREIGN KEY (fake)'"), "{stripped}");
+            assert!(
+                stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+                "{stripped}"
+            );
+            assert_eq!(
+                removed,
+                vec![
+                    "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\")".to_string(),
+                    "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX".to_string(),
+                ]
+            );
+        }
+
+        #[test]
+        fn strips_multiline_and_single_line_inline_foreign_keys_without_touching_ctas() {
+            let single_line = "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT, FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")) STORAGE(ON \"MAIN\");";
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(single_line, &DatabaseType::Dameng);
+            assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT) STORAGE(ON \"MAIN\");");
+            assert_eq!(removed, vec!["FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")".to_string()]);
+
+            let multiline_fk = concat!(
+                "CREATE TABLE \"S\".\"CHILD\" (\n",
+                "  \"ID\" INT,\n",
+                "  \"PID\" INT,\n",
+                "  CONSTRAINT \"FK_MULTI\"\n",
+                "    FOREIGN KEY (\"PID\")\n",
+                "    REFERENCES \"S\".\"PARENT\"(\"ID\") ON DELETE CASCADE\n",
+                ");"
+            );
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(multiline_fk, &DatabaseType::Dameng);
+            assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\n  \"ID\" INT,\n  \"PID\" INT\n);");
+            assert_eq!(removed.len(), 1);
+            assert!(removed[0].contains("ON DELETE CASCADE"), "{removed:?}");
+
+            let ctas = "CREATE TABLE \"S\".\"SNAPSHOT\" AS (SELECT \"ID\" FROM \"S\".\"SRC\");";
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ctas, &DatabaseType::Dameng);
+            assert_eq!(stripped, ctas);
+            assert!(removed.is_empty());
         }
 
         #[test]
@@ -18728,6 +19679,78 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(!should_copy_data(&TransferContent::StructureOnly));
         }
     }
+    #[test]
+    fn table_transaction_rejects_incompatible_requests() {
+        let mut request = test_transfer_request(vec!["items"]);
+        request.target_schema.clone_from(&request.target_database);
+        request.transaction_per_table = true;
+        let valid = |r: &TransferRequest| {
+            validate_transfer_database_pair(r, &DatabaseType::Mysql, &DatabaseType::Mysql).is_ok()
+        };
+        assert!(valid(&request));
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Postgres).is_err());
+        assert!(!valid(&TransferRequest { mode: TransferMode::Overwrite, ..request.clone() }));
+        assert!(!valid(&TransferRequest { mode: TransferMode::Upsert, ..request.clone() }));
+        assert!(!valid(&TransferRequest { mode: TransferMode::SkipDuplicates, ..request.clone() }));
+        assert!(!valid(&TransferRequest { content: TransferContent::StructureOnly, ..request.clone() }));
+        assert!(!valid(&TransferRequest { drop_target_before_create: true, ..request }));
+    }
+
+    #[test]
+    fn transfer_skip_duplicates_is_mysql_only_and_generates_single_row_inserts() {
+        let mut request = test_transfer_request(vec!["items"]);
+        request.mode = TransferMode::SkipDuplicates;
+        request.drop_target_before_create = false;
+        request.content = TransferContent::DataOnly;
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Mysql).is_ok());
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Postgres).is_err());
+        request.content = TransferContent::StructureOnly;
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Mysql).is_err());
+        let sql = generate_transfer_write_sql_batches_with_column_quoting(
+            &request.mode,
+            &["id".into()],
+            &[None],
+            &[vec![serde_json::json!(1)], vec![serde_json::json!(2)]],
+            "items",
+            "dst",
+            &DatabaseType::Mysql,
+            &[],
+            None,
+            false,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sql.len(), 2);
+        assert!(sql.iter().all(|s| s.starts_with("INSERT INTO") && !s.contains("ON DUPLICATE")));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_MYSQL_URL with temporary table privileges"]
+    async fn transfer_skip_duplicates_live_mysql() {
+        use mysql_async::prelude::Queryable;
+        let url = std::env::var("DBX_TEST_MYSQL_URL").unwrap();
+        let mut conn = mysql_async::Conn::new(mysql_async::Opts::from_url(&url).unwrap()).await.unwrap();
+        conn.query_drop("CREATE TEMPORARY TABLE dbx_skip_test(id INT PRIMARY KEY, name VARCHAR(20) NOT NULL UNIQUE)")
+            .await
+            .unwrap();
+        for (values, inserted) in
+            [("(1,'old')", true), ("(1,'changed')", false), ("(2,'old')", false), ("(3,'new')", true)]
+        {
+            assert_eq!(
+                insert_unless_duplicate(&mut conn, &format!("INSERT INTO dbx_skip_test VALUES {values}"))
+                    .await
+                    .unwrap(),
+                inserted
+            );
+        }
+        assert!(insert_unless_duplicate(&mut conn, "INSERT INTO dbx_skip_test VALUES (4,NULL)").await.is_err());
+        let rows: Vec<(i32, String)> = conn.query("SELECT * FROM dbx_skip_test ORDER BY id").await.unwrap();
+        assert_eq!(rows, vec![(1, "old".into()), (3, "new".into())]);
+        conn.disconnect().await.unwrap();
+    }
+
     fn test_transfer_request(tables: Vec<&str>) -> TransferRequest {
         TransferRequest {
             table_filters: std::collections::HashMap::new(),
@@ -18748,6 +19771,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -18888,6 +19913,157 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         value["targetColumnNameCase"] = serde_json::json!("upper");
         let request: TransferRequest = serde_json::from_value(value).unwrap();
         assert_eq!(request.target_column_name("updatedBy"), "UPDATEDBY");
+    }
+
+    #[test]
+    fn transfer_request_strip_not_null_defaults_false_and_round_trips() {
+        let mut value = serde_json::to_value(test_transfer_request(vec!["ORDERS"])).unwrap();
+        value.as_object_mut().unwrap().remove("stripNotNull");
+        let defaulted: TransferRequest = serde_json::from_value(value).unwrap();
+        assert!(!defaulted.strip_not_null);
+
+        let mut enabled_value = serde_json::to_value(test_transfer_request(vec!["ORDERS"])).unwrap();
+        enabled_value["stripNotNull"] = serde_json::json!(true);
+        let enabled: TransferRequest = serde_json::from_value(enabled_value).unwrap();
+        assert!(enabled.strip_not_null);
+        assert_eq!(serde_json::to_value(&enabled).unwrap()["stripNotNull"], true);
+    }
+
+    #[test]
+    fn supports_transfer_strip_not_null_matches_cross_dialect_pairs() {
+        for (source, target, source_profile, target_profile) in [
+            (DatabaseType::Sqlite, DatabaseType::Sqlite, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, None, None),
+            (DatabaseType::Mysql, DatabaseType::Doris, None, None),
+            (DatabaseType::Mysql, DatabaseType::StarRocks, None, None),
+            (DatabaseType::Postgres, DatabaseType::Postgres, None, None),
+            (DatabaseType::Postgres, DatabaseType::Kingbase, None, None),
+            (DatabaseType::Postgres, DatabaseType::OpenGauss, None, None),
+            (DatabaseType::Oracle, DatabaseType::Oracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::SqlServer, None, None),
+            (DatabaseType::Dameng, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, Some("oceanbase"), Some("oceanbase")),
+        ] {
+            assert!(
+                !supports_transfer_strip_not_null(&source, &target, source_profile, target_profile),
+                "same-dialect pair {source:?} -> {target:?} must keep native DDL reuse"
+            );
+        }
+
+        for (source, target, source_profile, target_profile) in [
+            (DatabaseType::SqlServer, DatabaseType::Oracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::OceanbaseOracle, None, None),
+            (DatabaseType::SqlServer, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Oracle, None, None),
+            (DatabaseType::Postgres, DatabaseType::Oracle, None, None),
+            (DatabaseType::Sqlite, DatabaseType::Oracle, None, None),
+            (DatabaseType::Oracle, DatabaseType::OceanbaseOracle, None, None),
+            (DatabaseType::Oracle, DatabaseType::Dameng, None, None),
+            (DatabaseType::Mysql, DatabaseType::Postgres, None, None),
+            (DatabaseType::Mysql, DatabaseType::Xugu, None, None),
+            (DatabaseType::Oracle, DatabaseType::Xugu, None, None),
+            (DatabaseType::Mysql, DatabaseType::Mysql, Some("oceanbase"), None),
+        ] {
+            assert!(
+                supports_transfer_strip_not_null(&source, &target, source_profile, target_profile),
+                "cross-dialect pair {source:?} -> {target:?} must support strip_not_null"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_not_null_omits_non_pk_constraints_while_preserving_primary_keys_for_sqlserver_to_oracle() {
+        let columns = vec![
+            db::ColumnInfo {
+                is_primary_key: true,
+                is_nullable: false,
+                extra: Some("identity(1,1)".to_string()),
+                ..test_column("id", "int")
+            },
+            db::ColumnInfo { is_nullable: false, ..test_column("name", "nvarchar(100)") },
+            db::ColumnInfo { is_nullable: false, ..test_column("remark", "varchar(255)") },
+            db::ColumnInfo { is_nullable: true, ..test_column("memo", "nvarchar(200)") },
+        ];
+
+        let default_ddl = generate_create_table_ddl_with_source_profile(
+            &columns,
+            "USERS",
+            "dbo",
+            "APP",
+            &DatabaseType::Oracle,
+            &DatabaseType::SqlServer,
+            None,
+            None,
+            None,
+            true,
+            false,
+        );
+        assert!(default_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{default_ddl}");
+        assert!(default_ddl.contains("\"name\" VARCHAR(100 CHAR) NOT NULL"), "{default_ddl}");
+        assert!(default_ddl.contains("\"remark\" VARCHAR(255 CHAR) NOT NULL"), "{default_ddl}");
+        assert!(default_ddl.contains("\"memo\" VARCHAR(200 CHAR),"), "{default_ddl}");
+        assert!(default_ddl.contains("PRIMARY KEY (\"id\")"), "{default_ddl}");
+
+        let stripped_ddl = generate_create_table_ddl_with_source_profile(
+            &columns,
+            "USERS",
+            "dbo",
+            "APP",
+            &DatabaseType::Oracle,
+            &DatabaseType::SqlServer,
+            None,
+            None,
+            None,
+            true,
+            true,
+        );
+        assert!(stripped_ddl.contains("\"id\" INTEGER GENERATED BY DEFAULT AS IDENTITY NOT NULL"), "{stripped_ddl}");
+        assert!(stripped_ddl.contains("\"name\" VARCHAR(100 CHAR),"), "{stripped_ddl}");
+        assert!(!stripped_ddl.contains("\"name\" VARCHAR(100 CHAR) NOT NULL"), "{stripped_ddl}");
+        assert!(stripped_ddl.contains("\"remark\" VARCHAR(255 CHAR),"), "{stripped_ddl}");
+        assert!(!stripped_ddl.contains("\"remark\" VARCHAR(255 CHAR) NOT NULL"), "{stripped_ddl}");
+        assert!(stripped_ddl.contains("PRIMARY KEY (\"id\")"), "{stripped_ddl}");
+    }
+
+    #[test]
+    fn strip_not_null_preserves_composite_primary_keys_across_target_dialects() {
+        let columns = vec![
+            db::ColumnInfo { is_primary_key: true, is_nullable: false, ..test_column("tenant_id", "int") },
+            db::ColumnInfo { is_primary_key: true, is_nullable: false, ..test_column("code", "varchar(32)") },
+            db::ColumnInfo { is_nullable: false, ..test_column("label", "varchar(64)") },
+        ];
+
+        for target in [
+            DatabaseType::Oracle,
+            DatabaseType::OceanbaseOracle,
+            DatabaseType::Dameng,
+            DatabaseType::Postgres,
+            DatabaseType::Mysql,
+            DatabaseType::SqlServer,
+            DatabaseType::Sqlite,
+        ] {
+            let ddl = generate_create_table_ddl_with_source_profile(
+                &columns,
+                "items",
+                "dbo",
+                "app",
+                &target,
+                &DatabaseType::SqlServer,
+                None,
+                None,
+                None,
+                true,
+                true,
+            );
+            let lines: Vec<&str> = ddl.lines().collect();
+            let tenant_line = lines.iter().find(|line| line.contains("tenant_id")).expect("tenant_id line");
+            let code_line = lines.iter().find(|line| line.contains("code")).expect("code line");
+            let label_line = lines.iter().find(|line| line.contains("label")).expect("label line");
+            assert!(tenant_line.contains("NOT NULL"), "{target:?}: {ddl}");
+            assert!(code_line.contains("NOT NULL"), "{target:?}: {ddl}");
+            assert!(!label_line.contains("NOT NULL"), "{target:?}: {ddl}");
+            assert!(ddl.contains("PRIMARY KEY"), "{target:?}: {ddl}");
+        }
     }
 
     #[test]
@@ -19395,6 +20571,9 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
         // A string column whose default merely looks like a bit literal is still a string.
         assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+        // #16581: a lone quote is an empty-string default that lost its terminator.
+        assert_eq!(format_mysql_default_literal("'", "varchar(8)"), "''");
+        assert_eq!(format_mysql_default_literal("'abc", "varchar(8)"), "'abc'");
 
         let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
         assert_eq!(
@@ -22305,7 +23484,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             100,
         );
 
-        assert_eq!(sql, "SELECT TOP (100) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
+        assert_eq!(sql, "SELECT TOP 100 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
     }
 
     #[test]
@@ -22406,7 +23585,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
         assert_eq!(
             sql,
-            "SELECT TOP (100) [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
+            "SELECT TOP 100 [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
         );
     }
 
@@ -23654,6 +24833,117 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn sqlserver_insert_keeps_js_stringified_bigints_numeric_in_mixed_batches() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("name"), String::from("code")],
+            &[Some(String::from("bigint")), Some(String::from("nvarchar(100)")), Some(String::from("varchar(50)"))],
+            &[
+                vec![json!("2128703114673438721"), json!("a"), json!("00123")],
+                vec![json!(89), json!("b"), json!("00123")],
+            ],
+            "hkkqsj",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO [dbo].[hkkqsj] ([id], [name], [code]) VALUES\n(2128703114673438721, N'a', N'00123'),\n(89, N'b', N'00123')"
+        );
+    }
+
+    #[test]
+    fn sqlserver_transfer_uses_target_types_for_mixed_insert_and_merge_batches() {
+        let names = [String::from("id"), String::from("code"), String::from("payload")];
+        let mut types = [Some("INTEGER".into()), Some("INTEGER".into()), Some("BLOB".into())];
+        let target =
+            [test_column("CODE", "varchar(20)"), test_column("payload", "varbinary(max)"), test_column("ID", "bigint")];
+        let write_names = resolve_transfer_target_column_names_or(&names, &target, &names);
+        apply_sqlserver_write_types(&write_names, &mut types, &target);
+        assert_eq!(write_names, ["ID", "CODE", "payload"]);
+        let rows = [
+            vec![json!("2128703114673438721"), json!("00123"), json!("0x00FF")],
+            vec![json!(89), json!(42), json!(null)],
+        ];
+
+        for mode in [TransferMode::Append, TransferMode::Overwrite, TransferMode::Upsert] {
+            let sql = generate_transfer_write_sql_batches(
+                &mode,
+                &write_names,
+                &types,
+                &rows,
+                "events",
+                "dbo",
+                &DatabaseType::SqlServer,
+                &[String::from("ID")],
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            assert_eq!(sql.len(), 1);
+            assert!(
+                sql[0].contains("VALUES\n(2128703114673438721, N'00123', 0x00FF),\n(89, N'42', NULL)"),
+                "{}",
+                sql[0]
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_transfer_resolves_exact_then_folded_target_types_and_preserves_other_literals() {
+        let names = ["id", "CODE", "flag", "ts", "amount", "unknown"].map(String::from);
+        let mut types = ["INTEGER", "INTEGER", "BOOLEAN", "TEXT", "TEXT", "varchar"].map(|ty| Some(ty.to_string()));
+        let target = [
+            test_column("ID", "bigint"),
+            test_column("id", "int"),
+            test_column("code", "NVARCHAR(64)"),
+            test_column("flag", "bit"),
+            test_column("ts", "datetime"),
+            test_column("amount", "decimal(20,4)"),
+        ];
+        apply_sqlserver_write_types(&names, &mut types, &target);
+        assert_eq!(types[0].as_deref(), Some("int"));
+        assert_eq!(types[1].as_deref(), Some("NVARCHAR(64)"));
+        assert_eq!(types[5].as_deref(), Some("varchar"));
+        let sql = generate_insert_typed(
+            &names,
+            &types,
+            &[vec![
+                json!("2147483648"),
+                json!("00007"),
+                json!(true),
+                json!("2026-06-29 10:11:12.896666666"),
+                json!("12.3400"),
+                json!(false),
+            ]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+        assert!(sql.ends_with("(N'2147483648', N'00007', 1, N'2026-06-29 10:11:12.897', N'12.3400', N'0')"), "{sql}");
+        assert_eq!(escape_value_typed(&json!("00123"), &DatabaseType::Postgres, Some("bigint")), "'00123'");
+        assert_eq!(escape_value_typed(&json!(89), &DatabaseType::Postgres, Some("varchar")), "89");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_out_of_range_integer_strings_as_text() {
+        let sql = generate_insert_typed(
+            &[String::from("id")],
+            &[Some(String::from("int"))],
+            &[vec![json!("2128703114673438721")]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(sql, "INSERT INTO [dbo].[events] ([id]) VALUES\n(N'2128703114673438721')");
+    }
+
+    #[test]
     fn sqlserver_insert_preserves_backslashes_control_characters_quotes_and_unicode() {
         let sql = generate_insert_typed(
             &[String::from("escape_sequence"), String::from("line_break"), String::from("quote_and_unicode")],
@@ -23943,6 +25233,25 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             sql,
             r#"INSERT INTO "public"."files" ("id", "payload", "note") VALUES
 (1, decode('48656c6c6f', 'hex'), '0x48656c6c6f')"#
+        );
+    }
+
+    #[test]
+    fn postgres_insert_formats_text_protocol_bytea_hex_as_binary_literal() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("payload"), String::from("note")],
+            &[Some(String::from("integer")), Some(String::from("BYTEA")), Some(String::from("text"))],
+            &[vec![json!(1), json!(r"\x48656c6c6f"), json!("note")]],
+            "files",
+            "public",
+            &DatabaseType::Postgres,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            r#"INSERT INTO "public"."files" ("id", "payload", "note") VALUES
+(1, decode('48656c6c6f', 'hex'), 'note')"#
         );
     }
 
@@ -25393,6 +26702,41 @@ SELECT 1 FROM dual"#
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("tinyint(1)")), "1");
         assert_eq!(escape_value_typed(&serde_json::json!(false), &DatabaseType::Mysql, Some("tinyint(1)")), "0");
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("bit(1)")), "b'1'");
+    }
+
+    #[test]
+    fn oscar_keeps_literal_backslashes_and_single_row_insert_batches() {
+        assert_eq!(
+            escape_value_typed(&serde_json::json!(r"C:\tmp\o'clock"), &DatabaseType::Oscar, None),
+            r"'C:\tmp\o''clock'"
+        );
+        assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Oscar, Some("BOOLEAN")), "TRUE");
+        assert_eq!(SqlBatchLimits::for_database(&DatabaseType::Oscar, 500).max_rows, 1);
+        assert!(!supports_primary_key_upsert(&DatabaseType::Oscar));
+
+        let rows = ["(1, 'Ada')".to_string(), "(2, 'Grace')".to_string()];
+        let limits = SqlBatchLimits { max_rows: 500, target_sql_bytes: 64 * 1024, hard_sql_bytes: None };
+        let batches = generate_insert_sql_batches_from_value_rows(
+            &["ID".to_string(), "NAME".to_string()],
+            &rows,
+            "USERS",
+            "SYSDBA",
+            &DatabaseType::Oscar,
+            None,
+            limits,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            batches,
+            vec![
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(1, 'Ada')".to_string(), 1),
+                ("INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES\n(2, 'Grace')".to_string(), 1),
+            ]
+        );
     }
 
     #[test]

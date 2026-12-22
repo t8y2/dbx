@@ -285,7 +285,7 @@ pub fn duckdb_primary_catalog(con: &duckdb::Connection, attached_names: &[String
     duckdb_current_database(con)
 }
 
-fn duckdb_current_database(con: &duckdb::Connection) -> Result<String, String> {
+pub(crate) fn duckdb_current_database(con: &duckdb::Connection) -> Result<String, String> {
     con.query_row("SELECT current_database()", [], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())
 }
 

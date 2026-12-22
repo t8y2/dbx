@@ -162,9 +162,14 @@ class SundbAgentMetadataTest {
         });
         SundbAgent agent = new SundbAgent();
         TestSupport.setPrivateConnection(agent, catalogConnection(jdbcMetadata, (sql, parameters) -> {
-            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_COL_COMMENTS"), sql);
-            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_CONSTRAINTS"), sql);
             Assertions.assertEquals(Map.of(1, "APP", 2, "ORDERS"), parameters);
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_COL_COMMENTS")) {
+                return rows(new String[] {"COLUMN_NAME", "COMMENTS"}, new Object[][] {{"ID", "customer's ID"}});
+            }
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_TAB_COMMENTS")) {
+                return rows(new String[] {"COMMENTS"}, new Object[][] {{"Order list"}});
+            }
+            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_CONSTRAINTS"), sql);
             return rows(new String[] {"COLUMN_NAME", "DATA_DEFAULT", "COLUMN_COMMENT", "TABLE_COMMENT", "PRIMARY_INDEX"},
                 new Object[][] {{"ID", "t APP.ORDER_SEQ.nextval", "customer's ID", "Order list", "CUSTOM_PK_IDX"}});
         }));
@@ -183,6 +188,32 @@ class SundbAgentMetadataTest {
         Assertions.assertTrue(ddl.contains("COMMENT ON TABLE \"APP\".\"ORDERS\" IS 'Order list'"), ddl);
         Assertions.assertEquals("Order list", agent.getTableComment("APP", "ORDERS"));
         Assertions.assertEquals("customer's ID", agent.getColumns("APP", "ORDERS").get(0).getComment());
+    }
+
+    @Test
+    void keepsColumnCommentsInDdlWhenJoinedMetadataIsUnavailable() {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getColumns" -> rows(
+                new String[] {"COLUMN_NAME", "TYPE_NAME", "NULLABLE", "COLUMN_DEF", "REMARKS", "COLUMN_SIZE", "DECIMAL_DIGITS"},
+                new Object[][] {{"PARAMID", "VARCHAR", 1, null, null, 200, 0}}
+            );
+            case "getPrimaryKeys", "getIndexInfo", "getImportedKeys", "getTables" -> emptyRows();
+            default -> defaultValue(method.getReturnType());
+        });
+        SundbAgent agent = new SundbAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(metadata, (sql, parameters) -> {
+            Assertions.assertEquals(Map.of(1, "VPNEW", 2, "ALLOWANCE_PARAM"), parameters);
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_COL_COMMENTS")) {
+                return rows(new String[] {"COLUMN_NAME", "COMMENTS"}, new Object[][] {{"PARAMID", "参数标识"}});
+            }
+            if (sql.contains("FROM DICTIONARY_SCHEMA.ALL_TAB_COMMENTS")) return emptyRows();
+            throw new SQLException("Joined dictionary metadata unavailable");
+        }));
+
+        Assertions.assertEquals("参数标识", agent.getColumns("VPNEW", "ALLOWANCE_PARAM").get(0).getComment());
+        String ddl = agent.getTableDdl("VPNEW", "ALLOWANCE_PARAM");
+        Assertions.assertTrue(ddl.contains("COMMENT ON COLUMN \"VPNEW\".\"ALLOWANCE_PARAM\".\"PARAMID\" IS '参数标识';"), ddl);
+        Assertions.assertFalse(ddl.contains("COMMENT ON TABLE"), ddl);
     }
 
     @Test
@@ -206,6 +237,63 @@ class SundbAgentMetadataTest {
         var source = agent.getObjectSource("Sales Team", sequences.get(0).getName(), "SEQUENCE");
         Assertions.assertEquals("CREATE SEQUENCE \"Sales Team\".\"Order\"\"Seq\" START WITH 50 INCREMENT BY 3 MINVALUE 1"
             + " MAXVALUE 9223372036854775807 NO CYCLE NO CACHE;", source.getSource());
+    }
+
+    @Test
+    void readsUserSequencesForEmptyCatalogWithoutAdvancingOrLosingPrecision() {
+        SundbAgent agent = new SundbAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(null, (sql, parameters) -> {
+            Assertions.assertFalse(sql.contains("NEXTVAL"), sql);
+            if (sql.contains("INFORMATION_SCHEMA.SEQUENCES")) return emptyRows();
+            Assertions.assertTrue(sql.contains("FROM USER_SEQUENCES"), sql);
+            Assertions.assertTrue(sql.contains("SEQUENCE_SCHEMA = ?"), sql);
+            if (parameters.size() == 1) {
+                Assertions.assertEquals(Map.of(1, "Sales Team"), parameters);
+                return rows(new String[] {"SEQUENCE_NAME", "COMMENTS"},
+                    new Object[][] {{"S_A", null}, {"S_B", "Order numbers"}});
+            }
+            Assertions.assertEquals(Map.of(1, "Sales Team", 2, "S_B"), parameters);
+            return rows(new String[] {"LAST_NUMBER", "MIN_VALUE", "MAX_VALUE", "INCREMENT_BY", "CYCLE_FLAG", "CACHE_SIZE", "ORDER_FLAG"},
+                new Object[][] {{9007199254740993L, 1, Long.MAX_VALUE, -2, "Y", 20, "N"}});
+        }));
+
+        var page = agent.listObjects("Sales Team", new MetadataListConstraints(null, 1, 1, List.of("SEQUENCE")));
+        Assertions.assertEquals(1, page.size());
+        Assertions.assertEquals("S_B", page.getFirst().getName());
+        Assertions.assertEquals("Order numbers", page.getFirst().getComment());
+        var source = agent.getObjectSource("Sales Team", "S_B", "SEQUENCE");
+        Assertions.assertFalse(source.isEditable());
+        Assertions.assertTrue(source.getSource().startsWith("CREATE SEQUENCE \"Sales Team\".\"S_B\" START WITH 9007199254740993 "));
+        Assertions.assertTrue(source.getSource().contains("USER_SEQUENCES.LAST_NUMBER"));
+        Assertions.assertTrue(source.getSource().contains("ORDER_FLAG=N"));
+        Assertions.assertTrue(source.getSource().endsWith(" INCREMENT BY -2 MINVALUE 1 MAXVALUE 9223372036854775807 CYCLE CACHE 20;"));
+    }
+
+    @Test
+    void fallsBackForUnavailableCatalogButPreservesRealErrors() throws SQLException {
+        SundbDdlMetadata metadata = new SundbDdlMetadata(catalogConnection(null, (sql, parameters) -> {
+            if (sql.contains("INFORMATION_SCHEMA.SEQUENCES")) throw new SQLException("Missing view", "42S02");
+            return rows(new String[] {"SEQUENCE_NAME", "COMMENTS"}, new Object[][] {{"S", "comment"}});
+        }));
+        Assertions.assertEquals("S", metadata.listSequences("APP").getFirst().getName());
+
+        SQLException failure = new SQLException("Connection lost", "08006");
+        SundbDdlMetadata disconnected = new SundbDdlMetadata(catalogConnection(null, (sql, parameters) -> {
+            Assertions.assertTrue(sql.contains("INFORMATION_SCHEMA.SEQUENCES"));
+            throw failure;
+        }));
+        Assertions.assertSame(failure, Assertions.assertThrows(SQLException.class, () -> disconnected.listSequences("APP")));
+    }
+
+    @Test
+    void emptySchemaStaysEmptyWhenUserDictionaryIsUnavailable() throws SQLException {
+        SundbDdlMetadata metadata = new SundbDdlMetadata(catalogConnection(null, (sql, parameters) -> {
+            if (sql.contains("INFORMATION_SCHEMA.SEQUENCES")) return emptyRows();
+            throw new SQLException("Missing view", "42S02");
+        }));
+        Assertions.assertTrue(metadata.listSequences("OTHER").isEmpty());
+        SQLException missing = Assertions.assertThrows(SQLException.class, () -> metadata.getSequenceSource("OTHER", "S"));
+        Assertions.assertTrue(missing.getMessage().contains("OTHER.S"));
     }
 
     @FunctionalInterface

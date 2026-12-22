@@ -1059,13 +1059,20 @@ async fn connection_database_type_for_pool_key(state: &AppState, pool_key: &str)
         .map(|(_, config)| config.db_type)
 }
 
+fn normalize_execution_schema(schema: Option<&str>) -> Option<&str> {
+    // Only treat `None` and legacy empty string `""` as absent; preserve
+    // explicit whitespace-only identifiers such as PostgreSQL `" "`.
+    schema.filter(|schema| !schema.is_empty())
+}
+
 fn schema_for_execution_context(db_type: Option<DatabaseType>, schema: Option<&str>) -> Option<&str> {
+    let schema = normalize_execution_schema(schema)?;
     // SQL Server has no session-level schema switch. Data-grid DML already uses
     // qualified names, while legacy jTDS can mis-handle schema as catalog.
     if matches!(db_type, Some(DatabaseType::Iris | DatabaseType::SqlServer)) {
         None
     } else {
-        schema
+        Some(schema)
     }
 }
 
@@ -1809,7 +1816,7 @@ pub fn is_connection_error(err: &str) -> bool {
         || is_os_connection_error(&lower)
 }
 
-pub(crate) fn is_dbx_query_timeout_error(lower: &str) -> bool {
+pub fn is_dbx_query_timeout_error(lower: &str) -> bool {
     lower.starts_with("query timed out after ")
 }
 
@@ -2218,6 +2225,7 @@ async fn do_execute_typed(
     transaction_outcome: &mut Option<MysqlAutoCommitTransaction>,
 ) -> Result<db::QueryResult, QueryExecutionError> {
     crate::sql_diagnostics::debug_sql("do_execute", sql);
+    let schema = normalize_execution_schema(schema);
     if let Some(execution_id) = options.execution_id.as_deref() {
         state.running_queries.set_pool_key(execution_id, pool_key.to_string());
     }
@@ -2268,11 +2276,13 @@ async fn do_execute_typed(
             let cancel_token = Some(operation_cancel);
             let sql = sql.to_string();
             let database = database.map(str::to_string);
+            let schema = schema.map(str::to_string);
             let max_rows = options.max_rows;
             let result = if let Some(page_size) = options.page_size.filter(|_| !is_write_sql(&sql)) {
                 client
-                    .execute_query_page(
+                    .execute_query_page_with_schema(
                         database,
+                        schema,
                         sql,
                         max_rows,
                         page_size,
@@ -2283,7 +2293,7 @@ async fn do_execute_typed(
                     .await
                     .map_err(db::duckdb_worker_protocol::DuckDbWorkerError::from)
             } else {
-                client.execute_typed(database, sql, max_rows, cancel_token, query_timeout).await
+                client.execute_typed_with_schema(database, schema, sql, max_rows, cancel_token, query_timeout).await
             };
             match result {
                 Ok(result) => Ok(result),
@@ -2464,16 +2474,40 @@ async fn do_execute_typed(
             let p = p.clone();
             let max_rows = options.max_rows;
             // SQLite execution runs in spawn_blocking, so cancelling only the
-            // awaitable future leaves the pooled connection occupied. Interrupt
-            // the native statement as soon as the shared cancellation registry
-            // receives the request so the same client session can run again.
-            if let Some(execution_id) = options.execution_id.as_deref() {
-                if let Ok(interrupt) = p.with_connection(|conn| Ok(conn.get_interrupt_handle())) {
-                    state.running_queries.register_interrupt(execution_id, move || interrupt.interrupt());
+            // awaitable future leaves the pooled connection occupied. Capture
+            // the native interrupt handle up front so explicit cancellations,
+            // read timeouts, and dropped futures all interrupt the running
+            // statement immediately and release the pooled connection.
+            let interrupt = p.with_connection(|conn| Ok(conn.get_interrupt_handle())).ok().map(Arc::new);
+            if let (Some(execution_id), Some(interrupt_for_cancel)) =
+                (options.execution_id.as_deref(), interrupt.clone())
+            {
+                state.running_queries.register_interrupt(execution_id, move || interrupt_for_cancel.interrupt());
+            }
+            struct SqliteInterruptGuard {
+                interrupt: Option<Arc<rusqlite::InterruptHandle>>,
+            }
+            impl Drop for SqliteInterruptGuard {
+                fn drop(&mut self) {
+                    if let Some(interrupt) = self.interrupt.take() {
+                        interrupt.interrupt();
+                    }
                 }
             }
-            wait_for_query_opt(cancel_token, query_timeout, db::sqlite::execute_query_with_max_rows(&p, sql, max_rows))
-                .await
+            let mut drop_guard = SqliteInterruptGuard { interrupt: interrupt.clone() };
+            let result = wait_for_query_opt(
+                cancel_token,
+                query_timeout,
+                db::sqlite::execute_query_with_max_rows(&p, sql, max_rows),
+            )
+            .await;
+            let timed_out_or_canceled = result.as_ref().err().is_some_and(|error| {
+                error == QUERY_CANCELED || is_dbx_query_timeout_error(&error.to_ascii_lowercase())
+            });
+            if !timed_out_or_canceled {
+                drop_guard.interrupt = None;
+            }
+            result
         }
         PoolKind::Rqlite(client) => {
             let client = client.clone();
@@ -3017,7 +3051,13 @@ fn preview_missing_left_function_fallback_sql(
 
 fn is_preview_missing_left_function_error(error: &str) -> bool {
     let normalized = error.to_ascii_lowercase();
-    normalized.contains("function left(") && normalized.contains("does not exist")
+    if normalized.contains("function left(") && normalized.contains("does not exist") {
+        return true;
+    }
+    // MatrixOne-style servers report the same missing overload as
+    // `ERROR 20203 (HY000): invalid argument function left, bad value
+    // [JSON BIGINT]` when a JSON column holds a non-string scalar (#16799).
+    normalized.contains("invalid argument function left")
 }
 
 /// Dispatches one statement on a native PostgreSQL pool according to the
@@ -3035,6 +3075,7 @@ async fn execute_postgres_pool_statement(
     budget: DbOperationBudget,
     cancel_context: Option<db::postgres::PostgresCancelContext>,
 ) -> Result<db::QueryResult, String> {
+    let schema = db::postgres::normalize_postgres_schema_context(schema);
     if execution_mode == QueryExecutionMode::PostgresReadOnlyTransaction {
         db::postgres::execute_query_in_read_only_transaction_with_rollback(
             pool,
@@ -3980,10 +4021,7 @@ async fn request_large_value_internal(
             )
             .await?;
             let session = sessions.get_mut(txn_id).ok_or(MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR)?;
-            if session.connection_id != request.connection_id
-                || session.busy
-                || session.last_activity.elapsed() >= session.idle_timeout
-            {
+            if session.connection_id != request.connection_id || session.busy || session.idle_expired() {
                 return Err("LOB transaction context expired or busy".into());
             }
             session.last_activity = std::time::Instant::now();
@@ -4885,6 +4923,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         // therefore reads a bounded first page without retaining those cursors.
         let statement_options = options_for_sequential_statements(&options, statements.len(), db_type);
         let mut results = Vec::with_capacity(statements.len());
+        let mut duckdb_context_overridden = false;
         for (statement_index, stmt) in statements.iter().enumerate() {
             if is_canceled(&cancel_token) {
                 let error = canceled_query_execution_error();
@@ -4895,13 +4934,18 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 ));
                 break;
             }
+            let (stmt_database, stmt_schema) = if db_type == Some(DatabaseType::DuckDb) && duckdb_context_overridden {
+                ("", None)
+            } else {
+                (database, schema)
+            };
             let execution = if complete_sqlserver_agent_batch {
                 Box::pin(sqlserver_agent_batch::execute(
                     state,
                     &pool_key,
-                    database,
+                    stmt_database,
                     stmt,
-                    schema,
+                    stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
                 ))
@@ -4910,9 +4954,9 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                 execute_sql_statement_with_options_typed(
                     state,
                     connection_id,
-                    database,
+                    stmt_database,
                     stmt,
-                    schema,
+                    stmt_schema,
                     cancel_token.clone(),
                     statement_options.clone(),
                 )
@@ -4921,6 +4965,11 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             };
             match execution {
                 Ok(batch_results) => {
+                    if db_type == Some(DatabaseType::DuckDb)
+                        && db::duckdb_sql::statement_changes_duckdb_session_namespace(stmt)
+                    {
+                        duckdb_context_overridden = true;
+                    }
                     for result in batch_results {
                         report_execute_multi_progress(
                             progress.as_ref(),
@@ -6944,6 +6993,7 @@ async fn exec_tx_pg_inner(
     let mut client = db::postgres::checkout_postgres_client(&pool, None, budget.checkout_timeout)
         .await
         .map_err(|e| format!("Failed to acquire connection: {}", e))?;
+    let schema = db::postgres::normalize_postgres_schema_context(schema);
     let had_schema = schema.is_some();
     if let Some(s) = schema {
         db::postgres::set_postgres_search_path(
@@ -7474,6 +7524,30 @@ pub async fn begin_database_backup_snapshot(
     begin_transaction_session(state, connection_id, database, None, None, true).await
 }
 
+/// Schema discovery runs before a PostgreSQL snapshot is handed to its caller.
+/// An interrupted query may still be running, so don't enqueue ROLLBACK behind it
+/// and return that connection to a fast-recycling pool.
+pub(crate) async fn discard_failed_postgres_snapshot(state: &AppState, session_id: &str) {
+    let Some(session) = state.transaction_sessions.write().await.remove(session_id) else {
+        // The statement error path may already have rolled back the session.
+        return;
+    };
+    let connection = match Arc::try_unwrap(session.connection) {
+        Ok(connection) => match connection.into_inner() {
+            TxnConnection::Postgres(client) => {
+                drop(deadpool_postgres::Object::take(*client));
+                return;
+            }
+            other => Arc::new(tokio::sync::Mutex::new(other)),
+        },
+        Err(shared) => shared,
+    };
+    let mut conn = connection.lock().await;
+    if let Err(error) = rollback_manual_txn_connection(&mut conn).await {
+        log::warn!("[database-export] failed to roll back snapshot: {error}");
+    }
+}
+
 fn postgres_transaction_begin_sql(consistent_snapshot: bool) -> &'static str {
     if consistent_snapshot {
         "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
@@ -7629,6 +7703,7 @@ async fn begin_transaction_session(
     catalog: Option<&str>,
     consistent_snapshot: bool,
 ) -> Result<String, String> {
+    let schema = normalize_execution_schema(schema);
     if !consistent_snapshot && connection_database_type(state, connection_id).await == Some(DatabaseType::SqlServer) {
         return sqlserver_manual_transaction::begin(state, connection_id, database, schema, catalog).await;
     }
@@ -7799,6 +7874,7 @@ async fn begin_transaction_session(
         connection: Arc::new(tokio::sync::Mutex::new(txn_conn)),
         pool_key: pool_key.clone(),
         last_activity: std::time::Instant::now(),
+        keep_alive: Default::default(),
         idle_timeout: manual_transaction_idle_timeout(state, connection_id).await,
         busy: false,
         snapshot_rotation_safe: !consistent_snapshot,
@@ -7833,7 +7909,11 @@ impl Drop for ManualTransactionKeepAlive {
         // `notify_one` stores a permit when the task is not waiting yet, so the
         // stop request is not lost while a ping is still running.
         self.stop.notify_one();
-        spawn_txn_idle_watcher_for_sessions(Arc::clone(&self.sessions), self.txn_session_id.clone());
+        // SQL Server has a persistent watcher that records the terminal outcome.
+        // A second, generic watcher could win the race and lose that outcome.
+        if !sqlserver_manual_transaction::is_session_id(&self.txn_session_id) {
+            spawn_txn_idle_watcher_for_sessions(Arc::clone(&self.sessions), self.txn_session_id.clone());
+        }
     }
 }
 
@@ -7873,28 +7953,36 @@ async fn ping_manual_txn_connection(conn: &mut TxnConnection) {
 
 /// Keep an existing transaction session alive while a caller prepares work for
 /// that session. The caller must retain the returned guard for the full period;
-/// dropping it restores the normal five-minute idle rollback behavior.
+/// dropping the last guard restores the configured idle rollback behavior.
 pub async fn keep_manual_transaction_alive(
     state: &AppState,
     txn_session_id: &str,
-) -> Result<ManualTransactionKeepAlive, String> {
-    let idle_timeout = {
+) -> Result<Arc<ManualTransactionKeepAlive>, String> {
+    let (idle_timeout, guard) = {
         let mut sessions = state.transaction_sessions.write().await;
         let session =
             sessions.get_mut(txn_session_id).ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?;
         if !session.busy {
             session.last_activity = std::time::Instant::now();
         }
-        session.idle_timeout
+        // A whole backup and each per-schema export share one ping loop.
+        if let Some(guard) = session.keep_alive.upgrade() {
+            return Ok(guard);
+        }
+        let guard = Arc::new(ManualTransactionKeepAlive {
+            stop: Arc::new(tokio::sync::Notify::new()),
+            sessions: Arc::clone(&state.transaction_sessions),
+            txn_session_id: txn_session_id.to_string(),
+        });
+        session.keep_alive = Arc::downgrade(&guard);
+        (session.idle_timeout, guard)
     };
 
-    let sessions = Arc::clone(&state.transaction_sessions);
-    let keep_alive_sessions = Arc::clone(&sessions);
-    let txn_session_id = txn_session_id.to_string();
-    let keep_alive_txn_session_id = txn_session_id.clone();
+    // The ping task must not keep its own guard alive.
+    let sessions = Arc::clone(&guard.sessions);
+    let keep_alive_txn_session_id = guard.txn_session_id.clone();
     let interval = manual_transaction_keepalive_interval(idle_timeout);
-    let stop = Arc::new(tokio::sync::Notify::new());
-    let task_stop = Arc::clone(&stop);
+    let task_stop = Arc::clone(&guard.stop);
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -7924,7 +8012,7 @@ pub async fn keep_manual_transaction_alive(
             }
         }
     });
-    Ok(ManualTransactionKeepAlive { stop, sessions: keep_alive_sessions, txn_session_id })
+    Ok(guard)
 }
 
 /// Clears a manual transaction session's `busy` flag when the execution that
@@ -8133,7 +8221,7 @@ pub async fn execute_in_manual_transaction_with_options(
         if session.busy {
             return Err("Transaction session is already executing".to_string());
         }
-        if session.last_activity.elapsed() > session.idle_timeout {
+        if session.idle_expired() {
             let session = sessions.remove(txn_session_id).expect("session exists");
             Some(session)
         } else {
@@ -8173,6 +8261,10 @@ pub async fn execute_in_manual_transaction_with_options(
         if options.bound_statements.is_some() && i > 0 {
             break;
         }
+        // The reported duration must cover the whole dispatch, matching the
+        // auto-commit funnel: a driver that leaves `execution_time_ms` at 0
+        // (the MySQL DML helper did, #16600) must not show 0 ms in the summary.
+        let statement_dispatch_start = std::time::Instant::now();
         let result = match &mut *conn {
             TxnConnection::SqlServer { .. } => {
                 return Err("SQL Server transaction must use its batch executor".to_string())
@@ -8241,7 +8333,9 @@ pub async fn execute_in_manual_transaction_with_options(
             }
         };
         match result {
-            Ok(query_result) => {
+            Ok(mut query_result) => {
+                query_result.execution_time_ms =
+                    query_result.execution_time_ms.max(statement_dispatch_start.elapsed().as_millis());
                 let mut executed = ExecuteMultiResult::success_with_optional_server_large_values_and_charset(
                     query_result,
                     options.table_data_preview,
@@ -8360,7 +8454,7 @@ where
         if session.busy {
             return Err("Transaction session is already executing".to_string());
         }
-        if session.last_activity.elapsed() > session.idle_timeout {
+        if session.idle_expired() {
             Some(sessions.remove(txn_session_id).expect("session exists").connection)
         } else {
             session.busy = true;
@@ -8563,7 +8657,7 @@ async fn rotate_clean_read_only_snapshot(conn: &mut TxnConnection, schema: Optio
         TxnConnection::Postgres(conn) => {
             conn.execute_typed("ROLLBACK", &[]).await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
             conn.execute_typed("BEGIN", &[]).await.map_err(|e| format!("BEGIN failed: {e}"))?;
-            if let Some(schema) = schema {
+            if let Some(schema) = db::postgres::normalize_postgres_schema_context(schema) {
                 db::postgres::set_postgres_search_path(
                     conn,
                     schema,
@@ -8833,9 +8927,7 @@ fn spawn_txn_idle_watcher_for_sessions(
         let removed: Option<TransactionSession> = {
             let mut guard = sessions.write().await;
             match guard.get(&txn_session_id) {
-                Some(session) if !session.busy && session.last_activity.elapsed() >= session.idle_timeout => {
-                    guard.remove(&txn_session_id)
-                }
+                Some(session) if !session.busy && session.idle_expired() => guard.remove(&txn_session_id),
                 _ => None,
             }
         };
@@ -8951,6 +9043,7 @@ async fn execute_manual_txn_mysql_statement(
             messages: Vec::new(),
         })
     } else {
+        let start = std::time::Instant::now();
         let result = conn.query_iter(sql).await.map_err(|e| format!("Query failed: {e}"))?;
         let affected_rows = result.affected_rows();
         result.drop_result().await.map_err(|e| format!("Query failed: {e}"))?;
@@ -8964,7 +9057,7 @@ async fn execute_manual_txn_mysql_statement(
             spatial_values: vec![],
             rows: vec![],
             affected_rows,
-            execution_time_ms: 0,
+            execution_time_ms: start.elapsed().as_millis(),
             server_execute_time_us: None,
             query_timings_ms: None,
             truncated: false,
@@ -9106,6 +9199,85 @@ mod tests {
             message,
             "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
         );
+    }
+
+    /// The MySQL manual transaction DML branch used to report a constant
+    /// `execution_time_ms: 0` (#16600), so the statement summary showed 0 ms for
+    /// every UPDATE while SELECT reported real durations. A mock server that
+    /// answers slowly makes the measured span observable.
+    #[tokio::test]
+    async fn mysql_manual_transaction_dml_reports_measured_execution_time() {
+        use mysql_async::consts::{CapabilityFlags as Caps, StatusFlags};
+        use mysql_common::proto::MySerialize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn read_packet(socket: &mut tokio::net::TcpStream) -> Option<Vec<u8>> {
+            let mut header = [0; 4];
+            socket.read_exact(&mut header).await.ok()?;
+            let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+            let mut payload = vec![0; length];
+            socket.read_exact(&mut payload).await.ok()?;
+            Some(payload)
+        }
+
+        async fn write_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+            let length = (payload.len() as u32).to_le_bytes();
+            socket.write_all(&[length[0], length[1], length[2], seq]).await.unwrap();
+            socket.write_all(payload).await.unwrap();
+        }
+
+        const OK_PACKET: &[u8] = &[0, 1, 0, 2, 0, 0, 0];
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.7.44-test"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut greeting_payload = Vec::new();
+            greeting.serialize(&mut greeting_payload);
+            write_packet(&mut socket, 0, &greeting_payload).await;
+            let _auth = read_packet(&mut socket).await;
+            write_packet(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+            while let Some(command) = read_packet(&mut socket).await {
+                match command.first().copied() {
+                    None | Some(0x01) => break,
+                    Some(0x03) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                        write_packet(&mut socket, 1, OK_PACKET).await;
+                    }
+                    _ => write_packet(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await,
+                }
+            }
+        });
+
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/dbx_test?max_allowed_packet=65536&wait_timeout=60");
+        let opts = mysql_async::Opts::from_url(&url).expect("mock MySQL URL");
+        let mut conn = mysql_async::Conn::new(opts).await.expect("connect to mock MySQL server");
+        let result =
+            execute_manual_txn_mysql_statement(&mut conn, "UPDATE t SET v = 1", 10, None).await.expect("DML statement");
+        assert_eq!(result.affected_rows, 1);
+        assert!(
+            result.execution_time_ms >= 50,
+            "manual transaction DML must report the measured duration, got {} ms",
+            result.execution_time_ms
+        );
+        drop(conn);
+        timeout(std::time::Duration::from_secs(2), server)
+            .await
+            .expect("mock MySQL server must stop after the client disconnects")
+            .expect("mock MySQL server task");
     }
 
     #[test]
@@ -9430,6 +9602,7 @@ mod tests {
                     connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Postgres(Box::new(connection)))),
                     pool_key: "conn-1".to_string(),
                     last_activity: std::time::Instant::now(),
+                    keep_alive: Default::default(),
                     idle_timeout: std::time::Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                     busy: false,
                     snapshot_rotation_safe: true,
@@ -10517,6 +10690,7 @@ for line in sys.stdin:
             connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
             pool_key: "conn-1".to_string(),
             last_activity: std::time::Instant::now(),
+            keep_alive: Default::default(),
             idle_timeout,
             busy: false,
             snapshot_rotation_safe: false,
@@ -10551,6 +10725,26 @@ for line in sys.stdin:
         assert_eq!(manual_transaction_keepalive_interval(Duration::from_secs(30)), Duration::from_secs(10));
         assert_eq!(manual_transaction_keepalive_interval(Duration::from_secs(300)), Duration::from_secs(30));
         assert!(manual_transaction_keepalive_interval(Duration::from_millis(60)) < Duration::from_millis(60));
+    }
+
+    #[tokio::test]
+    async fn backup_snapshot_survives_missed_pings_until_last_guard_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let state = AppState::new(storage);
+        state.transaction_sessions.write().await.insert("snapshot".into(), idle_test_session(Duration::from_secs(30)));
+        let backup = keep_manual_transaction_alive(&state, "snapshot").await.unwrap();
+        let schema = keep_manual_transaction_alive(&state, "snapshot").await.unwrap();
+        assert!(Arc::ptr_eq(&backup, &schema));
+        drop(schema);
+
+        // Simulate a suspended worker resuming before its next keep-alive tick.
+        let mut sessions = state.transaction_sessions.write().await;
+        let session = sessions.get_mut("snapshot").unwrap();
+        session.last_activity = std::time::Instant::now() - Duration::from_secs(32);
+        assert!(!session.idle_expired());
+        drop(backup);
+        assert!(session.idle_expired());
     }
 
     #[tokio::test]
@@ -13210,6 +13404,34 @@ for line in sys.stdin:
         );
         assert!(preview_missing_left_function_fallback_sql(&options, "ERROR: syntax error", sql).is_none());
         assert!(preview_missing_left_function_fallback_sql(&QueryExecutionOptions::default(), error, sql).is_none());
+
+        // MatrixOne-style servers phrase the same missing overload differently (#16799).
+        let matrixone_error = "ERROR 20203 (HY000): invalid argument function left, bad value [JSON BIGINT]";
+        assert_eq!(
+            preview_missing_left_function_fallback_sql(&options, matrixone_error, sql).as_deref(),
+            Some(
+                "SELECT `id`, `Words` AS `Words`, CONCAT('T:100:', LENGTH(`Words`)) AS `__DBX_LARGE_VALUE_BYTES_T_1` FROM `vocab` LIMIT 100"
+            )
+        );
+        assert!(preview_missing_left_function_fallback_sql(
+            &options,
+            matrixone_error,
+            "SELECT LEFT(Words, 100) FROM vocab"
+        )
+        .is_none());
+
+        // The generated JSON preview is `LEFT(CAST(col AS CHAR), n)`, so the retry
+        // keeps the cast but drops the wrapper.
+        let json_sql = concat!(
+            "SELECT `id`, LEFT(CAST(`payload` AS CHAR), 4195) AS `payload`, ",
+            "CONCAT('T:4194:', LENGTH(CAST(`payload` AS CHAR))) AS `__DBX_LARGE_VALUE_BYTES_J_1` FROM `drawing_source` LIMIT 500"
+        );
+        assert_eq!(
+            preview_missing_left_function_fallback_sql(&options, matrixone_error, json_sql).as_deref(),
+            Some(
+                "SELECT `id`, CAST(`payload` AS CHAR) AS `payload`, CONCAT('T:4194:', LENGTH(CAST(`payload` AS CHAR))) AS `__DBX_LARGE_VALUE_BYTES_J_1` FROM `drawing_source` LIMIT 500"
+            )
+        );
     }
 
     #[cfg(unix)]
@@ -13442,6 +13664,7 @@ done
                 })),
                 pool_key: pool_key.to_string(),
                 last_activity: std::time::Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                 busy: false,
                 snapshot_rotation_safe: true,
@@ -14309,6 +14532,320 @@ done
     }
 
     #[test]
+    fn execution_schema_context_drops_only_empty_string_and_preserves_whitespace_names() {
+        assert_eq!(normalize_execution_schema(None), None);
+        assert_eq!(normalize_execution_schema(Some("")), None);
+        assert_eq!(normalize_execution_schema(Some(" ")), Some(" "));
+        assert_eq!(normalize_execution_schema(Some("  \t\r\n ")), Some("  \t\r\n "));
+        assert_eq!(normalize_execution_schema(Some("public")), Some("public"));
+        assert_eq!(normalize_execution_schema(Some("\u{2003}app\u{2003}")), Some("\u{2003}app\u{2003}"));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("")), None);
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some(" ")), Some(" "));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("   ")), Some("   "));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Oracle), Some("")), None);
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::Postgres), Some("app")), Some("app"));
+        assert_eq!(schema_for_execution_context(Some(DatabaseType::SqlServer), Some(" ")), None);
+    }
+
+    #[tokio::test]
+    async fn postgres_pool_statement_and_tx_handle_empty_and_quoted_whitespace_schemas() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        fn pg_error_response(message: &str) -> Vec<u8> {
+            let mut payload = Vec::new();
+            payload.extend_from_slice(b"SERROR\0C42601\0M");
+            payload.extend_from_slice(message.as_bytes());
+            payload.extend_from_slice(b"\0\0");
+            let mut out = vec![b'E'];
+            out.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+            out.extend_from_slice(&payload);
+            out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+            out
+        }
+
+        async fn serve_conn(mut socket: tokio::net::TcpStream, recorded: Arc<std::sync::Mutex<Vec<String>>>) {
+            let Ok(startup_len) = socket.read_u32().await else { return };
+            let mut startup = vec![0_u8; startup_len.saturating_sub(4) as usize];
+            if socket.read_exact(&mut startup).await.is_err() {
+                return;
+            }
+            if socket
+                .write_all(&[
+                    b'R', 0, 0, 0, 8, 0, 0, 0, 0, b'K', 0, 0, 0, 12, 0, 0, 0, 1, 0, 0, 0, 2, b'Z', 0, 0, 0, 5, b'I',
+                ])
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut pending = Vec::new();
+            let mut batch_error: Option<String> = None;
+            loop {
+                let mut tag = [0_u8; 1];
+                if socket.read_exact(&mut tag).await.is_err() {
+                    break;
+                }
+                let Ok(len) = socket.read_u32().await else { break };
+                let mut body = vec![0_u8; len.saturating_sub(4) as usize];
+                if socket.read_exact(&mut body).await.is_err() {
+                    break;
+                }
+                match tag[0] {
+                    b'X' => break,
+                    b'Q' => {
+                        let sql = body
+                            .split(|byte| *byte == 0)
+                            .next()
+                            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                            .unwrap_or_default();
+                        if !sql.trim().is_empty() {
+                            recorded.lock().unwrap().push(sql.clone());
+                        }
+                        let reply = if sql.contains(r#""""#) {
+                            pg_error_response(r#"zero-length delimited identifier at or near """""#)
+                        } else if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                            pg_error_response("probe unavailable")
+                        } else if sql.trim().is_empty() {
+                            vec![b'I', 0, 0, 0, 4, b'Z', 0, 0, 0, 5, b'I']
+                        } else {
+                            let tag_bytes = b"OK\0";
+                            let mut out = vec![b'C'];
+                            out.extend_from_slice(&((tag_bytes.len() + 4) as u32).to_be_bytes());
+                            out.extend_from_slice(tag_bytes);
+                            out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                            out
+                        };
+                        if socket.write_all(&reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    b'P' => {
+                        let mut parts = body.split(|byte| *byte == 0);
+                        let _stmt_name = parts.next();
+                        let sql =
+                            parts.next().map(|bytes| String::from_utf8_lossy(bytes).into_owned()).unwrap_or_default();
+                        recorded.lock().unwrap().push(sql.clone());
+                        if sql.contains(r#""""#) {
+                            batch_error = Some(r#"zero-length delimited identifier at or near """""#.to_string());
+                        } else if sql.trim_start().to_ascii_uppercase().starts_with("SELECT") {
+                            batch_error = Some("probe unavailable".to_string());
+                        } else {
+                            pending.extend_from_slice(&[b'1', 0, 0, 0, 4]);
+                        }
+                    }
+                    b'B' if batch_error.is_none() => pending.extend_from_slice(&[b'2', 0, 0, 0, 4]),
+                    b'D' if batch_error.is_none() => {
+                        if body.first() == Some(&b'S') {
+                            pending.extend_from_slice(&[b't', 0, 0, 0, 6, 0, 0]);
+                        }
+                        pending.extend_from_slice(&[b'n', 0, 0, 0, 4]);
+                    }
+                    b'E' if batch_error.is_none() => {
+                        let tag_bytes = b"OK\0";
+                        pending.push(b'C');
+                        pending.extend_from_slice(&((tag_bytes.len() + 4) as u32).to_be_bytes());
+                        pending.extend_from_slice(tag_bytes);
+                    }
+                    b'C' if batch_error.is_none() => pending.extend_from_slice(&[b'3', 0, 0, 0, 4]),
+                    b'S' => {
+                        let reply = match batch_error.take() {
+                            Some(message) => pg_error_response(&message),
+                            None => {
+                                let mut out = std::mem::take(&mut pending);
+                                out.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
+                                out
+                            }
+                        };
+                        pending.clear();
+                        if socket.write_all(&reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let stop = CancellationToken::new();
+        let server_stop = stop.clone();
+        let server_recorded = recorded.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = server_stop.cancelled() => break,
+                    accepted = listener.accept() => match accepted {
+                        Ok((socket, _)) => {
+                            tokio::spawn(serve_conn(socket, server_recorded.clone()));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+        });
+
+        let url = format!("postgres://postgres@127.0.0.1:{port}/postgres?sslmode=disable");
+        let pool = db::postgres::connect_with_max_connections(&url, Duration::from_secs(2), 1)
+            .await
+            .expect("connect mock postgres");
+        let rename_sql = r#"ALTER SCHEMA "old_schema" RENAME TO "new_schema";"#;
+
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some(""),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::Simple,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("empty schema executes via pool statement without SET search_path");
+
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            None,
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::Simple,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("missing schema executes via pool statement without SET search_path");
+
+        exec_tx_pg_inner(
+            pool.clone(),
+            Some(DatabaseType::Postgres),
+            &[rename_sql.to_string()],
+            Some(""),
+            std::time::Instant::now(),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("empty schema executes via PG transaction without SET/RESET search_path");
+
+        {
+            let client = pool.get().await.expect("checkout client for empty snapshot rotation");
+            let mut conn = TxnConnection::Postgres(Box::new(client));
+            rotate_clean_read_only_snapshot(&mut conn, Some(""))
+                .await
+                .expect("empty schema snapshot rotation skips SET LOCAL search_path");
+        }
+
+        let statements: Vec<String> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|sql| !sql.starts_with("SELECT pg_backend_pid()"))
+            .cloned()
+            .collect();
+        assert!(
+            statements.iter().all(|sql| !sql.to_ascii_lowercase().contains("search_path")),
+            "empty/missing schema must never emit SET or RESET search_path: {statements:?}"
+        );
+        assert_eq!(statements.iter().filter(|sql| sql.as_str() == rename_sql).count(), 3);
+
+        // Quoted whitespace-only schema `" "` is a valid PostgreSQL schema and
+        // must remain active across ordinary queries, read-only transactions,
+        // batch transactions, and manual transaction snapshot rotation.
+        recorded.lock().unwrap().clear();
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some(" "),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::Simple,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("quoted whitespace schema sets and resets search_path in normal query");
+        let simple_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            simple_whitespace.iter().any(|sql| sql == r#"SET search_path TO " ", public"#),
+            "expected SET search_path for quoted whitespace schema query: {simple_whitespace:?}"
+        );
+        assert!(
+            simple_whitespace.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after quoted whitespace schema query: {simple_whitespace:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            Some(" "),
+            rename_sql,
+            None,
+            false,
+            QueryExecutionMode::PostgresReadOnlyTransaction,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("quoted whitespace schema sets LOCAL search_path in read-only transaction");
+        let ro_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            ro_whitespace.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ", public"#),
+            "expected SET LOCAL search_path for read-only quoted whitespace schema: {ro_whitespace:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        exec_tx_pg_inner(
+            pool.clone(),
+            Some(DatabaseType::Postgres),
+            &[rename_sql.to_string()],
+            Some(" "),
+            std::time::Instant::now(),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .expect("quoted whitespace schema sets and resets search_path in PG transaction");
+        let tx_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            tx_whitespace.iter().any(|sql| sql == r#"SET search_path TO " ""#),
+            "expected SET search_path for quoted whitespace schema transaction: {tx_whitespace:?}"
+        );
+        assert!(
+            tx_whitespace.iter().any(|sql| sql == "RESET search_path"),
+            "expected RESET search_path after quoted whitespace schema transaction: {tx_whitespace:?}"
+        );
+
+        recorded.lock().unwrap().clear();
+        {
+            let client = pool.get().await.expect("checkout client for whitespace snapshot rotation");
+            let mut conn = TxnConnection::Postgres(Box::new(client));
+            rotate_clean_read_only_snapshot(&mut conn, Some(" "))
+                .await
+                .expect("quoted whitespace schema sets LOCAL search_path on snapshot rotation");
+        }
+        let rotate_whitespace = recorded.lock().unwrap().clone();
+        assert!(
+            rotate_whitespace.iter().any(|sql| sql == r#"SET LOCAL search_path TO " ""#),
+            "expected SET LOCAL search_path on snapshot rotation for quoted whitespace schema: {rotate_whitespace:?}"
+        );
+
+        drop(pool);
+        stop.cancel();
+        server.await.unwrap();
+    }
+
+    #[test]
     fn iris_execution_context_qualifies_unqualified_dml_tables() {
         assert_eq!(
             sql_for_execution_context(Some(DatabaseType::Iris), "SELECT * FROM TABLES", Some("INFORMATION_SCHEMA")),
@@ -14965,6 +15502,7 @@ for line in sys.stdin:
                 })),
                 pool_key: "agent-conn".to_string(),
                 last_activity: std::time::Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                 busy: false,
                 snapshot_rotation_safe: true,
@@ -15024,6 +15562,7 @@ for line in sys.stdin:
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
                 pool_key: "mysql-conn".to_string(),
                 last_activity: std::time::Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(60),
                 busy: false,
                 snapshot_rotation_safe: false,
@@ -15129,6 +15668,7 @@ for line in sys.stdin:
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         }
     }

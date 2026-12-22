@@ -64,11 +64,11 @@ test("load-all selects the last loaded row only after a valid append completes",
   // Count invalidation is verified by mounted-grid tests in DataGridTotalRowCountRefresh.spec.ts.
   assert.match(source, /if \(infiniteScrollLoadAllPending\) \{[\s\S]*?infiniteScrollLoadAllPending = false;[\s\S]*?selectAndRevealLastLoadedRow\(\)/);
   assert.match(source, /dataGridInfiniteScrollAppendCompletion\(previousResult, result,[\s\S]*?loadAllRowsActive\.value = false/);
-  assert.match(querySurfacesSource, /paginate: \[tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean\]/);
+  assert.match(querySurfacesSource, /paginate: \[tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean, queryResultMaxRowsOverride\?: number\]/);
   // App.vue's inline handler must forward appendResult, or "load all" silently
   // degrades into replacing the result with the fetched segment.
-  assert.match(appSource, /@paginate="\(tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean\) => onPaginate\(tabId, offset, limit, whereInput, orderBy, appendResult\)"/);
-  assert.equal(contentAreaSource.match(/emit\('paginate', activeTab\.id, offset, limit, whereInput, orderBy, appendResult\)/g)?.length, 2);
+  assert.match(appSource, /@paginate="\(tabId: string, offset: number, limit: number, whereInput\?: string, orderBy\?: string, appendResult\?: boolean, queryResultMaxRowsOverride\?: number\) => onPaginate\(tabId, offset, limit, whereInput, orderBy, appendResult, queryResultMaxRowsOverride\)"/);
+  assert.equal(contentAreaSource.match(/emit\('paginate', activeTab\.id, offset, limit, whereInput, orderBy, appendResult(?:, queryResultMaxRowsOverride)?\)/g)?.length, 2);
   assert.match(documentBrowserSource, /:load-all-rows-enabled="false"/);
   // A non-append result replacement must clear the all-loaded marker (stale all-loaded
   // used to lock scrolling and degrade the load-all button to locate-only after WHERE edits) —
@@ -76,8 +76,11 @@ test("load-all selects the last loaded row only after a valid append completes",
   // and keeps the marker when its (uncapped) result is complete.
   const nonAppendIdx = source.indexOf("// A non-append result replaces the whole data set");
   assert.ok(nonAppendIdx > 0, "non-append replacement branch must exist");
-  const window = source.slice(nonAppendIdx, nonAppendIdx + 1100);
-  assert.match(window, /if \(reloadedFromFirstRow\) \{[\s\S]*?infiniteScrollAllLoaded = true;[\s\S]*?selectAndRevealLastLoadedRow\(\);[\s\S]*?\} else \{[\s\S]*?infiniteScrollAllLoaded = false;/);
+  // Bound the assertions to this watcher without cutting off longer reload branches.
+  const watcherEnd = source.indexOf("\n  },\n);", nonAppendIdx);
+  assert.ok(watcherEnd > nonAppendIdx, "result watcher must have a closing boundary");
+  const replacement = source.slice(nonAppendIdx, watcherEnd);
+  assert.match(replacement, /if \(reloadedFromFirstRow\) \{[\s\S]*?infiniteScrollAllLoaded = true;[\s\S]*?selectAndRevealLastLoadedRow\(\);[\s\S]*?\} else \{[\s\S]*?infiniteScrollAllLoaded = false;/);
   // The reload must not claim completeness over a capped/truncated result.
-  assert.match(window, /truncated && props\.result\.has_more !== true/);
+  assert.match(replacement, /truncated && props\.result\.has_more !== true/);
 });

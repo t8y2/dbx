@@ -49,6 +49,7 @@ define_registry![
     list_schema_infos,
     list_data_types,
     get_columns,
+    get_table_metadata_batch,
     get_plugin_table_metadata,
     get_all_columns,
     get_sqlserver_column_metadata,
@@ -62,6 +63,7 @@ define_registry![
     list_partitions,
     get_table_partition_status,
     get_table_partitioning,
+    list_doris_partitions,
     list_invalid_indexes,
     list_subpartitions,
     get_table_ddl,
@@ -105,9 +107,11 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 69);
+        assert_eq!(COMMANDS.len(), 71);
         assert!(handles("list_databases"));
+        assert!(handles("list_doris_partitions"));
         assert!(handles("list_table_children"));
+        assert!(handles("get_table_metadata_batch"));
         assert!(handles("load_schema_diff_routines"));
         assert!(handles("prepare_oracle_routine_save"));
         assert!(handles("prepare_oracle_routine_plan"));

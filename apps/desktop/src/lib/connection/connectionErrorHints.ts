@@ -76,6 +76,22 @@ export function isMysqlMissingPasswordFailure(config: ConnectionConfig, message:
   return /access denied for user[\s\S]*using password:\s*no/i.test(message);
 }
 
+export function isMysqlPasswordExpiredFailure(config: ConnectionConfig | undefined, message: string): boolean {
+  if (!config || config.db_type !== "mysql") return false;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("error 1862") ||
+    lower.includes("(1862)") ||
+    lower.includes("er_must_change_password_login") ||
+    lower.includes("your password has expired") ||
+    lower.includes("error 1820") ||
+    lower.includes("(1820)") ||
+    lower.includes("er_must_change_password") ||
+    lower.includes("you must reset your password using alter user") ||
+    lower.includes("you must set password before executing this statement")
+  );
+}
+
 export function isSqliteMissingEncryptionPasswordFailure(config: ConnectionConfig, message: string): boolean {
   if (config.db_type !== "sqlite" || config.password) return false;
   return /Selected file is not a valid SQLite database file/i.test(message);
@@ -89,13 +105,42 @@ function appendHint(message: string, hint: string): string {
   return message.includes(hint) ? message : `${message}\n\n${hint}`;
 }
 
+const AGENT_STARTUP_TRUST_DIR_PATTERN = /\r?\nDBX_AGENT_STARTUP_TRUST_DIR:([^\r\n]*)\r?\n?$/;
+
+/**
+ * The backend tags agent startup failures that security software may cause with
+ * the agent store directory. Strip the internal marker and let the caller render
+ * a localized trust-list hint next to the original error.
+ */
+export function takeAgentStartupTrustDirHint(message: string): { message: string; agentDir: string | null } {
+  const match = message.match(AGENT_STARTUP_TRUST_DIR_PATTERN);
+  if (!match) return { message, agentDir: null };
+  const withoutMarker = message.slice(0, match.index).replace(/\r?\n$/, "");
+  const agentDir = match[1].trim();
+  return { message: withoutMarker, agentDir: agentDir || null };
+}
+
+function appendAgentStartupTrustDirHint(message: string, agentDir: string | null, t: Translate): string {
+  return agentDir ? appendHint(message, t("connection.agentStartupTrustDirHint", { dir: agentDir })) : message;
+}
+
 /**
  * Advice to add to a failed connection's message: driver-specific hints first,
  * then one line naming the route the attempt actually took.
  */
 export function appendConnectionErrorHints(config: ConnectionConfig | undefined, message: string, t: Translate): string {
-  if (!config) return message;
-  return appendTransportRouteHint(config, appendDriverErrorHints(config, message, t), t);
+  const startupHint = takeAgentStartupTrustDirHint(message);
+  const original = startupHint.message;
+  if (!config) return appendAgentStartupTrustDirHint(original, startupHint.agentDir, t);
+  let result = appendAgentStartupTrustDirHint(appendDriverErrorHints(config, original, t), startupHint.agentDir, t);
+  if (config.db_type === "mysql" && config.driver_profile === "oceanbase" && /\bERROR (?:1045\b|\d{5} \(1045\))/i.test(original)) {
+    const account = /access denied for user '([^']+)'\s*@\s*'/i.exec(original)?.[1];
+    if (account && config.username.startsWith(`${account}@`) && config.username.length > account.length + 1) {
+      // The server may display only the account, without the OceanBase routing suffix.
+      result = appendHint(result, t("connection.oceanbaseLoginUsernameHint", { username: config.username }));
+    }
+  }
+  return appendTransportRouteHint(config, result, t);
 }
 
 /**
@@ -115,6 +160,9 @@ function appendDriverErrorHints(config: ConnectionConfig, message: string, t: Tr
     result = appendHint(result, t("connection.jdbcMissingRuntimeDependencyHint"));
   }
   if (config.db_type !== "mysql") return result;
+  if (isMysqlPasswordExpiredFailure(config, result)) {
+    return appendHint(result, t("connection.mysqlPasswordExpiredHint"));
+  }
   // MySQL includes the client's source IP in this error, which is easy to
   // mistake for a host rewritten by sync. When no password was sent, lead
   // with the actionable fix and reserve the native grant error for attempts

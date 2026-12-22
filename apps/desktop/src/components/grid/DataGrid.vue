@@ -658,6 +658,7 @@ interface DataGridProps {
   connectionId?: string;
   database?: string;
   executionDatabase?: string;
+  errorHint?: { title: string; message: string };
   schema?: string;
   columnLayoutScopeKey?: string;
   context?: "results" | "table-data";
@@ -17708,7 +17709,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               "
               @hover-suggestion="suggestionIndex = $event"
             />
-            <ErrorBanner v-if="isErrorResult" variant="centered" :message="errorMessage">
+            <ErrorBanner v-if="isErrorResult" variant="centered" :message="errorMessage" :hint="errorHint">
               <template #actions>
                 <slot name="error-actions" :error-message="errorMessage" />
               </template>

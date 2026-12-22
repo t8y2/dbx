@@ -4361,7 +4361,7 @@ pub async fn list_triggers_for_tables(
 
 /// Batched variant of [`sqlserver_triggers_sql`]: the per-table
 /// `t.parent_id = OBJECT_ID(...)` predicate becomes a join through the parent
-/// table and its schema, and the table name rides along as index 5.
+/// table or view and its schema, with the parent name at index 5.
 fn sqlserver_triggers_sql_for_tables(schema: &str, tables: &[String]) -> String {
     let schema_filter = sqlserver_schema_name_predicate(schema, "ps.name");
     format!(
@@ -4376,9 +4376,9 @@ fn sqlserver_triggers_sql_for_tables(schema: &str, tables: &[String]) -> String 
          CASE WHEN t.is_disabled = 1 THEN CAST(0 AS bit) ELSE CAST(1 AS bit) END, \
          pt.name \
          FROM sys.triggers t \
-         JOIN sys.tables pt ON t.parent_id = pt.object_id \
+         JOIN sys.objects pt ON t.parent_id = pt.object_id \
          JOIN sys.schemas ps ON ps.schema_id = pt.schema_id \
-         WHERE {schema_filter} AND pt.name IN ({tables}) \
+         WHERE {schema_filter} AND pt.name IN ({tables}) AND pt.type IN ('U','V') \
          ORDER BY pt.name, t.name",
         schema_filter = schema_filter,
         tables = sqlserver_batch_table_name_literals(tables),
@@ -7378,8 +7378,9 @@ mod tests {
         assert!(fk_sql.contains("ORDER BY pt.name, fk.name, fkc.constraint_column_id"));
 
         let trigger_sql = sqlserver_triggers_sql_for_tables("dbo", tables);
-        assert!(trigger_sql.contains("JOIN sys.tables pt ON t.parent_id = pt.object_id"));
+        assert!(trigger_sql.contains("JOIN sys.objects pt ON t.parent_id = pt.object_id"));
         assert!(trigger_sql.contains("pt.name IN (N'orders')"));
+        assert!(trigger_sql.contains("pt.type IN ('U','V')"));
         assert!(trigger_sql.contains("ORDER BY pt.name, t.name"));
     }
 

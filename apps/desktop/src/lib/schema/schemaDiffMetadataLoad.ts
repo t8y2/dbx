@@ -1,3 +1,4 @@
+import { SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import type { ColumnInfo, ForeignKeyInfo, IndexInfo, ObjectSourceKind, TableInfo, TriggerInfo } from "@/types/database";
 import { isSchemaDiffView } from "@/lib/schema/schemaDiffTableFilter";
 import type { SchemaDiffCompareOptions } from "@/types/schemaDiff";
@@ -277,6 +278,7 @@ export interface SchemaDetailLoadContext {
   database: string;
   schema: string;
   dbType: string;
+  driverProfile?: string;
   options: SchemaDiffCompareOptions;
   /** Tables to load without DDL; see `schemaDiffDeferredDdlTables`. */
   deferredDdlTables?: ReadonlySet<string>;
@@ -323,7 +325,7 @@ export async function loadSchemaDetails(tables: TableInfo[], context: SchemaDeta
   try {
     const loadBatch = api.loadSchemaDiffMetadata?.bind(api);
     const batch =
-      context.options.refreshMetadata && context.dbType?.toLowerCase() === "sqlserver" && tables.length >= SQLSERVER_BATCH_METADATA_MIN_TABLES && loadBatch
+      context.options.refreshMetadata && context.dbType?.toLowerCase() === "sqlserver" && context.driverProfile?.trim().toLowerCase() !== SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY && tables.length >= SQLSERVER_BATCH_METADATA_MIN_TABLES && loadBatch
         ? await runMetadataQuery(() =>
             loadBatch(
               context.connectionId,

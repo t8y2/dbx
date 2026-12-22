@@ -101,6 +101,7 @@ describe("batched SQL Server schema-diff metadata", () => {
     expect(smallSchema).toHaveLength(11);
 
     await loadSchemaDetails(twelveTables, { ...batchContext, dbType: "mysql" }, batchApi(load));
+    await loadSchemaDetails(twelveTables, { ...batchContext, driverProfile: "sqlserver-legacy" }, batchApi(load));
     await loadSchemaDetails(twelveTables, { ...batchContext, options: { ...batchContext.options, refreshMetadata: false } }, batchApi(load));
     expect(load).not.toHaveBeenCalled();
 

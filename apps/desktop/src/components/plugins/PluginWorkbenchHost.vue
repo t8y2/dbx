@@ -120,6 +120,10 @@ function resolveAiGenerationConfirm(allowed: boolean): void {
 const aiCompletion = createPluginAiCompletion({
   load: () => import("@/lib/backend/tauri").then((api) => api.loadAiConfigs()),
   discover: (config) => import("@/lib/backend/tauri").then((api) => api.aiListModels(config)),
+  // resolveEffort feeds both the per-call validation and
+  // ai.getEffortCapability; runtimeEffort is stripped so a stored selection can
+  // never affect capability resolution.
+  resolveEffort: (config, modelId) => import("@/lib/backend/tauri").then((api) => api.aiResolveModelEffort({ ...config, model: modelId, runtimeEffort: null }, modelId)),
   complete: (request) => import("@/lib/backend/tauri").then((api) => api.aiComplete(request)),
   // E1: ride the desktop streaming pipeline (ai_stream + per-session cancel
   // registry). Only wired here, so the bridge advertises aiCompletionStream

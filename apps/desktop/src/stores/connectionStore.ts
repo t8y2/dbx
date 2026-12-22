@@ -43,6 +43,7 @@ import {
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
+  collapseGroupSubtree as collapseGroupSubtreeOp,
   collapseAllGroups as collapseAllGroupsOp,
   moveConnectionToGroup as moveConnectionToGroupOp,
   mergeSidebarLayout,
@@ -2126,6 +2127,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
+    // Older SunDB schema snapshots omit both the sequence group and flat sequence rows.
+    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9")) return `${version}-sundb-sequences-v1`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
       // Older caches contain unrestricted objects and children without schemas.
       // Keep catalog-only JDBC caches and recognized dialects on their old keys.
@@ -5252,7 +5255,7 @@ export const useConnectionStore = defineStore("connection", () => {
               // sidebar search.
               const databaseNodes = pageTreeChildren(node, allDatabaseNodes);
               if (config?.db_type === "sqlserver") {
-                const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []);
+                const linkedServers = useSettingsStore().editorSettings.sidebarPreloadSqlServerLinkedServers !== false ? await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []) : [];
                 const linkedDatabase = sqlServerLinkedRuntimeDatabase(config);
                 databaseNodes.push({
                   ...sqlServerLinkedRootNode(connectionId, linkedDatabase),
@@ -5482,18 +5485,9 @@ export const useConnectionStore = defineStore("connection", () => {
     node.isLoading = true;
     try {
       await ensureConnected(connectionId);
-      // MQTT subscription state belongs to the console. The global sidebar only
-      // exposes a single navigation entry and must not keep a second topic tree.
-      const consoleNode: TreeNode = {
-        id: `${connectionId}:mqtt-topic:__console__`,
-        label: "connection.mqttConsoleTitle",
-        type: "mqtt-topic" as const,
-        connectionId,
-        children: [],
-        isExpanded: false,
-      };
-      setChildren(node, [consoleNode]);
-      node.isExpanded = true;
+      // 订阅状态由连接打开的工作台管理，侧栏不再保留控制台子节点。
+      setChildren(node, []);
+      node.isExpanded = false;
     } catch (e) {
       recordMetadataLoadError(connectionId, e);
       throw e;
@@ -9648,6 +9642,28 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
       if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
+    },
+    setConnectionGroupSubtreeExpanded(groupId: string, expanded: boolean) {
+      const group = findNode(treeNodes.value, groupId);
+      if (group?.type !== "connection-group") return;
+      if (!expanded) {
+        collapseExpandedTreeNodes([group]);
+        const nextLayout = collapseGroupSubtreeOp(sidebarLayout.value, groupId);
+        if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+        return;
+      }
+
+      const expandedGroups: string[] = [];
+      function expandGroup(node: TreeNode) {
+        if (node.type !== "connection-group" || !node.children?.length) return;
+        node.isExpanded = true;
+        expandedGroups.push(node.id);
+        for (const child of node.children) expandGroup(child);
+      }
+      // Connection groups are already loaded. Leave database connections as they are.
+      expandGroup(group);
+      const nextLayout = expandGroupsOp(sidebarLayout.value, expandedGroups);
+      if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

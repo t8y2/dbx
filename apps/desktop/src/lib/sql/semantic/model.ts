@@ -1448,6 +1448,13 @@ function buildScope(statement: SqlSemanticStatement, rowSources: SqlSemanticRowS
   };
 }
 
+function projectionAliasesVisibleAt(tokens: readonly SqlSemanticToken[], cursor: number, depth: number, dialect: SqlSemanticDialectAdapter): boolean {
+  const clauses = clauseSpans(tokens.filter((token) => token.depth === depth && token.span.end <= cursor));
+  const lastStart = Math.max(...Object.values(clauses).map((span) => span.start));
+  const activeClause = (["where", "groupBy", "having", "orderBy"] as const).find((clause) => clauses[clause]?.start === lastStart);
+  return activeClause !== undefined && dialect.projectionAliasVisibility[activeClause];
+}
+
 /** Resolve a named derived-table projection on demand for Ctrl/Cmd+click. */
 export function findDerivedTableColumnNavigation(model: SqlSemanticModel, name: string, quoted: boolean): { target: SqlSemanticSpan; source: SqlSemanticSpan } | null {
   const { qualifierParts, targetSourceId, kind } = model.cursorIntent;
@@ -1478,14 +1485,24 @@ export function findDerivedTableColumnNavigation(model: SqlSemanticModel, name: 
   if (!range || tokens.slice(range.startIndex, openIndex).some((token) => token.depth === sourceDepth && token.kind === "word" && SET_OPERATORS.has(token.normalized))) return null;
 
   const dialect = SQL_SEMANTIC_DIALECTS[model.dialectId] ?? sqlSemanticDialectFor({ databaseType: model.databaseType });
-  const columnName = dialect.normalizeIdentifier(name, quoted);
-  if (!qualifierParts.length && parseSelectProjections(tokens.slice(range.startIndex, openIndex), dialect).some((projection) => projection.alias === columnName)) return null;
+  // These dialects keep identifier spelling for metadata lookup, but unquoted
+  // column labels can be referenced with a different case in this SQL block.
+  const columnDialect = dialect.id === "mysql" || dialect.id === "sqlserver" || dialect.id === "sqlite" ? { ...dialect, normalizeIdentifier: (identifier: string, quoted?: boolean) => (quoted ? identifier : identifier.toLowerCase()) } : dialect;
+  const columnName = columnDialect.normalizeIdentifier(name, quoted);
+  if (!qualifierParts.length) {
+    const aliasesVisible = projectionAliasesVisibleAt(tokens.slice(range.startIndex, range.endIndex), model.cursor, range.depth, dialect);
+    const isProjectionAlias = parseSelectProjections(tokens.slice(range.startIndex, openIndex), columnDialect).some((projection) => {
+      const alias = projection.aliasSpan;
+      return projection.alias === columnName && alias !== undefined && (aliasesVisible || (model.cursor >= alias.start && model.cursor <= alias.end));
+    });
+    if (isProjectionAlias) return null;
+  }
 
-  const aliases = aliasAfter(tokens, closeIndex + 1, dialect).columns;
+  const aliases = aliasAfter(tokens, closeIndex + 1, columnDialect).columns;
   const body = tokens.slice(openIndex + 1, closeIndex);
   // A set expression exposes the output names of its first SELECT.
   const firstSetOperator = body.findIndex((token) => token.depth === sourceDepth + 1 && token.kind === "word" && SET_OPERATORS.has(token.normalized));
-  const projection = parseCteBodyProjectionShapes(dialect, firstSetOperator < 0 ? body : body.slice(0, firstSetOperator));
+  const projection = parseCteBodyProjectionShapes(columnDialect, firstSetOperator < 0 ? body : body.slice(0, firstSetOperator));
   if (aliases?.length && (projection.stars.length || aliases.length !== projection.outputs.length)) return null;
   const columns = applyDerivedTableColumnAliases(projection.outputs, projection.stars, aliases);
   const matches = columns.filter((column) => column.name === columnName);

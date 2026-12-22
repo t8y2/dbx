@@ -128,6 +128,21 @@
 
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/public/sponsors/modelgo-white.svg" />
+          <img src="docs/public/sponsors/modelgo.svg" alt="ModelGo" width="175" />
+        </picture>
+      </a>
+    </td>
+    <td>
+      ModelGo gives you access to Claude, GPT, Gemini, DeepSeek and the latest image, speech and video models with one API key. It supports the OpenAI and Anthropic APIs and works with Claude Code, Codex and Cursor. ModelGo offers 99.99% uptime and 24/7 support. Track costs per request, monitor usage on a dashboard, set budgets and cap spending. <br />🎁 Sign up for 50% off DeepSeek V4.1 Flash 1214 and earn up to $25 in bonus credit on your first top-up.
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">Visit ModelGo</a>
+    </td>
+  </tr>
+
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://console.x6.ai/register?code=EKNZzDPn" target="_blank">
         <img src="docs/public/sponsors/x6ai-card.png" alt="x6.ai" width="175" />
       </a>

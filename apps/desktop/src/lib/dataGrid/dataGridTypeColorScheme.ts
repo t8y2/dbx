@@ -13,8 +13,15 @@ export interface DataGridTypeColorScheme {
 
 export const DATA_GRID_TYPE_COLOR_KEYS = DATA_GRID_TYPE_VISUAL_KINDS.filter((kind): kind is DataGridTypeColorKey => kind !== "unknown");
 
-/** Sentinel scheme id meaning "leave the stylesheet defaults alone and follow light/dark". */
+/** Sentinel for theme-based selection or the built-in palette for a specific appearance. */
 export const DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID = "auto";
+
+export type DataGridThemeTypeColorSchemeIds = Record<"light" | "dark", string>;
+
+export const DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS: Readonly<DataGridThemeTypeColorSchemeIds> = {
+  light: DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  dark: DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+};
 
 /**
  * @param schemes Schemes from persisted settings, Vue reactive state, or dialog drafts
@@ -120,13 +127,22 @@ export function normalizeActiveDataGridTypeColorSchemeId(schemes: DataGridTypeCo
   return activeId;
 }
 
+export function normalizeDataGridThemeTypeColorSchemeIds(schemes: DataGridTypeColorScheme[], value: Partial<DataGridThemeTypeColorSchemeIds> | undefined): DataGridThemeTypeColorSchemeIds {
+  return {
+    light: normalizeActiveDataGridTypeColorSchemeId(schemes, value?.light),
+    dark: normalizeActiveDataGridTypeColorSchemeId(schemes, value?.dark),
+  };
+}
+
 /**
  * @param schemes Available custom schemes
  * @param activeId Selected scheme id
- * @return Palette to force onto the CSS variables, or null to keep following the theme
+ * @param themeSchemeId Theme-specific selection when the active selection follows the theme
+ * @return Palette to force onto the CSS variables, or null to keep the stylesheet colors
  */
-export function resolveActiveDataGridTypeColors(schemes: DataGridTypeColorScheme[], activeId: string): DataGridTypeColors | null {
-  if (activeId === DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID) return null;
-  const scheme = schemes.find((entry) => entry.id === activeId);
+export function resolveActiveDataGridTypeColors(schemes: DataGridTypeColorScheme[], activeId: string, themeSchemeId = DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID): DataGridTypeColors | null {
+  const effectiveId = activeId === DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID ? themeSchemeId : activeId;
+  if (effectiveId === DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID) return null;
+  const scheme = schemes.find((entry) => entry.id === effectiveId);
   return scheme ? scheme.colors : null;
 }

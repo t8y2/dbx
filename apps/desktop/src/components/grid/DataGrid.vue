@@ -9626,7 +9626,7 @@ const canvasSurfaceWidth = computed(() => {
 // active type palette has to take part or a recolor never repaints.
 const dataGridTypeColorKey = computed(() => {
   const settings = settingsStore.editorSettings;
-  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId);
+  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId, settings.dataGridThemeTypeColorSchemeIds[isDark.value ? "dark" : "light"]);
   return colors ? DATA_GRID_TYPE_COLOR_KEYS.map((key) => colors[key]).join(",") : "auto";
 });
 const canvasRenderStyleKey = computed(

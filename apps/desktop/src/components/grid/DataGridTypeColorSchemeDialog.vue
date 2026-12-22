@@ -8,18 +8,29 @@ import ColorSpectrumPicker from "@/components/ui/ColorSpectrumPicker.vue";
 import { Copy, Pencil, Plus, RotateCcw, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { useTheme } from "@/composables/useTheme";
-import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, type DataGridTypeColorKey, type DataGridTypeColorScheme, defaultDataGridTypeColors, normalizeDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
+import {
+  DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  cloneDataGridTypeColorSchemes,
+  type DataGridThemeTypeColorSchemeIds,
+  type DataGridTypeColorKey,
+  type DataGridTypeColorScheme,
+  defaultDataGridTypeColors,
+  normalizeDataGridThemeTypeColorSchemeIds,
+  normalizeDataGridTypeColors,
+  resolveActiveDataGridTypeColors,
+} from "@/lib/dataGrid/dataGridTypeColorScheme";
 
 interface Props {
   open: boolean;
   schemes: DataGridTypeColorScheme[];
   activeSchemeId: string;
+  themeSchemeIds: DataGridThemeTypeColorSchemeIds;
 }
 
 const props = defineProps<Props>();
 const emit = defineEmits<{
   (e: "update:open", value: boolean): void;
-  (e: "change", schemes: DataGridTypeColorScheme[], activeId: string): void;
+  (e: "change", schemes: DataGridTypeColorScheme[], activeId: string, themeSchemeIds: DataGridThemeTypeColorSchemeIds): void;
 }>();
 
 const { t } = useI18n();
@@ -27,6 +38,7 @@ const { isDark } = useTheme();
 
 const localSchemes = ref<DataGridTypeColorScheme[]>([]);
 const activeEditId = ref(DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID);
+const themeEditIds = ref({ ...props.themeSchemeIds });
 const renamingId = ref<string | null>(null);
 const renamingName = ref("");
 
@@ -38,6 +50,7 @@ watch(
     if (!isOpen) return;
     localSchemes.value = cloneDataGridTypeColorSchemes(props.schemes);
     activeEditId.value = props.activeSchemeId;
+    themeEditIds.value = { ...props.themeSchemeIds };
     renamingId.value = null;
   },
 );
@@ -59,8 +72,7 @@ const isFollowingTheme = computed(() => activeEditId.value === DATA_GRID_TYPE_CO
 
 const activeScheme = computed(() => localSchemes.value.find((scheme) => scheme.id === activeEditId.value));
 
-// Falls back to the built-in palette so the auto entry still previews real colors.
-const displayedColors = computed(() => activeScheme.value?.colors ?? defaultDataGridTypeColors(isDark.value));
+const displayedColors = computed(() => resolveActiveDataGridTypeColors(localSchemes.value, activeEditId.value, themeEditIds.value[isDark.value ? "dark" : "light"]) ?? defaultDataGridTypeColors(isDark.value));
 
 function updateColor(key: DataGridTypeColorKey, value: string) {
   const scheme = activeScheme.value;
@@ -97,6 +109,7 @@ function deleteScheme() {
   const scheme = activeScheme.value;
   if (!scheme) return;
   localSchemes.value = localSchemes.value.filter((entry) => entry.id !== scheme.id);
+  themeEditIds.value = normalizeDataGridThemeTypeColorSchemeIds(localSchemes.value, themeEditIds.value);
   activeEditId.value = DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID;
 }
 
@@ -126,6 +139,7 @@ function handleDone() {
     "change",
     cloneDataGridTypeColorSchemes(localSchemes.value).map((scheme) => ({ ...scheme, colors: normalizeDataGridTypeColors(scheme.colors) })),
     activeEditId.value,
+    { ...themeEditIds.value },
   );
   emit("update:open", false);
 }
@@ -138,12 +152,12 @@ function handleCancel() {
 
 <template>
   <Dialog :open="props.open" @update:open="emit('update:open', $event)">
-    <DialogContent class="max-w-2xl">
+    <DialogContent class="max-w-2xl grid-rows-[auto_minmax(0,1fr)_auto]">
       <DialogHeader>
         <DialogTitle>{{ t("settings.dataGridTypeColorSchemeTitle") }}</DialogTitle>
       </DialogHeader>
 
-      <div class="flex flex-col gap-4">
+      <div class="min-h-0 space-y-4 overflow-y-auto">
         <p class="text-xs text-muted-foreground">
           {{ t("settings.dataGridTypeColorSchemeDescription") }}
         </p>
@@ -192,6 +206,21 @@ function handleCancel() {
           <Button variant="outline" size="sm" class="shrink-0" @click="addScheme">
             {{ t("settings.dataGridTypeColorSchemeCreateFromCurrent") }}
           </Button>
+        </div>
+
+        <div v-if="isFollowingTheme && localSchemes.length" class="grid gap-2 sm:grid-cols-2">
+          <div v-for="mode in ['light', 'dark'] as const" :key="mode" class="space-y-1.5">
+            <label :for="`data-grid-type-colors-${mode}`" class="text-sm font-medium">{{ t(mode === "light" ? "settings.dataGridTypeColorSchemeLight" : "settings.dataGridTypeColorSchemeDark") }}</label>
+            <Select :model-value="themeEditIds[mode]" @update:model-value="(value) => (themeEditIds[mode] = String(value))">
+              <SelectTrigger :id="`data-grid-type-colors-${mode}`" class="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID">{{ t("settings.dataGridTypeColorSchemeBuiltIn") }}</SelectItem>
+                <SelectItem v-for="scheme in localSchemes" :key="scheme.id" :value="scheme.id">{{ scheme.name }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
         </div>
 
         <!-- Color rows -->

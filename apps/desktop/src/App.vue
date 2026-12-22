@@ -2176,7 +2176,8 @@ function applyDataGridFontFamily(fontFamily: string) {
 function applyDataGridTypeColors() {
   if (typeof document === "undefined") return;
   const style = document.documentElement.style;
-  const colors = resolveActiveDataGridTypeColors(settingsStore.editorSettings.dataGridTypeColorSchemes, settingsStore.editorSettings.activeDataGridTypeColorSchemeId);
+  const settings = settingsStore.editorSettings;
+  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId, settings.dataGridThemeTypeColorSchemeIds[isDark.value ? "dark" : "light"]);
   for (const key of DATA_GRID_TYPE_COLOR_KEYS) {
     const varName = dataGridTypeColorCssVar(key);
     if (colors) style.setProperty(varName, colors[key]);
@@ -2349,7 +2350,7 @@ watch(
 );
 
 watch(
-  [() => settingsStore.editorSettings.activeDataGridTypeColorSchemeId, () => settingsStore.editorSettings.dataGridTypeColorSchemes],
+  [() => settingsStore.editorSettings.activeDataGridTypeColorSchemeId, () => settingsStore.editorSettings.dataGridTypeColorSchemes, () => settingsStore.editorSettings.dataGridThemeTypeColorSchemeIds, isDark],
   () => {
     applyDataGridTypeColors();
   },

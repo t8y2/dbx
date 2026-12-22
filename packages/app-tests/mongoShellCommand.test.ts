@@ -118,7 +118,7 @@ test("parseMongoCommand accepts read-only show-databases aliases exactly", () =>
     assert.deepEqual(parseMongoCommand(source)?.command, { kind: "showDatabases" }, source);
   }
 
-  for (const source of ["show dbs extra", "show database", "show collections", "show"]) {
+  for (const source of ["show dbs extra", "show database", "show collections extra", "show"]) {
     assert.equal(parseMongoCommand(source), null, source);
   }
 
@@ -1628,7 +1628,7 @@ test("describeMongoCommandParseFailure names unsupported methods and points at a
   assert.match(describeMongoCommandParseFailure("db.getCollectionNames()"), /db\.getCollectionNames\(\) is not supported; collections are listed in the sidebar/);
   assert.match(describeMongoCommandParseFailure("db.currentOp()"), /db\.currentOp\(\) is not supported/);
   assert.match(describeMongoCommandParseFailure("db.adminCommand({ping: 1})"), /use db\.runCommand/);
-  assert.match(describeMongoCommandParseFailure("show collections"), /listed in the sidebar/);
+  assert.match(describeMongoCommandParseFailure("show collections extra"), /do not take arguments/);
 
   // Leading comments do not hide the command shape.
   assert.match(describeMongoCommandParseFailure("// note\ndb.c.mapReduce()"), /mapReduce\(\) is not supported/);

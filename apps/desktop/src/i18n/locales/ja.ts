@@ -8746,6 +8746,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "バックエンドから構造 SQL プレビューが返らなかったため、転送は開始されていません。構造プレビューに対応したバックエンドで再試行してください。",
     previewFailed: "転送を準備できませんでした: {message}",
     start: "転送開始",
+    autoCloseOnStart: "転送開始時にウィンドウを自動的に閉じる",
     startConfirmTitle: "転送の開始確認",
     startConfirmMessage: "{source} で選択した {count} 個のオブジェクトを {target} に転送します。開始しますか？",
     cancel: "キャンセル",

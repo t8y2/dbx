@@ -6852,6 +6852,7 @@ export default withEnglishFallback({
     tableNameCaseUpper: "Büyük harf",
     batchSize: "Toplu iş boyutu",
     start: "Aktarımı Başlat",
+    autoCloseOnStart: "Aktarım başladığında pencereyi otomatik kapat",
     startConfirmTitle: "Aktarımı onayla",
     startConfirmMessage: "Seçili {count} nesne {source} kaynağından {target} hedefine aktarılacak. Şimdi başlatılsın mı?",
     cancel: "İptal",

@@ -9866,6 +9866,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Серверная часть не вернула предпросмотр SQL структуры. Перенос не начат; повторите предпросмотр на серверной части с поддержкой структуры.",
     previewFailed: "Не удалось подготовить перенос: {message}",
     start: "Начать перенос",
+    autoCloseOnStart: "Закрывать окно при запуске переноса",
     startConfirmTitle: "Подтвердите перенос",
     startConfirmMessage: "Перенести выбранных объектов: {count} из {source} в {target}. Начать сейчас?",
     cancel: "Отмена",

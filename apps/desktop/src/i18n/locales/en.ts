@@ -9688,6 +9688,7 @@ export default {
     structurePreviewUnavailable: "The backend did not provide a structure SQL preview. The transfer has not started; refresh the preview with a backend that supports structure previews.",
     previewFailed: "Could not prepare the transfer: {message}",
     start: "Start Transfer",
+    autoCloseOnStart: "Close this window when the transfer starts",
     startConfirmTitle: "Confirm transfer",
     startConfirmMessage: "Transfer {count} selected objects from {source} to {target}. Start now?",
     postgresSourceSnapshotWarning: "This transfer does not share a source transaction snapshot across tables. If the source changes during transfer, tables or pages may reflect different commit times.",

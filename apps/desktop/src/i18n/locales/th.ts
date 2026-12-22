@@ -10196,6 +10196,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Backend ไม่ได้ให้ตัวอย่าง SQL ของ Structure การถ่ายโอนยังไม่เริ่ม รีเฟรชตัวอย่างด้วย Backend ที่รองรับ Structure Preview",
     previewFailed: "เตรียมการถ่ายโอนไม่ได้: {message}",
     start: "เริ่มถ่ายโอน",
+    autoCloseOnStart: "ปิดหน้าต่างอัตโนมัติเมื่อเริ่มถ่ายโอน",
     startConfirmTitle: "ยืนยันการโอน",
     startConfirmMessage: "ถ่ายโอน Objects ที่เลือก {count} รายการจาก {source} ไปยัง {target} เริ่มตอนนี้หรือไม่",
     cancel: "ยกเลิก",

@@ -8884,6 +8884,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Le backend n'a pas fourni d'aperçu SQL de la structure. Le transfert n'a pas démarré ; actualisez l'aperçu avec un backend qui prend en charge les aperçus de structure.",
     previewFailed: "Impossible de préparer le transfert : {message}",
     start: "Démarrer le transfert",
+    autoCloseOnStart: "Fermer la fenêtre au démarrage du transfert",
     startConfirmTitle: "Confirmer le transfert",
     startConfirmMessage: "Transférer {count} objets sélectionnés de {source} vers {target}. Démarrer maintenant ?",
     cancel: "Annuler",

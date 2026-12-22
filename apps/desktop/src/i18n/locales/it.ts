@@ -8396,6 +8396,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Il backend non ha restituito un'anteprima SQL della struttura. Il trasferimento non è iniziato; ripetere l'anteprima con un backend compatibile.",
     previewFailed: "Impossibile preparare il trasferimento: {message}",
     start: "Avvia Trasferimento",
+    autoCloseOnStart: "Chiudi la finestra all’avvio del trasferimento",
     startConfirmTitle: "Conferma trasferimento",
     startConfirmMessage: "Verranno trasferiti {count} oggetti selezionati da {source} a {target}. Avviare ora?",
     cancel: "Annulla",

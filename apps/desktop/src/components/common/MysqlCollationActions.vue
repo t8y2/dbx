@@ -7,9 +7,13 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import * as api from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 
-const props = defineProps<{
-  target: { connectionId: string; database: string; clientSessionId?: string; txnSessionId?: string };
-}>();
+const props = withDefaults(
+  defineProps<{
+    target: { connectionId: string; database: string; clientSessionId?: string; txnSessionId?: string };
+    canEditParameters?: boolean;
+  }>(),
+  { canEditParameters: true },
+);
 const emit = defineEmits<{ editParameters: [connectionId: string] }>();
 const { t } = useI18n();
 const open = ref(false);
@@ -64,5 +68,5 @@ watch(open, async (visible, _, onCleanup) => {
       <span v-else>{{ t("common.loading") }}</span>
     </PopoverContent>
   </Popover>
-  <Button variant="outline" size="sm" class="max-w-full h-auto min-h-7 whitespace-normal text-xs" @click="emit('editParameters', target.connectionId)"> <Wrench />{{ t("editor.editConnectionParameters") }} </Button>
+  <Button v-if="canEditParameters" variant="outline" size="sm" class="max-w-full h-auto min-h-7 whitespace-normal text-xs" @click="emit('editParameters', target.connectionId)"> <Wrench />{{ t("editor.editConnectionParameters") }} </Button>
 </template>

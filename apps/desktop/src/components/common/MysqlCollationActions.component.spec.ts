@@ -13,12 +13,12 @@ let app: App;
 const sql = "SELECT @@session.character_set_connection, @@session.collation_connection";
 const result = { rows: [["utf8mb4", "utf8mb4_0900_ai_ci"]] } as QueryResult;
 
-function mount(txnSessionId?: string) {
+function mount(txnSessionId?: string, canEditParameters = true) {
   const target = ref({ connectionId: "mysql-1", database: "demo", clientSessionId: "tab-1", txnSessionId });
   const edit = vi.fn();
   const host = document.createElement("div");
   document.body.appendChild(host);
-  app = createApp({ render: () => h(MysqlCollationActions, { target: target.value, onEditParameters: edit }) });
+  app = createApp({ render: () => h(MysqlCollationActions, { target: target.value, canEditParameters, onEditParameters: edit }) });
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(host);
   const [view, parameters] = host.querySelectorAll("button");
@@ -49,6 +49,12 @@ it("uses the existing manual transaction and displays a failed diagnostic withou
   await vi.waitFor(() => expect(document.body.textContent).toContain("Session expired"));
   expect(executeInManualTransaction).toHaveBeenCalledWith("txn-1", sql, "demo", undefined, 1);
   expect(executeQuery).not.toHaveBeenCalled();
+});
+
+it("hides the parameter editor entry when the connection has no charset parameter", () => {
+  const { view, parameters } = mount(undefined, false);
+  expect(view).toBeInstanceOf(HTMLButtonElement);
+  expect(parameters).toBeUndefined();
 });
 
 it("discards stale responses after switching targets", async () => {

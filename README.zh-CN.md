@@ -128,6 +128,21 @@
 
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="docs/public/sponsors/modelgo-white.svg" />
+          <img src="docs/public/sponsors/modelgo.svg" alt="ModelGo" width="175" />
+        </picture>
+      </a>
+    </td>
+    <td>
+      ModelGo 是一站式 AI 模型聚合平台，一个 API Key 即可调用 Claude、GPT、Gemini、DeepSeek 等热门模型和最新的图片、语音、视频多模态模型。兼容 OpenAI 和 Anthropic 协议，无缝接入 Claude Code、Codex、Cursor 等工具。服务可用性达 99.99%，提供 7×24 小时技术支持。调用费用逐笔可查，提供可视化看板，支持预算与消费上限管理。<br />🎁 注册即享最新版 DeepSeek V4.1 Flash 1214 五折优惠，首次充值最高还可获得 25 美元奖励。
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">访问 ModelGo</a>
+    </td>
+  </tr>
+
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://console.x6.ai/register?code=EKNZzDPn" target="_blank">
         <img src="docs/public/sponsors/x6ai-card.png" alt="x6.ai" width="175" />
       </a>

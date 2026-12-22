@@ -193,11 +193,16 @@ fn build_tdengine_delete_statement(
     if where_clause.is_empty() {
         return None;
     }
-    let table = qualified_table_name(Some(DatabaseType::Tdengine), options.table_meta.schema.as_deref(), &table_name);
+    let table = tdengine_save_table(&options.table_meta, &table_name);
     Some(data_grid_statement(
         Some(DatabaseType::Tdengine),
         data_grid_delete_sql(Some(DatabaseType::Tdengine), &table, &where_clause),
     ))
+}
+
+fn tdengine_save_table(meta: &DataGridTableMeta, table_name: &str) -> String {
+    let database = crate::sql_dialect::tdengine_table_database(meta.database.as_deref(), meta.schema.as_deref());
+    qualified_table_name(Some(DatabaseType::Tdengine), database, table_name)
 }
 
 fn tdengine_row_primary_keys(options: &DataGridSaveStatementOptions) -> Vec<String> {
@@ -236,11 +241,7 @@ fn build_tdengine_insert_statement(
     row: &[Value],
 ) -> Option<String> {
     let tbname = tdengine_tbname_value(save_columns, row);
-    let table = qualified_table_name(
-        Some(DatabaseType::Tdengine),
-        options.table_meta.schema.as_deref(),
-        &options.table_meta.table_name,
-    );
+    let table = tdengine_save_table(&options.table_meta, &options.table_meta.table_name);
     let tag_columns = tdengine_tag_columns(options.table_meta.columns.as_deref());
     let insert_pairs: Vec<(&str, &Value)> = save_columns
         .iter()

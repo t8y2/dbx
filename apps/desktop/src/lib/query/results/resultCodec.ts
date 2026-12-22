@@ -90,7 +90,7 @@ function snapshotToPayload(snapshot: TabResultSnapshot, shared: boolean): TabRes
     result: result && store(result),
     results: results?.map(store),
     resultRuns: resultRuns?.map(({ result, results, ...run }) => ({
-      ...removeUndefinedFields({ ...run, resultSessionId: undefined, resultClientSessionId: undefined }),
+      ...removeUndefinedFields({ ...run, resultSessionId: undefined, resultClientSessionId: undefined, resultTotalRowCountLoading: undefined }),
       result: result && store(result),
       results: results?.map(store),
     })),
@@ -118,6 +118,7 @@ function payloadToSnapshot(payload: TabResultSnapshotPayload, shared: boolean): 
       ...run,
       resultSessionId: undefined,
       resultClientSessionId: undefined,
+      resultTotalRowCountLoading: undefined,
       result: run.result == null ? undefined : restore(run.result),
       results: run.results?.map(restore),
     })),

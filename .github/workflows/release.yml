@@ -46,6 +46,16 @@ jobs:
           echo "Agent-created draft release was not ready for ${RELEASE_TAG}." >&2
           exit 1
 
+  kylin-beta:
+    # Upload to the same draft as the desktop matrix. Stable packages are
+    # rebuilt by Publish Packages, including for plain version tags.
+    needs: release-ready
+    if: contains(inputs.release_tag || github.ref_name, '-beta.')
+    uses: ./.github/workflows/kylin-compat.yml
+    with:
+      release_tag: ${{ inputs.release_tag || github.ref_name }}
+      source_ref: ${{ inputs.release_tag || github.ref }}
+
   nix-packaging:
     runs-on: ubuntu-22.04
     continue-on-error: true
@@ -277,7 +287,9 @@ jobs:
       # swap setup in the workflow so it also works when rebuilding older tags.
       - &arm64-swap
         name: Add swap for Linux ARM64 release builds
-        if: matrix.platform == 'ubuntu-22.04-arm'
+        # Matches both vocabularies: the build/static-browser matrices use the
+        # runner label, the docker matrix uses the image platform.
+        if: matrix.platform == 'ubuntu-22.04-arm' || matrix.platform == 'linux/arm64'
         run: |
           df -h /mnt
           sudo fallocate -l 14G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=14336
@@ -797,9 +809,11 @@ jobs:
       CARGO_INCREMENTAL: "0"
       # Cargo's lto=false still runs thin local LTO across codegen units.
       # Disable it explicitly and serialize compiler jobs to reduce peak
-      # memory while generating code for dbx-web on the Win7 runner.
+      # memory while generating code for dbx-web on the Win7 runner. 16
+      # parallel codegen threads still OOM'd intermittently (2026-12-21,
+      # lto=off + jobs=1); 4 keeps the per-rustc LLVM peak bounded.
       CARGO_PROFILE_RELEASE_LTO: "off"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
       CARGO_BUILD_JOBS: "1"
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the legacy PE
@@ -1395,6 +1409,12 @@ jobs:
           registry: ${{ env.CNB_REGISTRY }}
           username: cnb
           password: ${{ secrets.CNB_TOKEN }}
+
+      # The arm64 leg cross-compiles dbx-web with zig on this 16 GiB runner;
+      # the release-profile link can exhaust memory (buildkit ResourceExhausted,
+      # 2026-12-21) even though the backend stage runs natively. Host swap is
+      # visible to the buildkit RUN processes and absorbs the link peak.
+      - *arm64-swap
 
       - name: Build and push Docker Hub by digest
         id: build-dockerhub

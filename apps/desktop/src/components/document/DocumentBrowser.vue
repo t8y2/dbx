@@ -27,6 +27,7 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 import * as api from "@/lib/backend/api";
+import { appendDebugLog } from "@/lib/backend/debugLog";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -64,6 +65,7 @@ import {
   elasticsearchStructuredFilter,
   formatDocumentQueryInput,
   searchElasticsearchFieldPathTree,
+  walkDocumentFieldPaths,
   type DocumentFieldPathNode,
   type DocumentFilterMode,
   type DocumentFilterRule,
@@ -154,6 +156,8 @@ const props = defineProps<{
   stateKey?: string;
 }>();
 
+const emit = defineEmits<{ "dismiss-column-reveal": [requestId: number] }>();
+
 type JsonRecord = Record<string, unknown>;
 type ViewMode = "document" | "table" | "json";
 const DYNAMODB_DEFAULT_EXPORT_ROW_LIMIT = 10_000;
@@ -219,9 +223,20 @@ watch(
   },
   { immediate: true },
 );
+const showTableForColumnReveal = ref(false);
+
+function finishColumnReveal(requestId: number, outcome: "handled" | "dismissed") {
+  appendDebugLog("debug", "[DBX][mongo-column-reveal:finish]", { requestId, outcome });
+  emit("dismiss-column-reveal", requestId);
+}
+
 const viewMode = computed<ViewMode>({
-  get: () => (showPageJson.value ? "json" : settingsStore.editorSettings.mongoViewMode),
+  get: () => (showTableForColumnReveal.value ? "table" : showPageJson.value ? "json" : settingsStore.editorSettings.mongoViewMode),
   set: (value) => {
+    showTableForColumnReveal.value = false;
+    if (value !== "table" && props.revealColumnRequest) {
+      finishColumnReveal(props.revealColumnRequest.id, "dismissed");
+    }
     if (jsonViewKey.value) {
       showPageJson.value = value === "json";
       if (showPageJson.value) safeLocalStorageSet(jsonViewKey.value, "json");
@@ -230,6 +245,16 @@ const viewMode = computed<ViewMode>({
     if (value !== "json") settingsStore.updateEditorSettings({ mongoViewMode: value });
   },
 });
+watch(
+  () => props.revealColumnRequest?.id,
+  (id) => {
+    if (id === undefined || documentStoreProviderFor(props.databaseType).kind !== "mongodb") return;
+    const switchToTable = viewMode.value === "document";
+    if (switchToTable) showTableForColumnReveal.value = true;
+    appendDebugLog("debug", "[DBX][mongo-column-reveal:start]", { requestId: id, switchToTable });
+  },
+  { immediate: true },
+);
 const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? "");
 const filterEnabled = ref(restoredDocumentBrowserState?.filterEnabled ?? true);
 const mongoFilterHistory = ref<string[]>([]);
@@ -1074,12 +1099,11 @@ function handleDocumentFilterValueKeydown(event: KeyboardEvent, ruleId: string) 
 
 function visibleDocumentFilterFieldRows(nodes: readonly DocumentFieldPathNode[], depth = 0): DocumentFilterFieldTreeRow[] {
   const rows: DocumentFilterFieldTreeRow[] = [];
-  for (const node of nodes) {
-    rows.push({ ...node, depth });
-    if (node.children.length > 0 && expandedDocumentFilterFieldPaths.value.has(node.path)) {
-      rows.push(...visibleDocumentFilterFieldRows(node.children, depth + 1));
-    }
-  }
+  walkDocumentFieldPaths(
+    nodes,
+    (node, relativeDepth) => rows.push({ ...node, depth: depth + relativeDepth }),
+    (node) => expandedDocumentFilterFieldPaths.value.has(node.path),
+  );
   return rows;
 }
 
@@ -3325,6 +3349,7 @@ defineExpose({ focusSearch });
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"
+      @column-reveal-handled="(requestId) => finishColumnReveal(requestId, 'handled')"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"

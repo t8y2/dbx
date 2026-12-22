@@ -142,6 +142,10 @@ pub struct DatabaseExportRequest {
     pub selected_objects: Option<Vec<DatabaseExportSelectedObject>>,
     #[serde(default)]
     pub excluded_tables: Vec<String>,
+    /// Exact names within one schema. Unlike `excluded_tables`, this only suppresses
+    /// row reads for tables already in scope; it never changes the DDL selection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub structure_only_tables: Vec<String>,
     pub include_structure: bool,
     pub include_data: bool,
     pub include_objects: bool,
@@ -436,6 +440,38 @@ struct DatabaseExportObjectCounts {
 
 fn exports_database_tables(request: &DatabaseExportRequest) -> bool {
     request.include_structure || request.include_data
+}
+
+fn exports_all_schemas(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) && request.schema.trim().is_empty()
+}
+
+fn validate_structure_only_tables(request: &DatabaseExportRequest, db_type: DatabaseType) -> Result<(), String> {
+    if request.structure_only_tables.is_empty() {
+        return Ok(());
+    }
+    if !request.include_structure {
+        return Err("Structure-only tables require table structure export".to_string());
+    }
+    if exports_all_schemas(request, db_type) {
+        return Err("Choose one schema to mark structure-only tables".to_string());
+    }
+    Ok(())
+}
+
+/// Share the same decision between column prefetch and every row reader.
+fn table_data_filter(
+    request: &DatabaseExportRequest,
+    db_type: DatabaseType,
+) -> impl Fn(&crate::types::TableInfo) -> bool + '_ {
+    let structure_only: HashSet<&str> = request.structure_only_tables.iter().map(String::as_str).collect();
+    move |table| {
+        request.include_data
+            && !structure_only.contains(table.name.as_str())
+            // TDengine super tables carry schema and tags; rows belong to their children.
+            && !(db_type == DatabaseType::Tdengine
+                && crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table.table_type.as_str())))
+    }
 }
 
 fn exports_whole_schema(request: &DatabaseExportRequest) -> bool {
@@ -4979,21 +5015,19 @@ pub async fn export_database_sql_core(
         .get(&request.connection_id)
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
+    validate_structure_only_tables(request, db_type)?;
     if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
         if request.split_max_mb.is_some() {
             return Err("Choose either size-based splitting or table-based splitting".to_string());
         }
-        if request.schema.trim().is_empty() && matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
+        if exports_all_schemas(request, db_type) {
             return Err("Choose one schema to split SQL by table".to_string());
         }
     }
     // Keep the large export state machine on the heap. Besides making the
     // caller future small, this prevents the metadata-prefetch locals from
     // exhausting the bounded stack used by test and runtime worker threads.
-    let result = if (matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
-        && request.schema.trim().is_empty())
-        || postgres_restore_cleanup_requested(db_type, request)
-    {
+    let result = if exports_all_schemas(request, db_type) || postgres_restore_cleanup_requested(db_type, request) {
         Box::pin(export_postgres_schemas_sql_core(state, request, db_type, &on_progress)).await
     } else {
         Box::pin(export_database_sql_core_inner(state, request, &on_progress)).await
@@ -6218,6 +6252,7 @@ async fn export_database_sql_core_inner_with_phases(
         ddl: Option<Result<String, String>>,
         columns: Option<Result<Vec<crate::db::ColumnInfo>, String>>,
     }
+    let export_data = table_data_filter(request, db_type);
     let mut prefetched_table_metadata: Vec<Option<PrefetchedTableMetadata>> = Vec::new();
     prefetched_table_metadata.resize_with(tables.len(), || None);
     // 防护门按「实际连接池种类」放行，而非数据库类型的能力标记：只有确认底层
@@ -6261,6 +6296,7 @@ async fn export_database_sql_core_inner_with_phases(
         let prefetch_targets: Vec<(usize, String)> =
             tables.iter().enumerate().map(|(index, table_info)| (index, table_info.name.clone())).collect();
         let mut prefetch_stream = futures::stream::iter(prefetch_targets.into_iter().map(|(index, table_name)| {
+            let include_table_data = export_data(tables[index]);
             let client_session_id = client_session_id.clone();
             let separately_exported_or_excluded_tables = separately_exported_or_excluded_tables.clone();
             Box::pin(async move {
@@ -6289,7 +6325,7 @@ async fn export_database_sql_core_inner_with_phases(
                 if is_export_cancelled_now(&request.export_id) {
                     return (index, PrefetchedTableMetadata { ddl, columns: None });
                 }
-                let columns = if request.include_data {
+                let columns = if include_table_data {
                     Some(
                         await_export_operation(
                             &request.export_id,
@@ -6594,12 +6630,7 @@ async fn export_database_sql_core_inner_with_phases(
         }
 
         // Export data
-        // A TDengine super table only carries the shared schema and tags; its rows
-        // belong to the child tables, which are exported individually.
-        if request.include_data
-            && !(db_type == DatabaseType::Tdengine
-                && crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table_info.table_type.as_str())))
-        {
+        if export_data(table_info) {
             // Get columns
             let columns_result = match prefetched_table_metadata
                 .get_mut(table_index)
@@ -8131,6 +8162,7 @@ mod tests {
             selected_tables: Vec::new(),
             selected_objects: None,
             excluded_tables: Vec::new(),
+            structure_only_tables: Vec::new(),
             include_structure: false,
             include_data: true,
             include_objects: false,
@@ -8375,6 +8407,7 @@ mod tests {
             selected_tables,
             selected_objects: None,
             excluded_tables: Vec::new(),
+            structure_only_tables: Vec::new(),
             include_structure,
             include_data,
             include_objects,
@@ -8395,6 +8428,88 @@ mod tests {
             row_limit_sort_descending: false,
             preserve_original_language: false,
         }
+    }
+
+    #[test]
+    fn structure_only_tables_are_optional_and_do_not_change_the_export_scope() {
+        let mut payload = serde_json::to_value(export_request(true, true, false, vec![])).unwrap();
+        assert!(payload.get("structureOnlyTables").is_none());
+        for field in [None, Some(json!([]))] {
+            if let Some(value) = field {
+                payload["structureOnlyTables"] = value;
+            }
+            let request: DatabaseExportRequest = serde_json::from_value(payload.clone()).unwrap();
+            assert!(super::table_data_filter(&request, DatabaseType::Mysql)(&table("logs", "TABLE")));
+        }
+
+        payload["structureOnlyTables"] = json!(["logs", "logs", "other"]);
+        let mut request: DatabaseExportRequest = serde_json::from_value(payload).unwrap();
+        assert!(super::exports_whole_schema(&request));
+        assert!(!super::table_data_filter(&request, DatabaseType::Mysql)(&table("logs", "TABLE")));
+        assert!(super::table_data_filter(&request, DatabaseType::Mysql)(&table("Logs", "TABLE")));
+        request.include_data = false;
+        assert!(!super::table_data_filter(&request, DatabaseType::Mysql)(&table("orders", "TABLE")));
+        request.selected_tables = vec!["orders".into()];
+        assert!(!super::DatabaseExportSelection::from_request(&request).includes_relation("logs"));
+    }
+
+    #[test]
+    fn structure_only_skips_log_rows_but_preserves_both_table_definitions() {
+        let mut request = export_request(true, true, false, vec![]);
+        request.structure_only_tables = vec!["logs".into()];
+        request.excluded_tables = vec!["excluded".into()];
+        let tables = filter_export_table_infos(
+            vec![table("logs", "TABLE"), table("orders", "TABLE"), table("excluded", "TABLE")],
+            &[],
+            &request.excluded_tables,
+        );
+        let export_data = super::table_data_filter(&request, DatabaseType::Postgres);
+        let mut sql = Vec::new();
+        let mut reads = Vec::new();
+        for info in &tables {
+            let ddl = format!("CREATE TABLE {} (id integer)", info.name);
+            writeln!(
+                sql,
+                "{}",
+                format_export_table_ddl(&ddl, Some(DatabaseType::Postgres), DdlNormalizeOptions::default())
+            )
+            .unwrap();
+            if export_data(info) {
+                reads.push(info.name.as_str());
+                let id = if info.name == "logs" { 1 } else { 2 };
+                write_database_export_rows(
+                    &mut sql,
+                    &[vec![json!(id)]],
+                    &["id".into()],
+                    &[Some("integer".into())],
+                    &[None],
+                    &info.name,
+                    "public",
+                    &DatabaseType::Postgres,
+                    SqlInsertDialect::Source,
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(reads, ["orders"]);
+        assert_eq!(
+            String::from_utf8(sql).unwrap(),
+            "CREATE TABLE logs (id integer);\nCREATE TABLE orders (id integer);\nINSERT INTO \"public\".\"orders\" (\"id\") VALUES (2);\n"
+        );
+    }
+
+    #[test]
+    fn structure_only_requires_structure_and_a_single_schema() {
+        let mut request = export_request(false, true, false, vec![]);
+        assert!(super::validate_structure_only_tables(&request, DatabaseType::Postgres).is_ok());
+        request.structure_only_tables.push("logs".into());
+        assert!(super::validate_structure_only_tables(&request, DatabaseType::Postgres).is_err());
+        request.include_structure = true;
+        assert!(super::validate_structure_only_tables(&request, DatabaseType::Postgres).is_ok());
+        request.schema.clear();
+        assert!(super::validate_structure_only_tables(&request, DatabaseType::Postgres).is_err());
+        assert!(super::validate_structure_only_tables(&request, DatabaseType::OpenGauss).is_err());
+        assert!(super::validate_structure_only_tables(&request, DatabaseType::Mysql).is_ok());
     }
 
     #[test]

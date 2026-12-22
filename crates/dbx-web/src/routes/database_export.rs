@@ -362,6 +362,7 @@ mod tests {
                 selected_tables: vec!["items".to_string()],
                 selected_objects: None,
                 excluded_tables: Vec::new(),
+                structure_only_tables: Vec::new(),
                 include_structure: false,
                 include_data: true,
                 include_objects: false,

@@ -135,6 +135,7 @@ async fn manual_e2e_sqlserver_default_split_zip_export_then_import_skip_relation
         selected_tables: Vec::new(),
         selected_objects: None,
         excluded_tables: Vec::new(),
+        structure_only_tables: Vec::new(),
         include_structure: true,
         include_data: true,
         include_objects: true,

@@ -152,6 +152,7 @@ async fn live_doris_database_export_writes_all_rows_inner() {
         selected_tables: vec![table_name.clone()],
         selected_objects: None,
         excluded_tables: Vec::new(),
+        structure_only_tables: Vec::new(),
         include_structure: true,
         include_data: true,
         include_objects: false,

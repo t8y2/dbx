@@ -131,6 +131,7 @@ async fn round_trip(snapshot: bool, dialect: SqlInsertDialect, extension_schema:
                     "spatial_keys".into(),
                 ],
                 excluded_tables: vec![],
+                structure_only_tables: vec![],
                 include_structure: true,
                 include_data: true,
                 include_objects: false,

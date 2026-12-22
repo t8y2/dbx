@@ -192,8 +192,8 @@ const defaultKeyFilter = ref(restoredRedisKeyBrowserState?.defaultKeyFilter ?? c
 const searchPattern = ref(restoredRedisKeyBrowserState?.searchPattern ?? "");
 const searchMode = ref<RedisSearchMode>(restoredRedisKeyBrowserState?.searchMode ?? "key");
 const fuzzyKeySearch = ref(restoredRedisKeyBrowserState?.fuzzyKeySearch ?? false);
-const submittedKeyPattern = ref("*");
-const resultKeyFilter = ref("");
+const submittedKeyPattern = ref(searchMode.value === "key" ? redisKeySearchPattern(searchPattern.value, fuzzyKeySearch.value) : "*");
+const resultKeyFilter = ref(restoredRedisKeyBrowserState?.resultKeyFilter ?? "");
 const keyTypeFilter = ref<RedisKeyTypeFilter>(restoredRedisKeyBrowserState?.keyTypeFilter ?? "all");
 const hasKeyTypeFilter = computed(() => keyTypeFilter.value !== "all");
 const keyTemplateMenuOpen = ref(false);
@@ -442,10 +442,11 @@ function persistRedisKeyBrowserState() {
     fuzzyKeySearch: fuzzyKeySearch.value,
     noExpiryOnly: noExpiryOnly.value,
     ...(hasKeyTypeFilter.value ? { keyTypeFilter: keyTypeFilter.value } : {}),
+    resultKeyFilter: showResultKeyFilter.value && effectivePattern.value === submittedKeyPattern.value ? resultKeyFilter.value : undefined,
   });
 }
 
-watch([searchPattern, searchMode, fuzzyKeySearch, noExpiryOnly, keyTypeFilter, defaultKeyFilter], persistRedisKeyBrowserState, { immediate: true });
+watch([searchPattern, searchMode, fuzzyKeySearch, noExpiryOnly, keyTypeFilter, defaultKeyFilter, resultKeyFilter], persistRedisKeyBrowserState, { immediate: true });
 const fetchAllFilteredKeyCount = ref<number | null>(null);
 const hasKeyMetadataFilter = computed(() => noExpiryOnly.value || hasKeyTypeFilter.value);
 // 过滤后的平铺 key 列表：未开启过滤时与 flatKeys 完全一致，避免额外开销
@@ -457,6 +458,15 @@ const filteredFlatKeys = computed(() => {
   if (!hasKeyMetadataFilter.value && !matchesPattern && !matchesResult) return flatKeys.value;
   void keyFilterProjectionEpoch.value;
   return flatKeys.value.filter((key) => redisKeyMatchesType(key.key_type, type) && (!onlyNoExpiry || redisKeyPassesNoExpiryFilter(key)) && (!matchesPattern || matchesPattern(key.key_display, key.key_raw)) && (!matchesResult || matchesResult(key)));
+});
+const resultKeyFilterEmptyMessage = computed(() => {
+  const matches = matchesResultKey.value;
+  if (!matches || flatKeys.value.length === 0 || filteredFlatKeys.value.length > 0) return null;
+  const matchesPrimary = localKeySearchActive.value ? localKeyPatternMatcher.value : undefined;
+  if (hasKeyMetadataFilter.value && flatKeys.value.some((key) => matches(key) && (!matchesPrimary || matchesPrimary(key.key_display, key.key_raw)))) {
+    return hasKeyTypeFilter.value ? "redis.keyTypeFilterEmpty" : "redis.noExpiryKeysEmpty";
+  }
+  return "redis.noMatchingLoadedKeys";
 });
 // 过滤后的树及其索引：独立重建而不复用 treeIndex，避免污染后续 SCAN 增量合并的全量树基准；
 // 保留索引用于让过滤/本地搜索视图里的分组复选框状态始终与可见叶子一致
@@ -4090,10 +4100,10 @@ watch(noExpiryOnly, () => resetCheckedKeys());
 watch([submittedKeyPattern, searchMode], () => {
   resultKeyFilter.value = "";
 });
-watch(matchesResultKey, (matches) => {
+watch(matchesResultKey, () => {
+  // The filter changes the list and batch scope. Keep the open details mounted
+  // so filtering out its key cannot discard an unsaved value or member draft.
   resetCheckedKeys();
-  const key = selectedKey.value;
-  if (key && matches && !matches(key)) selectedKeyRaw.value = null;
   deactivateFetchAllVisibleRows();
 });
 watch(keyFilterProjectionEpoch, () => {
@@ -4457,8 +4467,8 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </div>
           </div>
           <p v-if="legacyGroupingPreparing" role="status" class="shrink-0 px-2 py-1 text-xs text-muted-foreground">{{ t("redisGrouping.preparingLegacy") }}</p>
-          <div v-if="matchesResultKey && flatKeys.length > 0 && filteredFlatKeys.length === 0" class="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center text-xs text-muted-foreground">
-            {{ t("redis.noMatchingLoadedKeys") }}
+          <div v-if="resultKeyFilterEmptyMessage" class="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-center text-xs text-muted-foreground">
+            {{ t(resultKeyFilterEmptyMessage) }}
             <Button v-if="hasMore" variant="outline" size="sm" class="h-7 text-xs" :disabled="selectionBusy" @click="loadMore()">{{ t("redis.fetchMoreKeys") }}</Button>
           </div>
           <RedisGroupedKeyList

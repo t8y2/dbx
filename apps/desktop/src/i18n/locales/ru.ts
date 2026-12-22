@@ -11370,6 +11370,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Определяет, применять ли цвет подключения ко всем вкладкам или только к активной.",
     colorizeConnectionTabsScopeAll: "Все вкладки",
     colorizeConnectionTabsScopeActive: "Только активная вкладка",
+    tabGroupFollowsSidebar: "При нажатии на подключение на боковой панели переходить к его группе вкладок",
     tabPlacement: "Расположение панели вкладок",
     crossWindowTabDragPreview: "Предпросмотр перетаскивания вкладок между окнами",
     crossWindowTabDragPreviewDescription: "Если включено, вкладки можно перетаскивать в другие окна DBX или выносить в новые окна; если отключено, эта тестовая функция недоступна.",

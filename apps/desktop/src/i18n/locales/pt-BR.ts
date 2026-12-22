@@ -10141,6 +10141,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Controla se as cores de conexão se aplicam a todas as abas ou apenas à ativa.",
     colorizeConnectionTabsScopeAll: "Todas as abas",
     colorizeConnectionTabsScopeActive: "Apenas aba ativa",
+    tabGroupFollowsSidebar: "Alternar para o grupo de abas existente ao clicar em uma conexão na barra lateral",
     tabPlacement: "Posição da barra de abas",
     tabPlacementTop: "Superior",
     tabPlacementBottom: "Inferior",

@@ -417,7 +417,7 @@ import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteS
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
 import { createDataGridColumnStructureSignature } from "@/lib/dataGrid/dataGridColumnWidthState";
 import { useDataGridColumnLayout, useDataGridColumnLayoutState, type ColumnHeaderReferenceDragController } from "@/composables/useDataGridColumnLayout";
-import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent } from "@/lib/editor/queryEditorTableDrop";
+import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
 import { dataGridCanvasDevicePixelSize, useDataGridCanvasRuntime, type DataGridCanvasRuntime } from "@/composables/useDataGridCanvasRuntime";
 import { beginPanelResize, deferUntilPanelResizeEnd, endPanelResize, isPanelResizing } from "@/lib/app/panelResizeState";
@@ -3754,7 +3754,7 @@ function columnReferenceDragLabel(names: string[]): string {
 }
 
 const columnHeaderReferenceDragController: ColumnHeaderReferenceDragController = {
-  isOverEditorTarget: (clientX, clientY) => isOverSqlEditorTarget(clientX, clientY),
+  isOverEditorTarget: (clientX, clientY) => !!queryControlsRef.value?.conditionEditorAt(clientX, clientY) || isOverSqlEditorTarget(clientX, clientY),
   onEnter(sourceVisibleIndex) {
     const names = columnReferenceDragNames(sourceVisibleIndex);
     if (!names) return null;
@@ -3770,6 +3770,8 @@ const columnHeaderReferenceDragController: ColumnHeaderReferenceDragController =
   onDrop(sourceVisibleIndex, clientX, clientY) {
     const payload = buildColumnReferencePayload(sourceVisibleIndex);
     if (!payload) return false;
+    const conditionEditor = queryControlsRef.value?.conditionEditorAt(clientX, clientY);
+    if (conditionEditor) return conditionEditor.insertColumnReference(tableReferenceInsertText(payload, undefined, { columnNameSeparator: "comma" }));
     window.dispatchEvent(createTableReferenceDropEvent({ payload, clientX, clientY }));
     return true;
   },

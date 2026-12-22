@@ -7549,7 +7549,7 @@ test("buildQueryResultExportRequest uses exportRowLimit when enabled", async () 
   }
 });
 
-test("buildQueryResultExportRequest includes PostgreSQL batch setup for a truncated temporary-table result", async () => {
+test.each([true, false])("buildQueryResultExportRequest includes PostgreSQL temporary-table setup (truncated: %s)", async (truncated) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -7570,7 +7570,7 @@ test("buildQueryResultExportRequest includes PostgreSQL batch setup for a trunca
     execution_time_ms: 1,
     statement_index: 2,
     sourceStatement: "SELECT * FROM t1",
-    truncated: true,
+    truncated,
     has_more: false,
   };
 

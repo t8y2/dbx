@@ -10682,7 +10682,6 @@ export const useQueryStore = defineStore("query", () => {
     const resultStatementIndex = sourceResult.statement_index ?? 0;
     const batchSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
     const sourceStatement = sourceResult.sourceStatement;
-    const truncated = sourceResult.truncated;
     const sourceTotalRows = tab.resultTotalRowCount;
     const exportClientSessionPrefix = tabClientSessionId(tab, "export");
     const sourceClientSessionId = tab.resultClientSessionId ?? tabClientSessionId(tab);
@@ -10709,11 +10708,11 @@ export const useQueryStore = defineStore("query", () => {
       const executableSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(sql) : sql;
       const queryBaseSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(baseSql) : baseSql;
       // SQL pagination can return a full page without setting driver truncation.
-      // If MySQL exports on a separate session, the backend still needs the
-      // original batch prefix to recover literal user-variable assignments.
-      const replaysBatchSetup = effectiveDbType === "mysql" || (effectiveDbType === "postgres" && truncated === true);
+      // The backend filters the original batch prefix for supported MySQL
+      // variable assignments or PostgreSQL temporary-table setup.
+      const replaysBatchSetup = effectiveDbType === "mysql" || effectiveDbType === "postgres";
       let setupSql: string[] | undefined;
-      if (replaysBatchSetup && Number.isInteger(resultStatementIndex) && resultStatementIndex > 0) {
+      if (replaysBatchSetup && sourceStatement && Number.isInteger(resultStatementIndex) && resultStatementIndex > 0) {
         const batchStatements = splitSqlStatementRanges(batchSql, effectiveDbType);
         if (batchStatements[resultStatementIndex]?.sql === sourceStatement) {
           setupSql = batchStatements.slice(0, resultStatementIndex).map((statement) => statement.sql);

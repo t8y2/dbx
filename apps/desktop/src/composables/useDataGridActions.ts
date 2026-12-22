@@ -623,10 +623,14 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if (tab.resultSortedSql) {
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const rebuildHiddenKeySort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
-      await queryStore.executeTabSql(tab.id, rebuildHiddenKeySort ? (tab.resultBaseSql ?? tab.sql) : tab.resultSortedSql, {
+      // Only the sorted statement is reloaded here. Keep its source and index
+      // in the original batch, just as sorting and pagination do.
+      const baseSql = queryResultBaseSql(tab);
+      await queryStore.executeTabSql(tab.id, rebuildHiddenKeySort ? baseSql : tab.resultSortedSql, {
         ...activeQueryTargetOptions(tab),
         ...refreshOptions,
-        resultBaseSql: tab.resultBaseSql ?? tab.sql,
+        resultBaseSql: baseSql,
+        replaceActiveResultInGroup: true,
         ...(rebuildHiddenKeySort
           ? {
               querySort: {

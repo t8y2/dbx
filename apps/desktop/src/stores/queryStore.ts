@@ -2090,6 +2090,7 @@ export const useQueryStore = defineStore("query", () => {
     clearResultPayload,
     clearResultRunSnapshots,
     restorePendingResultRun,
+    selection: resultSelection,
     setActiveResultRun,
     toggleResultRunPinned,
     renameResultRun,
@@ -7810,15 +7811,20 @@ export const useQueryStore = defineStore("query", () => {
       const preparationId = uuid();
       const preparation = beginExecution(tab, preparationId);
       pendingResultRunPreparations.set(tab, preparationId);
-      const isCurrent = () => !!preparation.current() && pendingResultRunPreparations.get(tab) === preparationId;
+      const action = resultSelection.begin(tab, () => {
+        if (!preparation.current() || pendingResultRunPreparations.get(tab) !== preparationId) return false;
+        // A result pinned or closed during the read is no longer a reusable
+        // target. A real cache miss on an open slot may still create a new run.
+        return !reuseResultRun || !!tab.resultRuns?.some((run) => run.id === resultRunToRestore && !run.pinned);
+      });
       let prepared = false;
       try {
-        const restored = await setActiveResultRun(id, resultRunToRestore, { isCurrent });
-        if (!isCurrent()) return false;
+        const restored = await action.select(resultRunToRestore);
+        if (!action.current()) return false;
         if (reuseResultRun) captureResultRun = !restored;
         prepared = true;
       } catch (error) {
-        if (!isCurrent()) return false;
+        if (!action.current()) return false;
         throw error;
       } finally {
         if (pendingResultRunPreparations.get(tab) === preparationId) {
@@ -7844,6 +7850,7 @@ export const useQueryStore = defineStore("query", () => {
     const updateActiveResultRun = !!tab.activeResultRunId && preserveResultDuringExecution;
     const resumedExecutionTarget = batchResume?.batch.executionTarget;
     const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
+    resultSelection.invalidate(tab);
     const execution = beginExecution(tab, executionId, executionConnectionId, !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null, tab.queryExecutionStartedAt ?? Date.now());
     // The run this execution updates in place, locked before any await. Completion
     // must not write into a different run the user switched to mid-execution.
@@ -8325,6 +8332,26 @@ export const useQueryStore = defineStore("query", () => {
                   databaseCount: queryResult.affected_rows,
                   elapsed: elapsed(),
                 });
+                break;
+              }
+              case "showCollections": {
+                const entries = await commandTiming.run(api.mongoListCollections, executionConnectionId, currentDatabase);
+                const collections = entries.filter(({ kind }) => kind !== "bucket");
+                const rows = collections.slice(0, agentProtocolQueryResultMaxRows(mongoResultMaxRows)).map(({ name }) => [name]);
+                const truncated = rows.length < collections.length;
+                allResults.push(
+                  markQueryResultRowsRaw(
+                    annotateMongoResult({
+                      columns: ["name"],
+                      rows,
+                      affected_rows: collections.length,
+                      execution_time_ms: Math.max(0, Math.round(performance.now() - commandStartedAt)),
+                      truncated,
+                      has_more: truncated,
+                    }),
+                  ),
+                );
+                mongoEditTarget = undefined;
                 break;
               }
               case "countDocuments": {
@@ -9985,6 +10012,7 @@ export const useQueryStore = defineStore("query", () => {
   function setActiveResultIndex(id: string, index: number) {
     const tab = findExecutionTab(id);
     if (!tab?.results || index < 0 || index >= tab.results.length) return;
+    resultSelection.invalidate(tab);
     const previousPage = tab.result?.sqlPage;
     tab.activeResultIndex = index;
     tab.result = tab.results[index];
@@ -10020,18 +10048,6 @@ export const useQueryStore = defineStore("query", () => {
       const connection = useConnectionStore().getConfig(tab.connectionId);
       const executionDatabase = tab.database;
       analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
-    }
-  }
-
-  function notifyConnectionMayBeLost() {
-    const stuck = tabs.value.filter((t) => t.isExecuting);
-    if (stuck.length > 0) {
-      const connStore = useConnectionStore();
-      stuck.forEach((tab) => {
-        const error = new Error(t("editor.connectionMayBeLost"));
-        setErrorResult(tab.id, error);
-        connStore.markConnectionLost(tab.connectionId, error);
-      });
     }
   }
 
@@ -10103,8 +10119,10 @@ export const useQueryStore = defineStore("query", () => {
     if (tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount) return;
     if (tab.resultCacheKey) {
       const { resultCacheKey, resultViewGeneration, result, results } = tab;
-      const snapshot = await readTabResultSnapshot(resultCacheKey);
-      if (!tabs.value.includes(tab) || !tab.resultEvicted || tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.resultCacheKey !== resultCacheKey || tab.resultViewGeneration !== resultViewGeneration || tab.result !== result || tab.results !== results) return;
+      const current = resultSelection.observe(tab);
+      if (!current()) return;
+      const snapshot = await readTabResultSnapshot(resultCacheKey, tab);
+      if (!current() || !tab.resultEvicted || tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.resultCacheKey !== resultCacheKey || tab.resultViewGeneration !== resultViewGeneration || tab.result !== result || tab.results !== results) return;
       const restored = restoreCachedResultPayload(tab, snapshot);
       if (restored) return;
       tab.resultCacheState = "missing";
@@ -11105,6 +11123,5 @@ export const useQueryStore = defineStore("query", () => {
     exportQuerySqlDirect,
     applyQueryMetadataPatch,
     getResourceLifecycleDiagnostics: () => resourceLifecycleDiagnostics(tabs.value),
-    notifyConnectionMayBeLost,
   };
 });

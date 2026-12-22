@@ -1,16 +1,21 @@
+import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun } from "@/lib/query/results/resultRun";
+import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
+import { markQueryResultRowsRaw, markQueryResultsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "@/lib/query/results/resultPayload";
+import { createResultLifecycle } from "@/lib/query/results/resultLifecycle";
+import { csvExportMode } from "@/lib/export/csvQuoteMode";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
 import { createQueryRequestTiming } from "@/lib/queryRequestTiming";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { executeCursorOffsetPage } from "@/lib/query/queryCursorOffsetPagination";
 import { mergeQueryMessages, queryResultMessages } from "@/lib/query/queryResultMessages";
-import { appendNeo4jNodeCells, extractNeo4jNodeCells } from "@/lib/neo4j/neo4jNodeResult";
+import { appendNeo4jNodeCells } from "@/lib/neo4j/neo4jNodeResult";
 import { UPDATE_RESTORE_KEY, assertUpdateAllowsInteraction } from "@/lib/app/updatePreparation";
 import { defineStore } from "pinia";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { isRedisMonitorCommand, startRedisMonitor } from "@/lib/redis/redisMonitor";
 import { uuid } from "@/lib/common/utils";
-import { computed, markRaw, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
+import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -39,10 +44,10 @@ import type {
   TableStructureEditorTarget,
 } from "@/types/database";
 import { orderPinnedFirst } from "@/lib/app/pinnedItems";
-import { canCancelQueryExecution } from "@/lib/sql/queryExecutionState";
+import { createManualTransactions } from "./query/manualTransactions";
+import { createExplainExecution } from "./query/explainExecution";
+import { createExecutionLifecycle, toErrorResult, withFrontendQueryTimeout } from "./query/executionLifecycle";
 import { isSqlErrorPositionDebugEnabled, logSqlErrorPosition, sqlErrorHasMessagePosition, sqlErrorMessageText } from "@/lib/sql/errorPosition";
-import { buildExplainSql, parseExplainResult, parseDamengExplainText, parseOracleExplainText, parseDb2ExplainText, sqlServerExplainResult, type BuildExplainSqlResult, type ExplainPlanDatabaseType } from "@/lib/diagram/explainPlan";
-import { mysqlExplainCompatibilityHint } from "@/lib/diagram/mysqlExplainCompatibility";
 import {
   allEditableColumnsWriteable,
   allPrimaryKeysPresent,
@@ -64,7 +69,7 @@ import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type Hidden
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
-import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
+import { createSqlRecoveryWriter } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
   evaluateMongoWriteSafety,
@@ -94,7 +99,7 @@ import { refreshLoadedMongoIndexes } from "@/lib/mongo/mongoIndexMetadata";
 import { redisCommandResultToQueryResult } from "@/lib/redis/redisQueryResult";
 import { nextRedisCommandDb } from "@/lib/redis/redisCommandSession";
 import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
-import { extractGraphCells, graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
+import { graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
@@ -114,6 +119,7 @@ import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
+import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { findOraclePackageMember } from "@/lib/sql/oraclePackageMembers";
 import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -129,18 +135,19 @@ import {
   gaussdbCountQueryDopHint,
   jdbcConnectionUsesDriverRowOffset,
   metadataSchemaForConnection,
+  quoteFoldingDatabaseTypeForConnection,
   sqlServerQualifiesSqlWithTabSchema,
 } from "@/lib/database/jdbcDialect";
-import { frontendDeadlineForConnection, frontendQueryTimeoutDelayMs, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
+import { frontendDeadlineForConnection, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
-import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
+import { createResultCounts } from "./query/resultCounts";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
 import { prepareBatchQueryPagination, type BatchQueryPaginationPlan } from "@/lib/query/batchQueryPagination";
-import { originalResultRowOrder } from "@/lib/dataGrid/resultKeyLocator";
+import { clearLegacySortBaseline, appendLocalSortOrder } from "@/lib/query/results/resultOrder";
 import { mysqlTablePageBaseSql } from "@/lib/table/tableDataPageProbe";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
-import { appendIndexedResultCells, remapIndexedResultCells, appendLargeValueCells, canUseTableDataLargeValuePreview, remapLargeValueCells, supportsTableDataLargeValuePreview, tableDataLargeValuePreviewOptions, TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
-import { simpleDataGridOrderByReferencesMissingColumn, sortDataGridRowIndexes, type DataGridSortDirection } from "@/lib/dataGrid/dataGridSort";
+import { appendIndexedResultCells, appendLargeValueCells, canUseTableDataLargeValuePreview, supportsTableDataLargeValuePreview, tableDataLargeValuePreviewOptions, TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
+import { simpleDataGridOrderByReferencesMissingColumn } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows, resolveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
@@ -150,16 +157,15 @@ import { classifySqlRisk } from "@/lib/sql/sqlRisk";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab } from "@/composables/useDataGridEditor";
 import { combineDataGridOrderByInputs, copyDataGridSortBuilderStatesForTab } from "@/composables/useDataGridSortBuilder";
-import { beginClosingDataGridViewSnapshotsForTab, clearDataGridViewSnapshot, clearDataGridViewSnapshotsForTab } from "@/lib/dataGrid/dataGridViewStateCache";
+import { beginClosingDataGridViewSnapshotsForTab, clearDataGridViewSnapshot } from "@/lib/dataGrid/dataGridViewStateCache";
 import { beginClosingBrowserState, restoreDocumentBrowserState, saveDocumentBrowserState } from "@/lib/tabs/documentBrowserStateCache";
 import { clearDataGridStructuredFilterStatesForTab, copyDataGridStructuredFilterStatesForTab } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSearchStatesForTab } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 import { buildTabResultSnapshot, deleteTabResultSnapshot, pruneTabResultSnapshots, readTabResultSnapshot, tabResultCacheKey, writeTabResultSnapshot } from "@/lib/tabs/tabResultCache";
-import { estimateQueryResultsBytes, selectInactiveResultEvictions } from "@/lib/tabs/queryResultSize";
 import { queryResultBaseSql, queryResultExecutionSql, resultGroupGridInstanceKeys, syncTabTitleNumbers, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle } from "@/lib/tabs/tabPresentation";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { batchSqlRecoverySql, batchSqlRecoveryState, mergeBatchQueryResults, offsetBatchQueryResultIndexes, prepareBatchSqlRecovery, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
-import { decodeQueryResultArchive, encodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
+import { decodeQueryResultArchive, type DecodedQueryResultArchive } from "@/lib/query/queryResultArchive";
 import * as api from "@/lib/backend/api";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { snapshotPluginWorkbenchContext } from "@/lib/plugins/pluginData";
@@ -170,8 +176,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { useExportTracker } from "@/composables/useExportTracker";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
-import { recordQueryCancellationLatency, resourceLifecycleDiagnostics } from "@/lib/diagnostics/resourceLifecycleDiagnostics";
-import { appendDebugLog } from "@/lib/backend/debugLog";
+import { resourceLifecycleDiagnostics } from "@/lib/diagnostics/resourceLifecycleDiagnostics";
+import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { BackendErrorException, formatError, isManualTransactionSessionExpired, isUnsupportedManualTransactionMethod, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
 import {
   createSavedSqlEditorFoldSnapshot,
@@ -206,7 +212,7 @@ import { translateBackendError } from "@/i18n/backend-errors";
 import type { SqlExecutionTargetContext } from "@/lib/database/sqlExecutionTargetRegistry";
 import { targetDefaultDatabase } from "@/lib/database/sqlExecutionTargetCapabilities";
 import type { DriverProfileWorkspaceScope } from "@/lib/database/driverProfileExtensions";
-import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
+import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 
 const QUERY_SURFACE_ACTIVATION_EVENT = "dbx:activate-query-surface";
 export const QUERY_TAB_REVEAL_EVENT = "dbx:reveal-query-tab";
@@ -232,8 +238,6 @@ const UPPERCASE_FOLDED_METADATA_TYPES = new Set<string>([...ORACLE_LIKE_METADATA
 const HIDDEN_QUERY_KEY_DATABASE_TYPES = new Set<DatabaseType>(["mysql", "postgres", "sqlserver", "oracle", "xugu", "dameng", "highgo", "oceanbase-oracle", "db2"]);
 const QUERY_RESULT_EXPORT_UNSUPPORTED_ERROR = "Streaming export is unsupported for this query. Simplify it or use a supported driver.";
 const BACKGROUND_CLIENT_SESSION_SUFFIXES = ["count", "explain", "export"] as const;
-const CANCEL_QUERY_TIMEOUT_MS = 10_000;
-const CANCEL_ACK_SETTLE_TIMEOUT_MS = 2_000;
 const QUERY_METADATA_PREFLIGHT_BUDGET_MS = 1_000;
 const QUERY_METADATA_PREFLIGHT_TIMEOUT = Symbol("query-metadata-preflight-timeout");
 const SAVED_SQL_EDITOR_POSITION_PERSIST_DELAY_MS = 500;
@@ -420,10 +424,6 @@ function exportTxnSessionId(tab: Pick<QueryTab, "autoCommit" | "txnSessionId">):
   return tab.autoCommit === false ? tab.txnSessionId : undefined;
 }
 
-function resultRunCacheKey(tabId: string, runId: string): string {
-  return `tab:${tabId}:run:${runId}`;
-}
-
 function normalizeOptionalSchema(schema: string | null | undefined): string {
   return schema?.trim() ?? "";
 }
@@ -431,23 +431,6 @@ function normalizeOptionalSchema(schema: string | null | undefined): string {
 function droppedTableObjectSchemaCandidates(target: DroppedTableObjectTarget): Set<string> {
   const schemas = target.schemaCandidates?.length ? target.schemaCandidates : [target.schema];
   return new Set(schemas.map(normalizeOptionalSchema));
-}
-
-function markQueryResultRowsRaw(result: QueryResult): QueryResult {
-  extractNeo4jNodeCells(result);
-  extractGraphCells(result);
-  markRaw(result.rows);
-  if (result.neo4j_node_cells) markRaw(result.neo4j_node_cells);
-  if (result.large_value_cells) markRaw(result.large_value_cells);
-  if (result.raw_key_cells) markRaw(result.raw_key_cells);
-  if (result.mongo_documents) markRaw(result.mongo_documents);
-  if (result.mongo_copy_documents) markRaw(result.mongo_copy_documents);
-  return result;
-}
-
-function markQueryResultsRowsRaw(results: QueryResult[]): QueryResult[] {
-  for (const result of results) markQueryResultRowsRaw(result);
-  return results;
 }
 
 function exactTotalFromIncompletePage(result: QueryResult, pageLimit: number | undefined, pageOffset: number | undefined, useAgentResultSession: boolean | undefined): number | undefined {
@@ -494,6 +477,7 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     statement_index: previous.statement_index ?? segment.statement_index,
     sqlPage: segment.sqlPage ? { ...segment.sqlPage, limit: previous.sqlPage?.limit ?? segment.sqlPage.limit, offset: previous.sqlPage?.offset ?? segment.sqlPage.offset } : undefined,
     appended_from_row_count: previous.rows.length,
+    local_sort: appendLocalSortOrder(previous.local_sort, appendedRowCount),
     rows: [...previous.rows, ...segment.rows.slice(0, appendedRowCount)],
     neo4j_node_cells: appendNeo4jNodeCells(previous, segment, appendedRowCount),
     graph_data: mergeGraphResults(previous.graph_data, graphResultRows(segment.graph_data, appendedRowCount), previous.rows.length),
@@ -520,47 +504,6 @@ export function appendQueryResultSegment(previous: QueryResult, segment: QueryRe
     has_more: previous.rows.length + appendedRowCount >= maxRows ? false : segment.has_more,
     page_has_more: appendedRowCount < segment.rows.length ? true : segment.page_has_more,
   });
-}
-
-function markQueryResultRunsRowsRaw(resultRuns: NonNullable<QueryTab["resultRuns"]>): NonNullable<QueryTab["resultRuns"]> {
-  for (const run of resultRuns) {
-    if (run.result) markQueryResultRowsRaw(run.result);
-    if (run.results) markQueryResultsRowsRaw(run.results);
-    if (run.resultLocalSortOriginalRows) markRaw(run.resultLocalSortOriginalRows);
-    if (run.resultLocalSortOriginalLargeValueCells) markRaw(run.resultLocalSortOriginalLargeValueCells);
-    if (run.resultLocalSortOriginalRawKeyCells) markRaw(run.resultLocalSortOriginalRawKeyCells);
-    if (run.resultLocalSortOriginalMongoDocuments) markRaw(run.resultLocalSortOriginalMongoDocuments);
-    if (run.resultLocalSortOriginalMongoCopyDocuments) markRaw(run.resultLocalSortOriginalMongoCopyDocuments);
-  }
-  return resultRuns;
-}
-
-/** Drop heavyweight fields even when a deactivated DataGrid still retains the result object. */
-function releaseResultObjectPayload(result: QueryResult): void {
-  result.columns = [];
-  result.rows = [];
-  result.graph_data = undefined;
-  result.column_types = undefined;
-  result.column_sortables = undefined;
-  result.spatial_columns = undefined;
-  result.spatial_values = undefined;
-  result.hidden_column_indexes = undefined;
-  result.local_column_filters = undefined;
-  result.local_hidden_column_keys = undefined;
-  result.mongo_documents = undefined;
-  result.neo4j_node_cells = undefined;
-  result.mongo_copy_documents = undefined;
-  result.large_value_cells = undefined;
-  result.raw_key_cells = undefined;
-  result.elasticsearch_raw_body = undefined;
-  result.redis_console_output = undefined;
-  result.messages = undefined;
-  result.error = undefined;
-  result.sourceLabel = undefined;
-  result.sourceLabelKind = undefined;
-  result.sourceQualifier = undefined;
-  result.sourceName = undefined;
-  result.sourceStatement = undefined;
 }
 
 function preservedResultIndex(results: QueryResult[], currentIndex: number | undefined, preserve: boolean | undefined): number | undefined {
@@ -655,10 +598,6 @@ const batchSqlProgressSettledEnds = new WeakMap<BatchSqlExecution, number>();
 
 function isCompletedBatchStatement(item: BatchStatementExecutionItem): boolean {
   return item.status === "success" || item.status === "error";
-}
-
-function cloneBatchSqlExecution(batch: BatchSqlExecution | undefined): BatchSqlExecution | undefined {
-  return batch ? { ...batch, executionTarget: batch.executionTarget ? { ...batch.executionTarget } : undefined, items: batch.items.map((item) => ({ ...item })) } : undefined;
 }
 
 function batchSqlExecutionFor(tab: QueryTab, executionId: string): BatchSqlExecution | undefined {
@@ -919,40 +858,6 @@ function displayedQueryMetadataSql(tab: QueryTab, fallbackSql: string): string {
   return tab.results?.length ? (tab.result?.sourceStatement ?? fallbackSql) : fallbackSql;
 }
 
-async function withFrontendQueryTimeout<T>(promise: Promise<T>, timeoutSecs: number, message: string, onTimeout?: () => void): Promise<T> {
-  const timeoutMs = frontendQueryTimeoutDelayMs(timeoutSecs);
-  if (timeoutMs === undefined) return promise;
-
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          onTimeout?.();
-          reject(new Error(message));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function withCancelQueryTimeout<T>(promise: Promise<T>): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("Cancel request timed out after 10s.")), CANCEL_QUERY_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
 async function waitForQueryMetadataPreflight<T>(promise: Promise<T>): Promise<T | typeof QUERY_METADATA_PREFLIGHT_TIMEOUT> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1117,7 +1022,7 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
 }
 
 let saveTabsQueue = Promise.resolve();
-const closedDraftRecoveryPaths = new WeakMap<ClosedTabHistoryEntry, string>();
+const writeRecoveryFiles = createSqlRecoveryWriter();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistGeneration = 0;
 /** Monotonic id for content-search jump requests; lets repeated clicks on the same result re-trigger the editor reveal. */
@@ -1152,17 +1057,11 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
     .then(async () => {
       // Keep recovery files and their workspace snapshot in the same save order.
       // A later reopen must not be overwritten by an earlier close still spilling SQL.
-      await Promise.all(
-        spills.map(async (spill) => {
-          const draft = draftById.get(spill.tabId);
-          const cachedPath = draft && closedDraftRecoveryPaths.get(draft);
-          const path = cachedPath ?? (await writeOpenTabSqlRecovery(spill.tabId, spill.sql));
-          if (!path) return;
-          if (draft) closedDraftRecoveryPaths.set(draft, path);
-          const saved = savedTabs.find((candidate) => candidate.id === spill.tabId);
-          if (saved) saved.sqlRecoveryPath = path;
-        }),
-      );
+      const paths = await writeRecoveryFiles(spills);
+      for (const saved of savedTabs) {
+        const path = paths.get(saved.id);
+        if (path) saved.sqlRecoveryPath = path;
+      }
       if (isTauriRuntime()) await saveWorkspaceWindow(payload);
       if (!isTauriRuntime() || !isDetachedTabWindow()) await api.saveOpenTabsState(payload);
     });
@@ -1261,7 +1160,6 @@ export function applyAutoCommitTransactionReport(tab: QueryTab, results: QueryRe
 }
 
 export const useQueryStore = defineStore("query", () => {
-  const redisMonitors = new Map<string, () => void>();
   const t = getI18nT();
   const settingsStore = useSettingsStore();
   const tabs = ref<QueryTab[]>([]);
@@ -1806,13 +1704,8 @@ export const useQueryStore = defineStore("query", () => {
   const savedSqlEditorPositionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingTabSessionResets = new Map<string, Promise<void>>();
   const pendingResultRunRestores = new Map<string, string>();
-  const pendingQueryTotalCounts = new Map<string, { key: string; promise: Promise<void> }>();
-  const pendingResultRunPreparations = new WeakMap<QueryTab, string>();
   const multiDbExecutionWorkers = new Map<string, QueryTab>();
   const multiDbExecutionWorkerScopes = new Map<string, Set<string>>();
-  let resultCacheTrimScheduled = false;
-  let resultCacheTrimRunning = false;
-  let resultCacheTrimRequested = false;
   let detachedHandoffRevision = 0;
 
   function tableStructureKey(connectionId: string, database: string, schema: string | undefined, tableName: string, exactIdentity = false, catalog?: string): string {
@@ -1934,8 +1827,22 @@ export const useQueryStore = defineStore("query", () => {
   function tableStructureRefreshVersion(connectionId: string, database: string, schema: string | undefined, tableName: string, exactIdentity = false, catalog?: string): number {
     return tableStructureRefreshVersions.value[tableStructureKey(connectionId, database, schema, tableName, exactIdentity, catalog)] ?? 0;
   }
-  const MAX_CACHED_RESULTS = 5;
-  const MAX_CACHED_RESULT_BYTES = 128 * 1024 * 1024;
+
+  // Two frame callbacks bracket a rendering opportunity. Keep only scalar
+  // identifiers in the callback, never the rows or the execution closure.
+  function traceResultFrame(id: string, generation: string | undefined, traceId: string, assignedAt: number) {
+    if (typeof requestAnimationFrame !== "function" || typeof document === "undefined" || document.hidden || !isDebugLoggingEnabled()) return;
+    const visible = () => !document.hidden && groups.value.some((group) => group.activeTabId === id) && tabs.value.find((item) => item.id === id)?.resultViewGeneration === generation;
+    if (!visible()) return;
+    const start = performance.now();
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!visible()) return;
+        const frameDelayMs = performance.now() - start;
+        queryExecutionLog("debug", "result:next-frame", { traceId, frameDelayMs, elapsed: assignedAt + frameDelayMs });
+      }),
+    );
+  }
 
   function queryExecutionLog(level: "debug" | "info" | "warn" | "error", event: string, details: Record<string, unknown>) {
     appendDebugLog(level, `[DBX][executeTabSql:${event}]`, details);
@@ -2144,11 +2051,12 @@ export const useQueryStore = defineStore("query", () => {
 
   async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false) {
     if (!tab?.connectionId) return;
+    const { connectionId, database } = tab;
     damengSessionSchemas.delete(toRaw(tab));
     const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
     const clientSessionIds = [...new Set([tabClientSessionId(tab), ...BACKGROUND_CLIENT_SESSION_SUFFIXES.map((suffix) => tabClientSessionId(tab, suffix)), tab.explainClientSessionId].filter((sessionId): sessionId is string => !!sessionId))];
     for (const clientSessionId of clientSessionIds) {
-      await closeClientSessionId(tab.connectionId, tab.database, clientSessionId, catalog, { tabId: tab.id }, throwOnError);
+      await closeClientSessionId(connectionId, database, clientSessionId, catalog, { tabId: tab.id }, throwOnError);
     }
   }
 
@@ -2177,841 +2085,43 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function touchResult(tab: QueryTab | undefined, accessedAt = Date.now(), options: { reuseEstimatedBytes?: boolean } = {}) {
-    if (tab?.result || tab?.results) {
-      tab.resultAccessedAt = accessedAt;
-      // 纯访问路径（如切换标签页）可复用已算好的估算值：estimateQueryResultsBytes
-      // 会同步深遍历整份结果集，挂在 sync watch 上会直接阻塞切页交互。
-      if (!options.reuseEstimatedBytes || tab.resultEstimatedBytes === undefined) {
-        tab.resultEstimatedBytes = estimateQueryResultsBytes(tab.result, tab.results);
-      }
-      tab.resultCacheState = "memory";
-      tab.resultEvicted = undefined;
-    }
-  }
-
-  /** 结果负载被原地修改（如保存后写回单元格）时，让持有它的 tab/run 的字节估算失效，下次访问按需重算。 */
-  function invalidateResultEstimateForPayload(result: QueryResult | undefined) {
-    if (!result) return;
-    for (const tab of tabs.value) {
-      if (tab.result === result || tab.results?.includes(result)) tab.resultEstimatedBytes = undefined;
-      for (const run of tab.resultRuns ?? []) {
-        if (run.result === result || run.results?.includes(result)) run.resultEstimatedBytes = undefined;
-      }
-    }
-  }
-
-  function clearResultPayload(tab: QueryTab, options: { evicted?: boolean; preserveCacheSnapshot?: boolean } = {}) {
-    if (!tab.isExecuting) tab.liveQueryMessages = undefined;
-    tab.result = undefined;
-    tab.results = undefined;
-    tab.activeResultIndex = undefined;
-    tab.batchSqlExecution = undefined;
-    tab.resultEditorFingerprint = undefined;
-    tab.resultLocalSortOriginalRows = undefined;
-    tab.resultLocalSortOriginalLargeValueCells = undefined;
-    tab.resultLocalSortOriginalRawKeyCells = undefined;
-    tab.resultLocalSortOriginalMongoDocuments = undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
-    tab.resultSortMode = undefined;
-    tab.resultSessionId = undefined;
-    tab.resultClientSessionId = undefined;
-    tab.resultAccessedAt = undefined;
-    tab.resultEstimatedBytes = undefined;
-    tab.queryAnalysis = undefined;
-    tab.querySourceColumns = undefined;
-    tab.queryWriteTargets = undefined;
-    tab.resultColumnComments = undefined;
-    tab.resultColumnTypeLabels = undefined;
-    tab.queryDisplaySourceColumns = undefined;
-    tab.queryEditabilityReason = undefined;
-    tab.mongoEditTarget = undefined;
-    if (tab.mode === "query") tab.tableMeta = undefined;
-    tab.resultEvicted = options.evicted ? true : undefined;
-    tab.resultCacheState = options.evicted ? tab.resultCacheState : undefined;
-    if (!options.evicted) {
-      if (tab.resultCacheKey && !options.preserveCacheSnapshot) void deleteTabResultSnapshot(tab.resultCacheKey);
-      tab.resultCacheKey = undefined;
-      // Drop the stale view snapshot but do NOT tombstone: ordinary execution
-      // clears the payload before running, and the replacement result must stay
-      // free to capture a fresh snapshot when the user switches away. Tab
-      // closure (closeTab/closeTabsWhere/releaseTabsWhere) uses the tombstone.
-      // An evicted result keeps its snapshot so returning to the tab can replay it.
-      clearDataGridViewSnapshotsForTab(tab.id);
-    }
-  }
-
-  function clearResultNavigationState(tab: QueryTab) {
-    tab.resultSortedSql = undefined;
-    tab.resultSortColumn = undefined;
-    tab.resultSortColumnIndex = undefined;
-    tab.resultSortDirection = undefined;
-    tab.resultSortMode = undefined;
-    tab.resultLocalSortOriginalRows = undefined;
-    tab.resultLocalSortOriginalLargeValueCells = undefined;
-    tab.resultLocalSortOriginalRawKeyCells = undefined;
-    tab.resultLocalSortOriginalMongoDocuments = undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
-    tab.orderByInput = undefined;
-    tab.structuredOrderByInput = undefined;
-    tab.resultPageSql = undefined;
-    tab.resultPageLimit = undefined;
-    tab.resultPageOffset = undefined;
-    tab.resultExecutedPageLimit = undefined;
-    tab.resultExecutedPageOffset = undefined;
-    tab.resultQueryResultMaxRowsOverride = undefined;
-    tab.resultCountSql = undefined;
-    tab.resultTotalRowCount = undefined;
-    tab.resultTotalRowCountLoading = false;
-    tab.resultSessionId = undefined;
-    tab.resultClientSessionId = undefined;
-  }
-
-  function clearResultRunSnapshots(tab: QueryTab) {
-    for (const run of tab.resultRuns ?? []) {
-      if (run.resultSessionId) void closeResultRunSession(tab, run);
-      if (run.resultCacheKey) void deleteTabResultSnapshot(run.resultCacheKey);
-    }
-  }
-
-  function releaseTabResultObjectPayloads(tab: QueryTab) {
-    const results = new Set<QueryResult>();
-    if (tab.result) results.add(tab.result);
-    for (const result of tab.results ?? []) results.add(result);
-    for (const run of tab.resultRuns ?? []) {
-      if (run.result) results.add(run.result);
-      for (const result of run.results ?? []) results.add(result);
-    }
-    for (const result of results) releaseResultObjectPayload(result);
-  }
-
-  function clearResultRuns(tab: QueryTab) {
-    for (const run of tab.resultRuns ?? []) clearResultRunPayload(run);
-    tab.resultRuns = undefined;
-    tab.activeResultRunId = undefined;
-  }
-
-  function clearResultRunPayload(run: NonNullable<QueryTab["resultRuns"]>[number], options: { evicted?: boolean } = {}) {
-    if (run.result) releaseResultObjectPayload(run.result);
-    for (const result of run.results ?? []) releaseResultObjectPayload(result);
-    run.result = undefined;
-    run.results = undefined;
-    run.resultLocalSortOriginalRows = undefined;
-    run.resultLocalSortOriginalLargeValueCells = undefined;
-    run.resultLocalSortOriginalRawKeyCells = undefined;
-    run.resultLocalSortOriginalMongoDocuments = undefined;
-    run.resultLocalSortOriginalMongoCopyDocuments = undefined;
-    run.resultSessionId = undefined;
-    run.resultClientSessionId = undefined;
-    run.resultEstimatedBytes = undefined;
-    run.queryAnalysis = undefined;
-    run.querySourceColumns = undefined;
-    run.queryWriteTargets = undefined;
-    run.resultColumnComments = undefined;
-    run.resultColumnTypeLabels = undefined;
-    run.queryDisplaySourceColumns = undefined;
-    run.queryEditabilityReason = undefined;
-    run.mongoEditTarget = undefined;
-    run.tableMeta = undefined;
-    run.resultEvicted = options.evicted ? true : undefined;
-    run.resultCacheState = options.evicted ? "disk" : undefined;
-  }
-
-  function projectResultRun(tab: QueryTab, run: NonNullable<QueryTab["resultRuns"]>[number]) {
-    const activeIndex = run.activeResultIndex ?? 0;
-    tab.activeResultRunId = run.id;
-    tab.result = run.result ?? run.results?.[activeIndex];
-    tab.results = run.results;
-    tab.activeResultIndex = run.activeResultIndex;
-    tab.resultGridRevision = run.resultGridRevision;
-    // A legacy run without the token must not inherit a stale tab value: fail
-    // safe by starting a fresh logical result.
-    tab.resultViewGeneration = run.resultViewGeneration ?? uuid();
-    tab.resultColumnWidthRevision = run.resultColumnWidthRevision;
-    tab.batchSqlExecution = cloneBatchSqlExecution(run.batchSqlExecution);
-    tab.resultBaseSql = run.resultBaseSql;
-    tab.resultEditorFingerprint = run.resultEditorFingerprint;
-    tab.resultSortedSql = run.resultSortedSql;
-    tab.resultSortColumn = run.resultSortColumn;
-    tab.resultSortColumnIndex = run.resultSortColumnIndex;
-    tab.resultSortDirection = run.resultSortDirection;
-    tab.resultSortMode = run.resultSortMode;
-    tab.resultLocalSortOriginalRows = run.resultLocalSortOriginalRows;
-    tab.resultLocalSortOriginalLargeValueCells = run.resultLocalSortOriginalLargeValueCells;
-    tab.resultLocalSortOriginalRawKeyCells = run.resultLocalSortOriginalRawKeyCells;
-    tab.resultLocalSortOriginalMongoDocuments = run.resultLocalSortOriginalMongoDocuments;
-    tab.resultLocalSortOriginalMongoCopyDocuments = run.resultLocalSortOriginalMongoCopyDocuments;
-    tab.orderByInput = run.orderByInput;
-    tab.resultPageSql = run.resultPageSql;
-    tab.resultPageLimit = run.resultPageLimit;
-    tab.resultPageOffset = run.resultPageOffset;
-    tab.resultExecutedPageLimit = run.resultExecutedPageLimit;
-    tab.resultExecutedPageOffset = run.resultExecutedPageOffset;
-    tab.resultQueryResultMaxRowsOverride = run.resultQueryResultMaxRowsOverride;
-    tab.resultCountSql = run.resultCountSql;
-    tab.resultTotalRowCount = run.resultTotalRowCount;
-    tab.resultTotalRowCountLoading = run.resultTotalRowCountLoading;
-    tab.resultSessionId = run.resultSessionId;
-    tab.resultClientSessionId = run.resultClientSessionId;
-    tab.resultAccessedAt = run.resultAccessedAt;
-    tab.resultCacheKey = run.resultCacheKey;
-    tab.resultCacheState = run.resultCacheState;
-    tab.resultEstimatedBytes = run.resultEstimatedBytes ?? estimateQueryResultsBytes(run.result, run.results);
-    tab.resultEvicted = run.resultEvicted;
-    tab.queryAnalysis = run.queryAnalysis;
-    tab.querySourceColumns = run.querySourceColumns;
-    tab.queryWriteTargets = run.queryWriteTargets;
-    tab.resultColumnComments = run.resultColumnComments;
-    tab.resultColumnTypeLabels = run.resultColumnTypeLabels;
-    tab.queryDisplaySourceColumns = run.queryDisplaySourceColumns;
-    tab.queryEditabilityReason = run.queryEditabilityReason;
-    tab.mongoEditTarget = run.mongoEditTarget;
-    tab.tableMeta = run.tableMeta;
-    touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
-  }
-
-  function restorePendingResultRun(tab: QueryTab, executionId: string): boolean {
-    const runId = pendingResultRunRestores.get(executionId);
-    pendingResultRunRestores.delete(executionId);
-    if (!runId) return false;
-    const run = tab.resultRuns?.find((item) => item.id === runId);
-    if (!run || !resultRunHasPayload(run)) return false;
-    projectResultRun(tab, run);
-    evictInactiveResultRunPayloads(tab);
-    return true;
-  }
-
-  async function restoreResultRunPayload(tab: QueryTab, runId: string, isCurrent?: () => boolean) {
-    const run = tab.resultRuns?.find((item) => item.id === runId);
-    if (!run || run.result || run.results?.length) return run;
-
-    const cacheKey = run.resultCacheKey ?? tab.resultCacheKey;
-    if (!cacheKey) return run;
-
-    const snapshot = await readTabResultSnapshot(cacheKey);
-    if (isCurrent && !isCurrent()) return undefined;
-    const snapshotRun = snapshot?.resultRuns?.find((item) => item.id === runId);
-    if (!snapshotRun) return run;
-
-    const restoredRun = markQueryResultRunsRowsRaw([
-      {
-        ...run,
-        ...snapshotRun,
-        id: run.id,
-        title: run.title,
-        sequence: run.sequence,
-        sql: run.sql,
-        createdAt: run.createdAt,
-        pinned: run.pinned,
-        activeResultIndex: run.activeResultIndex,
-        resultCacheKey: run.resultCacheKey ?? snapshotRun.resultCacheKey,
-        result: snapshotRun.result ? markQueryResultRowsRaw(snapshotRun.result) : undefined,
-        results: snapshotRun.results ? markQueryResultsRowsRaw(snapshotRun.results) : undefined,
-        resultCacheState: "memory" as const,
-        resultEvicted: undefined,
-        // 快照编解码会重建负载（如省略 session_id），落盘前的估算值不再对应
-        // 恢复后的对象，置空以便 projectResultRun 按当前负载重算
-        resultEstimatedBytes: undefined,
-      },
-    ])[0]!;
-    tab.resultRuns = tab.resultRuns?.map((item) => (item.id === runId ? restoredRun : item));
-    return restoredRun;
-  }
-
-  async function setActiveResultRun(id: string, runId: string, options: { evictInactive?: boolean; isCurrent?: () => boolean } = {}) {
-    const tab = findExecutionTab(id);
-    if (!tab) return false;
-    const existingRun = tab.resultRuns?.find((item) => item.id === runId);
-    const run = existingRun && resultRunHasPayload(existingRun) ? existingRun : await restoreResultRunPayload(tab, runId, options.isCurrent);
-    if (options.isCurrent && !options.isCurrent()) return false;
-    if (!run?.result && !run?.results?.length) return false;
-    projectResultRun(tab, run);
-    if (options.evictInactive !== false) evictInactiveResultRunPayloads(tab);
-    return true;
-  }
-
-  function toggleResultRunPinned(id: string, runId: string): boolean | undefined {
-    const tab = tabs.value.find((item) => item.id === id);
-    const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
-    if (!tab?.resultRuns || runIndex < 0) return undefined;
-
-    const run = { ...tab.resultRuns[runIndex]!, pinned: tab.resultRuns[runIndex]!.pinned ? undefined : true };
-    tab.resultRuns[runIndex] = run;
-    void persistResultRun(tab, run);
-    return run.pinned === true;
-  }
-
-  function renameResultRun(id: string, runId: string, title: string): boolean {
-    const trimmed = title.trim();
-    if (!trimmed) return false;
-    const tab = tabs.value.find((item) => item.id === id);
-    const run = tab?.resultRuns?.find((item) => item.id === runId);
-    if (!tab || !run) return false;
-    run.title = trimmed;
-    run.customTitle = true;
-    void persistResultRun(tab, run);
-    return true;
-  }
-
-  function unpinAllResultRuns(id: string): number {
-    const tab = tabs.value.find((item) => item.id === id);
-    if (!tab?.resultRuns?.length) return 0;
-
-    let changed = 0;
-    tab.resultRuns = tab.resultRuns.map((run) => {
-      if (!run.pinned) return run;
-      changed += 1;
-      const updated = { ...run, pinned: undefined };
-      void persistResultRun(tab, updated);
-      return updated;
-    });
-    return changed;
-  }
-
-  async function closeOtherResultRuns(id: string, keepRunId: string): Promise<boolean> {
-    const tab = tabs.value.find((item) => item.id === id);
-    if (!tab?.resultRuns?.some((run) => run.id === keepRunId)) return false;
-
-    const runIds = tab.resultRuns.filter((run) => run.id !== keepRunId).map((run) => run.id);
-    if (runIds.length === 0) return false;
-    // Do not delete otherwise usable runs until the run the user chose to keep
-    // has been restored successfully. Disk-backed snapshots can be unavailable.
-    if (!(await setActiveResultRun(id, keepRunId, { evictInactive: false }))) return false;
-    for (const runId of runIds) {
-      await removeResultRun(id, runId);
-    }
-    return true;
-  }
-
-  async function closeResultRunsToLeft(id: string, runId: string): Promise<boolean> {
-    const tab = tabs.value.find((item) => item.id === id);
-    const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
-    if (!tab?.resultRuns || runIndex <= 0) return false;
-
-    if (!(await setActiveResultRun(id, runId, { evictInactive: false }))) return false;
-    for (const run of tab.resultRuns.slice(0, runIndex)) {
-      await removeResultRun(id, run.id);
-    }
-    return true;
-  }
-
-  async function closeResultRunsToRight(id: string, runId: string): Promise<boolean> {
-    const tab = tabs.value.find((item) => item.id === id);
-    const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
-    if (!tab?.resultRuns || runIndex < 0 || runIndex >= tab.resultRuns.length - 1) return false;
-
-    if (!(await setActiveResultRun(id, runId, { evictInactive: false }))) return false;
-    for (const run of tab.resultRuns.slice(runIndex + 1)) {
-      await removeResultRun(id, run.id);
-    }
-    return true;
-  }
-
-  async function removeResultRun(id: string, runId: string) {
-    const tab = tabs.value.find((t) => t.id === id);
-    const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
-    if (!tab || !tab.resultRuns || runIndex < 0) return false;
-
-    const removedRun = tab.resultRuns[runIndex];
-    if (removedRun) void releaseResultLargeValues(removedRun.result, ...(removedRun.results ?? []));
-    if (removedRun?.resultSessionId) void closeResultRunSession(tab, removedRun);
-    if (removedRun?.resultCacheKey) void deleteTabResultSnapshot(removedRun.resultCacheKey);
-    if (removedRun) clearResultRunPayload(removedRun);
-    const wasActive = tab.activeResultRunId === runId;
-    const remainingRuns = tab.resultRuns.filter((run) => run.id !== runId);
-    tab.resultRuns = remainingRuns;
-
-    if (!wasActive) return true;
-
-    const adjacentIndex = Math.min(runIndex, remainingRuns.length - 1);
-    for (let offset = 0; offset < remainingRuns.length; offset += 1) {
-      const candidate = remainingRuns[(adjacentIndex + offset) % remainingRuns.length];
-      // Disk-backed runs may have missing or unreadable snapshots; keep searching before clearing output.
-      if (candidate && (await setActiveResultRun(id, candidate.id))) return true;
-    }
-
-    tab.activeResultRunId = undefined;
-    clearResultPayload(tab);
-    return true;
-  }
-
-  async function closeQueryResult(id: string) {
-    const tab = tabs.value.find((item) => item.id === id);
-    if (!tab || tab.mode !== "query" || tab.isExecuting) return false;
-
-    if (tab.activeResultRunId) return removeResultRun(id, tab.activeResultRunId);
-    if (!tab.result && !tab.results?.length && !tab.resultEvicted) return false;
-
-    const closeSession = closeResultSession(tab);
-    const releaseValues = releaseResultLargeValues(tab.result, ...(tab.results ?? []));
-    releaseTabResultObjectPayloads(tab);
-    clearResultPayload(tab);
-    await Promise.all([closeSession, releaseValues]);
-    return true;
-  }
-
-  async function clearQueryResults(id: string) {
-    const tab = tabs.value.find((item) => item.id === id);
-    if (!tab || tab.mode !== "query" || tab.isExecuting) return false;
-
-    const resultRuns = tab.resultRuns ?? [];
-    if (!tab.result && !tab.results?.length && !tab.resultEvicted && resultRuns.length === 0) return false;
-
-    const closedSessionIds = new Set<string>();
-    const cursorKey = (owner: Pick<QueryTab, "result" | "resultClientSessionId">, sessionId: string) => JSON.stringify([owner.result?.manual_transaction_session_id, owner.resultClientSessionId ?? tab.id, sessionId]);
-    const currentSessionId = tab.resultSessionId ?? tab.result?.session_id;
-    if (currentSessionId) closedSessionIds.add(cursorKey(tab, currentSessionId));
-    const closeOperations = [closeResultSession(tab)];
-    closeOperations.push(releaseResultLargeValues(tab.result, ...(tab.results ?? [])));
-
-    for (const run of resultRuns) {
-      closeOperations.push(releaseResultLargeValues(run.result, ...(run.results ?? [])));
-      if (run.resultCacheKey) void deleteTabResultSnapshot(run.resultCacheKey);
-      if (!run.resultSessionId || closedSessionIds.has(cursorKey(run, run.resultSessionId))) continue;
-      closedSessionIds.add(cursorKey(run, run.resultSessionId));
-      closeOperations.push(closeResultRunSession(tab, run));
-    }
-
-    releaseTabResultObjectPayloads(tab);
-    clearResultRuns(tab);
-    clearResultPayload(tab);
-    await Promise.all(closeOperations);
-    return true;
-  }
-
-  function nextResultRunSequence(tab: QueryTab): number {
-    return (tab.resultRuns?.reduce((max, run) => Math.max(max, run.sequence), 0) ?? 0) + 1;
-  }
-
-  function resultLargeValueKey(result: QueryResult, valueRef: string): string {
-    const context = result.large_value_context;
-    return JSON.stringify([context?.connectionId, context?.database, context?.clientSessionId, context?.txnSessionId, context?.catalog, valueRef]);
-  }
-
-  function resultLargeValueKeys(result?: QueryResult): string[] {
-    if (!result?.large_value_context) return [];
-    return [...(result.large_value_refs ?? []), ...(result.large_value_cells ?? []).flatMap((cell) => (cell.value_ref ? [cell.value_ref] : []))].map((ref) => resultLargeValueKey(result, ref));
-  }
-
-  async function releaseResultLargeValues(...results: Array<QueryResult | undefined>) {
-    const released = new Set<string>();
-    for (const result of results) {
-      if (!result?.large_value_context) continue;
-      const context = result.large_value_context;
-      const refs = new Set([...(result.large_value_refs ?? []), ...(result.large_value_cells ?? []).flatMap((cell) => (cell.value_ref ? [cell.value_ref] : []))]);
-      for (const valueRef of refs) {
-        const key = resultLargeValueKey(result, valueRef);
-        if (released.has(key)) continue;
-        released.add(key);
-        try {
-          await api.releaseLargeValue({ ...context, valueRef });
-        } catch (error) {
-          console.warn("[DBX][large-value:release:error]", error);
-        }
-      }
-    }
-  }
-
-  function releaseReplacedResultLargeValues(tab: QueryTab, ...previousResults: Array<QueryResult | undefined>) {
-    const retainedResults = [tab.result, ...(tab.results ?? []), ...(tab.resultRuns ?? []).flatMap((run) => [run.result, ...(run.results ?? [])])];
-    const retainedRefs = new Set(retainedResults.flatMap((result) => resultLargeValueKeys(result)));
-    const discardedResults = previousResults.map((result) => {
-      if (!result) return undefined;
-      const refs = [...(result.large_value_refs ?? []), ...(result.large_value_cells ?? []).flatMap((cell) => (cell.value_ref ? [cell.value_ref] : []))];
-      return { ...result, large_value_cells: [], large_value_refs: refs.filter((valueRef) => !retainedRefs.has(resultLargeValueKey(result, valueRef))) };
-    });
-    void releaseResultLargeValues(...discardedResults);
-  }
-
-  async function closeResultRunSession(tab: QueryTab, run: NonNullable<QueryTab["resultRuns"]>[number]) {
-    if (!run.resultSessionId) return;
-    const target = run.multiDbExecution?.target;
-    const sessionOwner = {
-      ...tab,
-      id: `result-run:${run.id}`,
-      connectionId: target?.connectionId ?? tab.connectionId,
-      database: target?.database ?? tab.database,
-      schema: target?.schema ?? tab.schema,
-      catalog: target?.catalog ?? tab.catalog,
-      result: run.result,
-      resultSessionId: run.resultSessionId,
-      resultClientSessionId: run.resultClientSessionId,
-      activeResultRunId: undefined,
-    } as QueryTab;
-    await closeResultSession(sessionOwner);
-    run.resultSessionId = undefined;
-    run.resultClientSessionId = undefined;
-  }
-
-  function persistResultRun(tab: QueryTab, run: NonNullable<QueryTab["resultRuns"]>[number]): Promise<boolean> {
-    // An evicted run only has metadata in memory. Writing it back here would
-    // replace its valid disk snapshot with an empty payload.
-    if (!resultRunHasPayload(run)) return Promise.resolve(false);
-    const key = run.resultCacheKey ?? resultRunCacheKey(tab.id, run.id);
-    run.resultCacheKey = key;
-    run.resultCacheState = "memory";
-    return writeTabResultSnapshot(
-      key,
-      {
-        result: run.result,
-        results: run.results,
-        activeResultIndex: run.activeResultIndex,
-        resultEditorFingerprint: run.resultEditorFingerprint,
-        resultRuns: [run],
-        activeResultRunId: run.id,
-        queryAnalysis: run.queryAnalysis,
-        querySourceColumns: run.querySourceColumns,
-        queryWriteTargets: run.queryWriteTargets,
-        resultColumnComments: run.resultColumnComments,
-        resultColumnTypeLabels: run.resultColumnTypeLabels,
-        queryDisplaySourceColumns: run.queryDisplaySourceColumns,
-        queryEditabilityReason: run.queryEditabilityReason,
-        tableMeta: run.tableMeta,
-        resultPageSql: run.resultPageSql,
-        resultPageLimit: run.resultPageLimit,
-        resultPageOffset: run.resultPageOffset,
-        resultExecutedPageLimit: run.resultExecutedPageLimit,
-        resultExecutedPageOffset: run.resultExecutedPageOffset,
-        resultCountSql: run.resultCountSql,
-        resultTotalRowCount: run.resultTotalRowCount,
-        cachedAt: Date.now(),
-      },
-      tab.connectionId,
-    );
-  }
-
-  function evictInactiveResultRunPayloads(tab: QueryTab) {
-    const activeRunId = tab.activeResultRunId;
-    if (!activeRunId || !tab.resultRuns?.length) return;
-
-    for (const run of tab.resultRuns) {
-      if (run.id === activeRunId || !resultRunHasPayload(run)) continue;
-      const runId = run.id;
-      void closeResultRunSession(tab, run)
-        .then(() => persistResultRun(tab, run))
-        .then((cached) => {
-          const currentRun = tab.resultRuns?.find((item) => item.id === runId);
-          if (!cached || !currentRun || currentRun.id === tab.activeResultRunId || !resultRunHasPayload(currentRun)) return;
-          if (tab.result === currentRun.result || (currentRun.results && tab.results === currentRun.results)) return;
-          clearResultRunPayload(currentRun, { evicted: true });
-        });
-    }
-  }
-
-  type ResultRunCaptureOptions = {
-    reuseResultCacheKey?: boolean;
-    title?: string;
-    multiDbExecution?: MultiDbResultRunExecution;
-    persist?: boolean;
-  };
-
-  function captureDisplayedResultRun(tab: QueryTab, sql: string, createdAt = Date.now(), options: ResultRunCaptureOptions = {}) {
-    if (tab.mode !== "query" || !tab.result) return;
-    const sequence = nextResultRunSequence(tab);
-    // 批次级来源：非活动批次的 payload 会被回收，结果标签命名需要独立保存来源
-    const primaryResult = tab.results?.[0] ?? tab.result;
-    const run: NonNullable<QueryTab["resultRuns"]>[number] = {
-      id: uuid(),
-      connectionId: tab.connectionId,
-      title: options.title ?? `Run ${sequence}`,
-      customTitle: !!options.title,
-      sequence,
-      sql,
-      createdAt,
-      sourceLabel: primaryResult?.sourceLabel,
-      sourceName: primaryResult?.sourceName,
-      sourceLabelKind: primaryResult?.sourceLabelKind,
-      result: tab.result,
-      results: tab.results,
-      activeResultIndex: tab.activeResultIndex,
-      resultGridRevision: tab.resultGridRevision,
-      resultViewGeneration: tab.resultViewGeneration,
-      resultColumnWidthRevision: tab.resultColumnWidthRevision,
-      batchSqlExecution: cloneBatchSqlExecution(tab.batchSqlExecution),
-      resultBaseSql: tab.resultBaseSql,
-      resultEditorFingerprint: tab.resultEditorFingerprint,
-      resultSortedSql: tab.resultSortedSql,
-      resultSortColumn: tab.resultSortColumn,
-      resultSortColumnIndex: tab.resultSortColumnIndex,
-      resultSortDirection: tab.resultSortDirection,
-      resultSortMode: tab.resultSortMode,
-      resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows,
-      resultLocalSortOriginalLargeValueCells: tab.resultLocalSortOriginalLargeValueCells,
-      resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells,
-      resultLocalSortOriginalMongoDocuments: tab.resultLocalSortOriginalMongoDocuments,
-      resultLocalSortOriginalMongoCopyDocuments: tab.resultLocalSortOriginalMongoCopyDocuments,
-      orderByInput: tab.orderByInput,
-      resultPageSql: tab.resultPageSql,
-      resultPageLimit: tab.resultPageLimit,
-      resultPageOffset: tab.resultPageOffset,
-      resultExecutedPageLimit: tab.resultExecutedPageLimit,
-      resultExecutedPageOffset: tab.resultExecutedPageOffset,
-      resultQueryResultMaxRowsOverride: tab.resultQueryResultMaxRowsOverride,
-      resultCountSql: tab.resultCountSql,
-      resultTotalRowCount: tab.resultTotalRowCount,
-      resultTotalRowCountLoading: tab.resultTotalRowCountLoading,
-      resultSessionId: tab.resultSessionId,
-      resultClientSessionId: tab.resultClientSessionId,
-      resultAccessedAt: tab.resultAccessedAt,
-      resultEstimatedBytes: tab.resultEstimatedBytes,
-      resultCacheKey: options.reuseResultCacheKey === false ? undefined : tab.resultCacheKey,
-      resultCacheState: tab.resultCacheState,
-      resultEvicted: tab.resultEvicted,
-      queryAnalysis: tab.queryAnalysis,
-      querySourceColumns: tab.querySourceColumns,
-      queryWriteTargets: tab.queryWriteTargets,
-      resultColumnComments: tab.resultColumnComments,
-      resultColumnTypeLabels: tab.resultColumnTypeLabels,
-      queryDisplaySourceColumns: tab.queryDisplaySourceColumns,
-      queryEditabilityReason: tab.queryEditabilityReason,
-      mongoEditTarget: tab.mongoEditTarget,
-      tableMeta: tab.tableMeta,
-      multiDbExecution: options.multiDbExecution,
-    };
-    if (options.persist !== false) void persistResultRun(tab, run);
-    tab.resultRuns = [...(tab.resultRuns ?? []), run];
-    tab.activeResultRunId = run.id;
-    if (options.reuseResultCacheKey === false) {
-      tab.resultCacheKey = run.resultCacheKey;
-      tab.resultCacheState = run.resultCacheState;
-    }
-    evictInactiveResultRunPayloads(tab);
-  }
-
-  function captureMultiDbExecutionWorkerResult(sourceTabId: string, workerId: string, sql: string, execution: MultiDbResultRunExecution): string | undefined {
-    const source = tabs.value.find((tab) => tab.id === sourceTabId);
-    const worker = multiDbExecutionWorkers.get(workerId);
-    if (!source || !worker?.result) return undefined;
-
-    // Preserve a pre-existing displayed result once, so the source tab can
-    // show the original result alongside the multi-db result pages.
-    if (source.result && !source.activeResultRunId) {
-      captureDisplayedResultRun(source, source.resultBaseSql ?? source.lastExecutedSql ?? source.sql);
-    }
-
-    const title = execution.title ?? (execution.target.database || execution.target.connectionId);
-    captureDisplayedResultRun(worker, sql, Date.now(), { title, multiDbExecution: execution, persist: false });
-    const workerRun = worker.resultRuns?.find((run) => run.id === worker.activeResultRunId);
-    if (!workerRun) return undefined;
-
-    const runId = uuid();
-    const run = {
-      ...workerRun,
-      id: runId,
-      title,
-      customTitle: true,
-      sequence: nextResultRunSequence(source),
-      multiDbExecution: execution,
-      resultCacheKey: undefined,
-      resultCacheState: "memory" as const,
-      resultEvicted: undefined,
-    };
-    source.resultRuns = [...(source.resultRuns ?? []), run];
-    projectResultRun(source, run);
-    void persistResultRun(source, run);
-    evictInactiveResultRunPayloads(source);
-    return runId;
-  }
-
-  function toggleResultAutoSave(id: string): boolean {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.mode !== "query") return false;
-    setResultAutoSave(tab, tab.resultAutoSave !== true);
-    return tab.resultAutoSave === true;
-  }
-
-  function setResultAutoSave(tab: QueryTab, enabled: boolean) {
-    tab.resultAutoSave = enabled;
-    if (enabled && !tab.isExecuting && tab.result && !tab.activeResultRunId) {
-      captureDisplayedResultRun(tab, tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql);
-    }
-  }
-
-  /**
-   * Whether the active result run currently owns the displayed result object.
-   * Background follow-ups (metadata analysis, row counts) may only persist their
-   * updates into a run that still displays the result they analyzed; a run the
-   * user switched to mid-execution must not receive that result.
-   */
-  function activeResultRunOwnsDisplayedResult(tab: QueryTab): boolean {
-    if (!tab.activeResultRunId) return false;
-    const run = tab.resultRuns?.find((item) => item.id === tab.activeResultRunId);
-    return run?.result === tab.result || !!run?.results?.some((item) => item === tab.result);
-  }
-
-  function syncActiveResultRunFromDisplayed(tab: QueryTab, sql?: string) {
-    if (!tab.activeResultRunId || !tab.resultRuns?.length) return;
-    const index = tab.resultRuns.findIndex((run) => run.id === tab.activeResultRunId);
-    if (index < 0) return;
-    const previousRun = tab.resultRuns[index];
-    const run = {
-      ...tab.resultRuns[index],
-      ...(sql ? { sql } : {}),
-      connectionId: sql ? tab.connectionId : tab.resultRuns[index].connectionId,
-      result: tab.result,
-      results: tab.results,
-      activeResultIndex: tab.activeResultIndex,
-      resultGridRevision: tab.resultGridRevision,
-      resultViewGeneration: tab.resultViewGeneration,
-      resultColumnWidthRevision: tab.resultColumnWidthRevision,
-      batchSqlExecution: cloneBatchSqlExecution(tab.batchSqlExecution),
-      resultBaseSql: tab.resultBaseSql,
-      resultEditorFingerprint: tab.resultEditorFingerprint,
-      resultSortedSql: tab.resultSortedSql,
-      resultSortColumn: tab.resultSortColumn,
-      resultSortColumnIndex: tab.resultSortColumnIndex,
-      resultSortDirection: tab.resultSortDirection,
-      resultSortMode: tab.resultSortMode,
-      resultLocalSortOriginalRows: tab.resultLocalSortOriginalRows,
-      resultLocalSortOriginalLargeValueCells: tab.resultLocalSortOriginalLargeValueCells,
-      resultLocalSortOriginalRawKeyCells: tab.resultLocalSortOriginalRawKeyCells,
-      resultLocalSortOriginalMongoDocuments: tab.resultLocalSortOriginalMongoDocuments,
-      resultLocalSortOriginalMongoCopyDocuments: tab.resultLocalSortOriginalMongoCopyDocuments,
-      orderByInput: tab.orderByInput,
-      resultPageSql: tab.resultPageSql,
-      resultPageLimit: tab.resultPageLimit,
-      resultPageOffset: tab.resultPageOffset,
-      resultExecutedPageLimit: tab.resultExecutedPageLimit,
-      resultExecutedPageOffset: tab.resultExecutedPageOffset,
-      resultQueryResultMaxRowsOverride: tab.resultQueryResultMaxRowsOverride,
-      resultCountSql: tab.resultCountSql,
-      resultTotalRowCount: tab.resultTotalRowCount,
-      resultTotalRowCountLoading: tab.resultTotalRowCountLoading,
-      resultSessionId: tab.resultSessionId,
-      resultClientSessionId: tab.resultClientSessionId,
-      resultAccessedAt: tab.resultAccessedAt,
-      resultEstimatedBytes: tab.resultEstimatedBytes,
-      resultCacheKey: tab.resultCacheKey,
-      resultCacheState: tab.resultCacheState,
-      resultEvicted: tab.resultEvicted,
-      queryAnalysis: tab.queryAnalysis,
-      querySourceColumns: tab.querySourceColumns,
-      queryWriteTargets: tab.queryWriteTargets,
-      resultColumnComments: tab.resultColumnComments,
-      resultColumnTypeLabels: tab.resultColumnTypeLabels,
-      queryDisplaySourceColumns: tab.queryDisplaySourceColumns,
-      queryEditabilityReason: tab.queryEditabilityReason,
-      mongoEditTarget: tab.mongoEditTarget,
-      tableMeta: tab.tableMeta,
-    };
-    void persistResultRun(tab, run);
-    tab.resultRuns[index] = run;
-    releaseReplacedResultLargeValues(tab, previousRun.result, ...(previousRun.results ?? []));
-  }
-
-  function syncDisplayedResultRun(tab: QueryTab, sql: string, captureNewRun = false, options: ResultRunCaptureOptions = {}) {
-    if (tab.mode !== "query" || !tab.result) return;
-    if (captureNewRun) {
-      captureDisplayedResultRun(tab, sql, Date.now(), { ...options, reuseResultCacheKey: false });
-    } else if (tab.activeResultRunId) {
-      syncActiveResultRunFromDisplayed(tab, sql);
-    } else if (tab.resultAutoSave) {
-      captureDisplayedResultRun(tab, sql);
-    }
-  }
-
-  function assignDisplayedResult(tab: QueryTab, result: QueryResult) {
-    tab.result = markQueryResultRowsRaw(result);
-    if (tab.results?.length) {
-      const activeIndex = tab.activeResultIndex ?? 0;
-      if (activeIndex >= 0 && activeIndex < tab.results.length) {
-        tab.results[activeIndex] = tab.result;
-      }
-    }
-  }
-
-  type ResultPublicationOrigin = "execute" | "refresh" | "page" | "sort" | "local-sort" | "append" | "disk-restore";
-
-  /**
-   * Single writer of `resultViewGeneration`, the logical-result identity used by
-   * the tab-switch view snapshot cache (`dataGridViewStateCache.ts`).
-   *
-   * New value by default, so a path that forgets to classify itself still fails
-   * safe (the old view snapshot stops matching) instead of replaying a stale
-   * viewport. `append` extends the current dataset; `disk-restore` inherits, so
-   * an evicted-then-restored payload keeps its captured view. No other code path
-   * may assign the token directly.
-   */
-  function publishResultGeneration(tab: QueryTab, origin: ResultPublicationOrigin) {
-    if (origin === "disk-restore") return;
-    if (origin === "append") {
-      tab.resultViewGeneration ??= uuid();
-      return;
-    }
-    tab.resultViewGeneration = uuid();
-    if (origin === "refresh" && tab.mode === "query" && tab.result && !isQueryExecutionErrorResult(tab.result)) {
-      tab.resultColumnWidthRevision = tab.resultViewGeneration;
-    }
-  }
-
-  function sortTabResultLocally(id: string, column: string, columnIndex: number, direction: DataGridSortDirection | null) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab?.result) return;
-
-    if (!tab.resultLocalSortOriginalRows) {
-      tab.resultLocalSortOriginalRows = tab.result.rows.slice();
-      tab.resultLocalSortOriginalLargeValueCells = tab.result.large_value_cells?.map((cell) => ({ ...cell }));
-      tab.resultLocalSortOriginalRawKeyCells = tab.result.raw_key_cells?.map((cell) => ({ ...cell }));
-      tab.resultLocalSortOriginalMongoDocuments = tab.result.mongo_documents?.slice();
-      tab.resultLocalSortOriginalMongoCopyDocuments = tab.result.mongo_copy_documents?.slice();
-    }
-
-    // Full-value reads may have resolved previews since the previous sort (or
-    // after a disk restore, whose original-order rows are separate objects).
-    // Reconcile by original keys so clearing a sort cannot resurrect placeholders.
-    const originalOrder = originalResultRowOrder(tab.result, tab.resultLocalSortOriginalRows, tab.resultLocalSortOriginalRawKeyCells);
-    if (originalOrder) {
-      tab.resultLocalSortOriginalRows = originalOrder.map((index) => tab.result!.rows[index]!);
-      tab.resultLocalSortOriginalLargeValueCells = remapLargeValueCells(tab.result.large_value_cells, originalOrder);
-    }
-    const originalRows = tab.resultLocalSortOriginalRows;
-    const columnType = (tab.result.column_types?.[columnIndex]?.trim() || undefined) ?? (tab.tableMeta?.columns?.find((c) => c.name.toLowerCase() === column.toLowerCase())?.data_type?.trim() || undefined) ?? (tab.resultColumnTypeLabels?.[columnIndex]?.trim() || undefined);
-    const rowIndexes = direction ? sortDataGridRowIndexes(originalRows, columnIndex, direction, columnType) : originalRows.map((_, index) => index);
-    const rows = rowIndexes.map((index) => originalRows[index]!);
-    const originalMongoDocuments = tab.resultLocalSortOriginalMongoDocuments;
-    const mongo_documents = originalMongoDocuments ? rowIndexes.map((index) => originalMongoDocuments[index]) : undefined;
-    const originalMongoCopyDocuments = tab.resultLocalSortOriginalMongoCopyDocuments;
-    const mongo_copy_documents = originalMongoCopyDocuments ? rowIndexes.map((index) => originalMongoCopyDocuments[index]) : undefined;
-    const large_value_cells = remapLargeValueCells(tab.resultLocalSortOriginalLargeValueCells, rowIndexes);
-    const raw_key_cells = remapIndexedResultCells(tab.resultLocalSortOriginalRawKeyCells, rowIndexes);
-    assignDisplayedResult(tab, { ...tab.result, rows, large_value_cells, raw_key_cells, mongo_documents, mongo_copy_documents });
-    // Reordering rows invalidates source-index view snapshots.
-    publishResultGeneration(tab, "local-sort");
-
-    tab.resultSortColumn = direction ? column : undefined;
-    tab.resultSortColumnIndex = direction ? columnIndex : undefined;
-    tab.resultSortDirection = direction ?? undefined;
-    tab.resultSortMode = direction ? "local" : undefined;
-    tab.resultSortedSql = undefined;
-    if (!direction) {
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
-    }
-
-    // 本地排序只是重排既有行/文档，字节规模不变，可复用估算值
-    touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
-    syncDisplayedResultRun(tab, tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql);
-  }
-
-  function resultRunHasPayload(run: NonNullable<QueryTab["resultRuns"]>[number]): boolean {
-    return !!run.result || !!run.results?.length;
-  }
-
-  function resultSnapshotHasPayload(snapshot: NonNullable<ReturnType<typeof buildTabResultSnapshot>>): boolean {
-    return !!snapshot.result || !!snapshot.results?.length || !!snapshot.resultRuns?.some(resultRunHasPayload);
-  }
-
-  async function evictCachedResult(tab: QueryTab) {
-    await closeResultSession(tab);
-    const cacheKey = tabResultCacheKey(tab.id);
-    const cached = await writeTabResultSnapshot(cacheKey, buildTabResultSnapshot(tab), tab.connectionId);
-    tab.resultCacheKey = cached ? cacheKey : undefined;
-    tab.resultCacheState = cached ? "disk" : "missing";
-    clearResultPayload(tab, { evicted: true });
-  }
+  const {
+    invalidateResultEstimateForPayload,
+    clearResultPayload,
+    clearResultRunSnapshots,
+    restorePendingResultRun,
+    selection: resultSelection,
+    setActiveResultRun,
+    toggleResultRunPinned,
+    renameResultRun,
+    unpinAllResultRuns,
+    closeOtherResultRuns,
+    closeResultRunsToLeft,
+    closeResultRunsToRight,
+    removeResultRun,
+    closeQueryResult,
+    clearQueryResults,
+    releaseResultLargeValues,
+    releaseReplacedResultLargeValues,
+    captureDisplayedResultRun,
+    captureMultiDbExecutionWorkerResult,
+    toggleResultAutoSave,
+    setResultAutoSave,
+    syncActiveResultRunFromDisplayed,
+    syncDisplayedResultRun,
+    sortTabResultLocally,
+    scheduleResultCacheTrim,
+    restoreCachedResultPayload,
+    exportResultArchive,
+  } = createResultLifecycle({
+    tabs,
+    findExecutionTab,
+    multiDbExecutionWorkers,
+    closeResultSession,
+    pendingResultRunRestores,
+    transferResultCount: (from, to, generation) => transferResultCount(from, to, generation),
+    isVisible: (id) => id === activeTabId.value || groups.value.some((group) => group.activeTabId === id),
+  });
 
   function applyRestoredOpenTabs(restored: { tabs: QueryTab[]; activeTabId: string | null; workspace?: unknown }) {
     const connectionStore = useConnectionStore();
@@ -3255,7 +2365,6 @@ export const useQueryStore = defineStore("query", () => {
       connectionId: t.connectionId,
       database: t.database,
       schema: t.schema,
-      sql: t.sql,
       editorViewport: t.editorViewport,
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
@@ -3321,23 +2430,23 @@ export const useQueryStore = defineStore("query", () => {
   );
 
   const storePersistGeneration = ++persistGeneration;
-  watch(
-    [_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts],
-    () => {
-      if (storePersistGeneration !== persistGeneration) return;
-      if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
-      if (persistTimer) clearTimeout(persistTimer);
-      persistTimer = setTimeout(() => {
-        if (isDetachedWindow()) {
-          void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
-        } else {
-          void saveWorkspaceTabs().catch(() => {});
-        }
-        persistTimer = null;
-      }, 300);
-    },
-    { flush: "post", deep: true },
-  );
+  function scheduleTabPersistence() {
+    if (storePersistGeneration !== persistGeneration) return;
+    if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
+    if (persistTimer) clearTimeout(persistTimer);
+    persistTimer = setTimeout(() => {
+      if (isDetachedWindow()) {
+        void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
+      } else {
+        void saveWorkspaceTabs().catch(() => {});
+      }
+      persistTimer = null;
+    }, 300);
+  }
+  // A text edit should only track the SQL strings. Traversing nested metadata
+  // for every open tab belongs to metadata changes, not to each keystroke.
+  watch(() => tabs.value.map((tab) => tab.sql), scheduleTabPersistence, { flush: "post" });
+  watch([_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts], scheduleTabPersistence, { flush: "post", deep: true });
 
   // Group invariants are maintained by the atomic store operations themselves
   // (registerOpenTab / activateTab / split / move / close); there is
@@ -4114,6 +3223,9 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>) {
+    // Kingbase compatibility modes fold identifiers like their mode dialect;
+    // removing optional quotes must follow that folding (#17260).
+    const quoteFoldingDatabaseType = quoteFoldingDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)) ?? databaseType;
     return {
       dialect: ddlViewer.formatDialect ?? ("generic" as const),
       databaseType,
@@ -4121,6 +3233,7 @@ export const useQueryStore = defineStore("query", () => {
       catalog: tab.catalog,
       includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      quoteFoldingDialect: sqlFormatDialectForDbType(quoteFoldingDatabaseType),
     };
   }
 
@@ -4325,11 +3438,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.results = results.length > 1 ? results : undefined;
     tab.activeResultIndex = results.length > 1 ? activeIndex : undefined;
     tab.result = results[activeIndex];
-    tab.isExecuting = false;
-    tab.isCancelling = false;
-    tab.executionId = undefined;
-    tab.executingResultRunId = undefined;
-    tab.queryExecutionStartedAt = undefined;
+    setExecuting(id, false);
     // An externally-supplied result is a brand-new dataset, not the previous
     // one: publish a fresh generation so the tab can capture a view snapshot.
     publishResultGeneration(tab, "execute");
@@ -6492,7 +5601,7 @@ export const useQueryStore = defineStore("query", () => {
 
     // Reserve the tab synchronously before SQL construction yields so repeated
     // refresh requests cannot build and execute duplicate queries.
-    setExecutingWithId(tab.id, refreshPreparationId);
+    const preparation = beginExecution(tab, refreshPreparationId);
     try {
       let tableMeta = tableMetaForDataTab(tab);
       if (!tableMeta?.tableName) return false;
@@ -6518,8 +5627,7 @@ export const useQueryStore = defineStore("query", () => {
         // 重建期间又跨越了一次连接生命周期边界 → 放弃本次刷新，避免旧结果
         // 二次写回 tab（PR #6640 review blocker 1 的 tab-local 半边）
         if (connStore.metadataGenerationFor(tab.connectionId, tab.database) !== metadataGenerationAtStart) return false;
-        const current = tabs.value.find((candidate) => candidate.id === id);
-        if (!current || current.executionId !== refreshPreparationId) return false;
+        if (preparation.cancelled()) return false;
         setTableMeta(tab.id, tableMetadataToDataTabMeta(reloadedMetadata.metadata, { schema: tableMeta.schema }));
         tableMeta = tableMetaForDataTab(tab) ?? tableMeta;
       }
@@ -6561,8 +5669,7 @@ export const useQueryStore = defineStore("query", () => {
         });
       const sql = await buildRefreshSql(useRowId);
       if (!sql.trim()) throw new Error("Failed to build table refresh SQL");
-      const current = tabs.value.find((candidate) => candidate.id === id);
-      if (!current || current.executionId !== refreshPreparationId) return false;
+      if (preparation.cancelled()) return false;
       updateSql(tab.id, sql);
       const executeOptions = {
         pagination: { limit, offset },
@@ -6611,10 +5718,11 @@ export const useQueryStore = defineStore("query", () => {
       }
       return true;
     } catch (error) {
-      const current = tabs.value.find((candidate) => candidate.id === id);
-      if (current?.executionId === refreshPreparationId) setErrorResult(id, error);
+      if (preparation.current()) setErrorResult(id, error);
       if (options?.propagateBuildError) throw error;
       return false;
+    } finally {
+      preparation.finish();
     }
   }
 
@@ -6824,316 +5932,41 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  const manualTransactionTargetEpochs = new WeakMap<QueryTab, number>();
-  const pendingManualTransactionStarts = new Map<string, { epoch: number; promise: Promise<string> }>();
+  const {
+    manualTransactionTargetEpoch,
+    invalidateManualTransactionTarget,
+    ensureManualTransactionSession,
+    isSqlServerTransactionTab,
+    reportSqlServerTransactionError,
+    setAutoCommit,
+    markManualTransactionDirty,
+    clearTxnPossiblyDirty,
+    manualTransactionRollbackNoticeRequired,
+    clearAutoCommitOpenTransaction,
+    clearManualTransactionSession,
+    markManualTransactionIdleExpired,
+    noteExpiredManualTransaction,
+    rollbackTabTransaction,
+    commitTransaction,
+    rollbackTransaction,
+    pendingTransactionEnd,
+  } = createManualTransactions({
+    tabs,
+    defaultAutoCommitForDbTypeWithSetting,
+    executeCurrentSql,
+    flushTransactionIndexRefresh,
+    discardTransactionIndexRefresh,
+  });
 
-  function manualTransactionTargetEpoch(tab: QueryTab): number {
-    return manualTransactionTargetEpochs.get(tab) ?? 0;
-  }
-
-  function invalidateManualTransactionTarget(tab: QueryTab) {
-    manualTransactionTargetEpochs.set(tab, manualTransactionTargetEpoch(tab) + 1);
-  }
-
-  const pendingSqlServerTransactionEnds = new Map<string, Promise<void>>();
-
-  function isSqlServerTransactionTab(tab: QueryTab): boolean {
-    return tab.txnSessionId?.startsWith("sqlserver-txn-") === true || useConnectionStore().getConfig(tab.connectionId)?.db_type === "sqlserver";
-  }
-
-  function reportSqlServerTransactionError(tab: QueryTab, error: unknown) {
-    const backend = normalizeBackendError(error);
-    const recoverable = backend?.code === "DBX-TXN-1003" || backend?.code === "DBX-TXN-1008";
-    if (!recoverable) clearManualTransactionSession(tab);
-    tab.txnStatus = recoverable ? (tab.txnSessionId ? "active" : undefined) : backend?.code === "DBX-TXN-1007" ? "unknown" : "lost";
-    tab.txnNotice = translateBackendError(i18n.global.t, error);
-    if (backend?.transactionOutcome === "rolled_back") tab.txnNotice += " " + i18n.global.t("toolbar.txnRollbackConfirmed");
-    if (backend?.transactionOutcome === "committed") tab.txnNotice += " " + i18n.global.t("toolbar.txnCommitConfirmed");
-  }
-
-  async function ensureManualTransactionSession(id: string, database: string, schema?: string, catalog?: string): Promise<string> {
-    const tab = tabs.value.find((item) => item.id === id);
-    if (!tab || tab.mode !== "query" || tab.autoCommit !== false || !tab.connectionId) {
-      throw new Error("Manual transaction mode is no longer active for this query tab");
-    }
-    const sqlserver = isSqlServerTransactionTab(tab);
-    if (sqlserver && pendingSqlServerTransactionEnds.has(id)) {
-      await pendingSqlServerTransactionEnds.get(id);
-      return ensureManualTransactionSession(id, database, schema, catalog);
-    }
-    if (tab.txnSessionId) return tab.txnSessionId;
-    const epoch = manualTransactionTargetEpoch(tab);
-    const pending = pendingManualTransactionStarts.get(id);
-    if (pending?.epoch === epoch) return pending.promise;
-
-    const connectionId = tab.connectionId;
-    const originalDatabase = tab.database;
-    const originalCatalog = tab.catalog;
-    const originalSchema = tab.schema;
-    if (sqlserver) {
-      tab.txnStatus = "opening";
-      if (!tab.txnIndependentConnectionExplained) {
-        tab.txnNotice = i18n.global.t("toolbar.sqlserverIndependentTransaction");
-        tab.txnIndependentConnectionExplained = true;
-      }
-    }
-    const start = api
-      .beginManualTransaction(connectionId, database, schema, catalog)
-      .then(async (sessionId) => {
-        if (tabs.value.find((item) => item.id === id) !== tab || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== epoch || tab.connectionId !== connectionId || tab.database !== originalDatabase || tab.catalog !== originalCatalog || tab.schema !== originalSchema) {
-          await api.rollbackManualTransaction(sessionId);
-          throw new Error("Query tab changed while the manual transaction was starting");
-        }
-        tab.txnSessionId = sessionId;
-        if (sqlserver) tab.txnStatus = "active";
-        return sessionId;
-      })
-      .catch((error) => {
-        if (sqlserver && tabs.value.find((item) => item.id === id) === tab && manualTransactionTargetEpoch(tab) === epoch) reportSqlServerTransactionError(tab, error);
-        throw error;
-      })
-      .finally(() => {
-        if (pendingManualTransactionStarts.get(id)?.promise === start) pendingManualTransactionStarts.delete(id);
-      });
-    pendingManualTransactionStarts.set(id, { epoch, promise: start });
-    return start;
+  function discardTransactionIndexRefresh(tab: QueryTab) {
+    transactionIndexRefreshTargets.delete(tab);
+    postgresIndexRefreshTransactions.delete(tab);
   }
 
   function setMongoQueryLanguage(id: string, language: MongoQueryLanguage) {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab || tab.mongoQueryLanguage === language) return;
     tab.mongoQueryLanguage = language === "sql" ? "sql" : undefined;
-  }
-
-  function setAutoCommit(id: string, autoCommit: boolean) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (tab) {
-      if (tab.autoCommit !== autoCommit) invalidateManualTransactionTarget(tab);
-      const wasManual = tab.autoCommit === false;
-      if (autoCommit && wasManual && isSqlServerTransactionTab(tab) && tab.txnSessionId) {
-        void rollbackTransaction(id).then(() => {
-          if (!tab.txnSessionId && tab.txnStatus !== "lost" && tab.txnStatus !== "unknown") tab.autoCommit = true;
-        });
-        return;
-      }
-      tab.autoCommit = autoCommit;
-      if (autoCommit && wasManual) {
-        if (tab.txnSessionId) {
-          void rollbackTransaction(id).catch((error) => {
-            if (isSqlServerTransactionTab(tab)) reportSqlServerTransactionError(tab, error);
-          });
-        } else {
-          clearManualTransactionSession(tab);
-        }
-      }
-    }
-  }
-
-  function markManualTransactionDirty(id: string) {
-    const tab = tabs.value.find((item) => item.id === id);
-    if (!tab?.txnSessionId) return;
-    const dbType = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
-    if (usesProvenReadOnlyStickyTransactionState(dbType)) tab.txnPossiblyDirty = true;
-  }
-
-  /** Reset only the sticky proven-read-only dirty bit. Used when a session
-   *  continues but the old dirty state must be discarded (e.g. idle-expiry
-   *  recovery where the replacement session starts fresh). Full session cleanup
-   *  goes through `clearManualTransactionSession`. */
-  function clearTxnPossiblyDirty(tab: { txnPossiblyDirty?: boolean }) {
-    if (tab.txnPossiblyDirty !== undefined) tab.txnPossiblyDirty = false;
-  }
-
-  /** Whether an expired manual transaction still owes the user the
-   *  `toolbar.txnAutoRolledBack` notice.
-   *
-   *  Sticky proven-read-only dialects (Oracle / OceanBase-Oracle / MySQL /
-   *  PostgreSQL) track whether the session ever ran a statement that is not
-   *  proven read-only: `txnPossiblyDirty` stays unset while every batch was
-   *  proven read-only, so an idle expiry discarded no uncommitted work and the
-   *  session can be rebuilt silently (#9831). Dialects without that tracking
-   *  cannot tell a clean session from a dirty one, so they keep the notice. */
-  function manualTransactionRollbackNoticeRequired(tab: { txnPossiblyDirty?: boolean }, dbType?: string): boolean {
-    if (!usesProvenReadOnlyStickyTransactionState(dbType)) return true;
-    return tab.txnPossiblyDirty === true;
-  }
-
-  /** Auto-commit tabs mirror the backend's report of an open explicit
-   *  transaction. The flag is dropped whenever the tab stops pointing at the
-   *  connection that reported it (target switch, tab close), so a stale badge
-   *  can never outlive the session it describes. */
-  function clearAutoCommitOpenTransaction(tab: { autoCommitOpenTransaction?: boolean; autoCommitSessionTxnRolledBack?: boolean; autoCommitSessionTxnRolledBackNotified?: boolean }) {
-    if (tab.autoCommitOpenTransaction !== undefined) tab.autoCommitOpenTransaction = false;
-    tab.autoCommitSessionTxnRolledBack = undefined;
-    tab.autoCommitSessionTxnRolledBackNotified = undefined;
-  }
-
-  /** Centralized manual-session cleanup. Clears every field tied to a manual
-   *  transaction session exactly when that session is conclusively ended or
-   *  discarded. Callers must not assign these fields individually. */
-  function clearManualTransactionSession(tab: QueryTab) {
-    tab.txnSessionId = undefined;
-    tab.txnStatus = undefined;
-    tab.txnAutoRolledBack = false;
-    if (tab.txnPossiblyDirty !== undefined) tab.txnPossiblyDirty = false;
-    transactionIndexRefreshTargets.delete(tab);
-    postgresIndexRefreshTransactions.delete(tab);
-  }
-
-  /** Backend session was removed and rolled back after idle expiry: clear the
-   *  sticky dirty state together with the session. A session proven read-only
-   *  reports no lost work, so it gets no auto-rollback notice (#9831). */
-  function markManualTransactionIdleExpired(tab: QueryTab) {
-    const rollbackNoticeRequired = manualTransactionRollbackNoticeRequired(tab, effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)));
-    clearTxnPossiblyDirty(tab);
-    tab.txnSessionId = undefined;
-    tab.txnAutoRolledBack = rollbackNoticeRequired;
-    transactionIndexRefreshTargets.delete(tab);
-    postgresIndexRefreshTransactions.delete(tab);
-  }
-
-  /** An export observed the backend's idle-expiry error for the transaction it
-   *  was reading through. Drop the dead session from its source tab so a retry
-   *  stops sending the stale id. Returns false when no open tab owns it. */
-  function noteExpiredManualTransaction(txnSessionId: string, error: unknown): boolean {
-    const tab = tabs.value.find((item) => item.txnSessionId === txnSessionId);
-    if (!tab) return false;
-    if (isSqlServerTransactionTab(tab)) reportSqlServerTransactionError(tab, error);
-    else markManualTransactionIdleExpired(tab);
-    return true;
-  }
-
-  function rollbackTabTransaction(tab: QueryTab, options?: { resetAutoCommit?: boolean; resetAutoCommitDbType?: string }) {
-    invalidateManualTransactionTarget(tab);
-    if (tab.txnSessionId) void rollbackTransaction(tab.id);
-    if (options?.resetAutoCommit) {
-      // Callers switching a tab to another connection pass the target db type
-      // explicitly: the tab still carries the previous connectionId at reset
-      // time, and unbound file/saved-SQL tabs have none at all (which would
-      // force auto-commit even when the default mode is manual, #8863).
-      const dbType = options.resetAutoCommitDbType ?? useConnectionStore().getConfig(tab.connectionId)?.db_type;
-      tab.autoCommit = defaultAutoCommitForDbTypeWithSetting(dbType);
-    }
-    clearTxnPossiblyDirty(tab);
-    tab.txnAutoRolledBack = false;
-    clearAutoCommitOpenTransaction(tab);
-  }
-
-  const pendingManualTransactionCommits = new WeakMap<QueryTab, { sessionId: string; promise: Promise<void> }>();
-
-  async function commitTransaction(id: string) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
-    if (!tab.txnSessionId) {
-      // Auto-commit tab (`Tx:A`) that keeps explicit user transactions: the
-      // transaction lives on the tab's own connection, so COMMIT is an ordinary
-      // statement on that connection.
-      if (tab.autoCommitOpenTransaction) await executeCurrentSql("COMMIT", { tabId: tab.id });
-      return;
-    }
-    if (isSqlServerTransactionTab(tab)) {
-      if (tab.isExecuting || pendingSqlServerTransactionEnds.has(id)) return;
-      const sessionId = tab.txnSessionId;
-      const epoch = manualTransactionTargetEpoch(tab);
-      tab.txnStatus = "ending";
-      const ending = (async () => {
-        try {
-          await api.commitManualTransaction(sessionId);
-          if (tab.txnSessionId === sessionId) {
-            flushTransactionIndexRefresh(tab);
-            clearManualTransactionSession(tab);
-            if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
-          }
-        } catch (error) {
-          if (tab.txnSessionId === sessionId) {
-            if (manualTransactionTargetEpoch(tab) === epoch) {
-              reportSqlServerTransactionError(tab, error);
-              if (!normalizeBackendError(error)) {
-                tab.txnStatus = "unknown";
-                tab.txnNotice = i18n.global.t("backendErrors.transaction.commitUnknown") + " " + formatError(error);
-              }
-            } else clearManualTransactionSession(tab);
-          }
-        } finally {
-          pendingSqlServerTransactionEnds.delete(id);
-        }
-      })();
-      pendingSqlServerTransactionEnds.set(id, ending);
-      return ending;
-    }
-    const sessionId = tab.txnSessionId;
-    const pending = pendingManualTransactionCommits.get(tab);
-    if (pending?.sessionId === sessionId) return pending.promise;
-    let resolveCommit!: () => void;
-    let rejectCommit!: (error: unknown) => void;
-    const committing = new Promise<void>((resolve, reject) => {
-      resolveCommit = resolve;
-      rejectCommit = reject;
-    });
-    const entry = { sessionId, promise: committing };
-    pendingManualTransactionCommits.set(tab, entry);
-    void (async () => {
-      try {
-        await api.commitManualTransaction(sessionId);
-        if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
-      } finally {
-        // A mode or target switch may have started a replacement transaction.
-        if (tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
-        if (pendingManualTransactionCommits.get(tab) === entry) pendingManualTransactionCommits.delete(tab);
-      }
-    })().then(resolveCommit, rejectCommit);
-    return committing;
-  }
-
-  async function rollbackTransaction(id: string) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
-    if (!tab.txnSessionId) {
-      if (tab.autoCommitOpenTransaction) await executeCurrentSql("ROLLBACK", { tabId: tab.id });
-      return;
-    }
-    if (isSqlServerTransactionTab(tab)) {
-      const pending = pendingSqlServerTransactionEnds.get(id);
-      if (pending) return pending;
-      const sessionId = tab.txnSessionId;
-      const epoch = manualTransactionTargetEpoch(tab);
-      tab.txnStatus = "ending";
-      const ending = (async () => {
-        try {
-          if (tab.isExecuting && tab.executionId) {
-            const cancellation = await api.cancelQueryAndWait(tab.executionId);
-            if (!cancellation.terminal) {
-              tab.txnStatus = "executing";
-              tab.txnNotice = i18n.global.t("backendErrors.transaction.busy");
-              return;
-            }
-          }
-          if (tab.txnSessionId !== sessionId) return;
-          await api.rollbackManualTransaction(sessionId);
-          if (tab.txnSessionId === sessionId) {
-            clearManualTransactionSession(tab);
-            if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
-          }
-        } catch (error) {
-          if (tab.txnSessionId === sessionId) {
-            if (manualTransactionTargetEpoch(tab) === epoch) reportSqlServerTransactionError(tab, error);
-            else {
-              clearManualTransactionSession(tab);
-              tab.txnNotice = translateBackendError(i18n.global.t, error);
-            }
-          }
-        } finally {
-          pendingSqlServerTransactionEnds.delete(id);
-        }
-      })();
-      pendingSqlServerTransactionEnds.set(id, ending);
-      return ending;
-    }
-    const sessionId = tab.txnSessionId;
-    // Remove the old session before the backend responds: a target switch may
-    // start a new transaction while this rollback is still in flight.
-    clearManualTransactionSession(tab);
-    await api.rollbackManualTransaction(sessionId);
   }
 
   function updateEditorViewport(id: string, viewport: { scrollTop: number; scrollLeft: number }) {
@@ -7188,8 +6021,9 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab || tab.mode !== "query") return;
     if (!tab.savedSqlId && (tab.ddlViewer || tab.objectSource || tab.externalSqlPath)) return;
-    if (savedSqlFoldDocument(tab.sql) !== document) return;
     const previous = tab.editorFolds?.ranges ?? [];
+    if (!previous.length && !folds.length) return;
+    if (savedSqlFoldDocument(tab.sql) !== document) return;
     if (previous.length === folds.length && previous.every((range, index) => range.from === folds[index].from && range.to === folds[index].to)) return;
     tab.editorFolds = createSavedSqlEditorFoldSnapshot(document, folds);
     queueSavedSqlEditorPositionPersist(tab);
@@ -7675,11 +6509,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultSortDirection = undefined;
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
-      tab.resultLocalSortOriginalRows = undefined;
-      tab.resultLocalSortOriginalLargeValueCells = undefined;
-      tab.resultLocalSortOriginalRawKeyCells = undefined;
-      tab.resultLocalSortOriginalMongoDocuments = undefined;
-      tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+      clearLegacySortBaseline(tab);
     }
     if (simpleOrderMissing) tab.orderByInput = undefined;
     if (structuredOrderMissing) tab.structuredOrderByInput = undefined;
@@ -7719,103 +6549,24 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function setExecuting(id: string, isExecuting: boolean) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
-    tab.isExecuting = isExecuting;
-    tab.executingResultRunId = isExecuting ? null : undefined;
-    tab.queryExecutionStartedAt = isExecuting ? Date.now() : undefined;
-    if (!isExecuting) {
-      tab.isCancelling = false;
-      tab.executionId = undefined;
-    }
-  }
+  const { beginExecution, setExecuting, setExecutingWithId, setErrorResult, cancelTabExecution, redisMonitors, pendingResultRunPreparations } = createExecutionLifecycle({
+    findExecutionTab,
+    targetEpoch: manualTransactionTargetEpoch,
+    restorePendingResultRun,
+    pendingResultRunRestores,
+    releaseReplacedResultLargeValues,
+    finishBatchSqlExecution,
+    failBatchSqlExecution,
+    clearLiveBatchSqlExecution,
+  });
 
-  function setExecutingWithId(id: string, executionId: string) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
-    tab.isExecuting = true;
-    tab.executingResultRunId = null;
-    tab.executionId = executionId;
-    tab.isCancelling = false;
-    tab.queryExecutionStartedAt = Date.now();
-  }
-
-  function clearExplain(tab: QueryTab) {
-    tab.explainPlan = undefined;
-    tab.explainTableResult = undefined;
-    tab.explainError = undefined;
-    tab.explainTableError = undefined;
-    tab.explainSql = undefined;
-    tab.explainTableSql = undefined;
-    tab.lastExplainedSql = undefined;
-    tab.isExplaining = false;
-    tab.explainExecutionId = undefined;
-    tab.explainClientSessionId = undefined;
-  }
-
-  function toErrorResult(e: any): NonNullable<QueryTab["result"]> {
-    // Single funnel for every query execution failure, so backend messages DBX
-    // knows about are shown in the active locale rather than as raw English.
-    const error = normalizeBackendError(e) ?? undefined;
-    const message = translateBackendError(i18n.global.t, e, e instanceof Error ? e.message : undefined);
-    return markQueryResultRowsRaw({
-      columns: ["Error"],
-      execution_error: true,
-      error,
-      rows: [[message]],
-      affected_rows: 0,
-      execution_time_ms: 0,
-    });
-  }
-
-  function setErrorResult(id: string, e: any) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
-    const previousDisplayedResults = [tab.result, ...(tab.results ?? [])];
-    tab.result = toErrorResult(e);
-    tab.results = undefined;
-    tab.activeResultIndex = undefined;
-    if (previousDisplayedResults.some(Boolean)) {
-      releaseReplacedResultLargeValues(tab, ...previousDisplayedResults);
-    }
-    // An error result is a replacement, not the previous dataset.
-    publishResultGeneration(tab, "execute");
-    tab.resultSessionId = undefined;
-    tab.resultClientSessionId = undefined;
-    tab.isExecuting = false;
-    tab.isCancelling = false;
-    tab.queryExecutionStartedAt = undefined;
-    tab.executionId = undefined;
-    tab.executingResultRunId = undefined;
-    touchResult(tab);
-  }
-
-  function clearAcknowledgedCancelIfStillRunning(id: string, executionId: string) {
-    setTimeout(() => {
-      const current = tabs.value.find((t) => t.id === id);
-      if (!current || current.executionId !== executionId || !current.isCancelling) {
-        pendingResultRunRestores.delete(executionId);
-        return;
-      }
-      finishBatchSqlExecution(current, executionId, true);
-      current.isExecuting = false;
-      current.isCancelling = false;
-      current.executionId = undefined;
-      current.executingResultRunId = undefined;
-      current.queryExecutionStartedAt = undefined;
-      if (!restorePendingResultRun(current, executionId)) {
-        current.result = toErrorResult(new Error("Query canceled"));
-        current.results = undefined;
-        current.activeResultIndex = undefined;
-        current.resultSessionId = undefined;
-        current.resultClientSessionId = undefined;
-        publishResultGeneration(current, "execute");
-        touchResult(current);
-      }
-      clearLiveBatchSqlExecution(current, executionId);
-    }, CANCEL_ACK_SETTLE_TIMEOUT_MS);
-  }
+  const { clearExplain, explainTabSql, cancelTabExplain } = createExplainExecution({
+    tabs,
+    waitForTabSessionReset,
+    tabClientSessionId,
+    queryExecutionSchemaForTab,
+    closeClientSessionId,
+  });
 
   async function executeCurrentTab() {
     assertUpdateAllowsInteraction();
@@ -8958,188 +7709,15 @@ export const useQueryStore = defineStore("query", () => {
     })();
   }
 
-  function setQueryTotalRowCountIfCurrent(tabId: string, executionId: string, result: QueryResult, totalRowCount: number | undefined) {
-    const current = tabs.value.find((t) => t.id === tabId);
-    if (!current || (current.mode !== "query" && current.mode !== "data")) return;
-    if (current.executionId !== executionId && current.result !== result) return;
-    current.resultTotalRowCount = totalRowCount;
-    current.resultTotalRowCountLoading = false;
-    if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-  }
-
-  type TotalRowCountSqlTarget = { sql: string; schema?: string };
-
-  function countQueryTotalRowsInBackground(options: {
-    tabId: string;
-    connectionId: string;
-    database: string;
-    schema?: string;
-    catalog?: string;
-    countSql?: string;
-    countSqlTarget?: () => Promise<TotalRowCountSqlTarget | undefined>;
-    result: QueryResult;
-    pageLimit?: number;
-    pageOffset?: number;
-    useAgentResultSession?: boolean;
-    executionId: string;
-    traceId: string;
-    elapsed: () => string;
-    timeoutSecs: number;
-    txnSessionId?: string;
-    preserveTotalRowCountDuringExecution?: boolean;
-  }) {
-    const resultRowCount = options.result.rows.length;
-    if (resultRowCount <= 0) {
-      setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-      return;
-    }
-    const exactIncompletePageTotal = exactTotalFromIncompletePage(options.result, options.pageLimit, options.pageOffset, options.useAgentResultSession);
-    if (typeof exactIncompletePageTotal === "number") {
-      setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, exactIncompletePageTotal);
-      return;
-    }
-
-    // A full page was returned, so more rows may exist and determining the true
-    // total requires a potentially expensive COUNT(*) over the user's query.
-    // Only run it automatically when the user opted in; otherwise leave the
-    // total unknown and let them trigger it on demand from the result grid
-    // (matches DBeaver's default of not counting large result sets).
-    if (!useSettingsStore().editorSettings.autoCalculateTotalRows) {
-      setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-      return;
-    }
-
-    const countExecutionId = `${options.executionId}:count`;
-    const countKey = options.countSql ? [options.connectionId, options.database, options.schema ?? "", options.catalog ?? "", options.countSql].join("\u0000") : undefined;
-    const pendingCount = pendingQueryTotalCounts.get(options.tabId);
-    if (countKey && options.preserveTotalRowCountDuringExecution && pendingCount?.key === countKey) return;
-    // The promise's own branches compare themselves with the pending entry for this
-    // tab, so they need a reference that exists before the async body can run.
-    const countHandle: { promise?: Promise<void> } = {};
-    const countPromise = (async () => {
-      let isolatedClientSessionId: string | undefined;
-      let countTargetSql: string | undefined;
-      try {
-        const countTarget = options.countSql ? { sql: options.countSql, schema: options.schema } : await options.countSqlTarget?.();
-        countTargetSql = countTarget?.sql;
-        if (!countTarget?.sql) {
-          setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-          return;
-        }
-        queryExecutionLog("info", "count:start", { traceId: options.traceId, elapsed: options.elapsed() });
-        let countResult: QueryResult | undefined;
-        if (options.txnSessionId) {
-          const txnResults = await api.executeInManualTransaction(options.txnSessionId, countTarget.sql, options.database, countTarget.schema, 1);
-          countResult = txnResults.find((result) => result.columns.length > 0) ?? txnResults[txnResults.length - 1];
-        } else {
-          const connection = useConnectionStore().getConfig(options.connectionId);
-          const databaseType = effectiveDatabaseTypeForConnection(connection);
-          const usesQuerySession = sqlServerCountUsesLocalTempTable(databaseType, countTarget.sql);
-          const clientSessionId = usesQuerySession ? tabClientSessionId({ id: options.tabId }) : tabClientSessionId({ id: options.tabId }, "count");
-          if (!usesQuerySession) isolatedClientSessionId = clientSessionId;
-          countResult = await api.executeQuery(options.connectionId, options.database, countTarget.sql, countTarget.schema, countExecutionId, {
-            clientSessionId,
-            catalog: options.catalog,
-            timeoutSecs: options.timeoutSecs,
-          });
-        }
-        const total = Number(countResult?.rows?.[0]?.[0] ?? 0);
-        if (!Number.isFinite(total) || total < 0) {
-          const current = tabs.value.find((tab) => tab.id === options.tabId);
-          const pendingEntry = countKey ? pendingQueryTotalCounts.get(options.tabId) : undefined;
-          if (countKey && pendingEntry?.promise !== countHandle.promise) return;
-          if (pendingEntry?.promise === countHandle.promise && countTargetSql && current?.resultCountSql === countTargetSql) {
-            current.resultTotalRowCount = undefined;
-            current.resultTotalRowCountLoading = false;
-          } else {
-            setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-          }
-          return;
-        }
-        // COUNT describes all matching rows; the configured result limit only
-        // constrains how many of them pagination may load and retain.
-        const current = tabs.value.find((tab) => tab.id === options.tabId);
-        const pendingEntry = countKey ? pendingQueryTotalCounts.get(options.tabId) : undefined;
-        if (countKey && pendingEntry?.promise !== countHandle.promise) return;
-        // Match on the counted statement, not just the tab: a page whose countSql
-        // changed must not publish the previous statement's total.
-        if (pendingEntry?.promise === countHandle.promise && !!countTarget.sql && current?.resultCountSql === countTarget.sql) {
-          current.resultTotalRowCount = total;
-          current.resultTotalRowCountLoading = false;
-          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-        } else {
-          setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, total);
-        }
-        queryExecutionLog("info", "count:done", {
-          traceId: options.traceId,
-          total,
-          elapsed: options.elapsed(),
-        });
-      } catch (error) {
-        const current = tabs.value.find((tab) => tab.id === options.tabId);
-        const pendingEntry = countKey ? pendingQueryTotalCounts.get(options.tabId) : undefined;
-        if (countKey && pendingEntry?.promise !== countHandle.promise) return;
-        if (pendingEntry?.promise === countHandle.promise && countTargetSql && current?.resultCountSql === countTargetSql) {
-          current.resultTotalRowCount = undefined;
-          current.resultTotalRowCountLoading = false;
-        } else {
-          setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-        }
-        queryExecutionLog("warn", "count:error", {
-          traceId: options.traceId,
-          elapsed: options.elapsed(),
-          error,
-        });
-      } finally {
-        if (isolatedClientSessionId) {
-          void closeClientSessionId(options.connectionId, options.database, isolatedClientSessionId, options.catalog, { tabId: options.tabId });
-        }
-      }
-    })();
-    countHandle.promise = countPromise;
-    if (countKey) {
-      pendingQueryTotalCounts.set(options.tabId, { key: countKey, promise: countPromise });
-      const clearPendingCount = () => {
-        if (pendingQueryTotalCounts.get(options.tabId)?.promise === countHandle.promise) pendingQueryTotalCounts.delete(options.tabId);
-      };
-      void countPromise.then(clearPendingCount, clearPendingCount);
-    }
-  }
-
-  async function countTabResultRows(id: string): Promise<number | undefined> {
-    const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab?.resultCountSql) return undefined;
-
-    const target = queryResultExecutionLocation(tab);
-    const connection = useConnectionStore().getConfig(target.connectionId);
-    const databaseType = effectiveDatabaseTypeForConnection(connection);
-    let countResult: QueryResult | undefined;
-    let isolatedClientSessionId: string | undefined;
-
-    try {
-      if (tab.autoCommit === false && tab.txnSessionId) {
-        const txnResults = await api.executeInManualTransaction(tab.txnSessionId, tab.resultCountSql, target.database, target.schema, 1);
-        countResult = txnResults.find((result) => result.columns.length > 0) ?? txnResults[txnResults.length - 1];
-      } else {
-        const usesQuerySession = sqlServerCountUsesLocalTempTable(databaseType, tab.resultCountSql);
-        const clientSessionId = usesQuerySession ? tabClientSessionId(tab) : tabClientSessionId(tab, "count");
-        if (!usesQuerySession) isolatedClientSessionId = clientSessionId;
-        countResult = await api.executeQuery(target.connectionId, target.database, tab.resultCountSql, target.schema, undefined, {
-          clientSessionId,
-          catalog: target.catalog,
-          maxRows: 1,
-          timeoutSecs: queryTimeoutSecsForConnection(connection, useSettingsStore().editorSettings.globalQueryTimeoutSecs),
-        });
-      }
-
-      const total = Number(countResult?.rows?.[0]?.[0]);
-      return Number.isFinite(total) && total >= 0 ? total : undefined;
-    } finally {
-      if (isolatedClientSessionId) {
-        void closeClientSessionId(target.connectionId, target.database, isolatedClientSessionId, target.catalog, { tabId: tab.id });
-      }
-    }
-  }
+  const { countTabResultRows, countQueryTotalRowsInBackground, transferResultCount } = createResultCounts({
+    findExecutionTab,
+    targetEpoch: manualTransactionTargetEpoch,
+    queryResultExecutionLocation,
+    syncActiveResultRunFromDisplayed,
+    tabClientSessionId,
+    closeClientSessionId,
+    queryExecutionLog,
+  });
 
   async function executeTabSql(
     id: string,
@@ -9231,32 +7809,27 @@ export const useQueryStore = defineStore("query", () => {
     if (resultRunToRestore) {
       // Reserve before disk I/O so another click cannot queue a second SQL.
       const preparationId = uuid();
+      const preparation = beginExecution(tab, preparationId);
       pendingResultRunPreparations.set(tab, preparationId);
-      tab.isExecuting = true;
-      tab.isCancelling = false;
-      tab.executionId = preparationId;
-      tab.executingResultRunId = null;
-      tab.queryExecutionStartedAt = Date.now();
-      const isCurrent = () => findExecutionTab(id) === tab && tab.executionId === preparationId && pendingResultRunPreparations.get(tab) === preparationId;
+      const action = resultSelection.begin(tab, () => {
+        if (!preparation.current() || pendingResultRunPreparations.get(tab) !== preparationId) return false;
+        // A result pinned or closed during the read is no longer a reusable
+        // target. A real cache miss on an open slot may still create a new run.
+        return !reuseResultRun || !!tab.resultRuns?.some((run) => run.id === resultRunToRestore && !run.pinned);
+      });
       let prepared = false;
       try {
-        const restored = await setActiveResultRun(id, resultRunToRestore, { isCurrent });
-        if (!isCurrent()) return false;
+        const restored = await action.select(resultRunToRestore);
+        if (!action.current()) return false;
         if (reuseResultRun) captureResultRun = !restored;
         prepared = true;
       } catch (error) {
-        if (!isCurrent()) return false;
+        if (!action.current()) return false;
         throw error;
       } finally {
         if (pendingResultRunPreparations.get(tab) === preparationId) {
           pendingResultRunPreparations.delete(tab);
-          if (!prepared && tab.executionId === preparationId) {
-            tab.isExecuting = false;
-            tab.isCancelling = false;
-            tab.executionId = undefined;
-            tab.executingResultRunId = undefined;
-            tab.queryExecutionStartedAt = undefined;
-          }
+          if (!prepared) preparation.finish();
         }
       }
     }
@@ -9264,8 +7837,6 @@ export const useQueryStore = defineStore("query", () => {
     const executionEditorFingerprint = tab.mode === "query" ? sqlTextFingerprint(tab.sql) : undefined;
     const traceId = executionId.slice(0, 8);
     const startedAt = performance.now();
-    const executionTargetEpoch = manualTransactionTargetEpoch(tab);
-    const cancelRequestCountAtStart = tab.cancelRequestCount ?? 0;
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     const batchResume = options?.batchResume;
     const continueOnBatchError = batchResume?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch;
@@ -9277,17 +7848,14 @@ export const useQueryStore = defineStore("query", () => {
     const preserveQueryResultDuringExecution = tab.mode === "query" && !!tab.result && !isQueryExecutionErrorResult(tab.result) && !captureResultRun;
     const preserveResultDuringExecution = batchResume !== undefined || (options?.preserveResultDuringExecution === true && (!tab.result || !isQueryExecutionErrorResult(tab.result))) || captureAutoSavedResultRun || refreshActiveResultRun || preserveQueryResultDuringExecution;
     const updateActiveResultRun = !!tab.activeResultRunId && preserveResultDuringExecution;
-    tab.isExecuting = true;
-    tab.executingResultRunId = !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null;
+    const resumedExecutionTarget = batchResume?.batch.executionTarget;
+    const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
+    resultSelection.invalidate(tab);
+    const execution = beginExecution(tab, executionId, executionConnectionId, !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null, tab.queryExecutionStartedAt ?? Date.now());
     // The run this execution updates in place, locked before any await. Completion
     // must not write into a different run the user switched to mid-execution.
     const lockedResultRunId = tab.executingResultRunId;
     options?.onExecutionStarted?.();
-    tab.isCancelling = false;
-    if (!tab.queryExecutionStartedAt) {
-      tab.queryExecutionStartedAt = Date.now();
-    }
-    tab.executionId = executionId;
     const tableDataNativeSelectionBlockOwner = tab.mode === "data" ? {} : undefined;
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
@@ -9305,11 +7873,7 @@ export const useQueryStore = defineStore("query", () => {
       });
     }
     tab.lastExecutedSql = sql;
-    tab.resultLocalSortOriginalRows = undefined;
-    tab.resultLocalSortOriginalLargeValueCells = undefined;
-    tab.resultLocalSortOriginalRawKeyCells = undefined;
-    tab.resultLocalSortOriginalMongoDocuments = undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
+    clearLegacySortBaseline(tab);
     if (captureResultRun && tab.result && !tab.activeResultRunId) {
       captureDisplayedResultRun(tab, previousDisplayedSql);
     }
@@ -9326,9 +7890,9 @@ export const useQueryStore = defineStore("query", () => {
     if (!updateActiveResultRun) {
       tab.activeResultRunId = undefined;
     }
+    const previousCountGeneration = options?.preserveTotalRowCountDuringExecution && tab.resultTotalRowCountLoading ? tab.resultViewGeneration : undefined;
     if (!options?.preserveTotalRowCountDuringExecution) {
       tab.resultTotalRowCount = undefined;
-      pendingQueryTotalCounts.delete(id);
     }
     tab.resultTotalRowCountLoading = false;
     const previousResultSessionClose = closeResultSession(tab, options?.pagination?.sessionId);
@@ -9367,8 +7931,6 @@ export const useQueryStore = defineStore("query", () => {
     let clientRequestStartedAt: number | undefined;
     let producedResult = false;
     let refreshFailedPreservingRun = false;
-    const resumedExecutionTarget = batchResume?.batch.executionTarget;
-    const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
     // Captured for the catch below: a single-statement failure aborts the whole
     // execute-multi command (the core only returns per-statement error results
     // for batches), so the synthesized error result must be annotated here for
@@ -9377,13 +7939,14 @@ export const useQueryStore = defineStore("query", () => {
     try {
       if (isTauriRuntime()) {
         unsubscribeQueryMessages = await api.subscribeQueryMessages(executionId, (messages) => {
-          const current = findExecutionTab(id);
-          if (current?.executionId === executionId && current.isExecuting) {
+          const current = execution.current();
+          if (current && current.isExecuting) {
             current.liveQueryMessages = [...(current.liveQueryMessages ?? []), ...messages].slice(0, 1001);
           }
         });
       }
       await waitForTabSessionReset(id);
+      if (execution.cancelled()) return false;
       const connStore = useConnectionStore();
       const executionTarget = resumedExecutionTarget ?? options?.executionTarget;
       const usesExternalExecutionTarget = !!executionTarget;
@@ -9420,6 +7983,7 @@ export const useQueryStore = defineStore("query", () => {
         }
         queryExecutionLog("info", "ensure-connected:done", { traceId, elapsed: elapsed() });
       }
+      if (execution.cancelled()) return false;
       conn = connStore.getConfig(executionConnectionId);
       if (parsedMongoCommands === undefined && conn?.db_type === "mongodb") {
         applyMongoSql(conn.db_type);
@@ -9442,6 +8006,7 @@ export const useQueryStore = defineStore("query", () => {
       const targetDatabase = resumedExecutionTarget ? resumedExecutionTarget.database : targetContext?.scope === "connection" ? "" : (contextDatabase ?? executionTarget?.database ?? tab.database);
       if (effectiveDbType === "opengauss") {
         await connStore.ensureDatabaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database);
+        if (execution.cancelled()) return false;
       }
       const targetSchema = resumedExecutionTarget ? resumedExecutionTarget.schema : targetContext?.scope === "connection" ? undefined : (databaseTargetContext?.schema ?? executionTarget?.schema ?? tab.schema);
       // SQL Server 没有会话级 Schema：schema 参数只用于把未限定表名改写成
@@ -9482,11 +8047,13 @@ export const useQueryStore = defineStore("query", () => {
       }
       queryExecutionLog("info", "previous-session-close:start", { traceId, elapsed: elapsed() });
       await previousResultSessionClose;
+      if (execution.cancelled()) return false;
       queryExecutionLog("info", "previous-session-close:done", { traceId, elapsed: elapsed() });
 
       // Redis command execution — split multi-line input into individual commands
       if (conn?.db_type === "redis") {
         await connStore.ensureConnected(executionConnectionId);
+        if (execution.cancelled()) return false;
         let currentDb = Number(executionDatabase) || Number(tab.database) || 0;
         // One command per line, skipping blank and comment lines — the same split that
         // gives each result its source range, so the two can never drift apart.
@@ -9497,8 +8064,8 @@ export const useQueryStore = defineStore("query", () => {
           const monitor = startRedisMonitor(
             () => api.redisPubSubConnect(executionConnectionId, true),
             (rows) => {
-              const current = findExecutionTab(id);
-              if (current?.executionId !== executionId) return;
+              const current = execution.current();
+              if (!current) return;
               current.result = markQueryResultRowsRaw(
                 annotateQueryResultSource(
                   {
@@ -9537,8 +8104,7 @@ export const useQueryStore = defineStore("query", () => {
             await monitor.done;
           } finally {
             redisMonitors.delete(executionId);
-            const current = findExecutionTab(id);
-            if (current?.executionId === executionId) current.redisMonitorActive = false;
+            if (tab.executionId === executionId) tab.redisMonitorActive = false;
           }
           return producedResult;
         }
@@ -9548,6 +8114,7 @@ export const useQueryStore = defineStore("query", () => {
         const skipSafety = options?.skipRedisSafetyCheck;
         let hadMutatingCommand = false;
         for (const [commandIndex, command] of commands.entries()) {
+          if (execution.cancelled()) return false;
           const commandTiming = createQueryRequestTiming(commandIndex === 0 ? startedAt : performance.now());
           const commandRange = commandRanges[commandIndex];
           const sourceRange = commandRange && options?.sourceOffset !== undefined ? { from: options.sourceOffset + commandRange.from, to: options.sourceOffset + commandRange.to } : undefined;
@@ -9568,8 +8135,8 @@ export const useQueryStore = defineStore("query", () => {
         }
         queryExecutionLog("info", "redis:done", { traceId, commandCount: commands.length, elapsed: elapsed() });
 
-        const current = findExecutionTab(id);
-        if (current?.executionId === executionId) {
+        const current = execution.current();
+        if (current) {
           if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
           if (allResults.length > 1) {
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
@@ -9634,6 +8201,7 @@ export const useQueryStore = defineStore("query", () => {
         let mongoFindPageState: { pageLimit: number; pageOffset: number; total: number; totalIsExact: boolean } | undefined;
 
         for (const [commandIndex, parsedCommand] of mongoCommands.entries()) {
+          if (execution.cancelled()) return false;
           let mongoCommand = parsedCommand.command;
           // db.getSiblingDB("x").<command>: target that database for this command only.
           const sessionDatabase = currentDatabase;
@@ -9663,6 +8231,7 @@ export const useQueryStore = defineStore("query", () => {
             // The frontend parser remains responsible for editor ranges, while
             // dbx-core is authoritative for command semantics at execution time.
             mongoCommand = await api.mongoParseShellCommand(sourceStatement);
+            if (execution.cancelled()) return false;
             // The authoritative parse keeps the `db.getSiblingDB("x").` wrapper;
             // re-apply the same one-command database override before dispatch.
             if (mongoCommand.kind === "inDatabase") {
@@ -9763,6 +8332,26 @@ export const useQueryStore = defineStore("query", () => {
                   databaseCount: queryResult.affected_rows,
                   elapsed: elapsed(),
                 });
+                break;
+              }
+              case "showCollections": {
+                const entries = await commandTiming.run(api.mongoListCollections, executionConnectionId, currentDatabase);
+                const collections = entries.filter(({ kind }) => kind !== "bucket");
+                const rows = collections.slice(0, agentProtocolQueryResultMaxRows(mongoResultMaxRows)).map(({ name }) => [name]);
+                const truncated = rows.length < collections.length;
+                allResults.push(
+                  markQueryResultRowsRaw(
+                    annotateMongoResult({
+                      columns: ["name"],
+                      rows,
+                      affected_rows: collections.length,
+                      execution_time_ms: Math.max(0, Math.round(performance.now() - commandStartedAt)),
+                      truncated,
+                      has_more: truncated,
+                    }),
+                  ),
+                );
+                mongoEditTarget = undefined;
                 break;
               }
               case "countDocuments": {
@@ -10018,8 +8607,8 @@ export const useQueryStore = defineStore("query", () => {
           elapsed: elapsed(),
         });
 
-        const current = findExecutionTab(id);
-        if (current?.executionId === executionId) {
+        const current = execution.current();
+        if (current) {
           reconcileBatchSqlResults(current, executionId, allResults);
           if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
           const activeGroupIndex = current.activeResultIndex;
@@ -10101,8 +8690,7 @@ export const useQueryStore = defineStore("query", () => {
         const continueOnError = continueOnBatchError;
         for (const [requestIndex, request] of elasticsearchRequests.entries()) {
           const commandTiming = createQueryRequestTiming(requestIndex === 0 ? startedAt : performance.now());
-          const current = findExecutionTab(id);
-          if (current?.executionId !== executionId) break;
+          if (execution.cancelled()) break;
           const sourceRange = options?.sourceOffset === undefined ? undefined : { from: options.sourceOffset + request.from, to: options.sourceOffset + request.to };
           try {
             const result = await commandTiming.run(api.executeQuery, executionConnectionId, executionDatabase, request.sql, undefined, executionId, {
@@ -10111,8 +8699,7 @@ export const useQueryStore = defineStore("query", () => {
             allResults.push(commandTiming.finish(markQueryResultRowsRaw(annotateQueryResultSource(result, request.sql, targetDatabase || conn?.database, effectiveDbType, sourceRange))));
             if (elasticsearchHttpErrorStatus(result) !== undefined && !continueOnError) break;
           } catch (error) {
-            const latest = findExecutionTab(id);
-            if (latest?.executionId !== executionId) break;
+            if (!execution.current()) break;
             allResults.push(annotateQueryResultSource(toErrorResult(error), request.sql, targetDatabase || conn?.database, effectiveDbType, sourceRange));
             if (!continueOnError) break;
           }
@@ -10124,9 +8711,9 @@ export const useQueryStore = defineStore("query", () => {
           resultCount: allResults.length,
           elapsed: elapsed(),
         });
-        const current = findExecutionTab(id);
-        if (current?.executionId === executionId && captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
-        if (current?.executionId === executionId && allResults.length > 0) {
+        const current = execution.current();
+        if (current && captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+        if (current && allResults.length > 0) {
           clearResultNavigationState(current);
           const errorResultIndex = allResults.findIndex((result) => isQueryExecutionErrorResult(result) || elasticsearchHttpErrorStatus(result) !== undefined);
           const resultIndex = errorResultIndex >= 0 ? errorResultIndex : 0;
@@ -10163,6 +8750,7 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.mode === "query") {
         sqlBeforeEditableRewrite = sqlToExecute;
         const prepared = await prepareEditableQueryExecution(tab, sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
+        if (execution.cancelled()) return false;
         sqlToExecute = prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
         // Keep editability metadata anchored to the original query so the wrapper
@@ -10242,7 +8830,7 @@ export const useQueryStore = defineStore("query", () => {
             },
             api.prepareQueryPaginationExecutionPlan,
             sqlStatementParameterOptions,
-            () => tab.executionId !== executionId || tab.isCancelling === true,
+            execution.cancelled,
           );
           if (batchPagination) {
             sqlToExecute = batchPagination.sql;
@@ -10255,8 +8843,8 @@ export const useQueryStore = defineStore("query", () => {
         }
         const hasBoundedPagination = batchPagination || (typeof pageLimit === "number" && typeof pageOffset === "number");
         if (options?.appendResult && !hasBoundedPagination && !useAgentResultSession) {
-          const current = findExecutionTab(id);
-          if (current?.executionId === executionId && current.result) {
+          const current = execution.current();
+          if (current && current.result) {
             current.result.has_more = false;
             const activeResultIndex = current.activeResultIndex;
             if (Array.isArray(current.results) && typeof activeResultIndex === "number" && activeResultIndex >= 0 && activeResultIndex < current.results.length) {
@@ -10302,6 +8890,7 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
 
+      if (execution.cancelled()) return false;
       errorLocateContext = {
         databaseType: effectiveDbType,
         parameterOptions: sqlStatementParameterOptions,
@@ -10314,10 +8903,7 @@ export const useQueryStore = defineStore("query", () => {
       // would return the first page again (#8993).
       const isOffsetJumpPage = typeof pageOffset === "number" && pageOffset > 0 && !options?.pagination?.sessionId;
       const needsOffsetReplay = useAgentResultSession && isOffsetJumpPage && (tab.mode === "query" || tab.mode === "data") && !(tab.batchSqlExecution && tab.batchSqlExecution.total > 1);
-      const isReplayCancelled = () => {
-        const current = findExecutionTab(id);
-        return current !== tab || current.executionId !== executionId || current.isCancelling === true || (current.cancelRequestCount ?? 0) !== cancelRequestCountAtStart || manualTransactionTargetEpoch(current) !== executionTargetEpoch;
-      };
+      const isReplayCancelled = execution.cancelled;
       // DDL and writes must not be abandoned by the client: a production
       // partition rebuild legitimately outlives any read budget, and giving up
       // halfway leaves the server rolling back while it holds metadata locks.
@@ -10395,8 +8981,7 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.mode === "query" && tab.objectSource && !usesExternalExecutionTarget && effectiveDbType && tabs.value.includes(tab) && executionConnectionId === tab.connectionId && executionDatabase === tab.database) {
         await prepareObjectSourceRoutineRun(tab, effectiveDbType, executionDatabase, sqlToExecute, sqlStatementParameterOptions, traceId);
       }
-      const currentBeforeDispatch = findExecutionTab(id);
-      if (currentBeforeDispatch?.executionId !== executionId || currentBeforeDispatch.isCancelling || manualTransactionTargetEpoch(currentBeforeDispatch) !== executionTargetEpoch) {
+      if (execution.cancelled()) {
         queryExecutionLog("info", "dispatch:skipped-cancelled", { traceId, elapsed: elapsed() });
         return false;
       }
@@ -10471,8 +9056,8 @@ export const useQueryStore = defineStore("query", () => {
                 executionDatabase,
                 sqlToExecute,
                 (progress) => {
-                  const current = findExecutionTab(id);
-                  if (current?.executionId === executionId) {
+                  const current = execution.current();
+                  if (current) {
                     applyBatchSqlProgress(current, progress, continueOnBatchError, batchResume?.startStatementIndex ?? 0);
                   }
                 },
@@ -10485,13 +9070,25 @@ export const useQueryStore = defineStore("query", () => {
 
       let executionPromise: Promise<QueryResult[]>;
       if (tab.autoCommit === false) {
+        // A session ID stays visible while COMMIT or SQL Server ROLLBACK
+        // is in flight. Never dispatch the next statement on that session.
+        const ending = pendingTransactionEnd(tab);
+        if (ending) {
+          const previousSessionId = tab.txnSessionId;
+          await ending;
+          if (execution.cancelled() || tab.autoCommit !== false || (previousSessionId && tab.txnSessionId === previousSessionId) || tab.txnStatus === "lost" || tab.txnStatus === "unknown") return false;
+        }
         let useLegacyReadFallback = false;
         if (!tab.txnSessionId) {
           queryExecutionLog("info", "begin-manual-txn:start", { traceId, elapsed: elapsed() });
           try {
-            tab.txnSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog);
+            const sessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog);
+            // The session belongs to the tab. A cancelled request must not dispatch
+            // SQL or overwrite the session now used by a newer request.
+            if (execution.cancelled() || tab.txnSessionId !== sessionId) return false;
             queryExecutionLog("info", "begin-manual-txn:done", { traceId, txnSessionId: tab.txnSessionId, elapsed: elapsed() });
           } catch (error) {
+            if (execution.cancelled()) return false;
             const risk = classifySqlRisk(sqlToExecute, { dialect: effectiveDbType }).risk;
             if (effectiveDbType === "sqlserver" || !isUnsupportedManualTransactionMethod(error) || risk !== "read") throw error;
             tab.autoCommit = true;
@@ -10587,7 +9184,7 @@ export const useQueryStore = defineStore("query", () => {
                 reportSqlServerTransactionError(tab, error);
               }
               if (effectiveDbType === "sqlserver" || options?.pagination?.sessionId || manualTransactionRecoveryAttempted || !isManualTransactionSessionExpired(error)) throw error;
-              if (tab.executionId !== executionId || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) throw error;
+              if (execution.cancelled() || tab.autoCommit !== false) throw error;
               // Only a session that ran proven read-only statements lost nothing to
               // the idle rollback and can be rebuilt transparently. Otherwise
               // uncommitted work was discarded (or we cannot prove it was not), and
@@ -10604,12 +9201,9 @@ export const useQueryStore = defineStore("query", () => {
               tab.txnAutoRolledBack = false;
               queryExecutionLog("info", "manual-txn:expired-recover", { traceId, elapsed: elapsed() });
               const refreshedSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog);
-              if (tab.executionId !== executionId || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) {
-                if (tab.txnSessionId === refreshedSessionId) clearManualTransactionSession(tab);
-                await api.rollbackManualTransaction(refreshedSessionId);
-                throw new Error("Query tab changed while the manual transaction was restarting");
+              if (execution.cancelled() || tab.autoCommit !== false || tab.txnSessionId !== refreshedSessionId) {
+                throw error;
               }
-              tab.txnSessionId = refreshedSessionId;
               queryExecutionLog("info", "manual-txn:restarted", { traceId, txnSessionId: refreshedSessionId, elapsed: elapsed() });
               return executeInTransaction(refreshedSessionId);
             }
@@ -10647,7 +9241,7 @@ export const useQueryStore = defineStore("query", () => {
           ];
         }
       }
-      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) {
+      if (!execution.current()) {
         void releaseResultLargeValues(...responseResults);
         return false;
       }
@@ -10749,12 +9343,12 @@ export const useQueryStore = defineStore("query", () => {
       // refuses system columns fails the whole rewritten SELECT. Remember the
       // connection and replay the original SQL once so the user still gets rows —
       // same degradation contract as the data-tab flows (`shouldRetryWithoutRowIdLocator`).
-      if (hiddenPrimaryKeys.length > 0 && tab.mode === "query" && results.length === 1 && isQueryExecutionErrorResult(results[0]) && findExecutionTab(id) === tab && tab.executionId === executionId) {
+      if (hiddenPrimaryKeys.length > 0 && tab.mode === "query" && results.length === 1 && isQueryExecutionErrorResult(results[0]) && execution.current()) {
         const pendingLocatorRetry = pendingQueryLocatorRetries.get(executionId);
         if (pendingLocatorRetry && pendingLocatorRetry.connectionId === executionConnectionId && sqlBeforeEditableRewrite.trim() === pendingLocatorRetry.originalSql.trim()) {
           pendingQueryLocatorRetries.delete(executionId);
           markRowIdLocatorUnsupportedForError(executionConnectionId, pendingLocatorRetry.tableKey, queryResultErrorText(results[0]));
-          if (!tab.isCancelling && (tab.cancelRequestCount ?? 0) === cancelRequestCountAtStart && tab.autoCommit !== false && !tab.autoCommitOpenTransaction) {
+          if (!execution.cancelled() && tab.autoCommit !== false && !tab.autoCommitOpenTransaction) {
             queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
             scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
           }
@@ -10768,7 +9362,7 @@ export const useQueryStore = defineStore("query", () => {
         elapsed: elapsed(),
       });
       let resolvedSapHanaSchema: string | undefined;
-      if (successfulSapHanaSchemaChanges > 0 && findExecutionTab(id)?.executionId === executionId) {
+      if (successfulSapHanaSchemaChanges > 0 && execution.current()) {
         try {
           const schemaResult = await api.executeQuery(executionConnectionId, executionDatabase, "SELECT CURRENT_SCHEMA FROM DUMMY", undefined, executionId, {
             clientSessionId: tabClientSessionId(tab),
@@ -10779,8 +9373,8 @@ export const useQueryStore = defineStore("query", () => {
           console.warn("[DBX] Failed to resolve SAP HANA CURRENT_SCHEMA", error);
         }
       }
-      const current = findExecutionTab(id);
-      if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
+      const current = execution.current();
+      if (current) {
         const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
         if (current.mode === "query" && !options?.pagination?.sessionId) {
@@ -11024,8 +9618,9 @@ export const useQueryStore = defineStore("query", () => {
           syncDisplayedResultRun(current, queryBaseSql, captureResultRun);
         }
         if (!batchPagination && !options?.appendResult && !resultLimitReached && !totalRowCountResolved && (current.mode === "query" || current.mode === "data") && current.result) {
-          countQueryTotalRowsInBackground({
-            tabId: id,
+          void countQueryTotalRowsInBackground({
+            tab: current,
+            worker: multiDbExecutionWorkers.has(id),
             connectionId: executionConnectionId,
             database: executionDatabase,
             schema: executionSchema,
@@ -11037,18 +9632,16 @@ export const useQueryStore = defineStore("query", () => {
                   schema: undefined,
                 })
               : undefined,
-            result: current.result,
-            pageLimit,
-            pageOffset,
-            useAgentResultSession,
+            exactIncompletePageTotal,
             executionId,
             traceId,
             elapsed,
             timeoutSecs: queryTimeoutSecs,
             txnSessionId: current.autoCommit === false ? current.txnSessionId : undefined,
-            preserveTotalRowCountDuringExecution: options?.preserveTotalRowCountDuringExecution,
+            previousCountGeneration,
           });
         }
+        traceResultFrame(id, current.resultViewGeneration, traceId, performance.now() - startedAt);
         queryExecutionLog("info", "result:assigned", {
           traceId,
           activeResultIndex: current.activeResultIndex,
@@ -11063,22 +9656,22 @@ export const useQueryStore = defineStore("query", () => {
       } else {
         queryExecutionLog("warn", "stale-result", {
           traceId,
-          currentExecutionId: current?.executionId,
+          currentExecutionId: findExecutionTab(id)?.executionId,
           elapsed: elapsed(),
         });
       }
     } catch (e: any) {
       queryExecutionLog("error", "error", { traceId, elapsed: elapsed(), error: e });
-      // Sync connection state if the error indicates a lost connection
-      useConnectionStore().recordConnectionLostError(executionConnectionId ?? tab.connectionId, e);
-      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
+      if (!execution.current()) return false;
+      useConnectionStore().recordConnectionLostError(executionConnectionId, e);
+      if (!execution.current()) return false;
       // The backend throws single-statement errors rather than returning an error result.
       // Retry only an explicit rejection of a locator DBX added to this auto-commit SELECT.
       const pendingLocatorRetry = pendingQueryLocatorRetries.get(executionId);
       const locatorErrorText = pendingLocatorRetry ? extractLocatorRejectionText(e) : "";
       if (executionDispatched && pendingLocatorRetry?.connectionId === executionConnectionId && pendingLocatorRetry?.originalSql.trim() === sqlBeforeEditableRewrite.trim() && isPostgresTupleLocatorRejection(locatorErrorText)) {
         markRowIdLocatorUnsupportedForError(executionConnectionId, pendingLocatorRetry.tableKey, locatorErrorText);
-        if (!tab.isCancelling && (tab.cancelRequestCount ?? 0) === cancelRequestCountAtStart && tab.autoCommit !== false && !tab.autoCommitOpenTransaction) {
+        if (!execution.cancelled() && tab.autoCommit !== false && !tab.autoCommitOpenTransaction) {
           queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
           scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
           return false;
@@ -11102,8 +9695,7 @@ export const useQueryStore = defineStore("query", () => {
           clearTxnPossiblyDirty(tab);
           tab.txnSessionId = undefined;
           tab.txnAutoRolledBack = false;
-          transactionIndexRefreshTargets.delete(tab);
-          postgresIndexRefreshTransactions.delete(tab);
+          discardTransactionIndexRefresh(tab);
         } else if (tab.txnSessionId && executionDispatched && !options?.pagination?.sessionId && usesProvenReadOnlyStickyTransactionState(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
           // Frontend timeout/cancel or mid-script failure: the statement may still
           // have executed server-side while the manual session survives, so keep
@@ -11112,8 +9704,8 @@ export const useQueryStore = defineStore("query", () => {
           tab.txnPossiblyDirty = true;
         }
       }
-      const current = findExecutionTab(id);
-      if (current?.executionId === executionId) {
+      const current = execution.current();
+      if (current) {
         failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
         const restoredRetainedResult = captureResultRun && (current.isCancelling || !executionDispatched) && restorePendingResultRun(current, executionId);
         if (restoredRetainedResult) {
@@ -11186,8 +9778,8 @@ export const useQueryStore = defineStore("query", () => {
     } finally {
       unsubscribeQueryMessages?.();
       if (tableDataNativeSelectionBlockOwner) finishDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
-      const current = findExecutionTab(id);
-      if (current?.executionId === executionId) {
+      const current = execution.current();
+      if (current) {
         if (producedResult && current.result && current.liveQueryMessages?.length) {
           const results = current.results?.length ? current.results : [current.result];
           const completed = results.flatMap(queryResultMessages);
@@ -11206,32 +9798,20 @@ export const useQueryStore = defineStore("query", () => {
             syncActiveResultRunFromDisplayed(current);
           }
         }
-        if (captureResultRun && !current.activeResultRunId) {
-          restorePendingResultRun(current, executionId);
-        } else {
-          pendingResultRunRestores.delete(executionId);
-        }
+        if (captureResultRun && !current.activeResultRunId) restorePendingResultRun(current, executionId);
         if (producedResult && replacedMultiResultGridKeys.length > 0 && current.results !== previousMultiResults) {
           for (const key of replacedMultiResultGridKeys) clearDataGridPendingSnapshot(key);
         }
-        pendingQueryLocatorRetries.delete(executionId);
-        current.isExecuting = false;
-        current.isCancelling = false;
-        current.queryExecutionStartedAt = undefined;
-        current.executionId = undefined;
-        current.executingResultRunId = undefined;
-        clearLiveBatchSqlExecution(current, executionId);
         queryExecutionLog("info", "finish", { traceId, elapsed: elapsed() });
       } else {
-        pendingResultRunRestores.delete(executionId);
-        pendingQueryLocatorRetries.delete(executionId);
-        if (current) clearLiveBatchSqlExecution(current, executionId);
         queryExecutionLog("warn", "finish-stale", {
           traceId,
-          currentExecutionId: current?.executionId,
+          currentExecutionId: findExecutionTab(id)?.executionId,
           elapsed: elapsed(),
         });
       }
+      pendingQueryLocatorRetries.delete(executionId);
+      execution.finish();
     }
     scheduleResultCacheTrim();
     return producedResult;
@@ -11266,478 +9846,6 @@ export const useQueryStore = defineStore("query", () => {
         continueOnError: action === "skip-all",
       },
     });
-  }
-
-  async function explainTabSql(id: string, sql: string, databaseType?: DatabaseType, explainMode?: string) {
-    assertUpdateAllowsInteraction();
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return { ok: false as const, reason: "empty" as const };
-    const conn = useConnectionStore().getConfig(tab.connectionId);
-    const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
-    const executionId = uuid();
-
-    tab.isExplaining = true;
-    tab.explainExecutionId = executionId;
-    tab.explainPlan = undefined;
-    tab.explainTableResult = undefined;
-    tab.explainError = undefined;
-    tab.explainTableError = undefined;
-    tab.explainSql = undefined;
-    tab.explainTableSql = undefined;
-    tab.lastExplainedSql = sql;
-
-    try {
-      await waitForTabSessionReset(id);
-    } catch (e: any) {
-      // Do not start an explain with a session whose schema reset did not complete.
-      const reason = String(e?.message || e);
-      const current = tabs.value.find((t) => t.id === id);
-      if (current?.explainExecutionId === executionId) {
-        current.isExplaining = false;
-        current.explainExecutionId = undefined;
-        current.explainError = reason;
-      }
-      return { ok: false as const, reason };
-    }
-
-    // DB2 writes Explain tables on an isolated backend session and returns native JSON.
-    if (databaseType === "db2") {
-      if (tabs.value.find((t) => t.id === id)?.explainExecutionId !== executionId) return { ok: true as const, sql: "" };
-      const { connectionId, database, schema } = tab;
-      let explainSql = sql;
-      try {
-        const built = await buildExplainSql(databaseType, sql);
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId !== executionId) return built;
-        if (!built.ok) {
-          current.explainError = built.reason;
-          return built;
-        }
-        explainSql = built.sql;
-        current.explainSql = explainSql;
-        // Always request an estimate, even if an unrelated UI supplies autotrace.
-        const planText = await api.getExplainInfo(connectionId, database, schema, sql, "explain", executionId, queryTimeoutSecs);
-        const target = tabs.value.find((t) => t.id === id);
-        if (target?.explainExecutionId === executionId) {
-          if (typeof planText === "string" && planText.trim()) target.explainPlan = parseDb2ExplainText(planText);
-          else target.explainError = "No explain plan returned";
-        }
-      } catch (error) {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.explainPlan = undefined;
-          current.explainError = formatError(error);
-        }
-      } finally {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.isExplaining = false;
-          current.explainExecutionId = undefined;
-        }
-      }
-      return { ok: true as const, sql: explainSql };
-    }
-
-    // DM and Oracle agents expose native text plans. DM also supports autotrace.
-    if (databaseType === "dameng" || databaseType === "oracle") {
-      let explainSql = sql;
-      if (databaseType === "oracle") {
-        const built = await buildExplainSql(databaseType, sql);
-        if (!built.ok) {
-          tab.isExplaining = false;
-          tab.explainExecutionId = undefined;
-          tab.explainPlan = undefined;
-          tab.explainError = built.reason;
-          return built;
-        }
-        explainSql = built.sql;
-      }
-
-      // Autotrace executes the SQL, so keep its stricter safety check.
-      if (databaseType === "dameng" && explainMode === "autotrace") {
-        const DANGER_RE = /^\s*(DROP|DELETE|TRUNCATE|ALTER|UPDATE|MERGE|REPLACE)\b/i;
-        const cleaned = sql
-          .replace(/\/\*[\s\S]*?\*\//g, " ")
-          .replace(/--.*$/gm, " ")
-          .replace(/#.*$/gm, " ");
-        if (cleaned.split(";").some((stmt) => DANGER_RE.test(stmt))) {
-          tab.isExplaining = false;
-          tab.explainExecutionId = undefined;
-          return { ok: false as const, reason: "unsafe" as const };
-        }
-      }
-      try {
-        const mode = databaseType === "dameng" && explainMode === "autotrace" ? "autotrace" : "explain";
-        const planText = (await api.getExplainInfo(tab.connectionId, tab.database, queryExecutionSchemaForTab(tab), sql, mode)) as string | undefined;
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          if (planText && planText.length > 0) {
-            current.explainPlan = databaseType === "oracle" ? parseOracleExplainText(planText) : parseDamengExplainText(planText);
-            current.explainSql = explainSql;
-            current.explainError = undefined;
-          } else {
-            current.explainPlan = undefined;
-            current.explainError = "No explain plan returned";
-          }
-        }
-      } catch (e: any) {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.explainPlan = undefined;
-          // Backend rejections contain the real ORA/Agent diagnostic; only successful empty responses use the generic empty-plan message.
-          current.explainError = formatError(e);
-        }
-      } finally {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.isExplaining = false;
-          current.explainExecutionId = undefined;
-        }
-      }
-      return { ok: true as const, sql: explainSql };
-    }
-
-    if (databaseType === "mysql") {
-      let tableBuilt: BuildExplainSqlResult;
-      let jsonBuilt: BuildExplainSqlResult;
-      try {
-        [tableBuilt, jsonBuilt] = await Promise.all([buildExplainSql(databaseType, sql, "standard"), buildExplainSql(databaseType, sql, "json")]);
-      } catch (e: any) {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.isExplaining = false;
-          current.explainExecutionId = undefined;
-          current.explainError = String(e?.message || e);
-        }
-        return { ok: true as const, sql: "" };
-      }
-      if (tabs.value.find((t) => t.id === id)?.explainExecutionId !== executionId) {
-        return { ok: true as const, sql: jsonBuilt.ok ? jsonBuilt.sql : "" };
-      }
-      if (!tableBuilt.ok || !jsonBuilt.ok) {
-        const failed = !tableBuilt.ok ? tableBuilt : jsonBuilt;
-        const reason = !tableBuilt.ok ? tableBuilt.reason : !jsonBuilt.ok ? jsonBuilt.reason : "unsupported";
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.isExplaining = false;
-          current.explainExecutionId = undefined;
-          current.explainError = reason;
-        }
-        return failed;
-      }
-
-      let tableSql = tableBuilt.sql;
-      let jsonSupportedByServer: boolean | undefined;
-      tab.explainTableSql = tableSql;
-      tab.explainSql = undefined;
-      // Keep the two EXPLAIN statements on the same one-connection MySQL session.
-      const clientSessionId = `${tabClientSessionId(tab, "explain")}:${executionId}`;
-      tab.explainClientSessionId = clientSessionId;
-      try {
-        let tableResult: QueryResult | undefined;
-        let tableError: unknown;
-        try {
-          tableResult = await api.executeQuery(tab.connectionId, tab.database, tableSql, queryExecutionSchemaForTab(tab), executionId, {
-            clientSessionId,
-            catalog: tab.catalog,
-            timeoutSecs: queryTimeoutSecs,
-          });
-        } catch (error: unknown) {
-          const compatibility = mysqlExplainCompatibilityHint(error, tableSql);
-          jsonSupportedByServer = compatibility?.supportsJson;
-          if (compatibility?.fallbackSql && tabs.value.find((t) => t.id === id)?.explainExecutionId === executionId) {
-            tableSql = compatibility.fallbackSql;
-            tab.explainTableSql = tableSql;
-            try {
-              tableResult = await api.executeQuery(tab.connectionId, tab.database, tableSql, queryExecutionSchemaForTab(tab), executionId, {
-                clientSessionId,
-                catalog: tab.catalog,
-                timeoutSecs: queryTimeoutSecs,
-              });
-            } catch (fallbackError: unknown) {
-              tableError = fallbackError;
-            }
-          } else {
-            tableError = error;
-          }
-        }
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          if (tableResult) {
-            current.explainTableResult = markQueryResultRowsRaw(tableResult);
-            current.explainTableError = undefined;
-          } else if (tableError !== undefined) {
-            current.explainTableResult = undefined;
-            current.explainTableError = formatError(tableError);
-          }
-        }
-
-        // A canceled or superseded standard request must not start a fallback or JSON request.
-        if (tabs.value.find((t) => t.id === id)?.explainExecutionId !== executionId) {
-          return { ok: true as const, sql: tableSql };
-        }
-
-        // ADB MySQL advertises its accepted formats in the first error; avoid a second known-invalid request.
-        if (jsonSupportedByServer === false) {
-          const latest = tabs.value.find((t) => t.id === id);
-          if (latest?.explainExecutionId === executionId) {
-            latest.explainPlan = undefined;
-            latest.explainError = latest.explainTableResult ? undefined : latest.explainTableError;
-          }
-          return { ok: true as const, sql: tableSql };
-        }
-
-        try {
-          const latest = tabs.value.find((t) => t.id === id);
-          if (latest?.explainExecutionId === executionId) latest.explainSql = jsonBuilt.sql;
-          const jsonResult = await api.executeQuery(tab.connectionId, tab.database, jsonBuilt.sql, queryExecutionSchemaForTab(tab), executionId, {
-            clientSessionId,
-            catalog: tab.catalog,
-            timeoutSecs: queryTimeoutSecs,
-          });
-          const current = tabs.value.find((t) => t.id === id);
-          if (current?.explainExecutionId === executionId) {
-            current.explainPlan = parseExplainResult("mysql", jsonResult);
-            current.explainError = undefined;
-          }
-        } catch (e: any) {
-          const latest = tabs.value.find((t) => t.id === id);
-          if (latest?.explainExecutionId === executionId) {
-            latest.explainPlan = undefined;
-            // Keep a usable tabular plan visible when the server explicitly rejects JSON.
-            const compatibility = mysqlExplainCompatibilityHint(e, jsonBuilt.sql);
-            latest.explainError = compatibility?.supportsJson === false && latest.explainTableResult ? undefined : formatError(e);
-          }
-        }
-      } finally {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.isExplaining = false;
-          current.explainExecutionId = undefined;
-        }
-        if (current?.explainClientSessionId === clientSessionId) current.explainClientSessionId = undefined;
-        void closeClientSessionId(tab.connectionId, tab.database, clientSessionId, tab.catalog, { tabId: tab.id, explainExecutionId: executionId });
-      }
-      return { ok: true as const, sql: tab.explainSql ?? tableSql };
-    }
-
-    if (databaseType === "sqlserver") {
-      // SQL Server reuses the autotrace toggle to ask for the actual execution plan:
-      // STATISTICS XML runs the statement and adds runtime counters to the same
-      // ShowPlanXML document, while SHOWPLAN_XML only estimates.
-      const actualPlan = explainMode === "autotrace";
-      const planCaptureOn = actualPlan ? "SET STATISTICS XML ON;" : "SET SHOWPLAN_XML ON;";
-      const planCaptureOff = actualPlan ? "SET STATISTICS XML OFF;" : "SET SHOWPLAN_XML OFF;";
-      let built: BuildExplainSqlResult;
-      try {
-        built = actualPlan ? await buildExplainSql(databaseType, sql, "json", true) : await buildExplainSql(databaseType, sql);
-      } catch (e: any) {
-        tab.isExplaining = false;
-        tab.explainExecutionId = undefined;
-        tab.explainError = String(e?.message || e);
-        return { ok: true as const, sql: "" };
-      }
-      if (!built.ok) {
-        tab.isExplaining = false;
-        tab.explainExecutionId = undefined;
-        tab.explainError = built.reason;
-        return built;
-      }
-
-      tab.explainSql = built.sql;
-      const clientSessionId = `${tabClientSessionId(tab, "explain")}:${executionId}`;
-      tab.explainClientSessionId = clientSessionId;
-      let planCaptureEnabled = false;
-      try {
-        await api.executeQuery(tab.connectionId, tab.database, planCaptureOn, queryExecutionSchemaForTab(tab), executionId, {
-          clientSessionId,
-          timeoutSecs: queryTimeoutSecs,
-          executionMode: "simple",
-        });
-        planCaptureEnabled = true;
-        if (tabs.value.find((t) => t.id === id)?.explainExecutionId !== executionId) {
-          return { ok: true as const, sql: built.sql };
-        }
-
-        const results = await api.executeMulti(tab.connectionId, tab.database, sql, queryExecutionSchemaForTab(tab), executionId, {
-          clientSessionId,
-          timeoutSecs: queryTimeoutSecs,
-          executionMode: "simple",
-        });
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          const outcome = sqlServerExplainResult(results);
-          if (outcome.error !== undefined) {
-            current.explainPlan = undefined;
-            current.explainError = outcome.error;
-          } else if (outcome.result) {
-            current.explainPlan = parseExplainResult("sqlserver", outcome.result);
-            current.explainError = undefined;
-          } else {
-            current.explainPlan = undefined;
-            current.explainError = t("explain.empty");
-          }
-        }
-      } catch (e: any) {
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.explainPlan = undefined;
-          current.explainError = String(e?.message || e);
-        }
-      } finally {
-        if (planCaptureEnabled) {
-          try {
-            await api.executeQuery(tab.connectionId, tab.database, planCaptureOff, queryExecutionSchemaForTab(tab), undefined, {
-              clientSessionId,
-              timeoutSecs: queryTimeoutSecs > 0 ? Math.min(queryTimeoutSecs, 5) : 5,
-              executionMode: "simple",
-            });
-          } catch (error) {
-            console.warn("[DBX][sqlserver-explain:cleanup:error]", { tabId: tab.id, error });
-          }
-        }
-        const current = tabs.value.find((t) => t.id === id);
-        if (current?.explainExecutionId === executionId) {
-          current.isExplaining = false;
-          current.explainExecutionId = undefined;
-        }
-        if (current?.explainClientSessionId === clientSessionId) current.explainClientSessionId = undefined;
-        await closeClientSessionId(tab.connectionId, tab.database, clientSessionId, tab.catalog, { tabId: tab.id, explainExecutionId: executionId });
-      }
-      return { ok: true as const, sql: built.sql };
-    }
-
-    const postgresAnalyze = databaseType === "postgres" && explainMode === "autotrace";
-    const built = postgresAnalyze ? await buildExplainSql(databaseType, sql, "json", true) : await buildExplainSql(databaseType, sql);
-    if (!built.ok) {
-      tab.explainPlan = undefined;
-      tab.explainError = built.reason;
-      tab.isExplaining = false;
-      tab.explainExecutionId = undefined;
-      return built;
-    }
-
-    tab.explainSql = built.sql;
-    const clientSessionId = postgresAnalyze ? `${tabClientSessionId(tab, "explain")}:${executionId}` : tabClientSessionId(tab, "explain");
-    if (postgresAnalyze) tab.explainClientSessionId = clientSessionId;
-    try {
-      const result = await api.executeQuery(tab.connectionId, tab.database, built.sql, queryExecutionSchemaForTab(tab), executionId, {
-        clientSessionId,
-        catalog: tab.catalog,
-        timeoutSecs: queryTimeoutSecs,
-        executionMode: postgresAnalyze ? "postgres_read_only_transaction" : undefined,
-      });
-      const current = tabs.value.find((t) => t.id === id);
-      if (current?.explainExecutionId === executionId) {
-        current.explainPlan = parseExplainResult(databaseType as ExplainPlanDatabaseType, result);
-        current.explainError = undefined;
-      }
-    } catch (e: any) {
-      const current = tabs.value.find((t) => t.id === id);
-      if (current?.explainExecutionId === executionId) {
-        current.explainPlan = undefined;
-        current.explainError = String(e?.message || e);
-      }
-    } finally {
-      const current = tabs.value.find((t) => t.id === id);
-      if (current?.explainExecutionId === executionId) {
-        current.isExplaining = false;
-        current.explainExecutionId = undefined;
-      }
-      if (current?.explainClientSessionId === clientSessionId) current.explainClientSessionId = undefined;
-      const closePromise = closeClientSessionId(tab.connectionId, tab.database, clientSessionId, tab.catalog, { tabId: tab.id, explainExecutionId: executionId });
-      if (postgresAnalyze) await closePromise;
-      else void closePromise;
-    }
-    return { ok: true as const, sql: built.sql };
-  }
-
-  async function cancelTabExecution(id: string) {
-    const tab = findExecutionTab(id);
-    if (!tab || !canCancelQueryExecution(tab)) return false;
-
-    const executionId = tab.executionId;
-    if (!executionId) return false;
-    const stopMonitor = redisMonitors.get(executionId);
-    if (stopMonitor) {
-      tab.isCancelling = true;
-      tab.cancelRequestCount = (tab.cancelRequestCount ?? 0) + 1;
-      stopMonitor();
-      return true;
-    }
-    tab.isCancelling = true;
-    // 单调递增、不随取消结果回退：导航流程据此判断"执行期间用户请求过停止"
-    // （isCancelling 在取消失败或查询先完成时会被清掉，无法承担这个语义）
-    tab.cancelRequestCount = (tab.cancelRequestCount ?? 0) + 1;
-    if (pendingResultRunPreparations.get(tab) === executionId) {
-      // No SQL was dispatched; invalidate the disk read without a backend cancel.
-      pendingResultRunPreparations.delete(tab);
-      tab.isExecuting = false;
-      tab.isCancelling = false;
-      tab.executionId = undefined;
-      tab.executingResultRunId = undefined;
-      tab.queryExecutionStartedAt = undefined;
-      return true;
-    }
-    const cancellationStartedAt = performance.now();
-    try {
-      const canceled = await withCancelQueryTimeout(api.cancelQuery(executionId));
-      if (canceled) {
-        clearAcknowledgedCancelIfStillRunning(id, executionId);
-      }
-      if (!canceled) {
-        const current = findExecutionTab(id);
-        if (current && current.executionId === executionId) {
-          finishBatchSqlExecution(current, executionId, false);
-          restorePendingResultRun(current, executionId);
-          current.isExecuting = false;
-          current.isCancelling = false;
-          current.executionId = undefined;
-          current.executingResultRunId = undefined;
-          current.queryExecutionStartedAt = undefined;
-          clearLiveBatchSqlExecution(current, executionId);
-        }
-      }
-      return canceled;
-    } catch (e: any) {
-      // Sync connection state if the error indicates a lost connection
-      if (tab) useConnectionStore().recordConnectionLostError(tab.connectionId, e);
-      const current = findExecutionTab(id);
-      if (current && current.executionId === executionId) {
-        failBatchSqlExecution(current, executionId, e, false);
-        finishBatchSqlExecution(current, executionId, false);
-        if (restorePendingResultRun(current, executionId)) {
-          current.isExecuting = false;
-          current.isCancelling = false;
-          current.queryExecutionStartedAt = undefined;
-          current.executionId = undefined;
-          current.executingResultRunId = undefined;
-        } else {
-          // 复用 setErrorResult 的完整清理：分组结果不清空的话，错误结果不会展示，
-          // 估算值也会继续按旧的 results 计算
-          setErrorResult(id, e);
-        }
-        clearLiveBatchSqlExecution(current, executionId);
-      }
-      return false;
-    } finally {
-      recordQueryCancellationLatency(performance.now() - cancellationStartedAt);
-    }
-  }
-
-  async function cancelTabExplain(id: string) {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab?.isExplaining || !tab.explainExecutionId) return false;
-
-    const executionId = tab.explainExecutionId;
-    // Invalidate locally before the remote cancellation call so no later stage can start.
-    tab.isExplaining = false;
-    tab.explainExecutionId = undefined;
-    try {
-      return await api.cancelQuery(executionId);
-    } catch {
-      return false;
-    }
   }
 
   function captureResultLegacyValuesForExport(id: string, result: QueryResult): CapturedLegacyLargeValueExport {
@@ -11904,6 +10012,7 @@ export const useQueryStore = defineStore("query", () => {
   function setActiveResultIndex(id: string, index: number) {
     const tab = findExecutionTab(id);
     if (!tab?.results || index < 0 || index >= tab.results.length) return;
+    resultSelection.invalidate(tab);
     const previousPage = tab.result?.sqlPage;
     tab.activeResultIndex = index;
     tab.result = tab.results[index];
@@ -11918,16 +10027,8 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultSessionId = tab.result?.session_id ?? undefined;
       if (!tab.resultSessionId) tab.resultClientSessionId = undefined;
     }
-    tab.resultLocalSortOriginalRows = undefined;
-    tab.resultLocalSortOriginalLargeValueCells = undefined;
-    tab.resultLocalSortOriginalRawKeyCells = undefined;
-    tab.resultLocalSortOriginalMongoDocuments = undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = undefined;
-    tab.resultSortColumn = undefined;
-    tab.resultSortColumnIndex = undefined;
-    tab.resultSortDirection = undefined;
-    tab.resultSortMode = undefined;
-    tab.resultSortedSql = undefined;
+    clearLegacySortBaseline(tab);
+    applyLocalSortView(tab);
     tab.resultTotalRowCount = undefined;
     tab.resultTotalRowCountLoading = false;
     // results 数组未变，估算值与当前激活的 result 无关，可直接复用
@@ -11947,70 +10048,6 @@ export const useQueryStore = defineStore("query", () => {
       const connection = useConnectionStore().getConfig(tab.connectionId);
       const executionDatabase = tab.database;
       analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
-    }
-  }
-
-  function notifyConnectionMayBeLost() {
-    const stuck = tabs.value.filter((t) => t.isExecuting);
-    if (stuck.length > 0) {
-      const connStore = useConnectionStore();
-      stuck.forEach((tab) => {
-        const error = new Error(t("editor.connectionMayBeLost"));
-        setErrorResult(tab.id, error);
-        connStore.markConnectionLost(tab.connectionId, error);
-      });
-    }
-  }
-
-  async function trimResultCache() {
-    const inactive = tabs.value.filter((t) => t.id !== activeTabId.value && (t.result || t.results));
-    const evictionIds = new Set(
-      selectInactiveResultEvictions(
-        inactive.map((tab) => ({
-          id: tab.id,
-          estimatedBytes: tab.resultEstimatedBytes ?? estimateQueryResultsBytes(tab.result, tab.results),
-          accessedAt: tab.resultAccessedAt ?? 0,
-        })),
-        MAX_CACHED_RESULT_BYTES,
-        MAX_CACHED_RESULTS,
-      ),
-    );
-    const toEvict = inactive.filter((tab) => evictionIds.has(tab.id));
-    if (toEvict.length > 0) {
-      await Promise.all(toEvict.map((t) => evictCachedResult(t)));
-    }
-  }
-
-  function scheduleResultCacheTrim() {
-    resultCacheTrimRequested = true;
-    if (resultCacheTrimScheduled || resultCacheTrimRunning) return;
-    resultCacheTrimScheduled = true;
-
-    const run = () => {
-      resultCacheTrimScheduled = false;
-      void runRequestedResultCacheTrim();
-    };
-
-    // Eviction serializes large result payloads; schedule it after the result
-    // assignment so the grid can paint before cache maintenance starts.
-    if (typeof window !== "undefined" && "requestIdleCallback" in window) {
-      window.requestIdleCallback(run, { timeout: 1500 });
-    } else {
-      setTimeout(run, 0);
-    }
-  }
-
-  async function runRequestedResultCacheTrim() {
-    if (resultCacheTrimRunning) return;
-    resultCacheTrimRunning = true;
-    try {
-      while (resultCacheTrimRequested) {
-        resultCacheTrimRequested = false;
-        await trimResultCache();
-      }
-    } finally {
-      resultCacheTrimRunning = false;
-      if (resultCacheTrimRequested) scheduleResultCacheTrim();
     }
   }
 
@@ -12041,95 +10078,6 @@ export const useQueryStore = defineStore("query", () => {
     },
     { flush: "sync" },
   );
-
-  function restoreCachedResultPayload(tab: QueryTab, snapshot: Awaited<ReturnType<typeof readTabResultSnapshot>>) {
-    if (!snapshot) return false;
-    const results = snapshot.results ? markQueryResultsRowsRaw(snapshot.results) : undefined;
-    const activeIndex = snapshot.activeResultIndex ?? 0;
-    tab.results = results;
-    tab.activeResultIndex = snapshot.activeResultIndex;
-    tab.resultEditorFingerprint = snapshot.resultEditorFingerprint;
-    tab.result = snapshot.result ? markQueryResultRowsRaw(snapshot.result) : results?.[activeIndex] ? markQueryResultRowsRaw(results[activeIndex]) : undefined;
-    tab.resultLocalSortOriginalRows = snapshot.resultLocalSortOriginalRows ? markRaw(snapshot.resultLocalSortOriginalRows) : undefined;
-    tab.resultLocalSortOriginalLargeValueCells = snapshot.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell }));
-    tab.resultLocalSortOriginalRawKeyCells = snapshot.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell }));
-    tab.resultLocalSortOriginalMongoDocuments = snapshot.resultLocalSortOriginalMongoDocuments ? markRaw(snapshot.resultLocalSortOriginalMongoDocuments) : undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = snapshot.resultLocalSortOriginalMongoCopyDocuments ? markRaw(snapshot.resultLocalSortOriginalMongoCopyDocuments) : undefined;
-    // 快照编解码会重建负载，落盘前的各 run 估算值不再对应恢复后的对象，
-    // 置空让 projectResultRun 按需重算
-    tab.resultRuns = snapshot.resultRuns ? markQueryResultRunsRowsRaw(snapshot.resultRuns).map((run) => ({ ...run, resultEstimatedBytes: undefined })) : tab.resultRuns;
-    tab.activeResultRunId = snapshot.activeResultRunId ?? tab.activeResultRunId;
-    // Disk restore is the same logical result: keep the captured view identity.
-    tab.resultViewGeneration = snapshot.resultViewGeneration ?? tab.resultViewGeneration;
-    if (!tab.result && !tab.results && !tab.resultRuns) return false;
-
-    tab.queryAnalysis = snapshot.queryAnalysis;
-    tab.querySourceColumns = snapshot.querySourceColumns;
-    tab.queryWriteTargets = snapshot.queryWriteTargets;
-    tab.resultColumnComments = snapshot.resultColumnComments;
-    tab.resultColumnTypeLabels = snapshot.resultColumnTypeLabels;
-    tab.queryDisplaySourceColumns = snapshot.queryDisplaySourceColumns;
-    tab.queryEditabilityReason = snapshot.queryEditabilityReason;
-    tab.mongoEditTarget = snapshot.mongoEditTarget;
-    // Data tab 的结果快照可能早于最近一次结构变更。已持有真实元数据时，
-    // 不允许旧快照回滚列名或主键；若恢复后仍没有真实列，重新挂起编辑门控。
-    if (tab.mode === "data" && tab.tableMeta?.columns.length) {
-      // 保留当前真实元数据
-    } else {
-      tab.tableMeta = snapshot.tableMeta;
-    }
-    if (tab.mode === "data" && !tab.tableMeta?.columns.length) {
-      tab.tableMetaPending = true;
-    }
-    tab.resultPageSql = snapshot.resultPageSql;
-    // Cached rows and their pagination metadata describe the same result page.
-    // Restoring this state must not change the global page-size defaults.
-    tab.resultPageLimit = snapshot.resultPageLimit;
-    tab.resultPageOffset = snapshot.resultPageOffset;
-    tab.resultExecutedPageLimit = snapshot.resultExecutedPageLimit;
-    tab.resultExecutedPageOffset = snapshot.resultExecutedPageOffset;
-    tab.resultQueryResultMaxRowsOverride = undefined;
-    tab.resultCountSql = snapshot.resultCountSql;
-    tab.resultTotalRowCount = snapshot.resultTotalRowCount;
-    tab.resultTotalRowCountLoading = false;
-    tab.resultSessionId = undefined;
-    tab.resultClientSessionId = undefined;
-    tab.resultEvicted = undefined;
-    tab.resultCacheState = "memory";
-    touchResult(tab);
-    return true;
-  }
-
-  async function hydrateResultRunsForArchive(tab: QueryTab, snapshot: NonNullable<ReturnType<typeof buildTabResultSnapshot>>) {
-    if (!snapshot.resultRuns?.length) return snapshot;
-    const resultRuns = await Promise.all(
-      snapshot.resultRuns.map(async (run) => {
-        if (resultRunHasPayload(run)) return run;
-        const cacheKey = run.resultCacheKey ?? tab.resultRuns?.find((item) => item.id === run.id)?.resultCacheKey;
-        if (!cacheKey) return run;
-        const cached = await readTabResultSnapshot(cacheKey);
-        return cached?.resultRuns?.find((item) => item.id === run.id) ?? run;
-      }),
-    );
-    return { ...snapshot, resultRuns };
-  }
-
-  async function resultArchiveSnapshotForTab(tab: QueryTab) {
-    let snapshot = buildTabResultSnapshot(tab);
-    if (tab.resultCacheKey && (!snapshot || tab.resultEvicted || !resultSnapshotHasPayload(snapshot))) {
-      snapshot = (await readTabResultSnapshot(tab.resultCacheKey)) ?? snapshot;
-    }
-    if (snapshot) snapshot = await hydrateResultRunsForArchive(tab, snapshot);
-    return snapshot && resultSnapshotHasPayload(snapshot) ? snapshot : undefined;
-  }
-
-  async function exportResultArchive(id: string): Promise<Uint8Array | undefined> {
-    const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.mode !== "query") return undefined;
-    const snapshot = await resultArchiveSnapshotForTab(tab);
-    if (!snapshot) return undefined;
-    return encodeQueryResultArchive(tab, snapshot);
-  }
 
   function openResultArchiveTab(archive: DecodedQueryResultArchive): string | undefined {
     const id = uuid();
@@ -12168,11 +10116,23 @@ export const useQueryStore = defineStore("query", () => {
   async function reloadEvictedTab(id: string, { reexecuteOnMissing = false }: { reexecuteOnMissing?: boolean } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || !tab.resultEvicted) return;
+    if (tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount) return;
     if (tab.resultCacheKey) {
-      const restored = restoreCachedResultPayload(tab, await readTabResultSnapshot(tab.resultCacheKey));
+      const { resultCacheKey, resultViewGeneration, result, results } = tab;
+      const current = resultSelection.observe(tab);
+      if (!current()) return;
+      const snapshot = await readTabResultSnapshot(resultCacheKey, tab);
+      if (!current() || !tab.resultEvicted || tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.resultCacheKey !== resultCacheKey || tab.resultViewGeneration !== resultViewGeneration || tab.result !== result || tab.results !== results) return;
+      const restored = restoreCachedResultPayload(tab, snapshot);
       if (restored) return;
       tab.resultCacheState = "missing";
       if (!reexecuteOnMissing) return;
+    }
+    // A failed cache write has no key. Activating it must not silently
+    // re-execute arbitrary SQL; the unavailable-result UI offers an explicit retry.
+    if (tab.mode === "query" && !reexecuteOnMissing) {
+      tab.resultCacheState = "missing";
+      return;
     }
     tab.resultEvicted = false;
     const sql = tab.lastExecutedSql ?? tab.sql;
@@ -12224,8 +10184,7 @@ export const useQueryStore = defineStore("query", () => {
           (tabs.value.find((item) => item.id === id) !== source ||
             exportTxnSessionId(source) !== txnSessionId ||
             manualTransactionTargetEpoch(source) !== transactionEpoch ||
-            pendingManualTransactionCommits.has(source) ||
-            pendingSqlServerTransactionEnds.has(id) ||
+            pendingTransactionEnd(source) ||
             source.txnStatus === "lost" ||
             source.txnStatus === "unknown" ||
             source.txnStatus === "ending")
@@ -12734,17 +10693,7 @@ export const useQueryStore = defineStore("query", () => {
     function assertSourceAvailable() {
       const config = connStore.getConfig(location.connectionId);
       if (!config || fingerprint !== connectionConfigFingerprint(config)) throw new Error(i18n.global.t("exportProgress.connectionChanged"));
-      if (
-        txnSessionId &&
-        (tabs.value.find((item) => item.id === id) !== tab ||
-          exportTxnSessionId(tab) !== txnSessionId ||
-          manualTransactionTargetEpoch(tab) !== transactionEpoch ||
-          pendingManualTransactionCommits.has(tab) ||
-          pendingSqlServerTransactionEnds.has(id) ||
-          tab.txnStatus === "lost" ||
-          tab.txnStatus === "unknown" ||
-          tab.txnStatus === "ending")
-      )
+      if (txnSessionId && (tabs.value.find((item) => item.id === id) !== tab || exportTxnSessionId(tab) !== txnSessionId || manualTransactionTargetEpoch(tab) !== transactionEpoch || pendingTransactionEnd(tab) || tab.txnStatus === "lost" || tab.txnStatus === "unknown" || tab.txnStatus === "ending"))
         throw new Error(i18n.global.t("exportProgress.transactionUnavailable"));
     }
 
@@ -12789,7 +10738,7 @@ export const useQueryStore = defineStore("query", () => {
         timeoutSecs: queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs),
         keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
         csvWithoutBom: settings.csvWithoutBom,
-        csvQuoteMode: settings.csvQuoteMode,
+        csvQuoteMode: csvExportMode(settings),
         clientSessionId,
         ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
@@ -12840,7 +10789,7 @@ export const useQueryStore = defineStore("query", () => {
       timeoutSecs: queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs),
       keysetOptimizationEnabled: settings.queryExportKeysetOptimizationEnabled,
       csvWithoutBom: settings.csvWithoutBom,
-      csvQuoteMode: settings.csvQuoteMode,
+      csvQuoteMode: csvExportMode(settings),
       clientSessionId: `${tabClientSessionId(tab, "export")}:${exportId}`,
       txnSessionId: exportTxnSessionId(tab),
       nullLiteral: format === "csv" ? queryResultCsvNullLiteral() : csvNullLiteralForMode(settings.csvNullMode),
@@ -12859,14 +10808,7 @@ export const useQueryStore = defineStore("query", () => {
       if (!currentConfig || connectionConfigFingerprint(currentConfig) !== fingerprint) throw new Error(i18n.global.t("exportProgress.connectionChanged"));
       if (
         request.txnSessionId &&
-        (tabs.value.find((item) => item.id === id) !== tab ||
-          exportTxnSessionId(tab) !== request.txnSessionId ||
-          manualTransactionTargetEpoch(tab) !== transactionEpoch ||
-          pendingManualTransactionCommits.has(tab) ||
-          pendingSqlServerTransactionEnds.has(id) ||
-          tab.txnStatus === "lost" ||
-          tab.txnStatus === "unknown" ||
-          tab.txnStatus === "ending")
+        (tabs.value.find((item) => item.id === id) !== tab || exportTxnSessionId(tab) !== request.txnSessionId || manualTransactionTargetEpoch(tab) !== transactionEpoch || pendingTransactionEnd(tab) || tab.txnStatus === "lost" || tab.txnStatus === "unknown" || tab.txnStatus === "ending")
       )
         throw new Error(i18n.global.t("exportProgress.transactionUnavailable"));
     }
@@ -13181,6 +11123,5 @@ export const useQueryStore = defineStore("query", () => {
     exportQuerySqlDirect,
     applyQueryMetadataPatch,
     getResourceLifecycleDiagnostics: () => resourceLifecycleDiagnostics(tabs.value),
-    notifyConnectionMayBeLost,
   };
 });

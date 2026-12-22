@@ -1,7 +1,11 @@
+import "@/styles/globals.css";
 import { createApp, h, ref, type App } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import { EditorView } from "@codemirror/view";
+import { buildExecutionCandidates } from "@/lib/sql/sqlStatementRanges";
+import { executableStatementRangeCacheForDoc } from "@/lib/sql/executableStatementRangeCache";
+import type { DatabaseType } from "@/types/database";
 import QueryEditor from "@/components/editor/QueryEditor.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 
@@ -25,6 +29,10 @@ function longTasks() {
     observer.disconnect();
     return entries;
   };
+}
+
+function p95(samples: number[]) {
+  return samples.toSorted((a, b) => a - b)[Math.max(0, Math.ceil(samples.length * 0.95) - 1)] ?? 0;
 }
 
 const api = {
@@ -73,7 +81,7 @@ const api = {
     host.innerHTML = "";
   },
   /** Run `work` and report sync time plus the frame gaps observed until the page settles. */
-  async measure(label: string, work: () => void | Promise<void>, settleMs = 800) {
+  async measure(label: string, work: () => unknown | Promise<unknown>, settleMs = 800) {
     const stop = longTasks();
     const gaps: number[] = [];
     let previous = performance.now();
@@ -90,7 +98,7 @@ const api = {
     await pause(settleMs);
     cancelAnimationFrame(request);
     const tasks = stop();
-    return { label, result, syncMs, maxFrameGapMs: Math.max(0, ...gaps), longTasksMs: tasks };
+    return { label, result, syncMs, p95FrameGapMs: p95(gaps), maxFrameGapMs: Math.max(0, ...gaps), longTasksMs: tasks };
   },
   focus(index = 0) {
     mounted[index].view.focus();
@@ -112,7 +120,21 @@ const api = {
       await pause(options.delayMs ?? 45);
     }
     const sorted = samples.toSorted((a, b) => a - b);
-    return { median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1] };
+    return { p95: p95(sorted), median: sorted[Math.floor(sorted.length / 2)], max: sorted[sorted.length - 1] };
+  },
+  executionTargets(databaseType: DatabaseType, index = 0) {
+    const doc = mounted[index].view.state.doc;
+    const sql = doc.toString();
+    const cache = executableStatementRangeCacheForDoc(null, doc, databaseType);
+    const position = Math.max(0, sql.length - 3);
+    const start = performance.now();
+    const fresh = buildExecutionCandidates(sql, position, databaseType);
+    const coldMs = performance.now() - start;
+    const warmStart = performance.now();
+    const cached = buildExecutionCandidates(sql, position, databaseType, undefined, cache.statements);
+    const cachedMs = performance.now() - warmStart;
+    if (JSON.stringify(fresh) !== JSON.stringify(cached)) throw new Error("Cached execution targets differ");
+    return { coldMs, cachedMs, statements: cache.ranges.length };
   },
   selectAll(index = 0) {
     const view = mounted[index].view;
@@ -149,7 +171,7 @@ const api = {
       frameMs.push(now - previous);
       previous = now;
     }
-    const summarize = (values: number[]) => ({ avg: Math.round(values.reduce((a, b) => a + b, 0) / values.length), max: Math.round(Math.max(...values)) });
+    const summarize = (values: number[]) => ({ p95: p95(values), avg: Math.round(values.reduce((a, b) => a + b, 0) / values.length), max: Math.round(Math.max(...values)) });
     return { dispatch: summarize(dispatchMs), frame: summarize(frameMs), runs: view.contentDOM.querySelectorAll("span").length, hasFocus: view.hasFocus };
   },
   /** Type slowly and report every frame gap above 30ms with its offset from the first keystroke. */
@@ -186,10 +208,18 @@ const api = {
     const view = mounted[index].view;
     const max = view.scrollDOM.scrollHeight - view.scrollDOM.clientHeight;
     return (async () => {
+      if (view.state.doc.lines >= 100 && (max <= 0 || view.scrollDOM.clientHeight <= 0)) throw new Error("The benchmark editor has no scrollable viewport");
+      const frames: number[] = [];
+      let previous = performance.now();
       for (let step = 0; step <= steps; step++) {
         view.scrollDOM.scrollTop = (max * step) / steps;
         await new Promise((resolve) => requestAnimationFrame(resolve));
+        const now = performance.now();
+        frames.push(now - previous);
+        previous = now;
       }
+      if (max > 0 && !view.scrollDOM.scrollTop) throw new Error("Scroll did not move");
+      return { distance: view.scrollDOM.scrollTop, p95FrameGapMs: p95(frames), maxFrameGapMs: Math.max(...frames) };
     })();
   },
   moveCaret(count: number, index = 0) {

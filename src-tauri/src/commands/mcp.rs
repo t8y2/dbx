@@ -19,6 +19,10 @@ pub(crate) fn cleanup_mcp_installation_temp_files() {
         return;
     };
     let directory = home.join(".dbx").join("bin");
+    if let Err(error) = native_installation::windows::recover_if_needed(&directory) {
+        log::warn!("Could not recover MCP installation: {error}");
+        return;
+    }
     if let Err(error) = cleanup::cleanup_directory(&directory) {
         log::debug!("Could not clean MCP replacement temporary files in {}: {error}", directory.display());
     }
@@ -37,6 +41,8 @@ const SHELL_COMMAND_MARKER: &str = "__DBX_MCP_COMMAND_OUTPUT_START__";
 pub struct McpServerStatus {
     pub installed: bool,
     pub installation_source: Option<String>,
+    #[cfg(windows)]
+    pub windows_native_platform: Option<&'static str>,
     pub npm_available: bool,
     pub npm_installed: bool,
     pub node_path: Option<String>,
@@ -326,6 +332,8 @@ pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, 
         return Ok(McpServerStatus {
             installed: true,
             installation_source: Some(native.source().to_string()),
+            #[cfg(windows)]
+            windows_native_platform: native_installation::windows::architecture().ok(),
             npm_available,
             npm_installed,
             node_path,
@@ -355,6 +363,8 @@ pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, 
     Ok(McpServerStatus {
         installed: installation_status.installed,
         installation_source: installation_status.installed.then(|| "npm".to_string()),
+        #[cfg(windows)]
+        windows_native_platform: native_installation::windows::architecture().ok(),
         npm_available,
         npm_installed,
         node_path,
@@ -403,28 +413,27 @@ pub async fn authorize_mcp_keychain() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn install_mcp_server() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn install_mcp_server(target_version: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let native = native_installation::resolve();
         if native.is_some() {
-            let npm_installed = resolve_node_runtime().is_some_and(|runtime| runtime.has_mcp_package());
-            return native_installation::install_or_update(native.as_ref(), npm_installed);
+            return native_installation::install_or_update(native.as_ref(), false, target_version.as_deref());
         }
         if let Some(runtime) = resolve_node_runtime().filter(NodeRuntime::has_mcp_package) {
             return install_or_update_npm_mcp_server_sync(runtime);
         }
-        native_installation::install_or_update(None, false)
+        native_installation::install_or_update(None, false, target_version.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn install_native_mcp_server() -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn install_native_mcp_server(target_version: Option<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
         let native = native_installation::resolve();
         let npm_installed = resolve_node_runtime().is_some_and(|runtime| runtime.has_mcp_package());
-        native_installation::install_or_update(native.as_ref(), npm_installed)
+        native_installation::install_or_update(native.as_ref(), npm_installed, target_version.as_deref())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -723,7 +732,7 @@ fn command_file_names(command: &str) -> Vec<OsString> {
             } else {
                 format!(".{}", extension.to_ascii_lowercase())
             };
-            if !extensions.iter().any(|existing| existing.eq_ignore_ascii_case(&normalized)) {
+            if normalized != ".ps1" && !extensions.iter().any(|existing| existing.eq_ignore_ascii_case(&normalized)) {
                 extensions.push(normalized);
             }
         }
@@ -1414,21 +1423,11 @@ fn locate_mcp_bin() -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn locate_windows_command(command: &str) -> Option<String> {
-    command_stdout("where", &[command])
-        .ok()
-        .and_then(first_windows_command_path)
-        .or_else(|| {
-            let script =
-                format!("(Get-Command -All {} -ErrorAction SilentlyContinue).Source", windows_shell_quote(command));
-            command_stdout("powershell.exe", &["-NoProfile", "-Command", &script])
-                .ok()
-                .and_then(first_windows_command_path)
-        })
-        .or_else(|| {
-            windows_command_candidates(command)
-                .into_iter()
-                .find(|candidate| is_windows_launchable_command(candidate) && Path::new(candidate).is_file())
-        })
+    command_stdout("where", &[command]).ok().and_then(first_windows_command_path).or_else(|| {
+        windows_command_candidates(command)
+            .into_iter()
+            .find(|candidate| is_windows_launchable_command(candidate) && Path::new(candidate).is_file())
+    })
 }
 
 #[cfg(windows)]
@@ -1512,7 +1511,7 @@ fn run_windows_command_candidates(command: &str, args: &[&str]) -> Result<Comman
             return output;
         }
     }
-    run_command_through_user_shell(command, args)
+    Err(format!("No working Windows command for {command}"))
 }
 
 #[cfg(windows)]
@@ -1520,7 +1519,7 @@ fn windows_command_candidates(command: &str) -> Vec<String> {
     if Path::new(command).extension().is_some() {
         return Vec::new();
     }
-    let names = ["cmd", "exe", "bat", "com", "ps1"].iter().map(|extension| format!("{command}.{extension}"));
+    let names = ["cmd", "exe", "bat", "com"].iter().map(|extension| format!("{command}.{extension}"));
     names
         .clone()
         .chain(
@@ -1548,27 +1547,6 @@ fn windows_common_command_dirs() -> Vec<std::path::PathBuf> {
     }
     dirs.push(std::path::PathBuf::from(r"C:\nvm4w\nodejs"));
     dirs
-}
-
-#[cfg(windows)]
-fn run_command_through_user_shell(command: &str, args: &[&str]) -> Result<CommandOutput, String> {
-    let script = windows_command_script(command, args);
-    let mut output = run_command("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &script])?;
-    output.stdout = stdout_after_shell_marker(&output.stdout);
-    Ok(output)
-}
-
-#[cfg(windows)]
-fn windows_command_script(command: &str, args: &[&str]) -> String {
-    let mut words = Vec::with_capacity(args.len() + 1);
-    words.push(windows_shell_quote(command));
-    words.extend(args.iter().map(|arg| windows_shell_quote(arg)));
-    format!("Write-Output {}; & {}", windows_shell_quote(SHELL_COMMAND_MARKER), words.join(" "))
-}
-
-#[cfg(windows)]
-fn windows_shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
 }
 
 #[cfg(not(windows))]

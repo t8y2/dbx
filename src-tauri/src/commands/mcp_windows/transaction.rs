@@ -1,0 +1,229 @@
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+pub(super) const EXE: &str = "dbx-mcp.exe";
+pub(super) const MARKER: &str = ".dbx-mcp-version";
+const PENDING: &str = ".dbx-mcp-pending";
+const LOCK: &str = ".dbx-mcp-install.lock";
+
+pub(crate) struct Lock {
+    file: Option<File>,
+    path: PathBuf,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        // Other Windows installers open without delete sharing.
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn check_path(path: &Path, directory: bool) -> Result<bool, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err("Unexpected reparse point in MCP installation".into());
+        }
+    }
+    if (directory && !metadata.is_dir()) || (!directory && !metadata.is_file()) {
+        return Err("Unexpected path in MCP installation".into());
+    }
+    Ok(true)
+}
+
+// Check the application-owned subtree. A redirected user profile itself is allowed.
+pub(super) fn validate_directory(bin: &Path) -> Result<(), String> {
+    if let Some(parent) = bin.parent().filter(|p| p.ends_with(".dbx")) {
+        check_path(parent, true)?;
+    }
+    check_path(bin, true)?;
+    Ok(())
+}
+
+pub(crate) fn acquire(bin: &Path) -> Result<Lock, String> {
+    validate_directory(bin)?;
+    let path = bin.join(LOCK);
+    check_path(&path, false)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0).custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|e| format!("Cannot lock MCP installation. Check permissions or close other installers: {e}"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if file.metadata().map_err(|e| e.to_string())?.file_attributes()
+            & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+            != 0
+        {
+            return Err("Refusing a redirected MCP lock".into());
+        }
+    }
+    #[cfg(not(windows))]
+    file.try_lock().map_err(|e| e.to_string())?;
+    let lock = Lock { file: Some(file), path };
+    recover(bin).map_err(|e| format!("MCP recovery failed; preserve {PENDING} for repair: {e}"))?;
+    check_path(&bin.join(EXE), false)?;
+    check_path(&bin.join(MARKER), false)?;
+    Ok(lock)
+}
+
+fn fingerprint(path: &Path) -> Result<Option<String>, String> {
+    if !check_path(path, false)? {
+        return Ok(None);
+    }
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+    Ok(Some(format!("{:x}", hash.finalize())))
+}
+
+fn retire(bin: &Path) -> std::io::Result<()> {
+    let trash = tempfile::tempdir_in(bin)?;
+    fs::rename(bin.join(PENDING), trash.path().join("done"))
+}
+
+// The journal becomes visible before the first rename. Both backups survive
+// until commit. Recovery can be repeated after interruption, and refuses to
+// overwrite a subsequent manual installation.
+fn recover(bin: &Path) -> Result<(), String> {
+    let pending = bin.join(PENDING);
+    if !check_path(&pending, true)? {
+        return Ok(());
+    }
+    let journal = pending.join("journal.json");
+    if !check_path(&journal, false)? {
+        return Err("Missing journal".into());
+    }
+    let saved: [(Option<String>, String); 2] =
+        serde_json::from_reader(File::open(journal).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut restore = Vec::new();
+    for (name, (before, after)) in [EXE, MARKER].into_iter().zip(saved) {
+        let current = fingerprint(&bin.join(name))?;
+        if current == before {
+            continue;
+        }
+        if current.as_ref() != Some(&after) || fingerprint(&pending.join(name))? != before {
+            return Err(format!("{name} changed outside the installer or backup is damaged"));
+        }
+        restore.push((name, before.is_some()));
+    }
+    for (name, existed) in restore {
+        let dest = bin.join(name);
+        if existed {
+            let temp = tempfile::tempdir_in(bin).map_err(|e| e.to_string())?;
+            let restored = temp.path().join(name);
+            fs::copy(pending.join(name), &restored).map_err(|e| e.to_string())?;
+            sync_file(&restored)?;
+            fs::rename(restored, dest).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(dest).map_err(|e| e.to_string())?;
+        }
+    }
+    retire(bin).map_err(|e| e.to_string())
+}
+
+fn sync_file(path: &Path) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(|e| format!("Sync MCP installation files: {e}"))
+}
+
+fn prepare(bin: &Path, stage: &Path) -> Result<(), String> {
+    let backup = stage.join("backup");
+    fs::create_dir(&backup).map_err(|e| e.to_string())?;
+    let mut saved = Vec::new();
+    for name in [EXE, MARKER] {
+        let dest = bin.join(name);
+        let old = fingerprint(&dest)?;
+        if old.is_some() {
+            fs::copy(&dest, backup.join(name)).map_err(|e| format!("Backup {name}: {e}"))?;
+            sync_file(&backup.join(name))?;
+        }
+        sync_file(&stage.join(name))?;
+        saved.push((old, fingerprint(&stage.join(name))?.ok_or("Missing staged file")?));
+    }
+    let file = File::create(backup.join("journal.json")).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&file, &saved).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    drop(file);
+    fs::rename(backup, bin.join(PENDING)).map_err(|e| e.to_string())
+}
+
+pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    verify(&stage.join(EXE))?;
+    prepare(bin, stage)?;
+    let commit = || {
+        for name in [EXE, MARKER] {
+            fs::rename(stage.join(name), bin.join(name))
+                .map_err(|e| format!("Replace {name}: {e}. Close MCP clients and check write permissions."))?;
+        }
+        verify(&bin.join(EXE))?;
+        retire(bin).map_err(|e| format!("Finalize installation: {e}"))
+    };
+    commit().map_err(|e| match recover(bin) {
+        Ok(()) => format!("{e} Previous installation state restored."),
+        Err(rollback) => {
+            format!("{e} Rollback failed: {rollback}. Keep {PENDING} and retry after closing MCP clients.")
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn refuses_redirected_paths_before_touching_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "untouched").unwrap();
+        for name in [LOCK, EXE, MARKER, PENDING] {
+            let path = dir.path().join(name);
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+            assert!(acquire(dir.path()).is_err());
+            fs::remove_file(path).unwrap();
+            assert_eq!(fs::read(&other).unwrap(), b"untouched");
+        }
+    }
+
+    #[test]
+    fn interrupted_between_renames_recovers_without_overwriting_manual_updates() {
+        for modified in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let bin = root.path();
+            let stage = tempfile::tempdir_in(bin).unwrap();
+            for name in [EXE, MARKER] {
+                fs::write(bin.join(name), "old").unwrap();
+                fs::write(stage.path().join(name), "new").unwrap();
+            }
+            prepare(bin, stage.path()).unwrap();
+            fs::rename(stage.path().join(EXE), bin.join(EXE)).unwrap();
+            if modified {
+                fs::write(bin.join(EXE), "external").unwrap();
+                assert!(super::super::recover_if_needed(bin).is_err());
+                assert_eq!(fs::read(bin.join(EXE)).unwrap(), b"external");
+            } else {
+                super::super::recover_if_needed(bin).unwrap();
+                assert_eq!(fs::read(bin.join(EXE)).unwrap(), b"old");
+                assert!(!bin.join(PENDING).exists());
+            }
+            assert_eq!(fs::read(bin.join(MARKER)).unwrap(), b"old");
+        }
+    }
+}

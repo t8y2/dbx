@@ -1,3 +1,4 @@
+#[cfg(not(windows))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
@@ -6,8 +7,9 @@ use std::time::{Duration, Instant};
 const HOMEBREW_FORMULA: &str = "t8y2/tap/dbx-mcp";
 #[cfg(not(windows))]
 const INSTALLER_SCRIPT: &str = include_str!("../../../docs/public/install-mcp.sh");
-#[cfg(windows)]
-const INSTALLER_SCRIPT: &str = include_str!("../../../docs/public/install-mcp.ps1");
+#[cfg(any(windows, test))]
+#[path = "mcp_windows/mod.rs"]
+pub(super) mod windows;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NativeInstallationKind {
@@ -285,6 +287,8 @@ impl NativeInstallation {
         if self.binary != expected {
             return Err(format!("Refusing to remove unexpected native MCP path: {}", self.binary.display()));
         }
+        #[cfg(windows)]
+        let _lock = windows::acquire(expected.parent().ok_or("Missing MCP directory")?)?;
         std::fs::remove_file(&self.binary)
             .map_err(|error| format!("Failed to remove {}: {error}", self.binary.display()))?;
         let marker = self.binary.with_file_name(".dbx-mcp-version");
@@ -331,31 +335,39 @@ impl NativeInstallation {
     }
 }
 
-pub(super) fn install_or_update(existing: Option<&NativeInstallation>, npm_installed: bool) -> Result<String, String> {
+pub(super) fn install_or_update(
+    existing: Option<&NativeInstallation>,
+    npm_installed: bool,
+    target: Option<&str>,
+) -> Result<String, String> {
     if let Some(existing) = existing.filter(|installation| installation.kind == NativeInstallationKind::Homebrew) {
         return existing.run_homebrew("upgrade");
     }
 
-    run_embedded_installer()?;
-    let installation = discover_standalone()
-        .ok_or_else(|| "The native installer completed, but ~/.dbx/bin/dbx-mcp could not be validated.".to_string())?;
-    let action = if existing.is_some() { "Updated" } else { "Installed" };
-    let mut message = format!(
-        "{action} native DBX MCP{} at {}",
-        installation.version.as_deref().map(|version| format!(" {version}")).unwrap_or_default(),
-        installation.binary.display()
-    );
+    #[cfg(windows)]
+    let mut message = windows::install(target)?;
+    #[cfg(not(windows))]
+    let mut message = {
+        let _ = target;
+        run_embedded_installer()?;
+        let installation = discover_standalone().ok_or_else(|| {
+            "The native installer completed, but ~/.dbx/bin/dbx-mcp could not be validated.".to_string()
+        })?;
+        let action = if existing.is_some() { "Updated" } else { "Installed" };
+        format!(
+            "{action} native DBX MCP{} at {}",
+            installation.version.as_deref().map(|version| format!(" {version}")).unwrap_or_default(),
+            installation.binary.display()
+        )
+    };
     if existing.is_none() && npm_installed {
         message.push_str(". The existing npm installation was kept as a fallback; update external client configurations to use the native path.");
     }
     Ok(message)
 }
 
+#[cfg(not(windows))]
 fn run_embedded_installer() -> Result<(), String> {
-    #[cfg(windows)]
-    let (program, arguments): (&str, &[&str]) =
-        ("powershell", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "-"]);
-    #[cfg(not(windows))]
     let (program, arguments): (&str, &[&str]) = ("sh", &["-s"]);
 
     let mut command = dbx_core::process::new_std_command(program);

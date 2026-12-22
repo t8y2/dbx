@@ -7944,6 +7944,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "Alias de db{db} effacé",
     selectKey: "Sélectionnez une clé pour afficher sa valeur",
     noKeys: "Aucune clé trouvée",
+    filterLoadedKeys: "Filtrer les clés chargées",
+    noMatchingLoadedKeys: "Aucune clé correspondante dans les résultats chargés",
     noKeysInScanHint: "Aucune clé trouvée dans la plage de scan actuelle",
     pattern: "motif (p. ex. user:*)",
     fuzzyPattern: "la clé contient...",

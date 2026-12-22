@@ -7490,6 +7490,8 @@ export default withEnglishFallback({
     runCollectionInNewQuery: "새 쿼리에서 실행",
     selectKey: "값을 보려면 키를 선택하세요",
     noKeys: "키가 없습니다",
+    filterLoadedKeys: "불러온 키 필터링",
+    noMatchingLoadedKeys: "불러온 결과에 일치하는 키가 없습니다",
     noKeysInScanHint: "현재 스캔 범위에 키가 없습니다",
     pattern: "패턴 (예: user:*)",
     fuzzyPattern: "키에 포함된...",

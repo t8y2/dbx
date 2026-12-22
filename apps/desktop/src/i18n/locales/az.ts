@@ -6117,6 +6117,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "db{db} üçün ləqəb təmizləndi",
     selectKey: "Dəyərinə baxmaq üçün açar seçin",
     noKeys: "Açar tapılmadı",
+    filterLoadedKeys: "Yüklənmiş açarları süzgəcdən keçir",
+    noMatchingLoadedKeys: "Yüklənmiş nəticələrdə uyğun açar yoxdur",
     noKeysInScanHint: "Cari skan aralığında açar tapılmadı",
     pattern: "nümunə (məsələn, user:*)",
     fuzzyPattern: "açarda bu mətn var...",

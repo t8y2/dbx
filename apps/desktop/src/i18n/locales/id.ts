@@ -6786,6 +6786,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "Alias untuk db{db} dihapus",
     selectKey: "Pilih key untuk melihat nilainya",
     noKeys: "Tidak ada key ditemukan",
+    filterLoadedKeys: "Saring kunci yang dimuat",
+    noMatchingLoadedKeys: "Tidak ada kunci yang cocok dalam hasil yang dimuat",
     noKeysInScanHint: "Tidak ada key ditemukan dalam rentang scan saat ini",
     pattern: "pola (mis. user:*)",
     fuzzyPattern: "key mengandung...",

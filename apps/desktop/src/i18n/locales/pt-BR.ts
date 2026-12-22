@@ -7844,6 +7844,8 @@ export default withEnglishFallback({
     },
     selectKey: "Selecione uma chave para ver seu valor",
     noKeys: "Nenhuma chave encontrada",
+    filterLoadedKeys: "Filtrar chaves carregadas",
+    noMatchingLoadedKeys: "Nenhuma chave correspondente nos resultados carregados",
     noKeysInScanHint: "Nenhuma chave encontrada no intervalo atual de verificação",
     pattern: "padrão (ex.: user:*)",
     fuzzyPattern: "a chave contém...",

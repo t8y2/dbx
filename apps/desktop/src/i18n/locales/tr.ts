@@ -6013,6 +6013,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "db{db} için takma ad temizlendi",
     selectKey: "Değerini görmek için bir anahtar seçin",
     noKeys: "Anahtar bulunamadı",
+    filterLoadedKeys: "Yüklenen anahtarları filtrele",
+    noMatchingLoadedKeys: "Yüklenen sonuçlarda eşleşen anahtar yok",
     noKeysInScanHint: "Geçerli tarama aralığında anahtar bulunamadı",
     pattern: "desen (örn. user:*)",
     fuzzyPattern: "anahtar şunu içerir...",

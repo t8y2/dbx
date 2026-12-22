@@ -8676,6 +8676,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "已清除 db{db} 的别名",
     selectKey: "选择一个 key 查看值",
     noKeys: "未找到 key",
+    filterLoadedKeys: "在已加载的结果中筛选 key",
+    noMatchingLoadedKeys: "已加载的结果中没有匹配的 key",
     noKeysInScanHint: "当前扫描范围内未命中匹配的 key",
     pattern: "匹配模式 (如 user:*)",
     fuzzyPattern: "输入关键字搜索 key",

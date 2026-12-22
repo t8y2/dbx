@@ -7941,6 +7941,8 @@ export default withEnglishFallback({
     valueSearchProgress: "キーを {checked} 件確認 · {matched} 件一致",
     searchingValues: "値を検索中...",
     searchingAll: "キーと値を検索中...",
+    filterLoadedKeys: "読み込んだキーを絞り込む",
+    noMatchingLoadedKeys: "読み込んだ結果に一致するキーがありません",
     noKeysInScanHint: "現在のスキャン範囲で一致するキーは見つかりません",
     fetchMoreKeys: "さらにキーを取得",
     fetchMoreKeysHint: "キーをもう 1 バッチ取得して一覧の末尾に追加します。取得済みのキーはそのまま残ります。",

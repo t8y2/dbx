@@ -2415,6 +2415,8 @@ export default withEnglishFallback({
     expiredPasswordSubmit: "Aggiorna la password e connetti",
     expiredPasswordSubmitting: "Aggiornamento della password in corso...",
     agentStartupTrustDirHint: "L'avvio dell'Agent potrebbe non riuscire perché un software di sicurezza sta scansionando o bloccando i file Agent di DBX. Aggiungi la seguente directory all'area di fiducia (whitelist) del software di sicurezza, quindi riprova: {dir}",
+    disconnectSelectedPartialFailures: "Disconnesse {succeeded} connessioni, {failed} non riuscite: {failures}",
+    disconnectAllFailed: "Disconnessione non riuscita: {failures}",
   },
   editor: {
     duckdbDraining: "La query DuckDB precedente è ancora in fase di arresto. Riprova a breve.",
@@ -4494,6 +4496,7 @@ export default withEnglishFallback({
     deselectAllConnections: "Deseleziona tutte le connessioni",
     selectedConnections: "{count} selezionate",
     exitMultiSelect: "Esci dalla selezione multipla",
+    connectionCount: "Connessi {connected} / {total}",
   },
   databaseSearch: {
     chooseObjects: "Scegli tabelle o viste",

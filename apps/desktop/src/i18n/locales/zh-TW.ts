@@ -2397,6 +2397,8 @@ export default withEnglishFallback({
     expiredPasswordMismatch: "兩次輸入的密碼不一致。",
     expiredPasswordSubmit: "更新密碼並連線",
     expiredPasswordSubmitting: "正在更新密碼...",
+    disconnectSelectedPartialFailures: "已中斷 {succeeded} 個連線，{failed} 個失敗：{failures}",
+    disconnectAllFailed: "中斷失敗：{failures}",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",
@@ -4478,6 +4480,7 @@ export default withEnglishFallback({
     deselectAllConnections: "取消全選連接",
     selectedConnections: "已選 {count}",
     exitMultiSelect: "退出多選",
+    connectionCount: "已連線 {connected} / 共 {total}",
   },
   databaseSearch: {
     chooseObjects: "選擇資料表或檢視表",

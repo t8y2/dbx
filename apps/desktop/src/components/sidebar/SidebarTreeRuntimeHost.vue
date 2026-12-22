@@ -639,6 +639,7 @@ const emit = defineEmits<{
   "open-install-extension": [node: TreeNode];
   "open-extension-details": [node: TreeNode];
   "open-event-trigger-details": [node: TreeNode];
+  "open-server-trigger-details": [node: TreeNode];
 }>();
 
 const { requestEmptyDatabaseTables, requestDropDatabaseTables } = useDatabaseTableEmpty((request) => emit("open-danger-dialog", request));
@@ -997,6 +998,8 @@ const groupTypes: Set<TreeNodeType> = new Set([
   "group-partitions",
   "group-extensions",
   "group-event-triggers",
+  "sqlserver-server-objects",
+  "sqlserver-server-triggers",
   "group-tablespaces",
   "group-datafiles",
 ]);
@@ -1400,6 +1403,11 @@ async function toggle(requestId = beginNavigationRequest()) {
       await connectionStore.loadTables(node.connectionId, node.database, node.schema, treeLoadSearchOptions);
     } else if (node.type === "oracle-db-links") {
       await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
+    } else if (node.type === "sqlserver-server-objects") {
+      await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
+    } else if (node.type === "sqlserver-server-triggers") {
+      const triggers = await connectionStore.loadSqlServerServerTriggers(node, treeLoadSearchOptions);
+      if (triggers && !triggers.triggers.length && !triggers.can_view_definitions) toast(t("tree.serverTrigger.listLimited"), 5000);
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await connectionStore.loadSqlServerLinkedServers(node.connectionId, treeLoadSearchOptions);
     } else if (node.type === "linked-server" && node.connectionId) {
@@ -1506,6 +1514,8 @@ function runRowClickAction(clickDetail: number) {
     emit("open-extension-details", node);
   } else if (action === "open-event-trigger-details") {
     emit("open-event-trigger-details", node);
+  } else if (action === "open-server-trigger-details") {
+    emit("open-server-trigger-details", node);
   } else if (action === "open-saved-sql") {
     void openSavedSqlFile();
   } else if (isDocumentBrowserTreeNode(node.type)) {
@@ -2076,6 +2086,8 @@ function onDoubleClick(event: MouseEvent) {
     emit("open-extension-details", activeNode.value);
   } else if (action === "open-event-trigger-details") {
     emit("open-event-trigger-details", activeNode.value);
+  } else if (action === "open-server-trigger-details") {
+    emit("open-server-trigger-details", activeNode.value);
   } else if (action === "open-saved-sql") {
     openSavedSqlFile();
   } else if (action === "toggle" && (activeNode.value.type === "mongo-gridfs" || isDocumentBrowserTreeNode(activeNode.value.type))) {
@@ -9014,6 +9026,12 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   // 8.5 Extension
   if (node.type === "extension") {
     items.push({ label: t("extension.viewDetails"), action: () => emit("open-extension-details", node), icon: Info });
+    items.push({ label: "", separator: true });
+    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    return true;
+  }
+  if (node.type === "sqlserver-server-trigger") {
+    items.push({ label: t("tree.serverTrigger.viewDefinition"), action: () => emit("open-server-trigger-details", node), icon: FileCode });
     items.push({ label: "", separator: true });
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     return true;

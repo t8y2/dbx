@@ -107,6 +107,7 @@ import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
+import SqlServerServerTriggerDialog from "@/components/objects/SqlServerServerTriggerDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -210,6 +211,8 @@ const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensio
 const sidebarExtensionDetailsTarget = ref<TreeNode | null>(null);
 const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetailsDialog> | null>(null);
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
+const sidebarServerTriggerTarget = ref<TreeNode | null>(null);
+const sidebarServerTriggerOpen = ref(false);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
 const sidebarTreeRuntime = createSidebarTreeRuntime();
@@ -2662,6 +2665,11 @@ async function openSidebarExtensionDetails(node: TreeNode) {
   sidebarExtensionDetailsDialogRef.value?.show();
 }
 
+function openSidebarServerTrigger(node: TreeNode) {
+  sidebarServerTriggerTarget.value = createSidebarActionTarget(node);
+  sidebarServerTriggerOpen.value = true;
+}
+
 async function openSidebarEventTriggerDetails(node: TreeNode) {
   sidebarEventTriggerDetailsTarget.value = createSidebarActionTarget(node);
   await nextTick();
@@ -3532,6 +3540,7 @@ defineExpose({
       @open-install-extension="openSidebarInstallExtension"
       @open-extension-details="openSidebarExtensionDetails"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
+      @open-server-trigger-details="openSidebarServerTrigger"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
       <div class="relative flex items-center gap-1">
@@ -3922,6 +3931,7 @@ defineExpose({
     <InstallExtensionDialog v-if="sidebarInstallExtensionTarget" ref="sidebarInstallExtensionDialogRef" :node="sidebarInstallExtensionTarget" @close="refreshSidebarActionTarget" @changed="refreshSidebarActionTarget" />
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
+    <SqlServerServerTriggerDialog v-if="sidebarServerTriggerTarget" v-model:open="sidebarServerTriggerOpen" :node="sidebarServerTriggerTarget" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>

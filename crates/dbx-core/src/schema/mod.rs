@@ -43,6 +43,11 @@ mod oracle_type_management;
 #[cfg(test)]
 mod oracle_type_transport_tests;
 pub mod plugin_metadata;
+mod sqlserver_server_objects;
+pub use sqlserver_server_objects::{
+    get_sqlserver_server_object_support_core, get_sqlserver_server_trigger_definition_core,
+    list_sqlserver_server_triggers_core,
+};
 #[cfg(test)]
 mod plugin_metadata_tests;
 #[cfg(test)]

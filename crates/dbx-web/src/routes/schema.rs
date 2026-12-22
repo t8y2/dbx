@@ -149,6 +149,42 @@ pub async fn list_sqlserver_linked_servers(
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }
 
+pub async fn get_sqlserver_server_object_support(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerServerObjectSupport>, AppError> {
+    let result = dbx_core::schema::get_sqlserver_server_object_support_core(&state.app, &q.connection_id)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn list_sqlserver_server_triggers(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerServerTriggerList>, AppError> {
+    let result = dbx_core::schema::list_sqlserver_server_triggers_core(&state.app, &q.connection_id)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+pub struct ServerTriggerDefinitionQuery {
+    pub connection_id: String,
+    pub name: String,
+}
+
+pub async fn get_sqlserver_server_trigger_definition(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<ServerTriggerDefinitionQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerServerTriggerDefinition>, AppError> {
+    let result = dbx_core::schema::get_sqlserver_server_trigger_definition_core(&state.app, &q.connection_id, &q.name)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
 pub async fn list_sqlserver_linked_server_catalogs(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,

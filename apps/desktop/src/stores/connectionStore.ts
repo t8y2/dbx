@@ -168,6 +168,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { decorateDatabaseSavedSqlTreeNodes, indexSavedSqlFilesByDatabase, stripDatabaseSavedSqlTreeNodes, supportsDatabaseSavedSqlTree, withDatabaseSavedSqlRoot } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { encodeSqlServerLinkedSchema, parseSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
+import { arrangeSqlServerServerObjects, buildSqlServerServerTriggerNodes, SQLSERVER_FULL_SERVER_OBJECT_SUPPORT, sqlServerServerObjectChildren, usesSqlServerServerObjectsFolder } from "@/lib/database/sqlServerServerObjects";
+import type { SqlServerServerObjectSupport, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
 import { isMongoLegacyDriverProfile } from "@/lib/mongo/mongoCapabilities";
 import { mongoCollectionKindFromNode, toMongoCollectionKind, visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
 import { kvRootNodeLabel } from "@/lib/kv/kvRootPresentation";
@@ -360,6 +362,20 @@ function sqlServerLinkedRootNode(connectionId: string, database: string): TreeNo
     isExpanded: false,
     children: [],
   };
+}
+
+function sqlServerLinkedServerNodes(connectionId: string, database: string, servers: Awaited<ReturnType<typeof api.listSqlServerLinkedServers>>): TreeNode[] {
+  return servers.map((server) => ({
+    id: sqlServerLinkedServerId(connectionId, server.name),
+    label: server.name,
+    type: "linked-server" as const,
+    connectionId,
+    database,
+    linkedServer: server.name,
+    comment: [server.product, server.provider, server.data_source].filter(Boolean).join(" / ") || null,
+    isExpanded: false,
+    children: [],
+  }));
 }
 
 function ensureSqlServerLinkedRootNode(connectionId: string, children: TreeNode[], config?: ConnectionConfig): TreeNode[] {
@@ -1780,6 +1796,14 @@ export const useConnectionStore = defineStore("connection", () => {
           // Virtual group containers are rebuilt from the layout on every projection;
           // stale copies must never override the freshly computed arrangement.
           if (child.type === "table-vgroup") return child;
+          // Static folder: merge one level down so linked servers keep the
+          // expansion and loaded-children rules of a direct connection child.
+          if (old && child.type === "sqlserver-server-objects") {
+            const nested = child.children ?? [];
+            Object.assign(old, child, { isExpanded: old.isExpanded, isLoading: old.isLoading, children: old.children });
+            setChildren(old, nested);
+            return old;
+          }
           if (old?.isLoading) {
             const isExpanded = old.isExpanded;
             const isLoading = old.isLoading;
@@ -3074,7 +3098,7 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     const config = node.connectionId ? getConfig(node.connectionId) : undefined;
     const cachedChildren = normalizeCataloglessDatabaseNodes(stripTreeNodeExpansionState(expandCachedObjectBrowserNodes(decoded.children)));
-    const childrenWithLinkedServers = node.type === "connection" && node.connectionId ? ensureSqlServerLinkedRootNode(node.connectionId, cachedChildren, config) : cachedChildren;
+    const childrenWithLinkedServers = node.type === "connection" && node.connectionId && !usesServerObjectsFolder(config) ? ensureSqlServerLinkedRootNode(node.connectionId, cachedChildren, config) : cachedChildren;
     if (node.type === "connection" && !hasConnectionMetadataChildren(childrenWithLinkedServers)) {
       logMetadataLoadTrace(metadataTraceLogger, trace, "cache-miss", { cacheStatus: "miss", resultCount: 0 });
       return { hit: false, isStale: false };
@@ -3404,6 +3428,8 @@ export const useConnectionStore = defineStore("connection", () => {
     if (pathMatch) return true;
     if (node.type === "connection") return true;
     if (node.type === "doris-catalog") return scope.catalog === node.catalog;
+    // Indexes built before the folder existed do not carry it in their path.
+    if (node.type === "sqlserver-server-objects") return !!scope.path?.some((pathNode) => pathNode.type === "linked-server-root");
     if (node.type === "database") return scope.database === node.database && scope.catalog === node.catalog;
     if (node.type === "schema") return scope.database === node.database && scope.schema === node.schema && scope.catalog === node.catalog;
     if (node.type === "linked-server-schema" || sidebarIndexedObjectGroupTypes.has(node.type)) return nodeMatchesRegexScopeIdentity(node, scope.parentNodeId, scope);
@@ -3790,7 +3816,17 @@ export const useConnectionStore = defineStore("connection", () => {
     // capabilities, and keys the "show system databases" flag: MySQL-family
     // connections lift the frontend database blacklist with it, so a cached
     // (filtered) child list must not be served after the setting changes.
-    return schemaCacheKey(connectionId, "databases-v4", config.show_system_schemas === true ? "show-system" : "hide-system");
+    return databasesRootCacheKey(connectionId, config);
+  }
+
+  function usesServerObjectsFolder(config: ConnectionConfig | undefined): boolean {
+    return usesSqlServerServerObjectsFolder(config, useSettingsStore().editorSettings.sidebarObjectDisplay);
+  }
+
+  function databasesRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
+    // The server-objects layout has its own snapshot: what it contains is what
+    // the server supports, so older snapshots must not be replayed into it.
+    return schemaCacheKey(connectionId, "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system", ...(usesServerObjectsFolder(config) ? ["server-objects-v1"] : []));
   }
 
   async function hydrateTreeNodeFromCache(node: TreeNode | null, cacheKey: string | null): Promise<boolean> {
@@ -5223,7 +5259,7 @@ export const useConnectionStore = defineStore("connection", () => {
               // v4 persists per-database compatibilityMode for openGauss A-mode
               // features and keys the "show system databases" flag so toggling it
               // re-fetches instead of replaying the filtered cache.
-              const cacheKey = schemaCacheKey(connectionId, "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system");
+              const cacheKey = databasesRootCacheKey(connectionId, config);
               if (!options?.force) {
                 const cached = await loadPersistedTreeChildren(node, cacheKey, load);
                 if (cached.hit) {
@@ -5253,23 +5289,7 @@ export const useConnectionStore = defineStore("connection", () => {
               // sidebar search.
               const databaseNodes = pageTreeChildren(node, allDatabaseNodes);
               if (config?.db_type === "sqlserver") {
-                const linkedServers = useSettingsStore().editorSettings.sidebarPreloadSqlServerLinkedServers !== false ? await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []) : [];
-                const linkedDatabase = sqlServerLinkedRuntimeDatabase(config);
-                databaseNodes.push({
-                  ...sqlServerLinkedRootNode(connectionId, linkedDatabase),
-                  children: linkedServers.map((server) => ({
-                    id: sqlServerLinkedServerId(connectionId, server.name),
-                    label: server.name,
-                    type: "linked-server",
-                    connectionId,
-                    database: linkedDatabase,
-                    linkedServer: server.name,
-                    comment: [server.product, server.provider, server.data_source].filter(Boolean).join(" / ") || null,
-                    isExpanded: false,
-                    children: [],
-                  })),
-                });
-                if (linkedServers.length > 0) loadedTreeNodeChildrenIds.value.add(sqlServerLinkedRootId(connectionId));
+                databaseNodes.push(...arrangeSqlServerServerObjects(...(await loadSqlServerServerObjectParts(connectionId, config))));
               }
               const children = withSavedSqlRoot(connectionId, databaseNodes, node);
               if (isSidebarSearchQueryChanged(options)) return;
@@ -6040,6 +6060,69 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  /** Linked-server node (preloaded when enabled) and, for the folder layout, what the server supports. */
+  async function loadSqlServerServerObjectParts(connectionId: string, config: ConnectionConfig | undefined): Promise<[TreeNode, SqlServerServerObjectSupport?]> {
+    const database = sqlServerLinkedRuntimeDatabase(config);
+    const root = sqlServerLinkedRootNode(connectionId, database);
+    const support = usesServerObjectsFolder(config) ? await withMetadataLoadTimeout(connectionId, api.getSqlServerServerObjectSupport(connectionId), "server objects").catch(() => SQLSERVER_FULL_SERVER_OBJECT_SUPPORT) : undefined;
+    if (support?.linked_servers === false || useSettingsStore().editorSettings.sidebarPreloadSqlServerLinkedServers === false) return [root, support];
+    const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []);
+    if (linkedServers.length > 0) loadedTreeNodeChildrenIds.value.add(root.id);
+    return [{ ...root, children: sqlServerLinkedServerNodes(connectionId, database, linkedServers) }, support];
+  }
+
+  async function loadSqlServerServerObjects(node: TreeNode, options?: LoadTreeOptions) {
+    if (!node.connectionId) return;
+    const connectionId = node.connectionId;
+    const liveNode = findNode(treeNodes.value, node.id) ?? node;
+    // The folder arrives together with the connection; only a refresh or a
+    // released subtree leaves it empty.
+    if (liveNode.children?.length) {
+      liveNode.isExpanded = true;
+      return;
+    }
+    let load = beginTreeNodeLoad(node);
+    try {
+      await ensureConnected(connectionId);
+      load = reclaimTreeNodeLoad(load, node);
+      if (useCachedChildren(node, options, load)) return;
+      const [linkedRoot, support] = await loadSqlServerServerObjectParts(connectionId, getConfig(connectionId));
+      const targetNode = treeNodeLoadTarget(load);
+      if (!targetNode) return;
+      setChildren(targetNode, sqlServerServerObjectChildren(linkedRoot, support ?? SQLSERVER_FULL_SERVER_OBJECT_SUPPORT));
+      targetNode.isExpanded = true;
+    } catch (e) {
+      recordMetadataLoadError(connectionId, e, load);
+      throw e;
+    } finally {
+      finishTreeNodeLoad(load);
+    }
+  }
+
+  async function loadSqlServerServerTriggers(node: TreeNode, options?: LoadTreeOptions): Promise<SqlServerServerTriggerList | undefined> {
+    if (!node.connectionId) return;
+    const connectionId = node.connectionId;
+    let load = beginTreeNodeLoad(node);
+    try {
+      await ensureConnected(connectionId);
+      load = reclaimTreeNodeLoad(load, node);
+      if (useCachedChildren(node, options, load)) return;
+      const list = await withMetadataLoadTimeout(connectionId, api.listSqlServerServerTriggers(connectionId), "server triggers");
+      const targetNode = treeNodeLoadTarget(load);
+      if (!targetNode) return;
+      setChildren(targetNode, buildSqlServerServerTriggerNodes(targetNode, list.triggers));
+      targetNode.objectCount = list.triggers.length;
+      targetNode.serverTriggersLimited = !list.can_view_definitions;
+      targetNode.isExpanded = true;
+      return list;
+    } catch (e) {
+      recordMetadataLoadError(connectionId, e, load);
+      throw e;
+    } finally {
+      finishTreeNodeLoad(load);
+    }
+  }
+
   async function loadSqlServerLinkedServers(connectionId: string, options?: LoadTreeOptions) {
     const node = findNode(treeNodes.value, sqlServerLinkedRootId(connectionId));
     if (!node) return;
@@ -6053,20 +6136,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers");
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
-      setChildren(
-        targetNode,
-        linkedServers.map((server) => ({
-          id: sqlServerLinkedServerId(connectionId, server.name),
-          label: server.name,
-          type: "linked-server" as const,
-          connectionId,
-          database,
-          linkedServer: server.name,
-          comment: [server.product, server.provider, server.data_source].filter(Boolean).join(" / ") || null,
-          isExpanded: false,
-          children: [],
-        })),
-      );
+      setChildren(targetNode, sqlServerLinkedServerNodes(connectionId, database, linkedServers));
       targetNode.isExpanded = true;
     } catch (e) {
       recordMetadataLoadError(connectionId, e, load);
@@ -7550,6 +7620,10 @@ export const useConnectionStore = defineStore("connection", () => {
       }
     } else if (node.type === "schema" && node.connectionId && hasTreeNodeDatabaseContext(node) && schemaNodeHasLoadableName(effectiveDatabaseTypeForConnection(getConfig(node.connectionId)), node.schema)) {
       await loadTables(node.connectionId, node.database, node.schema, options);
+    } else if (node.type === "sqlserver-server-objects") {
+      await loadSqlServerServerObjects(node, options);
+    } else if (node.type === "sqlserver-server-triggers") {
+      await loadSqlServerServerTriggers(node, options);
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await loadSqlServerLinkedServers(node.connectionId, options);
     } else if (node.type === "linked-server" && node.connectionId) {
@@ -9477,6 +9551,7 @@ export const useConnectionStore = defineStore("connection", () => {
     loadMongoCollections,
     loadSchemas,
     loadSqlServerDatabaseObjects,
+    loadSqlServerServerTriggers,
     loadSqlServerLinkedServers,
     loadSqlServerLinkedServerCatalogs,
     loadSqlServerLinkedServerSchemas,

@@ -16,7 +16,7 @@ export interface SidebarNodeHighlightMatcher {
 
 export type SidebarNodeHighlightResolver = (node: TreeNode) => SidebarNodeHighlightMatcher | null;
 
-const NON_HIGHLIGHTABLE_SYNTHETIC_TYPES = new Set<TreeNodeType>(["table-search-control", "load-more", "object-browser", "saved-sql-root", "linked-server-root"]);
+const NON_HIGHLIGHTABLE_SYNTHETIC_TYPES = new Set<TreeNodeType>(["table-search-control", "load-more", "object-browser", "saved-sql-root", "sqlserver-server-objects", "sqlserver-server-triggers", "linked-server-root"]);
 const ELLIPSIS_PREFIX_LENGTH = 3;
 
 export function isSidebarHighlightEligibleNode(node: TreeNode): boolean {

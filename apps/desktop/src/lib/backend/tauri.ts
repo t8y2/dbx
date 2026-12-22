@@ -1,3 +1,4 @@
+import type { SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
@@ -2036,6 +2037,18 @@ export async function listDorisCatalogs(connectionId: string): Promise<CatalogIn
 
 export async function listDorisCatalogDatabases(connectionId: string, catalog: string): Promise<DatabaseInfo[]> {
   return invoke("list_doris_catalog_databases", { connectionId, catalog });
+}
+
+export async function getSqlServerServerObjectSupport(connectionId: string): Promise<SqlServerServerObjectSupport> {
+  return invoke("get_sqlserver_server_object_support", { connectionId });
+}
+
+export async function listSqlServerServerTriggers(connectionId: string): Promise<SqlServerServerTriggerList> {
+  return invoke("list_sqlserver_server_triggers", { connectionId });
+}
+
+export async function getSqlServerServerTriggerDefinition(connectionId: string, name: string): Promise<SqlServerServerTriggerDefinition> {
+  return invoke("get_sqlserver_server_trigger_definition", { connectionId, name });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

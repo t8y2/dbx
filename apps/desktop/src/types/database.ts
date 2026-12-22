@@ -2333,6 +2333,9 @@ export type TreeNodeType =
   | "tablespace"
   | "datafile"
   | "doris-catalog"
+  | "sqlserver-server-objects"
+  | "sqlserver-server-triggers"
+  | "sqlserver-server-trigger"
   | "linked-server-root"
   | "linked-server"
   | "linked-server-catalog"
@@ -2474,6 +2477,8 @@ export interface TreeNode {
   catalog?: string;
   catalogType?: string;
   linkedServer?: string;
+  /** The login may be missing server triggers it has no permission to see. */
+  serverTriggersLimited?: boolean;
   linkedCatalog?: string;
   linkedSchema?: string;
   mqTenant?: string;
@@ -2522,7 +2527,7 @@ export interface TreeNode {
   vgroupId?: string;
   /** 投影时盖章的分组类别（tables/views/…），供拖拽落点 O(1) 类别判定。 */
   vgroupKind?: string;
-  meta?: ColumnInfo | IndexInfo | ForeignKeyInfo | TriggerInfo | ConstraintInfo | PartitionInfo | SubpartitionInfo | ExtensionInfo | EventTriggerInfo | VectorCollectionMeta | MongoCollectionMeta | CustomTypeTreeMemberMeta;
+  meta?: ColumnInfo | IndexInfo | ForeignKeyInfo | TriggerInfo | ConstraintInfo | PartitionInfo | SubpartitionInfo | ExtensionInfo | EventTriggerInfo | import("@/types/sqlServerServerObjects").SqlServerServerTriggerInfo | VectorCollectionMeta | MongoCollectionMeta | CustomTypeTreeMemberMeta;
   loadMore?: {
     parentId: string;
     objectType?: "INDEX";

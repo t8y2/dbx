@@ -12,6 +12,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "postgres-aggregate-functions",
   "synonym",
   "oracle-db-link",
+  "sqlserver-server-trigger",
   "package",
   "package-body",
   "type-body",

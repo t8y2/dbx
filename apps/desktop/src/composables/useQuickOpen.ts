@@ -1037,7 +1037,7 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
       // Keep it across metadata groups, resetting at database/schema boundaries.
       const inheritedType = node.type === "view" ? "VIEW" : node.type === "materialized_view" ? "MATERIALIZED_VIEW" : node.type === "table" ? "TABLE" : node.type === "database" || node.type === "schema" ? undefined : ownerType;
       // Skip certain node types
-      if (node.type === "group" || node.type === "linked-server-root") {
+      if (node.type === "group" || node.type === "sqlserver-server-objects" || node.type === "linked-server-root") {
         if (node.children) {
           processDatabaseTreeNodes(node.children, conn, results, inheritedType, catalog);
         }

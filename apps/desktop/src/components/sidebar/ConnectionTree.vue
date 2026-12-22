@@ -111,6 +111,7 @@ import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksD
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
+import { parseSidebarObjectNameFilterScopeKey } from "@/lib/sidebar/sidebarObjectNameFilter";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import { cancelPendingSidebarDataOpen, runSidebarDataOpenImmediately, type SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
@@ -2916,6 +2917,32 @@ function tableNameFilterScopeForNode(node: TreeNode): string | null {
   });
 }
 
+const tableNameFilterSources = computed(() => {
+  const target = sidebarTableNameFilterTarget.value;
+  const targetKey = target && tableNameFilterScopeForNode(target);
+  if (!target || !targetKey) return [];
+  return Object.keys(store.sidebarTableNameFilters)
+    .flatMap((key) => {
+      if (key === targetKey) return [];
+      const parts = parseSidebarObjectNameFilterScopeKey(key);
+      if (!parts || parts.kind !== target.type) return [];
+      const connection = store.getConfig(parts.connectionId);
+      if (!connection) return [];
+      const label = [connection.name, parts.catalog, parts.database, parts.schema].filter(Boolean).join(" / ");
+      return [{ key, label }];
+    })
+    .sort((left, right) => left.label.localeCompare(right.label));
+});
+
+function copySidebarTableNameFilterDraft(event: Event) {
+  const select = event.currentTarget as HTMLSelectElement;
+  const source = store.sidebarTableNameFilters[select.value];
+  select.value = "";
+  if (!source) return;
+  tableNameFilterIncludeDraft.value = source.includePatterns.join("\n");
+  tableNameFilterExcludeDraft.value = source.excludePatterns.join("\n");
+}
+
 function patternsFromDraft(value: string): string[] {
   return value
     .split(/\r?\n/)
@@ -3945,6 +3972,10 @@ defineExpose({
           </DialogDescription>
         </DialogHeader>
         <div class="space-y-5 py-1">
+          <select v-if="tableNameFilterSources.length" class="h-9 w-full rounded-md border bg-background px-3 text-sm" :aria-label="t('contextMenu.tableNameFilterCopyFrom')" @change="copySidebarTableNameFilterDraft">
+            <option value="" disabled selected>{{ t("contextMenu.tableNameFilterCopyFrom") }}</option>
+            <option v-for="source in tableNameFilterSources" :key="source.key" :value="source.key">{{ source.label }}</option>
+          </select>
           <div class="rounded-lg border bg-muted/20 p-3.5">
             <label class="mb-2.5 block text-sm font-medium leading-none">{{ t("contextMenu.tableNameFilterInclude") }}</label>
             <textarea

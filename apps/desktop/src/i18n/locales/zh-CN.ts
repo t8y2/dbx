@@ -5626,6 +5626,7 @@ export default withEnglishFallback({
     collapseAll: "全部折叠",
     expandAll: "展开全部",
     tableNameFilters: "过滤器...",
+    tableNameFilterCopyFrom: "复制已有过滤规则",
     tableNameFiltersDescription: "先仅显示命中 include 列表的对象名称，再隐藏命中 exclude 列表的对象名称。每行一个 SQL LIKE 模式。",
     tableNameFilterInclude: "包含对象名称模式",
     tableNameFilterExclude: "排除对象名称模式",

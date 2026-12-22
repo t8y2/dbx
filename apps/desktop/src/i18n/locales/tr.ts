@@ -4540,6 +4540,7 @@ export default withEnglishFallback({
     copyPasswordConfirmAction: "Kopyala",
     dropDatabaseCloseConnections: "Mevcut bağlantıları zorla kapattıktan sonra sil",
     dropDatabaseCloseConnectionsHint: "SQL Server, başka oturumlar tarafından hâlâ kullanılan bir veritabanının silinmesine izin vermez. Silmeden önce bu oturumlar zorla kesilir (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); bu oturumlarda çalışan sorgular ve commit edilmemiş işlemler geri alınır.",
+    tableNameFilterCopyFrom: "Mevcut filtre kurallarından kopyala",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

@@ -5899,6 +5899,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Excluir após forçar o fechamento das conexões existentes",
     dropDatabaseCloseConnectionsHint:
       "O SQL Server não permite excluir um banco de dados que ainda esteja em uso por outras sessões. Antes da exclusão, essas sessões serão desconectadas à força (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); as consultas em execução e as transações não confirmadas nelas serão revertidas.",
+    tableNameFilterCopyFrom: "Copiar regras de filtro existentes",
   },
   visibleDatabases: {
     title: "Bancos de dados visíveis",

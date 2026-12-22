@@ -5706,6 +5706,7 @@ export default {
     collapseAll: "Collapse All",
     expandAll: "Expand All",
     tableNameFilters: "Filters...",
+    tableNameFilterCopyFrom: "Copy filters from",
     tableNameFiltersDescription: "Show only object names that match the include list, then hide names that match the exclude list. One SQL LIKE pattern per line.",
     tableNameFilterInclude: "Include object name patterns",
     tableNameFilterExclude: "Exclude object name patterns",

@@ -4889,6 +4889,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Hapus setelah memaksa menutup koneksi yang ada",
     dropDatabaseCloseConnectionsHint:
       "SQL Server tidak mengizinkan database dihapus jika masih digunakan oleh sesi lain. Sebelum dihapus, sesi tersebut akan diputus secara paksa (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); kueri yang sedang berjalan dan transaksi yang belum di-commit akan di-rollback.",
+    tableNameFilterCopyFrom: "Salin aturan filter yang ada",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",

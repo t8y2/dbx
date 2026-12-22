@@ -5828,6 +5828,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Удалить, принудительно закрыв существующие подключения",
     dropDatabaseCloseConnectionsHint:
       "SQL Server не позволяет удалить базу данных, которая всё ещё используется другими сеансами. Перед удалением эти сеансы будут принудительно отключены (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); выполняемые ими запросы и незафиксированные транзакции будут откатаны.",
+    tableNameFilterCopyFrom: "Копировать существующие правила фильтрации",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

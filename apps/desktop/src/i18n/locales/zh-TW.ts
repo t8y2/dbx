@@ -7350,7 +7350,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "選擇資料庫或輸入新庫名",
     createDatabaseHint: "確認後會在傳輸預覽前建立資料庫。取消傳輸會保留新資料庫。",
     preparingReview: "正在產生傳輸計畫",
-    reviewBeforeStart: "按一下「開始傳輸」先檢閱傳輸計畫，確認後才會寫入資料。",
+    reviewBeforeStart: "確認後才會寫入資料",
     log: {
       title: "執行日誌",
       tableStarted: "開始傳輸資料表 {table}（{index}/{total}）",
@@ -7469,6 +7469,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "後端未傳回結構 SQL 預覽，傳輸尚未開始。請使用支援結構預覽的後端後重新預覽。",
     previewFailed: "無法準備傳輸：{message}",
     start: "開始傳輸",
+    autoCloseOnStart: "開始傳輸後自動關閉此視窗",
     startConfirmTitle: "確認開始傳輸",
     startConfirmMessage: "將把 {source} 中選中的 {count} 個物件傳輸到 {target}，確定開始嗎？",
     postgresSourceSnapshotWarning: "本次傳輸的多張表未共用來源端交易快照。如果傳輸期間來源資料庫發生寫入，不同表或分頁可能讀到不同提交時間點的資料。",

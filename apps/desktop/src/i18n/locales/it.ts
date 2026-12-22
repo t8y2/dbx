@@ -8266,7 +8266,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Scegli un database o inserisci un nuovo nome",
     createDatabaseHint: "Alla conferma il database verrà creato prima dell’anteprima e mantenuto se annulli il trasferimento.",
     preparingReview: "Preparazione del piano di trasferimento",
-    reviewBeforeStart: "Seleziona Avvia trasferimento per rivedere il piano e confermare prima di scrivere i dati.",
+    reviewBeforeStart: "I dati verranno scritti solo dopo la conferma.",
     log: {
       title: "Log di esecuzione",
       tableStarted: "Trasferimento della tabella {table} ({index}/{total})",
@@ -8396,6 +8396,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Il backend non ha restituito un'anteprima SQL della struttura. Il trasferimento non è iniziato; ripetere l'anteprima con un backend compatibile.",
     previewFailed: "Impossibile preparare il trasferimento: {message}",
     start: "Avvia Trasferimento",
+    autoCloseOnStart: "Chiudi la finestra all’avvio del trasferimento",
     startConfirmTitle: "Conferma trasferimento",
     startConfirmMessage: "Verranno trasferiti {count} oggetti selezionati da {source} a {target}. Avviare ora?",
     cancel: "Annulla",

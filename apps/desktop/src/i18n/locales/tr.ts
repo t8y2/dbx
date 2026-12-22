@@ -6772,7 +6772,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Veritabanı seçin veya yeni ad girin",
     createDatabaseHint: "Onayla birlikte önizlemeden önce veritabanı oluşturulur. Aktarım iptal edilse de korunur.",
     preparingReview: "Aktarım planı hazırlanıyor",
-    reviewBeforeStart: "Aktarımı Başlat'ı seçerek veriler yazılmadan önce aktarım planını inceleyip onaylayın.",
+    reviewBeforeStart: "Veriler yalnızca onaylandıktan sonra yazılır.",
     log: {
       title: "Yürütme günlüğü",
       tableStarted: "{table} tablosu aktarılıyor ({index}/{total})",
@@ -6852,6 +6852,7 @@ export default withEnglishFallback({
     tableNameCaseUpper: "Büyük harf",
     batchSize: "Toplu iş boyutu",
     start: "Aktarımı Başlat",
+    autoCloseOnStart: "Aktarım başladığında pencereyi otomatik kapat",
     startConfirmTitle: "Aktarımı onayla",
     startConfirmMessage: "Seçili {count} nesne {source} kaynağından {target} hedefine aktarılacak. Şimdi başlatılsın mı?",
     cancel: "İptal",

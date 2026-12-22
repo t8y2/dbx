@@ -8618,7 +8618,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "データベースを選択または新しい名前を入力",
     createDatabaseHint: "確認するとプレビュー前にデータベースを作成します。転送を中止しても残ります。",
     preparingReview: "転送計画を準備中",
-    reviewBeforeStart: "「転送開始」で転送内容を確認できます。データの書き込みは確認後に始まります。",
+    reviewBeforeStart: "データは確認後にのみ書き込まれます。",
     log: {
       title: "実行ログ",
       tableStarted: "テーブル {table} を転送中（{index}/{total}）",
@@ -8746,6 +8746,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "バックエンドから構造 SQL プレビューが返らなかったため、転送は開始されていません。構造プレビューに対応したバックエンドで再試行してください。",
     previewFailed: "転送を準備できませんでした: {message}",
     start: "転送開始",
+    autoCloseOnStart: "転送開始時にウィンドウを自動的に閉じる",
     startConfirmTitle: "転送の開始確認",
     startConfirmMessage: "{source} で選択した {count} 個のオブジェクトを {target} に転送します。開始しますか？",
     cancel: "キャンセル",

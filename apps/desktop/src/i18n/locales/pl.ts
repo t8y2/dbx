@@ -7703,6 +7703,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Backend nie dostarczył podglądu SQL struktury. Transfer nie został uruchomiony; odśwież podgląd przy użyciu backendu obsługującego podglądy struktury.",
     previewFailed: "Nie udało się przygotować przesyłania: {message}",
     start: "Rozpocznij transfer",
+    autoCloseOnStart: "Zamknij okno po rozpoczęciu transferu",
     startConfirmTitle: "Potwierdź transfer",
     startConfirmMessage: "Przenieść {count} wybranych obiektów z {source} do {target}? Rozpocząć teraz?",
     cancel: "Anuluj",

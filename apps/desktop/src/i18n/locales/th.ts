@@ -10054,7 +10054,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "เลือกฐานข้อมูลหรือป้อนชื่อใหม่",
     createDatabaseHint: "เมื่อยืนยัน ระบบจะสร้างฐานข้อมูลก่อนแสดงตัวอย่างและเก็บไว้แม้ยกเลิกการถ่ายโอน",
     preparingReview: "กำลังเตรียมแผนการถ่ายโอน",
-    reviewBeforeStart: "เลือกเริ่มถ่ายโอนเพื่อตรวจสอบแผนและยืนยันก่อนเขียนข้อมูล",
+    reviewBeforeStart: "ข้อมูลจะถูกเขียนหลังยืนยันเท่านั้น",
     log: {
       title: "บันทึกการทำงาน",
       tableStarted: "กำลังถ่ายโอนตาราง {table} ({index}/{total})",
@@ -10196,6 +10196,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Backend ไม่ได้ให้ตัวอย่าง SQL ของ Structure การถ่ายโอนยังไม่เริ่ม รีเฟรชตัวอย่างด้วย Backend ที่รองรับ Structure Preview",
     previewFailed: "เตรียมการถ่ายโอนไม่ได้: {message}",
     start: "เริ่มถ่ายโอน",
+    autoCloseOnStart: "ปิดหน้าต่างอัตโนมัติเมื่อเริ่มถ่ายโอน",
     startConfirmTitle: "ยืนยันการโอน",
     startConfirmMessage: "ถ่ายโอน Objects ที่เลือก {count} รายการจาก {source} ไปยัง {target} เริ่มตอนนี้หรือไม่",
     cancel: "ยกเลิก",

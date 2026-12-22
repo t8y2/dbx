@@ -7667,6 +7667,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Backend tidak menyediakan pratinjau SQL struktur. Transfer belum dimulai; segarkan pratinjau dengan backend yang mendukung pratinjau struktur.",
     previewFailed: "Tidak dapat menyiapkan transfer: {message}",
     start: "Mulai Transfer",
+    autoCloseOnStart: "Tutup jendela saat transfer dimulai",
     startConfirmTitle: "Konfirmasi transfer",
     startConfirmMessage: "Transfer {count} objek terpilih dari {source} ke {target}. Mulai sekarang?",
     cancel: "Batal",

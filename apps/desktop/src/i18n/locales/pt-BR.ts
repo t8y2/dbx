@@ -8560,7 +8560,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Selecione um banco ou digite um novo nome",
     createDatabaseHint: "Ao confirmar, o banco será criado antes da prévia e mantido se você cancelar a transferência.",
     preparingReview: "Preparando o plano de transferência",
-    reviewBeforeStart: "Selecione Iniciar transferência para revisar o plano e confirmar antes de gravar dados.",
+    reviewBeforeStart: "Os dados só serão gravados após a confirmação.",
     log: {
       title: "Registro de execução",
       tableStarted: "Transferindo tabela {table} ({index}/{total})",
@@ -8689,6 +8689,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "O backend não retornou uma prévia do SQL de estrutura. A transferência não foi iniciada; atualize a prévia com um backend compatível.",
     previewFailed: "Não foi possível preparar a transferência: {message}",
     start: "Iniciar transferência",
+    autoCloseOnStart: "Fechar esta janela ao iniciar a transferência",
     startConfirmTitle: "Confirmar transferência",
     startConfirmMessage: "{count} objetos selecionados de {source} serão transferidos para {target}. Iniciar agora?",
     cancel: "Cancelar",

@@ -6996,6 +6996,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Server tərəfi struktur SQL önbaxışını təqdim etmədi. Köçürmə başlamayıb; struktur önbaxışını dəstəkləyən server tərəfi ilə yenidən cəhd edin.",
     previewFailed: "Köçürməni hazırlamaq mümkün olmadı: {message}",
     start: "Köçürməni başlat",
+    autoCloseOnStart: "Köçürmə başlayanda pəncərəni avtomatik bağla",
     startConfirmTitle: "Köçürməni təsdiqlə",
     startConfirmMessage: "Seçilmiş {count} obyekti {source} mənbəyindən {target} hədəfinə köçür. İndi başladılsın?",
     cancel: "Ləğv et",

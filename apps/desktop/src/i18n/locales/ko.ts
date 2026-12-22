@@ -8294,7 +8294,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "데이터베이스 선택 또는 새 이름 입력",
     createDatabaseHint: "확인하면 미리 보기 전에 데이터베이스가 생성됩니다. 전송을 취소해도 유지됩니다.",
     preparingReview: "전송 계획 준비 중",
-    reviewBeforeStart: "전송 시작을 선택하면 전송 계획을 검토하고 확인한 후에 데이터가 기록됩니다.",
+    reviewBeforeStart: "데이터는 확인 후에만 기록됩니다.",
     log: {
       title: "실행 로그",
       tableStarted: "테이블 {table} 전송 중({index}/{total})",
@@ -8422,6 +8422,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "백엔드가 구조 SQL 미리 보기를 반환하지 않아 전송을 시작하지 않았습니다. 구조 미리 보기를 지원하는 백엔드에서 다시 시도하세요.",
     previewFailed: "전송을 준비할 수 없습니다: {message}",
     start: "이전 시작",
+    autoCloseOnStart: "전송 시작 시 창 자동 닫기",
     startConfirmTitle: "전송 시작 확인",
     startConfirmMessage: "{source}에서 선택한 개체 {count}개를 {target}(으)로 전송합니다. 시작하시겠습니까?",
     cancel: "취소",

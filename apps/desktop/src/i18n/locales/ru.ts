@@ -9733,7 +9733,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Выберите базу или введите новое имя",
     createDatabaseHint: "После подтверждения база будет создана до предпросмотра и сохранится при отмене переноса.",
     preparingReview: "Подготовка плана переноса",
-    reviewBeforeStart: "Нажмите «Начать перенос», чтобы проверить план и подтвердить перенос перед записью данных.",
+    reviewBeforeStart: "Данные будут записаны только после подтверждения.",
     log: {
       title: "Журнал выполнения",
       tableStarted: "Передача таблицы {table} ({index}/{total})",
@@ -9866,6 +9866,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Серверная часть не вернула предпросмотр SQL структуры. Перенос не начат; повторите предпросмотр на серверной части с поддержкой структуры.",
     previewFailed: "Не удалось подготовить перенос: {message}",
     start: "Начать перенос",
+    autoCloseOnStart: "Закрывать окно при запуске переноса",
     startConfirmTitle: "Подтвердите перенос",
     startConfirmMessage: "Перенести выбранных объектов: {count} из {source} в {target}. Начать сейчас?",
     cancel: "Отмена",

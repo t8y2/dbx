@@ -9537,7 +9537,7 @@ export default {
     selectOrCreateDatabase: "Select a database or enter a new name",
     createDatabaseHint: "Confirm to create the database before preview. Canceling the transfer will keep it.",
     preparingReview: "Preparing transfer review",
-    reviewBeforeStart: "Select Start Transfer to review the transfer plan and confirm before any data is written.",
+    reviewBeforeStart: "Data will only be written after confirmation.",
     log: {
       title: "Execution log",
       tableStarted: "Transferring table {table} ({index}/{total})",
@@ -9688,6 +9688,7 @@ export default {
     structurePreviewUnavailable: "The backend did not provide a structure SQL preview. The transfer has not started; refresh the preview with a backend that supports structure previews.",
     previewFailed: "Could not prepare the transfer: {message}",
     start: "Start Transfer",
+    autoCloseOnStart: "Close this window when the transfer starts",
     startConfirmTitle: "Confirm transfer",
     startConfirmMessage: "Transfer {count} selected objects from {source} to {target}. Start now?",
     postgresSourceSnapshotWarning: "This transfer does not share a source transaction snapshot across tables. If the source changes during transfer, tables or pages may reflect different commit times.",

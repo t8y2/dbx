@@ -1463,6 +1463,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "{name} を検索",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL 置換スクリプト",
+    mysqlReplacementInvalidSource: "現在の MySQL ルーチンの CREATE 定義を 1 つ指定してください。",
     openDefaultQuery: "既定のクエリを開く",
     saveToLibrary: "SQLライブラリに保存",
     saveToFile: "ローカルに保存",

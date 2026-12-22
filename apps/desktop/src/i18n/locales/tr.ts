@@ -584,6 +584,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "{name} içinde ara",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL değiştirme betiği",
+    mysqlReplacementInvalidSource: "Geçerli MySQL yordamı için tek bir CREATE tanımı kullanın.",
     openDefaultQuery: "Varsayılan sorguyu aç",
     saveToLibrary: "SQL Kitaplığına Kaydet",
     saveToFile: "Yerel Olarak Kaydet",

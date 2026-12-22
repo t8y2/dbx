@@ -1162,6 +1162,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Rechercher {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "Script de remplacement MySQL",
+    mysqlReplacementInvalidSource: "Utilisez une seule définition CREATE de la routine MySQL actuelle.",
     openDefaultQuery: "Ouvrir la requête par défaut",
     saveToLibrary: "Enregistrer dans la bibliothèque SQL",
     saveToFile: "Enregistrer localement",

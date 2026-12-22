@@ -276,7 +276,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @unfold-all="activeSurfaceRef?.unfoldAll?.()"
         @toggle-sql-keyword-case="activeTab && toolbar.toggleSqlKeywordCase(activeTab.id)"
         @save-sql="(tabId: string) => toolbar.saveSql(tabId)"
-        @save-object-source-local="(tabId: string) => toolbar.saveObjectSourceLocal(tabId)"
+        @save-object-source-local="(tabId: string, replaceRoutine?: boolean) => toolbar.saveObjectSourceLocal(tabId, replaceRoutine)"
         @save-object-source-to-library="(tabId: string) => toolbar.saveObjectSourceToLibrary(tabId)"
         @save-routine-to-database="(tabId: string) => toolbar.saveRoutineToDatabase(tabId)"
         @change-encoding="changeExternalSqlEncoding"

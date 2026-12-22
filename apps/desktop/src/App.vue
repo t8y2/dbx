@@ -122,7 +122,7 @@ import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilit
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
+import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
@@ -1506,7 +1506,7 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   compressSql: compressActiveSql,
   toggleSqlKeywordCase,
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
-  saveObjectSourceLocal: (tabId: string) => void saveObjectSourceTabToLocal(tabId),
+  saveObjectSourceLocal: (tabId: string, replaceRoutine?: boolean) => void saveObjectSourceTabToLocal(tabId, replaceRoutine),
   saveObjectSourceToLibrary: (tabId: string) => openObjectSourceSaveToLibraryDialogForTab(tabId),
   saveObjectSourcePayloadToLibrary: (payload: ObjectSourceSavePayload) => openObjectSourceSaveToLibraryDialog(payload),
   saveRoutineToDatabase: (tabId: string) => void saveRoutineToDatabase(tabId),
@@ -3251,8 +3251,9 @@ function resolveObjectSourceSavePayloadForTab(tab: QueryTab | undefined): Object
   };
 }
 
-async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, preferredFileName?: string): Promise<boolean> {
-  const replayableSql = buildReplayableObjectSourceSql({
+async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, preferredFileName?: string, replaceRoutine = false): Promise<boolean> {
+  const buildSql = replaceRoutine ? buildMysqlRoutineReplacementSql : buildReplayableObjectSourceSql;
+  const replayableSql = buildSql({
     databaseType: payload.databaseType,
     objectType: payload.objectType,
     schema: payload.schema,
@@ -3260,8 +3261,11 @@ async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, 
     source: payload.sql,
     identifierQuote: payload.identifierQuote,
   });
-  if (!replayableSql.trim()) return false;
-  const defaultName = objectSourceExportFileName(payload.name, payload.objectType);
+  if (!replayableSql.trim()) {
+    if (replaceRoutine) toast(t("savedSql.mysqlReplacementInvalidSource"), 5000);
+    return false;
+  }
+  const defaultName = objectSourceExportFileName(replaceRoutine ? `${payload.name}-replace` : payload.name, payload.objectType);
   const fileName = preferredFileName?.trim() ? savedSqlExportFileName(preferredFileName.trim()) : defaultName;
   try {
     const result = await saveObjectSourceToLocalFile({
@@ -3279,11 +3283,11 @@ async function saveObjectSourcePayloadToLocal(payload: ObjectSourceSavePayload, 
   }
 }
 
-async function saveObjectSourceTabToLocal(tabId?: string): Promise<boolean> {
+async function saveObjectSourceTabToLocal(tabId?: string, replaceRoutine = false): Promise<boolean> {
   const tab = tabId ? queryStore.tabs.find((candidate) => candidate.id === tabId) : activeTab.value;
   const payload = resolveObjectSourceSavePayloadForTab(tab);
-  if (!payload) return false;
-  return saveObjectSourcePayloadToLocal(payload);
+  if (!payload || (replaceRoutine && (!tab?.objectSource || tab.objectSource.draft || connectionIsEffectivelyReadOnly(connectionStore.getConfig(tab.connectionId))))) return false;
+  return saveObjectSourcePayloadToLocal(payload, undefined, replaceRoutine);
 }
 
 function openObjectSourceSaveToLibraryDialog(payload: ObjectSourceSavePayload) {

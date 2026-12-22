@@ -1364,6 +1364,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "ค้นหา {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "สคริปต์แทนที่ MySQL",
+    mysqlReplacementInvalidSource: "ใช้คำสั่ง CREATE เพียงรายการเดียวสำหรับรูทีน MySQL ปัจจุบัน",
     openDefaultQuery: "เปิดคำสั่งค้นหาเริ่มต้น",
     saveToLibrary: "บันทึกไปยังไลบรารี SQL",
     saveToFile: "บันทึกในเครื่อง",

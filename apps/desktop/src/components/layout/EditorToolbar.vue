@@ -124,7 +124,7 @@ const emit = defineEmits<{
   unfoldAll: [];
   toggleSqlKeywordCase: [];
   saveSql: [tabId: string];
-  saveObjectSourceLocal: [tabId: string];
+  saveObjectSourceLocal: [tabId: string, replaceRoutine?: boolean];
   saveObjectSourceToLibrary: [tabId: string];
   saveRoutineToDatabase: [tabId: string];
   "change-encoding": [value: NonNullable<QueryTab["externalSqlEncoding"]>];
@@ -410,6 +410,10 @@ const explainAnalyzeTooltip = computed(() => {
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
 const canSavePrimary = computed(() => canSaveSql.value && !isReadOnlyObjectSourceDbSave.value && !objectSourceRefreshing.value);
 const canExportObjectSource = computed(() => isObjectSourceTab.value && !objectSourceRefreshing.value && hasSqlText.value);
+const showMysqlReplacement = computed(() => {
+  const source = props.activeTab.objectSource;
+  return props.activeConnection?.db_type === "mysql" && isEditableObjectSourceTab.value && !isReadOnlyObjectSourceDbSave.value && !source?.draft && (source?.objectType === "PROCEDURE" || source?.objectType === "FUNCTION");
+});
 const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
 watch([showSaveRoutineToDatabase, isObjectSourceTab], () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
@@ -954,7 +958,8 @@ defineExpose({
         v-if="isObjectSourceTab"
         :disabled="!canExportObjectSource"
         trigger-class="h-6 shrink-0 gap-1 px-2 text-xs text-sky-600 hover:bg-sky-500/10 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-200"
-        @save-local="emit('saveObjectSourceLocal', props.activeTab.id)"
+        :show-mysql-replacement="showMysqlReplacement"
+        @save-local="(replaceRoutine) => emit('saveObjectSourceLocal', props.activeTab.id, replaceRoutine)"
         @save-library="emit('saveObjectSourceToLibrary', props.activeTab.id)"
       />
       <Tooltip v-if="canRefreshObjectSource">

@@ -1260,6 +1260,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Поиск {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "Скрипт замены MySQL",
+    mysqlReplacementInvalidSource: "Укажите одно определение CREATE для текущей процедуры или функции MySQL.",
     openDefaultQuery: "Открыть запрос по умолчанию",
     saveToLibrary: "Сохранить в библиотеку SQL",
     saveToFile: "Сохранить локально",

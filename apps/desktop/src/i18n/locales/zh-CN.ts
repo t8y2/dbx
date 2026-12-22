@@ -1431,6 +1431,8 @@ export default withEnglishFallback({
     locateActiveTab: "在侧边栏中定位",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL 替换脚本",
+    mysqlReplacementInvalidSource: "请保留当前 MySQL 存储过程或函数的一条 CREATE 定义。",
     openDefaultQuery: "打开默认查询",
     saveToLibrary: "保存到 SQL 库",
     saveToFile: "保存到本地",

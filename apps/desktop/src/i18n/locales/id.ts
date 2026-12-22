@@ -782,6 +782,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Cari {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "Skrip penggantian MySQL",
+    mysqlReplacementInvalidSource: "Gunakan satu definisi CREATE untuk rutin MySQL saat ini.",
     openDefaultQuery: "Buka kueri default",
     saveToLibrary: "Simpan ke SQL Library",
     saveToFile: "Simpan Secara Lokal",

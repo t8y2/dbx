@@ -584,6 +584,8 @@ export default withEnglishFallback({
     searchInSelectedDatabase: "Axtar: {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL əvəzləmə skripti",
+    mysqlReplacementInvalidSource: "Cari MySQL rutini üçün yalnız bir CREATE tərifi daxil edin.",
     openDefaultQuery: "Standart sorğunu aç",
     saveToLibrary: "SQL kitabxanasında yadda saxla",
     saveToFile: "Yerli yaddaşda saxla",

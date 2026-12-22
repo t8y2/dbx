@@ -208,6 +208,7 @@ export function canSidebarTreeNodeShowExpander(
     hasActiveChildSearch?: boolean;
   },
 ): boolean {
+  if (node.type === "connection" && options?.databaseType === "mqtt") return false;
   const childCount = node.children?.length ?? 0;
   const childrenLoaded = Boolean(options?.childrenLoaded) && !node.isLoading && !options?.hasActiveChildSearch;
   // PostgreSQL-family custom types: only show the expander when the type has

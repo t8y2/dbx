@@ -564,6 +564,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     maxRows?: number,
     fullResult?: QueryResult,
     transposedMarkdown?: TransposedMarkdownExport,
+    destination: "clipboard" | "file" = "clipboard",
   ): Promise<ResolvedDataGridExtraction | null> {
     if (options.allowExtractor?.(extractor) === false) return null;
     const initialRequest = buildRequest(extractor, extractorOptions, fullResult, transposedMarkdown);
@@ -572,7 +573,8 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     const rowLimit = maxRows === undefined ? undefined : Math.min(initialRequest.rows.length, maxRows);
     const request = fullResult ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
     const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit, capturedMongoUpdateRows);
-    const result = mongoResult ?? (await api.extractDataGridSelection(request));
+    const extractionRequest = destination === "file" ? { ...request, destination: "file" as const } : request;
+    const result = mongoResult ?? (await api.extractDataGridSelection(extractionRequest));
     if (!result.text && !extractorAllowsEmptyOutput(extractor)) return null;
     return { initialRequest, request, result };
   }

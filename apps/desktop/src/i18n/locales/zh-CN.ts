@@ -13167,6 +13167,8 @@ export default withEnglishFallback({
     title: "导出数据库",
     options: "选项",
     includeStructure: "表结构 (DDL)",
+    structureOnly: "仅结构",
+    structureOnlyHint: "已将 {count} 张表设为“仅结构”。如需关闭表结构导出，请先取消这些标记。",
     includeCreateDatabase: "导出建库语句（CREATE DATABASE / USE）",
     dropTableIfExists: "导出前添加 DROP TABLE IF EXISTS",
     dropTableIfExistsWithoutObjects: "如果目标库有未包含在导出中的依赖视图，还原会停止并保留现有对象。",

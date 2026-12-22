@@ -10011,6 +10011,8 @@ export default withEnglishFallback({
     title: "Veritabanını Dışa Aktar",
     options: "Seçenekler",
     includeStructure: "Tablo yapısı (DDL)",
+    structureOnly: "Yalnızca yapı",
+    structureOnlyHint: "“Yalnızca yapı” olarak işaretlenen tablo sayısı: {count}. Yapı dışa aktarımını kapatmadan önce bu işaretleri kaldırın.",
     includeCreateDatabase: "Veritabanı kurulumunu dâhil et (CREATE DATABASE / USE)",
     dropTableIfExists: "DDL'den önce DROP TABLE IF EXISTS ekle",
     dropTableIfExistsWithoutObjects: "Hedefte dışa aktarıma dahil edilmemiş bir bağımlı görünüm varsa geri yükleme durur ve mevcut nesneler korunur.",

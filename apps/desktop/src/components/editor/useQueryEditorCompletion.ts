@@ -664,10 +664,15 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   function canInsertSqlServerExecParameters(editor: EditorViewType, from: number, to: number): boolean {
     const sql = sqlDocumentText(editor.state.doc);
     const statement = currentExecutableStatementRange(sql, from, "sqlserver");
-    // Retain any arguments already written, including positional arguments on a
-    // later line. Whitespace, comments and the statement terminator are allowed.
     if (!statement || to >= statement.to) return true;
-    return tokenizeSqlSemantic(sql.slice(to, statement.to), "sqlserver").every((token) => token.kind === "comment" || token.text === ";");
+    // SQL Server execution ranges can include the rest of a block or procedure
+    // body. Inspect the next token before deciding whether EXEC has arguments.
+    const tokens = tokenizeSqlSemantic(sql.slice(to, statement.to), "sqlserver").filter((token) => token.kind !== "comment");
+    const next = tokens[0];
+    if (!next || next.text === ";") return true;
+    if (next.kind !== "word") return false;
+    if (next.normalized === "with") return tokens[1]?.normalized === "recompile" || tokens[1]?.normalized === "result";
+    return /^(?:alter|begin|break|close|commit|continue|create|deallocate|declare|delete|drop|else|end|exec|execute|fetch|goto|if|insert|merge|open|print|raiserror|return|rollback|select|set|throw|truncate|update|use|waitfor|while)$/.test(next.normalized);
   }
 
   async function applySqlServerExecCompletion(editor: EditorViewType, completion: unknown, from: number, to: number, replaceTo: number, applyName: string, target: { connectionId: string; database: string; schema: string; routineName: string }): Promise<void> {

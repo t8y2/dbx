@@ -2111,7 +2111,7 @@ export function prepareSqlCompletionReplacement(sql: string, cursor: number, con
     items: items.map((item) => {
       let prepared = item;
       const apply = item.apply ?? item.label;
-      if (closingQuote && item.type === "column" && !(apply.startsWith(sql[from] ?? "") && apply.endsWith(closingQuote)) && (context.qualifier || !apply.includes("."))) {
+      if (closingQuote && (item.type === "column" || item.sqlServerExecProcedure) && !(apply.startsWith(sql[from] ?? "") && apply.endsWith(closingQuote)) && (context.qualifier || !apply.includes("."))) {
         const escaped = apply.replaceAll(closingQuote, closingQuote + closingQuote);
         prepared = { ...prepared, apply: `${sql[from]}${escaped}${closingQuote}` };
         // An explicitly typed quote takes precedence over generated batch quoting.
@@ -3784,7 +3784,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   }
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
   const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
-  const sqlServerExecName = options.databaseType === "sqlserver" && /\bexec(?:ute)?(?:\s+@[\p{ID_Start}_#][\p{ID_Continue}#$@]*\s*=)?$/iu.test(beforeToken);
+  const sqlServerExecName = options.databaseType === "sqlserver" && /(?:^|[\s;])exec(?:ute)?(?:\s+@[\p{ID_Start}_#][\p{ID_Continue}#$@]*\s*=)?$/iu.test(beforeToken);
   const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !sqlServerExecName;
   const activePrefixIsCte = cteDefs.some((cte) => normalizeIdentifierPart(cte.name) === normalizeIdentifierPart(prefix));
   if (exclusiveTableSuggestions && prefix && !activePrefixIsCte && referencedTables.length > 1) {
@@ -4138,6 +4138,13 @@ function detectCompletionContextKind(options: {
 }
 
 function parseTrailingIdentifierContext(input: string, databaseType?: DatabaseType): { start: number; prefix: string; prefixQuoted?: boolean; qualifier?: string; qualifierParts?: string[]; qualifierQuoted?: boolean[] } | null {
+  if (databaseType === "sqlserver" && input.includes("[") && !input.endsWith("]")) {
+    const tokens = tokenizeSqlSemantic(input, "sqlserver");
+    const tail = tokens[tokens.length - 1];
+    if (tail?.kind === "quoted_identifier" && tail.quote === "[" && tail.closed === false) {
+      return parseTrailingIdentifierContext(`${input}]`, databaseType);
+    }
+  }
   if ((databaseType === "oceanbase-oracle" || databaseType === "saphana") && input.includes('"')) {
     const tokens = tokenizeSqlSemantic(input, databaseType === "saphana" ? "generic" : "oracle");
     const tail = tokens[tokens.length - 1];

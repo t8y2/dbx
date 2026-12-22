@@ -614,14 +614,21 @@ const shellDialogBridge = typeof window !== "undefined" ? (window as unknown as 
   };
 }`,
     to: `export async function getAppSupportInfo(): Promise<AppSupportInfo> {
-  const appVersion = await getAppVersion();
   // 桌面外壳：报告真实运行环境（壳在页面加载前注入 window.__DBX_SHELL_INFO__）
   const shellInfoOverride = (globalThis as unknown as {
-    __DBX_SHELL_INFO__?: { runtime?: string; osName?: string; osVersion?: string; arch?: string; build?: string };
+    __DBX_SHELL_INFO__?: { runtime?: string; osName?: string; osVersion?: string; arch?: string; build?: string; kylin?: AppSupportInfo["kylin"] };
   }).__DBX_SHELL_INFO__;
+  const appVersion = shellInfoOverride?.build || await getAppVersion();
   if (shellInfoOverride) {
+    const kylin = shellInfoOverride.kylin;
+    // A busy update worker or an older shell must not prevent copying support info.
+    const packages = kylin && debUpdate ? await Promise.race([
+      debUpdate<string[]>("packageVersions").catch(() => []),
+      new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 1500)),
+    ]) : [];
     return {
-      appVersion: shellInfoOverride.build || appVersion,
+      kylin: kylin ? { ...kylin, packages } : undefined,
+      appVersion,
       runtime: "desktop",
       osName: shellInfoOverride.osName || "Linux",
       osVersion: shellInfoOverride.osVersion ?? null,

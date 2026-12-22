@@ -141,6 +141,10 @@ function oracleInvalidIdentifierRange(sql: string, message: string, position: nu
 export type SqlErrorMessagePosition = { kind: "location"; location: SqlErrorLocation } | { kind: "offset"; offset: number };
 
 const ORACLE_AGENT_POSITION_PATTERN = /\berror\s+occur(?:red)?\s+at\s+position\s*:\s*(\d+)\b/i;
+// PostgreSQL-compatible servers, including KingbaseES, report a 1-based
+// character cursor as `Position: N` in the diagnostic fields. JDBC/native
+// adapters may expose that field as message text instead of a typed envelope.
+const SQL_POSITION_FIELD_PATTERN = /(?:^|[\r\n])\s*(?:position|位置)\s*:\s*(\d+)\b/im;
 
 /**
  * Parse the position carried by a driver error message.
@@ -155,10 +159,18 @@ export function sqlErrorMessagePosition(message: string): SqlErrorMessagePositio
 
   // Oracle Agent reports a zero-based absolute offset into the statement text.
   const positionMatch = ORACLE_AGENT_POSITION_PATTERN.exec(message);
-  if (!positionMatch?.[1]) return null;
-  const offset = Number.parseInt(positionMatch[1], 10);
-  if (!Number.isSafeInteger(offset) || offset < 0) return null;
-  return { kind: "offset", offset };
+  if (positionMatch?.[1]) {
+    const offset = Number.parseInt(positionMatch[1], 10);
+    if (Number.isSafeInteger(offset) && offset >= 0) return { kind: "offset", offset };
+  }
+
+  // PostgreSQL's Position field is a 1-based character cursor. Convert it to
+  // the zero-based scalar offset used by the editor diagnostics.
+  const sqlPositionMatch = SQL_POSITION_FIELD_PATTERN.exec(message);
+  if (!sqlPositionMatch?.[1]) return null;
+  const cursor = Number.parseInt(sqlPositionMatch[1], 10);
+  if (!Number.isSafeInteger(cursor) || cursor < 1) return null;
+  return { kind: "offset", offset: cursor - 1 };
 }
 
 function oracleMissingObjectRange(sql: string, offset: number): SqlErrorRange | null {

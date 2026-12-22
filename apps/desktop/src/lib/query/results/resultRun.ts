@@ -50,12 +50,21 @@ export function clearResultRunPayload(run: QueryResultRun, options: { evicted?: 
 // the row snapshot, including an explicit unpin (undefined).
 export function withCurrentRunMetadata(cached: QueryResultRun, current: QueryResultRun | undefined): QueryResultRun {
   if (!current) return cached;
-  return { ...cached, title: current.title, customTitle: current.customTitle, pinned: current.pinned };
+  // An in-flight count can complete after eviction. Only the same live
+  // page can supersede the count recorded alongside the cached rows.
+  const samePage = current.resultViewGeneration && current.resultViewGeneration === cached.resultViewGeneration && current.resultCountSql === cached.resultCountSql;
+  return { ...cached, title: current.title, customTitle: current.customTitle, pinned: current.pinned, ...(samePage && current.resultTotalRowCountLoading !== undefined ? { resultTotalRowCount: current.resultTotalRowCount, resultTotalRowCountLoading: current.resultTotalRowCountLoading } : {}) };
 }
 
 export function mergeCachedRunMetadata(tab: QueryTab, runs: QueryResultRun[]): QueryResultRun[] {
-  const current = new Map(tab.resultRuns?.map((run) => [run.id, run]));
-  return runs.map((run) => withCurrentRunMetadata(run, current.get(run.id)));
+  // A whole-tab snapshot can outlive a closed sibling. When available,
+  // the open tab owns membership, display order and edits.
+  if (!tab.resultRuns) return runs;
+  const cached = new Map(runs.map((run) => [run.id, run]));
+  return tab.resultRuns.flatMap((run) => {
+    const snapshot = cached.get(run.id);
+    return snapshot ? [withCurrentRunMetadata(snapshot, run)] : [];
+  });
 }
 
 export function nextResultRunSequence(tab: QueryTab): number {

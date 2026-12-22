@@ -5,6 +5,7 @@ import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStor
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
 import { collapseSubtreeDescendants } from "../../apps/desktop/src/lib/sidebar/sidebarTreeCollapse.ts";
 import { canSidebarTreeNodeShowExpander } from "../../apps/desktop/src/lib/sidebar/sidebarTreeItemLayout.ts";
+import { objectSourceTargetForTreeNode, treeNodeRowAction } from "../../apps/desktop/src/lib/sidebar/treeNodeClick.ts";
 import type { ConnectionConfig, TreeNode } from "../../apps/desktop/src/types/database.ts";
 
 function installMemoryStorage() {
@@ -393,6 +394,52 @@ test("re-expanding a collapsed table after refreshTreeNode clears cached childre
     await store.loadColumns("conn-mysql", "app", "users", undefined, columnsAfterRefresh.id);
     assert.equal(columnsAfterRefresh.children?.length, 2);
     assert.equal(columnsAfterRefresh.objectCount, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("SunDB shows sequences after upgrading a cached schema and loads their comments and source targets (#17646)", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const scope = { connectionId: "sun", database: "db", schema: "APP" };
+  const schema: TreeNode = { ...scope, id: "sun:db:APP", label: "APP", type: "schema", isExpanded: false, children: [] };
+  const requests: URLSearchParams[] = [];
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.searchParams.get("cache_key") === "sun:db:APP:objects-grouped-v9") {
+      const children = ["tables", "views", "procedures", "functions"].map((kind) => ({ ...scope, id: schema.id + ":__" + kind, type: "group-" + kind, label: kind, children: [] }));
+      return jsonResponse({ version: 3, cachedAt: new Date().toISOString(), children });
+    }
+    if (url.pathname === "/api/schema/objects") {
+      requests.push(url.searchParams);
+      return jsonResponse([{ name: "S_ORDER", object_type: "SEQUENCE", comment: "Order numbers" }]);
+    }
+    return jsonResponse(null);
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    useSettingsStore().editorSettings.sidebarObjectDisplay = "grouped";
+    const store = useConnectionStore();
+    store.addEphemeralConnection({ id: "sun", name: "SunDB", db_type: "sundb", host: "localhost", port: 22581, username: "APP", password: "", database: "db" });
+    store.treeNodes.push({ id: "sun", label: "SunDB", type: "connection", connectionId: "sun", isExpanded: true, children: [schema] });
+    await store.loadTables("sun", "db", "APP");
+    assert.deepEqual(
+      schema.children!.map((node) => node.type),
+      ["group-tables", "group-views", "group-procedures", "group-functions", "group-sequences"],
+    );
+    const group = schema.children!.find((node) => node.type === "group-sequences")!;
+    await store.loadObjectGroupChildren(group);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].get("object_types"), "SEQUENCE");
+    assert.equal(requests[0].get("schema"), "APP");
+    assert.equal(group.objectCount, 1);
+    const child = group.children![0];
+    assert.equal(child.comment, "Order numbers");
+    assert.equal(treeNodeRowAction(child.type, false, "single", "sundb"), "open-source");
+    assert.deepEqual(objectSourceTargetForTreeNode(child), { name: "S_ORDER", schema: "APP", objectType: "SEQUENCE", signature: undefined });
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

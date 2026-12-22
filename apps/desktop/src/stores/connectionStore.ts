@@ -5921,9 +5921,9 @@ export const useConnectionStore = defineStore("connection", () => {
           if (useCachedChildren(node, options, load)) return;
           const config = getConfig(connectionId);
           const showSystemSchemas = config?.show_system_schemas === true;
-          // schemas-v5 invalidates cached children created before the public
-          // synonym scope was placed after all real schemas.
-          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" ? "schemas-v5" : "schemas-v3");
+          // Invalidate children cached before Xugu's public synonym ordering
+          // or before Kingbase schema nodes included comments.
+          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" || config?.db_type === "kingbase" ? "schemas-v5" : "schemas-v3");
           const cacheKey = schemaCacheKey(connectionId, database, cacheVersion, showSystemSchemas ? "show-system" : "hide-system");
           if (!options?.force) {
             const cached = await loadPersistedTreeChildren(node, cacheKey, load);

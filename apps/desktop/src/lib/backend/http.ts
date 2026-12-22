@@ -1380,8 +1380,7 @@ export async function listSchemas(connectionId: string, database: string, applyV
 }
 
 export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
-  const schemas = await listSchemas(connectionId, database);
-  return schemas.map((name) => ({ name, comment: null }));
+  return get(`/api/schema/schema-infos?${qs({ connection_id: connectionId, database })}`);
 }
 
 export async function listTables(

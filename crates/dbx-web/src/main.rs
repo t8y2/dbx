@@ -865,6 +865,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/column-metadata", get(routes::schema::get_sqlserver_column_metadata))
         .route("/schema/mysql/auto-increment", get(routes::schema::get_mysql_table_auto_increment))
         .route("/schema/schemas", get(routes::schema::list_schemas))
+        .route("/schema/schema-infos", get(routes::schema::list_schema_infos))
         .route("/schema/tables", get(routes::schema::list_tables))
         .route("/schema/table-children", get(routes::schema::list_table_children))
         .route("/schema/table-comment", get(routes::schema::get_table_comment))

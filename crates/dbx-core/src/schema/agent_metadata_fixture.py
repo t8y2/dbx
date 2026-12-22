@@ -53,6 +53,10 @@ def handle(request):
             error = rpc_error(category)
         else:
             result = [{'name': sessions[session].get('sessionRole', 'workload')}]
+    elif method == 'list_schemas':
+        result = ['Sales', 'sales', 'empty', 'blank', 'plain']
+        if params.get('show_system_schemas'):
+            result.append('sys_catalog')
     elif method == 'list_objects':
         failure = root / 'objects-error'
         if failure.exists():
@@ -123,7 +127,20 @@ def handle(request):
                     if not failed.exists():
                         failed.write_text(session)
                     mode = 'connection' if failed.read_text() == session else 'success'
-                if 'ALL_TAB_COMMENTS' in params['sql'] and (root / 'comments.json').exists():
+                if '_namespace' in params['sql'] and (root / 'schema-comments').exists():
+                    catalog = (root / 'schema-comments').read_text()
+                    if catalog == 'pg' and 'sys_catalog.sys_namespace' in params['sql']:
+                        # KingbaseES V9 in PG mode can expose an empty sys catalog join.
+                        result = {'columns': ['nspname', 'description'], 'rows': [],
+                                  'affected_rows': 0, 'execution_time_ms': 0}
+                    elif catalog + '_catalog.' + catalog + '_namespace' not in params['sql']:
+                        error = rpc_error('sql')
+                    else:
+                        result = {'columns': ['nspname', 'description'],
+                                  'rows': [['outside', 'hidden'], ['sales', None], ['blank', '  '],
+                                           ['Sales', '销售数据'], ['empty', '']],
+                                  'affected_rows': 0, 'execution_time_ms': 0}
+                elif 'ALL_TAB_COMMENTS' in params['sql'] and (root / 'comments.json').exists():
                     result = {'columns': ['TABLE_NAME', 'COMMENTS'], 'rows': json.loads((root / 'comments.json').read_text()),
                               'affected_rows': 0, 'execution_time_ms': 0}
                 elif mode in ('sql', 'timeout', 'connection'):

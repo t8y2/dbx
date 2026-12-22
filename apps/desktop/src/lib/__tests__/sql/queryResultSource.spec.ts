@@ -58,6 +58,11 @@ describe("queryResultSourceLabel", () => {
     expect(queryResultSourceLabel("DELETE FROM users WHERE id = 1 RETURNING id", { database: "app", databaseType: "postgres" })).toBe("app.users");
   });
 
+  it("ignores a table reference in a nested SQL Server comment when naming the result", () => {
+    const sql = "SELECT * FROM dbo.actual_table\n/* outer\n /* inner */\n SELECT id FROM dbo.other_table\n*/\nORDER BY id";
+    expect(queryResultSourceLabel(sql, { databaseType: "sqlserver" })).toBe("dbo.actual_table");
+  });
+
   it("ignores non-physical outer sources", () => {
     expect(queryResultSourceLabel("WITH recent AS (SELECT * FROM orders) SELECT * FROM recent", { database: "app", databaseType: "postgres" })).toBeUndefined();
     expect(queryResultSourceLabel("SELECT * FROM (SELECT * FROM users) nested", { database: "app", databaseType: "mysql" })).toBeUndefined();

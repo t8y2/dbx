@@ -79,6 +79,20 @@ describe("row count ownership", () => {
     expect(await store.countTabResultRows(id)).toBe(43);
     expect(api.executeQuery).toHaveBeenCalledTimes(2);
   });
+  it("shares the count on the SELECT database after a leading SQL Server USE", async () => {
+    const { store, id, tab, count } = setup();
+    useConnectionStore().connections[0]!.db_type = "sqlserver";
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...rows(), columns: ["Message"], rows: [["Changed database context"]], server_message: true }, rows(1, 2)]);
+    await store.executeTabSql(id, "USE other\n" + sql);
+    expect(tab.result?.sourceExecutionTarget?.database).toBe("other");
+    expect(tab.results?.[0]?.batchExecutionTarget?.database).toBe("db");
+    expect(vi.mocked(api.executeQuery).mock.calls[0]?.[1]).toBe("other");
+    const manual = store.countTabResultRows(id);
+    count.resolve(rows(42));
+    expect(await manual).toBe(42);
+    expect(api.executeQuery).toHaveBeenCalledOnce();
+    expect(tab.resultTotalRowCount).toBe(42);
+  });
   it("reuses one count across compatible full pages", async () => {
     const { store, id, tab, count } = setup();
     await store.executeTabSql(id, sql);

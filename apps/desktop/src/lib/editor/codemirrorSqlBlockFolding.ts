@@ -380,15 +380,77 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
   return byOpenerLine;
 }
 
+const IF_STATEMENT_BOUNDARIES = new Set(["BEGIN", "THEN", "ELSE", "DO", "LOOP"]);
+const ifPairsCache = new WeakMap<Tree, Array<{ opener: FoldRange; closer: FoldRange }>>();
+
+function sqlSiblingSkippingComments(node: SyntaxNode, direction: "prevSibling" | "nextSibling"): SyntaxNode | null {
+  let sibling = node[direction];
+  while (sibling?.name === "LineComment" || sibling?.name === "BlockComment") sibling = sibling[direction];
+  return sibling;
+}
+
+function isProceduralIfOpener(state: EditorState, node: SyntaxNode): boolean {
+  if (node.parent?.name !== "Statement") return false;
+  const previous = sqlSiblingSkippingComments(node, "prevSibling");
+  if (previous && previous.name !== ";" && !(previous.name === "Keyword" && IF_STATEMENT_BOUNDARIES.has(state.sliceDoc(previous.from, previous.to).toUpperCase()))) return false;
+
+  // A scalar IF(...) can appear directly after a CASE expression's THEN.
+  // Require a THEN belonging to this IF, skipping parenthesized expressions
+  // and any CASE expressions within the IF condition.
+  let caseDepth = 0;
+  for (let sibling = node.nextSibling; sibling; sibling = sibling.nextSibling) {
+    if (sibling.name === ";") return false;
+    if (sibling.name !== "Keyword") continue;
+    const word = state.sliceDoc(sibling.from, sibling.to).toUpperCase();
+    if (word === "CASE") caseDepth++;
+    else if (word === "END" && caseDepth > 0) caseDepth--;
+    else if (caseDepth === 0 && word === "THEN") return true;
+    else if (caseDepth === 0 && (word === "END" || word === "ELSE" || word === "ELSEIF" || word === "ELSIF")) return false;
+  }
+  return false;
+}
+
+function closeIfKeyword(state: EditorState, node: SyntaxNode): SyntaxNode | undefined {
+  const suffix = sqlSiblingSkippingComments(node, "nextSibling");
+  return suffix?.name === "Keyword" && /^IF$/i.test(state.sliceDoc(suffix.from, suffix.to)) && endsStatement(state, suffix) ? suffix : undefined;
+}
+
+function sqlIfPairs(state: EditorState, tree: Tree) {
+  const cached = ifPairsCache.get(tree);
+  if (cached) return cached;
+
+  const pairs: Array<{ opener: FoldRange; closer: FoldRange }> = [];
+  const openers: SyntaxNode[] = [];
+  tree.iterate({
+    enter(node) {
+      if (node.name !== "Keyword") return;
+      const word = state.sliceDoc(node.from, node.to).toUpperCase();
+      if (word === "IF" && isProceduralIfOpener(state, node.node)) openers.push(node.node);
+      if (word !== "END") return;
+      const suffix = closeIfKeyword(state, node.node);
+      if (!suffix) return;
+      const opener = openers.pop();
+      if (opener) pairs.push({ opener: { from: opener.from, to: opener.to }, closer: { from: node.from, to: suffix.to } });
+    },
+  });
+  ifPairsCache.set(tree, pairs);
+  return pairs;
+}
+
 const matchingBlockKeyword = Decoration.mark({ class: "cm-matchingBracket" });
 
 function beginEndDecorations(state: EditorState): DecorationSet {
   const selection = state.selection.main;
-  if (!selection.empty) return Decoration.none;
   const tree = syntaxTree(state);
   for (const side of [-1, 1] as const) {
     const token = tree.resolveInner(selection.head, side);
-    if (token.name !== "Keyword" || !/^(BEGIN|END)$/i.test(state.sliceDoc(token.from, token.to))) continue;
+    if (token.name !== "Keyword") continue;
+    const word = state.sliceDoc(token.from, token.to).toUpperCase();
+    if (word === "IF" || (word === "END" && closeIfKeyword(state, token))) {
+      const ifPair = sqlIfPairs(state, tree).find(({ opener, closer }) => [opener, closer].some((range) => selection.from >= range.from && selection.to <= range.to && token.from >= range.from && token.to <= range.to));
+      if (ifPair) return Decoration.set([matchingBlockKeyword.range(ifPair.opener.from, ifPair.opener.to), matchingBlockKeyword.range(ifPair.closer.from, ifPair.closer.to)]);
+    }
+    if (!selection.empty || (word !== "BEGIN" && word !== "END")) continue;
     const pair = sqlBlockPairs(state, tree).find(({ opener, closer }) => (opener.from === token.from || closer.from === token.from) && state.sliceDoc(opener.from, opener.to).toUpperCase() === "BEGIN");
     if (pair) return Decoration.set([matchingBlockKeyword.range(pair.opener.from, pair.opener.to), matchingBlockKeyword.range(pair.closer.from, pair.closer.to)]);
   }

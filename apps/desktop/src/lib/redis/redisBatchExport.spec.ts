@@ -24,8 +24,10 @@ function fakeApi(values: Record<string, RedisValue | Error>, overrides: Partial<
       }),
     ),
     getValue: vi.fn(async (keyRaw: string) => {
-      const value = values[atob(keyRaw)];
-      if (!value) throw new Error("Redis key does not exist");
+      const name = atob(keyRaw);
+      const value = values[name];
+      // The backend answers a missing key with TYPE "none" instead of an error.
+      if (!value) return { key_display: name, key_raw: keyRaw, ttl: -2, redis_type: "none", data: { kind: "unknown", redis_type: "none" } };
       if (value instanceof Error) throw value;
       return value;
     }),
@@ -123,6 +125,13 @@ describe("collectRedisBatchExport", () => {
     const api = fakeApi({ huge: preview });
     await expect(collectRedisBatchExport(api, { connection: "c", db: 0, scope: "selected", format: "json", keys: [key("huge")] }, { maxBytes: 1000 })).rejects.toBeInstanceOf(RedisBatchExportLimitError);
     expect(api.getRawValue).not.toHaveBeenCalled();
+  });
+
+  it("checks the size of a truncated string after download when the preview had no size", async () => {
+    const preview: RedisValue = { key_display: "bits", key_raw: btoa("bits"), ttl: -1, redis_type: "bitmap", data: { kind: "bitmap", content: blob("x"), truncated: true } };
+    const api = fakeApi({ bits: preview }, { getRawValue: vi.fn(async () => blob("x".repeat(2000))) });
+    await expect(collectRedisBatchExport(api, { connection: "c", db: 0, scope: "selected", format: "json", keys: [key("bits")] }, { maxBytes: 1000 })).rejects.toMatchObject({ limit: "bytes" });
+    expect(api.getRawValue).toHaveBeenCalledTimes(1);
   });
 
   it("aborts between keys", async () => {

@@ -198,12 +198,20 @@ function expectedItemCount(value: RedisValue): number | undefined {
   return data.kind === "hash" || data.kind === "list" || data.kind === "set" || data.kind === "zset" || data.kind === "stream" ? data.total : undefined;
 }
 
+function blobByteLength(blob: RedisBlob): number {
+  const encoded = blob.raw_base64;
+  const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+  return Math.floor((encoded.length * 3) / 4) - padding;
+}
+
 /** Large strings and bitmaps arrive as a bounded preview; the export needs every byte. */
 async function withFullContent(value: RedisValue, api: RedisBatchExportApi, bytesLeft: number, maxBytes: number): Promise<RedisValue> {
   const data = value.data;
   if ((data.kind !== "string" && data.kind !== "bitmap") || !data.truncated) return value;
-  if ((data.total_bytes ?? 0) > bytesLeft) throw new RedisBatchExportLimitError("bytes", maxBytes);
+  // Without a known size (kvrocks bitmaps, a denied STRLEN) the check has to wait for the bytes.
+  if (data.total_bytes !== undefined && data.total_bytes > bytesLeft) throw new RedisBatchExportLimitError("bytes", maxBytes);
   const content = await api.getRawValue(value.key_raw);
+  if (blobByteLength(content) > bytesLeft) throw new RedisBatchExportLimitError("bytes", maxBytes);
   return { ...value, data: { ...data, content, truncated: false } };
 }
 
@@ -233,6 +241,11 @@ export async function collectRedisBatchExport(api: RedisBatchExportApi, request:
     try {
       const preview = await api.getValue(key.key_raw);
       throwIfAborted(options.signal);
+      // A key that expired or was deleted after it was listed reads back as TYPE "none", not as an error.
+      if (isMissingType(preview.redis_type)) {
+        skipped.push({ key: key.key_display, key_raw: key.key_raw, reason: "deleted" });
+        continue;
+      }
       const previewTotal = expectedItemCount(preview);
       value = await withFullContent(preview, api, maxBytes - bytes, maxBytes);
       value = await fetchFullRedisValue(

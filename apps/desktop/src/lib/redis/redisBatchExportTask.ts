@@ -99,7 +99,9 @@ export function startRedisBatchExport(input: RedisBatchExportTaskInput): boolean
       tracker.updateRedisKeyExportTask(id, { redisExportPhase: "packing", currentObject: undefined });
       const archive = await zipRedisBatchExport(files);
       if (controller.signal.aborted) throw new DOMException("Redis export cancelled", "AbortError");
-      tracker.updateRedisKeyExportTask(id, { redisExportPhase: "saving" });
+      // Writing the file can't be interrupted, so the task stops offering a cancel it couldn't honor.
+      tracker.unregisterTaskCancelHandler(id);
+      tracker.updateRedisKeyExportTask(id, { redisExportPhase: "saving", canCancel: false });
       await writeArchive(input.outputPath, archive);
       tracker.updateRedisKeyExportTask(id, {
         status: "Done",

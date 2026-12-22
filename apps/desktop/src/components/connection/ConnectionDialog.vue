@@ -167,7 +167,7 @@ import { loadConnectionPickerFavorites, saveConnectionPickerFavorites, toggleCon
 import { buildRocketMqConfig, hydrateRocketMqConfig, isRocketMqConfigValid, rocketMqConnectionTarget } from "@/lib/connection/rocketmqConfig";
 import { normalizeRabbitmqAddresses, parseRabbitmqAddress } from "@/lib/connection/rabbitmqAddresses";
 import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pluginFieldIsVisible } from "@/lib/plugins/pluginFieldConditions";
-import { detectMqUiAuthKind, isMqAuthKindAllowedForSystem, type MqUiAuthKind } from "@/lib/connection/mqAuth";
+import { buildRabbitMqManagementAuth, detectMqUiAuthKind, isMqAuthKindAllowedForSystem, rabbitMqTestResults, type MqUiAuthKind } from "@/lib/connection/mqAuth";
 import { driverInstallProgressChannel, driverInstallProgressPercent, isDriverInstallProgressForOperation, requestAgentInstallCancellation, resolveAgentInstallOutcome, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
 import { requiresSqlServerLegacyCompatibilityComponent, setSqlServerLegacyCompatibilityConfig, sqlServerUsesLegacyCompatibility, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import {
@@ -369,7 +369,7 @@ type LegacyTransportFields = {
 };
 type LegacyConnectionConfig = ConnectionConfig & LegacyTransportFields;
 type ConnectionForm = Omit<ConnectionConfig, "id">;
-type ConnectionTestState = ConnectionTestResult & { ok: boolean; scope?: "connection" | "ssh" };
+type ConnectionTestState = ConnectionTestResult & { ok: boolean; scope?: "connection" | "ssh"; rabbitmqEndpoints?: ReturnType<typeof rabbitMqTestResults> };
 type PluginActionStatus = { ok: boolean; message: string };
 type SaveConnectionOptions = { connectAfterSave?: boolean; closeOnSuccess?: boolean };
 
@@ -995,6 +995,12 @@ const showConnectionUrlCopyConfirm = ref(false);
 const meilisearchHostInput = ref("");
 const appliedMeilisearchHostInput = ref("");
 const oracleTnsAdminPath = ref("");
+const oracleMode = computed(() => {
+  const mode = form.value.oracle_connection_type;
+  if (mode === "tns") return "tns";
+  if (mode === "sid" || mode === "descriptor_sid") return "sid";
+  return "service_name";
+});
 /** 每次进入 OCI 模式只提醒一次 Instant Client 目录，避免反复点“测试”时刷屏。 */
 const oracleOciClientPathReminded = ref(false);
 const oceanbaseSubMode = ref<"mysql" | "oracle">("mysql");
@@ -1116,6 +1122,9 @@ const rocketMqFormFields = () => ({
 });
 const mqRabbitmqAddresses = ref("127.0.0.1:5672");
 const mqRabbitmqVirtualHost = ref("/");
+const mqRabbitmqSeparateManagement = ref(false);
+const mqRabbitmqManagementUsername = ref("");
+const mqRabbitmqManagementPassword = ref("");
 const mqKafkaBootstrapServers = ref("127.0.0.1:9092");
 const mqKafkaUseBootstrapForBrokers = ref(false);
 const mqKafkaZooKeeperServers = ref("");
@@ -1525,6 +1534,10 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqRocketmqManagementEnabled.value = rocketmq.managementEnabled;
   mqRabbitmqAddresses.value = mqExtraString(extra, "addresses") || "127.0.0.1:5672";
   mqRabbitmqVirtualHost.value = mqExtraString(extra, "virtualHost") || "/";
+  const managementAuth = systemKind === "rabbitmq" ? config?.managementAuth : undefined;
+  mqRabbitmqSeparateManagement.value = !!managementAuth;
+  mqRabbitmqManagementUsername.value = managementAuth?.username ?? "";
+  mqRabbitmqManagementPassword.value = managementAuth?.password ?? "";
   mqKafkaSecurityProtocol.value = mqExtraString(extra, "securityProtocol") || MQ_KAFKA_SECURITY_PROTOCOL_AUTO;
   mqKafkaSaslMechanism.value = mqExtraString(extra, "saslMechanism") || "PLAIN";
   mqKafkaKerberosPrincipal.value = parseJaasStringProperty(jaasConfig, "principal");
@@ -2351,6 +2364,7 @@ function buildMqAdminConfig(): MqAdminConfig {
       systemKind: "rabbitmq",
       adminUrl: mqAdminUrl.value.trim(),
       auth: buildMqAuth(),
+      managementAuth: buildRabbitMqManagementAuth(mqRabbitmqSeparateManagement.value, mqRabbitmqManagementUsername.value, mqRabbitmqManagementPassword.value, t("connection.mqRabbitmqManagementRequired")),
       tlsSkipVerify: mqTlsSkipVerify.value || undefined,
       extra,
     };
@@ -2784,7 +2798,7 @@ function applySavedDatabaseInfo(config: ConnectionConfig) {
 }
 
 function applySuccessfulConnectionTest(result: ConnectionTestResult, config: ConnectionConfig, sourceName: string) {
-  testResult.value = { ok: true, ...result };
+  testResult.value = { ok: true, ...result, rabbitmqEndpoints: rabbitMqTestResults(config.external_config as MqAdminConfig | undefined) };
   testedConfigFingerprint.value = connectionConfigFingerprint(config, sourceName);
   testedConfigId.value = config.id;
   testedGeneratedName.value = config.name;
@@ -3776,6 +3790,11 @@ function switchH2ConnectionMode(mode: H2ConnectionMode) {
   resetTestState();
 }
 
+function switchDuckDbEngine(profile: "duckdb" | "duckdb-2") {
+  form.value.driver_profile = profile;
+  resetTestState();
+}
+
 function switchEtcdApiVersion(profile: "etcd" | "etcd-v2") {
   form.value.driver_profile = profile;
   resetTestState();
@@ -4208,6 +4227,7 @@ const filePathPlaceholder = computed(() => {
   return "/path/to/database.db or :memory:";
 });
 const supportsMemoryDatabasePath = computed(() => form.value.db_type === "sqlite" || form.value.db_type === "duckdb");
+const duckdbUsesPreviewEngine = computed(() => form.value.db_type === "duckdb" && form.value.driver_profile === "duckdb-2");
 const sqliteExtensionPaths = computed({
   get: () => sqliteExtensionPathsFromParams(form.value.url_params),
   set: (value: string) => {
@@ -5036,7 +5056,7 @@ async function testConnection() {
       configTab.value = "advanced";
     }
     clearTestedConnectionInfo();
-    testResult.value = { ok: false, message };
+    testResult.value = { ok: false, message, rabbitmqEndpoints: rabbitMqTestResults(config?.external_config as MqAdminConfig | undefined, initialRawMessage) };
     showConnectionError(message);
   } finally {
     if (runId === testRunId) {
@@ -8608,6 +8628,18 @@ function openExternalUrl(url: string) {
                         </p>
                       </div>
                     </div>
+                    <div v-if="form.db_type === 'duckdb'" class="grid grid-cols-4 items-start gap-4">
+                      <Label :class="connectionLabelTopClass">{{ t("connection.duckdbEngine") }}</Label>
+                      <div class="col-span-3 space-y-1.5">
+                        <div class="flex flex-wrap gap-2">
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'outline' : 'default'" @click="switchDuckDbEngine('duckdb')">DuckDB 1.5.5</Button>
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'default' : 'outline'" @click="switchDuckDbEngine('duckdb-2')">DuckDB 2.0.1</Button>
+                        </div>
+                        <p v-if="duckdbUsesPreviewEngine" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400">
+                          {{ t("connection.duckdbEnginePreviewHint") }}
+                        </p>
+                      </div>
+                    </div>
                     <div v-if="form.db_type === 'sqlite' && sqliteUsesSsh" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelTopClass">{{ t("connection.sqliteWorkerPlacement") }}</Label>
                       <div class="col-span-3 space-y-2">
@@ -8788,8 +8820,22 @@ function openExternalUrl(url: string) {
                           <p class="text-xs text-muted-foreground">
                             {{ t("connection.mqRabbitmqAdminUrlHint") }}
                           </p>
+                          <label class="flex items-center gap-2 pt-1 text-sm">
+                            <input v-model="mqRabbitmqSeparateManagement" type="checkbox" />
+                            {{ t("connection.mqRabbitmqSeparateManagement") }}
+                          </label>
                         </div>
                       </div>
+                      <template v-if="mqRabbitmqSeparateManagement">
+                        <div class="grid grid-cols-4 items-center gap-4">
+                          <Label for="rabbitmq-management-username" :class="connectionLabelClass">{{ t("connection.mqRabbitmqManagementUsername") }}</Label>
+                          <Input id="rabbitmq-management-username" v-model="mqRabbitmqManagementUsername" class="col-span-3" autocomplete="off" />
+                        </div>
+                        <div class="grid grid-cols-4 items-center gap-4">
+                          <Label for="rabbitmq-management-password" :class="connectionLabelClass">{{ t("connection.mqRabbitmqManagementPassword") }}</Label>
+                          <PasswordInput id="rabbitmq-management-password" v-model="mqRabbitmqManagementPassword" class="col-span-3" />
+                        </div>
+                      </template>
                     </template>
                     <template v-else>
                       <div class="grid grid-cols-4 items-center gap-4">
@@ -8798,7 +8844,7 @@ function openExternalUrl(url: string) {
                       </div>
                     </template>
                     <div class="grid grid-cols-4 items-center gap-4">
-                      <Label :class="connectionLabelClass">{{ t("connection.mqAuth") }}</Label>
+                      <Label :class="connectionLabelClass">{{ mqSystemKind === "rabbitmq" && mqRabbitmqSeparateManagement ? "AMQP " : "" }}{{ t("connection.mqAuth") }}</Label>
                       <div class="col-span-3 flex flex-wrap gap-2">
                         <Button size="sm" :variant="mqAuthKind === 'none' ? 'default' : 'outline'" @click="mqAuthKind = 'none'">{{ t("connection.mqAuthNone") }}</Button>
                         <Button v-if="mqSystemKind === 'pulsar'" size="sm" :variant="mqAuthKind === 'token' ? 'default' : 'outline'" @click="mqAuthKind = 'token'">{{ t("connection.mqAuthToken") }}</Button>
@@ -10499,8 +10545,8 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'service_name' || !form.oracle_connection_type ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'service_name' || !form.oracle_connection_type"
+                          :class="oracleMode === 'service_name' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'service_name'"
                           @click="form.oracle_connection_type = 'service_name'"
                         >
                           {{ t("connection.serviceNameOnly") }}
@@ -10508,8 +10554,8 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'sid' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'sid'"
+                          :class="oracleMode === 'sid' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'sid'"
                           @click="form.oracle_connection_type = 'sid'"
                         >
                           SID
@@ -12053,7 +12099,10 @@ function openExternalUrl(url: string) {
               </span>
             </template>
             <template v-else-if="testResult">
-              <span class="block min-w-0 flex-1 basis-0 truncate text-xs" :class="testResult.ok ? 'text-green-600' : 'text-red-600'" :title="testResultMessage" role="status" aria-live="polite">
+              <div v-if="testResult.rabbitmqEndpoints" class="grid min-w-0 text-xs" role="status" aria-live="polite" :title="testResultMessage">
+                <span v-for="endpoint in testResult.rabbitmqEndpoints" :key="endpoint.name" class="truncate" :class="endpoint.ok ? 'text-green-600' : 'text-red-600'"> {{ endpoint.name }} · {{ t(endpoint.ok ? "connection.testSuccess" : "connection.connectFailedTitle") }} </span>
+              </div>
+              <span v-else class="block min-w-0 flex-1 basis-0 truncate text-xs" :class="testResult.ok ? 'text-green-600' : 'text-red-600'" :title="testResultMessage" role="status" aria-live="polite">
                 {{ testResultMessage }}
               </span>
               <Button v-if="!testResult.ok" variant="ghost" size="icon-xs" class="h-5 w-5 shrink-0" :title="testResultCopied ? t('grid.copied') : t('connection.copyTestResult')" :aria-label="testResultCopied ? t('grid.copied') : t('connection.copyTestResult')" @click="copyTestResult">

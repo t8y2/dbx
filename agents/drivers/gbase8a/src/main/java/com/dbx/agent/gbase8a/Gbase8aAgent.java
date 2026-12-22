@@ -1,7 +1,11 @@
 package com.dbx.agent.gbase8a;
 
 import com.dbx.agent.ConfiguredJdbcAgent;
+import com.dbx.agent.DatabaseAgent;
+import com.dbx.agent.DdlBuilder;
 import com.dbx.agent.ExecuteQueryOptions;
+import com.dbx.agent.ForeignKeyInfo;
+import com.dbx.agent.IndexInfo;
 import com.dbx.agent.JdbcIdentifiers;
 import com.dbx.agent.JdbcAgentProfile;
 import com.dbx.agent.MultiSessionJsonRpcServer;
@@ -19,6 +23,7 @@ import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -75,7 +80,7 @@ public final class Gbase8aAgent extends ConfiguredJdbcAgent {
             }
             List<TableInfo> result = new ArrayList<>();
             List<Object> args = new ArrayList<>();
-            StringBuilder sql = new StringBuilder("SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES WHERE ");
+            StringBuilder sql = new StringBuilder("SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES WHERE ");
             if (hasSchema(schema)) {
                 sql.append("TABLE_SCHEMA = ?");
                 args.add(schema);
@@ -94,7 +99,11 @@ public final class Gbase8aAgent extends ConfiguredJdbcAgent {
                         if ("BASE TABLE".equals(tableType)) {
                             tableType = "TABLE";
                         }
-                        result.add(new TableInfo(rs.getString("TABLE_NAME"), tableType, null));
+                        result.add(new TableInfo(
+                            rs.getString("TABLE_NAME"),
+                            tableType,
+                            DatabaseAgent.nonBlankComment(rs.getString("TABLE_COMMENT"))
+                        ));
                     }
                 }
             }
@@ -181,6 +190,31 @@ public final class Gbase8aAgent extends ConfiguredJdbcAgent {
             // Keep metadata-based DDL available for servers that restrict SHOW CREATE TABLE.
         }
         return super.getTableDdl(schema, table);
+    }
+
+    @Override
+    protected String renderTableDdl(String schema, String table, List<IndexInfo> indexes, List<ForeignKeyInfo> foreignKeys) {
+        String tableComment = null;
+        try {
+            tableComment = getTableComment(schema, table);
+        } catch (RuntimeException ignored) {
+            // Table comment is optional; DDL generation should still succeed without it.
+        }
+
+        // GBase 8a follows MySQL DDL syntax (backticks and inline COMMENT clauses), not COMMENT ON.
+        return DdlBuilder.buildTableDdl(
+            schema,
+            table,
+            getColumns(schema, table),
+            indexes,
+            foreignKeys,
+            Collections.emptyList(),
+            true,
+            true,
+            tableComment,
+            false,
+            true
+        );
     }
 
     @Override

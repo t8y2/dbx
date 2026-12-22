@@ -113,8 +113,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: frontend-test (${{ matrix.shard }}/2)
+        shard: [1, 2, 3, 4]
+    name: frontend-test (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@v7
 
@@ -134,10 +134,10 @@ jobs:
 
       - name: Run frontend test shard
         env:
-          VITEST_SHARD: ${{ matrix.shard }}/2
+          VITEST_SHARD: ${{ matrix.shard }}/4
         run: >-
           pnpm exec vitest run
-          --shard=${{ matrix.shard }}/2
+          --shard=${{ matrix.shard }}/4
           --reporter=default
           --reporter=github-actions
           --reporter=./.github/scripts/ci-vitest-file-timing-reporter.mjs
@@ -341,6 +341,10 @@ jobs:
         uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: aarch64-pc-windows-msvc
+
+      - name: CMD MCP installer tests
+        shell: cmd
+        run: node --test .github/scripts/install-mcp-cmd.test.mjs
 
       - name: Windows PE stack reserve audit tests
         shell: pwsh
@@ -861,9 +865,13 @@ jobs:
     if: needs.changes.outputs.duckdb_windows == 'true'
     runs-on: windows-2022
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [duckdb, duckdb-2]
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/duckdb-driver
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/duckdb-driver-${{ matrix.driver }}
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the Windows PE
       # keeps the 1 MiB linker default and deep connect/serde call stacks abort
@@ -873,7 +881,7 @@ jobs:
       # Prefer S3 when available; GitHub's 10 GB cache quota evicts the shared
       # Linux target caches when thousands of GHA sccache entries pile up.
       SCCACHE_GHA_ENABLED: ${{ secrets.SCCACHE_S3_BUCKET == '' && 'true' || 'false' }}
-      SCCACHE_GHA_VERSION: duckdb-windows-v1
+      SCCACHE_GHA_VERSION: duckdb-windows-v1-${{ matrix.driver }}
       # libduckdb-sys uses cc-rs for its bundled C++ sources.
       CC: "sccache cl.exe"
       CXX: "sccache cl.exe"
@@ -922,13 +930,13 @@ jobs:
 
       - name: Build DuckDB Windows driver
         shell: pwsh
-        working-directory: agents/drivers/duckdb
+        working-directory: agents/drivers/${{ matrix.driver }}
         run: cargo build --locked --release --bin dbx-duckdb-driver --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
 
       - name: Validate DuckDB Windows driver
         shell: bash
         run: |
-          DRIVER="target/duckdb-driver/x86_64-win7-windows-msvc/release/dbx-duckdb-driver.exe"
+          DRIVER="target/duckdb-driver-${{ matrix.driver }}/x86_64-win7-windows-msvc/release/dbx-duckdb-driver.exe"
           python agents/scripts/validate_windows_pe_dependencies.py "$DRIVER"
           "$DRIVER" < /dev/null
 
@@ -1029,10 +1037,11 @@ jobs:
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
       CARGO_INCREMENTAL: "0"
-      # Test binaries default to full debug info; the workspace-wide test build
-      # then fills the runner disk during linking (mold: failed to write).
-      # Backtraces stay usable via the minimal line tables.
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+      # Nextest links every workspace test binary before running any tests.
+      # Omit line tables and strip native dependency debug sections for this group.
+      RUSTFLAGS: ${{ matrix.group == 'workspace' && '-C debuginfo=0' || '-C debuginfo=line-tables-only' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.group == 'workspace' && '0' || 'line-tables-only' }}
+      CARGO_PROFILE_TEST_STRIP: ${{ matrix.group == 'workspace' && 'debuginfo' || 'none' }}
       # Deep async export tests exceed the Rust test harness's default thread stack on Linux.
       RUST_MIN_STACK: 8388608
       RUSTC_WRAPPER: sccache
@@ -1214,7 +1223,7 @@ jobs:
         run: python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh
 
       - name: JDBC response recovery tests
-        run: bash ./plugins/jdbc/gradlew -p plugins/jdbc --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
+        run: python3 .github/scripts/ci-gradle.py jdbc-test -- ./gradlew --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
 
   offline-jdbc-release:
     needs: changes
@@ -1391,6 +1400,7 @@ jobs:
               - '.github/workflows/ci.yml'
             duckdb_windows:
               - 'agents/drivers/duckdb/**'
+              - 'agents/drivers/duckdb-2/**'
               - 'agents/scripts/validate_windows_pe_dependencies.py'
               - '.github/workflows/agents-release.yml'
               - '.github/workflows/ci.yml'
@@ -1555,7 +1565,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install system dependencies
-        if: matrix.driver == 'duckdb'
+        if: startsWith(matrix.driver, 'duckdb')
         run: sudo python3 ../.github/scripts/ci-install-system-deps.py --group duckdb
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.97.1

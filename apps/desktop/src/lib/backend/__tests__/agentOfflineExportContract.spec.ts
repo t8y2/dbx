@@ -86,6 +86,16 @@ describe("offline Agent export transport contract", () => {
     expect(driverStore.indexOf(exportButton)).toBeLessThan(driverStore.indexOf(importButton));
   });
 
+  it("opens the local driver picker in the click gesture and checks blockers before uploading", () => {
+    const handler = sourceSection(driverStore, "async function importDriverFile", "\n\nasync function reinstallJre");
+    const pick = handler.indexOf("await chooseWebFile(");
+    const check = handler.indexOf("await api.checkAgentUpdateBlockers(");
+    expect(pick).toBeGreaterThan(0);
+    expect(check).toBeGreaterThan(pick);
+    expect(handler.indexOf("await api.importAgentDriver(")).toBeGreaterThan(check);
+    expect(handler.indexOf("await api.importAgentsFromZip(")).toBeGreaterThan(check);
+  });
+
   it("shares one busy contract across export, import, driver, and JRE package actions", () => {
     const busyContract = sourceSection(driverStore, "const agentPackageBusy", "\n\nasync function openOfflineExportDialog");
     for (const dependency of ["agentImportBusy.value", "offlineExportLoading.value", "offlineExporting.value", "uninstallingDriver.value", "uninstallingJre.value", "installing.value", "preparingUpgradeAll.value", "upgradingAll.value", "reinstallingJre.value", "queuedDriverInstalls.value"]) {

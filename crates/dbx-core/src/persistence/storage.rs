@@ -27,20 +27,23 @@ use crate::ai::{
     AiRunStatus,
 };
 use crate::connection_secrets::{
-    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
-    CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY,
-    MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX, MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY,
-    MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX, MQ_AUTH_TOKEN_KEY, MQ_TOKEN_SIGNING_KEY,
-    MQ_TOKEN_SIGNING_SECRET_PREFIX, NACOS_AUTH_PASSWORD_KEY, NACOS_AUTH_SECRET_PREFIX,
-    NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX, SALESFORCE_AUTH_CLIENT_SECRET_KEY,
-    SALESFORCE_AUTH_PASSWORD_KEY, SALESFORCE_AUTH_REFRESH_TOKEN_KEY, SALESFORCE_AUTH_SECRET_PREFIX,
+    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key, rabbitmq_management_auth,
+    rabbitmq_management_auth_mut, scrub_mq_management_secret, CASSANDRA_KEYSTORE_PASSWORD_KEY,
+    CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX,
+    MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX,
+    MQ_AUTH_TOKEN_KEY, MQ_MANAGEMENT_PASSWORD_KEY, MQ_TOKEN_SIGNING_KEY, MQ_TOKEN_SIGNING_SECRET_PREFIX,
+    NACOS_AUTH_PASSWORD_KEY, NACOS_AUTH_SECRET_PREFIX, NACOS_RNACOS_CONSOLE_PASSWORD_KEY,
+    PLUGIN_CONNECTION_SECRET_PREFIX, SALESFORCE_AUTH_CLIENT_SECRET_KEY, SALESFORCE_AUTH_PASSWORD_KEY,
+    SALESFORCE_AUTH_REFRESH_TOKEN_KEY, SALESFORCE_AUTH_SECRET_PREFIX,
 };
 use crate::db::sqlite::{connect_path_create_if_missing, SqliteHandle};
 use crate::history::{
     HistoryConnectionFilter, HistoryConnectionOption, HistoryCursor, HistoryDatabaseFilter, HistoryEntry,
     HistorySearchRequest, HistorySearchResult, MAX_HISTORY,
 };
-use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo, DatabaseType, TransportLayerConfig};
+use crate::models::connection::{
+    ConnectionConfig, DatabaseConnectionInfo, DatabaseType, OracleConnectVariant, TransportLayerConfig,
+};
 use crate::persistence::secret_codec::{
     key_file_candidates, SecretCodec, SecretKeyPolicy, SecretKeyResolution, SecretKeySource,
 };
@@ -3086,15 +3089,13 @@ fn connection_config_has_inline_secrets(config: &ConnectionConfig) -> bool {
         .and_then(serde_json::Value::as_object)
         .and_then(|signing| signing.get("key"))
         .is_some_and(nonempty_json_value);
-    let nacos_console_secret = external
-        .get("rnacosConsoleAuth")
-        .and_then(serde_json::Value::as_object)
-        .and_then(|auth| auth.get("password"))
-        .is_some_and(nonempty_json_value);
+    let secondary_password = ["rnacosConsoleAuth", "managementAuth"]
+        .iter()
+        .any(|key| external.get(*key).and_then(|auth| auth.get("password")).is_some_and(nonempty_json_value));
     let cassandra_secret = external.get("tls").and_then(serde_json::Value::as_object).is_some_and(|tls| {
         ["truststore_password", "keystore_password"].iter().filter_map(|key| tls.get(*key)).any(nonempty_json_value)
     });
-    auth_secret || signing_secret || nacos_console_secret || cassandra_secret
+    auth_secret || signing_secret || secondary_password || cassandra_secret
 }
 
 fn nonempty_json_value(value: &serde_json::Value) -> bool {
@@ -3764,6 +3765,7 @@ fn scrub_transport_layer_secrets(config: &mut ConnectionConfig) {
 }
 
 fn scrub_mq_auth_secrets(config: &mut ConnectionConfig) {
+    scrub_mq_management_secret(config);
     if config.db_type != DatabaseType::MessageQueue {
         return;
     }
@@ -8228,12 +8230,7 @@ impl Storage {
                     persist_secret_in_tx(&tx, &codec, &config.id, "password", "")?;
                     delete_secret_prefix_in_tx(&tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
                 }
-                if is_rocketmq_connection(&config)
-                    && (!config.save_password
-                        || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
-                {
-                    delete_secret_prefix_in_tx(&tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
-                }
+                clear_disabled_mq_secrets_in_tx(&tx, &codec, &config)?;
                 let sanitized = sanitized_connection_config(&config);
                 let json = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
 
@@ -8746,6 +8743,69 @@ impl Storage {
         .await
     }
 
+    pub(crate) async fn save_oracle_connect_variant(
+        &self,
+        expected: &ConnectionConfig,
+        variant: OracleConnectVariant,
+    ) -> Result<bool, String> {
+        let expected = expected.clone().canonicalized();
+        let original_variant =
+            OracleConnectVariant::from_config(&expected, expected.effective_database().unwrap_or(""));
+        if expected.one_time || original_variant.is_none() || original_variant == Some(variant) {
+            return Ok(false);
+        }
+        let codec = self.secret_codec_for_write(false).await?;
+        self.with_conn(move |conn| {
+            // A metadata-only comparison cannot see saved passwords, URLs or tunnel secrets.
+            // Read them in the same transaction so a concurrent save cannot slip between the check and update.
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let id = &expected.id;
+            let Some(json) = tx
+                .query_row("SELECT config_json FROM connections WHERE id = ?1", [id], |row| row.get::<_, String>(0))
+                .optional()
+                .map_err(|error| error.to_string())?
+            else {
+                return Ok(false);
+            };
+            let current: ConnectionConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            let current_variant =
+                OracleConnectVariant::from_config(&current, current.effective_database().unwrap_or(""));
+            let already_remembered = current_variant == Some(variant);
+            if (!already_remembered && current_variant != original_variant)
+                || connection_secret_in_tx_exists(&tx, id, "connection_string")?
+            {
+                return Ok(false);
+            }
+            let mut current_identity = sanitized_connection_config(&current);
+            if already_remembered {
+                current_identity.oracle_connection_type.clone_from(&expected.oracle_connection_type);
+            }
+            if !crate::connection::oracle_connection_identity_matches(
+                &current_identity,
+                &sanitized_connection_config(&expected),
+            ) || !oracle_saved_secrets_match_in_tx(&tx, &codec, &current, &expected)?
+            {
+                return Ok(false);
+            }
+            if already_remembered {
+                return Ok(true);
+            }
+            let mut updated: serde_json::Value = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            updated["oracle_connection_type"] = serde_json::json!(variant);
+            let updated = serde_json::to_string(&updated).map_err(|error| error.to_string())?;
+            let changed = tx
+                .execute(
+                    "UPDATE connections SET config_json = ?1 WHERE id = ?2 AND config_json = ?3",
+                    params![updated, id, json],
+                )
+                .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(changed == 1)
+        })
+        .await
+    }
+
     /// Counts the stored `connections` rows without decrypting secrets or
     /// running the data-security upgrade. Diagnostics use it to report the
     /// table state truthfully even when the store cannot be fully opened (for
@@ -8815,6 +8875,22 @@ impl Storage {
             tx.commit().map_err(|error| error.to_string())
         })
         .await
+    }
+
+    /// A backup worker may have probed an empty OS credential store before
+    /// the desktop saved its first password. OS key creation changes no key
+    /// file digest. Retry absence once per job without retrying access denials.
+    pub(crate) async fn load_backup_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+        {
+            let mut cache = self.secret_key_error_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cache
+                .as_ref()
+                .is_some_and(|entry| matches!(entry.error.as_str(), "KEY_PROVIDER_UNAVAILABLE" | "MISSING_MANAGED_KEY"))
+            {
+                *cache = None;
+            }
+        }
+        self.load_connections().await
     }
 
     pub async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
@@ -8975,8 +9051,13 @@ impl Storage {
         if config.db_type != DatabaseType::MessageQueue {
             return Ok(false);
         }
+        let management_rewrite = if let Some(auth) = rabbitmq_management_auth_mut(config) {
+            hydrate_mq_json_secret(self, connection_id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password").await?
+        } else {
+            false
+        };
         let Some(auth) = mq_auth_object_mut(config.external_config.as_mut()) else {
-            return Ok(false);
+            return Ok(management_rewrite);
         };
 
         let needs_rewrite = match mq_auth_kind(auth) {
@@ -8993,7 +9074,7 @@ impl Storage {
             _ => false,
         };
 
-        Ok(needs_rewrite)
+        Ok(needs_rewrite || management_rewrite)
     }
 
     async fn hydrate_mqtt_auth_secret(
@@ -10448,12 +10529,7 @@ fn apply_sync_connections_in_tx(
     };
     for config in configs {
         let config = config.canonicalized();
-        if is_rocketmq_connection(&config)
-            && (!config.save_password
-                || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
-        {
-            delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
-        }
+        clear_disabled_mq_secrets_in_tx(tx, codec, &config)?;
         if !config.save_password && !merge_existing {
             persist_secret_in_tx(tx, codec, &config.id, "password", "")?;
             delete_secret_prefix_in_tx(tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
@@ -10864,11 +10940,36 @@ fn apply_saved_sql_in_tx(tx: &Transaction<'_>, library: &SavedSqlLibrary, merge_
     Ok(())
 }
 
+// Metadata imports preserve redacted passwords only while their auth mode is enabled.
+fn clear_disabled_mq_secrets_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    config: &ConnectionConfig,
+) -> Result<(), String> {
+    if config.db_type == DatabaseType::MessageQueue && rabbitmq_management_auth(config).is_none() {
+        persist_secret_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, "")?;
+    }
+    if is_rocketmq_connection(config)
+        && (!config.save_password
+            || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
+    {
+        delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX)?;
+    }
+    Ok(())
+}
+
 fn persist_mq_auth_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
     config: &ConnectionConfig,
 ) -> Result<(), String> {
+    // Preserve scrubbed values on metadata saves. Removing the block explicitly
+    // disables the HTTP override and removes only its own secret.
+    if let Some(auth) = rabbitmq_management_auth(config) {
+        persist_json_secret_if_present_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password")?;
+    } else {
+        persist_secret_in_tx(tx, codec, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, "")?;
+    }
     if is_rocketmq_connection(config) && !config.save_password {
         return delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX);
     }
@@ -10970,6 +11071,46 @@ fn get_secret_in_tx(
         return codec.decrypt(connection_id, key, &encrypted).map(Some);
     }
     Ok((!legacy.is_empty()).then_some(legacy))
+}
+
+fn oracle_saved_secrets_match_in_tx(
+    tx: &Transaction<'_>,
+    codec: &SecretCodec,
+    current: &ConnectionConfig,
+    expected: &ConnectionConfig,
+) -> Result<bool, String> {
+    let mut secrets = vec![
+        ("password".to_string(), if expected.save_password { expected.password.as_str() } else { "" }),
+        (URL_PARAMS_SECRET_KEY.to_string(), expected.url_params.as_deref().unwrap_or_default()),
+        ("init_script".to_string(), expected.init_script.as_deref().unwrap_or_default()),
+    ];
+    for (index, layer) in expected.transport_layers.iter().enumerate() {
+        match layer {
+            TransportLayerConfig::Ssh(ssh) => {
+                secrets.push((transport_layer_ssh_password_key(index, layer), &ssh.password));
+                secrets.push((transport_layer_ssh_key_passphrase_key(index, layer), &ssh.key_passphrase));
+            }
+            TransportLayerConfig::Proxy(proxy) => {
+                secrets.push((transport_layer_proxy_password_key(index, layer), &proxy.password));
+            }
+            TransportLayerConfig::HttpTunnel(http) => {
+                secrets.push((transport_layer_http_tunnel_token_key(index, layer), &http.token));
+            }
+        }
+    }
+    for (key, expected_secret) in secrets {
+        let saved = get_secret_in_tx(tx, codec, &current.id, &key)?;
+        let inlined = match key.as_str() {
+            "password" => current.password.as_str(),
+            URL_PARAMS_SECRET_KEY => current.url_params.as_deref().unwrap_or_default(),
+            "init_script" => current.init_script.as_deref().unwrap_or_default(),
+            _ => "",
+        };
+        if saved.as_deref().unwrap_or(inlined) != expected_secret {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn persist_mq_token_signing_secret_in_tx(
@@ -11266,7 +11407,8 @@ mod tests {
     };
     use crate::history::{HistoryConnectionFilter, HistoryDatabaseFilter, HistoryEntry, HistorySearchRequest};
     use crate::models::connection::{
-        ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, SshTunnelConfig, TransportLayerConfig,
+        ConnectionConfig, DatabaseConnectionInfo, DatabaseType, HttpTunnelConfig, OracleConnectVariant,
+        SshTunnelConfig, TransportLayerConfig,
     };
     use crate::persistence::secret_codec::{managed_key_path, SecretCodec, SecretKeyPolicy};
     use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
@@ -11895,6 +12037,23 @@ mod tests {
             .await
             .unwrap()
             .with_secret_key_policy(SecretKeyPolicy::ManagedDataDir)
+    }
+
+    #[tokio::test]
+    async fn backup_rechecks_absent_credentials_but_respects_locked_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let desktop = crate::persistence::test_storage::open(&path).await.unwrap();
+        desktop.save_connections(&[plain_connection("backup", "fixture")]).await.unwrap();
+        let worker = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
+        // A platform credential created by the desktop leaves disk digests unchanged.
+        worker.cache_secret_key_error("KEY_PROVIDER_UNAVAILABLE", worker.key_file_digests());
+        assert_eq!(worker.load_connections().await.unwrap_err(), "KEY_PROVIDER_UNAVAILABLE");
+        assert_eq!(worker.load_backup_connections().await.unwrap()[0].password, "fixture");
+
+        let locked = crate::persistence::test_storage::open_unmigrated(&path).await.unwrap();
+        cache_locked_keyring_error(&locked);
+        assert_eq!(locked.load_backup_connections().await.unwrap_err(), "CACHED_KEYRING_LOCKED");
     }
 
     #[tokio::test]
@@ -14593,6 +14752,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn save_oracle_connect_variant_reopens_with_only_the_confirmed_mode_changed() {
+        let path = temp_db_path("oracle-connect-variant");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "test-password", "save_password": true,
+            "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let mut other = original.clone();
+        other.id = "other".to_string();
+        storage.save_connections(&[original.clone(), other.clone()]).await.unwrap();
+        let mut normalized_frontend = original.clone();
+        normalized_frontend.driver_profile = Some("oracle".to_string());
+        normalized_frontend.database = Some("ORCL".to_string());
+        normalized_frontend.url_params = Some(String::new());
+        normalized_frontend.connect_timeout_secs = 60;
+        assert!(storage
+            .save_oracle_connect_variant(&normalized_frontend, OracleConnectVariant::DescriptorSid)
+            .await
+            .unwrap());
+        assert!(storage
+            .save_oracle_connect_variant(&normalized_frontend, OracleConnectVariant::DescriptorSid)
+            .await
+            .unwrap());
+        drop(storage);
+
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let loaded = storage.load_connections().await.unwrap();
+        let actual = loaded.iter().find(|config| config.id == original.id).unwrap();
+        let mut expected = original;
+        expected.oracle_connection_type = Some("descriptor_sid".to_string());
+        assert_eq!(*actual, expected);
+        assert_eq!(loaded.iter().find(|config| config.id == other.id), Some(&other));
+        let first_request =
+            crate::agent_connection::agent_connect_params(actual, &actual.host, actual.port, "ORCL").unwrap();
+        assert_eq!(first_request["connection_string"], "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=oracle.example.test)(PORT=1521))(CONNECT_DATA=(SID=ORCL)))");
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn save_oracle_connect_variant_rejects_changed_endpoint_credentials_and_manual_urls() {
+        let path = temp_db_path("oracle-connect-variant-stale");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "test-password", "save_password": true,
+            "database": "ORCL", "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let mut changed_password = original.clone();
+        changed_password.password = "different-password".to_string();
+        let mut changed_host = original.clone();
+        changed_host.host = "different.example.test".to_string();
+        let mut tns = original.clone();
+        tns.oracle_connection_type = Some("tns".to_string());
+        let mut custom = original.clone();
+        custom.connection_string = Some("jdbc:oracle:thin:@//manual.example.test:1521/ORCL".to_string());
+        for config in [changed_password, changed_host, tns, custom] {
+            storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+            assert!(!storage.save_oracle_connect_variant(&original, OracleConnectVariant::Sid).await.unwrap());
+            assert_eq!(storage.load_connections().await.unwrap(), [config]);
+        }
+        let mut draft = original.clone();
+        draft.id = "not-saved".to_string();
+        assert!(!storage.save_oracle_connect_variant(&draft, OracleConnectVariant::Sid).await.unwrap());
+        draft.id = original.id.clone();
+        draft.one_time = true;
+        assert!(!storage.save_oracle_connect_variant(&draft, OracleConnectVariant::Sid).await.unwrap());
+        drop(storage);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn save_connection_database_updates_only_the_target_and_preserves_secrets() {
         let path = temp_db_path("connection-database");
         let storage = crate::persistence::test_storage::open(&path).await.unwrap();
@@ -14701,6 +14935,39 @@ mod tests {
         let loaded = storage.load_connections().await.unwrap();
         assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"], serde_json::json!({"kind":"none"}));
         assert!(!raw_connection_json(&storage, "rocket").await.contains("secretKey"));
+    }
+
+    #[tokio::test]
+    async fn rabbitmq_management_password_survives_amqp_changes_and_is_removed_when_disabled() {
+        let path = temp_db_path("rabbitmq-management");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut config = mq_connection("rabbit", "");
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "rabbitmq", "adminUrl": "",
+            "auth": {"kind": "basic", "username": "sender", "password": "app-pass"},
+            "managementAuth": {"username": "viewer", "password": "mgmt-pass"}
+        }));
+        storage.save_connections(&[config]).await.unwrap();
+        let raw = raw_connection_json(&storage, "rabbit").await;
+        assert!(!raw.contains("app-pass") && !raw.contains("mgmt-pass"));
+        let mut metadata: ConnectionConfig = serde_json::from_str(&raw).unwrap();
+        metadata.name = "renamed".into();
+        storage.save_connection_metadata_preserving_secrets(std::slice::from_ref(&metadata)).await.unwrap();
+        let restored = storage.load_connections().await.unwrap().remove(0).external_config.unwrap();
+        assert_eq!(restored["auth"]["password"], "app-pass");
+        assert_eq!(restored["managementAuth"]["password"], "mgmt-pass");
+
+        metadata.external_config.as_mut().unwrap()["auth"] = serde_json::json!({"kind": "none"});
+        storage.save_connections(&[metadata]).await.unwrap();
+        assert!(storage.get_secret("rabbit", MQ_AUTH_PASSWORD_KEY).await.unwrap().is_none());
+        let mut loaded = storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(loaded.external_config.as_ref().unwrap()["managementAuth"]["password"], "mgmt-pass");
+        loaded.external_config.as_mut().unwrap().as_object_mut().unwrap().remove("managementAuth");
+        storage.save_connection_metadata_preserving_secrets(std::slice::from_ref(&loaded)).await.unwrap();
+        assert!(storage.get_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).await.unwrap().is_none());
+        storage.set_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY, "old").await.unwrap();
+        storage.save_connections(&[loaded]).await.unwrap();
+        assert!(storage.get_secret("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).await.unwrap().is_none());
     }
 
     #[tokio::test]

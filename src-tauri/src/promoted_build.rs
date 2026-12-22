@@ -8,8 +8,7 @@ use tauri::Manager;
 /// Release onto the plain `vX.Y.Z` tag, so the installed binary keeps its
 /// `X.Y.Z-beta.YYYYMMDD.N` version even though that exact build is now stable.
 /// The renderer learns this from the stable manifest (`promoted_from`) and
-/// reports it here, so the native About panel can show the stable version the
-/// same way Settings → About already does.
+/// reports it here for the macOS About panel and Windows uninstall entry.
 pub struct PromotedBuildState {
     build: Mutex<Option<String>>,
 }
@@ -19,9 +18,23 @@ impl PromotedBuildState {
         Self { build: Mutex::new(None) }
     }
 
+    /// Apply both fresh and persisted confirmations once per process.
+    pub fn record(&self, build: &str) -> bool {
+        if !self.replace(Some(build.to_owned())) {
+            return false;
+        }
+        #[cfg(windows)]
+        if !crate::data_dir::is_portable_mode() {
+            if let Err(error) = crate::windows_uninstall::sync_promoted_version(env!("CARGO_PKG_VERSION"), build) {
+                log::warn!("[UPDATE] failed to sync Windows uninstall version: {error}");
+            }
+        }
+        true
+    }
+
     /// Stores the promoted build version and reports whether it changed, so the
     /// caller only rebuilds native menus when the panel content can differ.
-    pub fn replace(&self, build: Option<String>) -> bool {
+    fn replace(&self, build: Option<String>) -> bool {
         let mut current = self.build.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if *current == build {
             return false;
@@ -67,16 +80,8 @@ pub fn about_version_pair(build: &str, promoted: Option<&str>) -> (String, Optio
     }
 }
 
-/// Seeds the marker from storage and rebuilds the app menu when that changes
-/// what the About panel shows.
-///
-/// The menu — including its About metadata — is built before storage exists, so
-/// without this a cold start would keep showing a promoted build's beta version
-/// until the renderer reports it.
-///
-/// Compiled on every platform for the same type-checking reason; only macOS
-/// rebuilds a native app menu.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Reapply a persisted promotion on startup before the renderer checks for updates.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn apply_stored_promotion(app: &tauri::AppHandle, stored: Option<String>) {
     // A marker left over from an older build says nothing about this one.
     let running = dbx_platform::version::normalize_version(env!("CARGO_PKG_VERSION"));
@@ -85,7 +90,7 @@ pub fn apply_stored_promotion(app: &tauri::AppHandle, stored: Option<String>) {
         // state already holds instead of clearing a fresher report.
         return;
     };
-    let changed = app.try_state::<PromotedBuildState>().is_some_and(|state| state.replace(Some(stored)));
+    let changed = app.try_state::<PromotedBuildState>().is_some_and(|state| state.record(&stored));
     if !changed {
         return;
     }

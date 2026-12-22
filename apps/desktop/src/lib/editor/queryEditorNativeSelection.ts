@@ -175,7 +175,15 @@ function suppressEditorSelectionWrites(currentView: EditorView): (() => void) | 
   // Never clobber a patch somebody else owns; without our shadow the prototype
   // method is what CodeMirror calls, and that is exactly what we restore.
   if (Object.prototype.hasOwnProperty.call(docView, UPDATE_SELECTION)) return null;
-  const suppressed = (mustRead?: boolean) => {
+  const updateSelection = docView[UPDATE_SELECTION];
+  const suppressed = (mustRead?: boolean, fromPointer?: boolean) => {
+    // A press can collapse the previous selection before mouseup. Native input
+    // without keydown already targets this caret. Let CodeMirror publish it,
+    // and any new range that starts before the next parking frame.
+    const focus = observer.selectionRange.focusNode;
+    if (currentView.state.selection.main.empty || (focus !== currentView.contentDOM && focus !== currentView.dom)) {
+      return updateSelection.call(docView, mustRead, fromPointer);
+    }
     if (mustRead || !observer.selectionRange.focusNode) observer.readSelectionRange();
   };
   docView[UPDATE_SELECTION] = suppressed;
@@ -317,7 +325,7 @@ interface NativeSelectionParkConfig {
   suppressWrites?: boolean;
   insideContent?: boolean;
   /**
-   * Restore the browser selection on the next frame instead of inside
+   * For long selections, restore on the next frame instead of inside
    * `release()`, and skip the restore when the browser selection is no longer
    * parked by then.
    *
@@ -415,7 +423,9 @@ function createNativeSelectionPark(currentView: EditorView, config: NativeSelect
         if (live && isDisplacedEditorSelection(currentView, live)) restoreSelectionFromState(currentView, live);
       };
       if (restoreSelection) {
-        if (deferReleaseRestore) win.requestAnimationFrame(restore);
+        // WebKit can insert at the parked offset zero before the next frame.
+        // Only long selections need to avoid the cost of restoring on mouseup.
+        if (deferReleaseRestore && isLargeEditorSelection(currentView)) win.requestAnimationFrame(restore);
         else restore();
       }
       if (parkedOnce) {
@@ -571,6 +581,15 @@ export function keepNativeSelectionParkedDuringDrag(currentView: EditorView, opt
   });
 }
 
+export function applyParkedEditorInput(view: EditorView, inputHandler: typeof EditorView.inputHandler, replacementText: string, inputType: string) {
+  const text = normalizeMultilineImeText(replacementText);
+  const insertDoc = toMultilineImeEditorText(view.state, text);
+  const selection = view.state.selection.main;
+  const userEvent = inputType.startsWith("delete") ? "delete.selection" : "input.type";
+  const insert = () => view.state.update({ ...view.state.replaceSelection(insertDoc), scrollIntoView: true, userEvent });
+  if (!view.state.facet(inputHandler).some((handler) => handler(view, selection.from, selection.to, text, insert))) view.dispatch(insert());
+}
+
 export function createQueryEditorNativeSelectionGuard(
   plugin: typeof ViewPlugin,
   options: EditorNativeSelectionParkOptions & {
@@ -669,13 +688,7 @@ export function createQueryEditorNativeSelectionGuard(
           event.preventDefault();
           // WebKit snapshots the native target before beforeinput. Restoring
           // here is too late for dictation/emoji input without a keydown.
-          const view = this.currentView;
-          const text = normalizeMultilineImeText(replacementText);
-          const insertDoc = toMultilineImeEditorText(view.state, text);
-          const selection = view.state.selection.main;
-          const userEvent = event.inputType.startsWith("delete") ? "delete.selection" : "input.type";
-          const insert = () => view.state.update({ ...view.state.replaceSelection(insertDoc), scrollIntoView: true, userEvent });
-          if (!view.state.facet(options.inputHandler).some((handler) => handler(view, selection.from, selection.to, text, insert))) view.dispatch(insert());
+          applyParkedEditorInput(this.currentView, options.inputHandler, replacementText, event.inputType);
           return;
         }
         this.onNativeInput();

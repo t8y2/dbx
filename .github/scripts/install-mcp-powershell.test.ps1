@@ -71,6 +71,23 @@ function Expect-Failure([string]$Pattern) {
 }
 
 try {
+    New-Fixture 'win32-x64' 'github'
+    $binDir = Split-Path $binary
+    [IO.Directory]::CreateDirectory($binDir) | Out-Null
+    $lockPath = Join-Path $binDir '.dbx-mcp-install.lock'
+    $holder = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        Expect-Failure 'Cannot lock the MCP installation'
+        Assert-True ($script:requests.Count -eq 0) 'Contending installer started downloading'
+        Assert-True (Test-Path -LiteralPath $lockPath) 'Contender removed the active lock'
+        Assert-True (!(Test-Path -LiteralPath $binary) -and !(Test-Path -LiteralPath $marker)) 'Contender published files'
+    } finally { $holder.Dispose() }
+    Install-DbxMcp | Out-Null
+    Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.96') 'Retry after lock release failed'
+    Assert-True (!(Test-Path -LiteralPath $lockPath)) 'Installer leaked the lock'
+    $script:count++
+    Write-Output 'PASS shared Windows installer lock and retry'
+
     foreach ($platformName in @('win32-arm64', 'win32-x64')) {
         foreach ($sourceMode in @('npm', 'mirror', 'github')) {
             New-Fixture $platformName $sourceMode

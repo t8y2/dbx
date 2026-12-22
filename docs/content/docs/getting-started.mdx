@@ -59,7 +59,22 @@ This guide gets you through three things:
     flatpak update com.dbxio.dbx
     ```
 
-    On Kylin V10, UnionTech UOS, and similar Chinese desktop distributions, install from the [Spark App Store](https://spk-resolv.spark-app.store/?spk=spk://store/development/dbx) and choose the **APM build**. AmberPM provides a compatible runtime that reduces install/startup failures caused by distro dependency drift; updates are also available from the Spark App Store client.
+    **Choosing a build for Kylin or UnionTech UOS**
+
+    Check glibc and the CPU architecture. Choose x64 (amd64) for `x86_64` or ARM64 for `aarch64`. Both DEBs need a graphical desktop and a Debian package manager.
+
+    ```bash
+    getconf GNU_LIBC_VERSION
+    uname -m
+    ```
+
+    - **Standard Linux DEB** works directly on some Kylin V11 desktops. The standard build requires glibc 2.34 or later. Dependencies include WebKitGTK 4.1, GTK 3 and libappindicator3.
+    - **Compatibility DEB** targets Kylin V10 and UnionTech UOS desktops with glibc 2.28 or later, GTK 3.24 or later and WebKitGTK 4.0 (version 2.36 or later). Choose Linux DEB in the [download menu](/en). Update in the app or install a newer version of the same package.
+    - **Linux browser package** is an option for Kylin Server editions with glibc older than 2.28 or systems missing desktop dependencies. Use the static browser package or see the Docker tab. Avoid replacing system glibc to install DBX.
+
+    Check dependencies with `apt -s install ./filename.deb`, substituting the actual package filename.
+
+    Alternatively, choose the **APM build** in the [Spark App Store](https://spk-resolv.spark-app.store/?spk=spk://store/development/dbx). AmberPM provides a compatibility runtime and the store handles updates.
 
     <Callout type="warn">
       The APM build runs DBX inside that compatibility runtime. If you select the host Java for Agent/JDBC drivers, prefix the path with `/host` — enter `/host/usr/bin/java` instead of `/usr/bin/java`.

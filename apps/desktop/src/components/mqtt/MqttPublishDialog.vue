@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { mqttPublish } from "@/lib/backend/api";
 import { Button } from "@/components/ui/button";
+import LightDropdown from "@/components/ui/LightDropdown.vue";
 import { PAYLOAD_ENCODINGS, PAYLOAD_ENCODING_LABELS, encodePayload, type PayloadEncoding } from "@/lib/mqtt/mqttPayloadCodec";
 
 interface Props {
@@ -23,6 +24,7 @@ const qos = ref<0 | 1 | 2>(0);
 const retain = ref(false);
 const payloadText = ref("");
 const encoding = ref<PayloadEncoding>("plaintext");
+const encodingOptions = PAYLOAD_ENCODINGS.map((value) => ({ value, label: PAYLOAD_ENCODING_LABELS[value], role: "menuitemradio" as const }));
 const loading = ref(false);
 const error = ref<string | null>(null);
 const success = ref(false);
@@ -347,11 +349,14 @@ function clearForm() {
       <!-- 编码格式 -->
       <div class="form-group">
         <label class="form-label">{{ t("connection.mqttPayloadEncoding") }}</label>
-        <select v-model="encoding" class="form-select text-xs">
-          <option v-for="enc in PAYLOAD_ENCODINGS" :key="enc" :value="enc">
-            {{ PAYLOAD_ENCODING_LABELS[enc] }}
-          </option>
-        </select>
+        <LightDropdown
+          :model-value="encoding"
+          :items="encodingOptions"
+          :aria-label="t('connection.mqttPayloadEncoding')"
+          trigger-class="inline-flex h-7 items-center justify-between gap-2 rounded border bg-background px-1.5 text-xs hover:bg-muted"
+          :match-trigger-width="false"
+          @update:model-value="encoding = $event as PayloadEncoding"
+        />
       </div>
     </div>
 
@@ -489,22 +494,6 @@ function clearForm() {
 .form-textarea:focus {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 1px var(--color-primary-alpha);
-}
-
-.form-select {
-  height: 28px;
-  padding: 0 6px;
-  border: 1px solid var(--color-border);
-  border-radius: 4px;
-  background: var(--color-background);
-  color: var(--color-text);
-  font-size: 12px;
-  outline: none;
-  cursor: pointer;
-}
-
-.form-select:focus {
-  border-color: var(--color-primary);
 }
 
 .form-checkbox {

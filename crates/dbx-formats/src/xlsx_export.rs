@@ -7,6 +7,8 @@ use crate::temporal_format::{excel_temporal_serial, ExcelTemporalKind};
 use crate::xlsx_pictures::{picture_row_height, SheetPictures, WORKSHEET_DRAWING};
 
 pub const XLSX_MAX_DATA_ROWS: usize = 1_048_575;
+/// Excel's hard limit on rows per worksheet, header rows included.
+const XLSX_MAX_SHEET_ROWS: usize = 1_048_576;
 const XLSX_DATE_STYLE: usize = 2;
 const XLSX_DATETIME_STYLE: usize = 3;
 const NUMERIC_RIGHT_ALIGN_STYLE: usize = 4;
@@ -409,6 +411,12 @@ struct XlsxSheetRenderOptions {
     header_comment_rows: bool,
 }
 
+/// Data rows that fit on one sheet once the header rows are counted, so a second
+/// (comment) header row does not push the last data row past Excel's limit.
+pub fn clamp_data_rows_to_sheet_limit(max_data_rows_per_sheet: usize, header_rows: usize) -> usize {
+    max_data_rows_per_sheet.min(XLSX_MAX_SHEET_ROWS.saturating_sub(header_rows))
+}
+
 /// Start a new streaming XLSX workbook with full options. Metadata files
 /// ([Content_Types].xml, workbook.xml, styles.xml, etc.) are deferred to
 /// [`StreamingXlsxWriter::finish`] so that the final sheet count is known
@@ -432,6 +440,8 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
     // The comment row only renders when at least one comment is non-empty; an
     // all-empty second row would shift the data down for nothing.
     let header_comment_rows = header_comment_rows && header_row_count(column_comments, true) > 1;
+    let max_data_rows_per_sheet =
+        clamp_data_rows_to_sheet_limit(max_data_rows_per_sheet, header_row_count(column_comments, header_comment_rows));
     let width_cache = estimate_header_widths(columns, column_comments, header_comment_rows);
     let sheet_name_allocator = SheetNameAllocator::new(sheet_name, trailing_sheets);
 
@@ -1401,9 +1411,14 @@ fn split_sheets_for_max_rows<'a>(
     // `slice::chunks` panics on a zero chunk size. No caller passes 0 today
     // (production uses XLSX_MAX_DATA_ROWS), but this is pub-reachable
     // through build_xlsx_workbook_multi_with_max_rows, so guard defensively.
-    let max_data_rows_per_sheet = max_data_rows_per_sheet.max(1);
+    let requested_max_data_rows = max_data_rows_per_sheet.max(1);
     let mut expanded = Vec::with_capacity(sheets.len());
     for sheet in sheets {
+        let max_data_rows_per_sheet = clamp_data_rows_to_sheet_limit(
+            requested_max_data_rows,
+            header_row_count(&sheet.column_comments, sheet.header_comment_rows),
+        )
+        .max(1);
         if sheet.rows.len() <= max_data_rows_per_sheet {
             expanded.push(WorksheetSegment {
                 name: sheet.sheet_name.clone(),
@@ -2833,6 +2848,26 @@ mod tests {
                 assert_eq!(actual, expected, "value={value:?}, style={style:?}");
             }
         }
+    }
+
+    #[test]
+    fn split_sheets_reserves_room_for_the_comment_header_row() {
+        let sheet = |header_comment_rows: bool| super::XlsxWorksheetData {
+            sheet_name: Some("t".to_string()),
+            columns: vec!["id".to_string()],
+            column_types: vec![],
+            column_comments: vec![Some("Identifier".to_string())],
+            rows: vec![Vec::new(); super::XLSX_MAX_DATA_ROWS],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows,
+        };
+        let with = [sheet(true)];
+        let segments = super::split_sheets_for_max_rows(&with, super::XLSX_MAX_DATA_ROWS);
+        assert_eq!(segments.iter().map(|s| s.rows.len()).collect::<Vec<_>>(), vec![1_048_574, 1]);
+        let without = [sheet(false)];
+        let segments = super::split_sheets_for_max_rows(&without, super::XLSX_MAX_DATA_ROWS);
+        assert_eq!(segments.len(), 1);
     }
 
     #[test]

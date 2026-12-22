@@ -1,0 +1,379 @@
+import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
+import { buildExplainSql } from "@/lib/diagram/explainPlan";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import * as api from "@/lib/backend/api";
+import { useQueryStore } from "../queryStore";
+import { useConnectionStore } from "../connectionStore";
+
+vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
+vi.mock("@/lib/backend/api", async (load) => ({
+  ...(await load<typeof import("@/lib/backend/api")>()),
+  cancelQuery: vi.fn(),
+  executeQuery: vi.fn(),
+  getExplainInfo: vi.fn(),
+  getColumns: vi.fn(),
+  listIndexes: vi.fn(),
+  listTables: vi.fn(),
+  prepareQueryPaginationExecutionPlan: vi.fn(),
+  executeMulti: vi.fn(),
+  redisExecuteCommand: vi.fn(),
+  closeClientConnectionSession: vi.fn(),
+  executeInManualTransaction: vi.fn(),
+  beginManualTransaction: vi.fn(),
+  commitManualTransaction: vi.fn(),
+  rollbackManualTransaction: vi.fn(),
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+function setup() {
+  const store = useQueryStore();
+  const id = store.createTab("original", "db");
+  const tab = store.getExecutionTab(id)!;
+  return { store, id, tab };
+}
+
+function emptyResult() {
+  return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
+}
+
+function setupSql(dbType: "mysql" | "postgres" = "mysql") {
+  const connections = useConnectionStore();
+  connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
+  vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+  vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ sql }) => ({ sqlToExecute: sql, useAgentResultSession: false }));
+  const ctx = setup();
+  ctx.tab.autoCommit = true;
+  return ctx;
+}
+
+describe("query execution ownership", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    vi.resetAllMocks();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  it.each(["ack", "timeout", "failure"])("settles only the cancelled multi-database worker on %s", async (mode) => {
+    const { store, id, tab } = setup();
+    const workerId = store.createMultiDbExecutionWorker(id, { connectionId: "worker", database: "other" }, "scope")!;
+    const worker = store.getExecutionTab(workerId)!;
+    Object.assign(worker, { executionId: "background", isExecuting: true, queryExecutionStartedAt: 1, executingResultRunId: null });
+    store.setExecutingWithId(id, "foreground");
+    const cancel = vi.mocked(api.cancelQuery);
+    if (mode === "ack") cancel.mockResolvedValueOnce(true);
+    else if (mode === "failure") cancel.mockRejectedValueOnce(new Error("cancel failed"));
+    else cancel.mockReturnValueOnce(new Promise(() => {}));
+    const result = store.cancelTabExecution(workerId);
+    expect(await store.cancelTabExecution(workerId)).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith("background");
+    await vi.advanceTimersByTimeAsync(10001);
+    expect(await result).toBe(mode === "ack");
+    expect(worker.isExecuting).toBe(false);
+    expect(worker.isCancelling).toBe(false);
+    expect(worker.executionId).toBeUndefined();
+    expect(worker.executingResultRunId).toBeUndefined();
+    expect(worker.queryExecutionStartedAt).toBeUndefined();
+    expect(worker.cancelRequestCount).toBe(1);
+    expect(worker.result?.execution_error).toBe(true);
+    expect(tab.executionId).toBe("foreground");
+    expect(tab.result).toBeUndefined();
+  });
+  it.each([
+    ["f", "foreign_events", null],
+    ["r", "heap_events", "heap"],
+  ] as const)("uses the PostgreSQL relation kind %s when preparing a SELECT", async (relkind, table, accessMethod) => {
+    clearTableMetadataCache();
+    const { store, id } = setupSql("postgres");
+    vi.mocked(api.getColumns).mockResolvedValue([{ name: "payload", data_type: "text", is_nullable: true, is_primary_key: false }]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.listTables).mockResolvedValue([{ name: table, table_type: "BASE TABLE" }]);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[accessMethod, relkind]] });
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload"], rows: [["value"]] }]);
+
+    const sql = "SELECT * FROM public." + table;
+    await store.executeTabSql(id, sql);
+    const sent = vi.mocked(api.executeMulti).mock.calls[0]?.[2];
+    expect(sent).toBeDefined();
+    if (relkind === "f") expect(sent?.trim().replace(/;$/, "")).toBe(sql);
+    else expect(sent).toContain("ctid");
+  });
+
+  it("ignores an old cancellation failure after a connection switch", async () => {
+    const { store, id, tab } = setup();
+    const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");
+    const pending = deferred<boolean>();
+    vi.mocked(api.cancelQuery).mockReturnValueOnce(pending.promise);
+    store.setExecutingWithId(id, "old");
+    const result = store.cancelTabExecution(id);
+    store.updateConnection(id, "replacement", "db2");
+    pending.reject(new Error("connection lost"));
+    expect(await result).toBe(false);
+    expect(lost).not.toHaveBeenCalled();
+    expect(tab.result).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+  });
+  it("does not share pending transaction starts between different tabs with a reused ID", async () => {
+    const { store, id, tab } = setup();
+    tab.autoCommit = false;
+    const first = deferred<string>();
+    vi.mocked(api.beginManualTransaction).mockReturnValueOnce(first.promise).mockResolvedValueOnce("new-session");
+    const start = store.ensureManualTransactionSession(id, "db");
+    store.tabs.splice(0, 1, { ...tab, connectionId: "replacement" });
+    const next = store.ensureManualTransactionSession(id, "db");
+    first.resolve("orphan");
+    const results = await Promise.allSettled([start, next]);
+    expect(results[0].status).toBe("rejected");
+    expect(results[1]).toEqual({ status: "fulfilled", value: "new-session" });
+    expect(api.rollbackManualTransaction).toHaveBeenCalledWith("orphan");
+    expect(store.getExecutionTab(id)?.txnSessionId).toBe("new-session");
+  });
+  it("does not begin a transaction on a replacement target after waiting for SQL Server commit", async () => {
+    const { store, id, tab } = setup();
+    tab.autoCommit = false;
+    tab.txnSessionId = "sqlserver-txn-original";
+    const commit = deferred<Awaited<ReturnType<typeof api.commitManualTransaction>>>();
+    vi.mocked(api.commitManualTransaction).mockReturnValueOnce(commit.promise);
+    vi.mocked(api.beginManualTransaction).mockResolvedValueOnce("wrong-session");
+    const ending = store.commitTransaction(id);
+    const start = store.ensureManualTransactionSession(id, "db");
+    store.updateConnection(id, "replacement", "new-db");
+    store.setAutoCommit(id, false);
+    commit.resolve(emptyResult());
+    await ending;
+    await expect(start).rejects.toThrow();
+    expect(api.beginManualTransaction).not.toHaveBeenCalled();
+    expect(tab.txnSessionId).toBeUndefined();
+  });
+  it("releases a data refresh reservation if there is no table metadata", async () => {
+    const store = useQueryStore();
+    const id = store.createTab("original", "db", "table", "data");
+    expect(await store.refreshDataTab(id)).toBe(false);
+    expect(store.getExecutionTab(id)?.isExecuting).toBe(false);
+  });
+  it("ignores a delayed cancel acknowledgement after a new execution starts", async () => {
+    const { store, id, tab } = setup();
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    store.setExecutingWithId(id, "first");
+    await store.cancelTabExecution(id);
+    store.setExecutingWithId(id, "second");
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(tab.executionId).toBe("second");
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.isCancelling).toBe(false);
+    expect(tab.result).toBeUndefined();
+  });
+  it("stops a Redis batch when the tab changes targets while a command is pending", async () => {
+    const { store, id, tab } = setup();
+    const connections = useConnectionStore();
+    connections.connections.push({ id: "original", name: "Redis", db_type: "redis", host: "localhost", port: 6379, username: "", password: "" });
+    vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    const command = deferred<Awaited<ReturnType<typeof api.redisExecuteCommand>>>();
+    vi.mocked(api.redisExecuteCommand).mockReturnValueOnce(command.promise);
+    const result = store.executeTabSql(id, "GET one\nGET two");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.redisExecuteCommand).toHaveBeenCalledTimes(1);
+    store.updateConnection(id, "replacement", "db2");
+    command.reject(new Error("old connection lost"));
+    await result;
+    expect(api.redisExecuteCommand).toHaveBeenCalledTimes(1);
+    expect(tab.result).toBeUndefined();
+    expect(tab.isExecuting).toBe(false);
+  });
+  it.each(["sqlserver", "postgres", "oracle"] as const)("never executes a cancelled %s plan after building SQL", async (db) => {
+    const { store, id, tab } = setup();
+    const build = deferred<Awaited<ReturnType<typeof buildExplainSql>>>();
+    vi.mocked(buildExplainSql).mockReturnValueOnce(build.promise);
+    const plan = store.explainTabSql(id, "select 1", db);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(buildExplainSql).toHaveBeenCalledOnce();
+    await store.cancelTabExplain(id);
+    build.resolve({ ok: true, sql: "explain select 1" });
+    await plan;
+    expect(api.executeQuery).not.toHaveBeenCalled();
+    expect(api.getExplainInfo).not.toHaveBeenCalled();
+    expect(tab.explainSql).toBeUndefined();
+    expect(tab.explainError).toBeUndefined();
+  });
+  it("disables SQL Server plan capture and closes its session on the original target", async () => {
+    const { store, id, tab } = setup();
+    tab.catalog = "old-catalog";
+    vi.mocked(buildExplainSql).mockResolvedValueOnce({ ok: true, sql: "select 1" });
+    const enabled = deferred<Awaited<ReturnType<typeof api.executeQuery>>>();
+    vi.mocked(api.executeQuery).mockReturnValueOnce(enabled.promise);
+    const plan = store.explainTabSql(id, "select 1", "sqlserver");
+    await vi.advanceTimersByTimeAsync(0);
+    const session = tab.explainClientSessionId;
+    expect(session).toBeTruthy();
+    store.updateConnection(id, "replacement", "db2");
+    vi.mocked(api.closeClientConnectionSession).mockClear();
+    enabled.resolve({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 });
+    await plan;
+    expect(api.executeMulti).not.toHaveBeenCalled();
+    expect(vi.mocked(api.executeQuery).mock.calls[1]?.slice(0, 3)).toEqual(["original", "db", "SET SHOWPLAN_XML OFF;"]);
+    expect(api.closeClientConnectionSession).toHaveBeenCalledWith("original", "db", session, "old-catalog");
+  });
+  it("does not dispatch a cancelled statement after the manual session opens", async () => {
+    const { store, id, tab } = setupSql();
+    tab.autoCommit = false;
+    const opened = deferred<string>();
+    vi.mocked(api.beginManualTransaction).mockReturnValueOnce(opened.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(false);
+    const result = store.executeTabSql(id, "UPDATE users SET active=1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+    await store.cancelTabExecution(id);
+    opened.resolve("manual");
+    expect(await result).toBe(false);
+    expect(api.executeInManualTransaction).not.toHaveBeenCalled();
+    expect(api.executeMulti).not.toHaveBeenCalled();
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.txnSessionId).toBe("manual");
+  });
+  it("deduplicates concurrent starts only within one live transaction target", async () => {
+    const { store, id, tab } = setupSql();
+    tab.autoCommit = false;
+    const opened = deferred<string>();
+    vi.mocked(api.beginManualTransaction).mockReturnValueOnce(opened.promise);
+    const first = store.ensureManualTransactionSession(id, "db");
+    const next = store.ensureManualTransactionSession(id, "db");
+    opened.resolve("shared");
+    expect(await Promise.all([first, next])).toEqual(["shared", "shared"]);
+    expect(api.beginManualTransaction).toHaveBeenCalledOnce();
+    expect(tab.txnSessionId).toBe("shared");
+  });
+  it.each([
+    ["SELECT 1", true],
+    ["UPDATE users SET active=1", false],
+  ] as const)("handles the client deadline for %s", async (sql, shouldCancel) => {
+    const { store, id, tab } = setupSql();
+    const pending = deferred<Awaited<ReturnType<typeof api.executeMulti>>>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const result = store.executeTabSql(id, sql);
+    const executionId = tab.executionId;
+    await vi.advanceTimersByTimeAsync(999);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    expect(tab.isExecuting).toBe(true);
+    expect(api.cancelQuery).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2);
+    expect(tab.isExecuting).toBe(false);
+    await result;
+    if (shouldCancel) expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
+    else expect(api.cancelQuery).not.toHaveBeenCalled();
+    expect(tab.result?.execution_error).toBe(true);
+    const error = tab.result;
+    pending.resolve([emptyResult()]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.result).toBe(error);
+  });
+  it("ignores stale SQL errors after disconnect and release", async () => {
+    const { store, id, tab } = setupSql();
+    const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");
+    const pending = deferred<Awaited<ReturnType<typeof api.executeMulti>>>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const result = store.executeTabSql(id, "SELECT 1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    store.releaseConnectionTabs("original");
+    pending.reject(new Error("connection lost"));
+    expect(await result).toBe(false);
+    await vi.advanceTimersByTimeAsync(2001);
+    expect(lost).not.toHaveBeenCalled();
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result).toBeUndefined();
+  });
+  it("keeps a newer plan active if a superseded builder rejects", async () => {
+    const { store, id, tab } = setup();
+    const old = deferred<Awaited<ReturnType<typeof buildExplainSql>>>();
+    const next = deferred<Awaited<ReturnType<typeof buildExplainSql>>>();
+    vi.mocked(buildExplainSql).mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    const first = store.explainTabSql(id, "SELECT 1", "sqlserver");
+    await vi.advanceTimersByTimeAsync(0);
+    const second = store.explainTabSql(id, "SELECT 2", "sqlserver");
+    const secondId = tab.explainExecutionId;
+    old.reject(new Error("stale builder"));
+    await first;
+    expect(tab.explainExecutionId).toBe(secondId);
+    expect(tab.isExplaining).toBe(true);
+    expect(tab.explainError).toBeUndefined();
+    next.resolve({ ok: false, reason: "unsupported" });
+    await second;
+    expect(tab.isExplaining).toBe(false);
+    expect(tab.explainError).toBe("unsupported");
+  });
+
+  it.each(["success", "failure", "cancelled"])("does not reuse an ending SQL Server session on %s", async (outcome) => {
+    const { store, tab, id } = setupSql();
+    useConnectionStore().connections[0]!.db_type = "sqlserver";
+    tab.autoCommit = false;
+    tab.txnSessionId = "sqlserver-txn-first";
+    const commit = deferred<Awaited<ReturnType<typeof api.commitManualTransaction>>>();
+    vi.mocked(api.commitManualTransaction).mockReturnValueOnce(commit.promise);
+    vi.mocked(api.beginManualTransaction).mockResolvedValueOnce("sqlserver-txn-next");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([emptyResult()]);
+    const ending = store.commitTransaction(id);
+    const result = store.executeTabSql(id, "UPDATE users SET active=1");
+    await vi.advanceTimersByTimeAsync(0);
+    const callsBeforeCommit = vi.mocked(api.executeInManualTransaction).mock.calls.length;
+    if (outcome === "cancelled") {
+      vi.mocked(api.cancelQuery).mockResolvedValueOnce(false);
+      await store.cancelTabExecution(id);
+    }
+    if (outcome === "failure") commit.reject(new Error("commit response lost"));
+    else commit.resolve(emptyResult());
+    await ending;
+    await result;
+    expect(callsBeforeCommit).toBe(0);
+    expect(tab.isExecuting).toBe(false);
+    if (outcome !== "success") {
+      expect(api.beginManualTransaction).not.toHaveBeenCalled();
+      expect(api.executeInManualTransaction).not.toHaveBeenCalled();
+      if (outcome === "failure") expect(tab.txnStatus).toBe("unknown");
+      return;
+    }
+    expect(api.executeInManualTransaction).toHaveBeenCalledOnce();
+    expect(vi.mocked(api.executeInManualTransaction).mock.calls[0]?.[0]).toBe("sqlserver-txn-next");
+    expect(tab.txnSessionId).toBe("sqlserver-txn-next");
+  });
+  it("does not publish a delayed result after switching away and back to the same connection", async () => {
+    const { store, id, tab } = setupSql();
+    const pending = deferred<Awaited<ReturnType<typeof api.executeMulti>>>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const result = store.executeTabSql(id, "SELECT 1");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    store.updateConnection(id, "replacement", "db2");
+    store.updateConnection(id, "original", "db");
+    pending.resolve([emptyResult()]);
+    expect(await result).toBe(false);
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result).toBeUndefined();
+  });
+  it("keeps an independent tab running when cancellation fails", async () => {
+    const { store, id, tab } = setupSql();
+    const other = store.createTab("original", "db", "second", "query", undefined, "SELECT 2", undefined, { forceNew: true });
+    store.setExecutingWithId(other, "independent");
+    store.setExecutingWithId(id, "cancelling");
+    vi.mocked(api.cancelQuery).mockRejectedValueOnce(new Error("cancel failed"));
+    expect(await store.cancelTabExecution(id)).toBe(false);
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.execution_error).toBe(true);
+    expect(store.getExecutionTab(other)?.executionId).toBe("independent");
+    expect(store.getExecutionTab(other)?.isExecuting).toBe(true);
+  });
+});

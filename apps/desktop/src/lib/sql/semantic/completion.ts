@@ -378,7 +378,7 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
     suggestColumns,
     suggestKeywords: scope.kind === "keyword" || (!suggestTables && !suggestColumns && !suggestRoutines),
     suggestRoutines,
-    suggestJoinConditions: model.cursorIntent.kind === "join_condition",
+    suggestJoinConditions: !!base.joinContinuation || model.cursorIntent.kind === "join_condition",
     exclusiveTableSuggestions: suggestTables,
     exclusiveColumnSuggestions: model.cursorIntent.kind === "alias_column" || model.cursorIntent.kind === "insert_column" || model.cursorIntent.kind === "update_column",
     exclusiveRoutineSuggestions: scope.kind === "routine",

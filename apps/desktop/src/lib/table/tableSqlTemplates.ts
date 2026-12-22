@@ -14,6 +14,8 @@ export interface TableSqlTemplateOptions {
   defaultSchema?: string;
   /** Omit optional identifier quotes while retaining quotes required by the dialect. */
   quoteIdentifiers?: boolean;
+  /** Identifier-folding dialect for the unquoted setting (connection compatibility mode, #17260). */
+  quoteFoldingDatabaseType?: DatabaseType;
   keywordCase?: SqlFormatterCase;
   tableName: string;
   columns?: ColumnInfo[];
@@ -167,13 +169,15 @@ function templateTableName(options: TableSqlTemplateOptions): string {
     includeDatabaseName: options.includeDatabaseName,
     defaultSchema: options.defaultSchema,
     quoteIdentifiers: options.quoteIdentifiers,
+    quoteFoldingDatabaseType: options.quoteFoldingDatabaseType,
     schema: options.schema,
     tableName: options.tableName,
   });
 }
 
 function templateIdentifier(options: TableSqlTemplateOptions, name: string): string {
-  return options.quoteIdentifiers === false ? quoteTableIdentifierIfNeeded(options.databaseType, name, options.identifierQuote) : quoteTableDataIdentifier(options.databaseType, name, options.identifierQuote);
+  if (options.quoteIdentifiers === false) return quoteTableIdentifierIfNeeded(options.quoteFoldingDatabaseType ?? options.databaseType, name, options.identifierQuote);
+  return quoteTableDataIdentifier(options.databaseType, name, options.identifierQuote);
 }
 
 function buildWhereClause(options: TableSqlTemplateOptions, primaryKeys: ColumnInfo[]): string {

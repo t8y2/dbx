@@ -20,6 +20,7 @@ import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/li
 import type { NativeJobContext, NativeJobDetails, NativeJobList, NativeJobListRequest, NativeJobRequest, NativeJobOperationStatus, NativeJobPreparedPlan, NativeJobRef, NativeJobReferenceCatalog, NativeJobReferenceListRequest } from "@/lib/database/nativeJobs";
 import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWire, schemaDiffPreparationToWire, type FunctionInfoWire, type SchemaDiffPreparationWire } from "./functionInfoTransport";
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
+import type { SchemaDiffTableMetadataBatch } from "@/lib/schema/schemaDiffMetadataLoad";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
@@ -2278,6 +2279,15 @@ export async function getSqlServerColumnMetadata(connectionId: string, database:
     database,
     schema,
     table,
+  });
+}
+
+export async function loadSchemaDiffMetadata(connectionId: string, database: string, schema: string, tables: readonly string[]): Promise<SchemaDiffTableMetadataBatch> {
+  return invoke("load_schema_diff_metadata", {
+    connectionId,
+    database,
+    schema,
+    tables: [...tables],
   });
 }
 

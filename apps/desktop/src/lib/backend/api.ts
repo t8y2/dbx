@@ -280,6 +280,7 @@ export const listDorisPartitions = forward("listDorisPartitions");
 export const listInvalidIndexes = forward("listInvalidIndexes");
 export const listSubpartitions = forward("listSubpartitions");
 export const getTableDdl = forward("getTableDdl");
+export const loadSchemaDiffMetadata = forward("loadSchemaDiffMetadata");
 export const getTableDisplayDdl = forward("getTableDisplayDdl");
 export const listFunctions = forward("listFunctions");
 export const loadSchemaDiffRoutines = forward("loadSchemaDiffRoutines");

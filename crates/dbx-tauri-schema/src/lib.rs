@@ -58,6 +58,7 @@ define_registry![
     list_reference_keys,
     list_foreign_keys,
     list_foreign_keys_for_database,
+    load_schema_diff_metadata,
     list_triggers,
     list_constraints,
     list_partitions,

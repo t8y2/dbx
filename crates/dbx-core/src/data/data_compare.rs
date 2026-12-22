@@ -1065,8 +1065,9 @@ fn generate_insert_sync_statements(
     // The wrapper stays inside each statement so a per-statement retry keeps it.
     let sqlserver_identity_insert =
         options.database_type == Some(DatabaseType::SqlServer) && writes_identity(is_identity_column_extra);
-    // PostgreSQL rejects explicit values for GENERATED ALWAYS identity columns without an override.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    // PostgreSQL and KingbaseES reject explicit values for GENERATED ALWAYS
+    // identity columns without an override.
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && writes_identity(is_postgres_generated_always_identity_extra)
     {
         " OVERRIDING SYSTEM VALUE"
@@ -2633,6 +2634,41 @@ mod tests {
             .join("\n")
         );
         assert_eq!(preparation.sync_statements.len(), 3);
+    }
+
+    #[test]
+    fn kingbase_sync_omits_generated_columns_and_overrides_identity_columns() {
+        // #17542: KingbaseES shares PostgreSQL's OVERRIDING SYSTEM VALUE
+        // requirement for GENERATED ALWAYS AS IDENTITY columns.
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            ignored_columns: Vec::new(),
+            table_name: "generated_column_sync_test".to_string(),
+            schema: Some("public".to_string()),
+            columns: vec!["id".to_string(), "quantity".to_string(), "total_price".to_string()],
+            key_columns: vec!["id".to_string()],
+            column_info: vec![
+                data_compare_column_with_extra("id", "bigint", "generated always as identity"),
+                data_compare_column("quantity", "integer"),
+                data_compare_column_with_extra(
+                    "total_price",
+                    "numeric(12,2)",
+                    "generated always as (quantity * 3.50) stored",
+                ),
+            ],
+            source_rows: vec![vec![json!(1), json!(2), json!(7.0)], vec![json!(2), json!(3), json!(10.5)]],
+            target_rows: vec![vec![json!(2), json!(1), json!(3.5)]],
+            database_type: Some(DatabaseType::Kingbase),
+        })
+        .expect("data compare preparation should succeed");
+
+        assert_eq!(
+            preparation.sync_sql,
+            [
+                "INSERT INTO \"public\".\"generated_column_sync_test\" (\"id\", \"quantity\") OVERRIDING SYSTEM VALUE VALUES (1, 2);",
+                "UPDATE \"public\".\"generated_column_sync_test\" SET \"quantity\" = 3 WHERE \"id\" = 2;",
+            ]
+            .join("\n")
+        );
     }
 
     #[test]

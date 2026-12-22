@@ -420,7 +420,32 @@ pub(crate) fn bridge_token() -> String {
 fn add_shell_scripts(manager: &webkit2gtk::UserContentManager, port: u16) -> String {
     let token = bridge_token();
     let bridge = format!("{SHELL_BRIDGE_JS}('http://127.0.0.1:{port}', '{token}');");
-    for source in [include_str!("terminal_compat.js"), bridge.as_str()] {
+    // Both the main and detached views need the loaded libraries, independent of APT metadata.
+    // SAFETY: glibc returns a static NUL-terminated version string. WebKit's
+    // parameterless getters return the loaded library's version components.
+    let glibc = unsafe { std::ffi::CStr::from_ptr(libc::gnu_get_libc_version()) }.to_string_lossy();
+    let webkit = unsafe {
+        use webkit2gtk::ffi;
+        format!(
+            "{}.{}.{}",
+            ffi::webkit_get_major_version(),
+            ffi::webkit_get_minor_version(),
+            ffi::webkit_get_micro_version()
+        )
+    };
+    let info = serde_json::json!({
+        "runtime": "desktop",
+        "osName": linux_release_pretty(),
+        "arch": std::env::consts::ARCH,
+        "build": crate::render::BUILD_TAG,
+        "kylin": {
+            "glibc": glibc,
+            "gtk": format!("{}.{}.{}", gtk::major_version(), gtk::minor_version(), gtk::micro_version()),
+            "webkit": webkit,
+        }
+    });
+    let info_js = format!("if (location.origin === 'http://127.0.0.1:{port}') window.__DBX_SHELL_INFO__ = {info};");
+    for source in [include_str!("terminal_compat.js"), bridge.as_str(), info_js.as_str()] {
         manager.add_script(&UserScript::new(
             source,
             UserContentInjectedFrames::TopFrame,
@@ -495,14 +520,6 @@ fn build_window(
     if let Some(ucm) = webview.user_content_manager() {
         ucm.register_script_message_handler("dbxShell");
         crate::file_bridge::install(&ucm, &window, &webview, launch.port, (*data_dir).clone());
-        // 「关于」里的运行环境：必须在文档开始时就存在（load 之前 run_javascript 会被丢弃）
-        let info = serde_json::json!({
-            "runtime": "desktop",
-            "osName": linux_release_pretty(),
-            "osVersion": std::env::consts::OS,
-            "arch": std::env::consts::ARCH,
-            "build": crate::render::BUILD_TAG,
-        });
         if let Some(debug_js) = plugin_debug_js.as_deref() {
             ucm.add_script(&UserScript::new(
                 debug_js,
@@ -513,14 +530,6 @@ fn build_window(
             ));
         }
         let prefix = add_shell_scripts(&ucm, launch.port);
-        let info_js = format!("window.__DBX_SHELL_INFO__ = {info};");
-        ucm.add_script(&UserScript::new(
-            &info_js,
-            UserContentInjectedFrames::TopFrame,
-            UserScriptInjectionTime::Start,
-            &[],
-            &[],
-        ));
         let window_for_bridge = window.clone();
         let app_for_bridge = app.clone();
         let context_for_bridge = context.clone();

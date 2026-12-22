@@ -408,7 +408,7 @@ test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () =>
   });
 });
 
-test("selected INSERT file export retries oversized batches in order without changing copy limits", async () => {
+test("file export marks the request as file output without changing copy requests", async () => {
   const capture = installTextDownloadCapture();
   const resolveSourceValues = vi.fn(async () => new Map([[3, new Map([[1, "complete text"]])]]));
   const { composable } = buildExportHarness({
@@ -430,55 +430,31 @@ test("selected INSERT file export retries oversized batches in order without cha
       [4, null],
     ],
   });
-  const calls: number[][] = [];
   apiMock.extractDataGridSelection.mockImplementation(async (request) => {
     const ids = request.rows.map(([id]: number[]) => id);
-    calls.push(ids);
     if (ids.includes(3)) assert.equal(request.rows[ids.indexOf(3)][1], "complete text");
+    assert.equal(request.destination, "file");
     assert.equal(request.options.sql.primaryKeyMode, "include");
     assert.deepEqual(
       request.spatialValues,
       ids.map((id: number) => [id, null]),
     );
-    if (ids.length > 1) throw { code: "output-too-large", message: "size limit" };
-    return { text: `INSERT INTO t VALUES (${ids[0]});`, fileExtension: "sql", rowCount: 1, columnCount: 2 };
+    return { text: "INSERT INTO t VALUES (...);", fileExtension: "sql", rowCount: request.rows.length, columnCount: 2 };
   });
   try {
     assert.equal(await composable.exportWithExtractor("sql-inserts"), true);
     assert.equal(resolveSourceValues.mock.calls.length, 1);
-    assert.equal(await capture.content(), "INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (3);\nINSERT INTO t VALUES (4);");
+    assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 1);
+    assert.equal(await capture.content(), "INSERT INTO t VALUES (...);");
     assert.equal(clipboardMock.copyToClipboard.mock.calls.length, 0);
-    calls.length = 0;
+    apiMock.extractDataGridSelection.mockClear();
     assert.equal(await composable.copyWithExtractor("sql-inserts"), false);
-    assert.deepEqual(calls, [[1, 3, 4]]);
+    assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 1);
+    assert.equal(apiMock.extractDataGridSelection.mock.calls[0][0].destination, undefined);
     assert.equal(clipboardMock.copyToClipboard.mock.calls.length, 0);
   } finally {
     capture.restore();
   }
-});
-
-test("INSERT file export does not save partial data when a later batch fails", async () => {
-  const capture = installTextDownloadCapture();
-  const { composable } = buildExportHarness({ databaseType: "mysql", selectedRowIds: new Set([1, 2]) });
-  apiMock.extractDataGridSelection.mockRejectedValueOnce({ code: "output-too-large" }).mockResolvedValueOnce({ text: "INSERT INTO t VALUES (1);", fileExtension: "sql", rowCount: 1 }).mockRejectedValueOnce({ code: "execution-failed", message: "failed batch" });
-  try {
-    assert.equal(await composable.exportWithExtractor("sql-inserts"), false);
-    assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 3);
-    assert.equal(await capture.content(), undefined);
-  } finally {
-    capture.restore();
-  }
-});
-
-test.each([
-  ["output-too-large", [1]],
-  ["input-too-large", [1, 2]],
-  ["execution-failed", [1, 2]],
-] as const)("INSERT file export stops on %s when splitting cannot help", async (code, ids) => {
-  const { composable } = buildExportHarness({ databaseType: "mysql", selectedRowIds: new Set(ids) });
-  apiMock.extractDataGridSelection.mockRejectedValue({ code, message: "failed export" });
-  assert.equal(await composable.exportWithExtractor("sql-inserts"), false);
-  assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 1);
 });
 
 test("default data grid export file names use sanitized base names and compact local timestamps", () => {

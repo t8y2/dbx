@@ -63,18 +63,16 @@ describe("HTTP backend error parsing", () => {
     expect(error.backendError.transactionOutcome).toBe(outcome);
   });
 
-  test("preserves the grid extractor output limit code for file export retries", async () => {
-    const payload = { code: "output-too-large", message: "SQL output limit" };
-    const error = await backendResponseError(new Response(JSON.stringify(payload), { status: 400 }));
-    expect(error).toBeInstanceOf(BackendErrorException);
-    expect(error).toMatchObject(payload);
-  });
-
   test("uses a stable summary for an empty body", async () => {
     const error = await backendResponseError(new Response("", { status: 503 }));
     expect(error.backendError.code).toBe("DBX-LEGACY-0001");
     expect(error.backendError.detail).toBeUndefined();
     expect(error.message).toBe("Backend request failed");
+  });
+
+  test("preserves structured data-grid extractor errors", async () => {
+    const error = await backendResponseError(new Response(JSON.stringify({ code: "output-too-large", message: "SQL output limit" }), { status: 400 }));
+    expect(error.extractorError).toEqual({ code: "output-too-large", message: "SQL output limit" });
   });
 
   test("keeps a safe SQL diagnostic in a JSON envelope unchanged", async () => {

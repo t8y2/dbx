@@ -115,31 +115,6 @@ interface TransposedMarkdownExport {
   fieldOrder: readonly number[];
 }
 
-// File exports can contain multiple complete INSERT statements. Split only
-// when the shared clipboard extractor rejects a batch, keeping ordinary merged
-// INSERTs intact and reusing the same hydrated selection throughout.
-async function extractInsertFile(request: DataGridExtractRequest, incompleteMessage: string): Promise<DataGridExtractResult> {
-  const parts: string[] = [];
-  async function extractRange(start: number, end: number): Promise<DataGridExtractResult> {
-    const batch = start === 0 && end === request.rows.length ? request : { ...request, rows: request.rows.slice(start, end), spatialValues: request.spatialValues?.slice(start, end) };
-    try {
-      const result = await api.extractDataGridSelection(batch);
-      if (!result.text || result.rowCount !== batch.rows.length) throw new Error(incompleteMessage);
-      parts.push(result.text);
-      return result;
-    } catch (error) {
-      if (end - start <= 1 || !error || typeof error !== "object" || !("code" in error) || error.code !== "output-too-large") throw error;
-      const middle = start + Math.floor((end - start) / 2);
-      const first = await extractRange(start, middle);
-      await extractRange(middle, end);
-      return first;
-    }
-  }
-
-  const result = await extractRange(0, request.rows.length);
-  return parts.length === 1 ? result : { ...result, text: parts.join("\n"), rowCount: request.rows.length };
-}
-
 export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
   const { t } = useI18n();
   const { toast } = useToast();
@@ -598,7 +573,8 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     const rowLimit = maxRows === undefined ? undefined : Math.min(initialRequest.rows.length, maxRows);
     const request = fullResult ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
     const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit, capturedMongoUpdateRows);
-    const result = mongoResult ?? (destination === "file" && extractor === "sql-inserts" ? await extractInsertFile(request, t("grid.exportDatabaseIncomplete")) : await api.extractDataGridSelection(request));
+    const extractionRequest = destination === "file" ? { ...request, destination: "file" as const } : request;
+    const result = mongoResult ?? (await api.extractDataGridSelection(extractionRequest));
     if (!result.text && !extractorAllowsEmptyOutput(extractor)) return null;
     return { initialRequest, request, result };
   }

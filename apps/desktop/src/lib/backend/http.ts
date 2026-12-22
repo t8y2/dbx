@@ -533,12 +533,7 @@ export async function backendResponseError(response: Response): Promise<BackendE
   } catch {
     // Preserve legacy plain-text responses at the same compatibility boundary.
   }
-  const error = new BackendErrorException(payload);
-  // Keep the extractor's size code available for the same batch retry as Tauri.
-  if (payload && typeof payload === "object" && "code" in payload && payload.code === "output-too-large") {
-    return Object.assign(error, { code: payload.code });
-  }
-  return error;
+  return new BackendErrorException(payload);
 }
 
 function qs(params: Record<string, string | number | boolean | undefined>): string {

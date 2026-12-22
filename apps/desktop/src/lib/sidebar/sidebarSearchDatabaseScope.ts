@@ -1,5 +1,21 @@
 import type { TreeNode, TreeNodeType } from "@/types/database";
 import { sidebarDatabaseOpenKey } from "@/lib/sidebar/sidebarDatabaseOpenState";
+import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
+
+export interface SidebarSelectedDatabaseScope {
+  id: string;
+  label: string;
+  connectionId: string;
+  database: string;
+  catalog?: string;
+}
+
+export function filterSidebarTreeToSelectedDatabase(nodes: TreeNode[], scope: SidebarSelectedDatabaseScope): TreeNode[] {
+  const path = findNodePathByIdentity(nodes, scope.id, { ...scope, nodeType: "database" });
+  if (!path?.length) return [];
+  const database = path[path.length - 1]!;
+  return path.slice(0, -1).reduceRight<TreeNode[]>((children, node) => [{ ...node, children }], [database]);
+}
 
 // Database-level containers whose objects the sidebar search walker may load.
 // Mirrors the sidebar "database opened" indicator (sidebarDatabaseOpenState):

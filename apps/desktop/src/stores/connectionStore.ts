@@ -113,6 +113,7 @@ import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connecti
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
 import { buildSidebarIndexedTableNodes, findNodePathByIdentity, nodeMatchesRegexScopeIdentity, type SidebarRegexScopeIdentity } from "@/lib/sidebar/sidebarSearchTree";
+import type { SidebarSelectedDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { createSidebarTableCommentUpdates, patchSidebarTableComments, patchSidebarTableCommentIndex, type SidebarTableCommentUpdate } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { createSidebarActionTarget, findSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
@@ -479,6 +480,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const newConnectionGroupId = ref<string | null>(null);
   const primaryVisibleObjectNames = ref<Record<string, string[]>>({});
   const sidebarSearchQuery = ref("");
+  const sidebarSelectedDatabaseScope = ref<SidebarSelectedDatabaseScope | null>(null);
   const sidebarTableSearchQueries = ref<Record<string, string>>({});
   type SidebarTableSearchIndexCacheEntry = { entries: TableInfo[] | null; stale: boolean; staleAt: number };
   // Cached indexes are published immediately, then ordinary global search can
@@ -9573,6 +9575,7 @@ export const useConnectionStore = defineStore("connection", () => {
     databaseSearchSource,
     databaseExportSource,
     sidebarSearchQuery,
+    sidebarSelectedDatabaseScope,
     retainSidebarSearchDetailTable,
     resolveSidebarSearchDetailTable,
     findSidebarSearchDetailNode,

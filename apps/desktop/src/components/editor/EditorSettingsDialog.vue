@@ -847,6 +847,7 @@ const editActiveDataGridTypeColorSchemeId = ref(settingsStore.editorSettings.act
 const showThemeCustomizer = ref(false);
 const showDataGridTypeColorScheme = ref(false);
 const editExecuteMode = ref(settingsStore.editorSettings.executeMode);
+const editSqlServerExecuteMode = ref(settingsStore.editorSettings.sqlServerExecuteMode);
 const editDefaultTransactionMode = ref(settingsStore.editorSettings.defaultTransactionMode);
 const editKeepExplicitTransactionInAutoCommit = ref(settingsStore.editorSettings.keepExplicitTransactionInAutoCommit);
 // 全局连接/查询超时（秒）：与连接编辑对话框「全局」档共用同一落盘字段，查询超时 0 表示不限制（#13233）。
@@ -1474,6 +1475,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     customThemes: editCustomThemes.value,
     activeCustomThemeId: editActiveCustomThemeId.value,
     executeMode: editExecuteMode.value,
+    sqlServerExecuteMode: editSqlServerExecuteMode.value,
     defaultTransactionMode: editDefaultTransactionMode.value,
     keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit.value,
     globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs.value,
@@ -2359,6 +2361,7 @@ function syncEditorSettingsDraftFromStore() {
   editCustomThemes.value = [...(settingsStore.editorSettings.customThemes.length > 0 ? settingsStore.editorSettings.customThemes : DEFAULT_CUSTOM_THEMES)];
   editActiveCustomThemeId.value = settingsStore.editorSettings.activeCustomThemeId || editCustomThemes.value[0]?.id || "default";
   editExecuteMode.value = settingsStore.editorSettings.executeMode;
+  editSqlServerExecuteMode.value = settingsStore.editorSettings.sqlServerExecuteMode;
   editDefaultTransactionMode.value = settingsStore.editorSettings.defaultTransactionMode;
   editKeepExplicitTransactionInAutoCommit.value = settingsStore.editorSettings.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
@@ -2591,6 +2594,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   customThemes: editCustomThemes,
   activeCustomThemeId: editActiveCustomThemeId,
   executeMode: editExecuteMode,
+  sqlServerExecuteMode: editSqlServerExecuteMode,
   executeAllOnBlankLine: editExecuteAllOnBlankLine,
   showExecutionTargetPicker: editShowExecutionTargetPicker,
   showStatementRunButtons: editShowStatementRunButtons,
@@ -3289,6 +3293,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
     editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
     editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
+    editSqlServerExecuteMode.value = DEFAULT_EDITOR_SETTINGS.sqlServerExecuteMode;
     editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
     editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
@@ -3541,6 +3546,7 @@ function resetAllDefaults() {
   editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
   editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
   editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
+  editSqlServerExecuteMode.value = DEFAULT_EDITOR_SETTINGS.sqlServerExecuteMode;
   editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
   editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
@@ -3864,6 +3870,10 @@ function isTableColumnTemplateLengthDisabled(row: TableColumnTemplateGridRow): b
 
 function onExecuteModeChange(v: any) {
   if (v === "all" || v === "current") editExecuteMode.value = v;
+}
+
+function onSqlServerExecuteModeChange(v: any) {
+  if (v === "inherit" || v === "all" || v === "current") editSqlServerExecuteMode.value = v;
 }
 
 function onDefaultTransactionModeChange(v: any) {
@@ -9225,6 +9235,25 @@ onUnmounted(() => {
                       <SelectValue :placeholder="executeModeLabel" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="all">{{ t("settings.executeModeAll") }}</SelectItem>
+                      <SelectItem value="current">{{ t("settings.executeModeCurrent") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-sqlserver-execute-mode>
+                  <div class="min-w-0 space-y-1">
+                    <Label>{{ t("settings.sqlServerExecuteMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.sqlServerExecuteModeDescription") }}
+                    </p>
+                  </div>
+                  <Select :model-value="editSqlServerExecuteMode" @update:model-value="onSqlServerExecuteModeChange">
+                    <SelectTrigger class="h-8 w-48 shrink-0">
+                      <SelectValue :placeholder="t('settings.sqlServerExecuteMode')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="inherit">{{ t("settings.sqlServerExecuteModeInherit") }}</SelectItem>
                       <SelectItem value="all">{{ t("settings.executeModeAll") }}</SelectItem>
                       <SelectItem value="current">{{ t("settings.executeModeCurrent") }}</SelectItem>
                     </SelectContent>

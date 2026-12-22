@@ -5,7 +5,7 @@ import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import { isAutomaticSearchSelection, type createQueryEditorExecutionViewportOwnership } from "@/lib/editor/queryEditorExecutionViewport";
-import { executionCandidateForMode, resolveSelectionExecutionSql, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
+import { executeModeForDatabase, executionCandidateForMode, resolveSelectionExecutionSql, type SqlExecutionSnapshot, type SqlExecutionOverride, type SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import { matchingStatementCache, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { buildExecutionCandidates, fullSqlRange, splitSqlStatementRanges, hasMultipleExecutionTargets, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -102,7 +102,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // No selection → resolve the execution target, optionally via the picker.
     const doc = sqlDocumentText(currentView.state.doc);
     const parameterOptions = sqlStatementParameterOptions();
-    const executeMode = options.forceExecuteAll ? "all" : settingsStore.editorSettings.executeMode;
+    const executeMode = options.forceExecuteAll ? "all" : executeModeForDatabase(settingsStore.editorSettings, props.databaseType);
     const usePicker = !options.bypassPicker && !options.forceExecuteAll && settingsStore.editorSettings.showExecutionTargetPicker;
     if (!usePicker && executeMode === "all") {
       const full = fullSqlRange(doc);

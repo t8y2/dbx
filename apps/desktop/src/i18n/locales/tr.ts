@@ -5167,6 +5167,8 @@ export default withEnglishFallback({
     writeToDatabase: "Veritabanına Yaz",
     cancelEdit: "İptal",
     sourceSaved: "Kaynak kaydedildi",
+    sourceSavedWithSkipped: "Kaynak kaydedildi. Rutin tanımlamayan {count} ifade çalıştırılmadı.",
+    sourceSaveSuppressed: "Kaydedilmedi: betik NOEXEC veya PARSEONLY seçeneğini açıyor, bu yüzden hiçbir şey oluşturulmaz.",
     sourceSaveFailed: "Kaynak kaydedilemedi: {message}",
     postgresViewColumnChangeHint:
       "PostgreSQL, mevcut görünüm sütunlarını kaldırmak, yeniden sıralamak, yeniden adlandırmak veya türünü değiştirmek için CREATE OR REPLACE VIEW kullanamaz. Mevcut sütun sayısını, sırasını, adlarını ve türlerini değiştirmeyin; yeni sütunlar yalnızca sona eklenebilir. Bir sütunu yeniden adlandırmak için ALTER VIEW ... RENAME COLUMN kullanın. Sütun kaldırmak için bağımlılıkları inceleyip görünümü elle yeniden oluşturun.",
@@ -8782,6 +8784,9 @@ export default withEnglishFallback({
     executeModeDescription: "SQL çalıştırma kısayolu: {shortcut}. Varsayılan olarak tüm SQL'i mi yoksa imleçteki ifadeyi mi çalıştıracağını belirler.",
     executeModeAll: "Tüm SQL'i çalıştır",
     executeModeCurrent: "İmleçteki ifadeyi çalıştır",
+    sqlServerExecuteMode: "SQL Server çalıştırma modu",
+    sqlServerExecuteModeDescription: "Yalnızca SQL Server için geçerlidir. Tüm SQL çalıştırıldığında, seçim yoksa betik SSMS'deki gibi bütünüyle çalışır.",
+    sqlServerExecuteModeInherit: "Çalıştırma modunu izle",
     defaultTransactionMode: "Varsayılan işlem commit modu",
     defaultTransactionModeDescription:
       "Yeni SQL düzenleyicileri için varsayılan işlem onaylama modu. Manuel mod açıkça commit veya rollback yapılmasını gerektirir ve yalnızca DBX’in SQL düzenleyicisinde manuel işlemleri desteklediği veritabanı bağlantılarına uygulanır. Diğer bağlantılar bu ayardan bağımsız olarak otomatik commit kullanmaya devam eder.",
@@ -8924,6 +8929,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_sqlserverDescription: "SQL Server biçemli yer tutucuları değiştirmek için değer sor (oturum değişkenleriyle çakışabilir).",
     sqlVariableSyntax_substitution: "Değiştirme değişkeni",
     sqlVariableSyntax_substitutionDescription: "Oracle biçemli değiştirme değişkenlerini (&name ve &&name) değiştirmek için değer sor.",
+    sqlVariableSyntax_template: "SSMS şablon parametresi",
+    sqlVariableSyntax_templateDescription: "SQL Server şablon yer tutucularını değiştirmek için değer sor; varsayılan değer önceden doldurulur.",
     sqlVariableSyntax_atSet: "Satır içi değişken genişletme",
     sqlVariableSyntax_atSetDescription: "Satır içi değişken bildirimlerini genişlet ve çalıştırmadan önce değerlerini yerine koy.",
     tableCompletionSchemaQualification: "Tablo tamamlamasında şema nitelemesi",

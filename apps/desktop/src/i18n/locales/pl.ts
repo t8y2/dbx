@@ -5887,6 +5887,8 @@ export default withEnglishFallback({
     writeToDatabase: "Zapisz w bazie danych",
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
+    sourceSavedWithSkipped: "Źródło zapisane. Nie wykonano instrukcji, które nie definiują procedury ani funkcji: {count}.",
+    sourceSaveSuppressed: "Nie zapisano: skrypt włącza NOEXEC lub PARSEONLY, więc nic nie zostałoby utworzone.",
     sourceSaveFailed: "Nie udało się zapisać źródła: {message}",
     refreshDiscardConfirm: "Odświeżenie spowoduje odrzucenie niezapisanych zmian w kodzie źródłowym. Kontynuować?",
     postgresViewColumnChangeHint:
@@ -10085,6 +10087,9 @@ export default withEnglishFallback({
     executeModeDescription: "Skrót uruchamiania SQL: {shortcut}. Kontroluje, czy domyślnie wykonywany jest cały SQL, czy instrukcja przy kursorze.",
     executeModeAll: "Wykonaj cały SQL",
     executeModeCurrent: "Wykonaj instrukcję przy kursorze",
+    sqlServerExecuteMode: "Tryb wykonywania SQL Server",
+    sqlServerExecuteModeDescription: "Dotyczy tylko SQL Server. Po wybraniu wykonywania całego SQL skrypt bez zaznaczenia jest uruchamiany w całości, jak w SSMS.",
+    sqlServerExecuteModeInherit: "Zgodnie z trybem wykonywania",
     defaultTransactionMode: "Domyślny tryb zatwierdzania transakcji",
     defaultTransactionModeDescription:
       'The transaction mode used by default when a new SQL editor is opened. With "Manual transaction", new editors start in manual transaction mode, requiring manual commit or rollback; with "Auto commit", each statement is committed automatically. Only applies to databases that support transactions.',
@@ -10214,6 +10219,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_sqlserverDescription: "Pytaj o wartość dla symboli zastępczych w stylu SQL Server (może kolidować ze zmiennymi sesyjnymi).",
     sqlVariableSyntax_substitution: "Zmienna podstawiania",
     sqlVariableSyntax_substitutionDescription: "Pytaj o wartość dla zmiennych podstawiania w stylu Oracle (&name i &&name).",
+    sqlVariableSyntax_template: "Parametr szablonu SSMS",
+    sqlVariableSyntax_templateDescription: "Pytaj o wartość dla symboli zastępczych szablonów SQL Server, wypełnioną wartością domyślną.",
     sqlVariableSyntax_atSet: "Rozwijanie zmiennych w linii",
     sqlVariableSyntax_atSetDescription: "Rozwijaj deklaracje zmiennych w kodzie i podstawiaj ich wartości przed uruchomieniem.",
     tableCompletionSchemaQualification: "Kwalifikacja schematu przy uzupełnianiu tabel",

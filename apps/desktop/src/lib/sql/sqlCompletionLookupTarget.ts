@@ -27,7 +27,7 @@ export interface SqlServerUseDatabaseCompletion {
   quoteStyle: "none" | "bracket" | "double";
 }
 
-function sqlStatementWithoutLeadingComments(statement: string): string {
+export function sqlStatementWithoutLeadingComments(statement: string): string {
   let remaining = statement.trimStart();
   while (remaining) {
     if (remaining.startsWith("--")) {

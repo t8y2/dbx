@@ -5998,6 +5998,8 @@ async fn execute_multi_sqlserver(
         )
     };
     let execution_mode = options.execution_mode;
+    // Set once a `USE` has moved the session, so the pool gets back the database it is keyed by.
+    let mut original_database: Option<String> = None;
 
     for batch in &batches {
         if is_canceled(&cancel_token) {
@@ -6053,6 +6055,16 @@ async fn execute_multi_sqlserver(
             && options.client_session_id.is_none()
             && !options.use_transaction.unwrap_or(false);
         let execution = async {
+            if execution_mode != QueryExecutionMode::Simple {
+                if let Some(use_statement) = db::sqlserver::leading_use_statement(batch) {
+                    if original_database.is_none() {
+                        original_database = db::sqlserver::current_database(&mut client_guard).await?;
+                    }
+                    // The batch repeats this `USE`, so it reports the message or the error itself.
+                    let _ = db::sqlserver::execute_simple_batch_with_max_rows(&mut client_guard, &use_statement, None)
+                        .await;
+                }
+            }
             if execution_mode == QueryExecutionMode::Simple {
                 db::sqlserver::execute_simple_batch_with_max_rows_metadata(&mut client_guard, &execution_sql, max_rows)
                     .await
@@ -6096,11 +6108,26 @@ async fn execute_multi_sqlserver(
         }
     }
 
+    if let Some(database) = original_database {
+        restore_sqlserver_database(state, pool_key, &database).await;
+    }
+
     if all_results.is_empty() {
         all_results.push(empty_query_result(0).into());
     }
 
     Ok(all_results)
+}
+
+/// Returns a pooled session to its own database after a script switched it with `USE`.
+/// A session that cannot be returned is dropped instead of serving the wrong database.
+async fn restore_sqlserver_database(state: &AppState, pool_key: &str, database: &str) {
+    let pool_handle = state.pool_handle(pool_key).await;
+    let Some(PoolKind::SqlServer(client)) = pool_handle.as_ref() else { return };
+    let restore = async { db::sqlserver::change_database(&mut *client.lock().await, database).await };
+    if !matches!(tokio::time::timeout(Duration::from_secs(5), restore).await, Ok(Ok(()))) {
+        state.remove_pool_by_key(pool_key).await;
+    }
 }
 
 async fn execute_multi_agent(

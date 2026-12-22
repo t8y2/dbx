@@ -6903,6 +6903,8 @@ export default withEnglishFallback({
     writeToDatabase: "Écrire dans la base de données",
     cancelEdit: "Annuler",
     sourceSaved: "Source enregistrée",
+    sourceSavedWithSkipped: "Source enregistrée. {count} instruction(s) ne définissant pas de routine n’ont pas été exécutées.",
+    sourceSaveSuppressed: "Non enregistré : le script active NOEXEC ou PARSEONLY, rien ne serait créé.",
     sourceSaveFailed: "Échec de l'enregistrement de la source : {message}",
     refreshDiscardConfirm: "L'actualisation abandonnera les modifications non enregistrées de la source. Continuer ?",
     postgresViewColumnChangeHint:
@@ -10944,6 +10946,9 @@ export default withEnglishFallback({
     executeModeDescription: "Raccourci d’exécution SQL : {shortcut}. Détermine si, par défaut, il exécute tout le SQL ou l’instruction sous le curseur.",
     executeModeAll: "Exécuter tout le SQL",
     executeModeCurrent: "Exécuter l’instruction sous le curseur",
+    sqlServerExecuteMode: "Mode d’exécution SQL Server",
+    sqlServerExecuteModeDescription: "S’applique uniquement à SQL Server. Si tout le SQL est exécuté, un script sans sélection s’exécute en entier, comme dans SSMS.",
+    sqlServerExecuteModeInherit: "Suivre le mode d’exécution",
     defaultTransactionMode: "Mode de validation des transactions par défaut",
     defaultTransactionModeDescription:
       "Mode de validation des transactions par défaut pour les nouveaux éditeurs SQL. Le mode manuel exige une validation ou une annulation explicite et ne s’applique qu’aux connexions de base de données pour lesquelles DBX prend en charge les transactions manuelles dans l’éditeur SQL. Les autres connexions utilisent toujours la validation automatique, quel que soit ce paramètre.",
@@ -12310,6 +12315,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_bracketedShellDescription: "Demander une valeur pour remplacer les espaces réservés shell entre crochets ; les crochets sont supprimés lors du remplacement.",
     sqlVariableSyntax_substitution: "Variable de substitution",
     sqlVariableSyntax_substitutionDescription: "Demander une valeur pour remplacer les variables de substitution de style Oracle (&name et &&name).",
+    sqlVariableSyntax_template: "Paramètre de modèle SSMS",
+    sqlVariableSyntax_templateDescription: "Demander une valeur pour remplacer les espaces réservés des modèles SQL Server, préremplie avec la valeur par défaut.",
     syncS3AccessKeyId: "ID de clé d'accès",
     syncS3Bucket: "Bucket",
     syncS3Description: "Téléverser ou restaurer un instantané DBX, y compris la bibliothèque SQL enregistrée, depuis Amazon S3 ou un service compatible S3 comme MinIO, Cloudflare R2 ou Alibaba Cloud OSS.",

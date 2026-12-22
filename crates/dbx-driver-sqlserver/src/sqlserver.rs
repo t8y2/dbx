@@ -4747,6 +4747,55 @@ fn sqlserver_batch_only_sets_session_options(sql: &str) -> bool {
         && !tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"))
 }
 
+/// The `USE <database>` a batch opens with, without anything that follows it.
+///
+/// A batch that takes the RPC path runs inside `sp_executesql`, which restores the database
+/// context on return. Callers that need `USE` to reach the next `GO` batch run this first.
+pub fn leading_use_statement(sql: &str) -> Option<String> {
+    if !starts_with_executable_sql_keyword(sql, &["USE"]) {
+        return None;
+    }
+    let keyword = top_level_sqlserver_tokens(sql).into_iter().next().filter(|token| token.text == "USE")?;
+    let target = sql.get(keyword.start + "USE".len()..)?.trim_start();
+    let quote = match target.chars().next()? {
+        '[' => Some(']'),
+        '"' => Some('"'),
+        _ => None,
+    };
+    let end = match quote {
+        Some(quote) => {
+            let mut end = 1;
+            loop {
+                end += target.get(end..)?.find(quote)? + 1;
+                if !target[end..].starts_with(quote) {
+                    break end;
+                }
+                end += 1;
+            }
+        }
+        None => target
+            .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '@' | '#' | '$')))
+            .unwrap_or(target.len()),
+    };
+    (end > 0).then(|| format!("USE {}", &target[..end]))
+}
+
+/// The database the session currently works in.
+pub async fn current_database(client: &mut SqlServerClient) -> Result<Option<String>, String> {
+    let results = execute_simple_batch_with_max_rows(client, "SELECT DB_NAME()", Some(1)).await?;
+    Ok(results
+        .first()
+        .and_then(|result| result.rows.first())
+        .and_then(|row| row.first())
+        .and_then(|value| value.as_str())
+        .map(str::to_string))
+}
+
+pub async fn change_database(client: &mut SqlServerClient, database: &str) -> Result<(), String> {
+    let sql = format!("USE {}", quote_sqlserver_identifier(database));
+    execute_simple_batch_with_max_rows(client, &sql, None).await.map(|_| ())
+}
+
 fn sqlserver_batch_may_emit_info_messages(sql: &str) -> bool {
     top_level_sqlserver_tokens(sql).iter().any(|token| matches!(token.text.as_str(), "PRINT" | "RAISERROR" | "DBCC"))
 }
@@ -6772,6 +6821,22 @@ mod tests {
             "GRANT INSERT ON dbo.users TO writer;",
         ] {
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn leading_use_statement_isolates_the_database_switch() {
+        for (sql, expected) in [
+            ("USE app", Some("USE app")),
+            ("use [my ]] db];\nUPDATE t SET a = 1", Some("USE [my ]] db]")),
+            ("-- switch\nUSE \"app\"\nSELECT 1", Some("USE \"app\"")),
+            ("USE \u{6570}\u{636e};", Some("USE \u{6570}\u{636e}")),
+            ("USE [unterminated", None),
+            ("USE", None),
+            ("SELECT 1; USE app", None),
+            ("SELECT 'USE app'", None),
+        ] {
+            assert_eq!(super::leading_use_statement(sql).as_deref(), expected, "{sql}");
         }
     }
 

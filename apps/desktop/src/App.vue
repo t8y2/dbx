@@ -123,11 +123,11 @@ import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementReq
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
-import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
+import { planSqlServerRoutineSave, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
-import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
+import { executeModeForDatabase, executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWithBackend, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
 import { uuid } from "@/lib/common/utils";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -1292,7 +1292,7 @@ const executableSql = computed(() => {
   const tab = activeTab.value;
   return tab
     ? resolveExecutableSql(tab.sql, selectedSql.value, {
-        mode: settingsStore.editorSettings.executeMode,
+        mode: executeModeForDatabase(settingsStore.editorSettings, effectiveDatabaseTypeForConnection(activeConnection.value)),
         cursorPos: cursorPos.value,
       })
     : "";
@@ -1310,7 +1310,7 @@ async function resolveActiveExecutableSql(snapshot?: SqlExecutionSnapshot, execu
   const selection = tab.editorSelection;
   const fallbackSelectedSql = tab.id === activeTab.value?.id ? selectedSql.value : selection && selection.anchor !== selection.head ? tab.sql.slice(Math.min(selection.anchor, selection.head), Math.max(selection.anchor, selection.head)) : "";
   return await resolveExecutableSqlWithBackend(snapshot?.fullSql ?? tab.sql, snapshot?.selectedSql ?? fallbackSelectedSql, {
-    mode: settingsStore.editorSettings.executeMode,
+    mode: executeModeForDatabase(settingsStore.editorSettings, effectiveDatabaseTypeForConnection(connection)),
     cursorPos: snapshot?.cursorPos ?? (tab.id === activeTab.value?.id ? cursorPos.value : (selection?.head ?? 0)),
     databaseType: connection?.db_type,
     syntaxDialect: snapshot?.syntaxDialect ?? (connection?.db_type === "jdbc" ? codeMirrorSqlDialectForConnection(connection) : undefined),
@@ -1386,7 +1386,10 @@ const {
   onExecutionCancelled: (editorViewportRequestId) => contentAreaRef.value?.cancelQueryEditorExecutionViewport(editorViewportRequestId),
   // A dialog-parked execution reports its real outcome here, not from tryExecute
   // (#11962): that call returned as soon as the dialog opened.
-  onDeferredExecutionSettled: (outcome) => settleDeferredAiSqlAction(outcome),
+  onDeferredExecutionSettled: (outcome) => {
+    settleDeferredAiSqlAction(outcome);
+    settleDeferredRoutineSave(outcome);
+  },
 });
 
 function captureActiveEditorExecutionSnapshot(tabId: string) {
@@ -1435,15 +1438,38 @@ function runEditorExecution(tabId: string | undefined, override?: SqlExecutionOv
 }
 
 const pendingRoutineSaves = new Set<string>();
+/** Saves parked on a parameter or danger dialog: tab id to the number of statements left out. */
+const deferredRoutineSaves = new Map<string, number>();
+
+function reportRoutineSaved(skipped: number) {
+  if (skipped > 0) toast(t("objects.sourceSavedWithSkipped", { count: skipped }), 6000);
+  else toast(t("objects.sourceSaved"), 2000);
+}
+
+function settleDeferredRoutineSave(outcome: SqlExecutionOutcome) {
+  if (outcome.status === "deferred" || !outcome.tabId) return;
+  const skipped = deferredRoutineSaves.get(outcome.tabId);
+  if (skipped === undefined) return;
+  deferredRoutineSaves.delete(outcome.tabId);
+  if (outcome.status === "started" && outcome.ok) reportRoutineSaved(skipped);
+}
+
 async function saveRoutineToDatabase(tabId: string) {
   const tab = queryStore.tabs.find((item) => item.id === tabId);
   const connection = tab && connectionStore.getConfig(tab.connectionId);
   if (!tab || !connection || pendingRoutineSaves.has(tabId)) return;
   const sql = contentAreaRef.value?.captureQueryEditorExecutionSnapshot?.(tabId)?.fullSql ?? tab.sql;
+  const plan = effectiveDatabaseTypeForConnection(connection) === "sqlserver" ? planSqlServerRoutineSave(sql) : undefined;
+  if (plan?.suppressed) {
+    toast(t("objects.sourceSaveSuppressed"), 6000);
+    return;
+  }
+  const skipped = plan?.skipped.length ?? 0;
   pendingRoutineSaves.add(tabId);
   try {
     const result = await saveRoutineDefinitionToDatabase(tab, sql, { connection, tabs: queryStore.tabs, execute: tryExecute, isCurrent: () => queryStore.tabs.includes(tab) && connectionStore.getConfig(tab.connectionId) === connection });
-    if (result?.status === "started" && result.ok) toast(t("objects.sourceSaved"), 2000);
+    if (result?.status === "started" && result.ok) reportRoutineSaved(skipped);
+    else if (result?.status === "deferred") deferredRoutineSaves.set(tabId, skipped);
   } catch (error: unknown) {
     toast(t("objects.sourceSaveFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   } finally {

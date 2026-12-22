@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, DatabaseType, QueryTab } from "@/types/database";
 import * as api from "@/lib/backend/api";
-import { canSaveRoutineToDatabase, routineDefinitionKind, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
+import { canSaveRoutineToDatabase, routineDefinitionKind, planSqlServerRoutineSave, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { buildMysqlObjectTemplate } from "@/lib/sidebar/mysqlObjectTemplates";
 import { buildFirebirdObjectTemplate } from "@/lib/sidebar/firebirdObjectTemplates";
 
@@ -129,48 +129,69 @@ describe("save a routine definition to the database", () => {
   });
 });
 
-describe("SQL Server routine scripts that open with session batches", () => {
+describe("SQL Server routine scripts", () => {
   const preamble = "USE [app]\nGO\n-- generated\nSET ANSI_NULLS OFF\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n";
-  const definition = "-- Author:\nCREATE FUNCTION dbo.f(@p INT)\nRETURNS INT\nAS\nBEGIN\n  DECLARE @r INT;\n  SELECT @r = @p;\n  RETURN @r;\nEND";
+  const definition = "-- Author:\nCREATE FUNCTION dbo.f(@p INT)\nRETURNS INT\nAS\nBEGIN\n  DECLARE @r INT;\n  SELECT @r = @p;\n  DELETE FROM @t;\n  RETURN @r;\nEND";
+  const procedure = "ALTER PROCEDURE dbo.p AS\nBEGIN\n  SELECT 1;\nEND\nSELECT 2";
 
-  function canSave(sql: string, databaseType: DatabaseType = "sqlserver") {
-    const { tab, connection } = setup(databaseType);
-    return canSaveRoutineToDatabase({ ...tab, sql }, connection);
+  async function saved(sql: string) {
+    const { tab, execute, save } = setup("sqlserver");
+    tab.sql = sql;
+    await save();
+    return execute.mock.calls[0]?.[0] as { fullSql: string; selectedSql: string; selectionFrom: number; selectionTo: number } | undefined;
   }
 
   it.each([
     ["USE and SET batches", preamble],
-    ["several SET statements in one batch", "SET ANSI_NULLS ON;\nSET QUOTED_IDENTIFIER ON;\nGO\n"],
     ["SET statements without semicolons", "SET ANSI_NULLS ON\nSET QUOTED_IDENTIFIER ON\nGO\n"],
     ["a combined option list", "SET ANSI_NULLS, QUOTED_IDENTIFIER ON\nGO\n"],
-    ["an unquoted USE in another case", "use APP\ngo\n"],
-  ])("offers the save after %s", (_, prefix) => {
-    expect(canSave(`${prefix}${definition}\nGO\n`)).toBe(true);
-  });
-
-  it.each([
     ["USE of another database", "USE [other]\nGO\n"],
-    ["an option that suppresses execution", "SET NOEXEC ON\nGO\n"],
-    ["a data change", "DELETE FROM dbo.orders\nGO\n"],
-    ["a data change hidden behind a SET", "SET NOCOUNT ON DELETE FROM dbo.orders\nGO\n"],
-    ["a DROP", "DROP FUNCTION dbo.f\nGO\n"],
-  ])("does not offer the save after %s", (_, prefix) => {
-    expect(canSave(`${prefix}${definition}\nGO\n`)).toBe(false);
+    ["dropping the old version", "DROP FUNCTION IF EXISTS dbo.f\nGO\n"],
+    ["a guarded drop", "IF OBJECT_ID(N'dbo.f') IS NOT NULL\n  DROP FUNCTION dbo.f\nGO\n"],
+    ["re-enabling execution", "SET NOEXEC OFF\nGO\n"],
+  ])("saves the definition together with %s", async (_, prefix) => {
+    const source = await saved(`${prefix}${definition}\nGO\n`);
+    expect(source?.selectedSql).toBe(`${prefix}${definition}`);
+    expect(source?.selectionFrom).toBe(0);
   });
 
-  it("does not skip leading statements for other databases", () => {
-    expect(canSave("SET autocommit = 1;\nCREATE PROCEDURE p() SELECT 1;", "mysql")).toBe(false);
+  it("saves every definition with its permissions and documentation", async () => {
+    const grant = "GRANT EXECUTE ON dbo.f TO reader";
+    const property = "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'update daily'";
+    const sql = `${definition}\nGO\n${grant}\nGO\n${property}\nGO\n${procedure}\nGO\n`;
+    expect((await saved(sql))?.selectedSql).toBe(`${definition}\nGO\n${grant}\nGO\n${property}\nGO\n${procedure}`);
+    expect(planSqlServerRoutineSave(sql)?.skipped).toEqual([]);
   });
 
-  it("executes the session batches with the definition and nothing after it", async () => {
-    const { tab, execute, save } = setup("sqlserver");
-    tab.sql = `${preamble}${definition}\nGO\nDROP TABLE dbo.orders\nGO\n`;
-    vi.mocked(api.findStatementAtCursor).mockResolvedValueOnce(definition);
+  it.each(["DELETE FROM dbo.orders", "SET NOCOUNT ON DELETE FROM dbo.orders", "DROP TABLE dbo.orders", "IF 1 = 1 DROP TABLE dbo.orders", "EXEC dbo.p", "SELECT dbo.f(1)"])("leaves %s out and reports it", async (statement) => {
+    const sql = `${definition}\nGO\n${statement}\nGO\n${procedure}\nGO\n${statement}\nGO\n`;
+    const plan = planSqlServerRoutineSave(sql)!;
+    expect(plan.skipped.length).toBeGreaterThanOrEqual(2);
 
-    await save();
+    const source = (await saved(sql))!;
+    expect(source.selectedSql).toContain(definition);
+    expect(source.selectedSql).toContain(procedure);
+    expect(source.selectedSql).not.toContain(statement);
+    expect(source.selectedSql).not.toContain("orders");
+    // Error positions reported for the second definition still match the editor.
+    expect(source.fullSql).toHaveLength(sql.length);
+    expect(source.fullSql.indexOf("ALTER PROCEDURE")).toBe(sql.indexOf("ALTER PROCEDURE"));
+  });
 
-    expect(api.findStatementAtCursor).toHaveBeenCalledWith(tab.sql, preamble.length, "sqlserver");
-    const selectedSql = `${preamble}${definition}`;
-    expect(execute).toHaveBeenCalledExactlyOnceWith({ fullSql: tab.sql, selectedSql, cursorPos: 0, selectionFrom: 0, selectionTo: selectedSql.length }, { tabId: tab.id });
+  it.each(["NOEXEC", "PARSEONLY"])("refuses to report a save while %s suppresses execution", async (option) => {
+    const sql = `SET ${option} ON\nGO\n${definition}\nGO\nSET ${option} OFF\nGO\n`;
+    const { tab, connection } = setup("sqlserver");
+    expect(canSaveRoutineToDatabase({ ...tab, sql }, connection)).toBe(true);
+    expect(planSqlServerRoutineSave(sql)?.suppressed).toBe(true);
+    expect(await saved(sql)).toBeUndefined();
+  });
+
+  it("offers no save for scripts without a definition", () => {
+    expect(planSqlServerRoutineSave("GRANT EXECUTE ON dbo.f TO reader\nGO\nDROP PROCEDURE dbo.p\nGO\n")).toBeUndefined();
+  });
+
+  it("does not look past the first statement for other databases", () => {
+    const { tab, connection } = setup("mysql");
+    expect(canSaveRoutineToDatabase({ ...tab, sql: "SET autocommit = 1;\nCREATE PROCEDURE p() SELECT 1;" }, connection)).toBe(false);
   });
 });

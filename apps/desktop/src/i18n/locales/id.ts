@@ -5868,6 +5868,8 @@ export default withEnglishFallback({
     writeToDatabase: "Tulis ke Database",
     cancelEdit: "Batal",
     sourceSaved: "Sumber disimpan",
+    sourceSavedWithSkipped: "Sumber disimpan. {count} pernyataan lain yang tidak mendefinisikan rutin tidak dijalankan.",
+    sourceSaveSuppressed: "Tidak disimpan: skrip mengaktifkan NOEXEC atau PARSEONLY, sehingga tidak ada yang dibuat.",
     sourceSaveFailed: "Gagal menyimpan sumber: {message}",
     refreshDiscardConfirm: "Menyegarkan akan membuang perubahan sumber yang belum disimpan. Lanjutkan?",
     postgresViewColumnChangeHint:
@@ -9682,6 +9684,9 @@ export default withEnglishFallback({
     executeModeDescription: "Pintasan eksekusi SQL: {shortcut}. Mengontrol apakah secara default menjalankan semua SQL atau pernyataan pada posisi kursor.",
     executeModeAll: "Eksekusi semua SQL",
     executeModeCurrent: "Eksekusi pernyataan pada kursor",
+    sqlServerExecuteMode: "Mode eksekusi SQL Server",
+    sqlServerExecuteModeDescription: "Hanya berlaku untuk SQL Server. Jika semua SQL dieksekusi, skrip tanpa pilihan dijalankan seluruhnya seperti di SSMS.",
+    sqlServerExecuteModeInherit: "Ikuti mode eksekusi",
     defaultTransactionMode: "Mode commit transaksi default",
     defaultTransactionModeDescription:
       "Mode commit transaksi default untuk editor SQL baru. Mode manual memerlukan commit atau rollback secara eksplisit dan hanya berlaku untuk koneksi database yang didukung DBX untuk transaksi manual di editor SQL. Koneksi lain tetap menggunakan auto commit, apa pun pengaturan ini.",
@@ -9823,6 +9828,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_sqlserverDescription: "Minta nilai untuk mensubstitusi placeholder bergaya SQL Server (dapat bertabrakan dengan variabel sesi).",
     sqlVariableSyntax_substitution: "Variabel substitusi",
     sqlVariableSyntax_substitutionDescription: "Minta nilai untuk mensubstitusi variabel substitusi bergaya Oracle (&name dan &&name).",
+    sqlVariableSyntax_template: "Parameter templat SSMS",
+    sqlVariableSyntax_templateDescription: "Minta nilai untuk mengganti placeholder templat SQL Server, terisi dengan nilai default.",
     sqlVariableSyntax_atSet: "Ekspansi variabel inline",
     sqlVariableSyntax_atSetDescription: "Perluas deklarasi variabel inline dan substitusi nilainya sebelum dijalankan.",
     tableCompletionSchemaQualification: "Kualifikasi skema untuk pelengkapan tabel",

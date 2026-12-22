@@ -5263,6 +5263,8 @@ export default withEnglishFallback({
     writeToDatabase: "Verilənlər bazasına yaz",
     cancelEdit: "Ləğv et",
     sourceSaved: "Mənbə yadda saxlanıldı",
+    sourceSavedWithSkipped: "Mənbə yadda saxlanıldı. Rutin təyin etməyən {count} əmr icra edilmədi.",
+    sourceSaveSuppressed: "Yadda saxlanılmadı: skript NOEXEC və ya PARSEONLY seçimini aktiv edir, ona görə heç nə yaradılmaz.",
     sourceSaveFailed: "Mənbəni yadda saxlamaq mümkün olmadı: {message}",
     postgresViewColumnChangeHint:
       "PostgreSQL mövcud görünüş sütunlarını silmək, sıralarını, adlarını və ya növlərini dəyişmək üçün CREATE OR REPLACE VIEW əmrindən istifadə edə bilmir. Mövcud sütunların sayını, sırasını, adlarını və növlərini dəyişməz saxlayın; yeni sütunlar yalnız sona əlavə edilə bilər. Sütunun adını dəyişmək üçün ALTER VIEW ... RENAME COLUMN əmrindən istifadə edin. Sütunu silmək üçün asılılıqları nəzərdən keçirin və görünüşü əl ilə yenidən yaradın.",
@@ -8865,6 +8867,9 @@ export default withEnglishFallback({
     executeModeDescription: "SQL-i işlətmə qısayolu: {shortcut}. Standart olaraq bütün SQL-in, yoxsa kursorun olduğu əmrin icra olunmasını idarə edir.",
     executeModeAll: "Bütün SQL-i icra et",
     executeModeCurrent: "Kursorun olduğu əmri icra et",
+    sqlServerExecuteMode: "SQL Server icra rejimi",
+    sqlServerExecuteModeDescription: "Yalnız SQL Server üçün keçərlidir. Bütün SQL icra edildikdə, seçim olmayan skript SSMS-də olduğu kimi tam icra olunur.",
+    sqlServerExecuteModeInherit: "İcra rejiminə uyğun",
     defaultTransactionMode: "Standart tranzaksiya təsdiqləmə rejimi",
     defaultTransactionModeDescription:
       "Yeni SQL redaktorları üçün standart tranzaksiya təsdiqləmə rejimi. Əl ilə rejim açıq şəkildə təsdiqləmə və ya geri qaytarma tələb edir və yalnız DBX-in SQL redaktorunda əl ilə tranzaksiyaları dəstəklədiyi verilənlər bazası bağlantılarına tətbiq olunur. Digər bağlantılar bu parametrdən asılı olmayaraq avtomatik təsdiqləmədən istifadə edir.",
@@ -9006,6 +9011,8 @@ export default withEnglishFallback({
     sqlVariableSyntax_sqlserverDescription: "SQL Server üslublu yer tutucuları əvəz etmək üçün dəyər soruş (sessiya dəyişənləri ilə toqquşa bilər).",
     sqlVariableSyntax_substitution: "Əvəzetmə dəyişəni",
     sqlVariableSyntax_substitutionDescription: "Oracle üslublu əvəzetmə dəyişənlərini (&name və &&name) əvəz etmək üçün dəyər soruş.",
+    sqlVariableSyntax_template: "SSMS şablon parametri",
+    sqlVariableSyntax_templateDescription: "SQL Server şablon yer tutucularını əvəz etmək üçün dəyər soruş; standart dəyər əvvəlcədən doldurulur.",
     sqlVariableSyntax_atSet: "Sətirdaxili dəyişənlərin açılması",
     sqlVariableSyntax_atSetDescription: "İşlətməzdən əvvəl sətirdaxili dəyişən elanlarını aç və dəyərlərini yerinə qoy.",
     tableCompletionSchemaQualification: "Cədvəl tamamlamasında sxem ixtisaslaşdırması",

@@ -106,6 +106,11 @@ export function resolveSelectionExecutionSql(fullSql: string, ranges: ReadonlyAr
   };
 }
 
+/** SQL Server can run with its own mode, because its tools execute whole scripts by default. */
+export function executeModeForDatabase(settings: { executeMode: ExecuteMode; sqlServerExecuteMode: ExecuteMode | "inherit" }, databaseType: DatabaseType | undefined): ExecuteMode {
+  return databaseType === "sqlserver" && settings.sqlServerExecuteMode !== "inherit" ? settings.sqlServerExecuteMode : settings.executeMode;
+}
+
 export function resolveExecutableSql(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number }): string {
   const trimmedSelection = selectedSql.trim();
   if (trimmedSelection) return trimmedSelection;

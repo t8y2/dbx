@@ -1112,6 +1112,8 @@ export interface EditorSettings {
   customThemes: CustomTheme[];
   activeCustomThemeId: string;
   executeMode: "all" | "current";
+  /** Overrides `executeMode` for SQL Server; "inherit" follows it. */
+  sqlServerExecuteMode: "inherit" | "all" | "current";
   executeModeDefaultVersion: number;
   executeAllOnBlankLine: boolean;
   /** Whether DBX blocks Redis commands classified as high risk. */
@@ -1615,6 +1617,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   customThemes: [...DEFAULT_CUSTOM_THEMES],
   activeCustomThemeId: "default",
   executeMode: "current",
+  sqlServerExecuteMode: "inherit",
   executeModeDefaultVersion: EXECUTE_MODE_CURRENT_DEFAULT_VERSION,
   executeAllOnBlankLine: false,
   blockDangerousRedisCommands: true,
@@ -2469,6 +2472,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     customThemes,
     activeCustomThemeId,
     executeMode: hasCurrentExecuteModeDefault && (settings.executeMode === "all" || settings.executeMode === "current") ? settings.executeMode : DEFAULT_EDITOR_SETTINGS.executeMode,
+    sqlServerExecuteMode: settings.sqlServerExecuteMode === "all" || settings.sqlServerExecuteMode === "current" ? settings.sqlServerExecuteMode : DEFAULT_EDITOR_SETTINGS.sqlServerExecuteMode,
     executeModeDefaultVersion,
     executeAllOnBlankLine: settings.executeAllOnBlankLine === true,
     blockDangerousRedisCommands: typeof settings.blockDangerousRedisCommands === "boolean" ? settings.blockDangerousRedisCommands : DEFAULT_EDITOR_SETTINGS.blockDangerousRedisCommands,
@@ -3540,6 +3544,7 @@ export const useSettingsStore = defineStore("settings", () => {
       }
     }
     if (partial.executeMode !== undefined) editorSettings.value.executeMode = partial.executeMode;
+    if (partial.sqlServerExecuteMode !== undefined) editorSettings.value.sqlServerExecuteMode = partial.sqlServerExecuteMode;
     if (partial.executeAllOnBlankLine !== undefined) editorSettings.value.executeAllOnBlankLine = partial.executeAllOnBlankLine === true;
     if (partial.blockDangerousRedisCommands !== undefined) editorSettings.value.blockDangerousRedisCommands = partial.blockDangerousRedisCommands === true;
     if (partial.globalConnectTimeoutSecs !== undefined) editorSettings.value.globalConnectTimeoutSecs = normalizeGlobalConnectTimeoutSecs(partial.globalConnectTimeoutSecs);

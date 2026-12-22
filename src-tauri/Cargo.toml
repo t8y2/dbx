@@ -1,6 +1,6 @@
 [package]
 name = "dbx"
-version = "0.6.83"
+version = "0.6.84"
 description = "Open-source database management tool"
 authors = ["skyler"]
 license = "Apache-2.0"
@@ -88,6 +88,7 @@ sysinfo = { version = "0.32", features = ["system"] }
 [dev-dependencies]
 dbx-core = { path = "../crates/dbx-core", default-features = false, features = ["test-support"] }
 tauri = { version = "2.10.3", features = ["test"] }
+tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.4", default-features = false, features = ["std"] }

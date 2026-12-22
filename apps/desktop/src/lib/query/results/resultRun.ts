@@ -57,8 +57,14 @@ export function withCurrentRunMetadata(cached: QueryResultRun, current: QueryRes
 }
 
 export function mergeCachedRunMetadata(tab: QueryTab, runs: QueryResultRun[]): QueryResultRun[] {
-  const current = new Map(tab.resultRuns?.map((run) => [run.id, run]));
-  return runs.map((run) => withCurrentRunMetadata(run, current.get(run.id)));
+  // A whole-tab snapshot can outlive a closed sibling. When available,
+  // the open tab owns membership, display order and edits.
+  if (!tab.resultRuns) return runs;
+  const cached = new Map(runs.map((run) => [run.id, run]));
+  return tab.resultRuns.flatMap((run) => {
+    const snapshot = cached.get(run.id);
+    return snapshot ? [withCurrentRunMetadata(snapshot, run)] : [];
+  });
 }
 
 export function nextResultRunSequence(tab: QueryTab): number {

@@ -1,3 +1,4 @@
+import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { buildExplainSql } from "@/lib/diagram/explainPlan";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
@@ -11,6 +12,9 @@ vi.mock("@/lib/backend/api", async (load) => ({
   cancelQuery: vi.fn(),
   executeQuery: vi.fn(),
   getExplainInfo: vi.fn(),
+  getColumns: vi.fn(),
+  listIndexes: vi.fn(),
+  listTables: vi.fn(),
   prepareQueryPaginationExecutionPlan: vi.fn(),
   executeMulti: vi.fn(),
   redisExecuteCommand: vi.fn(),
@@ -42,9 +46,9 @@ function emptyResult() {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
 }
 
-function setupSql() {
+function setupSql(dbType: "mysql" | "postgres" = "mysql") {
   const connections = useConnectionStore();
-  connections.connections.push({ id: "original", name: "MySQL", db_type: "mysql", host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
+  connections.connections.push({ id: "original", name: dbType, db_type: dbType, host: "localhost", port: 3306, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
   vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
   vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ sql }) => ({ sqlToExecute: sql, useAgentResultSession: false }));
   const ctx = setup();
@@ -88,6 +92,26 @@ describe("query execution ownership", () => {
     expect(tab.executionId).toBe("foreground");
     expect(tab.result).toBeUndefined();
   });
+  it.each([
+    ["f", "foreign_events", null],
+    ["r", "heap_events", "heap"],
+  ] as const)("uses the PostgreSQL relation kind %s when preparing a SELECT", async (relkind, table, accessMethod) => {
+    clearTableMetadataCache();
+    const { store, id } = setupSql("postgres");
+    vi.mocked(api.getColumns).mockResolvedValue([{ name: "payload", data_type: "text", is_nullable: true, is_primary_key: false }]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.listTables).mockResolvedValue([{ name: table, table_type: "BASE TABLE" }]);
+    vi.mocked(api.executeQuery).mockResolvedValue({ ...emptyResult(), columns: ["amname", "relkind"], rows: [[accessMethod, relkind]] });
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["payload"], rows: [["value"]] }]);
+
+    const sql = "SELECT * FROM public." + table;
+    await store.executeTabSql(id, sql);
+    const sent = vi.mocked(api.executeMulti).mock.calls[0]?.[2];
+    expect(sent).toBeDefined();
+    if (relkind === "f") expect(sent?.trim().replace(/;$/, "")).toBe(sql);
+    else expect(sent).toContain("ctid");
+  });
+
   it("ignores an old cancellation failure after a connection switch", async () => {
     const { store, id, tab } = setup();
     const lost = vi.spyOn(useConnectionStore(), "recordConnectionLostError");

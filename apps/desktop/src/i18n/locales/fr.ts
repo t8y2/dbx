@@ -5242,6 +5242,9 @@ export default withEnglishFallback({
     skillsExpand: "Développer les compétences sélectionnées",
     skillsSelectedCount: "{count} compétences sélectionnées",
     unpinConversation: "Désépingler la conversation",
+    modelgoSponsored: "DeepSeek −50 %",
+    modelgoDescription:
+      "Avec une seule clé API, ModelGo donne accès à Claude, GPT, Gemini, DeepSeek et aux derniers modèles pour l’image, la voix et la vidéo. Compatible avec les API OpenAI et Anthropic, le service fonctionne avec Claude Code, Codex et Cursor. Il offre 99,99 % de disponibilité et une assistance 24 h/24 et 7 j/7. Le tableau de bord permet de suivre les coûts par requête et de fixer des budgets et des plafonds de dépenses. 🎁 À l’inscription, profitez de 50 % de réduction sur DeepSeek V4.1 Flash 1214 et d’un bonus allant jusqu’à 25 $ US au premier rechargement.",
     x6aiDescription:
       "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %. Envoyez \"dbx\" en message privé au service client pour obtenir 1 $.",
     modelflareSponsored: "0,25 $ de crédit offert",

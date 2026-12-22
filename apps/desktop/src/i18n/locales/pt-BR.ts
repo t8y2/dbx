@@ -4740,6 +4740,9 @@ export default withEnglishFallback({
     apinebulaSponsored: "10% de desconto na recarga",
     apinebulaDescription:
       "A APINebula é uma plataforma empresarial de agregação de IA da Galaxy Recording Bureau: Claude, GPT, Gemini e outros modelos em capacidade total com uma única API, estável e econômica, a partir de 60% do preço de tabela, com alta concorrência, contrato formal, pagamento corporativo e nota fiscal.\n🎁 Cadastre-se por este link e informe o código promocional DBX ao recarregar para ganhar 10% de desconto.",
+    modelgoSponsored: "DeepSeek −50%",
+    modelgoDescription:
+      "Com uma única chave de API, o ModelGo dá acesso ao Claude, GPT, Gemini, DeepSeek e aos modelos mais recentes de imagem, voz e vídeo. É compatível com as APIs da OpenAI e da Anthropic e funciona com Claude Code, Codex e Cursor. Oferece 99,99% de disponibilidade e suporte técnico 24 horas por dia. Consulte o custo de cada solicitação e defina orçamentos e limites de gastos no painel. 🎁 Cadastre-se para ganhar 50% de desconto no DeepSeek V4.1 Flash 1214 e até US$ 25 de bônus na primeira recarga.",
     x6aiSponsored: "cupom de 20%",
     x6aiDescription:
       'O x6.ai conecta Claude, GPT, Gemini, Grok e mais de 100 modelos populares, incluindo os principais modelos chineses, com uma única chave, com taxa de acerto de cache garantida de pelo menos 91%. O cliente baixa e entra com um clique, sem configuração; a assinatura começa em US$ 5/mês e aceita Alipay, Visa e Mastercard.\n🎁 Cadastre-se por este link e ganhe cupons de 20% e 10% de desconto. Envie "dbx" por mensagem privada ao atendimento para resgatar US$ 1.',

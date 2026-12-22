@@ -468,6 +468,9 @@ pub fn prepare_data_grid_save_for_driver_profile(
     mut options: DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
 ) -> DataGridSavePreparation {
+    if crate::sql_dialect::is_tdengine_jdbc(options.database_type, driver_profile) {
+        options.database_type = Some(DatabaseType::Tdengine);
+    }
     let validation_error =
         prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
@@ -757,9 +760,8 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     let table = options.table_meta.as_ref().map_or_else(
         || "table_name".to_string(),
         |meta| {
-            // This copy option controls every namespace prefix, including
-            // SQLite's main schema and external catalogs.
-            if !options.include_database_name {
+            // The TDengine database is required even when optional prefixes are off.
+            if !options.include_database_name && options.database_type != Some(DatabaseType::Tdengine) {
                 return data_grid_identifier(
                     options.database_type,
                     &meta.table_name,
@@ -1261,7 +1263,10 @@ pub fn build_data_grid_column_values_filter_condition(
     }
 }
 
-pub fn build_data_grid_column_distinct_values_sql(options: DataGridColumnDistinctValuesSqlOptions) -> String {
+pub fn build_data_grid_column_distinct_values_sql(mut options: DataGridColumnDistinctValuesSqlOptions) -> String {
+    if crate::sql_dialect::is_tdengine_jdbc(options.database_type, options.driver_profile.as_deref()) {
+        options.database_type = Some(DatabaseType::Tdengine);
+    }
     if options.database_type == Some(DatabaseType::Neo4j) {
         return build_neo4j_data_grid_column_distinct_values_sql(&options);
     }
@@ -13969,6 +13974,59 @@ mod tests {
                 "INSERT INTO [game].[player states] ([role id], [state], [updated at]) VALUES (43, N'new', N'2026-05-05');",
             ]
         );
+    }
+
+    #[test]
+    fn tdengine_grid_reads_and_copy_use_the_selected_database() {
+        let mut request = json!({
+            "databaseType": "tdengine", "database": " metrics ", "tableName": "meter`01",
+            "columnName": "reading", "includeCounts": true, "limit": 100
+        });
+        let count = build_data_grid_count_sql(serde_json::from_value(request.clone()).unwrap());
+        assert_eq!(count, "SELECT COUNT(*) AS cnt FROM `metrics`.`meter``01`");
+        let distinct = build_data_grid_column_distinct_values_sql(serde_json::from_value(request.clone()).unwrap());
+        assert!(distinct.contains("FROM `metrics`.`meter``01` GROUP BY"), "{distinct}");
+        let mut jdbc = request.clone();
+        jdbc["databaseType"] = json!("jdbc");
+        jdbc["driverProfile"] = json!("tdengine");
+        assert_eq!(build_data_grid_column_distinct_values_sql(serde_json::from_value(jdbc).unwrap()), distinct);
+        request["schema"] = json!("other");
+        for include in [false, true] {
+            let insert = build_data_grid_copy_insert_statement(
+                serde_json::from_value(json!({
+                    "databaseType": "tdengine", "tableMeta": request, "columns": ["reading"],
+                    "rows": [[42]], "includeDatabaseName": include
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(insert.starts_with("INSERT INTO `metrics`.`meter``01`"), "{insert}");
+        }
+    }
+
+    #[test]
+    fn tdengine_grid_save_and_rollback_qualify_child_and_stable_without_schema() {
+        let mut options: DataGridSaveStatementOptions = serde_json::from_value(json!({
+            "databaseType": "tdengine",
+            "tableMeta": {"database": "metrics", "tableName": "meters", "primaryKeys": ["tbname", "ts"]},
+            "columns": ["tbname", "ts", "reading"],
+            "rows": [["meter_01", "2026-07-10T16:00:00.111+08:00", 42]],
+            "deletedRows": [0],
+            "newRows": [["meter_02", "2026-07-10T16:00:00.222+08:00", 43]]
+        }))
+        .unwrap();
+        let result = prepare_data_grid_save(options.clone());
+        options.database_type = Some(DatabaseType::Jdbc);
+        let jdbc = prepare_data_grid_save_for_driver_profile(options, Some("tdengine"));
+        assert_eq!(jdbc.statements, result.statements);
+        assert_eq!(jdbc.rollback_statements, result.rollback_statements);
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements.len(), 2);
+        assert_eq!(result.rollback_statements.len(), 2);
+        assert!(result.statements[0].starts_with("DELETE FROM `metrics`.`meter_01` WHERE"));
+        assert!(result.statements[1].starts_with("INSERT INTO `metrics`.`meters`"));
+        assert!(result.rollback_statements[0].starts_with("DELETE FROM `metrics`.`meter_02` WHERE"));
+        assert!(result.rollback_statements[1].starts_with("INSERT INTO `metrics`.`meters`"));
     }
 
     #[test]

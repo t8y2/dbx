@@ -28,8 +28,8 @@ describe("SQL diagnostic keyword recovery", () => {
     });
     const recovered = await analyzeSqlDiagnosticReferences(sql, dialect, analyze);
     expect(analyze.mock.calls.map(([statement]) => statement)).toEqual([sql, repaired]);
-    expect(recovered.keywordDiagnostic?.message).toContain("FRO → FROM");
-    expect(recovered.keywordDiagnostic?.span).toEqual(span(sql, "FRO"));
+    expect(recovered.recoveryDiagnostic?.message).toContain("FRO → FROM");
+    expect(recovered.recoveryDiagnostic?.span).toEqual(span(sql, "FRO"));
     expect(recovered.analysis.tables[0]).toEqual({ name: "rules", span: span(sql, "rules"), scope_id: 1 });
     expect(recovered.analysis.columns[0]).toEqual({ name: "rule_bod", span: span(sql, "rule_bod"), scope_id: 1 });
     expect(recovered.analysis.scopes).toBe(result.scopes);
@@ -52,7 +52,7 @@ describe("SQL diagnostic keyword recovery", () => {
       throw parserError(sql, reportedToken);
     });
     const recovered = await analyzeSqlDiagnosticReferences(sql, "generic", analyze);
-    expect(recovered.keywordDiagnostic?.span).toEqual(span(sql, typo));
+    expect(recovered.recoveryDiagnostic?.span).toEqual(span(sql, typo));
   });
 
   it.each(["SELECT form, fro, wher FROM rules", "SELECT id form FROM users", "SELECT * FROM orderr", "SELECT 'FRO' AS wher", 'SELECT "FRO" FROM users'])('does not reinterpret valid identifiers or aliases in "%s"', async (sql) => {
@@ -118,7 +118,40 @@ describe("SQL diagnostic keyword recovery", () => {
     expect(result.analysis.tables[0]?.span).toEqual(span(sql, "rules"));
     expect(result.analysis.columns.map((column) => column.span)).toEqual([span(sql, "id"), span(sql, "rule_bod")]);
     expect(result.analysis.group_by_violations?.[0]?.span).toEqual(span(sql, "rule_bod"));
-    const range = sqlTextSpanToOffsetRange(sql, result.keywordDiagnostic!.span)!;
+    const range = sqlTextSpanToOffsetRange(sql, result.recoveryDiagnostic!.span)!;
     expect(sql.slice(range.from, range.to)).toBe("FRO");
+  });
+});
+
+describe("XML comparison diagnostics", () => {
+  it.each([
+    ["&lt;", "<"],
+    ["&gt;", ">"],
+  ])("locates %s instead of blaming WHEN when the corrected statement parses", async (entity, operator) => {
+    const sql = "SELECT '&lt;' FROM projects i\r\n-- AND d.supplier_id = #{project.supplierId}\r\nWHERE (CASE WHEN i.end_time IS NULL THEN 1=1 ELSE i.end_time " + entity + " NOW() END)";
+    const error = parserError(sql, "WHEN");
+    const analyze = vi.fn(async (statement: string) => {
+      if (statement !== sql.replace(entity + " NOW", operator.padEnd(entity.length) + " NOW")) throw error;
+      return empty;
+    });
+    const result = await analyzeSqlDiagnosticReferences(sql, "mysql", analyze);
+    const range = sqlTextSpanToOffsetRange(sql, result.recoveryDiagnostic!.span)!;
+    expect(range.from).toBe(sql.lastIndexOf(entity));
+    expect(sql.slice(range.from, range.to)).toBe(entity);
+    expect(result.recoveryDiagnostic?.message).toBe(entity + " → " + operator);
+    expect(analyze).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps other parser errors and never rewrites valid SQL", async () => {
+    const sql = "SELECT id FROM t WHERE value &lt; 10 AND (";
+    const error = parserError(sql, "AND");
+    await expect(
+      analyzeSqlDiagnosticReferences(sql, "mysql", async () => {
+        throw error;
+      }),
+    ).rejects.toBe(error);
+    const analyze = vi.fn(async () => empty);
+    expect(await analyzeSqlDiagnosticReferences("SELECT flags &lt;", "mysql", analyze)).toEqual({ analysis: empty });
+    expect(analyze).toHaveBeenCalledTimes(1);
   });
 });

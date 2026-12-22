@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alignDdlColumnDefinitions, uppercaseDdlColumnTypes } from "@/lib/sql/ddlDisplay";
+import { alignDdlColumnDefinitions, applyDdlDisplayPreferences, uppercaseDdlColumnTypes } from "@/lib/sql/ddlDisplay";
 
 describe("alignDdlColumnDefinitions", () => {
   it("aligns column names, types, nullability, defaults, and comments", () => {
@@ -63,5 +63,18 @@ describe("uppercaseDdlColumnTypes", () => {
     const sql = "SELECT id bigint FROM events;";
 
     expect(uppercaseDdlColumnTypes(sql, "postgres")).toBe(sql);
+  });
+});
+
+describe("applyDdlDisplayPreferences quote folding (#17260)", () => {
+  const ddl = 'CREATE TABLE "T_USER" ("ID" integer);';
+
+  it("removes optional quotes for a folding dialect that matches the mode", () => {
+    expect(applyDdlDisplayPreferences(ddl, { dialect: "postgres", databaseType: "kingbase", includeDatabaseName: true, quoteIdentifiers: false, quoteFoldingDialect: "oracle" })).toContain("CREATE TABLE T_USER (ID integer);");
+  });
+
+  it("keeps quotes when the folding dialect would change identifier meaning", () => {
+    expect(applyDdlDisplayPreferences(ddl, { dialect: "postgres", databaseType: "kingbase", includeDatabaseName: true, quoteIdentifiers: false })).toContain('CREATE TABLE "T_USER" ("ID" integer);');
+    expect(applyDdlDisplayPreferences(ddl, { dialect: "postgres", databaseType: "kingbase", includeDatabaseName: true, quoteIdentifiers: false, quoteFoldingDialect: "postgres" })).toContain('CREATE TABLE "T_USER" ("ID" integer);');
   });
 });

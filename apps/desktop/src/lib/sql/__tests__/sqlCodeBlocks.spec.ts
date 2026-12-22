@@ -9,12 +9,11 @@ import { computeBlockFoldRanges } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { sqlRegionDialect, sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
 import { supportsSqlRegionFolding } from "@/lib/editor/sqlRegionDialectPolicy";
 import type { DatabaseType } from "@/types/database";
-import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 
 // Mirrors the spec the editor installs in its `sqlRegionDialect` facet.
-function regionSpec(databaseType: DatabaseType, parameterOptions?: SqlParameterOptions) {
+function regionSpec(databaseType: DatabaseType) {
   const name: CodeMirrorSqlDialectName = databaseType === "postgres" ? "postgres" : databaseType === "sqlserver" ? "sqlserver" : "mysql";
-  return sqlRegionDialectSpec(createDbxCodeMirrorSqlDialect(langSql, name, databaseType), name, databaseType, parameterOptions);
+  return sqlRegionDialectSpec(createDbxCodeMirrorSqlDialect(langSql, name, databaseType), name, databaseType);
 }
 
 function parseSqlCodeBlocks(sql: string, databaseType: DatabaseType) {
@@ -65,8 +64,8 @@ describe("sqlCodeBlocks", () => {
     expect(validatedWrapCodeBlockEdit(state, { from, to: from + "middle".length }, { databaseType: "postgres", name: "New" })).toBeNull();
   });
 
-  it("parses -- region / -- endregion and -- #region / -- #endregion case-insensitively", () => {
-    const sql = ["-- region 1. 定义查询参数", "SET @keyword = '123';", "SET @keyword = TRIM(@keyword);", "-- endregion", "", "  -- #REGION 2. Init Vars  ", "  SET @a = NULL;", "  -- #ENDREGION trailing note"].join("\n");
+  it("parses upstream spaced and unspaced region markers case-insensitively", () => {
+    const sql = ["-- region 1. 定义查询参数", "SET @keyword = '123';", "SET @keyword = TRIM(@keyword);", "-- endregion", "", "  --REGION 2. Init Vars  ", "  SET @a = NULL;", "  --ENDREGION trailing note"].join("\n");
 
     const blocks = parseSqlCodeBlocks(sql, "mysql");
     expect(blocks).toHaveLength(2);
@@ -129,7 +128,7 @@ describe("sqlCodeBlocks", () => {
       const folds = computeBlockFoldRanges(state, databaseType);
       for (const block of cache.codeBlocks) expect(folds.get(block.startLine)).toEqual({ from: block.headerTo, to: block.footerTo });
       expect(
-        [...sqlRegionFoldRanges(state, true).keys()].sort((a, b) => a - b),
+        [...sqlRegionFoldRanges(state).keys()].sort((a, b) => a - b),
         "every region fold has a code block",
       ).toEqual(cache.codeBlocks.map((block) => block.startLine));
       for (const { body, startLine } of expected) {
@@ -187,13 +186,17 @@ describe("sqlCodeBlocks", () => {
     expect(sql.slice(blocks[0]!.bodyFrom, blocks[0]!.bodyTo)).toBe("SELECT 4;");
   });
 
-  it("does not offer a removable code block for region-looking text after an enabled MyBatis placeholder", () => {
+  it("matches upstream hash-comment recognition but never executes a partial MyBatis statement", () => {
     const sql = ["SELECT #{value}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"].join("\n");
     const doc = Text.of(sql.split("\n"));
-    const blocks = parseSqlCodeBlocksInDoc(doc, regionSpec("mysql", { enabledSyntaxes: ["mybatis"] }));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["mybatis"] }, undefined, regionSpec("mysql"));
+    expect(cache.codeBlocks).toHaveLength(1);
+    expect(cache.executableCodeBlockByHeaderFrom.size).toBe(0);
+  });
 
-    expect(blocks).toEqual([]);
-    expect(doc.toString()).toBe(sql);
+  it("does not recognize hash-prefixed directives that upstream does not fold", () => {
+    const sql = "-- #region A\nSELECT 1;\n-- #endregion";
+    expect(parseSqlCodeBlocks(sql, "mysql")).toEqual([]);
   });
 
   it("ignores nested SQL Server block comments and supports nested code blocks", () => {

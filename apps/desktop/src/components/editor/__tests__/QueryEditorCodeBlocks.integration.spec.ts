@@ -192,6 +192,32 @@ describe("QueryEditor SQL code blocks", () => {
     expect(foldCount).toBe(1);
   });
 
+  it("keeps an outside manual selection distinct from folded region execution", async () => {
+    const sql = ["SELECT 101;", "-- region Pair", "SELECT 202;", "SELECT 303;", "-- endregion", "SELECT 404;"].join("\n");
+    const { host: hostEl, view, onExecute } = await mountCodeBlockEditor(sql, { locateCursorOnGutterExecute: false });
+    await vi.waitFor(() => expect(hostEl.querySelector(".cm-run-statement-marker--code-block")).not.toBeNull());
+    view.dispatch({
+      selection: { anchor: 0, head: "SELECT 101;".length },
+      effects: foldEffect.of({ from: view.state.doc.line(2).to, to: view.state.doc.line(5).to }),
+    });
+    // happy-dom reports zero rectangles for every gutter element. Resolve the
+    // clicked second line explicitly, rather than accidentally running line 1.
+    const lineAtHeight = vi.spyOn(view, "lineBlockAtHeight").mockReturnValue(view.lineBlockAt(view.state.doc.line(2).from));
+    try {
+      hostEl.querySelector<HTMLButtonElement>(".cm-run-statement-marker--code-block")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    } finally {
+      lineAtHeight.mockRestore();
+    }
+    expect(onExecute).toHaveBeenCalledTimes(1);
+    expect(onExecute.mock.calls[0]![0].selectedSql).toBe("SELECT 202;\nSELECT 303;");
+    expect(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)).toBe("SELECT 101;");
+    let foldCount = 0;
+    foldedRanges(view.state).between(0, view.state.doc.length, () => {
+      foldCount++;
+    });
+    expect(foldCount).toBe(1);
+  });
+
   it("executes and removes an enclosing code block via context menu", async () => {
     const sql = ["-- region Init", "SET @x = 1;", "SET @y = 2;", "-- endregion", "SELECT @x + @y;"].join("\n");
     const { host: hostEl, view, onExecute } = await mountCodeBlockEditor(sql, { layout: "full" });

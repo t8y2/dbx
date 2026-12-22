@@ -26,6 +26,8 @@ export interface DataGridWheelScroll {
   nextScrollTop: number;
   nextScrollLeft: number;
   moved: boolean;
+  /** Consume the event even without movement so a redirected horizontal wheel never falls back to vertical scrolling. */
+  preventDefault: boolean;
 }
 
 const DOM_DELTA_PIXEL = 0;
@@ -47,6 +49,7 @@ export function resolveDataGridWheelScroll(input: DataGridWheelInput): DataGridW
       nextScrollTop: metrics.scrollTop,
       nextScrollLeft: metrics.scrollLeft,
       moved: false,
+      preventDefault: false,
     };
   }
 
@@ -66,11 +69,14 @@ export function resolveDataGridWheelScroll(input: DataGridWheelInput): DataGridW
   const nextScrollTop = Math.max(0, Math.min(maxScrollTop, metrics.scrollTop + scrollDeltaY));
   const nextScrollLeft = Math.max(0, Math.min(maxScrollLeft, metrics.scrollLeft + scrollDeltaX));
 
+  const moved = nextScrollTop !== metrics.scrollTop || nextScrollLeft !== metrics.scrollLeft;
+
   return {
     scrollDeltaX,
     scrollDeltaY,
     nextScrollTop,
     nextScrollLeft,
-    moved: nextScrollTop !== metrics.scrollTop || nextScrollLeft !== metrics.scrollLeft,
+    moved,
+    preventDefault: !moved && shiftedDeltaY !== 0 && metrics.scrollWidth > metrics.clientWidth,
   };
 }

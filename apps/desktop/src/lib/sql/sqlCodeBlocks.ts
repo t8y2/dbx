@@ -1,6 +1,6 @@
 import type { ChangeSpec, EditorState, Text } from "@codemirror/state";
 import { queryEditorLineCommentToken } from "@/lib/editor/queryEditorLineComment";
-import { scanSqlRegions, sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
+import { sqlRegionFoldRangesForDoc, sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { supportsSqlRegionFolding, type SqlRegionDialectSpec } from "@/lib/editor/sqlRegionDialectPolicy";
 import { findSqlBlockCommentEnd, mysqlDelimiterPrefixAt, type MysqlDelimiterCommand, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import type { DatabaseType } from "@/types/database";
@@ -35,12 +35,42 @@ export function supportsSqlCodeBlocks(databaseType?: DatabaseType): boolean {
 }
 
 /**
- * Parse comment-delimited SQL code blocks (`-- region [name]` ... `-- endregion`, also
- * `-- #region` / `-- #endregion`). Blocks come from the same scanner as the region folds,
- * so the fold, the gutter button and the executed range cannot disagree.
+ * Derive names and editable/executable body offsets from the upstream region fold ranges.
+ * Recognition (including nesting and dialect lexing) belongs exclusively to the fold scanner.
  */
-export function parseSqlCodeBlocksInDoc(doc: Text, dialect: SqlRegionDialectSpec = {}): SqlCodeBlock[] {
-  return scanSqlRegions(doc, dialect, true);
+const codeBlockCache = new WeakMap<Map<number, { from: number; to: number }>, SqlCodeBlock[]>();
+
+export function parseSqlCodeBlocksInDoc(doc: Text, dialect?: SqlRegionDialectSpec): SqlCodeBlock[] {
+  const folds = sqlRegionFoldRangesForDoc(doc, dialect);
+  const cached = codeBlockCache.get(folds);
+  if (cached) return cached;
+  const blocks: SqlCodeBlock[] = [];
+  const stack: SqlCodeBlock[] = [];
+  for (const [startLine, range] of [...folds].sort(([a], [b]) => a - b)) {
+    const header = doc.line(startLine);
+    const footer = doc.lineAt(range.to);
+    // The scanner has already accepted and paired these markers. Strip only the
+    // known header prefix to obtain the name; do not recognize additional markers.
+    const name = header.text.replace(/^\s*--[ \t]*region(?:[ \t]|$)/i, "").trim();
+    while (stack.length && stack[stack.length - 1]!.footerTo < header.from) stack.pop();
+    const bodyFrom = Math.min(header.to + 1, footer.from);
+    const block: SqlCodeBlock = {
+      name,
+      startLine,
+      endLine: footer.number,
+      headerFrom: header.from,
+      headerTo: range.from,
+      footerFrom: footer.from,
+      footerTo: range.to,
+      bodyFrom,
+      bodyTo: Math.max(bodyFrom, footer.from - 1),
+      depth: stack.length,
+    };
+    blocks.push(block);
+    stack.push(block);
+  }
+  codeBlockCache.set(folds, blocks);
+  return blocks;
 }
 
 /**

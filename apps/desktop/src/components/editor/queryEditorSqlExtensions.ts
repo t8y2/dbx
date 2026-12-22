@@ -1,7 +1,8 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { CompletionContext } from "@codemirror/autocomplete";
 import { syntaxParserRunning, syntaxTreeAvailable } from "@codemirror/language";
 import { type QueryCompletionOption } from "./useQueryEditorBatchSelection";
-import { type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { firstStatementStartingAfter, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, statementGutterCodeBlockAt, statementGutterStartIndexHasStartAt } from "@/lib/sql/executableStatementRangeCache";
 import { createCodeBlockDecorationsExtension } from "@/lib/editor/codemirrorCodeBlockDecorations";
 import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
@@ -346,7 +347,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       const cursor = currentState.selection.main.head;
       // Signature detection only scans backward from the cursor, so window the
       // text instead of materializing the whole document prefix on every
-      // keystroke — doc.toString() was O(document) per key on large scripts.
+      // keystroke. Flattening the text was O(document) per key on large scripts.
       const windowFrom = Math.max(0, cursor - SQL_SIGNATURE_HELP_WINDOW_CHARS);
       const source = currentState.doc.sliceString(windowFrom, cursor);
       return { cursor, source, truncatedPrefix: windowFrom > 0 };
@@ -484,7 +485,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
-    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none", whiteSpace: "nowrap" },
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
@@ -522,15 +523,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     const syntaxDialect = options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect;
     const dialect = createDbxCodeMirrorSqlDialect(langSql, syntaxDialect, props.databaseType, sqlDriverProfile.value);
     const commentDatabaseType = queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
-    const parameterOptions = sqlStatementParameterOptions();
-    // In Mongo SQL mode, statement parsing intentionally uses a generic SQL type.
-    // Build region rules from that effective language too so backticks and quotes
-    // match the parser and the worker's facet.
-    const regionDialect = commentDatabaseType === props.databaseType ? dialect : createDbxCodeMirrorSqlDialect(langSql, syntaxDialect, commentDatabaseType, sqlDriverProfile.value, parameterOptions);
     return [
-      // SQL-region rules follow the editor language (Mongo SQL maps to a generic SQL
-      // parser type), while statement splitting still uses its own effective type.
-      sqlRegionDialect.of(sqlRegionDialectSpec(regionDialect, syntaxDialect, commentDatabaseType, parameterOptions)),
+      sqlRegionDialect.of(sqlRegionDialectSpec(dialect, syntaxDialect, props.databaseType)),
       props.databaseType === "elasticsearch" || props.databaseType === "easysearch"
         ? elasticsearchLanguage(dialect.language.parser, () => !boundedAnalysisEnabled())
         : isGraphQueryDatabase(props.databaseType)
@@ -649,7 +643,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
             const doc = currentView.state.doc;
             if (this.cachedDoc !== doc || this.cachedDialectId !== dialectId || this.cachedDatabaseType !== props.databaseType) {
               this.cachedDoc = doc;
-              this.cachedSql = doc.toString();
+              this.cachedSql = sqlDocumentText(doc);
               this.cachedDialectId = dialectId;
               this.cachedDatabaseType = props.databaseType;
               this.cachedWindows = [];
@@ -782,7 +776,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           // repaints the exact frame once typing pauses.
           return { from: boundaries.frameRange.from, to: currentStatementFrameTo(view, { from: boundaries.frameRange.from, to: boundaries.frameRange.to, sql: "" }) };
         }
-        if (boundedAnalysisEnabled() && !boundaries.fresh) return null;
+        if (!boundaries.fresh) return null;
         let range = currentExecutableStatementRange(view);
         if (!range) {
           const cursorLine = view.state.doc.lineAt(cursorPos);
@@ -792,22 +786,14 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
           // ultra-long comments splitting a statement).
           let mergedFrom = cursorLine.from;
           let mergedTo = cursorLine.from;
-          let changed = true;
-          while (changed) {
-            changed = false;
-            for (const cachedRange of cache.value.ranges) {
-              // Only merge ranges that overlap the cursor line or are adjacent
-              // to the current merged region
-              if (cachedRange.from <= mergedTo && cachedRange.to >= mergedFrom) {
-                const newFrom = Math.min(mergedFrom, cachedRange.from);
-                const newTo = Math.max(mergedTo, cachedRange.to);
-                if (newFrom !== mergedFrom || newTo !== mergedTo) {
-                  mergedFrom = newFrom;
-                  mergedTo = newTo;
-                  changed = true;
-                }
-              }
-            }
+          const ranges = cache.value.ranges;
+          const next = firstStatementStartingAfter(ranges, cursorLine.from);
+          for (let i = next - 1; i >= 0 && ranges[i].to >= mergedFrom; i--) {
+            mergedFrom = ranges[i].from;
+            mergedTo = Math.max(mergedTo, ranges[i].to);
+          }
+          for (let i = next; i < ranges.length && ranges[i].from <= mergedTo; i++) {
+            mergedTo = Math.max(mergedTo, ranges[i].to);
           }
           if (mergedTo > mergedFrom) {
             range = { from: mergedFrom, to: mergedTo, sql: view.state.doc.sliceString(mergedFrom, mergedTo) };

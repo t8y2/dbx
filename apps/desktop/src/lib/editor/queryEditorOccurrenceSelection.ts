@@ -104,6 +104,6 @@ function selectCurrentWord(view: EditorView): boolean {
   const word = view.state.wordAt(selection.main.head);
   if (!word || word.from === word.to) return false;
 
-  view.dispatch({ selection: EditorSelection.single(word.from, word.to), scrollIntoView: true, userEvent: "select.search" });
+  view.dispatch({ selection: EditorSelection.single(word.from, word.to), scrollIntoView: true, userEvent: "select.keyboard" });
   return true;
 }

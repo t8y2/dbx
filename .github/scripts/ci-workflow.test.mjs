@@ -544,6 +544,41 @@ test("path filtering and the planner use the exact test merge first parent", () 
   assert.doesNotMatch(changes, /steps\.filter\.outputs\.windows_win7_bundle|github\.event\.pull_request\.base\.sha|WIN7_CURRENT/);
 });
 
+test("the Linux ARM64 browser release shares desktop swap and limits Cargo jobs without overriding LTO", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const swap = job("build", release).match(/- &arm64-swap\n([\s\S]*?)\n      - /)?.[1];
+  assert.ok(swap?.includes("if: matrix.platform == 'ubuntu-22.04-arm'"));
+  assert.match(swap, /fallocate -l 14G [\s\S]*sudo swapon \/mnt\/swapfile/);
+
+  const browser = job("static-browser", release);
+  assert.match(browser, /- \*arm64-swap\s+- name: Build static web binary/);
+  assert.doesNotMatch(browser, /CARGO_PROFILE_RELEASE_LTO/);
+  const script = browser.match(/- name: Build static web binary[\s\S]*?run: \|\n([\s\S]*?)\n      - /)?.[1];
+  assert.ok(script);
+  const mocks = `
+    stdbuf() { exec sleep 30; }
+    cargo() { echo "\${CARGO_BUILD_JOBS:-default}"; return "$CARGO_STATUS"; }
+  `;
+  for (const arch of ["ARM64", "X64"]) {
+    for (const status of [0, 101]) {
+      const result = spawnSync("bash", ["-e", "-c", mocks + script.replace("${{ matrix.target }}", "test-target")], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, RUNNER_ARCH: arch, CARGO_STATUS: String(status) },
+        timeout: 5000,
+      });
+      assert.equal(result.status, status, result.stderr);
+      assert.equal(result.stdout.trim(), arch === "ARM64" ? "1" : "default");
+    }
+  }
+});
+
+test("the Win7 browser release disables LLVM LTO and limits build concurrency", () => {
+  const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const browser = job("build-windows-7-static-browser", release);
+  assert.match(browser, /^      CARGO_PROFILE_RELEASE_LTO: "off"$/m);
+  assert.match(browser, /^      CARGO_BUILD_JOBS: "1"$/m);
+});
+
 test("legacy Windows builds keep the 8 MiB main-thread stack", () => {
   const release = readFileSync(new URL("../workflows/release.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
   const sqlServerUserTest = readFileSync(new URL("../workflows/sqlserver2000-windows-user-test.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");

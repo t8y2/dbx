@@ -422,7 +422,7 @@ fn builds_select_sql_with_limit_syntax_for_database_type() {
             order_columns: &keys,
             limit: 100,
         }),
-        "SELECT TOP (100) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+        "SELECT TOP 100 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
     );
     assert_eq!(
         build_table_select_sql(TableSelectSqlOptions {
@@ -1949,7 +1949,7 @@ fn builds_sqlserver_table_data_pages() {
             include_row_id: false,
             ..Default::default()
         }),
-        "SELECT TOP (25) * FROM [dbo].[accounts] WHERE (id = 1)"
+        "SELECT TOP 25 * FROM [dbo].[accounts] WHERE (id = 1)"
     );
     assert_eq!(
             build_table_data_select_sql(TableDataSelectSqlOptions {

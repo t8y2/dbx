@@ -5,8 +5,6 @@ import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 export type SqlRegionDollarQuotes = "none" | "tagged" | "bare" | "whitespace-bare" | "dialect";
 
 export interface SqlRegionDialectSpec extends SQLDialectSpec {
-  /** Whether legal MyBatis #{...} placeholders are active in hash-comment dialects. */
-  regionMybatisParameters?: boolean;
   regionDollarQuotes?: Exclude<SqlRegionDollarQuotes, "dialect">;
   regionTripleQuotes?: boolean;
   // Spark raw literals do not use backslashes even to protect the closing quote.

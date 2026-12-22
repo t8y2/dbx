@@ -61,13 +61,14 @@ describe("executableStatementRangeCacheForDoc", () => {
     expect(shell.codeBlocks).toEqual([]);
   });
 
-  it("keeps valid MyBatis placeholders from starting hash comments during region scans", () => {
+  it("follows upstream region folds without permitting a partial statement to execute", () => {
     const doc = Text.of(["SELECT #{value}, 'first line", "-- region A", "SELECT 1;", "-- endregion", "last line';"]);
-    const enabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["mybatis"] }, undefined, { hashComments: true, regionMybatisParameters: true });
-    const disabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["shell"] }, undefined, { hashComments: true, regionMybatisParameters: false });
+    const enabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["mybatis"] }, undefined, { hashComments: true });
+    const disabled = executableStatementRangeCacheForDoc(null, doc, "mysql", { enabledSyntaxes: ["shell"] }, undefined, { hashComments: true });
 
-    expect(enabled.codeBlocks).toEqual([]);
+    expect(enabled.codeBlocks).toEqual(disabled.codeBlocks);
     expect(disabled.codeBlocks).toHaveLength(1);
+    expect(enabled.executableCodeBlockByHeaderFrom.size).toBe(0);
   });
 
   it("resolves the exact multi-line statement for a gutter run button", () => {

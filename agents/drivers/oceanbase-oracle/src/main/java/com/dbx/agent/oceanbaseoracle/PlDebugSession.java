@@ -2351,7 +2351,11 @@ final class PlDebugSession implements AutoCloseable {
             if ("succeeded".equals(executionOutcome) || "failed".equals(executionOutcome)) {
                 resultError = message;
             } else if (!targetDispatched) {
-                executionOutcome = abortRequested.get() ? "cancelled" : "not_started";
+                // Startup cleanup can request an abort while JDBC setup is failing.
+                // Keep not_started or a cancellation already confirmed before statement close.
+                if (error instanceof CancellationException && abortRequested.get()) {
+                    executionOutcome = "cancelled";
+                }
                 terminated = true;
                 debuggeeError = message;
             } else if (error instanceof SQLException sqlError

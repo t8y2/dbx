@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { mysql, postgresql } from "sql-formatter";
-import { formatDataGripSql } from "@/lib/sql/datagrip";
+import { mysql, postgresql, sqlite } from "sql-formatter";
+import { formatDataGripSql, type DataGripDialect } from "@/lib/sql/datagrip";
 import { formatSqlText } from "@/lib/sql/sqlFormatter";
 import { formatDataGripSqlUsingWorker } from "@/lib/sql/sqlFormatterWorker";
-import { DEFAULT_SQL_FORMATTER_SETTINGS } from "@/lib/sql/sqlFormatterConfig";
+import { DEFAULT_SQL_FORMATTER_SETTINGS, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
 
 // The DataGrip layout formats inside a module worker. Stub the bridge so formatSqlText's own
 // input protection can be asserted without a browser worker.
@@ -11,16 +11,21 @@ vi.mock("@/lib/sql/sqlFormatterWorker", () => ({ formatDataGripSqlUsingWorker: v
 
 const settings = { ...DEFAULT_SQL_FORMATTER_SETTINGS, keywordCase: "preserve" as const, tabWidth: 4 as const };
 
-async function format(sql: string, overrides: Partial<typeof settings> = {}): Promise<string> {
-  const requestSettings = { ...settings, ...overrides };
-  const result = await formatDataGripSql({ sql, dialect: "postgres", dialectOptions: postgresql, settings: requestSettings, paramTypes: null });
-  const again = await formatDataGripSql({ sql: result.formatted, dialect: "postgres", dialectOptions: postgresql, settings: requestSettings, paramTypes: null });
-  expect(again.formatted).toBe(result.formatted);
-  return result.formatted;
+function format(sql: string, overrides: Partial<SqlFormatterSettings> = {}): Promise<string> {
+  return formatDialect(sql, "postgres", overrides);
 }
 
 async function formatMysql(sql: string): Promise<string> {
   const result = await formatDataGripSql({ sql, dialect: "mysql", dialectOptions: mysql, settings, paramTypes: null });
+  return result.formatted;
+}
+
+async function formatDialect(sql: string, dialect: DataGripDialect, overrides: Partial<SqlFormatterSettings> = {}): Promise<string> {
+  const dialectOptions = { mysql, postgres: postgresql, sqlite }[dialect];
+  const requestSettings = { ...settings, ...overrides };
+  const result = await formatDataGripSql({ sql, dialect, dialectOptions, settings: requestSettings, paramTypes: null });
+  const again = await formatDataGripSql({ sql: result.formatted, dialect, dialectOptions, settings: requestSettings, paramTypes: null });
+  expect(again.formatted).toBe(result.formatted);
   return result.formatted;
 }
 
@@ -97,5 +102,48 @@ describe("DataGrip literal and comment preservation", () => {
     expect(await formatSqlText(routine, "mysql", { ...settings, layoutStyle: "datagrip" })).toBe(routine);
     expect(worker).toHaveBeenCalledOnce();
     expect(worker.mock.calls[0][0]).not.toContain("CREATE PROCEDURE");
+  });
+});
+
+describe("DataGrip trigger formatting", () => {
+  it("keeps a SQLite trigger declaration together and preserves the body", async () => {
+    const output = await formatDialect('CREATE TEMP TRIGGER IF NOT EXISTS "log_items" AFTER UPDATE OF name, status ON "items" WHEN NEW.status > 0 BEGIN INSERT INTO "item_log" (name) VALUES (NEW.name); UPDATE "item_log" SET name = NEW.name WHERE id = NEW.id; END;', "sqlite");
+
+    expect(output).toMatch(/CREATE TEMP TRIGGER IF NOT EXISTS "log_items" AFTER UPDATE OF name, status ON "items" WHEN NEW\.status > 0 BEGIN/);
+    expect(output).toContain('INSERT INTO "item_log"');
+    expect(output).toContain("VALUES (NEW.name)");
+    expect(output).toContain('UPDATE "item_log"');
+    expect(output).toContain("WHERE id = NEW.id");
+    expect(output).toContain("END;");
+  });
+
+  it("keeps a line comment in the SQLite header and formats the SELECT body separately", async () => {
+    const output = await formatDialect("CREATE TRIGGER audit AFTER UPDATE ON items -- audit changes\nBEGIN SELECT NEW.id FROM items WHERE id = NEW.id; END;", "sqlite");
+
+    expect(output).toBe("CREATE TRIGGER audit AFTER UPDATE ON items -- audit changes\nBEGIN\nSELECT NEW.id\nFROM items\nWHERE id = NEW.id;\nEND;");
+  });
+
+  it("keeps a MySQL DEFINER and row trigger declaration together", async () => {
+    const output = await formatDialect("CREATE DEFINER = `root`@`%` TRIGGER tr BEFORE INSERT ON items FOR EACH ROW SET NEW.created_at = CURRENT_TIMESTAMP;", "mysql");
+
+    expect(output).toMatch(/CREATE DEFINER = `root`\s+@`%` TRIGGER tr BEFORE INSERT ON items FOR EACH ROW/);
+    expect(output).toContain("SET NEW.created_at=CURRENT_TIMESTAMP;");
+  });
+
+  it("preserves PostgreSQL trigger clauses and keyword casing", async () => {
+    const output = await formatDialect("create trigger audit_row after insert on items for each row execute function write_audit();", "postgres", { keywordCase: "upper" });
+
+    expect(output).toContain("CREATE TRIGGER audit_row");
+    expect(output).toContain("AFTER INSERT ON items FOR EACH ROW");
+    expect(output).toMatch(/EXECUTE FUNCTION write_audit\s*\(\)/);
+  });
+
+  it("leaves ordinary SELECT clause layout intact", async () => {
+    const output = await formatDialect("SELECT id, name FROM items WHERE active = 1 ORDER BY name;", "sqlite");
+
+    expect(output).toContain("SELECT id, name");
+    expect(output).toContain("FROM items");
+    expect(output).toContain("WHERE active = 1");
+    expect(output).toContain("ORDER BY name;");
   });
 });

@@ -463,32 +463,14 @@ impl UpdateDownloadSource {
         }
     }
 
-    fn endpoints(&self, latest_version: Option<&str>, channel: UpdateChannel) -> Result<Vec<String>, String> {
+    fn endpoints(&self, _latest_version: Option<&str>, channel: UpdateChannel) -> Result<Vec<String>, String> {
         let official: Vec<String> = match channel {
             UpdateChannel::Stable => OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
             UpdateChannel::Beta => BETA_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
         };
-        // Beta checks use the official manifest even when the asset is downloaded from CNB.
-        if matches!(channel, UpdateChannel::Beta) {
-            return Ok(official);
-        }
-        let cnb =
-            latest_version.map(|version| format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{}/latest.json", tag_version(version)));
-        match self {
-            Self::Official => {
-                let mut endpoints = official;
-                if let Some(cnb) = cnb {
-                    endpoints.push(cnb);
-                }
-                Ok(endpoints)
-            }
-            Self::Cnb => {
-                let cnb = cnb.ok_or_else(|| "Latest version is required for CNB updates.".to_string())?;
-                let mut endpoints = vec![cnb];
-                endpoints.extend(official);
-                Ok(endpoints)
-            }
-        }
+        // Version checks use the CDN manifest even when the package is
+        // downloaded from CNB. CNB is reserved for the actual asset request.
+        Ok(official)
     }
 
     fn rewrite_download_url(&self, url: &str) -> Result<Option<String>, String> {
@@ -956,7 +938,9 @@ async fn download_with_retries<T, F: Future<Output = Result<T, AssetError>>>(
     mut report: impl FnMut(&DownloadRoute),
     mut download: impl FnMut() -> F,
 ) -> Result<T, AssetError> {
-    const BACKOFF: [u64; 2] = [2, 5];
+    const MAX_RETRY_DELAY: u64 = 10;
+    const BACKOFF: [u64; 3] = [1, 5, MAX_RETRY_DELAY];
+    let mut remaining_wait: u64 = BACKOFF.iter().sum();
     let mut retries = 0;
     loop {
         if cancellation.is_canceled() {
@@ -969,10 +953,12 @@ async fn download_with_retries<T, F: Future<Output = Result<T, AssetError>>>(
             result => return result,
         };
         let seconds = delay.unwrap_or(BACKOFF[retries]).max(1);
-        // Do not retry early or let an unbounded server hint block the other mirrors.
-        if seconds > 60 {
+        // Honor short hints in full. Switch mirrors if a hint exceeds the longest
+        // backoff or would push the total countdown past the 16-second budget.
+        if seconds > MAX_RETRY_DELAY || seconds > remaining_wait {
             return Err(AssetError::RateLimited(delay));
         }
+        remaining_wait -= seconds;
         retries += 1;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
         let mut waiting = route.clone();
@@ -1561,28 +1547,20 @@ mod tests {
     }
 
     #[test]
-    fn builds_official_update_endpoints_with_cnb_fallback() {
+    fn builds_update_endpoints_without_cnb_release_checks() {
         let endpoints = UpdateDownloadSource::Official.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
         assert_eq!(
             endpoints,
-            vec![
-                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
-                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
-            ]
+            OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect::<Vec<_>>()
         );
     }
 
     #[test]
-    fn builds_cnb_update_endpoints_with_official_fallbacks() {
+    fn cnb_update_uses_cdn_manifest_before_asset_download() {
         let endpoints = UpdateDownloadSource::Cnb.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
         assert_eq!(
             endpoints,
-            vec![
-                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
-                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
-                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
-            ]
+            OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect::<Vec<_>>()
         );
     }
 
@@ -1914,7 +1892,34 @@ mod tests {
         assert_eq!(reports, [None, Some((1, 1)), None, Some((2, 1)), None]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn cnb_without_hints_counts_down_three_retries_before_fallback() {
+        let cancellation = DownloadCancellation::default();
+        let route = super::DownloadRoute::new(CNB_RELEASE_DOWNLOAD_PREFIX, None);
+        let mut reports = Vec::new();
+        let start = tokio::time::Instant::now();
+        let mut request_times = Vec::new();
+        let result = super::download_with_retries(
+            &route,
+            &cancellation,
+            |status| reports.push(status.retry.map(|retry| (retry.attempt, retry.limit, retry.seconds))),
+            || {
+                request_times.push(start.elapsed().as_secs());
+                std::future::ready(Err::<(), _>(super::AssetError::RateLimited(None)))
+            },
+        )
+        .await;
+        assert!(matches!(result, Err(super::AssetError::RateLimited(None))));
+        assert_eq!(request_times, [0, 1, 6, 16]);
+        let mut expected = vec![None];
+        for (attempt, delay) in [(1, 1), (2, 5), (3, 10)] {
+            expected.extend((1..=delay).rev().map(|seconds| Some((attempt, 3, seconds))));
+            expected.push(None);
+        }
+        assert_eq!(reports, expected);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn cnb_retry_budget_and_fallback_are_limited_to_rate_limits() {
         use super::{download_with_retries, AssetError, DownloadRoute};
         let cancellation = DownloadCancellation::default();
@@ -1930,10 +1935,18 @@ mod tests {
         let pinned = DownloadRoute::new("https://dl.dbxio.com/releases/beta/v1/pkg", Some((official.clone(), false)));
         assert_eq!(pinned.fallback_from, official.fallback_from);
         assert!(!pinned.rate_limited);
-        for (route, limit, expected) in
-            [(&cnb, Some(1), 3), (&github, Some(1), 1), (&official, Some(1), 1), (&cnb, Some(61), 1), (&cnb, None, 1)]
-        {
+        for (route, limit, expected, wait) in [
+            (&cnb, Some(1), 4, 3),
+            (&cnb, Some(8), 3, 16),
+            (&cnb, Some(10), 2, 10),
+            (&cnb, Some(11), 1, 0),
+            (&cnb, Some(60), 1, 0),
+            (&github, Some(1), 1, 0),
+            (&official, Some(1), 1, 0),
+            (&cnb, None, 1, 0),
+        ] {
             let mut attempts = 0;
+            let start = tokio::time::Instant::now();
             let result = download_with_retries(
                 route,
                 &cancellation,
@@ -1948,8 +1961,12 @@ mod tests {
                 },
             )
             .await;
-            assert!(result.is_err());
+            match limit {
+                Some(seconds) => assert!(matches!(result, Err(AssetError::RateLimited(Some(s))) if s == seconds)),
+                None => assert!(matches!(result, Err(AssetError::Other(_)))),
+            }
             assert_eq!(attempts, expected);
+            assert_eq!(start.elapsed().as_secs(), wait);
         }
     }
 
@@ -1963,7 +1980,7 @@ mod tests {
             &cancellation,
             |status| {
                 if let Some(retry) = status.retry {
-                    assert_eq!(retry.seconds, 2);
+                    assert_eq!(retry.seconds, 1);
                     cancellation.cancel();
                 }
             },

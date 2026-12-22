@@ -2647,13 +2647,37 @@ fn sqlserver_top_level_tokens(sql: &str) -> Vec<SqlServerTopLevelToken<'_>> {
 
 /// `tokens[index]` opens a real block (`BEGIN ... END`, `BEGIN TRY`,
 /// `BEGIN CATCH`) rather than a transaction or conversation, which has no
-/// matching `END`.
+/// matching `END`. Empty statements after `BEGIN` are skipped before the
+/// decision: T-SQL accepts `BEGIN ; ... ; END`, and the TypeScript block
+/// scanner ignores `;` the same way. With no significant token after `BEGIN`
+/// (`... AS BEGIN`, `IF @x = 1 BEGIN` mid-typing), the block body has not
+/// arrived yet, so a block is considered open.
 fn sqlserver_begins_block(tokens: &[SqlServerTopLevelToken<'_>], index: usize) -> bool {
-    let Some(next) = tokens.get(index + 1) else {
+    let mut cursor = index + 1;
+    while let Some(next) = tokens.get(cursor) {
+        if next.text == ";" {
+            cursor += 1;
+            continue;
+        }
+        return !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
+            .iter()
+            .any(|keyword| next.is_word(keyword));
+    }
+    true
+}
+
+/// Strict variant for a batch's first token: `BEGIN` must be followed by a
+/// word token (not `;`, not EOF) that does not name a transaction or
+/// conversation. `BEGIN; SELECT 1; END;` stays a transaction split per
+/// statement, matching the TypeScript `opensSqlServerTopLevelBlock`.
+fn sqlserver_starts_block_batch(tokens: &[SqlServerTopLevelToken<'_>]) -> bool {
+    let Some(second) = tokens.get(1) else {
         return false;
     };
-    next.text != ";"
-        && !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"].iter().any(|keyword| next.is_word(keyword))
+    second.text != ";"
+        && !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
+            .iter()
+            .any(|keyword| second.is_word(keyword))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2699,7 +2723,18 @@ fn sqlserver_top_level_blocks(sql: &str) -> Vec<SqlServerControlFlowBlock> {
             continue;
         }
         if token.is_word("BEGIN") {
-            if !sqlserver_begins_block(&tokens, index) {
+            // A statement-leading `BEGIN;` is a transaction (`BEGIN;\nSELECT 1;`
+            // splits per statement, as the batch-start check also decides). A
+            // `BEGIN` inside a statement (`IF @x = 1 BEGIN; ...`, a module body
+            // `... AS BEGIN ; ...`) opens a block even when empty statements
+            // follow it.
+            let statement_leading = index == 0 || tokens.get(index - 1).is_some_and(|prev| prev.text == ";");
+            let opens_block = if statement_leading {
+                sqlserver_starts_block_batch(&tokens[index..])
+            } else {
+                sqlserver_begins_block(&tokens, index)
+            };
+            if !opens_block {
                 continue;
             }
             let frame = match pending_try.take() {
@@ -2813,7 +2848,7 @@ fn starts_with_sqlserver_control_flow_batch(sql: &str) -> bool {
             && tokens.iter().any(|token| token.is_word("BEGIN"))
             && tokens.iter().any(|token| token.is_word("END"));
     }
-    first.is_word("BEGIN") && sqlserver_begins_block(&tokens, 0) && tokens.iter().any(|token| token.is_word("END"))
+    first.is_word("BEGIN") && sqlserver_starts_block_batch(&tokens) && tokens.iter().any(|token| token.is_word("END"))
 }
 
 pub fn starts_with_sqlserver_module_ddl(sql: &str) -> bool {
@@ -4418,7 +4453,7 @@ fn keeps_sqlserver_control_flow_batch(options: SqlParsingOptions, statement_head
     if first.is_word("IF") || first.is_word("WHILE") {
         return true;
     }
-    if first.is_word("BEGIN") && sqlserver_begins_block(&tokens, 0) {
+    if first.is_word("BEGIN") && sqlserver_starts_block_batch(&tokens) {
         return true;
     }
     keeps_sqlserver_module_batch(options, statement_head)
@@ -9642,6 +9677,27 @@ END CATCH";
         );
     }
 
+    #[test]
+    fn sqlserver_current_statement_still_splits_bare_semicolon_begin_transaction() {
+        // #17411: `BEGIN;` at a statement boundary stays a transaction, the
+        // same as the splitter decides, so cursor lookup returns the statement
+        // under the cursor rather than the whole batch.
+        let sql = "BEGIN;\nSELECT 1;\nCOMMIT;";
+        let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), "SELECT 1");
+
+        let sql = "BEGIN\n;SELECT 1;\nEND";
+        let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), "SELECT 1");
+    }
+
+    #[test]
+    fn sqlserver_current_statement_keeps_a_module_body_whose_begin_is_followed_by_semicolons() {
+        let sql = "CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;";
+        let cursor = sql[..sql.find("exec").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), sql);
+    }
+
     // #13051: the reported script begins with `SET XACT_ABORT ON;`, so the batch
     // does not start with the block. The statement at the cursor is still found
     // by the enclosing top-level BEGIN TRY ... END CATCH block instead of being
@@ -9962,6 +10018,56 @@ END";
             split_sql_statements_for_database(sql, DatabaseType::SqlServer),
             vec!["CREATE PROCEDURE p\nAS\n  SELECT 1", "SELECT 2"]
         );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_a_module_body_whose_begin_is_followed_by_semicolons() {
+        // #17411: T-SQL accepts empty statements right after the module body's
+        // BEGIN (`AS begin ; exec(...) ; end;`). The first `;` must not end the
+        // batch: the body's BEGIN is still the block opener.
+        let sql = "CREATE PROCEDURE v5.APrcGetGridDataNav_Demo(\"@nManID\" int, \"@sUserID\" varchar)\nAS \nbegin\t\n\t;exec('select 1')\n;end;";
+
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), vec![sql.to_string()]);
+        assert_eq!(
+            super::sql_execution_plan_for_database_with_compatibility(sql, DatabaseType::Kingbase, Some("sqlserver"))
+                .statements,
+            vec![sql.to_string()]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_a_module_batch_ending_before_a_following_statement() {
+        let sql = "CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;\nSELECT 999;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;", "SELECT 999"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_begin_after_semicolon_as_block_inside_if_batch() {
+        let sql = "IF @x = 1 BEGIN;\nSELECT 1;\nEND\nSELECT 999;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["IF @x = 1 BEGIN;\nSELECT 1;\nEND", "SELECT 999"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_still_splits_a_transaction_begin_with_a_semicolon() {
+        // `BEGIN;` at the start of a batch is a transaction, not a block: the
+        // TypeScript `opensSqlServerTopLevelBlock` reads its next word token
+        // strictly and sees none. Keep the two splitters in agreement.
+        for sql in ["BEGIN;", "BEGIN;\nSELECT 1;", "BEGIN;\nSELECT 1;\nCOMMIT;"] {
+            let expected = sql
+                .trim_end_matches(';')
+                .split(";\n")
+                .map(|part| part.trim().trim_end_matches(';').to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), expected, "{sql}");
+        }
     }
 
     #[test]

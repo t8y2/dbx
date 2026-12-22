@@ -27,6 +27,7 @@ use sqlparser::parser::Parser;
 use crate::connection::{task_client_session_id, AppState, PoolKind};
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
+use crate::db::agent_driver::AgentCapability;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
@@ -6290,7 +6291,10 @@ fn hana_parameterized_import_statements(
     {
         return Ok(Vec::new());
     }
-    let table_sql = format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), table.replace('"', "\"\""));
+    if !hana_prepared_import_supported(rows, plan, db_type, date_time_format) {
+        return Ok(Vec::new());
+    }
+    let table_sql = qualified_table(table, schema, db_type, None);
     let columns = plan
         .target_columns
         .iter()
@@ -6316,6 +6320,80 @@ fn hana_parameterized_import_statements(
         });
     }
     Ok(result)
+}
+
+fn hana_prepared_import_supported(
+    rows: &[Vec<serde_json::Value>],
+    plan: &CompiledImportPlan,
+    db_type: &DatabaseType,
+    date_time_format: Option<&str>,
+) -> bool {
+    if *db_type != DatabaseType::SapHana || date_time_format.is_some() {
+        return false;
+    }
+    if plan.column_types.len() != plan.column_sources.len()
+        || plan.column_types.iter().any(|data_type| !hana_prepared_column_type_supported(data_type.as_deref()))
+    {
+        return false;
+    }
+    plan.column_sources.iter().enumerate().all(|(target_index, source)| {
+        rows.iter().all(|row| {
+            let value = match source {
+                ImportColumnSource::SourceIndex(source_index) => {
+                    row.get(*source_index).unwrap_or(&serde_json::Value::Null)
+                }
+                ImportColumnSource::Generator(_) => return false,
+            };
+            let data_type = plan.column_types[target_index].as_deref();
+            let normalized = normalize_import_value(value, data_type, db_type, false, date_time_format);
+            hana_prepared_value_supported(&normalized, data_type)
+        })
+    })
+}
+
+fn hana_prepared_column_type_supported(data_type: Option<&str>) -> bool {
+    let Some(data_type) = data_type else {
+        return false;
+    };
+    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "BIGINT"
+            | "DECIMAL"
+            | "NUMERIC"
+            | "REAL"
+            | "DOUBLE"
+            | "DOUBLE PRECISION"
+            | "FLOAT"
+            | "BOOLEAN"
+            | "CHAR"
+            | "NCHAR"
+            | "VARCHAR"
+            | "NVARCHAR"
+            | "ALPHANUM"
+            | "SHORTTEXT"
+    )
+}
+
+fn hana_prepared_value_supported(value: &serde_json::Value, data_type: Option<&str>) -> bool {
+    let Some(data_type) = data_type else {
+        return false;
+    };
+    if value.is_null() {
+        return true;
+    }
+    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
+    match base.as_str() {
+        "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" => value.is_string(),
+        "BOOLEAN" => value.is_boolean(),
+        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
+            value.is_number() || value.is_string()
+        }
+        _ => false,
+    }
 }
 
 async fn execute_hana_prepared_import_batch(
@@ -7018,33 +7096,22 @@ async fn execute_import_rows_batch(
         statement_count,
     )
     .await?;
-    let batches = build_import_execution_batches(
-        rows,
-        plan,
-        columns,
-        mappings,
-        target_column_types,
-        table,
-        schema,
-        db_type,
-        kingbase_oracle_mode,
-        identifier_quote,
-        conflict_policy,
-        primary_key_columns,
-        date_time_format,
-        hard_sql_bytes,
-        start_row_offset,
-    )
-    .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
     // Keep pending TRUNCATE and row-level error handling on the portable SQL path.
-    let hana_agent_batch_available = *db_type == DatabaseType::SapHana
-        && matches!(state.pool_handle(pool_key).await.as_ref(), Some(PoolKind::Agent(_)));
+    let hana_agent_batch_available = if *db_type == DatabaseType::SapHana {
+        match state.pool_handle(pool_key).await.as_ref() {
+            Some(PoolKind::Agent(client)) => {
+                client.lock().await.supports_capability(AgentCapability::BlobBindStatementsV1)
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
     if let Some(plan) = plan.filter(|_| {
         hana_agent_batch_available
             && !continue_on_error
             && conflict_policy == TableImportConflictPolicy::Error
             && !pending_truncate
-            && !batches.is_empty()
     }) {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
         let prepared = hana_parameterized_import_statements(
@@ -7076,6 +7143,24 @@ async fn execute_import_rows_batch(
             )));
         }
     }
+    let batches = build_import_execution_batches(
+        rows,
+        plan,
+        columns,
+        mappings,
+        target_column_types,
+        table,
+        schema,
+        db_type,
+        kingbase_oracle_mode,
+        identifier_quote,
+        conflict_policy,
+        primary_key_columns,
+        date_time_format,
+        hard_sql_bytes,
+        start_row_offset,
+    )
+    .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
     if !continue_on_error {
         if let Some(transaction) = sqlite_append_transaction.as_mut() {
             for batch in batches {
@@ -14754,6 +14839,69 @@ second</t></si>
                 },
             ]
         );
+    }
+
+    #[test]
+    fn hana_prepared_import_uses_unqualified_table_without_schema() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2],
+            vec!["ID".to_string(), "NAME".to_string(), "AMOUNT".to_string()],
+            vec![Some("INTEGER".to_string()), Some("NVARCHAR(100)".to_string()), Some("DECIMAL(12,2)".to_string())],
+        );
+        let statements = hana_parameterized_import_statements(
+            &[
+                vec![serde_json::json!(1), serde_json::json!("Ada"), serde_json::json!("12.50")],
+                vec![serde_json::json!(2), serde_json::json!("Grace"), serde_json::json!("13.75")],
+            ],
+            &plan,
+            "USERS",
+            "",
+            &DatabaseType::SapHana,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(statements.len(), 2);
+        assert_eq!(statements[0].sql, "INSERT INTO \"USERS\" (\"ID\", \"NAME\", \"AMOUNT\") VALUES (?, ?, ?)");
+        assert_eq!(statements[0].parameters[0], serde_json::json!(1));
+        assert_eq!(statements[0].parameters[1], serde_json::json!("Ada"));
+    }
+
+    #[test]
+    fn hana_prepared_import_falls_back_for_unsupported_values_and_types() {
+        let scalar_plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["PAYLOAD".to_string()],
+            vec![Some("NVARCHAR(100)".to_string())],
+        );
+        assert!(hana_parameterized_import_statements(
+            &[vec![serde_json::json!({"nested": true})]],
+            &scalar_plan,
+            "USERS",
+            "APP",
+            &DatabaseType::SapHana,
+            None,
+            0,
+        )
+        .unwrap()
+        .is_empty());
+
+        let temporal_plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["CREATED_AT".to_string()],
+            vec![Some("TIMESTAMP".to_string())],
+        );
+        assert!(hana_parameterized_import_statements(
+            &[vec![serde_json::json!("2026-12-22 12:00:00")]],
+            &temporal_plan,
+            "USERS",
+            "APP",
+            &DatabaseType::SapHana,
+            None,
+            0,
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]

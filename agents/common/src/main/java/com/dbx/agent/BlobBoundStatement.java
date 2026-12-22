@@ -49,6 +49,9 @@ public final class BlobBoundStatement {
                 (bound.blobParameters.isEmpty() ? parameters.size() : bound.blobParameters.size())) {
                 throw new IllegalArgumentException("BLOB parameter count does not match statement " + (i + 1));
             }
+            if (bound.blobParameters.isEmpty() && parameters.isEmpty() && scan.parameters() != 0) {
+                throw new IllegalArgumentException("Statement contains unbound parameters at statement " + (i + 1));
+            }
             for (String hex : bound.blobParameters) {
                 if (hex == null || (hex.length() & 1) != 0) {
                     throw new IllegalArgumentException("BLOB parameters must contain even-length hexadecimal bytes");

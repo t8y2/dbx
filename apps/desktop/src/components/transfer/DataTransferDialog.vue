@@ -2311,12 +2311,9 @@ watch(
       </div>
 
       <DialogFooter class="shrink-0">
-        <div class="mr-auto flex flex-wrap items-center gap-x-4 gap-y-2">
-          <div class="flex items-center gap-2">
-            <Switch id="transfer-auto-close-on-start" v-model="autoCloseOnStart" size="sm" />
-            <Label for="transfer-auto-close-on-start" class="cursor-pointer text-xs">{{ t("transfer.autoCloseOnStart") }}</Label>
-          </div>
-          <p v-if="canStart && !pendingDatabase && !isPreparingReview" class="text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
+        <div class="mr-auto flex items-center gap-2">
+          <Switch id="transfer-auto-close-on-start" v-model="autoCloseOnStart" size="sm" />
+          <Label for="transfer-auto-close-on-start" class="cursor-pointer text-xs">{{ t("transfer.autoCloseOnStart") }}</Label>
         </div>
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <Button variant="outline" size="sm" @click="open = false">
@@ -2325,7 +2322,7 @@ watch(
         <Button variant="outline" size="sm" :disabled="!canSaveConfig || isSubmitting" @click="saveConfigTask">
           {{ activeTaskId ? t("transfer.saveConfig") : t("transfer.saveAsNewTask") }}
         </Button>
-        <Button size="sm" :disabled="!canStart || isSubmitting" @click="requestStartTransfer">
+        <Button size="sm" :disabled="!canStart || isSubmitting" :title="canStart && !pendingDatabase && !isSubmitting ? t('transfer.reviewBeforeStart') : undefined" @click="requestStartTransfer">
           <Loader2 v-if="isSubmitting" class="w-3.5 h-3.5 mr-1.5 animate-spin" />
           <ArrowRightLeft v-else class="w-3.5 h-3.5 mr-1.5" />
           {{ t("transfer.start") }}

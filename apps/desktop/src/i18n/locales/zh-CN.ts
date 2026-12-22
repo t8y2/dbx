@@ -9495,7 +9495,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "选择数据库或输入新库名",
     createDatabaseHint: "确认后会在传输预览前建库。取消传输会保留新库。",
     preparingReview: "正在生成传输计划",
-    reviewBeforeStart: "点击「开始传输」先查看传输计划，确认后才会写入数据。",
+    reviewBeforeStart: "确认后才会写入数据",
     title: "数据传输",
     reexecute: "重新执行",
     log: {
@@ -9645,7 +9645,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "后端未返回结构 SQL 预览，传输尚未开始。请使用支持结构预览的后端后重新预览。",
     previewFailed: "无法准备传输：{message}",
     start: "开始传输",
-    autoCloseOnStart: "开始传输后自动关闭窗口",
+    autoCloseOnStart: "开始传输后自动关闭本窗口",
     startConfirmTitle: "确认开始传输",
     startConfirmMessage: "将把 {source} 中选中的 {count} 个对象传输到 {target}，确定开始吗？",
     postgresSourceSnapshotWarning: "本次传输的多张表没有共用源端事务快照。如果传输期间源库发生写入，不同表或分页可能读到不同提交时点的数据。",

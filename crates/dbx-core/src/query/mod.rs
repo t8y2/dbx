@@ -4021,10 +4021,7 @@ async fn request_large_value_internal(
             )
             .await?;
             let session = sessions.get_mut(txn_id).ok_or(MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR)?;
-            if session.connection_id != request.connection_id
-                || session.busy
-                || session.last_activity.elapsed() >= session.idle_timeout
-            {
+            if session.connection_id != request.connection_id || session.busy || session.idle_expired() {
                 return Err("LOB transaction context expired or busy".into());
             }
             session.last_activity = std::time::Instant::now();
@@ -7877,6 +7874,7 @@ async fn begin_transaction_session(
         connection: Arc::new(tokio::sync::Mutex::new(txn_conn)),
         pool_key: pool_key.clone(),
         last_activity: std::time::Instant::now(),
+        keep_alive: Default::default(),
         idle_timeout: manual_transaction_idle_timeout(state, connection_id).await,
         busy: false,
         snapshot_rotation_safe: !consistent_snapshot,
@@ -7951,28 +7949,36 @@ async fn ping_manual_txn_connection(conn: &mut TxnConnection) {
 
 /// Keep an existing transaction session alive while a caller prepares work for
 /// that session. The caller must retain the returned guard for the full period;
-/// dropping it restores the normal five-minute idle rollback behavior.
+/// dropping the last guard restores the configured idle rollback behavior.
 pub async fn keep_manual_transaction_alive(
     state: &AppState,
     txn_session_id: &str,
-) -> Result<ManualTransactionKeepAlive, String> {
-    let idle_timeout = {
+) -> Result<Arc<ManualTransactionKeepAlive>, String> {
+    let (idle_timeout, guard) = {
         let mut sessions = state.transaction_sessions.write().await;
         let session =
             sessions.get_mut(txn_session_id).ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?;
         if !session.busy {
             session.last_activity = std::time::Instant::now();
         }
-        session.idle_timeout
+        // A whole backup and each per-schema export share one ping loop.
+        if let Some(guard) = session.keep_alive.upgrade() {
+            return Ok(guard);
+        }
+        let guard = Arc::new(ManualTransactionKeepAlive {
+            stop: Arc::new(tokio::sync::Notify::new()),
+            sessions: Arc::clone(&state.transaction_sessions),
+            txn_session_id: txn_session_id.to_string(),
+        });
+        session.keep_alive = Arc::downgrade(&guard);
+        (session.idle_timeout, guard)
     };
 
-    let sessions = Arc::clone(&state.transaction_sessions);
-    let keep_alive_sessions = Arc::clone(&sessions);
-    let txn_session_id = txn_session_id.to_string();
-    let keep_alive_txn_session_id = txn_session_id.clone();
+    // The ping task must not keep its own guard alive.
+    let sessions = Arc::clone(&guard.sessions);
+    let keep_alive_txn_session_id = guard.txn_session_id.clone();
     let interval = manual_transaction_keepalive_interval(idle_timeout);
-    let stop = Arc::new(tokio::sync::Notify::new());
-    let task_stop = Arc::clone(&stop);
+    let task_stop = Arc::clone(&guard.stop);
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -8002,7 +8008,7 @@ pub async fn keep_manual_transaction_alive(
             }
         }
     });
-    Ok(ManualTransactionKeepAlive { stop, sessions: keep_alive_sessions, txn_session_id })
+    Ok(guard)
 }
 
 /// Clears a manual transaction session's `busy` flag when the execution that
@@ -8211,7 +8217,7 @@ pub async fn execute_in_manual_transaction_with_options(
         if session.busy {
             return Err("Transaction session is already executing".to_string());
         }
-        if session.last_activity.elapsed() > session.idle_timeout {
+        if session.idle_expired() {
             let session = sessions.remove(txn_session_id).expect("session exists");
             Some(session)
         } else {
@@ -8444,7 +8450,7 @@ where
         if session.busy {
             return Err("Transaction session is already executing".to_string());
         }
-        if session.last_activity.elapsed() > session.idle_timeout {
+        if session.idle_expired() {
             Some(sessions.remove(txn_session_id).expect("session exists").connection)
         } else {
             session.busy = true;
@@ -8917,9 +8923,7 @@ fn spawn_txn_idle_watcher_for_sessions(
         let removed: Option<TransactionSession> = {
             let mut guard = sessions.write().await;
             match guard.get(&txn_session_id) {
-                Some(session) if !session.busy && session.last_activity.elapsed() >= session.idle_timeout => {
-                    guard.remove(&txn_session_id)
-                }
+                Some(session) if !session.busy && session.idle_expired() => guard.remove(&txn_session_id),
                 _ => None,
             }
         };
@@ -9594,6 +9598,7 @@ mod tests {
                     connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Postgres(Box::new(connection)))),
                     pool_key: "conn-1".to_string(),
                     last_activity: std::time::Instant::now(),
+                    keep_alive: Default::default(),
                     idle_timeout: std::time::Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                     busy: false,
                     snapshot_rotation_safe: true,
@@ -10681,6 +10686,7 @@ for line in sys.stdin:
             connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
             pool_key: "conn-1".to_string(),
             last_activity: std::time::Instant::now(),
+            keep_alive: Default::default(),
             idle_timeout,
             busy: false,
             snapshot_rotation_safe: false,
@@ -10715,6 +10721,26 @@ for line in sys.stdin:
         assert_eq!(manual_transaction_keepalive_interval(Duration::from_secs(30)), Duration::from_secs(10));
         assert_eq!(manual_transaction_keepalive_interval(Duration::from_secs(300)), Duration::from_secs(30));
         assert!(manual_transaction_keepalive_interval(Duration::from_millis(60)) < Duration::from_millis(60));
+    }
+
+    #[tokio::test]
+    async fn backup_snapshot_survives_missed_pings_until_last_guard_drops() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let state = AppState::new(storage);
+        state.transaction_sessions.write().await.insert("snapshot".into(), idle_test_session(Duration::from_secs(30)));
+        let backup = keep_manual_transaction_alive(&state, "snapshot").await.unwrap();
+        let schema = keep_manual_transaction_alive(&state, "snapshot").await.unwrap();
+        assert!(Arc::ptr_eq(&backup, &schema));
+        drop(schema);
+
+        // Simulate a suspended worker resuming before its next keep-alive tick.
+        let mut sessions = state.transaction_sessions.write().await;
+        let session = sessions.get_mut("snapshot").unwrap();
+        session.last_activity = std::time::Instant::now() - Duration::from_secs(32);
+        assert!(!session.idle_expired());
+        drop(backup);
+        assert!(session.idle_expired());
     }
 
     #[tokio::test]
@@ -13634,6 +13660,7 @@ done
                 })),
                 pool_key: pool_key.to_string(),
                 last_activity: std::time::Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                 busy: false,
                 snapshot_rotation_safe: true,
@@ -15471,6 +15498,7 @@ for line in sys.stdin:
                 })),
                 pool_key: "agent-conn".to_string(),
                 last_activity: std::time::Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(MANUAL_TRANSACTION_IDLE_TIMEOUT_SECS),
                 busy: false,
                 snapshot_rotation_safe: true,
@@ -15530,6 +15558,7 @@ for line in sys.stdin:
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
                 pool_key: "mysql-conn".to_string(),
                 last_activity: std::time::Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: std::time::Duration::from_secs(60),
                 busy: false,
                 snapshot_rotation_safe: false,

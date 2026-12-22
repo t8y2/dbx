@@ -1275,6 +1275,9 @@ export default withEnglishFallback({
     locateActiveTab: "Trova nella barra laterale",
     importSqlark: "Importa configurazione SQLark",
     searchAllDatabases: "Cerca in tutti i database",
+    searchSelectedDatabase: "Cerca solo nel database selezionato",
+    searchDatabaseScope: "Cerca in {database}",
+    clearSearchDatabaseScope: "Cancella ambito database",
   },
   savedSql: {
     openDefaultQuery: "Apri query predefinita",

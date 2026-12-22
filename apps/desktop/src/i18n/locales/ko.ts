@@ -1284,6 +1284,9 @@ export default withEnglishFallback({
     locateActiveTab: "사이드바에서 찾기",
     importSqlark: "SQLark 구성 가져오기",
     searchAllDatabases: "모든 데이터베이스 검색",
+    searchSelectedDatabase: "선택한 데이터베이스만 검색",
+    searchDatabaseScope: "{database}에서 검색",
+    clearSearchDatabaseScope: "데이터베이스 범위 지우기",
   },
   savedSql: {
     openDefaultQuery: "기본 쿼리 열기",

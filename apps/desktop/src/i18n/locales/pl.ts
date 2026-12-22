@@ -838,6 +838,9 @@ export default withEnglishFallback({
     locateTargetNotFound: "Pozycja nie jest dostępna w panelu bocznym. Mogła zostać usunięta lub ukryta.",
     locateSqlFile: "Znajdź na liście plików SQL",
     locateActiveTab: "Znajdź na pasku bocznym",
+    searchSelectedDatabase: "Szukaj tylko w zaznaczonej bazie danych",
+    searchDatabaseScope: "Szukaj w {database}",
+    clearSearchDatabaseScope: "Wyczyść zakres bazy danych",
   },
   savedSql: {
     saveToLibrary: "Zapisz w bibliotece SQL",

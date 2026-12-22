@@ -1263,6 +1263,9 @@ export default withEnglishFallback({
     locateTargetNotFound: "側邊欄中找不到對應項目，該項目可能已被刪除或隱藏。",
     locateSqlFile: "在 SQL 檔案清單中定位",
     locateActiveTab: "在側邊欄中定位",
+    searchSelectedDatabase: "僅搜尋選取的資料庫",
+    searchDatabaseScope: "在 {database} 中搜尋",
+    clearSearchDatabaseScope: "清除資料庫範圍",
   },
   savedSql: {
     openDefaultQuery: "開啟預設查詢",

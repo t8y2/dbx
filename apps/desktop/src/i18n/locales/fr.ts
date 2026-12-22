@@ -1158,6 +1158,9 @@ export default withEnglishFallback({
       "S'applique aux noms, commentaires et alias de la recherche en haut et de la recherche de tables dans la base de données. La correspondance intelligente autorise les abréviations et les caractères ignorés ; « contient le texte » exige des caractères consécutifs (101 ne correspond pas à 1001).",
     searchMaterializedViewsInCurrentScope: "Rechercher des vues matérialisées dans cette base de données...",
     searchViewsInCurrentScope: "Rechercher des vues dans cette base de données...",
+    searchSelectedDatabase: "Rechercher uniquement dans la base de données sélectionnée",
+    searchDatabaseScope: "Rechercher dans {database}",
+    clearSearchDatabaseScope: "Effacer la portée de la base de données",
   },
   savedSql: {
     openDefaultQuery: "Ouvrir la requête par défaut",

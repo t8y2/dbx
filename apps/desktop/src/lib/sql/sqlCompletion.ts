@@ -1908,6 +1908,7 @@ export interface SqlCompletionItem {
   detail?: string;
   info?: string | ((completion: Completion) => CompletionInfo | Promise<CompletionInfo>);
   apply?: string;
+  sqlServerExecProcedure?: { name: string; schema?: string };
   replaceClosingQuote?: SqlCompletionClosingQuote;
   boost: number;
   exactMatch?: boolean;
@@ -3783,7 +3784,8 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   }
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
   const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
-  const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo;
+  const sqlServerExecName = options.databaseType === "sqlserver" && /\bexec(?:ute)?(?:\s+@[\p{ID_Start}_#][\p{ID_Continue}#$@]*\s*=)?$/iu.test(beforeToken);
+  const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !sqlServerExecName;
   const activePrefixIsCte = cteDefs.some((cte) => normalizeIdentifierPart(cte.name) === normalizeIdentifierPart(prefix));
   if (exclusiveTableSuggestions && prefix && !activePrefixIsCte && referencedTables.length > 1) {
     referencedTables = removeActiveTableCompletionReference(referencedTables, prefix, qualifier);
@@ -3805,10 +3807,10 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     }
   }
   const prioritizeSelectAliases = isInOrderOrGroupByContext(beforeCursor, options.databaseType);
-  const inCallRoutineContext = isCallRoutineContext(beforeCursor);
+  const inCallRoutineContext = sqlServerExecName || isCallRoutineContext(beforeCursor);
   const inPotentialPackageMemberContext = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !updateInfo?.inSetClause && !oracleTableFunctionContext;
   const dataTypeContext = isColumnDataTypeContext(beforeToken, options.databaseType, options.parameterOptions);
-  const suggestColumns = !showCreateTarget && !dataTypeContext && (!!qualifier || !!updateInfo?.inSetClause || !!insertInfo || (inColumnContext && referencedTables.length > 0));
+  const suggestColumns = !sqlServerExecName && !showCreateTarget && !dataTypeContext && (!!qualifier || !!updateInfo?.inSetClause || !!insertInfo || (inColumnContext && referencedTables.length > 0));
   const suggestRoutines = !dataTypeContext && (inCallRoutineContext || oracleTableFunctionContext || inPotentialPackageMemberContext || (!exclusiveTableSuggestions && !exclusiveColumnSuggestions && !insertInfo && !updateInfo?.inSetClause && prefix.length >= 2));
 
   const inSelectQuery = isInSelectQueryContext(beforeCursor || fullStatement, options.databaseType, options.parameterOptions);
@@ -6903,11 +6905,17 @@ function buildObjectItems(
 ): SqlCompletionItem[] {
   if (completionQualifierIsReferencedTable(context)) return [];
   const onlyProcedures = context.contextKind === "exec";
+  const sqlServerExec = databaseType === "sqlserver" && onlyProcedures;
+  const execQualifiers = sqlServerExec ? (context.qualifierParts ?? context.qualifier?.split(".") ?? []) : [];
+  // Local SQL Server metadata cannot identify a four-part linked-server target.
+  if (execQualifiers.length > 2 || execQualifiers.some((part) => !part)) return [];
+  const execSchema = execQualifiers[execQualifiers.length - 1];
   const onlyFunctions = context.suggestColumns && context.referencedTables.length > 0 && !context.qualifier;
   const prioritizeOracleFunctions = isOracleCompletionDatabase(databaseType) && context.statementKind === "select";
   const allowOracleSequences = sequenceCompletionEnabled && isSequenceCompletionDatabase(databaseType) && !onlyProcedures;
   return objects
     .filter((object) => {
+      if (execSchema && normalizeIdentifierPart(object.schema ?? "") !== normalizeIdentifierPart(execSchema)) return false;
       if (object.type === "sequence") {
         return allowOracleSequences && objectMatchesCompletionContext(object, context, databaseType, currentSchema, matchMode);
       }
@@ -6919,7 +6927,7 @@ function buildObjectItems(
       const suppliedApplyName = object.applyName ? quoteCompletionRoutineName(object.applyName, dialect) : undefined;
       const oceanBaseApplyName = databaseType === "oceanbase-oracle" ? [...(object.schema && !objectInCurrentSchema ? [object.schema] : []), ...(object.parentName ? [object.parentName] : []), object.name].map((part) => quoteCompletionRoutineIdentifier(part, dialect)).join(".") : undefined;
       const applyName =
-        qualifiedByContext || (context.qualifier && (databaseType === "oceanbase-oracle" ? normalizeIdentifierPart(object.schema ?? "") === normalizeIdentifierPart(oceanBaseRoutineQualifierParts(context)[0] ?? "") : object.schema?.toLowerCase() === context.qualifier.toLowerCase()))
+        execSchema || qualifiedByContext || (context.qualifier && (databaseType === "oceanbase-oracle" ? normalizeIdentifierPart(object.schema ?? "") === normalizeIdentifierPart(oceanBaseRoutineQualifierParts(context)[0] ?? "") : object.schema?.toLowerCase() === context.qualifier.toLowerCase()))
           ? quoteCompletionRoutineIdentifier(object.name, dialect)
           : (oceanBaseApplyName ?? suppliedApplyName ?? (object.schema && !objectInCurrentSchema ? `${quoteCompletionRoutineIdentifier(object.schema, dialect)}.${quoteCompletionRoutineIdentifier(object.name, dialect)}` : quoteCompletionRoutineIdentifier(object.name, dialect)));
       const locationDetail = object.type === "trigger" && object.parentName ? `trigger on ${object.parentName}` : object.parentName ? `${object.type} in ${object.parentName}` : object.schema ? `${object.type} in ${object.schema}` : object.type;
@@ -6933,7 +6941,8 @@ function buildObjectItems(
         type: object.type === "sequence" ? ("sequence" as const) : ("function" as const),
         detail,
         info: buildRoutineInfo(object),
-        apply: object.type === "trigger" || object.type === "package" || object.type === "sequence" || (databaseType === "oceanbase-oracle" && object.signature == null) ? applyName : buildRoutineApply(applyName, object.signature, includeParams),
+        ...(sqlServerExec ? { sqlServerExecProcedure: { name: object.name, schema: object.schema } } : {}),
+        apply: sqlServerExec ? escapeSnippetFieldName(applyName) : object.type === "trigger" || object.type === "package" || object.type === "sequence" || (databaseType === "oceanbase-oracle" && object.signature == null) ? applyName : buildRoutineApply(applyName, object.signature, includeParams),
         boost: computeBoost(object.name, context.prefix, matchMode) + typeBoost + schemaBoost,
         dedupeKey: object.routineId ? JSON.stringify([applyName, object.routineId]) : signature ? `${baseDedupeKey ?? object.name}(${signature})` : baseDedupeKey,
         // Preserve exact routine matches before the capped candidate list is truncated.

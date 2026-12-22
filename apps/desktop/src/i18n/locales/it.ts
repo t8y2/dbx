@@ -1,3 +1,4 @@
+import { sqlServerAgentIt as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuIt as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogIt as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -7478,6 +7479,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "La connessione di destinazione non dispone dell'autorizzazione per scrivere le Key selezionate; non è stata eseguita alcuna modifica.",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "Prefisso percorso, es. /app/",

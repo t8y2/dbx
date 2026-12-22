@@ -2337,6 +2337,9 @@ export type TreeNodeType =
   | "linked-server"
   | "linked-server-catalog"
   | "linked-server-schema"
+  | "sqlserver-agent"
+  | "sqlserver-agent-jobs"
+  | "sqlserver-agent-job"
   | "schema"
   | "table"
   | "view"
@@ -2476,6 +2479,15 @@ export interface TreeNode {
   linkedServer?: string;
   linkedCatalog?: string;
   linkedSchema?: string;
+  /** Status of the SQL Server Agent folders and jobs. */
+  sqlServerAgent?: {
+    serviceStatus?: import("@/lib/sqlserver/sqlServerAgentJobs").SqlServerAgentServiceStatus;
+    accessDenied?: boolean;
+    jobId?: string;
+    enabled?: boolean;
+    running?: boolean;
+    lastRunStatus?: import("@/lib/sqlserver/sqlServerAgentJobs").SqlServerAgentRunStatus | null;
+  };
   mqTenant?: string;
   mqInitialTab?: "topics";
   nacosNamespace?: string;
@@ -3003,6 +3015,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     | "database-jobs"
     | "processlist"
     | "sqlserver-trace"
+    | "sqlserver-agent-jobs"
     | "pl-debug"
     | "mysql-dashboard"
     | "postgres-dashboard"
@@ -3028,6 +3041,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   };
   /** Ephemeral navigation intent; it is consumed by HBaseBrowser and is not persisted. */
   hbaseCreateTableOnOpen?: boolean;
+  /** Job shown by the SQL Server Agent page; replaced on every navigation, even to the same job. */
+  sqlServerAgentJob?: { jobId: string };
   /** Connection-level native Job selection; bodies and backend context IDs are not persisted. */
   nativeJobAdmin?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string } | { kind: "dameng-native"; jobId: string; name: string };
   mqTenant?: string;

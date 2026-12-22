@@ -1,3 +1,4 @@
+import { sqlServerAgentEs as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteEs as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuEs as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogEs as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -7681,6 +7682,7 @@ export default withEnglishFallback({
   },
   consul,
   redisGrouping,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "Prefijo de ruta, ej. /app/",

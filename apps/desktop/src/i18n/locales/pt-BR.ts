@@ -1,3 +1,4 @@
+import { sqlServerAgentPtBR as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPastePtBR as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuPtBR as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogPtBR as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -7772,6 +7773,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "A conexão de destino não tem permissão para gravar as Keys selecionadas; nenhuma alteração foi feita.",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "Prefixo de caminho, ex.: /app/",

@@ -1,3 +1,4 @@
+import { sqlServerAgentZhTW as sqlServerAgent } from "./sqlServerAgentMessages";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhTW as tableColumnPaste } from "./tableColumnPaste";
@@ -12241,6 +12242,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "目標連線沒有所選 Key 的寫入權限，未執行任何寫入。",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "路徑前綴，例如 /app/",

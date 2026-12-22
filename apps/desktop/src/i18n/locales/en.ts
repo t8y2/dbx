@@ -1,3 +1,4 @@
+import { sqlServerAgentEn as sqlServerAgent } from "./sqlServerAgentMessages";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -6649,6 +6650,7 @@ export default {
     copy: "Copy",
     copied: "Copied",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Server Dashboard",

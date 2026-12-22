@@ -39,6 +39,7 @@ pub mod schema;
 pub mod schema_cache;
 pub mod schema_diff;
 pub mod sql_file;
+pub mod sqlserver_agent;
 pub mod ssh_config;
 pub mod ssh_prompt;
 pub mod tab_runtime_cache;

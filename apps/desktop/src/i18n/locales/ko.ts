@@ -1,3 +1,4 @@
+import { sqlServerAgentKo as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -7436,6 +7437,7 @@ export default withEnglishFallback({
     selectedKeysWriteDenied: "대상 연결에는 선택한 Key에 쓸 권한이 없어 변경 사항이 적용되지 않았습니다.",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "경로 접두사, 예: /app/",

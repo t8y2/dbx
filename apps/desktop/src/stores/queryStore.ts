@@ -3929,6 +3929,16 @@ export const useQueryStore = defineStore("query", () => {
     return registerOpenTab(tab);
   }
 
+  function openSqlServerAgentJobs(connectionId: string, jobId?: string) {
+    const existing = tabs.value.find((tab) => tab.mode === "sqlserver-agent-jobs" && tab.connectionId === connectionId);
+    if (existing) {
+      if (jobId) existing.sqlServerAgentJob = { jobId };
+      switchTab(existing.id);
+      return existing.id;
+    }
+    return registerOpenTab({ id: uuid(), title: t("sqlServerAgent.pageTitle"), connectionId, database: "", sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "sqlserver-agent-jobs", ...(jobId ? { sqlServerAgentJob: { jobId } } : {}) });
+  }
+
   function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection) {
     const config = useConnectionStore().getConfig(connectionId);
     if (!nativeJobAdminSupported(config)) return;
@@ -11038,6 +11048,7 @@ export const useQueryStore = defineStore("query", () => {
     openDamengRoles,
     openDamengJobAdmin,
     openDatabaseJobAdmin,
+    openSqlServerAgentJobs,
     openMqAdmin,
     openMqttAdmin,
     openNacosAdmin,

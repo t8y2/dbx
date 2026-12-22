@@ -1,0 +1,342 @@
+<script setup lang="ts">
+import { computed, onMounted, onScopeDispose, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Info, Loader2, RefreshCcw } from "@lucide/vue";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { translateBackendError } from "@/i18n/backend-errors";
+import * as api from "@/lib/backend/api";
+import {
+  describeSqlServerAgentSchedule,
+  describeSqlServerAgentStepAction,
+  formatSqlServerAgentDuration,
+  SQLSERVER_AGENT_HISTORY_ROWS,
+  SQLSERVER_AGENT_MAX_HISTORY_ROWS,
+  type SqlServerAgentInfo,
+  type SqlServerAgentJob,
+  type SqlServerAgentJobDetail,
+  type SqlServerAgentRunStatus,
+} from "@/lib/sqlserver/sqlServerAgentJobs";
+import { useTabUiState } from "@/lib/tabs/tabUiState";
+import { useConnectionStore } from "@/stores/connectionStore";
+import type { ConnectionConfig } from "@/types/database";
+
+const props = defineProps<{ connection: ConnectionConfig; initialSelection?: { jobId: string } }>();
+const { t, locale } = useI18n();
+const connectionStore = useConnectionStore();
+const detailTabs = ["general", "steps", "schedules", "history"] as const;
+const { initialState, track } = useTabUiState<{ jobId?: string; search?: string; detailTab?: string }>({});
+
+const info = ref<SqlServerAgentInfo>();
+const jobs = ref<SqlServerAgentJob[]>([]);
+const selectedJobId = ref(initialState.jobId ?? props.initialSelection?.jobId);
+const search = ref(initialState.search ?? "");
+const detailTab = ref(initialState.detailTab ?? "general");
+const detail = ref<SqlServerAgentJobDetail>();
+const expandedRuns = ref(new Set<number>());
+const loadingJobs = ref(false);
+const loadingDetail = ref(false);
+const listError = ref("");
+const detailError = ref("");
+let listRequest = 0;
+let detailRequest = 0;
+track(() => ({ jobId: selectedJobId.value, search: search.value, detailTab: detailTab.value }));
+
+const filteredJobs = computed(() => {
+  const query = search.value.trim().toLowerCase();
+  return query ? jobs.value.filter((job) => [job.name, job.category, job.owner].some((value) => value?.toLowerCase().includes(query))) : jobs.value;
+});
+const canLoadMoreHistory = computed(() => !!detail.value?.history_truncated && detail.value.history_row_limit < SQLSERVER_AGENT_MAX_HISTORY_ROWS);
+const generalFields = computed(() => {
+  const job = detail.value?.job;
+  if (!job) return [];
+  return [
+    ["owner", job.owner],
+    ["category", job.category],
+    ["enabled", t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled")],
+    ["description", job.description],
+    ["createdAt", job.created_at],
+    ["modifiedAt", job.modified_at],
+    ["lastRun", job.last_run_at ?? t("sqlServerAgent.neverRun")],
+    ["nextRun", job.next_run_at],
+  ] as const;
+});
+
+function errorText(error: unknown): string {
+  const message = translateBackendError(t, error);
+  return message.includes("no longer exists or is not visible") ? t("sqlServerAgent.jobMissing") : message;
+}
+
+function statusText(status: SqlServerAgentRunStatus | null): string {
+  return status ? t(`sqlServerAgent.runStatus.${status}`) : t("sqlServerAgent.neverRun");
+}
+
+function statusClass(status: SqlServerAgentRunStatus | null): string {
+  switch (status) {
+    case "succeeded":
+      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    case "failed":
+      return "border-destructive/35 bg-destructive/10 text-destructive";
+    case "in_progress":
+      return "border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300";
+    case "retry":
+    case "canceled":
+      return "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300";
+    default:
+      return "text-muted-foreground";
+  }
+}
+
+function jobStatus(job: SqlServerAgentJob): SqlServerAgentRunStatus | null {
+  return job.running ? "in_progress" : job.last_run_status;
+}
+
+async function loadDetail(historyRows = SQLSERVER_AGENT_HISTORY_ROWS) {
+  const jobId = selectedJobId.value;
+  const request = ++detailRequest;
+  detailError.value = "";
+  if (detail.value?.job.job_id !== jobId) {
+    detail.value = undefined;
+    expandedRuns.value = new Set();
+  }
+  if (!jobId || !info.value || info.value.access === "none") {
+    loadingDetail.value = false;
+    return;
+  }
+  loadingDetail.value = true;
+  try {
+    const result = await api.getSqlServerAgentJob(props.connection.id, jobId, historyRows);
+    if (request !== detailRequest) return;
+    // Open the newest run the first time, so its steps are visible without a click.
+    if (!detail.value && result.runs[0]) expandedRuns.value = new Set([result.runs[0].instance_id]);
+    detail.value = result;
+  } catch (error) {
+    if (request === detailRequest) detailError.value = errorText(error);
+  } finally {
+    if (request === detailRequest) loadingDetail.value = false;
+  }
+}
+
+async function loadJobs() {
+  const request = ++listRequest;
+  loadingJobs.value = true;
+  listError.value = "";
+  try {
+    await connectionStore.ensureConnected(props.connection.id);
+    const result = await api.listSqlServerAgentJobs(props.connection.id);
+    if (request !== listRequest) return;
+    info.value = result.info;
+    jobs.value = result.jobs;
+    selectedJobId.value ??= result.jobs[0]?.job_id;
+    await loadDetail(detail.value?.history_row_limit);
+  } catch (error) {
+    if (request === listRequest) listError.value = errorText(error);
+  } finally {
+    if (request === listRequest) loadingJobs.value = false;
+  }
+}
+
+function selectJob(jobId: string) {
+  if (selectedJobId.value === jobId && detail.value) return;
+  selectedJobId.value = jobId;
+  void loadDetail();
+}
+
+function toggleRun(instanceId: number) {
+  const next = new Set(expandedRuns.value);
+  if (!next.delete(instanceId)) next.add(instanceId);
+  expandedRuns.value = next;
+}
+
+function loadMoreHistory() {
+  void loadDetail(Math.min(SQLSERVER_AGENT_MAX_HISTORY_ROWS, (detail.value?.history_row_limit ?? SQLSERVER_AGENT_HISTORY_ROWS) * 2));
+}
+
+watch(
+  () => props.initialSelection,
+  (selection) => {
+    if (selection) selectJob(selection.jobId);
+  },
+);
+onMounted(() => void loadJobs());
+onScopeDispose(() => {
+  listRequest++;
+  detailRequest++;
+});
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 flex-col bg-background">
+    <div class="flex h-12 shrink-0 items-center gap-2 border-b px-3">
+      <CalendarClock class="h-4 w-4 text-primary" />
+      <div class="min-w-0 flex-1">
+        <div class="truncate text-sm font-semibold">{{ t("sqlServerAgent.pageTitle") }}</div>
+        <div class="truncate text-[11px] text-muted-foreground">{{ connection.name }}</div>
+      </div>
+      <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="loadingJobs" @click="loadJobs">
+        <Loader2 v-if="loadingJobs" class="h-3.5 w-3.5 animate-spin" />
+        <RefreshCcw v-else class="h-3.5 w-3.5" />
+        {{ t("contextMenu.refreshChildren") }}
+      </Button>
+    </div>
+
+    <div v-if="listError" role="alert" class="flex shrink-0 items-start gap-2 border-b border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span class="select-text break-all">{{ listError }}</span>
+    </div>
+    <div v-if="info && !info.supported" data-agent-notice="unsupported" class="m-4 rounded border border-dashed p-4 text-sm text-muted-foreground">{{ t("sqlServerAgent.unsupported") }}</div>
+    <div v-else-if="info?.access === 'none'" data-agent-notice="no-permission" class="m-4 rounded border border-dashed p-4 text-sm text-muted-foreground">{{ t("sqlServerAgent.noPermission") }}</div>
+    <template v-else>
+      <div v-if="info && info.service_status !== 'running' && info.service_status !== 'unknown'" data-agent-notice="service" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+        <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+        {{ t("sqlServerAgent.serviceNotRunning", { status: t(`sqlServerAgent.serviceStatus.${info.service_status}`) }) }}
+      </div>
+      <div v-if="info?.access === 'procedures'" data-agent-notice="limited" class="flex shrink-0 items-center gap-2 border-b bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+        <Info class="h-3.5 w-3.5 shrink-0" />
+        {{ t("sqlServerAgent.limitedAccess") }}
+      </div>
+
+      <div class="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)]">
+        <aside class="flex min-h-0 flex-col border-r">
+          <div class="border-b p-2">
+            <Input v-model="search" class="h-8 text-xs" :aria-label="t('sqlServerAgent.searchJobs')" :placeholder="t('sqlServerAgent.searchJobs')" />
+          </div>
+          <div class="min-h-0 flex-1 overflow-auto p-2">
+            <button
+              v-for="job in filteredJobs"
+              :key="job.job_id"
+              type="button"
+              data-agent-job
+              class="mb-1 w-full rounded border px-2 py-2 text-left text-xs transition hover:bg-accent"
+              :class="selectedJobId === job.job_id ? 'border-primary bg-primary/10' : 'border-transparent'"
+              :aria-current="selectedJobId === job.job_id"
+              @click="selectJob(job.job_id)"
+            >
+              <span class="block truncate font-medium" :class="{ 'text-muted-foreground': !job.enabled }" :title="job.name">{{ job.name }}</span>
+              <span class="mt-1.5 flex items-center gap-1.5">
+                <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="job.enabled ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</Badge>
+                <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="statusClass(jobStatus(job))">{{ statusText(jobStatus(job)) }}</Badge>
+                <span class="min-w-0 truncate text-[11px] text-muted-foreground">{{ job.last_run_at }}</span>
+              </span>
+            </button>
+            <div v-if="!loadingJobs && !listError && filteredJobs.length === 0" class="p-6 text-center text-xs text-muted-foreground">{{ t(jobs.length ? "sqlServerAgent.noMatches" : "sqlServerAgent.emptyJobs") }}</div>
+          </div>
+        </aside>
+
+        <main class="flex min-h-0 min-w-0 flex-col">
+          <div v-if="detailError" role="alert" class="m-3 select-text break-words rounded border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">{{ detailError }}</div>
+          <div v-if="!detail && !detailError" class="flex flex-1 items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
+            <Loader2 v-if="loadingDetail || loadingJobs" class="h-4 w-4 animate-spin" />
+            <template v-else>{{ t("sqlServerAgent.selectJob") }}</template>
+          </div>
+          <template v-if="detail">
+            <div class="flex shrink-0 items-center gap-2 px-4 pt-3">
+              <h2 class="min-w-0 truncate text-sm font-semibold" :title="detail.job.name">{{ detail.job.name }}</h2>
+              <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="statusClass(jobStatus(detail.job))">{{ statusText(jobStatus(detail.job)) }}</Badge>
+              <Loader2 v-if="loadingDetail" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+              <span class="ml-auto shrink-0 text-[11px] text-muted-foreground">{{ t("sqlServerAgent.serverTime") }}</span>
+            </div>
+            <Tabs v-model="detailTab" class="flex min-h-0 flex-1 flex-col">
+              <TabsList variant="line" class="mx-3 mt-1 shrink-0">
+                <TabsTrigger v-for="tab in detailTabs" :key="tab" :value="tab">{{ t(`sqlServerAgent.tabs.${tab}`) }}</TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="general" class="min-h-0 flex-1 overflow-auto border-t p-4">
+                <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2.5 text-xs">
+                  <template v-for="[field, value] in generalFields" :key="field">
+                    <dt class="text-muted-foreground">{{ t(`sqlServerAgent.fields.${field}`) }}</dt>
+                    <dd class="select-text whitespace-pre-wrap break-words">{{ value || "—" }}</dd>
+                  </template>
+                </dl>
+              </TabsContent>
+
+              <TabsContent value="steps" class="min-h-0 flex-1 space-y-3 overflow-auto border-t p-4">
+                <p v-if="!detail.steps.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noSteps") }}</p>
+                <section v-for="step in detail.steps" :key="step.step_id" data-agent-step class="rounded border text-xs">
+                  <div class="flex flex-wrap items-center gap-2 border-b px-3 py-2">
+                    <span class="font-medium">{{ step.step_id }}. {{ step.name }}</span>
+                    <Badge v-if="step.step_id === detail.job.start_step_id" variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{ t("sqlServerAgent.startStep") }}</Badge>
+                    <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal" :class="statusClass(step.last_run_status)">{{ statusText(step.last_run_status) }}</Badge>
+                    <span v-if="step.last_run_at" class="text-muted-foreground">{{ step.last_run_at }} · {{ formatSqlServerAgentDuration(step.last_run_duration_seconds) }}</span>
+                  </div>
+                  <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 px-3 py-2">
+                    <dt class="text-muted-foreground">{{ t("sqlServerAgent.fields.subsystem") }}</dt>
+                    <dd>{{ step.subsystem }}</dd>
+                    <template v-if="step.database_name">
+                      <dt class="text-muted-foreground">{{ t("sqlServerAgent.fields.database") }}</dt>
+                      <dd class="select-text break-words">{{ step.database_name }}</dd>
+                    </template>
+                    <template v-if="step.database_user_name">
+                      <dt class="text-muted-foreground">{{ t("sqlServerAgent.fields.runAs") }}</dt>
+                      <dd class="select-text break-words">{{ step.database_user_name }}</dd>
+                    </template>
+                    <dt class="text-muted-foreground">{{ t("sqlServerAgent.fields.onSuccess") }}</dt>
+                    <dd>{{ describeSqlServerAgentStepAction(step.on_success_action, step.on_success_step_id, t) }}</dd>
+                    <dt class="text-muted-foreground">{{ t("sqlServerAgent.fields.onFailure") }}</dt>
+                    <dd>{{ describeSqlServerAgentStepAction(step.on_fail_action, step.on_fail_step_id, t) }}</dd>
+                    <template v-if="step.retry_attempts > 0">
+                      <dt class="text-muted-foreground">{{ t("sqlServerAgent.fields.retries") }}</dt>
+                      <dd>{{ t("sqlServerAgent.retryPolicy", { count: step.retry_attempts, minutes: step.retry_interval_minutes }) }}</dd>
+                    </template>
+                  </dl>
+                  <pre class="max-h-96 select-text overflow-auto whitespace-pre-wrap break-words border-t bg-muted/20 p-3 font-mono leading-5" tabindex="0" :aria-label="t('sqlServerAgent.fields.command')">{{ step.command }}</pre>
+                </section>
+              </TabsContent>
+
+              <TabsContent value="schedules" class="min-h-0 flex-1 space-y-3 overflow-auto border-t p-4">
+                <p v-if="!detail.schedules.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noSchedules") }}</p>
+                <section v-for="schedule in detail.schedules" :key="schedule.schedule_id" data-agent-schedule class="rounded border px-3 py-2.5 text-xs">
+                  <div class="flex items-center gap-2">
+                    <span class="font-medium" :class="{ 'text-muted-foreground': !schedule.enabled }">{{ schedule.name }}</span>
+                    <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal" :class="schedule.enabled ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ t(schedule.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</Badge>
+                  </div>
+                  <p class="mt-1.5 select-text">{{ describeSqlServerAgentSchedule(schedule, t, locale) }}</p>
+                  <dl class="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1 text-muted-foreground">
+                    <dt>{{ t("sqlServerAgent.fields.startDate") }}</dt>
+                    <dd>{{ schedule.active_start_date ?? "—" }}</dd>
+                    <dt>{{ t("sqlServerAgent.fields.endDate") }}</dt>
+                    <dd>{{ schedule.active_end_date ?? t("sqlServerAgent.noEndDate") }}</dd>
+                    <dt>{{ t("sqlServerAgent.fields.nextRun") }}</dt>
+                    <dd>{{ schedule.next_run_at ?? "—" }}</dd>
+                  </dl>
+                </section>
+              </TabsContent>
+
+              <TabsContent value="history" class="min-h-0 flex-1 overflow-auto border-t p-4">
+                <p v-if="!detail.runs.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noHistory") }}</p>
+                <div v-for="run in detail.runs" :key="run.instance_id" data-agent-run class="mb-2 rounded border text-xs">
+                  <button type="button" class="flex w-full items-center gap-2 px-2 py-2 text-left hover:bg-accent" :aria-expanded="expandedRuns.has(run.instance_id)" @click="toggleRun(run.instance_id)">
+                    <ChevronDown v-if="expandedRuns.has(run.instance_id)" class="h-3.5 w-3.5 shrink-0" />
+                    <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" />
+                    <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="statusClass(run.status)">{{ statusText(run.status) }}</Badge>
+                    <span class="shrink-0 tabular-nums">{{ run.started_at ?? "—" }}</span>
+                    <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatSqlServerAgentDuration(run.duration_seconds) }}</span>
+                    <span class="min-w-0 truncate text-muted-foreground">{{ run.message }}</span>
+                  </button>
+                  <div v-if="expandedRuns.has(run.instance_id)" class="space-y-3 border-t px-3 py-3">
+                    <p v-if="run.message" class="select-text whitespace-pre-wrap break-words">{{ run.message }}</p>
+                    <div v-for="step in run.steps" :key="step.instance_id" data-agent-step-run class="border-l-2 pl-3">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-medium">{{ step.step_id }}. {{ step.step_name }}</span>
+                        <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal" :class="statusClass(step.status)">{{ statusText(step.status) }}</Badge>
+                        <span class="tabular-nums text-muted-foreground">{{ step.started_at ?? "—" }} · {{ formatSqlServerAgentDuration(step.duration_seconds) }}</span>
+                        <span v-if="step.retries_attempted > 0" class="text-muted-foreground">{{ t("sqlServerAgent.fields.retries") }}: {{ step.retries_attempted }}</span>
+                      </div>
+                      <p v-if="step.message" class="mt-1 select-text whitespace-pre-wrap break-words text-muted-foreground">{{ step.message }}</p>
+                    </div>
+                  </div>
+                </div>
+                <div v-if="detail.history_truncated" class="flex items-center gap-3 py-2 text-xs text-muted-foreground">
+                  <span>{{ t("sqlServerAgent.historyLimited", { count: detail.history_row_limit }) }}</span>
+                  <Button v-if="canLoadMoreHistory" size="sm" variant="outline" class="h-7" :disabled="loadingDetail" @click="loadMoreHistory">{{ t("sqlServerAgent.loadMore") }}</Button>
+                </div>
+              </TabsContent>
+            </Tabs>
+          </template>
+        </main>
+      </div>
+    </template>
+  </div>
+</template>

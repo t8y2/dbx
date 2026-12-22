@@ -1,5 +1,6 @@
 import type { Component } from "vue";
 import { Archive, Braces, Clock, Columns3, Database, Eye, FileCode, FolderClosed, FolderOpen, Gauge, Key, Link, Link2, ListTree, Network, Package, Plus, ScrollText, Server, ShieldCheck, Table, TableProperties, UsersRound, Zap } from "@lucide/vue";
+import { sqlServerAgentJobIconColor } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { ColumnInfo, TreeNode } from "@/types/database";
 
 export type TreeNodeIconInfo = {
@@ -21,6 +22,12 @@ export function getTreeNodeIconInfo(node: TreeNode): TreeNodeIconInfo | null {
       return { icon: FileCode, colorClass: "text-slate-500" };
     case "vector-database":
       return { icon: Database, colorClass: "text-cyan-500" };
+    case "sqlserver-agent":
+      return { icon: Clock, colorClass: "text-sky-500" };
+    case "sqlserver-agent-jobs":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
+    case "sqlserver-agent-job":
+      return { icon: Clock, colorClass: sqlServerAgentJobIconColor(node) };
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":

@@ -3,6 +3,7 @@ import { isTreeGroupNodeType } from "@/lib/sidebar/treeNodeGroup";
 import { xuguSchemaDisplayName } from "@/lib/sidebar/xuguPublicSynonyms";
 import { elasticsearchIndexAliasLabel } from "@/lib/sidebar/elasticsearchIndexActions";
 import { supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
+import { sqlServerAgentNodeStatus } from "@/lib/sqlserver/sqlServerAgentJobs";
 export type SidebarTreeTranslate = (key: string, values?: Record<string, number>) => string;
 
 export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate, databaseType?: DatabaseType): string {
@@ -20,6 +21,7 @@ export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate,
   if (node.type === "nacos-access-control") return t("nacos.accessControlSidebarLabel");
   if (node.type === "user-admin" || node.type === "xugu-user-admin" || node.type === "dameng-users" || node.type === "dameng-roles" || node.type === "dameng-job-admin" || node.type === "database-job-admin" || node.type === "meilisearch-system") return t(node.label);
   if (node.type === "oracle-db-links" || node.type === "linked-server-root") return t(node.label);
+  if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs") return t(node.label);
   if (node.type === "saved-sql-root") return t(node.label);
   if (node.type === "mqtt-topic" && node.id.endsWith(":mqtt-topic:__console__")) return t(node.label);
   if (node.label === "tree.defaultDatabase") return t(node.label);
@@ -38,5 +40,6 @@ export function sidebarTreeSecondaryValue(node: TreeNode, t: SidebarTreeTranslat
   if (node.type === "type-member") return (node.meta as CustomTypeTreeMemberMeta | undefined)?.displayValue;
   if (node.type === "datafile") return node.xuguDatafilePath;
   if (node.type === "elasticsearch-index") return elasticsearchIndexAliasLabel(node);
+  if (node.sqlServerAgent) return sqlServerAgentNodeStatus(node, (key) => t(key));
   return undefined;
 }

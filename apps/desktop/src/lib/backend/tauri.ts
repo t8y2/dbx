@@ -1,4 +1,5 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
+import type { SqlServerAgentInfo, SqlServerAgentJobDetail, SqlServerAgentJobList } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -2036,6 +2037,18 @@ export async function listDorisCatalogs(connectionId: string): Promise<CatalogIn
 
 export async function listDorisCatalogDatabases(connectionId: string, catalog: string): Promise<DatabaseInfo[]> {
   return invoke("list_doris_catalog_databases", { connectionId, catalog });
+}
+
+export async function getSqlServerAgentInfo(connectionId: string): Promise<SqlServerAgentInfo> {
+  return invoke("get_sqlserver_agent_info", { connectionId });
+}
+
+export async function listSqlServerAgentJobs(connectionId: string): Promise<SqlServerAgentJobList> {
+  return invoke("list_sqlserver_agent_jobs", { connectionId });
+}
+
+export async function getSqlServerAgentJob(connectionId: string, jobId: string, historyLimit?: number): Promise<SqlServerAgentJobDetail> {
+  return invoke("get_sqlserver_agent_job", { connectionId, jobId, historyLimit });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

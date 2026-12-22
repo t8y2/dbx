@@ -1,3 +1,4 @@
+import { sqlServerAgentPl as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import { redisGroupingPl as redisGrouping } from "./redisGrouping";
@@ -5153,6 +5154,7 @@ export default withEnglishFallback({
     copy: "Kopiuj",
     copied: "Skopiowano",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Panel serwera",

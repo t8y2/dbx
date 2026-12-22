@@ -1,3 +1,4 @@
+import { sqlServerAgentId as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuId as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
@@ -5104,6 +5105,7 @@ export default withEnglishFallback({
     copy: "Salin",
     copied: "Disalin",
   },
+  sqlServerAgent,
   sqlServerTrace,
   consul,
   serverDashboard: {

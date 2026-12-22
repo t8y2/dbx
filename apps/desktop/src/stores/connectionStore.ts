@@ -5,6 +5,7 @@ import { uuid } from "@/lib/common/utils";
 import { ref, computed, watch, markRaw } from "vue";
 import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
+import { createSqlServerAgentTree } from "@/stores/connection/sqlServerAgent";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
@@ -1579,6 +1580,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // 用户/角色 menus once per refresh cycle.
     return (
       node.type === "oracle-db-links" ||
+      node.type === "sqlserver-agent" ||
       node.type === "user-admin" ||
       node.type === "xugu-user-admin" ||
       node.type === "dameng-users" ||
@@ -2089,6 +2091,21 @@ export const useConnectionStore = defineStore("connection", () => {
     });
   }
 
+  const sqlServerAgentTree = createSqlServerAgentTree<TreeNodeLoadHandle>({
+    getConfig,
+    objectDisplay: () => useSettingsStore().editorSettings.sidebarObjectDisplay,
+    isConnected: (connectionId) => connectedIds.value.has(connectionId),
+    findNode: (id) => findNode(treeNodes.value, id),
+    rebuildUtilityNodes: (connectionId) => {
+      const connectionNode = findConnectionNode(connectionId);
+      if (connectionNode) connectionNode.children = withConnectionUtilityNodes(connectionId, connectionNode.children ?? [], connectionNode);
+    },
+    runLoad: runConnectionTreeMetadataLoad,
+    useCachedChildren,
+    loadTarget: treeNodeLoadTarget,
+    setChildren,
+  });
+
   function withConnectionUtilityNodes(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
     const nonUtilityChildren = connectionMetadataChildren(children);
     const userAdminNode = buildUserAdminNode(connectionId, existingConnectionNode);
@@ -2097,7 +2114,18 @@ export const useConnectionStore = defineStore("connection", () => {
     const damengRoleNode = buildDamengRoleNode(connectionId, existingConnectionNode);
     const damengJobAdminNode = buildDamengJobAdminNode(connectionId, existingConnectionNode);
     const xuguTablespacesNode = buildXuguTablespacesNode(connectionId, existingConnectionNode);
-    return [...nonUtilityChildren, buildOracleDatabaseLinksNode(connectionId, existingConnectionNode), buildDatabaseJobAdminNode(connectionId), userAdminNode, xuguUserAdminNode, damengUserNode, damengRoleNode, damengJobAdminNode, xuguTablespacesNode].filter(Boolean) as TreeNode[];
+    return [
+      ...nonUtilityChildren,
+      sqlServerAgentTree.buildNode(connectionId, existingConnectionNode),
+      buildOracleDatabaseLinksNode(connectionId, existingConnectionNode),
+      buildDatabaseJobAdminNode(connectionId),
+      userAdminNode,
+      xuguUserAdminNode,
+      damengUserNode,
+      damengRoleNode,
+      damengJobAdminNode,
+      xuguTablespacesNode,
+    ].filter(Boolean) as TreeNode[];
   }
 
   function withSavedSqlRoot(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
@@ -5285,6 +5313,7 @@ export const useConnectionStore = defineStore("connection", () => {
               );
               setChildren(targetNode, children, { trustEmptyConnectionChildren: databases.length > 0 && visibleNames.length === 0 });
               await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || children);
+              void sqlServerAgentTree.probe(connectionId);
               await expandCatalogLessJdbcDefaultDatabase(treeNodeLoadTarget(load), config);
             }
           }
@@ -7550,6 +7579,8 @@ export const useConnectionStore = defineStore("connection", () => {
       }
     } else if (node.type === "schema" && node.connectionId && hasTreeNodeDatabaseContext(node) && schemaNodeHasLoadableName(effectiveDatabaseTypeForConnection(getConfig(node.connectionId)), node.schema)) {
       await loadTables(node.connectionId, node.database, node.schema, options);
+    } else if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs") {
+      await sqlServerAgentTree.loadChildren(node, options);
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await loadSqlServerLinkedServers(node.connectionId, options);
     } else if (node.type === "linked-server" && node.connectionId) {

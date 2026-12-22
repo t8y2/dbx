@@ -82,6 +82,7 @@ const toggleLeafNodeTypes = new Set<TreeNodeType>([
   "dameng-roles",
   "dameng-job-admin",
   "database-job-admin",
+  "sqlserver-agent-job",
   "postgres-aggregate-functions",
 ]);
 // These are application entry points rather than database objects. They should

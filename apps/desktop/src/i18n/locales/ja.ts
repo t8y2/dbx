@@ -1,3 +1,4 @@
+import { sqlServerAgentJa as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -6195,6 +6196,7 @@ export default withEnglishFallback({
     xuguUserPermissions: "Xugu ユーザーと権限",
   },
   consul,
+  sqlServerAgent,
   sqlServerTrace,
   zookeeper: {
     prefixPlaceholder: "パスプレフィックス（例: /app/）",

@@ -1,3 +1,4 @@
+import { sqlServerAgentAz as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuAz as sidebarMenu } from "./sidebarMenuMessages";
 import { withEnglishFallback } from "./fallback";
@@ -4738,6 +4739,7 @@ export default withEnglishFallback({
     copy: "Kopyala",
     copied: "Kopyalandı",
   },
+  sqlServerAgent,
   sqlServerTrace,
   serverDashboard: {
     title: "Serverin idarəetmə paneli",

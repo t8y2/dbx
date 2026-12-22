@@ -1,3 +1,4 @@
+import { sqlServerAgentRu as sqlServerAgent } from "./sqlServerAgentMessages";
 import { tableColumnPasteRu as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuRu as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogRu as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -6264,6 +6265,7 @@ export default withEnglishFallback({
     copy: "Копировать",
     copied: "Скопировано",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "Трассировка активности SQL Server",
     start: "Запустить",

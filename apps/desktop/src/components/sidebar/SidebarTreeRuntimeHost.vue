@@ -1400,6 +1400,12 @@ async function toggle(requestId = beginNavigationRequest()) {
       await connectionStore.loadTables(node.connectionId, node.database, node.schema, treeLoadSearchOptions);
     } else if (node.type === "oracle-db-links") {
       await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
+    } else if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs") {
+      await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
+    } else if (node.type === "sqlserver-agent-job" && node.connectionId) {
+      await connectionStore.ensureConnected(node.connectionId);
+      if (!isCurrentNavigationRequest(requestId)) return;
+      queryStore.openSqlServerAgentJobs(node.connectionId, node.sqlServerAgent?.jobId);
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await connectionStore.loadSqlServerLinkedServers(node.connectionId, treeLoadSearchOptions);
     } else if (node.type === "linked-server" && node.connectionId) {
@@ -2537,6 +2543,18 @@ async function openDamengJobAdmin() {
     queryStore.openDamengJobAdmin(node.connectionId);
   } catch (e: any) {
     toastConnectFailed(node.connectionId, e);
+  }
+}
+
+async function openSqlServerAgentJobs() {
+  const node = activeNode.value;
+  if (!node.connectionId) return;
+  try {
+    await connectionStore.ensureConnected(node.connectionId);
+    connectionStore.activeConnectionId = node.connectionId;
+    queryStore.openSqlServerAgentJobs(node.connectionId, node.sqlServerAgent?.jobId);
+  } catch (error) {
+    toastConnectFailed(node.connectionId, error);
   }
 }
 
@@ -8848,6 +8866,12 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 
   if (node.type === "dameng-job-admin") {
     items.push({ label: t("contextMenu.openDamengJobAdmin"), action: openDamengJobAdmin, icon: CalendarClock });
+    return true;
+  }
+  if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs" || node.type === "sqlserver-agent-job") {
+    items.push({ label: t("sqlServerAgent.open"), action: openSqlServerAgentJobs, icon: CalendarClock });
+    if (node.type === "sqlserver-agent-job") items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    else items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;
   }
   if (node.type === "database-job-admin") {

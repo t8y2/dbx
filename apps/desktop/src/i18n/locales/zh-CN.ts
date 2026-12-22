@@ -1,3 +1,4 @@
+import { sqlServerAgentZhCN as sqlServerAgent } from "./sqlServerAgentMessages";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -6557,6 +6558,7 @@ export default withEnglishFallback({
     copy: "复制",
     copied: "已复制",
   },
+  sqlServerAgent,
   sqlServerTrace: {
     title: "SQL Server 活动跟踪",
     start: "开始",

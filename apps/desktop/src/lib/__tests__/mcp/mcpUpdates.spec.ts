@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComponentUpdates } from "@/composables/useComponentUpdates";
 import type { McpServerStatus } from "@/lib/backend/tauri";
-import { beginMcpStatusRequest, isLatestMcpStatusRequest, mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, isLatestMcpStatusRequest, mcpUpdateAvailability, windowsMcpCmd } from "@/lib/mcp/mcpUpdateStatus";
 
 const api = vi.hoisted(() => ({
   checkMcpServerStatus: vi.fn<() => Promise<McpServerStatus>>(),
-  installMcpServer: vi.fn<() => Promise<string>>(),
+  installMcpServer: vi.fn<(version?: string) => Promise<string>>(),
   installNativeMcpServer: vi.fn(),
   listInstalledAgents: async () => [],
   jdbcPluginStatus: async () => null,
@@ -132,5 +132,43 @@ describe("MCP update compatibility", () => {
     expect(api.checkMcpServerStatus).not.toHaveBeenCalled();
     expect(api.installMcpServer).not.toHaveBeenCalled();
     expect(api.installNativeMcpServer).not.toHaveBeenCalled();
+  });
+});
+
+describe("Windows native MCP installation", () => {
+  const windows = status({ windows_native_platform: "win32-x64" });
+  beforeEach(() => vi.resetAllMocks());
+
+  it("offers a version-pinned x64 CMD command only for safe release identifiers", () => {
+    expect(windowsMcpCmd(windows)).toContain("install-mcp.cmd 0.4.155");
+    expect(windowsMcpCmd(status())).toBeUndefined();
+    expect(windowsMcpCmd({ ...windows, windows_native_platform: "win32-arm64" })).toBeUndefined();
+    for (const latest_version of [null, "0.4.155 && echo x", "latest", "0.4.155-beta", "0.04.155", "1.0.1000000"]) {
+      expect(windowsMcpCmd({ ...windows, latest_version })).toBeUndefined();
+    }
+  });
+
+  it.each(["0.4.154", null])("rejects an apparent success when the refreshed version is %s", async (current_version) => {
+    api.checkMcpServerStatus.mockResolvedValueOnce(windows).mockResolvedValue({ ...windows, current_version });
+    api.installMcpServer.mockResolvedValue("Updated");
+    const updates = useComponentUpdates({ isDesktop: true });
+    const result = await updates.installCategory("mcp");
+    expect(api.installMcpServer).toHaveBeenCalledWith("0.4.155");
+    expect(result.mcp).toBe(false);
+    expect(result.failed[0]).toContain("0.4.155");
+    expect(updates.mcpInstallError.value).toBeTruthy();
+  });
+
+  it("retains diagnostics until retry and verifies the original target even if latest moves", async () => {
+    api.checkMcpServerStatus.mockResolvedValue(windows);
+    api.installMcpServer.mockRejectedValueOnce(new Error("SHA512 mismatch")).mockResolvedValueOnce("Updated");
+    const updates = useComponentUpdates({ isDesktop: true });
+    await updates.autoUpdateEnabledComponents();
+    expect(updates.mcpInstallError.value).toContain("SHA512");
+    api.checkMcpServerStatus.mockResolvedValueOnce(windows).mockResolvedValue({ ...windows, current_version: "0.4.155", latest_version: "0.4.156" });
+    const result = await updates.installCategory("mcp");
+    expect(result.mcp).toBe(true);
+    expect(updates.mcpInstallError.value).toBe("");
+    expect(updates.mcpUpdateAvailable.value).toBe(true);
   });
 });

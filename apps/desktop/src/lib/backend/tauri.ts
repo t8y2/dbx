@@ -3955,6 +3955,7 @@ export interface UpdateDownloadProgress {
 export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
 
 export interface McpServerStatus {
+  windows_native_platform?: "win32-x64" | "win32-arm64" | null;
   installed: boolean;
   installation_source: "native" | "homebrew" | "npm" | null;
   npm_available: boolean;
@@ -3988,12 +3989,12 @@ export async function authorizeMcpKeychain(): Promise<string> {
   return invoke("authorize_mcp_keychain");
 }
 
-export async function installMcpServer(): Promise<string> {
-  return invoke("install_mcp_server");
+export async function installMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
-export async function installNativeMcpServer(): Promise<string> {
-  return invoke("install_native_mcp_server");
+export async function installNativeMcpServer(targetVersion?: string): Promise<string> {
+  return invoke("install_native_mcp_server", targetVersion ? { targetVersion } : undefined);
 }
 
 export async function uninstallMcpServer(): Promise<string> {

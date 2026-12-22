@@ -348,7 +348,7 @@ import {
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
-import { beginMcpStatusRequest, mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
@@ -388,6 +388,7 @@ import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
 import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
+import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } from "@/lib/mcp/mcpDatabaseAccess";
@@ -4877,7 +4878,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
+type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -5894,21 +5895,8 @@ const mcpStatusLabel = computed(() => {
   return t("settings.mcpReady");
 });
 
-const mcpCommand = computed(() => {
-  if (!mcpStatus.value) return isWindows() ? 'powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"' : "curl -fsSL https://dbxio.com/install-mcp | sh";
-  return mcpStatus.value.installed ? mcpStatus.value.update_command : mcpStatus.value.install_command;
-});
-
 const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
 const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
-const mcpInstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || Boolean(mcpStatus.value?.installed && !mcpStatus.value.update_available && !mcpNativeMigrationAvailable.value));
-const mcpInstallButtonLabel = computed(() => {
-  if (mcpInstalling.value) return t("settings.mcpInstalling");
-  if (mcpNativeMigrationAvailable.value) return t("settings.mcpSwitchToNativeButton");
-  if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
-  return mcpStatus.value.update_available ? t("settings.mcpUpdateButton") : t("settings.mcpUpToDate");
-});
-
 async function refreshMcpStatus() {
   if (mcpStatusLoading.value) return;
   mcpStatusLoading.value = true;
@@ -5982,22 +5970,27 @@ async function installMcp() {
   mcpInstallMessage.value = "";
   mcpInstallError.value = false;
   try {
-    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer() : await installMcpServer();
+    const target = windowsMcpTarget(mcpStatus.value);
+    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer(target) : await installMcpServer(target);
     mcpInstallMessage.value = result;
     mcpInstallError.value = false;
     // 安装成功后刷新状态
     await refreshMcpStatus();
+    if (target && (mcpStatusError.value || !verifiedNativeTarget(mcpStatus.value, target))) {
+      throw new Error(t("settings.mcpVersionMismatch", { target, actual: mcpStatusError.value ? t("settings.mcpVersionUnknown") : (mcpStatus.value?.current_version ?? t("settings.mcpVersionUnknown")) }));
+    }
     notifyComponentUpdatesChanged();
   } catch (e: any) {
-    mcpInstallMessage.value = e?.message || String(e);
+    const reason = e?.message || String(e);
+    mcpInstallMessage.value = isWindows() ? `${t("settings.mcpInstallFailed")} · ${reason}` : reason;
     mcpInstallError.value = true;
   } finally {
     mcpInstalling.value = false;
-    // 3秒后清除消息
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6016,10 +6009,11 @@ async function uninstallMcp() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -6038,10 +6032,11 @@ async function uninstallNpmMcpFallback() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -14666,35 +14661,18 @@ LIMIT 100;</pre>
                           </div>
                         </div>
 
-                        <div v-if="!isWeb" class="space-y-2">
-                          <Label>{{ mcpStatus?.installed && !mcpNativeMigrationAvailable ? t("settings.mcpUpdateCommand") : t("settings.mcpInstallCommand") }}</Label>
-                          <p v-if="mcpNativeMigrationAvailable" class="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
-                            {{ t("settings.mcpNativeMigrationHint") }}
-                          </p>
-                          <div class="flex min-w-0 items-center gap-2">
-                            <div class="min-w-0 flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-xs whitespace-nowrap">
-                              {{ mcpCommand }}
-                            </div>
-                            <Button type="button" variant="outline" size="icon" :title="t('common.copy')" @click="copyMcpText('install', mcpCommand)">
-                              <CheckCircle2 v-if="mcpCopied === 'install'" class="h-4 w-4 text-green-500" />
-                              <Copy v-else class="h-4 w-4" />
-                            </Button>
-                            <Button type="button" variant="default" :disabled="mcpInstallDisabled" @click="installMcp">
-                              <Loader2 v-if="mcpInstalling" class="mr-2 h-4 w-4 animate-spin" />
-                              <CheckCircle2 v-if="!mcpInstalling && mcpStatus?.installed && !mcpStatus?.update_available && !mcpNativeMigrationAvailable" class="mr-2 h-4 w-4" />
-                              {{ mcpInstallButtonLabel }}
-                            </Button>
-                          </div>
-                          <div
-                            v-if="mcpInstallMessage"
-                            :class="[
-                              'text-xs px-3 py-2 rounded-md border',
-                              mcpInstallError ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800' : 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/30 dark:text-green-300 dark:border-green-800',
-                            ]"
-                          >
-                            {{ mcpInstallMessage }}
-                          </div>
-                        </div>
+                        <McpInstallPanel
+                          v-if="!isWeb"
+                          :mcp-status="mcpStatus"
+                          :busy="mcpUninstalling || mcpStatusLoading"
+                          :mcp-installing="mcpInstalling"
+                          :mcp-install-message="mcpInstallMessage"
+                          :mcp-install-error="mcpInstallError"
+                          :mcp-copied="mcpCopied"
+                          @install="installMcp"
+                          @dismiss="mcpInstallMessage = ''"
+                          @copy="copyMcpText"
+                        />
 
                         <div v-if="!isWeb && mcpStatus?.installed" class="space-y-2">
                           <Label>{{ t("settings.mcpUninstallCommand") }}</Label>

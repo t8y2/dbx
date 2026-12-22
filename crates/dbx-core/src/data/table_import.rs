@@ -5464,12 +5464,21 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
     let max_rows = match db_type {
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_IMPORT_BATCH_ROWS,
         DatabaseType::Iris => 1,
-        DatabaseType::SapHana => 1,
+        // HANA does not accept `INSERT ... VALUES (...), (...)`, so the SQL
+        // generator still emits one row per statement. The JDBC prepared
+        // batch path can safely submit 10,000 single-row statements at once,
+        // matching the useful commit granularity used by DBeaver.
+        DatabaseType::SapHana => 10_000,
         DatabaseType::Oscar => 1,
         DatabaseType::CloudflareD1 | DatabaseType::Transwarp => 100,
         DatabaseType::SqlServer => 1000,
         DatabaseType::Sqlite => SQLITE_APPEND_COMMIT_ROWS,
         _ => usize::MAX,
+    };
+    let requested = if *db_type == DatabaseType::SapHana {
+        requested.max(10_000)
+    } else {
+        requested
     };
     requested.max(1).min(max_rows)
 }
@@ -6264,6 +6273,87 @@ async fn execute_import_statement(
     result
 }
 
+fn hana_parameterized_import_statements(
+    rows: &[Vec<serde_json::Value>],
+    plan: &CompiledImportPlan,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    date_time_format: Option<&str>,
+    start_row_offset: usize,
+) -> Result<Vec<dbx_types::types::BlobBoundStatement>, String> {
+    if rows.is_empty() || plan.target_columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    if plan.column_sources.iter().any(|source| {
+        matches!(source, ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate))
+    }) || rows.iter().flatten().any(sql_import_is_current_timestamp_value)
+    {
+        return Ok(Vec::new());
+    }
+    let table_sql = format!("\"{}\".\"{}\"", schema.replace('"', "\"\""), table.replace('"', "\"\""));
+    let columns = plan
+        .target_columns
+        .iter()
+        .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let placeholders = std::iter::repeat("?").take(plan.target_columns.len()).collect::<Vec<_>>().join(", ");
+    let sql = format!("INSERT INTO {table_sql} ({columns}) VALUES ({placeholders})");
+    let mut result = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
+        result.push(dbx_types::types::BlobBoundStatement {
+            preview_sql: sql.clone(),
+            sql: sql.clone(),
+            parameters: map_import_row_with_plan(
+                row,
+                plan,
+                db_type,
+                false,
+                date_time_format,
+                (start_row_offset + row_index + 1) as u64,
+            ),
+            blob_parameters: Vec::new(),
+        });
+    }
+    Ok(result)
+}
+
+async fn execute_hana_prepared_import_batch(
+    state: &AppState,
+    pool_key: &str,
+    database: &str,
+    schema: &str,
+    statements: &[dbx_types::types::BlobBoundStatement],
+    db_write_ms: &mut u128,
+    statement_count: &mut usize,
+) -> Result<crate::db::QueryResult, String> {
+    let client = {
+        let pool_handle = state.pool_handle(pool_key).await;
+        match pool_handle.as_ref() {
+            Some(PoolKind::Agent(client)) => client.clone(),
+            _ => return Err("HANA import requires an Agent-backed JDBC connection".to_string()),
+        }
+    };
+    let started_at = Instant::now();
+    let mut client = client.lock().await;
+    let previews = statements.iter().map(|statement| statement.preview_sql.clone()).collect::<Vec<_>>();
+    let result = client
+        .execute_blob_bound_typed::<crate::db::QueryResult>(
+            (!database.trim().is_empty()).then_some(database),
+            &previews,
+            statements,
+            (!schema.trim().is_empty()).then_some(schema),
+            false,
+            None,
+        )
+        .await
+        .map_err(|error| error.into_legacy_string());
+    *db_write_ms += started_at.elapsed().as_millis();
+    *statement_count += statements.len();
+    result
+}
+
 fn postgres_copy_text_value(value: &serde_json::Value) -> Result<String, String> {
     let raw = match value {
         serde_json::Value::Null => return Ok("\\N".to_string()),
@@ -6947,6 +7037,54 @@ async fn execute_import_rows_batch(
         start_row_offset,
     )
     .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+    // SAP HANA requires one-row INSERT statements, but its JDBC driver can
+    // execute a list of those statements as one batch. Keep the existing
+    // SQL shape and use the Agent batch path. Include the pending TRUNCATE
+    // when this is the first batch of a truncate import.
+    // Continue-on-error stays on the portable per-statement path so failed
+    // rows can still be attributed individually.
+    let hana_agent_batch_available = if *db_type == DatabaseType::SapHana {
+        matches!(state.pool_handle(pool_key).await.as_ref(), Some(PoolKind::Agent(_)))
+    } else {
+        false
+    };
+    if !continue_on_error
+        && conflict_policy == TableImportConflictPolicy::Error
+        && !pending_truncate
+        && hana_agent_batch_available
+        && !batches.is_empty()
+        && plan.is_some()
+    {
+        ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+        let prepared = hana_parameterized_import_statements(
+            rows,
+            plan.expect("checked above"),
+            table,
+            schema,
+            db_type,
+            date_time_format,
+            start_row_offset,
+        )
+        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+        if !prepared.is_empty() {
+            let result = execute_hana_prepared_import_batch(
+                state,
+                pool_key,
+                database,
+                schema,
+                &prepared,
+                db_write_ms,
+                statement_count,
+            )
+            .await
+            .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+            return Ok(rows_imported.saturating_add(completed_import_rows(
+                conflict_policy,
+                rows.len(),
+                result.affected_rows,
+            )));
+        }
+    }
     if !continue_on_error {
         if let Some(transaction) = sqlite_append_transaction.as_mut() {
             for batch in batches {
@@ -14970,7 +15108,7 @@ second</t></si>
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1000), 500);
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::Iris, 1000), 1);
-        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1);
+        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 10_000);
         assert_eq!(effective_import_batch_size(&DatabaseType::Oscar, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::CloudflareD1, 1000), 100);
         assert_eq!(effective_import_batch_size(&DatabaseType::SqlServer, 1001), 1000);

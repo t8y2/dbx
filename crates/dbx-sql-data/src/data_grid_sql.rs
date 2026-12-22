@@ -4427,6 +4427,7 @@ fn data_grid_save_statement(
         bound.push(dbx_types::types::BlobBoundStatement {
             preview_sql: preview.clone(),
             sql: execution_sql,
+            parameters: Vec::new(),
             blob_parameters: blobs.into_iter().map(str::to_string).collect(),
         });
     }

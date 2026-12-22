@@ -965,7 +965,7 @@ function refreshTrailingCommentMeasurement() {
 function formattedObjectStorage(): string {
   const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
-  return formatSidebarObjectStorage(activeNode.value.sizeBytes);
+  return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
 }
 
 // 连接节点不参与 aligned 对齐：顶层连接各自独立，按同层最大 label 宽对齐只会让短连接名

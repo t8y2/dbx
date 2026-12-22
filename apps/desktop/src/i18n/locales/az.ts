@@ -3541,6 +3541,9 @@ export default withEnglishFallback({
     apinebulaSponsored: "Balans artımında 10% endirim",
     apinebulaDescription:
       "APINebula, Galaxy Recording Bureau-nun korporativ AI birləşdirmə platformasıdır: Claude, GPT, Gemini və digər tam gücdə modellərə tək API ilə sabit və sərfəli qiymətə (siyahı qiymətinin 60%-dən başlayaraq) çıxış verir; yüksək paralellik, rəsmi müqavilə, korporativ ödəniş və qaimə-faktura dəstəklənir.\n🎁 Bu keçidlə qeydiyyatdan keçin və balansı artırarkən DBX promo kodunu daxil edib 10% endirim qazanın.",
+    modelgoSponsored: "DeepSeek 50% endirim",
+    modelgoDescription:
+      "ModelGo bir API açarı ilə Claude, GPT, Gemini, DeepSeek və ən yeni şəkil, nitq və video modellərinə çıxış verir. OpenAI və Anthropic API-lərini dəstəkləyir, Claude Code, Codex və Cursor ilə işləyir. Xidmət 99,99% əlçatanlıq və gecə-gündüz texniki dəstək təklif edir. Paneldə hər sorğunun xərcini izləyin, büdcə və xərc limitləri təyin edin. 🎁 Qeydiyyatdan keçərək DeepSeek V4.1 Flash 1214 üçün 50% endirim və balansı ilk dəfə artıranda 25 ABŞ dollarınadək bonus qazanın.",
     x6aiSponsored: "20% endirim kuponu",
     x6aiDescription:
       'x6.ai bir açar ilə Claude, GPT, Gemini, Grok və Çinin aparıcı modelləri də daxil olmaqla 100-dən çox modelə qoşulur; keş isabet dərəcəsi ən azı 91% zəmanətlidir. Müştəri bir kliklə endirilib daxil olur, konfiqurasiya tələb olunmur; üzvlük ayda $5-dən başlayır, Alipay, Visa və Mastercard dəstəklənir.\n🎁 Bu linklə qeydiyyatdan keçin, 20% və 10% endirim kuponu qazanın. Müştəri xidmətinə şəxsi mesajla "dbx" yazın və 1 $ əldə edin.',

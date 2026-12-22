@@ -174,7 +174,7 @@ impl BackupService {
         self.validate_destination(&job.config.destination_directory)?;
         let connection = state
             .storage
-            .load_connections()
+            .load_backup_connections()
             .await?
             .into_iter()
             .find(|c| c.id == job.config.connection_id)
@@ -323,6 +323,9 @@ impl BackupService {
                 Some(&job.run.id),
             )
             .await?;
+            // Hold the snapshot across schema boundaries and final rollback,
+            // including time spent persisting progress and closing metadata pools.
+            let _keep_alive = query::keep_manual_transaction_alive(state, &snapshot.session_id).await?;
             let result = async {
                 for (schema_index, (schema_name, selected_tables, excluded_tables)) in targets.iter().enumerate() {
                     check_cancel(stop)?;

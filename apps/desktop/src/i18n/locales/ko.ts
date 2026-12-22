@@ -4534,6 +4534,9 @@ export default withEnglishFallback({
     apinebulaSponsored: "충전 10% 할인",
     apinebulaDescription:
       "APINebula는 Galaxy Recording Bureau가 운영하는 기업용 AI 통합 플랫폼으로, Claude, GPT, Gemini 등 풀 성능 모델을 하나의 API로 안정적이고 합리적인 가격에 제공합니다(정가의 최저 60%). 높은 동시 처리, 정식 계약, 법인 결제와 세금계산서 발행을 지원합니다.\n🎁 전용 링크로 가입하고 충전할 때 프로모션 코드 DBX를 입력하면 10% 할인됩니다.",
+    modelgoSponsored: "DeepSeek 50% 할인",
+    modelgoDescription:
+      "ModelGo에서는 API 키 하나로 Claude, GPT, Gemini, DeepSeek와 최신 이미지, 음성, 동영상 모델을 사용할 수 있습니다. OpenAI 및 Anthropic API를 지원하며 Claude Code, Codex, Cursor와 연동됩니다. 가동률은 99.99%이며 연중무휴 24시간 기술 지원을 제공합니다. 대시보드에서 요청별 비용을 확인하고 예산과 지출 한도를 설정하세요. 🎁 가입 시 DeepSeek V4.1 Flash 1214를 50% 할인받고 첫 충전 시 최대 25달러의 보너스를 받으세요.",
     x6aiSponsored: "20% 할인 쿠폰",
     x6aiDescription:
       'x6.ai는 하나의 키로 Claude, GPT, Gemini, Grok 및 중국 주요 모델 등 100개 이상의 모델에 연결되며 캐시 적중률을 최소 91% 보장합니다. 클라이언트는 한 번의 클릭으로 다운로드 및 로그인되고 별도 설정이 필요 없으며, 멤버십은 월 $5부터 시작합니다. Alipay, Visa, Mastercard를 지원합니다.\n🎁 전용 링크로 가입하면 20% 할인 및 10% 할인 쿠폰을 드립니다. 고객센터에 "dbx"라고 DM을 보내 1달러를 받으세요.',

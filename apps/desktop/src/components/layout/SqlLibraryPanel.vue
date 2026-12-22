@@ -196,6 +196,17 @@ function getConnectionLabel(connectionId: string) {
   return conn?.name || t("sqlLibrary.deletedConnection");
 }
 
+function fileLocationLabel(file: SavedSqlFile) {
+  if (displayMode.value === "folder") return getConnectionLabel(file.connectionId);
+  const connection = connectionStore.getConfig(file.connectionId);
+  if (!connection && !file.database) return getConnectionLabel(file.connectionId);
+  const database = formatDatabaseLabel(connection, file.database, {
+    defaultDatabase: t("editor.defaultDatabase"),
+    noDatabase: t("editor.noDatabase"),
+  });
+  return file.catalog && file.database ? `${file.catalog}.${database}` : database;
+}
+
 function connectionColor(connectionId: string) {
   return connectionStore.getConfig(connectionId)?.color || undefined;
 }
@@ -2108,7 +2119,7 @@ defineExpose({
                   </template>
                   <span v-else class="dbx-sql-library-drag-label min-w-0 flex-1 truncate" :title="fileTitleLabel(row.file)" :style="fileTitleStyle(row.file)">{{ row.file.name }}</span>
                   <span v-if="connectionColor(row.file.connectionId)" data-sql-library-connection-color class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.file.connectionId) }" aria-hidden="true" />
-                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
+                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="fileLocationLabel(row.file)">[{{ fileLocationLabel(row.file) }}]</span>
                 </div>
                 <SqlSearchMatchSnippet v-if="todoMode" :matches="todoMatchesByFile.get(row.file.id)?.matches ?? []" :total-matches="todoMatchesByFile.get(row.file.id)?.totalMatches ?? 0" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
                 <SqlLibrarySearchSnippet v-else-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />

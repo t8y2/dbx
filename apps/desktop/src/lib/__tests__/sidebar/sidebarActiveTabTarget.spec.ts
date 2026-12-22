@@ -4,6 +4,15 @@ import { findLoadedTableTargetForCandidate, normalizeLocateCandidate, queryCurso
 import type { QueryTab, TreeNode } from "@/types/database";
 
 describe("sidebar active-tab targets", () => {
+  it("MQTT 工作台定位到连接行，不再依赖控制台子节点", () => {
+    const target = activeTabSidebarTarget({ mode: "mqtt", connectionId: "mqtt-1" } as QueryTab);
+    const node: TreeNode = { id: "mqtt-1", label: "MQTT", type: "connection", connectionId: "mqtt-1", children: [] };
+    expect(target).toEqual({ type: "connection", connectionId: "mqtt-1" });
+    expect(matchesTarget(node, target!)).toBe(true);
+    expect(matchesTarget({ ...node, id: "mqtt-2", connectionId: "mqtt-2" }, target!)).toBe(false);
+    expect(activeTabSidebarTarget({ mode: "mqtt", connectionId: "" } as QueryTab)).toBeNull();
+  });
+
   it("selects the connection node for a database-browser tab", () => {
     const target = activeTabSidebarTarget({ mode: "databases", connectionId: "pg-1" } as QueryTab);
 

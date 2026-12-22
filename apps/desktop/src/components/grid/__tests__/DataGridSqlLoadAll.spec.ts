@@ -1,0 +1,90 @@
+// @vitest-environment happy-dom
+
+import { createPinia, setActivePinia } from "pinia";
+import { createApp, h, nextTick, shallowRef } from "vue";
+import { expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import i18n from "@/i18n";
+import { summarizeSelection } from "@/lib/dataGrid/gridSelection";
+import { appendQueryResultSegment } from "@/stores/queryStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import type { DatabaseType, QueryResult } from "@/types/database";
+import DataGrid from "../DataGrid.vue";
+
+async function clickLoadAll(first: QueryResult, totalRowCount: number, { databaseType = "sqlserver", nextRows, maxRows = 100_000 }: { databaseType?: DatabaseType; nextRows?: QueryResult["rows"]; maxRows?: number } = {}) {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "canvas", infiniteScroll: false, queryResultMaxRowsEnabled: true, queryResultMaxRows: maxRows });
+  const result = shallowRef(first);
+  const paginate = vi.fn((offset: number, limit: number, _where?: string, _orderBy?: string, append?: boolean) => {
+    if (!nextRows) return;
+    const page = { ...first, rows: nextRows.slice(offset, offset + limit), page_has_more: false };
+    result.value = append ? appendQueryResultSegment(first, page, maxRows) : page;
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp(() =>
+    h(TooltipProvider, null, () =>
+      h(DataGrid, {
+        context: "results",
+        databaseType,
+        result: result.value,
+        pageOffset: 0,
+        pageLimit: 100,
+        totalRowCount,
+        pageSql: databaseType === "sqlserver" ? "SELECT TOP 100 Row_ID, ManufacturerDeliveryQuantity FROM Deliveries" : "SELECT Row_ID, ManufacturerDeliveryQuantity FROM Deliveries LIMIT 100",
+        paginationEnabled: true,
+        onPaginate: paginate,
+      }),
+    ),
+  );
+  app.use(pinia);
+  app.use(i18n);
+  app.mount(host);
+  try {
+    await nextTick();
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)!.click();
+    await nextTick();
+    return { calls: paginate.mock.calls, result: result.value, showsPageCount: !!host.querySelector("[data-pagination-total-pages]") };
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+}
+
+it.each(["sqlserver", "mysql", "postgres"] as const)("loads %s rows from a single execution even when the page boundary moves", async (databaseType) => {
+  const rows = Array.from({ length: 369 }, (_, i) => [i + 1, "40680.000000"]);
+  rows[99][1] = "34710.000000";
+  rows[100][1] = "44310.000000";
+  const first: QueryResult = { columns: ["Row_ID", "ManufacturerDeliveryQuantity"], rows: rows.slice(0, 100), has_more: false, page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
+  // The same unordered query can swap two rows across the first page boundary.
+  const reordered = rows.slice();
+  [reordered[99], reordered[100]] = [rows[100], rows[99]];
+  const { calls, result, showsPageCount } = await clickLoadAll(first, rows.length, { databaseType, nextRows: reordered });
+  expect(calls).toHaveLength(1);
+  const [offset, limit, , , append] = calls[0];
+  expect({
+    count: result.rows.length,
+    distinct: new Set(result.rows.map(([id]) => id)).size,
+    sum: summarizeSelection({ columns: [first.columns[1]], rows: result.rows.map(([, quantity]) => [quantity]) }).sum,
+  }).toEqual({ count: 369, distinct: 369, sum: "15008580" });
+
+  expect(showsPageCount).toBe(false);
+  expect([offset, limit, append]).toEqual([0, 100_000, false]);
+});
+
+it("continues a live result cursor and does not requery an exhausted SQL Server page", async () => {
+  const page: QueryResult = { columns: ["Row_ID", "ManufacturerDeliveryQuantity"], rows: [[1, "1.000000"]], affected_rows: 0, execution_time_ms: 0 };
+  const { calls } = await clickLoadAll({ ...page, has_more: true, session_id: "cursor", page_has_more: true }, 2);
+  expect(calls).toHaveLength(1);
+  const [offset, , , , append] = calls[0];
+  expect([offset, append]).toEqual([1, true]);
+  expect((await clickLoadAll({ ...page, has_more: false, page_has_more: false }, 1)).calls).toHaveLength(0);
+});
+
+it.each([100, 101])("keeps the existing %i rows when the SQL result has reached the row cap", async (count) => {
+  const first: QueryResult = { columns: ["Row_ID"], rows: Array.from({ length: count }, (_, i) => [i + 1]), truncated: true, page_has_more: true, affected_rows: 0, execution_time_ms: 0 };
+  const { calls, result } = await clickLoadAll(first, 369, { maxRows: 100 });
+  expect(calls).toHaveLength(0);
+  expect(result).toBe(first);
+});

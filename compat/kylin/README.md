@@ -51,7 +51,13 @@ bash compat/kylin/package.sh --version "$(bash compat/kylin/version.sh)" --arch 
   --dist dist-kylin --icon src-tauri/icons/128x128.png --out out/kylin
 ```
 
-每个架构仅生成一个 `dbx-kylin_<版本>_<架构>.deb` 安装包和一个对应的 SHA256 校验文件。DEB 架构为 `amd64` 和 `arm64`。正式版本跟随根目录 `package.json`，同一版本的独立修订使用 `kylin-vX.Y.Z-N`。发布时另行生成签名更新清单。
+本地构建默认读取根目录 `package.json`，每个架构生成一个 `dbx-kylin_<版本>_<架构>.deb` 和对应的 SHA256 校验文件。主线发布以发布标签为准，CI 内部使用校验文件验证完整性，公开下载附件仅包含 amd64 和 arm64 两个 DEB。
+
+## 主线发布
+
+- 每日 Beta 由 `release.yml` 构建，随对应的 GitHub Pre-release 提供 amd64 和 arm64 安装包。例如文件名为 `dbx-kylin_0.6.84-beta.20261219.1_arm64.deb`，包内 Debian 版本为 `0.6.84~beta.20261219.1`，可直接升级到 `0.6.84`。Beta 不写入官网与应用内更新使用的稳定清单。
+- Beta 转正和直接发布正式标签都由 `publish-packages.yml` 在主线转正成功后触发。信创包从核验过的提交重新构建，使用正式版本号，上传到 `vX.Y.Z` 并保留 `kylin-vX.Y.Z` 下载地址，随后更新签名清单。转正时原有 Beta 文件仍保留在 GitHub Release 中。
+- 信创构建独立运行，其他平台无需等待。若出现失败，在对应工作流重跑失败的任务。手动构建默认仅上传 Actions 产物。同一正式版本的独立修订仍使用 `kylin-vX.Y.Z-N`。
 
 ## DEB 安装与升级
 

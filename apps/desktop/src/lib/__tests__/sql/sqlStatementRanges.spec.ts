@@ -2969,6 +2969,25 @@ WHERE t2.product_name = '12345'
     expect(rangeSqlTexts(splitSqlStatementRanges("BEGIN -- draft block", "sqlserver"))).toEqual(["BEGIN"]);
   });
 
+  // #17411: T-SQL accepts an empty statement right after a module body's BEGIN
+  // (`AS begin ; exec(...) ; end;`). The first `;` is not the statement end.
+  it("keeps a SQL Server module body whose BEGIN is followed by a semicolon", () => {
+    const sql = `CREATE PROCEDURE v5.APrcGetGridDataNav_Demo("@nManID" int, "@sUserID" varchar)
+AS 
+begin	
+	;exec('select 1')
+;end;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "sqlserver"))).toEqual([sql]);
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "kingbase", { compatibilityMode: "sqlserver" }))).toEqual([sql]);
+  });
+
+  it("keeps a SQL Server IF batch whose BEGIN is followed by a semicolon", () => {
+    const sql = ["IF @x = 1 BEGIN;", "SELECT 1;", "END", "SELECT 999;"].join("\n");
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual(["IF @x = 1 BEGIN;\nSELECT 1;\nEND", "SELECT 999"]);
+  });
+
   it("ends a SQL Server TRY batch without a CATCH at END TRY", () => {
     const sql = ["BEGIN TRY", "    SELECT 1;", "END TRY", "SELECT 999;"].join("\n");
     const ranges = executableStatementRanges(sql, "sqlserver");

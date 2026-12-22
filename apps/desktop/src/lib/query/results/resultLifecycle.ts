@@ -1,5 +1,6 @@
 import { buildRunSnapshot } from "./resultSnapshot";
-import { markRaw, toRaw } from "vue";
+import { createResultSelection, restoreCachedResultPayload } from "./resultRestore";
+import { toRaw } from "vue";
 import type { QueryResult, QueryTab, QueryResultRun } from "@/types/database";
 import type { MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DataGridSortDirection } from "@/lib/dataGrid/dataGridSort";
@@ -10,9 +11,9 @@ import { buildTabResultSnapshot, deleteTabResultSnapshot, readTabResultSnapshot,
 import { estimateResultOrderBytes, estimateQueryResultsBytes, selectInactiveResultEvictions } from "@/lib/tabs/queryResultSize";
 import { encodeQueryResultArchive } from "@/lib/query/queryResultArchive";
 import { clearLegacySortBaseline, sortResultRows } from "./resultOrder";
-import { touchResult, clearResultRuns, clearResultRunPayload, withCurrentRunMetadata, mergeCachedRunMetadata, nextResultRunSequence, resultRunHasPayload, captureRunState, projectResultRun } from "./resultRun";
+import { touchResult, clearResultRuns, clearResultRunPayload, mergeCachedRunMetadata, nextResultRunSequence, resultRunHasPayload, captureRunState, projectResultRun } from "./resultRun";
 import { publishResultGeneration, applyLocalSortView } from "./resultViewState";
-import { captureResultPayload, markQueryResultRowsRaw, markQueryResultsRowsRaw, markQueryResultRunsRowsRaw, assignDisplayedResult, releaseTabResultObjectPayloads } from "./resultPayload";
+import { captureResultPayload, assignDisplayedResult, releaseTabResultObjectPayloads } from "./resultPayload";
 function resultRunCacheKey(tabId: string, runId: string): string {
   return `tab:${tabId}:run:${runId}`;
 }
@@ -24,9 +25,11 @@ interface ResultLifecycleContext {
   multiDbExecutionWorkers: ReadonlyMap<string, QueryTab>;
   closeResultSession: (tab: QueryTab) => Promise<void>;
   pendingResultRunRestores: Map<string, string>;
+  transferResultCount: (from: QueryTab, to: QueryTab, generation: string | undefined) => void;
 }
 
-export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multiDbExecutionWorkers, closeResultSession, pendingResultRunRestores }: ResultLifecycleContext) {
+export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multiDbExecutionWorkers, closeResultSession, pendingResultRunRestores, transferResultCount }: ResultLifecycleContext) {
+  const selection = createResultSelection(findExecutionTab, evictInactiveResultRunPayloads);
   const MAX_CACHED_RESULTS = 5;
   const MAX_CACHED_RESULT_BYTES = 128 * 1024 * 1024;
   let resultCacheTrimScheduled = false;
@@ -44,6 +47,8 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   }
 
   function clearResultPayload(tab: QueryTab, options: { evicted?: boolean; preserveCacheSnapshot?: boolean } = {}) {
+    selection.invalidate(tab);
+    pendingEvictions.get(tab)?.clear();
     if (!tab.isExecuting) tab.liveQueryMessages = undefined;
     Object.assign(tab, captureResultPayload({ tableMeta: tab.mode === "query" ? undefined : tab.tableMeta }));
     tab.activeResultIndex = undefined;
@@ -82,57 +87,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     if (!runId) return false;
     const run = tab.resultRuns?.find((item) => item.id === runId);
     if (!run || !resultRunHasPayload(run)) return false;
+    selection.invalidate(tab);
     projectResultRun(tab, run);
     evictInactiveResultRunPayloads(tab);
-    return true;
-  }
-
-  async function restoreResultRunPayload(tab: QueryTab, runId: string, isCurrent?: () => boolean) {
-    const run = tab.resultRuns?.find((item) => item.id === runId);
-    if (!run || run.result || run.results?.length) return run;
-
-    const cacheKey = run.resultCacheKey ?? tab.resultCacheKey;
-    if (!cacheKey) return run;
-
-    const snapshot = await readTabResultSnapshot(cacheKey);
-    if (isCurrent && !isCurrent()) return undefined;
-    if (findExecutionTab(tab.id) !== tab || !tab.resultRuns?.includes(run) || (run.resultCacheKey ?? tab.resultCacheKey) !== cacheKey) return undefined;
-    if (resultRunHasPayload(run)) return run;
-    const snapshotRun = snapshot?.resultRuns?.find((item) => item.id === runId);
-    if (!snapshotRun) return run;
-
-    const restoredRun = markQueryResultRunsRowsRaw([
-      {
-        ...run,
-        ...withCurrentRunMetadata(snapshotRun, run),
-        id: run.id,
-        sequence: run.sequence,
-        sql: run.sql,
-        createdAt: run.createdAt,
-        activeResultIndex: run.activeResultIndex,
-        resultCacheKey: run.resultCacheKey ?? snapshotRun.resultCacheKey,
-        result: snapshotRun.result ? markQueryResultRowsRaw(snapshotRun.result) : undefined,
-        results: snapshotRun.results ? markQueryResultsRowsRaw(snapshotRun.results) : undefined,
-        resultCacheState: "memory" as const,
-        resultEvicted: undefined,
-        // 快照编解码会重建负载（如省略 session_id），落盘前的估算值不再对应
-        // 恢复后的对象，置空以便 projectResultRun 按当前负载重算
-        resultEstimatedBytes: undefined,
-      },
-    ])[0]!;
-    tab.resultRuns = tab.resultRuns?.map((item) => (item.id === runId ? restoredRun : item));
-    return restoredRun;
-  }
-
-  async function setActiveResultRun(id: string, runId: string, options: { evictInactive?: boolean; isCurrent?: () => boolean } = {}) {
-    const tab = findExecutionTab(id);
-    if (!tab) return false;
-    const existingRun = tab.resultRuns?.find((item) => item.id === runId);
-    const run = existingRun && resultRunHasPayload(existingRun) ? existingRun : await restoreResultRunPayload(tab, runId, options.isCurrent);
-    if (options.isCurrent && !options.isCurrent()) return false;
-    if (!run?.result && !run?.results?.length) return false;
-    projectResultRun(tab, run);
-    if (options.evictInactive !== false) evictInactiveResultRunPayloads(tab);
     return true;
   }
 
@@ -168,43 +125,37 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     return changed;
   }
 
-  async function closeOtherResultRuns(id: string, keepRunId: string): Promise<boolean> {
+  async function closeResultRange(id: string, keepId: string, side: "left" | "right" | "both") {
     const tab = tabs.value.find((item) => item.id === id);
-    if (!tab?.resultRuns?.some((run) => run.id === keepRunId)) return false;
-
-    const runIds = tab.resultRuns.filter((run) => run.id !== keepRunId).map((run) => run.id);
-    if (runIds.length === 0) return false;
-    // Do not delete otherwise usable runs until the run the user chose to keep
-    // has been restored successfully. Disk-backed snapshots can be unavailable.
-    if (!(await setActiveResultRun(id, keepRunId, { evictInactive: false }))) return false;
-    for (const runId of runIds) {
-      await removeResultRun(id, runId);
+    const runs = tab?.resultRuns;
+    if (!tab || !runs) return false;
+    const index = runs.findIndex((run) => run.id === keepId);
+    if (index < 0) return false;
+    const targets = runs.filter((_, i) => (i < index ? side !== "right" : i > index && side !== "left"));
+    if (!targets.length) return false;
+    // Capture the exact owners before disk I/O. A missing snapshot or a
+    // superseding choice must never cause a destructive fallback.
+    const action = selection.begin(tab);
+    if (!(await action.select(keepId, false))) return false;
+    for (const run of targets) {
+      if (!action.current() || tab.activeResultRunId !== keepId) return false;
+      if (tab.resultRuns?.includes(run)) await removeResultRun(id, run.id);
     }
+    if (!action.current() || tab.activeResultRunId !== keepId) return false;
+    evictInactiveResultRunPayloads(tab);
     return true;
   }
 
-  async function closeResultRunsToLeft(id: string, runId: string): Promise<boolean> {
-    const tab = tabs.value.find((item) => item.id === id);
-    const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
-    if (!tab?.resultRuns || runIndex <= 0) return false;
-
-    if (!(await setActiveResultRun(id, runId, { evictInactive: false }))) return false;
-    for (const run of tab.resultRuns.slice(0, runIndex)) {
-      await removeResultRun(id, run.id);
-    }
-    return true;
+  function closeOtherResultRuns(id: string, keepRunId: string) {
+    return closeResultRange(id, keepRunId, "both");
   }
 
-  async function closeResultRunsToRight(id: string, runId: string): Promise<boolean> {
-    const tab = tabs.value.find((item) => item.id === id);
-    const runIndex = tab?.resultRuns?.findIndex((run) => run.id === runId) ?? -1;
-    if (!tab?.resultRuns || runIndex < 0 || runIndex >= tab.resultRuns.length - 1) return false;
+  function closeResultRunsToLeft(id: string, runId: string) {
+    return closeResultRange(id, runId, "left");
+  }
 
-    if (!(await setActiveResultRun(id, runId, { evictInactive: false }))) return false;
-    for (const run of tab.resultRuns.slice(runIndex + 1)) {
-      await removeResultRun(id, run.id);
-    }
-    return true;
+  function closeResultRunsToRight(id: string, runId: string) {
+    return closeResultRange(id, runId, "right");
   }
 
   async function removeResultRun(id: string, runId: string) {
@@ -231,11 +182,13 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
 
     if (!wasActive) return true;
 
+    const action = selection.begin(tab);
     const adjacentIndex = Math.min(runIndex, remainingRuns.length - 1);
     for (let offset = 0; offset < remainingRuns.length; offset += 1) {
       const candidate = remainingRuns[(adjacentIndex + offset) % remainingRuns.length];
       // Disk-backed runs may have missing or unreadable snapshots; keep searching before clearing output.
-      if (candidate && (await setActiveResultRun(id, candidate.id))) return true;
+      if (candidate && (await action.select(candidate.id))) return true;
+      if (!action.current()) return true;
     }
 
     tab.activeResultRunId = undefined;
@@ -335,6 +288,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
 
   async function closeResultRunSession(tab: QueryTab, run: QueryResultRun) {
     if (!run.resultSessionId) return;
+    const { result, resultSessionId, resultClientSessionId } = run;
     const target = run.multiDbExecution?.target;
     const sessionOwner = {
       ...tab,
@@ -349,6 +303,11 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
       activeResultRunId: undefined,
     } as QueryTab;
     await closeResultSession(sessionOwner);
+    if (run.result !== result || run.resultSessionId !== resultSessionId || run.resultClientSessionId !== resultClientSessionId) return;
+    if (tab.activeResultRunId === run.id && tab.result === result && tab.resultSessionId === resultSessionId && tab.resultClientSessionId === resultClientSessionId) {
+      tab.resultSessionId = undefined;
+      tab.resultClientSessionId = undefined;
+    }
     run.resultSessionId = undefined;
     run.resultClientSessionId = undefined;
   }
@@ -363,23 +322,40 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     return writeTabResultSnapshot(key, buildRunSnapshot(run), tab.connectionId);
   }
 
-  const evictingRuns = new WeakSet<QueryResultRun>();
+  // Queue owners, not snapshots. Build at most one inactive snapshot per
+  // tab at a time and recheck ownership after each asynchronous boundary.
+  const pendingEvictions = new WeakMap<QueryTab, Set<QueryResultRun>>();
 
   function evictInactiveResultRunPayloads(tab: QueryTab) {
     if (!tab.activeResultRunId || !tab.resultRuns?.length) return;
+    const pending = pendingEvictions.get(tab);
+    const queue = pending ?? new Set<QueryResultRun>();
     for (const run of tab.resultRuns) {
-      if (run.id === tab.activeResultRunId || !resultRunHasPayload(run) || evictingRuns.has(run)) continue;
-      const { result, results, resultGridRevision, resultViewGeneration } = run;
-      const stillInactive = () => tab.resultRuns?.includes(run) && run.id !== tab.activeResultRunId && run.result === result && run.results === results && run.resultGridRevision === resultGridRevision && run.resultViewGeneration === resultViewGeneration;
-      evictingRuns.add(run);
-      void closeResultRunSession(tab, run)
-        .then(() => stillInactive() && persistResultRun(tab, run))
-        .then((cached) => {
-          if (cached && stillInactive()) clearResultRunPayload(run, { evicted: true });
-        })
-        .catch((error) => console.warn("[DBX][result-run:evict:error]", error))
-        .finally(() => evictingRuns.delete(run));
+      if (run.id !== tab.activeResultRunId && resultRunHasPayload(run)) queue.add(run);
     }
+    if (pending || !queue.size) return;
+    pendingEvictions.set(tab, queue);
+    void drainEvictions(tab, queue);
+  }
+
+  async function drainEvictions(tab: QueryTab, queue: Set<QueryResultRun>) {
+    for (const run of queue) {
+      try {
+        const { result, results, resultGridRevision, resultViewGeneration } = run;
+        const stillInactive = () =>
+          queue.has(run) && findExecutionTab(tab.id) === tab && tab.resultRuns?.includes(run) && run.id !== tab.activeResultRunId && run.result === result && run.results === results && run.resultGridRevision === resultGridRevision && run.resultViewGeneration === resultViewGeneration;
+        if (!stillInactive() || !resultRunHasPayload(run)) continue;
+        await closeResultRunSession(tab, run);
+        if (!stillInactive()) continue;
+        const cached = await persistResultRun(tab, run);
+        if (cached && stillInactive()) clearResultRunPayload(run, { evicted: true });
+      } catch (error) {
+        console.warn("[DBX][result-run:evict:error]", error);
+      } finally {
+        queue.delete(run);
+      }
+    }
+    pendingEvictions.delete(tab);
   }
 
   type ResultRunCaptureOptions = {
@@ -391,6 +367,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
 
   function captureDisplayedResultRun(tab: QueryTab, sql: string, createdAt = Date.now(), options: ResultRunCaptureOptions = {}) {
     if (tab.mode !== "query" || !tab.result) return;
+    selection.invalidate(tab);
     const sequence = nextResultRunSequence(tab);
     // 批次级来源：非活动批次的 payload 会被回收，结果标签命名需要独立保存来源
     const primaryResult = tab.results?.[0] ?? tab.result;
@@ -448,7 +425,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
       resultEvicted: undefined,
     };
     source.resultRuns = [...(source.resultRuns ?? []), run];
+    selection.invalidate(source);
     projectResultRun(source, run);
+    transferResultCount(worker, source, worker.resultViewGeneration);
     void persistResultRun(source, run);
     evictInactiveResultRunPayloads(source);
     return runId;
@@ -504,7 +483,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction, columnType));
     clearLegacySortBaseline(tab);
     // Reordering rows invalidates source-index view snapshots.
+    const previousGeneration = tab.resultViewGeneration;
     publishResultGeneration(tab, "local-sort");
+    transferResultCount(tab, tab, previousGeneration);
 
     applyLocalSortView(tab);
     // Include the same numeric slots used by queryResultSize without re-scanning all cells.
@@ -612,76 +593,30 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     }
   }
 
-  function restoreCachedResultPayload(tab: QueryTab, snapshot: Awaited<ReturnType<typeof readTabResultSnapshot>>) {
-    if (!snapshot) return false;
-    const results = snapshot.results ? markQueryResultsRowsRaw(snapshot.results) : undefined;
-    const activeIndex = snapshot.activeResultIndex ?? 0;
-    tab.results = results;
-    tab.activeResultIndex = snapshot.activeResultIndex;
-    tab.resultEditorFingerprint = snapshot.resultEditorFingerprint;
-    tab.result = snapshot.result ? markQueryResultRowsRaw(snapshot.result) : results?.[activeIndex] ? markQueryResultRowsRaw(results[activeIndex]) : undefined;
-    if (tab.result?.local_sort) applyLocalSortView(tab);
-    tab.resultLocalSortOriginalRows = snapshot.resultLocalSortOriginalRows ? markRaw(snapshot.resultLocalSortOriginalRows) : undefined;
-    tab.resultLocalSortOriginalLargeValueCells = snapshot.resultLocalSortOriginalLargeValueCells?.map((cell) => ({ ...cell }));
-    tab.resultLocalSortOriginalRawKeyCells = snapshot.resultLocalSortOriginalRawKeyCells?.map((cell) => ({ ...cell }));
-    tab.resultLocalSortOriginalMongoDocuments = snapshot.resultLocalSortOriginalMongoDocuments ? markRaw(snapshot.resultLocalSortOriginalMongoDocuments) : undefined;
-    tab.resultLocalSortOriginalMongoCopyDocuments = snapshot.resultLocalSortOriginalMongoCopyDocuments ? markRaw(snapshot.resultLocalSortOriginalMongoCopyDocuments) : undefined;
-    // 快照编解码会重建负载，落盘前的各 run 估算值不再对应恢复后的对象，
-    // 置空让 projectResultRun 按需重算
-    tab.resultRuns = snapshot.resultRuns ? mergeCachedRunMetadata(tab, markQueryResultRunsRowsRaw(snapshot.resultRuns)).map((run) => ({ ...run, resultEstimatedBytes: undefined })) : tab.resultRuns;
-    tab.activeResultRunId = snapshot.activeResultRunId ?? tab.activeResultRunId;
-    // Disk restore is the same logical result: keep the captured view identity.
-    tab.resultViewGeneration = snapshot.resultViewGeneration ?? tab.resultViewGeneration;
-    if (!tab.result && !tab.results && !tab.resultRuns) return false;
-
-    tab.queryAnalysis = snapshot.queryAnalysis;
-    tab.querySourceColumns = snapshot.querySourceColumns;
-    tab.queryWriteTargets = snapshot.queryWriteTargets;
-    tab.resultColumnComments = snapshot.resultColumnComments;
-    tab.resultColumnTypeLabels = snapshot.resultColumnTypeLabels;
-    tab.queryDisplaySourceColumns = snapshot.queryDisplaySourceColumns;
-    tab.queryEditabilityReason = snapshot.queryEditabilityReason;
-    tab.mongoEditTarget = snapshot.mongoEditTarget;
-    // Data tab 的结果快照可能早于最近一次结构变更。已持有真实元数据时，
-    // 不允许旧快照回滚列名或主键；若恢复后仍没有真实列，重新挂起编辑门控。
-    if (tab.mode === "data" && tab.tableMeta?.columns.length) {
-      // 保留当前真实元数据
-    } else {
-      tab.tableMeta = snapshot.tableMeta;
-    }
-    if (tab.mode === "data" && !tab.tableMeta?.columns.length) {
-      tab.tableMetaPending = true;
-    }
-    tab.resultPageSql = snapshot.resultPageSql;
-    // Cached rows and their pagination metadata describe the same result page.
-    // Restoring this state must not change the global page-size defaults.
-    tab.resultPageLimit = snapshot.resultPageLimit;
-    tab.resultPageOffset = snapshot.resultPageOffset;
-    tab.resultExecutedPageLimit = snapshot.resultExecutedPageLimit;
-    tab.resultExecutedPageOffset = snapshot.resultExecutedPageOffset;
-    tab.resultQueryResultMaxRowsOverride = undefined;
-    tab.resultCountSql = snapshot.resultCountSql;
-    tab.resultTotalRowCount = snapshot.resultTotalRowCount;
-    tab.resultTotalRowCountLoading = false;
-    tab.resultSessionId = undefined;
-    tab.resultClientSessionId = undefined;
-    tab.resultEvicted = undefined;
-    tab.resultCacheState = "memory";
-    touchResult(tab);
-    return true;
-  }
-
   async function hydrateResultRunsForArchive(tab: QueryTab, snapshot: NonNullable<ReturnType<typeof buildTabResultSnapshot>>) {
     if (!snapshot.resultRuns?.length) return snapshot;
-    const resultRuns = await Promise.all(
-      snapshot.resultRuns.map(async (run) => {
-        if (resultRunHasPayload(run)) return run;
-        const cacheKey = run.resultCacheKey ?? tab.resultRuns?.find((item) => item.id === run.id)?.resultCacheKey;
-        if (!cacheKey) return run;
-        const cached = await readTabResultSnapshot(cacheKey);
-        return cached?.resultRuns?.find((item) => item.id === run.id) ?? run;
-      }),
-    );
+    // A cache key can hold several siblings. Read each distinct snapshot
+    // once and release its unused payloads before decoding the next one.
+    const resultRuns = snapshot.resultRuns.slice();
+    const liveKeys = new Map(tab.resultRuns?.map((run) => [run.id, run.resultCacheKey]));
+    const pending = new Map<string, number[]>();
+    resultRuns.forEach((run, index) => {
+      if (resultRunHasPayload(run)) return;
+      const key = run.resultCacheKey ?? liveKeys.get(run.id);
+      if (!key) return;
+      const group = pending.get(key);
+      if (group) group.push(index);
+      else pending.set(key, [index]);
+    });
+    for (const [key, indices] of pending) {
+      const cached = await readTabResultSnapshot(key);
+      if (!cached?.resultRuns) continue;
+      const byId = new Map(cached.resultRuns.map((run) => [run.id, run]));
+      for (const index of indices) {
+        const run = resultRuns[index]!;
+        resultRuns[index] = byId.get(run.id) ?? run;
+      }
+    }
     return { ...snapshot, resultRuns: mergeCachedRunMetadata(tab, resultRuns) };
   }
 
@@ -698,7 +633,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || tab.mode !== "query") return undefined;
     const snapshot = await resultArchiveSnapshotForTab(tab);
-    if (!snapshot) return undefined;
+    if (!snapshot || findExecutionTab(id) !== tab) return undefined;
     return encodeQueryResultArchive(tab, snapshot);
   }
 
@@ -707,7 +642,8 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     clearResultPayload,
     clearResultRunSnapshots,
     restorePendingResultRun,
-    setActiveResultRun,
+    selection,
+    setActiveResultRun: selection.setActiveResultRun,
     toggleResultRunPinned,
     renameResultRun,
     unpinAllResultRuns,

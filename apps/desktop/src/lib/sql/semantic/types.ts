@@ -112,6 +112,8 @@ export interface SqlSemanticRowSource {
   cteOutputs?: SqlSemanticCteOutputColumn[];
   /** Star projections of the body (CTE definitions and enriched derived tables). */
   cteStars?: SqlSemanticCteStar[];
+  /** Original SELECT order for positional aliases whose offsets depend on star widths. */
+  cteProjection?: { parts: Array<string | SqlSemanticCteStar | undefined>; aliases?: string[] };
   /** Row sources visible inside the body (physical tables + upstream CTEs) — same two owners. */
   bodySources?: SqlSemanticRowSource[];
 }

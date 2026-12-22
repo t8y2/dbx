@@ -705,23 +705,25 @@ function cteBodyProjectionShape(state: ParseState, group: readonly SqlSemanticTo
  * CTE-body counterpart of parseSelectProjections that keeps stars and per-projection spans
  * instead of flattening everything to bare column names.
  */
-function parseCteBodyProjectionShapes(state: ParseState, bodyTokens: readonly SqlSemanticToken[]): { outputs: SqlSemanticCteOutputColumn[]; stars: SqlSemanticCteStar[] } {
+function parseCteBodyProjectionShapes(state: ParseState, bodyTokens: readonly SqlSemanticToken[]) {
   const outputs: SqlSemanticCteOutputColumn[] = [];
   const stars: SqlSemanticCteStar[] = [];
+  const parts: Array<string | SqlSemanticCteStar | undefined> = [];
   const baseDepth = bodyTokens.reduce((min, item) => Math.min(min, item.depth), Number.POSITIVE_INFINITY);
-  if (!Number.isFinite(baseDepth)) return { outputs, stars };
+  if (!Number.isFinite(baseDepth)) return { outputs, stars, parts };
   const selectDepth = baseDepth;
   const selectIndex = bodyTokens.findIndex((item) => item.depth === selectDepth && item.kind === "word" && item.normalized === "select");
-  if (selectIndex < 0) return { outputs, stars };
+  if (selectIndex < 0) return { outputs, stars, parts };
   let fromIndex = bodyTokens.findIndex((item, index) => index > selectIndex && item.depth === selectDepth && item.kind === "word" && item.normalized === "from");
   if (fromIndex < 0) fromIndex = bodyTokens.length;
   const projectionTokens = bodyTokens.slice(selectIndex + 1, fromIndex);
   for (const group of splitTopLevelByComma(projectionTokens)) {
     const shape = cteBodyProjectionShape(state, group);
+    parts.push(shape?.star ?? shape?.output?.name);
     if (shape?.output) outputs.push(shape.output);
     if (shape?.star) stars.push(shape.star);
   }
-  return { outputs, stars };
+  return { outputs, stars, parts };
 }
 
 /** Parses row sources visible inside one CTE body; preceding CTEs are in scope for chaining. */
@@ -788,10 +790,12 @@ function parseCteSources(state: ParseState): SqlSemanticRowSource[] {
 
     let cteOutputs: SqlSemanticCteOutputColumn[] | undefined;
     let cteStars: SqlSemanticCteStar[] | undefined;
+    let cteProjection: SqlSemanticRowSource["cteProjection"];
     let bodySources: SqlSemanticRowSource[] | undefined;
     if (enrich && bodyTokens.length <= CTE_ENRICHMENT_BODY_TOKEN_LIMIT) {
       const shapes = parseCteBodyProjectionShapes(state, bodyTokens);
       cteStars = shapes.stars;
+      if (cteStars.length) cteProjection = { parts: shapes.parts, aliases: explicitColumns.length ? bodyColumns : undefined };
       if (explicitColumns.length > 0) {
         // Explicit `WITH c(a,b)` names win; body projection origins are inherited positionally
         // so hover comments can still trace through the list, while navigation lands on list items.
@@ -819,6 +823,7 @@ function parseCteSources(state: ParseState): SqlSemanticRowSource[] {
       bodySpan: { start: tokens[bodyOpen]?.span.start ?? nameToken.span.start, end: tokens[safeBodyClose]?.span.end ?? nameToken.span.end },
       ...(cteOutputs ? { cteOutputs } : {}),
       ...(cteStars ? { cteStars } : {}),
+      ...(cteProjection ? { cteProjection } : {}),
       ...(bodySources ? { bodySources } : {}),
     });
     index = safeBodyClose + 1;
@@ -918,13 +923,14 @@ function parseSubquerySource(state: ParseState, openIndex: number, introducer: s
   // A derived table reached from a CTE body carries the same body metadata a CTE definition does,
   // so `followBodySource` can resolve its projections/stars and trace one level into the inline
   // view. Derived tables outside CTE bodies stay metadata-free (the common path stays cheap).
-  let body: Pick<SqlSemanticRowSource, "cteOutputs" | "cteStars" | "bodySources"> = {};
+  let body: Pick<SqlSemanticRowSource, "cteOutputs" | "cteStars" | "cteProjection" | "bodySources"> = {};
   if (state.enrichDerivedTables && bodyTokens.length <= CTE_ENRICHMENT_BODY_TOKEN_LIMIT) {
     const shapes = parseCteBodyProjectionShapes(state, bodyTokens);
     body = {
       // Outer column aliases rename the outputs so `x.a` resolves; tracing stays on the body side.
       cteOutputs: applyDerivedTableColumnAliases(shapes.outputs, shapes.stars, alias.columns),
       cteStars: shapes.stars,
+      ...(shapes.stars.length ? { cteProjection: { parts: shapes.parts, aliases: alias.columns } } : {}),
       // Enrichment stops here: derived tables nested inside this inline view are not parsed again,
       // so depth can never re-parse arbitrarily nested views on every model build.
       bodySources: parseCteBodySources({ ...state, enrichDerivedTables: false }, bodyTokens, state.cteSources),
@@ -983,7 +989,7 @@ function parseTableSource(state: ParseState, nameIndex: number, introducer: stri
   const aliasIndex = state.databaseType === "oracle" ? skipOracleTableClauses(state.tokens, qualified.nextIndex) : qualified.nextIndex;
   const alias = aliasAfter(state.tokens, aliasIndex, state.dialect, { allowCorrelationColumns: state.dialect.id !== "sqlserver" });
   const nextIndex = consumeSqlServerTableHint(state.tokens, alias.nextIndex, state.dialect);
-  const cte = state.cteSources.find((source) => source.name.toLowerCase() === name.toLowerCase());
+  const cte = qualifierParts.length ? undefined : state.cteSources.find((source) => source.name.toLowerCase() === name.toLowerCase());
   const kind = cte ? "cte" : introducer === "update" || introducer === "into" || (state.statement.kind === "delete" && introducer === "from") ? "mutation_target" : "table";
   const source: SqlSemanticRowSource = {
     id: `${introducer}:${name}:${sourceIndex}`,

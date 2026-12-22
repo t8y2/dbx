@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { analyzeSqlCompletion } from "@/lib/sql/sqlCompletionAnalysis";
-import { buildSqlCompletionItemsFromContext } from "@/lib/sql/sqlCompletion";
+import { buildSqlCompletionItemsFromContext, type SqlCompletionProviderInput } from "@/lib/sql/sqlCompletion";
 
 const metadata = {
   tables: [{ name: "orders" }, { name: "users" }],
@@ -23,20 +23,97 @@ const metadata = {
   ]),
 };
 
-function completeColumns(markedSql: string) {
+function completeColumns(markedSql: string, options: Partial<SqlCompletionProviderInput> = {}) {
   const cursor = markedSql.indexOf("|");
   expect(cursor).toBeGreaterThanOrEqual(0);
   const sql = markedSql.slice(0, cursor) + markedSql.slice(cursor + 1);
-  const analysis = analyzeSqlCompletion({ sql, cursor, databaseType: "mysql", semanticCompletionEnabled: true });
-  const items = buildSqlCompletionItemsFromContext(analysis.completionContext, { ...metadata, databaseType: "mysql" });
+  const databaseType = options.databaseType ?? "mysql";
+  const analysis = analyzeSqlCompletion({ sql, cursor, databaseType, semanticCompletionEnabled: true });
+  const items = buildSqlCompletionItemsFromContext(analysis.completionContext, { ...metadata, databaseType, ...options });
   return {
     context: analysis.completionContext,
+    tables: items.filter((item) => item.type === "table").map((item) => item.label),
     items: items.filter((item) => item.type === "column"),
     labels: items.filter((item) => item.type === "column").map((item) => item.label),
   };
 }
 
 describe("WITH CTE columns in SELECT completion (#17428)", () => {
+  it.each(["*", "username"])("excludes earlier unused CTEs when the referenced CTE projects %s", (projection) => {
+    for (const cursor of ["|", "b.|"]) {
+      const { context, labels } = completeColumns(`WITH a AS (SELECT total_amount FROM orders), b AS (SELECT ${projection} FROM users) SELECT ${cursor} FROM b`);
+      expect(context.referencedTables.map((ref) => ref.name)).toEqual(["b"]);
+      expect(labels).toEqual(projection === "*" ? ["id", "username"] : ["username"]);
+    }
+  });
+
+  it("limits columns to physical FROM sources but still offers available CTE names in JOIN", () => {
+    const prefix = "WITH recent AS (SELECT * FROM orders) SELECT ";
+    const { context, labels } = completeColumns(prefix + "| FROM users");
+    expect(context.referencedTables.map((ref) => ref.name)).toEqual(["users"]);
+    expect(labels).toEqual(["id", "username"]);
+    expect(completeColumns(prefix + "* FROM users JOIN rec|").tables).toContain("recent");
+  });
+
+  it("renames star columns by position even when the editor pre-populates the CTE column list", () => {
+    const columnsByTable = new Map(metadata.columnsByTable);
+    columnsByTable.set("cte", [{ name: "x", table: "cte", dataType: "bigint" }]);
+    const { labels, items } = completeColumns("WITH cte(x) AS (SELECT * FROM orders) SELECT | FROM cte", { columnsByTable });
+    expect(labels.sort()).toEqual(["total_amount", "user_id", "x"]);
+    expect(items.find((item) => item.label === "x")?.comment).toBe("Order ID");
+    expect(columnsByTable.get("cte")).toHaveLength(1);
+  });
+
+  it("applies aliases in SELECT order across mixed projections and chained stars", () => {
+    const { labels } = completeColumns("WITH a(x, y) AS (SELECT 1 AS flag, o.*, 2 AS tail FROM orders o), b AS (SELECT * FROM a) SELECT b.| FROM b");
+    expect(labels.sort()).toEqual(["tail", "total_amount", "user_id", "x", "y"]);
+    expect(completeColumns("WITH c(x) AS (SELECT o.*, 1 AS tail FROM orders o) SELECT c.| FROM c").labels.sort()).toEqual(["tail", "total_amount", "user_id", "x"]);
+    expect(completeColumns("WITH c(x) AS (SELECT * FROM orders) SELECT | FROM c", { columnsByTable: new Map() }).labels).toEqual(["x"]);
+  });
+
+  it("renames duplicate star outputs before deduplication and prefix filtering", () => {
+    const prefix = "WITH c(order_key, buyer, amount, user_key) AS (SELECT o.*, u.* FROM orders o JOIN users u ON o.user_id = u.id) SELECT ";
+    expect(completeColumns(prefix + "| FROM c").labels.sort()).toEqual(["amount", "buyer", "order_key", "user_key", "username"]);
+    expect(completeColumns(prefix + "c.user_k| FROM c").labels).toEqual(["user_key"]);
+  });
+
+  it.each(["postgres", "dameng", "oracle"] as const)("preserves quoted schema and table identity in %s star lookups", (databaseType) => {
+    const key = databaseType === "oracle" ? '"Sales"."Orders"' : "Sales.Orders:quoted:s=1:t=1";
+    const columnsByTable = new Map([
+      ["SALES.ORDERS", [{ name: "wrong_column", table: "ORDERS" }]],
+      [key, [{ name: "exact_column", table: "Orders" }]],
+    ]);
+    const { context, labels } = completeColumns('WITH c AS (SELECT * FROM "Sales"."Orders") SELECT | FROM c', { databaseType, columnsByTable });
+    expect(context.referencedTables[0]?.starSources).toMatchObject([{ name: "Orders", nameQuoted: true, schema: "Sales", schemaQuoted: true }]);
+    expect(labels).toEqual(["exact_column"]);
+  });
+
+  it("resolves an unqualified star in the current schema and respects an explicit schema", () => {
+    const columnsByTable = new Map([
+      ["public.orders", [{ name: "public_id", table: "orders" }]],
+      ["sales.orders", [{ name: "sales_id", table: "orders" }]],
+    ]);
+    const options = { databaseType: "postgres" as const, currentSchema: "sales", columnsByTable };
+    expect(completeColumns("WITH c AS (SELECT * FROM orders) SELECT | FROM c", options).labels).toEqual(["sales_id"]);
+    expect(completeColumns("WITH c AS (SELECT * FROM public.orders) SELECT | FROM c", options).labels).toEqual(["public_id"]);
+    expect(completeColumns("WITH c AS (SELECT * FROM orders) SELECT | FROM c", { columnsByTable }).labels).toEqual([]);
+  });
+
+  it("keeps a schema-qualified physical source with the same name as the CTE", () => {
+    const columnsByTable = new Map([["public.tree", [{ name: "node_id", table: "tree", schema: "public" }]]]);
+    const { context, labels } = completeColumns("WITH tree AS (SELECT * FROM public.tree) SELECT | FROM tree", { columnsByTable });
+    expect(context.referencedTables[0]?.starSources).toMatchObject([{ name: "tree", schema: "public" }]);
+    expect(labels).toEqual(["node_id"]);
+    const shadowed = completeColumns("WITH tree AS (SELECT username FROM users), b AS (SELECT * FROM public.tree) SELECT | FROM b", { columnsByTable });
+    expect(shadowed.labels).toEqual(["node_id"]);
+  });
+
+  it("does not load a recursive self-reference as a physical star source", () => {
+    const { context, labels } = completeColumns("WITH RECURSIVE tree AS (SELECT * FROM orders UNION ALL SELECT * FROM tree) SELECT | FROM tree");
+    expect(context.referencedTables[0]?.starSources?.map((ref) => ref.name)).toEqual(["orders"]);
+    expect(labels.sort()).toEqual(["id", "total_amount", "user_id"]);
+  });
+
   it("expands SELECT * FROM physical table inside a CTE for bare, CTE-qualified, and alias-qualified SELECT completion", () => {
     for (const sql of ["WITH cte AS (SELECT * FROM orders) SELECT | FROM cte", "WITH cte AS (SELECT * FROM orders) SELECT cte.| FROM cte", "WITH cte AS (SELECT * FROM orders) SELECT c.| FROM cte c", "WITH cte AS (SELECT * FROM orders) SELECT |"]) {
       const { labels, items } = completeColumns(sql);

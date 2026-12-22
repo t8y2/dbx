@@ -2566,6 +2566,17 @@ function selectDoc(idx: number) {
   error.value = "";
 }
 
+function openDocumentView() {
+  if (viewMode.value === "table" && documentStoreProvider.value.kind === "mongodb") {
+    const index = dataGridRef.value?.selectedStoredRowIndex();
+    if (index !== undefined && documents.value[index] && selectedIdx.value !== index) {
+      selectDoc(index);
+      appendDebugLog("debug", "[DBX][mongo-document-view:selection-transferred]", { sourceIndex: index });
+    }
+  }
+  viewMode.value = "document";
+}
+
 function startNew() {
   if (!documentStoreEditable.value) return;
   selectedIdx.value = null;
@@ -3051,7 +3062,7 @@ defineExpose({ focusSearch });
     <!-- Top toolbar: view toggle + document count + pagination + actions -->
     <div class="h-9 flex items-center gap-1 px-3 border-b shrink-0 text-xs text-muted-foreground">
       <div class="flex items-center border rounded-md overflow-hidden mr-2">
-        <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'document' }" :title="t('mongo.documentView')" @click="viewMode = 'document'">
+        <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'document' }" :title="t('mongo.documentView')" @click="openDocumentView">
           <Braces class="h-3 w-3" />
         </Button>
         <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'table' }" :title="t('mongo.tableView')" @click="viewMode = 'table'">

@@ -8777,6 +8777,8 @@ export default withEnglishFallback({
     exportDiffKind: "Typ różnicy",
     exportChangedFields: "Zmienione pola",
     exportDiffSuccess: "Różnice wyeksportowane: {path}",
+    sideBySideDiff: "Porównanie obok siebie",
+    noRowOnSide: "Brak rekordów",
   },
   settings: {
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",

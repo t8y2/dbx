@@ -11399,6 +11399,8 @@ export default withEnglishFallback({
     exportDiffKind: "ประเภทความแตกต่าง",
     exportChangedFields: "ฟิลด์ที่เปลี่ยนแปลง",
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
+    sideBySideDiff: "เปรียบเทียบแบบเคียงข้าง",
+    noRowOnSide: "ไม่มีเรกคอร์ด",
   },
   settings: {
     snippetsImport: "นำเข้า",

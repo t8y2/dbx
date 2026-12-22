@@ -11023,6 +11023,8 @@ export default withEnglishFallback({
     exportDiffKind: "Тип различия",
     exportChangedFields: "Изменённые поля",
     exportDiffSuccess: "Различия экспортированы: {path}",
+    sideBySideDiff: "Сравнение бок о бок",
+    noRowOnSide: "Нет записей",
   },
   settings: {
     snippetsImport: "Импорт",

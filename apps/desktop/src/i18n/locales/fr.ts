@@ -10097,6 +10097,8 @@ export default withEnglishFallback({
     ignoredColumnsPerTableHint: "Chaque table ajoute ses propres colonnes ignorées en plus de la liste globale.",
     ignoredColumnsSelectPlaceholder: "Sélectionner les colonnes ignorées",
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
+    sideBySideDiff: "Comparaison côte à côte",
+    noRowOnSide: "Aucun enregistrement",
   },
   settings: {
     historyRetentionLimit: "Conservation de l'historique des requêtes",

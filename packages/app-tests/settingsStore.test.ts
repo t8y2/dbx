@@ -1187,10 +1187,14 @@ test("normalizes legacy AI config and fills provider defaults", () => {
     provider: "pi-agent-cli",
     piAgentCliPath: " /opt/homebrew/bin/pi ",
     piAgentCliEnv: { HTTPS_PROXY: "http://proxy:9800" },
+    piAgentCliLoadExtensions: true,
   } as any);
   assert.equal(piAgent.piAgentCliPath, "/opt/homebrew/bin/pi");
   assert.deepEqual(piAgent.piAgentCliEnv, { HTTPS_PROXY: "http://proxy:9800" });
+  assert.equal(piAgent.piAgentCliLoadExtensions, true);
   assert.equal(piAgent.model, "default");
+  assert.equal(normalizeAiConfig({ provider: "pi-agent-cli" } as any).piAgentCliLoadExtensions, false);
+  assert.equal(normalizeAiConfig({ provider: "pi-agent-cli", piAgentCliLoadExtensions: "true" } as any).piAgentCliLoadExtensions, false);
 
   const openCode = normalizeAiConfig({
     provider: "opencode-cli",

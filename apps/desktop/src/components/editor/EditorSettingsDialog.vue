@@ -7762,6 +7762,7 @@ const aiEditClaudeCodeCliPath = ref("");
 const aiEditClaudeCodeCliEnvRows = ref<AiEnvRow[]>([]);
 const aiEditPiAgentCliPath = ref("");
 const aiEditPiAgentCliEnvRows = ref<AiEnvRow[]>([]);
+const aiEditPiAgentCliLoadExtensions = ref(false);
 const aiEditOpenCodeCliPath = ref("");
 const aiEditOpenCodeCliEnvRows = ref<AiEnvRow[]>([]);
 const aiEditOpenCodeCliVersion = ref("auto");
@@ -8036,6 +8037,7 @@ function currentAiEditConfig() {
     claudeCodeCliEnv: aiIsClaudeCodeCli.value ? cliEnvFromRows(aiEditClaudeCodeCliEnvRows.value) : {},
     piAgentCliPath: aiEditPiAgentCliPath.value.trim() || undefined,
     piAgentCliEnv: aiIsPiAgentCli.value ? cliEnvFromRows(aiEditPiAgentCliEnvRows.value) : {},
+    piAgentCliLoadExtensions: aiIsPiAgentCli.value ? aiEditPiAgentCliLoadExtensions.value : false,
     opencodeCliPath: aiEditOpenCodeCliPath.value.trim() || undefined,
     opencodeCliEnv: aiIsOpenCodeCli.value ? cliEnvFromRows(aiEditOpenCodeCliEnvRows.value) : {},
     opencodeCliVersion: aiIsOpenCodeCli.value ? aiEditOpenCodeCliVersion.value || undefined : undefined,
@@ -8081,6 +8083,7 @@ function aiSelectProvider(presetId: string) {
   aiEditEnableThinking.value = true;
   aiEditReasoningLevel.value = "default";
   aiEditOpenCodeCliVersion.value = "auto";
+  aiEditPiAgentCliLoadExtensions.value = false;
   if (CLI_AI_PROVIDERS.has(provider)) void ensureCliMcpStatus();
 }
 
@@ -8131,6 +8134,7 @@ function aiEnterEditMode(configId?: string) {
       aiEditClaudeCodeCliEnvRows.value = aiEnvRowsFromConfig(config.claudeCodeCliEnv);
       aiEditPiAgentCliPath.value = config.piAgentCliPath ?? "";
       aiEditPiAgentCliEnvRows.value = aiEnvRowsFromConfig(config.piAgentCliEnv);
+      aiEditPiAgentCliLoadExtensions.value = config.piAgentCliLoadExtensions === true;
       aiEditOpenCodeCliPath.value = config.opencodeCliPath ?? "";
       aiEditOpenCodeCliEnvRows.value = aiEnvRowsFromConfig(config.opencodeCliEnv);
       aiEditOpenCodeCliVersion.value = config.opencodeCliVersion ?? "auto";
@@ -8167,6 +8171,7 @@ function aiEnterEditMode(configId?: string) {
     aiEditClaudeCodeCliEnvRows.value = [];
     aiEditPiAgentCliPath.value = "";
     aiEditPiAgentCliEnvRows.value = [];
+    aiEditPiAgentCliLoadExtensions.value = false;
     aiEditOpenCodeCliPath.value = "";
     aiEditOpenCodeCliEnvRows.value = [];
     aiEditOpenCodeCliVersion.value = "auto";
@@ -14209,6 +14214,18 @@ LIMIT 100;</pre>
                     <p v-if="aiCliPathError" class="text-[11px] text-destructive">
                       {{ aiCliPathError }}
                     </p>
+                  </div>
+                </div>
+
+                <!-- Pi Coding Agent extensions -->
+                <div v-if="!aiIsCcSwitchProvider && aiIsPiAgentCli" class="grid grid-cols-3 items-start gap-3">
+                  <Label class="pt-2 text-right text-xs">{{ t("ai.piAgentExtensions") }}</Label>
+                  <div class="col-span-2">
+                    <label class="flex items-center gap-2 text-xs text-muted-foreground">
+                      <input v-model="aiEditPiAgentCliLoadExtensions" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                      {{ t("ai.piAgentExtensionsEnable") }}
+                    </label>
+                    <p class="mt-1 text-xs text-muted-foreground">{{ t("ai.piAgentExtensionsHint") }}</p>
                   </div>
                 </div>
 

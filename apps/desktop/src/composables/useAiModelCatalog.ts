@@ -71,6 +71,7 @@ function configSignature(config: AiConfigItem): string {
         codexCliEnv: sortedRecord(config.codexCliEnv),
         claudeCodeCliEnv: sortedRecord(config.claudeCodeCliEnv),
         piAgentCliEnv: sortedRecord(config.piAgentCliEnv),
+        piAgentCliLoadExtensions: config.piAgentCliLoadExtensions === true,
         opencodeCliEnv: sortedRecord(config.opencodeCliEnv),
         opencodeCliVersion: config.opencodeCliVersion ?? "",
         cursorCliEnv: sortedRecord(config.cursorCliEnv),

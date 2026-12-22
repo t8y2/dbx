@@ -23,7 +23,7 @@ function fakeApi(values: Record<string, RedisValue | Error>, overrides: Partial<
         return { key_raw: keyRaw, key_type: value && !(value instanceof Error) ? value.redis_type : "none", ttl: -1 };
       }),
     ),
-    getValue: vi.fn(async (keyRaw: string) => {
+    getValue: vi.fn(async (keyRaw: string): Promise<RedisValue> => {
       const name = atob(keyRaw);
       const value = values[name];
       // The backend answers a missing key with TYPE "none" instead of an error.

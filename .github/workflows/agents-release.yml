@@ -14,6 +14,8 @@ concurrency:
 jobs:
   bump-versions:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     outputs:
       versions: ${{ steps.bump.outputs.versions }}
       prev_versions: ${{ steps.bump.outputs.prev_versions }}
@@ -37,7 +39,17 @@ jobs:
         run: |
           LEGACY_REPO="https://github.com/t8y2/dbx-agents.git"
           LEGACY_BASE_TAG="v0.2.33"
-          PREV_TAG=$(git tag --sort=-creatordate | grep '^agents-v' | sed -n '2p')
+          # A failed tag push can leave an agents-v* tag without a GitHub
+          # Release. Reusing that tag as the baseline makes the next release
+          # unable to download the previous artifacts. Select the newest
+          # published Agent Release instead.
+          PREV_TAG=$(git tag --sort=-creatordate | grep '^agents-v' | while read -r tag; do
+            [ "$tag" = "$GITHUB_REF_NAME" ] && continue
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "$tag"
+              break
+            fi
+          done)
           SKIP_BUMP=false
           MIGRATED_FIRST_RELEASE=false
           PREV_VERSIONS_FILE=""
@@ -896,6 +908,7 @@ jobs:
           path: "release-native/dbx-agent-iotdb-*"
 
   build-duckdb-native:
+    name: Build DuckDB native (${{ matrix.variant }} / ${{ matrix.platform }})
     needs: [bump-versions]
     if: ${{ contains(fromJSON(needs.bump-versions.outputs.native_modules), 'duckdb') || contains(fromJSON(needs.bump-versions.outputs.native_modules), 'duckdb-2') }}
     strategy:

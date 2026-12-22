@@ -132,7 +132,7 @@ export interface ContentAreaSurfaceEmits {
   focusStatement: [tabId: string, range: StatementRange | null];
   focusErrorOffset: [tabId: string, offset: number];
   openSettings: [initialTab?: string, initialSection?: string];
-  openConnectionSettings: [connectionId: string, initialTab: "advanced"];
+  openConnectionSettings: [connectionId: string, initialTab: "advanced" | "parameters"];
   toggleZenMode: [];
   toggleResultsPane: [];
 }

@@ -1954,7 +1954,7 @@ async fn discard_pool_after_error(state: &AppState, pool_key: &str, db_type: Opt
     }
 }
 
-async fn discard_agent_pool_after_typed_error(
+pub(crate) async fn discard_agent_pool_after_typed_error(
     state: &AppState,
     pool_key: &str,
     client: &Arc<crate::db::agent_driver::PooledAgentClient>,
@@ -2004,6 +2004,12 @@ fn postgres_create_table_relation(sql: &str) -> Option<(Option<String>, String)>
         return None;
     };
     if table.temporary {
+        return None;
+    }
+    // Table existence cannot prove CREATE TABLE ... AS <query> copied its
+    // rows, so the connection-error replay and its existence probe must never
+    // treat CTAS like an applied plain CREATE TABLE (#17553).
+    if table.query.is_some() {
         return None;
     }
     // PostgreSQL stores unquoted identifiers lower-cased, so the existence
@@ -2126,7 +2132,7 @@ pub async fn operation_budget_for_pool_key(
     budget
 }
 
-async fn configured_operation_budget_for_pool_key(state: &AppState, pool_key: &str) -> DbOperationBudget {
+pub(crate) async fn configured_operation_budget_for_pool_key(state: &AppState, pool_key: &str) -> DbOperationBudget {
     let configs = state.configs.read().await;
     crate::connection::config_for_pool_key(pool_key, &configs)
         .map(DbOperationBudget::from_connection_config)
@@ -14054,6 +14060,28 @@ done
         );
         assert_eq!(postgres_create_table_relation("CREATE TEMP TABLE events (id bigint)"), None);
         assert_eq!(postgres_create_table_relation("ALTER TABLE events ADD COLUMN note text"), None);
+    }
+
+    #[test]
+    fn postgres_create_table_recovery_skips_create_table_as() {
+        assert_eq!(postgres_create_table_relation("CREATE TABLE s.dst_back AS SELECT * FROM s.src"), None);
+        assert_eq!(
+            postgres_create_table_relation("create table \"S\".\"Dst_Back\" as select 1 as id union all select 2"),
+            None
+        );
+        assert_eq!(postgres_create_table_relation("CREATE TEMP TABLE t AS SELECT 1"), None);
+        assert_eq!(postgres_create_table_relation("CREATE TABLE t AS (VALUES (1), (2))"), None);
+        assert!(!should_verify_postgres_create_table_after_connection_error(
+            Some(DatabaseType::Postgres),
+            "CREATE TABLE s.dst_back AS SELECT * FROM s.src",
+            "connection closed"
+        ));
+        // Plain CREATE TABLE keeps the existing recovery behavior.
+        assert!(should_verify_postgres_create_table_after_connection_error(
+            Some(DatabaseType::Postgres),
+            "CREATE TABLE s.dst_back (id bigint)",
+            "connection closed"
+        ));
     }
 
     #[test]

@@ -420,9 +420,9 @@ function mergeRegexTreeNodes(liveNodes: readonly TreeNode[], indexedNodes: reado
 
 /**
  * Add complete local-index results to a display-only tree. The live tree is
- * never mutated; existing nodes win identity/state, while missing connection,
- * database, schema, and table-group ancestors are synthesized from manifest
- * scope metadata. Duplicate table identities prefer the narrowest scope.
+ * never mutated. Existing node identities are reused, and missing ancestors
+ * are synthesized from manifest scope metadata. The search projection opens
+ * paths to indexed matches. Duplicate table identities prefer the narrowest scope.
  */
 export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], scopes: readonly SidebarRegexIndexScope[], resolveTable: (node: TreeNode) => TreeNode = (node) => node, options?: { scopesOnly?: boolean; literalConnectionMatches?: readonly TreeNode[] }): TreeNode[] {
   const selected = new Map<string, { rank: number; scope: SidebarRegexIndexScope; entry: TableInfo }>();
@@ -490,20 +490,26 @@ export function mergeSidebarRegexIndexScopes(liveNodes: readonly TreeNode[], sco
   }
 
   let merged = options?.scopesOnly ? [...(options.literalConnectionMatches ?? [])] : [...liveNodes];
+  // An unqualified search can preserve the entire subtree of a matching
+  // database or schema. Open the indexed hit's path in the projection so
+  // that preserving the subtree doesn't leave the hit behind a collapsed group.
+  const expandMatchPath = !options?.scopesOnly;
   // Same-id nodes can live in different branches (database "a:b" vs schema
   // "b" under database "a"), so every merge target is matched by id plus its
   // composite database context, never by the bare id.
   const mergeRoot = (nodes: readonly TreeNode[], indexed: TreeNode, identity: SidebarRegexScopeIdentity): { nodes: TreeNode[]; found: boolean } => {
     const direct = nodes.findIndex((node) => nodeMatchesRegexScopeIdentity(node, indexed.id, identity));
     if (direct >= 0) {
-      return { nodes: nodes.map((node, index) => (index === direct ? mergeRegexTreeNode(node, indexed) : node)), found: true };
+      const merged = mergeRegexTreeNode(nodes[direct], indexed);
+      const parent = expandMatchPath && !merged.isExpanded ? { ...merged, isExpanded: true } : merged;
+      return { nodes: nodes.map((node, index) => (index === direct ? parent : node)), found: true };
     }
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index];
       if (!node.children) continue;
       const result = mergeRoot(node.children, indexed, identity);
       if (!result.found) continue;
-      return { nodes: nodes.map((candidate, candidateIndex) => (candidateIndex === index ? { ...candidate, children: result.nodes } : candidate)), found: true };
+      return { nodes: nodes.map((candidate, candidateIndex) => (candidateIndex === index ? { ...candidate, children: result.nodes, isExpanded: expandMatchPath || candidate.isExpanded } : candidate)), found: true };
     }
     return { nodes: [...nodes], found: false };
   };

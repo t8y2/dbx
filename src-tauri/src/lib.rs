@@ -3616,6 +3616,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_get_messages,
             #[cfg(feature = "mq-admin")]
+            commands::mqtt_cmd::mqtt_message_retention_minutes,
+            #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_clear_messages,
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_delete_message,

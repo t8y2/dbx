@@ -84,6 +84,22 @@ describe("extractSqlParameters", () => {
     ]);
   });
 
+  it("recognizes braced placeholders inside DATE and TIMESTAMP literals", () => {
+    const sql = "select * from t where dt >= date'${start}' and created < timestamp'prefix#{code}' and other = date'${ignored}'";
+    expect(extractSqlParameters(sql)).toEqual(["start", "code", "ignored"]);
+    expect(
+      substituteSqlParameters(
+        sql,
+        {
+          start: { kind: "string", value: "2026-01-01" },
+          code: { kind: "string", value: "ABC" },
+          ignored: { kind: "string", value: "never" },
+        },
+        { enabledSyntaxes: ["shell"] },
+      ),
+    ).toBe("select * from t where dt >= date'2026-01-01' and created < timestamp'prefix#{code}' and other = date'never'");
+  });
+
   it("ignores placeholders inside Postgres dollar-quoted strings", () => {
     const sql = "select $$ ${body_param} $$, $tag$ ${tag_param} $tag$, ${real_param}";
     expect(extractSqlParameters(sql)).toEqual(["real_param"]);
@@ -1848,6 +1864,22 @@ describe("Oracle substitution variables", () => {
         oracleOptions,
       ),
     ).toBe("SELECT * FROM emp WHERE ename = 'O''Brien' AND job = 'CLERK' AND dept = 'SALES'");
+  });
+
+  it("extracts and replaces quoted substitution variables inside DATE and TIMESTAMP literals", () => {
+    const sql = "SELECT * FROM pat_visit WHERE discharge_date_time >= date'&start' AND discharge_date_time < date'&end' AND created < timestamp'&until'";
+    expect(extractSqlParameters(sql, oracleOptions)).toEqual(["start", "end", "until"]);
+    expect(
+      substituteSqlParameters(
+        sql,
+        {
+          start: { kind: "string", value: "2026-01-01" },
+          end: { kind: "string", value: "2026-12-31" },
+          until: { kind: "string", value: "2026-12-31 23:59:59" },
+        },
+        oracleOptions,
+      ),
+    ).toBe("SELECT * FROM pat_visit WHERE discharge_date_time >= date'2026-01-01' AND discharge_date_time < date'2026-12-31' AND created < timestamp'2026-12-31 23:59:59'");
   });
 
   it("does not falsely treat ordinary ampersands as substitution variables in Oracle", () => {

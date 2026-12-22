@@ -417,7 +417,7 @@ import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteS
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
 import { createDataGridColumnStructureSignature } from "@/lib/dataGrid/dataGridColumnWidthState";
 import { useDataGridColumnLayout, useDataGridColumnLayoutState, type ColumnHeaderReferenceDragController } from "@/composables/useDataGridColumnLayout";
-import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent } from "@/lib/editor/queryEditorTableDrop";
+import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
 import { dataGridCanvasDevicePixelSize, useDataGridCanvasRuntime, type DataGridCanvasRuntime } from "@/composables/useDataGridCanvasRuntime";
 import { beginPanelResize, deferUntilPanelResizeEnd, endPanelResize, isPanelResizing } from "@/lib/app/panelResizeState";
@@ -658,6 +658,7 @@ interface DataGridProps {
   connectionId?: string;
   database?: string;
   executionDatabase?: string;
+  errorHint?: { title: string; message: string };
   schema?: string;
   columnLayoutScopeKey?: string;
   context?: "results" | "table-data";
@@ -3753,7 +3754,7 @@ function columnReferenceDragLabel(names: string[]): string {
 }
 
 const columnHeaderReferenceDragController: ColumnHeaderReferenceDragController = {
-  isOverEditorTarget: (clientX, clientY) => isOverSqlEditorTarget(clientX, clientY),
+  isOverEditorTarget: (clientX, clientY) => !!queryControlsRef.value?.conditionEditorAt(clientX, clientY) || isOverSqlEditorTarget(clientX, clientY),
   onEnter(sourceVisibleIndex) {
     const names = columnReferenceDragNames(sourceVisibleIndex);
     if (!names) return null;
@@ -3769,6 +3770,8 @@ const columnHeaderReferenceDragController: ColumnHeaderReferenceDragController =
   onDrop(sourceVisibleIndex, clientX, clientY) {
     const payload = buildColumnReferencePayload(sourceVisibleIndex);
     if (!payload) return false;
+    const conditionEditor = queryControlsRef.value?.conditionEditorAt(clientX, clientY);
+    if (conditionEditor) return conditionEditor.insertColumnReference(tableReferenceInsertText(payload, undefined, { columnNameSeparator: "comma" }));
     window.dispatchEvent(createTableReferenceDropEvent({ payload, clientX, clientY }));
     return true;
   },
@@ -4617,6 +4620,7 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
     allRowsLoaded: allRowsLoaded.value,
   }),
 );
+const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
 const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta);
@@ -5557,6 +5561,7 @@ const {
   hasPendingChanges,
   transactionActive,
   isSaving,
+  adoptedSaveChangeCount,
   saveError,
   previewValidationMessage,
   useTransaction,
@@ -6761,8 +6766,10 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
 }));
 const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
 const bulkSaveStatus = computed(() => {
-  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
-  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+  if (!isSaving.value) return "";
+  const adoptedCount = adoptedSaveChangeCount.value;
+  if (!adoptedCount && pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: (adoptedCount || pendingChangeCount.value).toLocaleString() });
 });
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
@@ -12663,6 +12670,25 @@ async function cutSelection() {
   }
 }
 
+function selectedStoredRowIndex(): number | undefined {
+  if (hasColumnSelection.value || isSelectingAll.value) return;
+
+  let row: RowItem | undefined;
+  if (hasRowSelection.value) {
+    if (selectedRowIds.value.size !== 1) return;
+    const rowId = selectedRowIds.value.values().next().value;
+    if (rowId !== undefined) row = getRowItem(rowId);
+  } else if (selectedCellKeys.value.size) {
+    const indexes = selectedCellMatrix.value?.rowIndexes;
+    if (indexes?.length === 1) row = displayItemAt(indexes[0]!);
+  } else {
+    const range = selectedRange.value;
+    if (range && range.startRow === range.endRow) row = displayItemAt(range.startRow);
+  }
+
+  return row && !row.isDeleted ? row.sourceIndex : undefined;
+}
+
 function currentSelectedCellPosition() {
   const range = selectedRange.value;
   if (!range) return null;
@@ -16399,6 +16425,7 @@ defineExpose({
   editSelectedCell,
   selectSingleCell,
   selectRow,
+  selectedStoredRowIndex,
   hasRowSelection,
   displayItems,
   hasPendingChanges,
@@ -17708,7 +17735,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               "
               @hover-suggestion="suggestionIndex = $event"
             />
-            <ErrorBanner v-if="isErrorResult" variant="centered" :message="errorMessage">
+            <ErrorBanner v-if="isErrorResult" variant="centered" :message="errorMessage" :hint="errorHint">
               <template #actions>
                 <slot name="error-actions" :error-message="errorMessage" />
               </template>
@@ -19123,6 +19150,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 ]"
                 @pointerenter="goToColumnSelectedIndex = index"
                 @click="scrollToColumn(column.index)"
+                @contextmenu="onContextMenu($event, [{ label: t('grid.copyColumnName'), action: () => void copyText(column.name), icon: Copy }])"
               >
                 <span class="min-w-0 truncate">{{ column.name }}</span>
                 <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ column.index + 1 }}</span>
@@ -19550,7 +19578,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
-        :can-go-next-page="canGoNextPage"
+        :can-go-next-page="infiniteScrollEnabled ? canAppendNextPage : canGoNextPage"
         :can-jump-last-page="canJumpLastPage"
         @select-page-size="selectPageSizeMenuItem"
         @apply-custom-page-size="applyCustomPageSize"
@@ -19559,7 +19587,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @reset-table-page-size-default="resetTableDefaultPageSize"
         @first-page="firstPage"
         @previous-page="prevPage"
-        @next-page="nextPage"
+        @next-page="infiniteScrollEnabled ? infiniteScrollNextPage() : nextPage()"
         @jump-page="jumpPage"
         @last-page="lastPage"
         @load-all-rows="loadAllRowsAndGoToLast"
@@ -20314,8 +20342,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
   overflow: visible;
 }
 
-[data-grid-root] .data-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded)),
-[data-grid-root] .transpose-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded)) {
+/* Read-only selections can extend beyond a virtual row just like editors. */
+[data-grid-root] .data-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded, textarea[data-readonly-cell-selection])),
+[data-grid-root] .transpose-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded, textarea[data-readonly-cell-selection])) {
+  contain: layout style;
   z-index: 80 !important;
   overflow: visible;
 }

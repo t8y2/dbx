@@ -7677,6 +7677,7 @@ for line in sys.stdin:
         let bound = vec![dbx_types::types::BlobBoundStatement {
             preview_sql: previews[0].clone(),
             sql: "UPDATE t SET b=?".into(),
+            parameters: Vec::new(),
             blob_parameters: vec!["00ff80".into()],
         }];
         let error = client

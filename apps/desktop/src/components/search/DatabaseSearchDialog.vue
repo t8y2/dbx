@@ -47,11 +47,6 @@ function openInTab() {
   dialogOpen.value = false;
   queryStore.openDatabaseSearch(props.prefillConnectionId, props.prefillDatabase, props.prefillSchema, state);
 }
-
-function browseObjects() {
-  dialogOpen.value = false;
-  queryStore.openObjectBrowser(props.prefillConnectionId, props.prefillDatabase, props.prefillSchema, undefined, undefined, false, "all");
-}
 </script>
 
 <template>
@@ -77,17 +72,7 @@ function browseObjects() {
       </DialogHeader>
 
       <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <DatabaseSearchPanel
-          ref="panelRef"
-          :connection-id="props.prefillConnectionId"
-          :database="props.prefillDatabase"
-          :schema="props.prefillSchema"
-          :in-dialog="true"
-          @update:state="onStateUpdate"
-          @open-target="emit('open-target', $event)"
-          @open-in-tab="openInTab"
-          @browse-objects="browseObjects"
-        />
+        <DatabaseSearchPanel ref="panelRef" :connection-id="props.prefillConnectionId" :database="props.prefillDatabase" :schema="props.prefillSchema" :in-dialog="true" @update:state="onStateUpdate" @open-target="emit('open-target', $event)" @open-in-tab="openInTab" />
       </div>
 
       <DialogFooter class="shrink-0 border-t px-5 py-3">

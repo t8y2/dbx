@@ -1050,6 +1050,12 @@ watch(
 const summaryItems = computed(() => executionSummaryItems(props.activeTab));
 const hasExecutionSummary = computed(() => summaryItems.value.length > 0 || props.activeTab.isExecuting);
 const batchExecutionProgress = computed(() => props.activeTab.batchSqlExecution);
+const showBatchExecutionProgress = computed(() => {
+  const progress = batchExecutionProgress.value;
+  if (!progress) return false;
+  if (props.activeOutputView === "summary") return summaryItems.value.length > 0;
+  return props.activeTab.isExecuting && progress.finishedAt === undefined && progress.total > 1;
+});
 /**
  * Duration cell for one execution-summary row. A running statement counts live
  * from its own start; settled statements keep the backend-reported time. The
@@ -1632,7 +1638,8 @@ watch(
     if (isExecuting && !wasExecuting) {
       const editor = queryEditorRef.value;
       executionCompletion = { tabId, sql: props.activeTab.sql, editor, cancelCount, executionId, revoked: false };
-      editor?.beginExecutionViewportTracking();
+      // An immediately executed tab can still have the async editor's loading component mounted.
+      editor?.beginExecutionViewportTracking?.();
     }
     const completion = executionCompletion;
     if (completion) {
@@ -1657,9 +1664,9 @@ watch(
           if (error) {
             if (!completion || completion.revoked || !completion.executionId || result.sourceExecutionId !== completion.executionId || props.activeTab.sql !== completion.sql || props.activeTab.result !== result) return;
             const mapped = sqlErrorEditorOffset(activeResultErrorOffsetOptions());
-            if (mapped) completion.editor?.scrollCursorIntoView(mapped.offset);
+            if (mapped) completion.editor?.scrollCursorIntoView?.(mapped.offset);
           } else {
-            (completion?.editor ?? queryEditorRef.value)?.scrollCursorIntoView();
+            (completion?.editor ?? queryEditorRef.value)?.scrollCursorIntoView?.();
           }
         });
       });
@@ -3306,6 +3313,17 @@ defineExpose({
               <Button variant="ghost" size="sm" :disabled="activeTab.isCancelling" @click="emit('cancel', activeTab.id)">{{ t("redis.monitorStop") }}</Button>
             </div>
 
+            <div v-if="showBatchExecutionProgress && batchExecutionProgress" class="shrink-0 border-b bg-background px-3 py-2">
+              <div class="mb-1.5 flex items-center gap-3 text-xs">
+                <span class="font-medium">{{ activeTab.isExecuting ? t("executionSummary.executing") : t("executionSummary.finished") }}</span>
+                <span class="tabular-nums text-muted-foreground">{{ batchExecutionProgress.completed }} / {{ batchExecutionProgress.total }}</span>
+                <span class="ml-auto tabular-nums text-muted-foreground">{{ batchExecutionPercent }}%</span>
+              </div>
+              <div role="progressbar" :aria-label="t('tabs.executionSummary')" :aria-valuenow="batchExecutionPercent" :aria-valuetext="batchExecutionProgress.completed + ' / ' + batchExecutionProgress.total" class="h-1.5 overflow-hidden rounded-full bg-muted">
+                <div class="h-full rounded-full bg-primary transition-[width] duration-200" :style="{ width: batchExecutionPercent + '%' }" />
+              </div>
+            </div>
+
             <ExplainPlanViewer
               v-if="activeOutputView === 'explain'"
               class="flex-1 min-h-0"
@@ -3340,16 +3358,6 @@ defineExpose({
                 <template v-else>{{ t("executionSummary.empty") }}</template>
               </div>
               <div v-else class="flex flex-1 min-h-full min-w-[46rem] flex-col">
-                <div v-if="batchExecutionProgress" class="z-10 shrink-0 border-b bg-background/95 px-3 py-2 backdrop-blur">
-                  <div class="mb-1.5 flex items-center gap-3 text-xs">
-                    <span class="font-medium">{{ activeTab.isExecuting ? t("executionSummary.executing") : t("executionSummary.finished") }}</span>
-                    <span class="tabular-nums text-muted-foreground">{{ batchExecutionProgress.completed }} / {{ batchExecutionProgress.total }}</span>
-                    <span class="ml-auto tabular-nums text-muted-foreground">{{ batchExecutionPercent }}%</span>
-                  </div>
-                  <div class="h-1.5 overflow-hidden rounded-full bg-muted">
-                    <div class="h-full rounded-full bg-primary transition-[width] duration-200" :style="{ width: `${batchExecutionPercent}%` }" />
-                  </div>
-                </div>
                 <div v-if="batchRecovery" class="flex shrink-0 items-center gap-3 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                   <CircleAlert class="h-4 w-4 shrink-0" />
                   <span class="min-w-0 flex-1 truncate">
@@ -4217,6 +4225,11 @@ defineExpose({
           :table-meta="activeTab.tableMeta"
           :reveal-column-request="activeTab.gridRevealColumnRequest"
           :state-key="activeTab.id"
+          @dismiss-column-reveal="
+            (requestId) => {
+              if (activeTab?.gridRevealColumnRequest?.id === requestId) activeTab.gridRevealColumnRequest = undefined;
+            }
+          "
         />
       </div>
     </template>
@@ -4333,7 +4346,6 @@ defineExpose({
             }
           "
           @open-target="(target) => emit('openDatabaseSearchTarget', activeTab.id, target)"
-          @browse-objects="queryStore.openObjectBrowser(activeTab.connectionId, activeTab.database, activeTab.schema, undefined, undefined, false, 'all')"
         />
       </div>
     </template>

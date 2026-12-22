@@ -13,6 +13,8 @@ pub enum MongoCommand {
     Use { database: String },
     #[serde(rename = "showDatabases")]
     ShowDatabases,
+    #[serde(rename = "showCollections")]
+    ShowCollections,
     #[serde(rename = "runCommand")]
     RunCommand {
         #[serde(rename = "commandJson")]
@@ -548,11 +550,8 @@ fn mongo_field_predicate_is_exists_true(value: &serde_json::Value) -> bool {
 
 pub fn parse(input: &str) -> Result<MongoCommand, String> {
     let show_source = trim_mongo_outer_comments(input).trim_end_matches(';').trim();
-    if parse_show_databases(show_source) {
-        return Ok(MongoCommand::ShowDatabases);
-    }
-    if let Some(command) = parse_show_users_or_roles(show_source) {
-        return Ok(MongoCommand::RunCommand { command_json: format!(r#"{{"{command}":1}}"#) });
+    if let Some(command) = parse_show_command(show_source) {
+        return Ok(command);
     }
     let source = input.trim().trim_end_matches(';').trim();
     if source.eq_ignore_ascii_case("db.version()") {
@@ -1026,25 +1025,19 @@ pub fn parse(input: &str) -> Result<MongoCommand, String> {
     Err("Unsupported MongoDB shell command.".to_string())
 }
 
-fn parse_show_databases(source: &str) -> bool {
+fn parse_show_command(source: &str) -> Option<MongoCommand> {
     let mut words = source.split_whitespace();
-    words.next().is_some_and(|word| word.eq_ignore_ascii_case("show"))
-        && words.next().is_some_and(|word| word.eq_ignore_ascii_case("dbs") || word.eq_ignore_ascii_case("databases"))
-        && words.next().is_none()
-}
-
-/// `show users` / `show roles` name the usersInfo / rolesInfo command for the current database.
-fn parse_show_users_or_roles(source: &str) -> Option<&'static str> {
-    let mut words = source.split_whitespace();
-    if !words.next().is_some_and(|word| word.eq_ignore_ascii_case("show")) {
+    let (verb, subject) = (words.next()?, words.next()?);
+    if !verb.eq_ignore_ascii_case("show") || words.next().is_some() {
         return None;
     }
-    let command = match words.next()? {
-        word if word.eq_ignore_ascii_case("users") => "usersInfo",
-        word if word.eq_ignore_ascii_case("roles") => "rolesInfo",
-        _ => return None,
-    };
-    words.next().is_none().then_some(command)
+    match subject.to_ascii_lowercase().as_str() {
+        "dbs" | "databases" => Some(MongoCommand::ShowDatabases),
+        "collections" | "tables" => Some(MongoCommand::ShowCollections),
+        "users" => Some(MongoCommand::RunCommand { command_json: r#"{"usersInfo":1}"#.to_string() }),
+        "roles" => Some(MongoCommand::RunCommand { command_json: r#"{"rolesInfo":1}"#.to_string() }),
+        _ => None,
+    }
 }
 
 /// An optional options document for a database helper, rejected when it would override one of the command's own keys.
@@ -2502,7 +2495,12 @@ mod tests {
             assert!(parse(source).unwrap_err().contains(expected), "{source}");
         }
         assert!(parse("show users extra").is_err());
-        assert!(parse("show collections").is_err());
+        for source in ["show collections", "SHOW TABLES;", "/* list */ show collections -- current database"] {
+            let command = parse(source).unwrap();
+            assert_eq!(command, MongoCommand::ShowCollections, "{source}");
+            assert!(!command.is_mutating() && !command.is_dangerous(), "{source}");
+            assert_eq!(validate_safety(&command, false, false, true), Ok(()), "{source}");
+        }
     }
 
     #[test]
@@ -2789,7 +2787,7 @@ mod tests {
             assert_eq!(validate_safety(&command, false, false, true), Ok(()), "{source}");
         }
 
-        for source in ["show dbs extra", "show database", "show collections", "show"] {
+        for source in ["show dbs extra", "show database", "show collections extra", "show"] {
             assert!(parse(source).is_err(), "{source}");
         }
     }

@@ -76,17 +76,19 @@ test("daily betas and both stable paths use the reusable build with the intended
   assert.match(promotion, /source_ref: .*outputs.source_sha/);
 });
 
-test("beta only attaches two DEBs and their checksums to the beta Release", (t) => {
+test("beta only attaches two DEBs to the beta Release", (t) => {
   const calls = fixture(t, beta);
   assert.equal(calls.length, 1);
   assert.ok(calls[0].startsWith("release upload v" + beta + " "));
-  for (const suffix of ["amd64.deb", "arm64.deb", "SHA256SUMS.txt"]) {
+  assert.doesNotMatch(calls[0], /SHA256SUMS|\.txt/);
+  for (const suffix of ["amd64.deb", "arm64.deb"]) {
     assert.ok(calls[0].includes("dist/dbx-kylin_" + beta + "_" + suffix));
   }
 });
 
 test("stable uploads both copies before updating the signed channel", (t) => {
   const uploads = fixture(t, stable).filter((line) => line.startsWith("release upload"));
+  for (const upload of uploads) assert.doesNotMatch(upload, /SHA256SUMS|\.txt/);
   assert.deepEqual(uploads.map((line) => line.split(" ")[2]), ["v0.6.84", "kylin-v0.6.84", "kylin-stable"]);
   assert.match(uploads[0], /0\.6\.84_amd64.deb .*0\.6\.84_arm64.deb/);
   assert.match(uploads[2], /latest-amd64.json feed\/latest-arm64.json/);

@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
-import { AlertCircle, ChevronDown, FolderSearch, Loader2, Search, Square, Table2 } from "@lucide/vue";
+import { AlertCircle, ChevronDown, Loader2, Search, Square, Table2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -42,7 +42,6 @@ const emit = defineEmits<{
   "update:state": [state: DatabaseSearchTabState];
   "open-target": [value: NavigationTarget];
   "open-in-tab": [];
-  "browse-objects": [];
 }>();
 
 const { t } = useI18n();
@@ -697,10 +696,6 @@ defineExpose({
             <ChevronDown class="h-3.5 w-3.5 text-muted-foreground" :class="{ 'rotate-180': scopePickerOpen }" />
           </Button>
           <Button v-if="selectedObjects.length" variant="ghost" size="sm" :disabled="running" @click="selectedObjects = []">{{ t("databaseSearch.resetObjectScope") }}</Button>
-          <Button variant="ghost" size="sm" :disabled="running || !props.connectionId || !props.database" @click="emit('browse-objects')">
-            <FolderSearch class="h-4 w-4" />
-            {{ t("contextMenu.openObjectBrowser") }}
-          </Button>
         </div>
         <div v-show="scopePickerOpen" :id="scopePickerId" data-database-search-objects>
           <template v-if="scopePickerOpen">

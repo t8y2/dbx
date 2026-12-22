@@ -474,6 +474,48 @@ mod tests {
         assert!(discover(directory.path()).is_none());
     }
 
+    #[test]
+    fn standalone_discovery_accepts_both_marker_formats_but_never_removes_an_external_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let bin = standalone_bin_directory(&directory.path().join("DBX 用户 & (test!)"));
+        std::fs::create_dir_all(&bin).unwrap();
+        let binary = bin.join(if cfg!(windows) { "dbx-mcp.exe" } else { "dbx-mcp" });
+        let marker = bin.join(".dbx-mcp-version");
+        // Model an old installation where --version cannot be executed.
+        std::fs::write(&binary, "legacy").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (contents, version) in
+            [("0.4.154\n", Some("0.4.154")), ("0.4.155\r\n", Some("0.4.155")), ("0.4.154\r\n0.4.155\r\n", None)]
+        {
+            std::fs::write(&marker, contents).unwrap();
+            let installation = discover(&bin).unwrap();
+            assert_eq!(installation.source(), "native");
+            assert_eq!(installation.binary, binary);
+            assert_eq!(installation.version.as_deref(), version);
+            assert!(installation.uninstall().is_err());
+            assert_eq!(std::fs::read_to_string(&binary).unwrap(), "legacy");
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), contents);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_or_failed_probes_cannot_override_the_legacy_marker() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let binary = directory.path().join("dbx-mcp");
+        std::fs::write(directory.path().join(".dbx-mcp-version"), "0.4.154\n").unwrap();
+        for body in ["printf 'dbx-mcp 9.9.9\\nextra\\n'", "echo 'dbx-mcp 9.9.9'; exit 1"] {
+            std::fs::write(&binary, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(discover(directory.path()).unwrap().version.as_deref(), Some("0.4.154"));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn native_version_precedes_marker_and_legacy_binary_uses_marker() {
@@ -527,6 +569,18 @@ mod tests {
         assert_eq!(installation.install_command(), "brew install t8y2/tap/dbx-mcp");
         assert_eq!(installation.update_command(), "brew upgrade t8y2/tap/dbx-mcp");
         assert_eq!(installation.uninstall_command(), "brew uninstall t8y2/tap/dbx-mcp");
+        // A brew upgrade can retarget the same stable symlink.
+        let upgraded = directory.path().join("Cellar/dbx-mcp/0.4.97/bin/dbx-mcp");
+        std::fs::create_dir_all(upgraded.parent().unwrap()).unwrap();
+        std::fs::copy(&cellar_binary, &upgraded).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        symlink(&upgraded, &link).unwrap();
+        let refreshed = discover_homebrew(&link).unwrap();
+        assert_eq!(refreshed.binary, link);
+        assert_eq!(refreshed.version.as_deref(), Some("0.4.97"));
+        assert_eq!(refreshed.update_command(), installation.update_command());
+        std::fs::remove_file(upgraded).unwrap();
+        assert!(discover_homebrew(&link).is_none());
         assert!(discover_homebrew(Path::new("/bin/sh")).is_none());
     }
 }

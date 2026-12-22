@@ -2309,6 +2309,44 @@ mod tests {
     }
 
     #[test]
+    fn npm_native_lookup_skips_a_mismatched_nested_package_before_using_a_matching_hoist() {
+        for (name, other, binary) in [
+            ("@dbx-app/mcp-win32-arm64", "@dbx-app/mcp-win32-x64", "dbx-mcp.exe"),
+            ("@dbx-app/mcp-darwin-x64", "@dbx-app/mcp-darwin-arm64", "dbx-mcp"),
+            ("@dbx-app/mcp-linux-x64-gnu", "@dbx-app/mcp-linux-arm64-gnu", "dbx-mcp"),
+        ] {
+            for (identity, version) in [(other, "0.4.155"), (name, "0.4.154")] {
+                let directory = tempfile::tempdir().unwrap();
+                let npm_root = directory.path().join("node_modules");
+                let package_root = npm_root.join(MCP_PACKAGE_NAME);
+                let nested = package_root.join("node_modules").join(name);
+                let hoisted = npm_root.join(name);
+                let write_package = |root: &std::path::Path, identity: &str, version: &str| {
+                    std::fs::create_dir_all(root.join("bin")).unwrap();
+                    std::fs::write(root.join("bin").join(binary), "fixture").unwrap();
+                    let manifest = serde_json::json!({ "name": identity, "version": version });
+                    std::fs::write(root.join("package.json"), manifest.to_string()).unwrap();
+                };
+                let resolve = || {
+                    mcp_native_binary_path_for(
+                        &package_root,
+                        &npm_root,
+                        &McpPackageManager::Npm,
+                        "0.4.155",
+                        name,
+                        binary,
+                    )
+                };
+                write_package(&nested, identity, version);
+                assert_eq!(resolve(), None, "{name}: {identity}@{version}");
+                write_package(&hoisted, name, "0.4.155");
+                let expected = canonical_runtime_path(&hoisted.join("bin").join(binary)).unwrap();
+                assert_eq!(resolve(), Some(expected), "{name}: {identity}@{version}");
+            }
+        }
+    }
+
+    #[test]
     fn mcp_command_binds_script_to_the_installation_node() {
         let script_path = "/runtime/node-24-root/@dbx-app/mcp-server/dist/index.js";
         let installed = runtime("/runtime/node-24", Some(script_path));

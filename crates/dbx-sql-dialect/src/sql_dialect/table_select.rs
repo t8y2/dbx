@@ -319,12 +319,11 @@ pub fn build_table_data_select_sql_with_database(
         return format!("{}[1h]", victoriametrics_metric_selector(&options.table_name));
     }
 
-    // TDengine's JDBC connection context setters do not affect WebSocket statements,
-    // so table reads must carry the selected database in the SQL itself.
-    let jdbc_tdengine_database = (database_type == Some(DatabaseType::Jdbc)
-        && options.driver_profile.as_deref().is_some_and(|profile| profile.trim().eq_ignore_ascii_case("tdengine")))
-    .then(|| options.database.as_deref().map(str::trim).filter(|database| !database.is_empty()).or(schema))
-    .flatten();
+    // Generic JDBC needs TDengine quoting only when a namespace is available.
+    // The native/effective dialect uses qualified_table_name_with_catalog below.
+    let jdbc_tdengine_database = super::is_tdengine_jdbc(database_type, options.driver_profile.as_deref())
+        .then(|| super::tdengine_table_database(options.database.as_deref(), schema))
+        .flatten();
     let table = if let Some(database) = jdbc_tdengine_database {
         qualified_table_name(Some(DatabaseType::Tdengine), Some(database), &options.table_name)
     // Doris / StarRocks multi-catalog: prefix the catalog for external-catalog tables.

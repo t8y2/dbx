@@ -4959,6 +4959,9 @@ export default withEnglishFallback({
     apinebulaSponsored: "充值九折",
     apinebulaDescription:
       "APINebula 是银河录像局旗下的企业级 AI 聚合平台，面向开发者、团队与企业用户提供稳定、高性价比的大模型 API 接入服务，聚合 Claude、GPT、Gemini 等主流满血模型，价格低至 0.6 折起，支持企业级高并发、正式合同、对公打款与开票。\n🎁 通过专属链接注册，充值时填写“DBX”优惠码即享九折。",
+    modelgoSponsored: "DeepSeek 5 折",
+    modelgoDescription:
+      "ModelGo 是一站式 AI 模型聚合平台，一个 API Key 即可调用 Claude、GPT、Gemini、DeepSeek 等热门模型和最新的图片、语音、视频多模态模型。兼容 OpenAI 和 Anthropic 协议，无缝接入 Claude Code、Codex、Cursor 等工具。服务可用性达 99.99%，提供 7×24 小时技术支持。调用费用逐笔可查，提供可视化看板，支持预算与消费上限管理。🎁 注册即享最新版 DeepSeek V4.1 Flash 1214 五折优惠，首次充值最高还可获得 25 美元奖励。",
     x6aiSponsored: "8 折优惠券",
     x6aiDescription: "x6.ai 一个 Key 直连 Claude、GPT、Gemini、Grok 及国产主流模型等 100+ 模型，缓存命中保底 91%。客户端一键下载登录、免配置，会员 $5/月起，支持支付宝、Visa、万事达。\n🎁 通过专属链接注册，送 8 折、9 折优惠券。 私信客服“dbx”领取 1 刀。",
     astraflowDescription: "UCloud 优刻得旗下星图 AstraFlow 大模型平台，一个 API Key 即可调用 200+ 主流大模型，兼容 OpenAI API。\n🎁 25 元免费额度，[立即领取](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",

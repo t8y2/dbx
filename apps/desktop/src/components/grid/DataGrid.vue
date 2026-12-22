@@ -4620,6 +4620,7 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
     allRowsLoaded: allRowsLoaded.value,
   }),
 );
+const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
 const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta);
@@ -19577,7 +19578,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
-        :can-go-next-page="canGoNextPage"
+        :can-go-next-page="infiniteScrollEnabled ? canAppendNextPage : canGoNextPage"
         :can-jump-last-page="canJumpLastPage"
         @select-page-size="selectPageSizeMenuItem"
         @apply-custom-page-size="applyCustomPageSize"
@@ -19586,7 +19587,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @reset-table-page-size-default="resetTableDefaultPageSize"
         @first-page="firstPage"
         @previous-page="prevPage"
-        @next-page="nextPage"
+        @next-page="infiniteScrollEnabled ? infiniteScrollNextPage() : nextPage()"
         @jump-page="jumpPage"
         @last-page="lastPage"
         @load-all-rows="loadAllRowsAndGoToLast"

@@ -7909,7 +7909,11 @@ impl Drop for ManualTransactionKeepAlive {
         // `notify_one` stores a permit when the task is not waiting yet, so the
         // stop request is not lost while a ping is still running.
         self.stop.notify_one();
-        spawn_txn_idle_watcher_for_sessions(Arc::clone(&self.sessions), self.txn_session_id.clone());
+        // SQL Server has a persistent watcher that records the terminal outcome.
+        // A second, generic watcher could win the race and lose that outcome.
+        if !sqlserver_manual_transaction::is_session_id(&self.txn_session_id) {
+            spawn_txn_idle_watcher_for_sessions(Arc::clone(&self.sessions), self.txn_session_id.clone());
+        }
     }
 }
 

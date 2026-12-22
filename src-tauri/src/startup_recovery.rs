@@ -1398,6 +1398,30 @@ fn show_recovery_failure_message() {
 #[cfg(not(target_os = "windows"))]
 fn show_recovery_failure_message() {}
 
+/// Fatal pre-window input error (a malformed `--data-dir` or an unusable data
+/// directory). Release Windows builds have no console (`windows_subsystem =
+/// "windows"`), so the dialog is the only feedback the user gets. `log_reason`
+/// goes to `startup.log` and must stay path-class only; `dialog_message` is
+/// shown to the local user and may include the path they passed.
+pub(crate) fn report_fatal_startup_error(log_reason: &str, dialog_message: &str) {
+    eprintln!("[STARTUP] {log_reason}");
+    if STARTUP_PROBE_ACTIVE.load(Ordering::Acquire) {
+        record(log_reason);
+        persist_buffer();
+    } else {
+        // Reported before `initialize()`: append directly instead of creating
+        // an empty buffer file, so the reason is kept for the maintainer.
+        append_persisted_record(log_reason);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK};
+        windows_message_box(crate::startup_messages::current().title, dialog_message, MB_OK | MB_ICONERROR);
+    }
+    #[cfg(not(target_os = "windows"))]
+    eprintln!("{dialog_message}");
+}
+
 /// A WebView2 version is registered but its files are missing/corrupted.
 ///
 /// Tauri's own version check (`wry::webview_version()`) only reads the registry,

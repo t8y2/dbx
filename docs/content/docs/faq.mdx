@@ -23,19 +23,30 @@ description: Frequently asked questions about DBX, including where connection da
     To move connections to another machine, use encrypted [Config Export/Import](/en/docs/config-export) instead of copying files. For a manual backup, quit DBX first, then copy the whole data directory, or at least `dbx.db` together with the `-wal` and `-shm` files.
   </Accordion>
   <Accordion title="Can I keep the data next to the executable, or use a custom data directory?">
-    Yes. There are two supported ways:
+    Yes. There are three supported ways, in priority order:
 
+    - **`--data-dir` command-line option:** pass an absolute directory path when launching the desktop app, for example `dbx.exe --data-dir "D:\DBX\profile2"` on Windows (on macOS/Linux pass the same option to the DBX executable). It works on every platform and overrides the options below. A missing value, a relative path or a directory that cannot be created aborts startup with an error message instead of falling back to the default directory. The new directory starts empty, so migrate with Config Export/Import, or copy `dbx.db` while DBX is not running.
+    - **`DBX_DATA_DIR` environment variable:** works on every platform and for both installer and portable builds, and takes priority over the portable marker. Point it at any folder. The new directory starts empty, so migrate with Config Export/Import, or copy `dbx.db` while DBX is not running.
     - **Windows portable ZIP:** the `DBX_<version>_<arch>-portable.zip` from the release page ships with a `portable.dbx` marker file. Extract it anywhere and run it; all data is stored in the `data` folder beside `DBX.exe`. On first launch, if the portable folder is still empty and older data exists in `AppData`, it is imported automatically once.
-    - **`DBX_DATA_DIR` environment variable:** works on every platform and for both installer and portable builds, and takes the highest priority. Point it at any folder. The new directory starts empty, so migrate with Config Export/Import, or copy `dbx.db` while DBX is not running.
 
     The `portable.dbx` marker only works on Windows, and it is ignored when `uninstall.exe` sits next to the executable (installed builds). There is no in-app setting for the data directory.
   </Accordion>
   <Accordion title="Can I run multiple DBX instances?">
-    Release desktop builds scope their single-instance guard to the resolved data directory. Launching the same directory again still forwards files and deep links to the running instance; different directories can run concurrently. This covers isolated AppData environments, multiple Windows portable folders, and profiles selected with `DBX_DATA_DIR`.
+    Release desktop builds scope their single-instance guard to the resolved data directory. Launching the same directory again still forwards files and deep links to the running instance; different directories can run concurrently. This covers isolated AppData environments, multiple Windows portable folders, and profiles selected with `--data-dir` or `DBX_DATA_DIR`.
+
+    To start a second profile, launch the app with its own data directory. On Windows PowerShell:
+
+    ```powershell
+    & "D:\Tools\DBX\dbx.exe" --data-dir "D:\DBX\profile2"
+    ```
+
+    or on macOS/Linux pass the same option to the DBX executable, for example `DBX --data-dir "$HOME/.dbx-profile2"` (adjust the executable name or path to your installation).
+
+    The profile option can be combined with a file or deep link, for example `dbx.exe --data-dir "D:\DBX\profile2" "D:\query.sql"`; the file opens in the instance using that profile. Launching `--data-dir "D:\DBX\profile2"` again while it is running forwards to that instance, not to the default one.
 
     Directories are created and canonicalized first, so path aliases to the same directory cannot bypass the guard. A directory creation or resolution failure aborts startup rather than launching unlocked. Each profile retains its own configuration database and WAL files; this does not permit multiple instances to open the same configuration database concurrently.
 
-    Custom and portable profiles also keep `.window-state.json` and `.window-geometry.json` inside their data directory; default installations retain their existing window-state location. Each MCP bridge binds an available system port and publishes `mcp-bridge-port` in its own data directory. Point MCP clients to the matching `DBX_DATA_DIR`.
+    Custom and portable profiles also keep `.window-state.json` and `.window-geometry.json` inside their data directory; default installations retain their existing window-state location. Each MCP bridge binds an available system port and publishes `mcp-bridge-port` in its own data directory. MCP clients read the data directory from the `DBX_DATA_DIR` environment variable, so to connect them to a `--data-dir` profile, point `DBX_DATA_DIR` at the same directory.
 
     The application identifier, credential identity, and updater identity remain unchanged. This does not change WebView cache locations or provide OS-account or network isolation; use separate OS accounts or sandbox environments when security isolation is required. Fully quit older versions before upgrading; do not run old and new versions against the same data directory. Debug builds retain their existing disabled single-instance guard.
   </Accordion>

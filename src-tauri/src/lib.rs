@@ -255,9 +255,23 @@ fn should_enable_single_instance(debug_build: bool) -> bool {
 fn startup_data_dir_mode(mode: &data_dir::DataDirMode) -> &'static str {
     match mode {
         data_dir::DataDirMode::Default => "default",
+        data_dir::DataDirMode::CliOverride => "cli_override",
         data_dir::DataDirMode::EnvOverride => "env_override",
         data_dir::DataDirMode::Portable { .. } => "portable",
     }
+}
+
+/// Reports a fatal data-directory problem before the main window exists and
+/// terminates instead of falling back to the default profile. `log_reason` is
+/// persisted path-class only; `detail` is shown to the local user (release
+/// Windows builds have no console, so this is a native dialog there).
+fn abort_for_data_dir_error(log_reason: &str, detail: &str) -> ! {
+    #[cfg(target_os = "windows")]
+    let dialog_message = startup_messages::current().render_data_dir_error(detail);
+    #[cfg(not(target_os = "windows"))]
+    let dialog_message = format!("DBX could not start: {detail}");
+    startup_recovery::report_fatal_startup_error(log_reason, &dialog_message);
+    std::process::exit(1);
 }
 
 #[cfg(target_os = "macos")]
@@ -1811,6 +1825,7 @@ mod tests {
     fn startup_data_dir_diagnostics_never_include_paths() {
         let private_path = PathBuf::from(r"C:\Users\private-user\DBXData");
         assert_eq!(startup_data_dir_mode(&DataDirMode::Default), "default");
+        assert_eq!(startup_data_dir_mode(&DataDirMode::CliOverride), "cli_override");
         assert_eq!(startup_data_dir_mode(&DataDirMode::EnvOverride), "env_override");
         let label = startup_data_dir_mode(&DataDirMode::Portable { exe_dir: private_path });
         assert_eq!(label, "portable");
@@ -2191,12 +2206,27 @@ pub fn run() {
         return;
     }
 
+    // Parse `--data-dir` before anything resolves a profile or registers the
+    // single-instance lock: a malformed flag must fail loudly, not silently
+    // launch (and hand off to) the default instance (issue #17539). Backup
+    // workers are handled earlier in `main.rs` and never reach this point.
+    let cli_data_dir = match data_dir::parse_data_dir_arg(&std::env::args_os().collect::<Vec<_>>()) {
+        Ok(cli_data_dir) => cli_data_dir,
+        Err(detail) => abort_for_data_dir_error("cli data-dir argument rejected", &detail),
+    };
+
     let context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
     webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
 
-    let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
-    let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
+    let default_data_dir = match dirs::data_dir() {
+        Some(dir) => dir.join(&context.config().identifier),
+        None => abort_for_data_dir_error(
+            "default app data dir unavailable",
+            "the user data directory could not be resolved",
+        ),
+    };
+    let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode_and_cli(default_data_dir, cli_data_dir);
     // Set process-wide EGL/WebKit variables before starting Tokio worker threads.
     #[cfg(target_os = "linux")]
     let linux_gpu_trial = linux_webkit::configure(&data_dir_resolution.data_dir);
@@ -2281,7 +2311,19 @@ pub fn run() {
     startup_recovery::run_profile_pre_tauri_hooks();
     let startup_begin = Instant::now();
 
-    data_dir_resolution.prepare().expect("Failed to prepare app data dir");
+    if let Err(error) = data_dir_resolution.prepare() {
+        // A profile that cannot be created/canonicalized must abort with a
+        // visible error rather than panicking (invisible in release builds)
+        // or falling back to the default profile (issue #17539).
+        let mode = startup_data_dir_mode(&data_dir_resolution.mode);
+        let log_reason = format!("data dir prepare failed mode={mode} error_kind={:?}", error.kind());
+        let detail = format!("{}: {error}", data_dir_resolution.data_dir.display());
+        abort_for_data_dir_error(&log_reason, &detail);
+    }
+    if let Err(detail) = data_dir_resolution.ensure_unicode_canonical_path() {
+        let mode = startup_data_dir_mode(&data_dir_resolution.mode);
+        abort_for_data_dir_error(&format!("data dir canonical path is not valid Unicode mode={mode}"), &detail);
+    }
     let instance_secret = data_dir_resolution.single_instance_secret();
     let window_state_filename = if data_dir_resolution.uses_custom_data_dir() {
         data_dir_resolution.data_dir.join(tauri_plugin_window_state::DEFAULT_FILENAME).to_string_lossy().into_owned()
@@ -2300,6 +2342,9 @@ pub fn run() {
 
     let builder = if should_enable_single_instance(cfg!(debug_assertions)) {
         builder.plugin(tauri_plugin_single_instance::Builder::new().secret(instance_secret).callback(|app, args, cwd| {
+            // A second launch may target this profile with `--data-dir <path>`;
+            // strip it so the profile directory is never parsed as a file.
+            let args = data_dir::strip_data_dir_args(&args);
             let app_open_requested = args.iter().any(|arg| commands::deep_link::is_app_open_deep_link(arg));
             let links = commands::deep_link::connection_deep_links_from_args(args.clone());
             open_connection_deep_links(app, links);
@@ -2440,8 +2485,14 @@ pub fn run() {
             let data_dir_resolution = app.state::<data_dir::DataDirResolution>();
             let data_dir = data_dir_resolution.data_dir.clone();
             let portable_mode = data_dir_resolution.is_portable_mode();
-            std::fs::create_dir_all(&data_dir).expect("Failed to create data dir");
             let data_dir_mode = startup_data_dir_mode(&data_dir_resolution.mode);
+            if let Err(error) = std::fs::create_dir_all(&data_dir) {
+                // `prepare()` already created this directory; a failure here is
+                // still a fatal data-dir problem and must not panic.
+                let log_reason = format!("data dir create failed mode={data_dir_mode} error_kind={:?}", error.kind());
+                let detail = format!("{}: {error}", data_dir.display());
+                abort_for_data_dir_error(&log_reason, &detail);
+            }
             append_startup_probe(format!("data dir ready mode={data_dir_mode}"));
             let alternative_data_dir = data_dir::alternative_data_dir(&data_dir_resolution);
             match maybe_import_user_data_db(&data_dir, alternative_data_dir.as_deref()) {
@@ -2458,10 +2509,16 @@ pub fn run() {
             let t = Instant::now();
             append_startup_probe(format!("opening storage file=dbx.db data_dir_mode={data_dir_mode}"));
             let storage = tauri::async_runtime::block_on(async {
-                let mut s = Storage::open_unmigrated(&db_path)
-                    .await
-                    .expect("Failed to open storage")
-                    .with_desktop_credential_recovery();
+                // A usable directory is not enough: `dbx.db` may be unreadable
+                // or unwritable (read-only folder, `dbx.db` is a directory,
+                // damaged file). Opening used to panic invisibly in release
+                // builds; report it through the same fatal path as a bad
+                // `--data-dir` (issue #17539).
+                let mut s = match Storage::open_unmigrated(&db_path).await {
+                    Ok(s) => s,
+                    Err(error) => return Err(error),
+                }
+                .with_desktop_credential_recovery();
                 if portable_mode {
                     s = s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
                     match s.prepare_portable_secret_key().await {
@@ -2478,8 +2535,16 @@ pub fn run() {
                 let t2 = Instant::now();
                 eprintln!("[STARTUP]   migration wizard deferred in {:?}", t2.elapsed());
                 append_startup_probe(format!("migration deferred to security wizard in {:?}", t2.elapsed()));
-                s
+                Ok(s)
             });
+            let storage = match storage {
+                Ok(storage) => storage,
+                Err(error) => {
+                    let log_reason = format!("storage open failed mode={data_dir_mode}");
+                    let detail = format!("{}: {error}", db_path.display());
+                    abort_for_data_dir_error(&log_reason, &detail);
+                }
+            };
             let migration_ready = tauri::async_runtime::block_on(storage.inspect_data_migration())
                 .map(|status| status.is_ready())
                 .unwrap_or(false);
@@ -2640,7 +2705,7 @@ pub fn run() {
             macos_escape_guard::install_escape_fullscreen_guard();
             #[cfg(target_os = "windows")]
             webview2_recovery::install(app.handle());
-            let startup_args: Vec<String> = std::env::args().skip(1).collect();
+            let startup_args = data_dir::file_open_launch_args();
             let startup_links = commands::deep_link::connection_deep_links_from_args(&startup_args);
             open_connection_deep_links(app.handle(), startup_links);
             let startup_ai_config_links = commands::deep_link::ai_config_deep_links_from_args(&startup_args);

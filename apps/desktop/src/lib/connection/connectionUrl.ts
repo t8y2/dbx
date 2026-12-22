@@ -97,6 +97,7 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   iris: { type: "iris", profile: "iris", label: "IRIS", defaultPort: 1972 },
   victoriametrics: { type: "victoriametrics", profile: "victoriametrics", label: "VictoriaMetrics", defaultPort: 8428 },
   salesforce: { type: "salesforce", profile: "salesforce", label: "Salesforce", defaultPort: 443 },
+  rqlite: { type: "rqlite", profile: "rqlite", label: "RQLite", defaultPort: 4001 },
 };
 
 const OCEANBASE_ORACLE_PROFILE: ConnectionProfile = {
@@ -128,6 +129,7 @@ const HTTP_SELECTED_PROFILES: Record<string, ConnectionProfile> = {
   "r-nacos": SCHEME_PROFILES["r-nacos"],
   nacos: SCHEME_PROFILES.nacos,
   rnacos: SCHEME_PROFILES.rnacos,
+  rqlite: SCHEME_PROFILES.rqlite,
 };
 
 function decodeUrlPart(value: string): string {
@@ -620,9 +622,14 @@ function parseJdbcSqlServerUrl(source: string): ParsedConnectionUrl | null {
 }
 
 function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
-  const descriptorMatch = source.match(/^jdbc:oracle:thin:@\s*\((.+)\)\s*$/i);
-  if (descriptorMatch) {
-    const profile = SCHEME_PROFILES.oracle;
+  const prefix = source.match(/^jdbc:oracle:(thin|oci8):@(.*)$/i);
+  if (!prefix) return null;
+  const address = prefix[2];
+  const profile = SCHEME_PROFILES.oracle;
+  const oci = prefix[1].toLowerCase() === "oci8";
+  const driverProfile = oci ? "oci" : profile.profile;
+  const driverLabel = oci ? "Oracle (OCI)" : profile.label;
+  if (/^\s*\(.+\)\s*$/.test(address)) {
     const host = oracleDescriptorValue(source, "HOST");
     const port = oracleDescriptorValue(source, "PORT");
     const serviceName = oracleDescriptorValue(source, "SERVICE_NAME");
@@ -630,8 +637,8 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     if (!host) return null;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
+      driverProfile,
+      driverLabel,
       host,
       port: port ? Number(port) : profile.defaultPort,
       username: "",
@@ -644,31 +651,31 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     };
   }
 
-  const serviceMatch = source.match(/^jdbc:oracle:thin:@\/\/([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/i);
+  const serviceMatch = address.match(/^(\/\/)?([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/);
   if (serviceMatch) {
-    const profile = SCHEME_PROFILES.oracle;
+    const [, standardService, host, port, database, query] = serviceMatch;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
-      host: serviceMatch[1],
-      port: serviceMatch[2] ? Number(serviceMatch[2]) : profile.defaultPort,
+      driverProfile,
+      driverLabel,
+      host,
+      port: port ? Number(port) : profile.defaultPort,
       username: "",
       password: "",
-      database: decodeUrlPart(serviceMatch[3]),
-      urlParams: serviceMatch[4] || "",
+      database: decodeUrlPart(database),
+      urlParams: query || "",
       ssl: false,
       oracleConnectionType: "service_name",
+      ...(standardService ? {} : { connectionString: source }),
     };
   }
 
-  const sidMatch = source.match(/^jdbc:oracle:thin:@([^:/?#]+)(?::(\d+))?:([^?]+)(?:\?(.*))?$/i);
+  const sidMatch = address.match(/^([^:/?#]+)(?::(\d+))?:([^/?]+)(?:\?(.*))?$/);
   if (sidMatch) {
-    const profile = SCHEME_PROFILES.oracle;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
+      driverProfile,
+      driverLabel,
       host: sidMatch[1],
       port: sidMatch[2] ? Number(sidMatch[2]) : profile.defaultPort,
       username: "",
@@ -848,11 +855,79 @@ function parseJdbcDremioArrowFlightSqlUrl(source: string): ParsedConnectionUrl |
   };
 }
 
+const OBCLIENT_OPTIONS = new Map([
+  ["-h", "host"],
+  ["--host", "host"],
+  ["-P", "port"],
+  ["--port", "port"],
+  ["-u", "user"],
+  ["--user", "user"],
+  ["-D", "database"],
+  ["--database", "database"],
+  ["-p", "password"],
+  ["--password", "password"],
+]);
+
+function parseObClientConnection(input: string, preferredProfile?: string): ParsedConnectionUrl {
+  // Read literal arguments only. Tenant-and-cluster names may contain an unquoted #.
+  const tokens = input.slice("obclient".length).match(/(?:[^\s"'\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+|\S/gs) ?? [];
+  if (tokens.some((token) => token === "'" || token === '"' || token === "\\")) {
+    throw new Error("Unterminated quote or escape in OBClient command");
+  }
+  const args = tokens.map((token) => token.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs, (_match, single, double, escaped) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped));
+  const fields = new Map<string, string>();
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (/^-[Ac]+$/.test(arg)) continue;
+    if (!arg.startsWith("-") && index === args.length - 1 && !fields.has("database")) {
+      fields.set("database", arg);
+      continue;
+    }
+    const option = /^(--[^=]+)(?:=(.*))?$|^(-[hPuDp])(.*)$/s.exec(arg);
+    const field = OBCLIENT_OPTIONS.get(option?.[1] ?? option?.[3] ?? "");
+    if (!field) throw new Error("Unsupported OBClient argument");
+    const attached = option?.[1] ? option[2] : option?.[4] || undefined;
+    // A standalone -p or --password prompts in the terminal. The next
+    // positional argument is the database name, not a password.
+    if (field === "password") {
+      fields.set(field, attached ?? "");
+      continue;
+    }
+    const value = attached ?? args[++index];
+    if (!value || value.startsWith("-")) throw new Error("Missing OBClient connection option value");
+    fields.set(field, value);
+  }
+
+  const profile = connectionProfileForScheme("oceanbase", preferredProfile) ?? SCHEME_PROFILES.oceanbase;
+  const host = fields.get("host");
+  if (!host || /[\s\\/@?#]/u.test(host)) throw new Error("Invalid OBClient host");
+  // Use the same hostname representation as the URL parser, including IPv6 brackets.
+  const endpoint = new URL("oceanbase://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host));
+  if (!endpoint.hostname || endpoint.port) throw new Error("Invalid OBClient host");
+  const portText = fields.get("port");
+  const port = portText === undefined ? profile.defaultPort : Number(portText);
+  if ((portText !== undefined && !/^\d+$/.test(portText)) || port < 1 || port > 65535) throw new Error("Invalid OBClient port");
+  return {
+    dbType: profile.type,
+    driverProfile: profile.profile,
+    driverLabel: profile.label,
+    host: endpoint.hostname,
+    port,
+    username: fields.get("user") ?? "",
+    password: fields.get("password") ?? "",
+    database: fields.get("database") || undefined,
+    urlParams: "",
+    ssl: false,
+  };
+}
+
 export function parseConnectionUrl(value: string, preferredProfile?: string): ParsedConnectionUrl {
   const input = value.trim();
   if (!input) {
     throw new Error("Connection URL is empty");
   }
+  if (/^obclient(?:\s|$)/.test(input)) return parseObClientConnection(input, preferredProfile);
   if (/^jdbc:oceanbase:(?:oracle:)?loadbalance:\/\//i.test(input)) {
     throw new Error("Unsupported OceanBase JDBC URL variant: loadbalance");
   }
@@ -945,7 +1020,8 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const isMeilisearch = profile.type === "meilisearch";
-  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : isMeilisearch && scheme === "http" ? 80 : isMeilisearch && scheme === "https" ? 443 : profile.defaultPort);
+  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite";
+  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : usesHttpDefaultPort && scheme === "http" ? 80 : usesHttpDefaultPort && scheme === "https" ? 443 : profile.defaultPort);
   // A Redis URL path is a numeric db index; redis-cli flags salvaged above.
   const pathDatabase = redisPath ? redisPath.database : databaseFromPath(parsed.pathname);
   // InfluxDB 3 authenticates with a single token that DBX keeps in the

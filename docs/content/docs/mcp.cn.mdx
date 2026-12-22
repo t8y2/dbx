@@ -45,6 +45,22 @@ npm/npx 通道保持兼容。DBX 桌面端现在默认安装独立原生服务�
 
 macOS 上，Shell 安装器还会在替换二进制前验证官方 Developer ID 签名及稳定的 `com.dbx.app.mcp` designated requirement。未签名、临时签名、签名身份不符或绑定单次构建哈希的安装包会被拒绝，已安装的程序和版本标记保持不变。此校验针对 Shell 安装器，Homebrew 和 npm 保持各自的安装流程。
 
+### Windows 11 x64 无 PowerShell 接入
+
+如果客户端支持 Streamable HTTP，可以直接在 DBX **设置 → MCP → HTTP 服务** 中启用并保存。保持默认本机回环地址，将页面提供的地址和 Bearer Token 安全地配置到客户端。此方式无需安装独立程序，使用期间须保持 DBX 运行。
+
+仅支持 stdio 的客户端可使用 CMD。在公司允许下载和运行脚本的前提下，在可写的空目录逐行执行，下载失败请停止。第二行指定 [MCP 发布版本](https://github.com/t8y2/dbx/releases/tag/packages-v0.4.154)，升级时填入目标 `packages-v` 后的三段数字，不能使用桌面版本号。
+
+```bat
+curl.exe -q -fSLo install-mcp.cmd https://dbxio.com/install-mcp.cmd
+install-mcp.cmd 0.4.154
+"%USERPROFILE%\.dbx\bin\dbx-mcp.exe" --version
+```
+
+CMD 脚本只从 GitHub Releases 下载，使用系统的 `curl.exe`、`certutil.exe` 和 `tar.exe` 校验并解压。相同版本跳过，已有更新版本时保留。升级前请关闭正在使用 MCP 的客户端。脚本不修改 PATH 或客户端文件。将输出的绝对路径填入客户端的 `command`，移除原有 Node/npx 参数，保留 `env`。便携版的 `DBX_DATA_DIR` 应指向包含 `dbx.db` 的目录。
+
+若只允许手动安装，从同一官方发布页下载 `dbx-mcp-win32-x64.zip` 和 `SHA256SUMS`。在 CMD 运行 `certutil.exe -hashfile dbx-mcp-win32-x64.zip SHA256`，确认与清单中该文件的唯一一条记录完全匹配后，再将压缩包根目录的 `dbx-mcp.exe` 解压到 `%USERPROFILE%\.dbx\bin`。校验失败请停止。
+
 ## npm 快速开始
 
 <Steps>
@@ -153,6 +169,7 @@ DBX MCP 当前提供以下工具（具体可用工具取决于构建功能及权
 | `dbx_list_connections` | 列出当前 MCP 会话可见的连接，包括已保存的备注 |
 | `dbx_list_databases` | 列出连接中可通过 MCP 访问的数据库，并遵守该连接的数据库范围 |
 | `dbx_add_connection` | 添加连接到 DBX 存储 |
+| `dbx_update_connection` | 按连接 ID/名称更新非空账号密码，或按 host 批量刷新可写范围内匹配的连接凭据（要求目标连接有效权限至少为 Write） |
 | `dbx_duplicate_connection` | 复制一个连接及其完整配置 |
 | `dbx_remove_connection` | 从 DBX 存储删除连接 |
 | `dbx_list_tables` | 列出表、视图或集合 |
@@ -232,9 +249,11 @@ Nacos 的用户、角色、命名空间增删改等管理工具，以及 Consul 
 - 工具白名单支持精确名称和插件通配符：`dbx_<前缀>__<工具名>` 放行单个工具，`dbx_<前缀>__*` 放行一个插件，`dbx_*__*` 放行所有插件；
 - Web / Docker 后端不提供插件工具。
 
+插件卡片上的数量只反映该插件的授权。要查看当前会话实际可用的工具，请在应用设置后让客户端重新请求 `tools/list`。DBX 会按当前策略重新计算列表，但不会主动发送 `notifications/tools/list_changed`。如果客户端只在连接时获取列表，请重新连接。
+
 ### 懒发现（`DBX_MCP_PLUGIN_TOOLS`）
 
-插件较多时，平铺的 `tools/list` 会在参数 schema 上消耗大量上下文。设置 `DBX_MCP_PLUGIN_TOOLS=lazy` 只暴露三个元工具——`dbx_plugin_list`（可过滤的插件目录）、`dbx_plugin_tools`（按**插件 id** 查看某插件的工具与 schema）、`dbx_plugin_call`（按插件 id + 工具名调用）——schema 在需要时才进入上下文。`both` 同时平铺与元工具。未设置环境变量时，新配置默认直接列出；已保存的模式保持不变。“自动（兼容模式）”保留插件工具总数不超过 40 个时直接列出、更多时按需发现的行为。
+插件较多时，平铺的 `tools/list` 会在参数 schema 上消耗大量上下文。设置 `DBX_MCP_PLUGIN_TOOLS=lazy` 只暴露三个元工具——`dbx_plugin_list`（可过滤的插件目录）、`dbx_plugin_tools`（按**插件 id** 查看某插件的工具与 schema）、`dbx_plugin_call`（按插件 id + 工具名调用）——schema 在需要时才进入上下文。`both` 同时平铺与元工具。未设置环境变量时，新配置默认直接列出；已保存的模式保持不变。“自动（兼容模式）”只统计当前会话可直接列出的插件工具。工具名单和资源权限过滤后，不超过 40 个时直接列出，超过 40 个时按需发现。
 
 ## Resources
 
@@ -469,7 +488,7 @@ MCP 设置页的三个页签使用界面中的名称：**接入方式**、**能�
 
 插件工具条目是全局 MCP 工具白名单的另一层过滤：`dbx_<前缀>__<工具名>` 精确放行一个工具，`dbx_<前缀>__*` 放行一个插件的全部工具，`dbx_*__*` 放行所有插件工具。使用显式白名单时，没有匹配条目的插件工具不会出现；选择全部工具时无需逐个添加条目。插件卡片开关、授权上限和单工具开关始终生效。
 
-在**能力 → 高级配置**展开**插件工具对外提供方式**，设置 DBX 如何向 MCP 客户端提供已授权的插件工具，点击底部**应用**后生效。新配置默认**直接列出**（`flat`），把已授权工具逐个放进 `tools/list`；**按需发现**（`lazy`）提供 `dbx_plugin_list`、`dbx_plugin_tools` 和 `dbx_plugin_call` 三个统一入口，需要开启 **DBX 通用 → 插件发现与调用**。两种方式都执行原有授权与资源权限检查。已有配置原样保留，旧配置缺少该字段时继续使用原有自动行为；**自动（兼容模式）**在插件工具总数不超过 40 个时直接列出，更多时按需发现。环境变量 `DBX_MCP_PLUGIN_TOOLS` 优先于页面设置，可设为 `flat`、`lazy` 或 `both`；`both` 同时提供平铺工具和发现工具。
+在**能力 → 高级配置**展开**插件工具对外提供方式**，设置 DBX 如何向 MCP 客户端提供已授权的插件工具，点击底部**应用**后生效。新配置默认**直接列出**（`flat`），把已授权工具逐个放进 `tools/list`；**按需发现**（`lazy`）提供 `dbx_plugin_list`、`dbx_plugin_tools` 和 `dbx_plugin_call` 三个统一入口，需要开启 **DBX 通用 → 插件发现与调用**。两种方式都执行原有授权与资源权限检查。已保存的模式不变，旧配置缺少该字段时仍使用**自动（兼容模式）**。自动模式按当前会话可直接列出的插件工具数切换：不超过 40 个时直接列出，超过 40 个时按需发现。被工具名单或资源权限过滤掉的工具不计入阈值。环境变量 `DBX_MCP_PLUGIN_TOOLS` 优先于页面设置，可设为 `flat`、`lazy` 或 `both`；`both` 同时提供平铺工具和发现工具。
 
 #### 权限管理
 

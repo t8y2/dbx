@@ -158,4 +158,18 @@ describe("dataGridFilterColumns", () => {
       { name: "value", columnInfo: value },
     ]);
   });
+
+  it("backfills empty table metadata data_type from resultColumnTypes for ClickHouse Float32 (#16744)", () => {
+    const code = column("code", "");
+
+    expect(
+      dataGridFilterColumns({
+        databaseType: "clickhouse",
+        context: "table-data",
+        tableColumns: [code],
+        resultColumns: ["code"],
+        resultColumnTypes: ["Float32"],
+      }),
+    ).toEqual([{ name: "code", columnInfo: { ...code, data_type: "Float32" } }]);
+  });
 });

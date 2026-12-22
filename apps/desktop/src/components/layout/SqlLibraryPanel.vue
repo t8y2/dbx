@@ -9,6 +9,8 @@ import {
   ArrowUpAZ,
   ArrowUpDown,
   Calendar,
+  ChevronDown,
+  ChevronRight,
   ChevronsDownUp,
   Clipboard,
   Copy,
@@ -22,7 +24,6 @@ import {
   FolderOpen,
   FolderPlus,
   GripVertical,
-  Layers,
   Library,
   Loader2,
   LocateFixed,
@@ -43,11 +44,14 @@ import SqlPanelSearch from "@/components/layout/SqlPanelSearch.vue";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import CustomContextMenu, { type ContextMenuItem as CtxMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
-import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
+import SqlLibraryStorageHelp from "./SqlLibraryStorageHelp.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import SqlLibrarySearchSnippet from "@/components/layout/SqlLibrarySearchSnippet.vue";
+import SqlSearchMatchSnippet from "@/components/layout/SqlSearchMatchSnippet.vue";
 import SqlFileInteractionSettingsDialog from "@/components/layout/SqlFileInteractionSettingsDialog.vue";
-import type { SavedSqlLineMatch } from "@/lib/savedSql/savedSqlSearch";
+import type { SavedSqlLineMatch, SavedSqlSearchMatchResult } from "@/lib/savedSql/savedSqlSearch";
+import { findSqlTodoComments } from "@/lib/savedSql/sqlTodoSearch";
+import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -104,12 +108,32 @@ const searchInput = ref<InstanceType<typeof SqlPanelSearch> | null>(null);
 const directoryInput = ref<HTMLInputElement | null>(null);
 let browserImportFolder: SavedSqlFolder | undefined;
 const searchInputPending = ref(false);
-const searchQuery = ref("");
+const typedSearchQuery = ref("");
 
 const searchMode = useSqlPanelSearchMode("library");
+const todoMode = computed(() => searchMode.value === "todo");
+const searchQuery = computed(() => (todoMode.value ? "todo" : typedSearchQuery.value));
 const loadingSearchContent = ref(false);
 const unloadedSearchFiles = computed(() => savedSqlStore.allFiles.filter((file) => file.sqlLoaded === false));
-const contentSearchActive = computed(() => searchMode.value === "content" && !!searchQuery.value);
+const contentSearchActive = computed(() => searchMode.value !== "name" && !!searchQuery.value);
+type SavedSqlTodoMatch = { sql: string; dialect: string; result: SavedSqlSearchMatchResult };
+let todoMatchCache = new Map<string, SavedSqlTodoMatch>();
+const todoMatchesByFile = computed(() => {
+  const matches = new Map<string, SavedSqlSearchMatchResult>();
+  if (!todoMode.value) return matches;
+  const nextCache = new Map<string, SavedSqlTodoMatch>();
+  for (const file of savedSqlStore.allFiles) {
+    if (file.sqlLoaded === false) continue;
+    const sql = file.sql;
+    const dialect = resolveSqlDialectId({ databaseType: connectionStore.getConfig(file.connectionId)?.db_type });
+    const cached = todoMatchCache.get(file.id);
+    const entry = cached && cached.sql === sql && cached.dialect === dialect ? cached : { sql, dialect, result: findSqlTodoComments(sql, 100, dialect) };
+    nextCache.set(file.id, entry);
+    if (entry.result.totalMatches) matches.set(file.id, entry.result);
+  }
+  todoMatchCache = nextCache;
+  return matches;
+});
 let lastClickedKey: string | null = null;
 
 async function loadSearchContent() {
@@ -130,6 +154,7 @@ watch(
     lastClickedKey = null;
     void loadSearchContent();
   },
+  { immediate: true },
 );
 
 const sortMode = ref<SavedSqlTreeSortMode>("folder");
@@ -169,6 +194,17 @@ function getConnectionLabel(connectionId: string) {
   if (!connectionId) return t("sqlLibrary.unassociated");
   const conn = connectionStore.connections.find((c) => c.id === connectionId);
   return conn?.name || t("sqlLibrary.deletedConnection");
+}
+
+function fileLocationLabel(file: SavedSqlFile) {
+  if (displayMode.value === "folder") return getConnectionLabel(file.connectionId);
+  const connection = connectionStore.getConfig(file.connectionId);
+  if (!connection && !file.database) return getConnectionLabel(file.connectionId);
+  const database = formatDatabaseLabel(connection, file.database, {
+    defaultDatabase: t("editor.defaultDatabase"),
+    noDatabase: t("editor.noDatabase"),
+  });
+  return file.catalog && file.database ? `${file.catalog}.${database}` : database;
 }
 
 function connectionColor(connectionId: string) {
@@ -447,6 +483,7 @@ async function openSqlStorageDirectory() {
 }
 
 function fileMatchesQuery(file: SavedSqlFile) {
+  if (todoMode.value) return todoMatchesByFile.value.has(file.id);
   const q = searchQuery.value;
   if (!q) return true;
   return (searchMode.value === "name" ? file.name : file.sql).toLowerCase().includes(q);
@@ -697,6 +734,7 @@ async function locateFile(fileId: string) {
   const file = savedSqlStore.getFile(fileId);
   if (!file) return;
   if (searchInputPending.value || !selectableTreeRows.value.some((row) => row.type === "file" && row.file.id === file.id)) {
+    if (todoMode.value) searchMode.value = "name";
     searchInput.value?.clear();
   }
   const expanded = new Set(expandedFolders.value);
@@ -1882,9 +1920,7 @@ defineExpose({
     <input v-if="!isTauriRuntime()" ref="directoryInput" type="file" class="hidden" :webkitdirectory="''" multiple @change="importBrowserDirectory" />
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
       <span class="text-[13px] font-medium">{{ t("sqlLibrary.title") }}</span>
-      <HelpTooltip :label="t('sqlLibrary.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
-        {{ t("sqlLibrary.storageHelp") }}
-      </HelpTooltip>
+      <SqlLibraryStorageHelp />
       <span v-if="hasSelection" class="text-[12px] text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">
@@ -1946,7 +1982,7 @@ defineExpose({
     </div>
 
     <div class="border-b shrink-0 px-2 py-1">
-      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="library" @query="searchQuery = $event" @pending="searchInputPending = $event" />
+      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="library" @query="typedSearchQuery = $event" @pending="searchInputPending = $event" />
       <p v-if="searchInputPending || (contentSearchActive && loadingSearchContent)" class="mt-1 text-xs text-muted-foreground" role="status" aria-live="polite">{{ t("sqlFileTree.searching") }}</p>
       <p v-else-if="contentSearchActive && unloadedSearchFiles.length" class="mt-1 text-xs text-destructive" role="status">
         {{ t("sqlLibrary.searchContentIncomplete", { count: unloadedSearchFiles.length }) }}
@@ -2083,9 +2119,10 @@ defineExpose({
                   </template>
                   <span v-else class="dbx-sql-library-drag-label min-w-0 flex-1 truncate" :title="fileTitleLabel(row.file)" :style="fileTitleStyle(row.file)">{{ row.file.name }}</span>
                   <span v-if="connectionColor(row.file.connectionId)" data-sql-library-connection-color class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.file.connectionId) }" aria-hidden="true" />
-                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
+                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="fileLocationLabel(row.file)">[{{ fileLocationLabel(row.file) }}]</span>
                 </div>
-                <SqlLibrarySearchSnippet v-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
+                <SqlSearchMatchSnippet v-if="todoMode" :matches="todoMatchesByFile.get(row.file.id)?.matches ?? []" :total-matches="todoMatchesByFile.get(row.file.id)?.totalMatches ?? 0" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
+                <SqlLibrarySearchSnippet v-else-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
               </template>
             </div>
 
@@ -2159,6 +2196,7 @@ defineExpose({
           <div v-if="showChangeTargetCatalog" class="space-y-1.5">
             <label class="text-sm font-medium">{{ t("sqlLibrary.targetCatalog") }}</label>
             <SearchableSelect
+              object-kind="CATALOG"
               :model-value="changeTargetCatalog"
               :options="changeTargetCatalogNames"
               :placeholder="t('editor.selectCatalog')"
@@ -2171,7 +2209,6 @@ defineExpose({
               @update:open="(open: boolean) => open && loadChangeTargetCatalogs()"
             >
               <template #trigger-label="{ label, loading }">
-                <Layers class="h-3.5 w-3.5 shrink-0" />
                 <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
               </template>
             </SearchableSelect>
@@ -2179,6 +2216,7 @@ defineExpose({
           <div v-if="showChangeTargetDatabase" class="space-y-1.5">
             <label class="text-sm font-medium">{{ t("sqlLibrary.targetDatabase") }}</label>
             <SearchableSelect
+              object-kind="DATABASE"
               :model-value="changeTargetDatabase"
               :options="changeTargetDatabaseNames"
               :placeholder="t('editor.selectDatabase')"
@@ -2192,7 +2230,6 @@ defineExpose({
               @update:open="(open: boolean) => open && loadChangeTargetDatabases()"
             >
               <template #trigger-label="{ label, loading }">
-                <Database class="h-3.5 w-3.5 shrink-0" />
                 <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
               </template>
             </SearchableSelect>

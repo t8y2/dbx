@@ -1,7 +1,7 @@
 use super::comments::build_sqlserver_index_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, database_type_for_dialect, dialect_label, StructureDialect};
 use super::types::{EditableStructureIndex, IndexInfo, TableStructureSqlOptions};
-use super::util::{clean, qualified_table, quote_ident, quote_new_ident, quote_string};
+use super::util::{clean, qualified_table_with, quote_ident, quote_ident_with, quote_new_ident_with, quote_string};
 use crate::models::connection::DatabaseType;
 
 pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
@@ -12,7 +12,8 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
         let caps = capabilities_for(options.database_type, options.driver_profile.as_deref());
         (caps, caps.dialect)
     };
-    let table = qualified_table(dialect, options.schema.as_deref(), &options.table_name);
+    let identifier_quote = options.identifier_quote.as_deref();
+    let table = qualified_table_with(dialect, options.schema.as_deref(), &options.table_name, identifier_quote);
     let database_label = database_label(options.database_type);
     let mut statements = Vec::new();
 
@@ -56,6 +57,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                 &table,
                 options.schema.as_deref(),
                 &original.name,
+                identifier_quote,
             ));
             continue;
         }
@@ -103,10 +105,11 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
             }
             let or_replace =
                 options.database_type == Some(DatabaseType::Dameng) && index_name_for_sql(index, true) == original.name;
-            if matches!(dialect, StructureDialect::Oracle | StructureDialect::Dameng) {
-                // Oracle-family index edits may require DROP/CREATE. Validate that the
-                // complete replacement plan can be built before exposing its destructive
-                // first step; an empty/invalid target must never become a DROP-only plan.
+            if matches!(dialect, StructureDialect::Oracle | StructureDialect::Dameng | StructureDialect::SqlServer) {
+                // Oracle-family and SQL Server index edits use DROP/CREATE. Validate
+                // that the complete replacement plan can be built before exposing its
+                // destructive first step; an empty/invalid target must never become a
+                // DROP-only plan.
                 let mut create_warnings = Vec::new();
                 let create_statements = build_create_index_statements(
                     options.database_type,
@@ -120,6 +123,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                     capabilities.index_concurrent,
                     false,
                     options.driver_profile.as_deref(),
+                    identifier_quote,
                 );
                 if create_statements.is_empty() {
                     warnings.extend(create_warnings);
@@ -132,6 +136,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                         &table,
                         options.schema.as_deref(),
                         &original.name,
+                        identifier_quote,
                     ));
                 }
                 warnings.extend(create_warnings);
@@ -145,6 +150,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                     &table,
                     options.schema.as_deref(),
                     &original.name,
+                    identifier_quote,
                 ));
             }
             statements.extend(build_create_index_statements(
@@ -159,6 +165,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
                 capabilities.index_concurrent,
                 false,
                 options.driver_profile.as_deref(),
+                identifier_quote,
             ));
             continue;
         }
@@ -179,6 +186,7 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
             capabilities.index_concurrent,
             false,
             options.driver_profile.as_deref(),
+            identifier_quote,
         ));
     }
 
@@ -244,6 +252,7 @@ fn build_dameng_constraint_index_edit(
             concurrently_supported,
             false,
             options.driver_profile.as_deref(),
+            options.identifier_quote.as_deref(),
         ));
         return statements;
     }
@@ -395,13 +404,21 @@ fn mysql_index_column_sql(column: &str) -> String {
     }
 }
 
-fn postgres_index_column_sql(column: &str, is_expression: bool, opclass: Option<&str>) -> String {
+fn postgres_index_column_sql(
+    column: &str,
+    is_expression: bool,
+    opclass: Option<&str>,
+    identifier_quote: Option<&str>,
+) -> String {
     // The base key text: a real column is quoted as an identifier; an expression/functional
     // key part arrives as raw expression text (from the per-column `pg_get_indexdef`, which
     // omits the opclass — see `list_indexes_with_sql`), so quoting the whole thing as an
     // identifier would turn it into a nonexistent column reference (#6295).
-    let base =
-        if is_expression { column.trim().to_string() } else { quote_ident(StructureDialect::Postgres, column.trim()) };
+    let base = if is_expression {
+        column.trim().to_string()
+    } else {
+        quote_ident_with(StructureDialect::Postgres, column.trim(), identifier_quote)
+    };
     // The opclass is read separately from `pg_index.indclass` for every key position
     // (including expression keys) and appended uniformly — it never lives inside the
     // expression text, so there is no duplication risk.
@@ -501,6 +518,63 @@ fn oracle_key_directions(
     Some(directions)
 }
 
+/// SQL Server key sort directions for the edited column list. Directions are
+/// matched by column name against the original index; new columns default to
+/// ASC. Sources that never report directions (legacy JDBC/older agents) keep
+/// rebuilding with a warning, while malformed non-empty metadata blocks the
+/// rebuild so DESC keys are never silently turned into ASC.
+fn sqlserver_key_directions(
+    index: &EditableStructureIndex,
+    columns: &[String],
+    warnings: &mut Vec<String>,
+) -> Option<Vec<String>> {
+    let Some(original) = &index.original else {
+        return Some(Vec::new());
+    };
+    if original.key_directions.is_empty() {
+        warnings.push(format!(
+            "Index \"{}\" sort direction metadata is unavailable; rebuilding with default ASC direction.",
+            original.name
+        ));
+        return Some(Vec::new());
+    }
+    if original.key_directions.len() != original.columns.len() {
+        warnings.push(format!(
+            "Index \"{}\" cannot be rebuilt because its key sort direction metadata is incomplete.",
+            original.name
+        ));
+        return None;
+    }
+    let directions: Vec<String> =
+        original.key_directions.iter().map(|direction| direction.trim().to_ascii_uppercase()).collect();
+    if directions.iter().any(|direction| !matches!(direction.as_str(), "ASC" | "DESC")) {
+        warnings.push(format!(
+            "Index \"{}\" cannot be rebuilt because its key sort direction metadata is invalid.",
+            original.name
+        ));
+        return None;
+    }
+
+    let mut consumed = vec![false; original.columns.len()];
+    Some(
+        columns
+            .iter()
+            .map(|column| {
+                original
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .find(|(position, original_column)| !consumed[*position] && clean(original_column) == clean(column))
+                    .map(|(position, _)| {
+                        consumed[position] = true;
+                        directions[position].clone()
+                    })
+                    .unwrap_or_else(|| "ASC".to_string())
+            })
+            .collect(),
+    )
+}
+
 /// Per-key operator class provenance for `columns` (the edited/current key list).
 ///
 /// Honors explicit per-key opclasses (`index.column_opclasses`) positionally when
@@ -558,12 +632,13 @@ pub(super) fn build_drop_index_sql(
     table: &str,
     schema: Option<&str>,
     index_name: &str,
+    identifier_quote: Option<&str>,
 ) -> String {
     if database_type == Some(DatabaseType::Iris) {
-        return format!("DROP INDEX {} ON TABLE {table};", quote_ident(dialect, index_name));
+        return format!("DROP INDEX {} ON TABLE {table};", quote_ident_with(dialect, index_name, identifier_quote));
     }
     if matches!(dialect, StructureDialect::Mysql | StructureDialect::Doris | StructureDialect::SqlServer) {
-        return format!("DROP INDEX {} ON {table};", quote_ident(dialect, index_name));
+        return format!("DROP INDEX {} ON {table};", quote_ident_with(dialect, index_name, identifier_quote));
     }
     if matches!(
         dialect,
@@ -576,9 +651,13 @@ pub(super) fn build_drop_index_sql(
             | StructureDialect::Sqlite
     ) && schema.is_some_and(|schema| !schema.trim().is_empty())
     {
-        return format!("DROP INDEX {}.{};", quote_ident(dialect, schema.unwrap()), quote_ident(dialect, index_name));
+        return format!(
+            "DROP INDEX {}.{};",
+            quote_ident_with(dialect, schema.unwrap(), identifier_quote),
+            quote_ident_with(dialect, index_name, identifier_quote)
+        );
     }
-    format!("DROP INDEX {};", quote_ident(dialect, index_name))
+    format!("DROP INDEX {};", quote_ident_with(dialect, index_name, identifier_quote))
 }
 
 #[expect(
@@ -597,6 +676,7 @@ pub(super) fn build_create_index_statements(
     concurrently_supported: bool,
     for_new_table: bool,
     driver_profile: Option<&str>,
+    identifier_quote: Option<&str>,
 ) -> Vec<String> {
     let capabilities = capabilities_for(database_type_for_dialect(dialect), None);
     let exact_keys =
@@ -628,12 +708,17 @@ pub(super) fn build_create_index_statements(
             return Vec::new();
         }
     }
-    let oracle_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
+    let key_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
         if index.original.as_ref().is_some_and(|_| columns.len() != index.columns.len()) {
             warnings.push(format!("Index \"{}\" contains an empty key and cannot be rebuilt.", name));
             return Vec::new();
         }
         match oracle_key_directions(database_type, index, &columns, warnings) {
+            Some(directions) => directions,
+            None => return Vec::new(),
+        }
+    } else if matches!(database_type, Some(DatabaseType::SqlServer)) {
+        match sqlserver_key_directions(index, &columns, warnings) {
             Some(directions) => directions,
             None => return Vec::new(),
         }
@@ -662,18 +747,19 @@ pub(super) fn build_create_index_statements(
             } else if dialect == StructureDialect::GaussdbM {
                 gaussdbm_index_column_sql(column, key_is_expression[i])
             } else if dialect == StructureDialect::Postgres {
-                postgres_index_column_sql(column, key_is_expression[i], key_opclasses[i].as_deref())
+                postgres_index_column_sql(column, key_is_expression[i], key_opclasses[i].as_deref(), identifier_quote)
             } else if dialect == StructureDialect::Oracle && key_is_expression[i] {
                 column.trim().to_string()
             } else if for_new_table {
-                quote_new_ident(database_type, dialect, column)
+                quote_new_ident_with(database_type, dialect, column, identifier_quote)
             } else {
-                quote_ident(dialect, column)
+                quote_ident_with(dialect, column, identifier_quote)
             };
-            if oracle_directions.is_empty() {
-                key
-            } else {
-                format!("{key} {}", oracle_directions[i])
+            match key_directions.get(i) {
+                Some(direction) if !matches!(database_type, Some(DatabaseType::SqlServer)) || direction == "DESC" => {
+                    format!("{key} {direction}")
+                }
+                _ => key,
             }
         })
         .collect::<Vec<_>>()
@@ -715,9 +801,9 @@ pub(super) fn build_create_index_statements(
                 .iter()
                 .map(|column| {
                     if for_new_table {
-                        quote_new_ident(database_type, dialect, column)
+                        quote_new_ident_with(database_type, dialect, column, identifier_quote)
                     } else {
-                        quote_ident(dialect, column)
+                        quote_ident_with(dialect, column, identifier_quote)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -746,12 +832,15 @@ pub(super) fn build_create_index_statements(
     let supports_where = capabilities.index_filter
         && matches!(dialect, StructureDialect::Postgres | StructureDialect::SqlServer | StructureDialect::Sqlite);
     let where_clause = if !filter.is_empty() && supports_where { format!(" WHERE {filter}") } else { String::new() };
-    let quoted_index_name =
-        if for_new_table { quote_new_ident(database_type, dialect, &name) } else { quote_ident(dialect, &name) };
+    let quoted_index_name = if for_new_table {
+        quote_new_ident_with(database_type, dialect, &name, identifier_quote)
+    } else {
+        quote_ident_with(dialect, &name, identifier_quote)
+    };
     let index_name = if matches!(dialect, StructureDialect::Sqlite | StructureDialect::Sundb)
         && schema.is_some_and(|schema| !schema.trim().is_empty())
     {
-        format!("{}.{}", quote_ident(dialect, schema.unwrap()), quoted_index_name)
+        format!("{}.{}", quote_ident_with(dialect, schema.unwrap(), identifier_quote), quoted_index_name)
     } else {
         quoted_index_name
     };
@@ -774,7 +863,11 @@ pub(super) fn build_create_index_statements(
     if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Sundb {
         statements.push(format!("COMMENT ON INDEX {index_name} IS {};", quote_string(&comment)));
     } else if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Postgres {
-        statements.push(format!("COMMENT ON INDEX {} IS {};", quote_ident(dialect, &name), quote_string(&comment)));
+        statements.push(format!(
+            "COMMENT ON INDEX {} IS {};",
+            quote_ident_with(dialect, &name, identifier_quote),
+            quote_string(&comment)
+        ));
     } else if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::SqlServer {
         statements.extend(build_sqlserver_index_comment_sql_for_profile(
             table,

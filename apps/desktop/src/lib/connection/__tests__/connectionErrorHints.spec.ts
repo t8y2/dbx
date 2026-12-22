@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure, takeAgentStartupTrustDirHint } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -31,7 +31,8 @@ function jdbcConfig(): ConnectionConfig {
   };
 }
 
-const t = (key: string) => {
+const t = (key: string, named?: Record<string, unknown>) => {
+  if (key === "connection.oceanbaseLoginUsernameHint") return `Login username: ${named?.username}`;
   if (key === "connection.mysqlTlsConnectionFailureHint") return "Set TLS Mode to Disabled.";
   if (key === "connection.mysqlUnsupportedTlsVersionHint") return "Use a TLS 1.2/1.3 server or compatible client. REQUIRE SSL rejects plaintext; SSH alone does not satisfy it.";
   if (key === "connection.mysqlDisabledTlsAccessDeniedHint") return "1045 may indicate REQUIRE SSL, invalid credentials, or grants. Check SHOW GRANTS from a working admin session.";
@@ -39,6 +40,7 @@ const t = (key: string) => {
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
   if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
+  if (key === "connection.agentStartupTrustDirHint") return `Add ${named?.dir} to the trusted list.`;
   return key;
 };
 
@@ -60,6 +62,19 @@ describe("appendConnectionErrorHints", () => {
 
   const legacyTlsError = "MySQL connection failed: Input/output error: Input/output error: peer is incompatible: ServerDoesNotSupportTls12Or13";
   const accessDenied = "MySQL connection failed: Server error: `ERROR 1045 (28000): Access denied for user 'icc'@'127.0.0.1' (using password: YES)'";
+
+  it("shows the full OceanBase login separately when 1045 reports only the account", () => {
+    const username = "dbx_user9@tenant_2#demo_cluster_v44440005";
+    const config = { ...mysqlConfig(undefined), driver_profile: "oceanbase", username, password: "test-password" };
+    const error = "MySQL connection failed: Server error: ERROR 1045 (42000): Access denied for user 'dbx_user9'@'127.0.0.1' (using password: YES)";
+    const message = appendConnectionErrorHints(config, error, t);
+
+    expect(message).toBe(`${error}\n\nLogin username: ${username}`);
+    expect(appendConnectionErrorHints(config, message, t)).toBe(message);
+    expect(appendConnectionErrorHints({ ...config, driver_profile: undefined }, error, t)).toBe(error);
+    expect(appendConnectionErrorHints(config, error.replace("'dbx_user9'", `'${username}'`), t)).not.toContain("Login username:");
+    expect(appendConnectionErrorHints(config, error.replace("1045", "1044"), t)).not.toContain("Login username:");
+  });
 
   it.each(["ssl-mode=preferred", "sslMode=REQUIRED", "ssl-mode=verify_ca", "ssl-mode=verify_identity"])("explains unsupported TLS versions without recommending disabling TLS (%s)", (params) => {
     const message = appendConnectionErrorHints(mysqlConfig(params), legacyTlsError, t);
@@ -231,5 +246,34 @@ describe("appendConnectionErrorHints", () => {
     const error = "Missing Java class com.alibaba.fastjson.JSONException. Install the required runtime dependency.";
 
     expect(appendConnectionErrorHints(mysqlConfig(undefined), error, t)).toBe(error);
+  });
+
+  it("turns the agent startup trust-dir marker into a localized hint with the real directory", () => {
+    const config = { ...mysqlConfig(undefined), db_type: "mongodb" as const, port: 27017 };
+    const error = "Agent startup timed out (15s)";
+    const dir = "C:\\Users\\张三\\$dbx dir\\.dbx\\agents";
+    const message = appendConnectionErrorHints(config, `${error}\nDBX_AGENT_STARTUP_TRUST_DIR:${dir}`, t);
+
+    expect(message).toContain(error);
+    expect(message).toContain(`Add ${dir} to the trusted list.`);
+    expect(message).not.toContain("DBX_AGENT_STARTUP_TRUST_DIR");
+    expect(appendConnectionErrorHints(config, message, t)).toBe(message);
+  });
+
+  it("keeps the trust-dir hint for non-MySQL configs and unknown configs", () => {
+    const raw = "Failed to spawn agent process java: Access is denied\nDBX_AGENT_STARTUP_TRUST_DIR:/home/alice/.dbx/agents";
+
+    for (const config of [jdbcConfig(), undefined]) {
+      const message = appendConnectionErrorHints(config, raw, t);
+      expect(message).toContain("Failed to spawn agent process java: Access is denied");
+      expect(message).toContain("Add /home/alice/.dbx/agents to the trusted list.");
+      expect(message).not.toContain("DBX_AGENT_STARTUP_TRUST_DIR");
+    }
+  });
+
+  it("strips an empty trust-dir marker without inventing a directory", () => {
+    const parsed = takeAgentStartupTrustDirHint("Agent startup timed out (15s)\r\nDBX_AGENT_STARTUP_TRUST_DIR:  \r\n");
+
+    expect(parsed).toEqual({ message: "Agent startup timed out (15s)", agentDir: null });
   });
 });

@@ -1,5 +1,6 @@
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
+import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sql/sqlBracedParameter";
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
@@ -188,33 +189,29 @@ const POSTGRES_QUESTION_OPERATOR_TRAILING_KEYWORDS = new Set([
 ]);
 
 export function readSqlBracedParameterAt(sql: string, start: number, options?: SqlParameterOptions): SqlBracedParameter | null {
-  const open = sql.slice(start, start + 2);
-  const syntax: SqlParameterSyntax | null = open === "${" ? "shell" : open === "#{" ? "mybatis" : null;
-  if (!syntax || (options?.enabledSyntaxes && !options.enabledSyntaxes.includes(syntax))) return null;
-
-  const closeBrace = sql.indexOf("}", start + 2);
-  if (closeBrace === -1) return null;
-  const name = sql.slice(start + 2, closeBrace).trim();
-  if (!PARAMETER_NAME_RE.test(name)) return null;
-
-  return { key: name, name, syntax, token: sql.slice(start, closeBrace + 1), start, end: closeBrace + 1 };
+  return readSqlBracedParameterCore(sql, start, options);
 }
 
 export function extractSqlParameters(sql: string, options?: SqlParameterOptions): string[] {
   return extractSqlParameterDescriptors(sql, options).map((descriptor) => descriptor.key);
 }
 
+function hasMyBatisParameter(occurrences: ParameterOccurrence[]): boolean {
+  return occurrences.some((occurrence) => occurrence.syntax === "mybatis");
+}
+
 /** Analyze client-side scalar parameters as values, keeping source offsets intact. */
 export function maskSqlParametersForAnalysis(sql: string, options?: SqlParameterOptions): string {
   let from = 0;
   const parts: string[] = [];
-  for (const range of sqlParameterAnalysisRanges(sql, options)) {
-    parts.push(sql.slice(from, range.from), "0", sql.slice(range.from + 1, range.to).replace(/[^\r\n]/g, " "));
-    from = range.to;
+  const occurrences = findSqlParameterOccurrences(sql, options);
+  for (const { start, end, replacement } of occurrences) {
+    if (replacement) continue;
+    parts.push(sql.slice(from, start), "0", sql.slice(start + 1, end).replace(/[^\r\n]/g, " "));
+    from = end;
   }
-  if (!from) return sql;
-  parts.push(sql.slice(from));
-  return parts.join("");
+  const masked = from ? parts.join("") + sql.slice(from) : sql;
+  return hasMyBatisParameter(occurrences) ? normalizeXmlComparisonsForAnalysis(masked, options?.databaseType) : masked;
 }
 
 export function sqlParameterAnalysisRanges(sql: string, options?: SqlParameterOptions): Array<{ from: number; to: number }> {
@@ -271,7 +268,7 @@ export function hasQuotedBracedSqlParameters(sql: string, options?: SqlParameter
 export function substituteSqlParameters(sql: string, values: Record<string, SqlParameterInput>, options?: SqlParameterOptions): string {
   const occurrences = findSqlParameterOccurrences(sql, options);
   if (!occurrences.length) return sql;
-  const decodeMyBatisEntities = occurrences.some((occurrence) => occurrence.syntax === "mybatis");
+  const decodeMyBatisEntities = hasMyBatisParameter(occurrences);
 
   let result = "";
   let cursor = 0;
@@ -379,7 +376,17 @@ function unquoteListValue(value: string): string {
   }
 }
 
-function decodeMyBatisXmlComparisonEntities(sql: string, databaseType?: DatabaseType): string {
+/** Normalize only the analysis copy. Keep all subsequent UTF-16 offsets intact. */
+export function normalizeXmlComparisonsForAnalysis(sql: string, databaseType?: DatabaseType): string {
+  if (!sql.includes("&lt;") && !sql.includes("&gt;")) return sql;
+  return decodeMyBatisXmlComparisonEntities(sql, databaseType, true);
+}
+
+function xmlComparisonAt(sql: string, offset: number): string {
+  return sql.startsWith("&lt;", offset) ? "<" : sql.startsWith("&gt;", offset) ? ">" : "";
+}
+
+function decodeMyBatisXmlComparisonEntities(sql: string, databaseType?: DatabaseType, preserveOffsets = false): string {
   let result = "";
   let cursor = 0;
   let i = 0;
@@ -417,10 +424,24 @@ function decodeMyBatisXmlComparisonEntities(sql: string, databaseType?: Database
       }
     }
 
-    const replacement = sql.startsWith("&lt;", i) ? "<" : sql.startsWith("&gt;", i) ? ">" : "";
-    if (replacement) {
-      result += sql.slice(cursor, i) + replacement;
+    let operator = xmlComparisonAt(sql, i);
+    if (operator) {
+      const start = i;
       i += 4;
+      if (preserveOffsets) {
+        // Pad after the complete operator so <=, <>, and <=> stay contiguous.
+        while (i < sql.length) {
+          const nextEntity = xmlComparisonAt(sql, i);
+          if (nextEntity) {
+            operator += nextEntity;
+            i += 4;
+          } else if (sql[i] === "=" || sql[i] === "<" || sql[i] === ">") {
+            operator += sql[i++];
+          } else break;
+        }
+        operator = operator.padEnd(i - start);
+      }
+      result += sql.slice(cursor, start) + operator;
       cursor = i;
       continue;
     }
@@ -2000,10 +2021,11 @@ function skipQuoted(sql: string, start: number, quote: string, databaseType?: Da
 }
 
 function skipBracketIdentifier(sql: string, start: number, databaseType?: DatabaseType): number {
-  // PostgreSQL uses square brackets for ARRAY constructors and subscripts, not
-  // for delimited identifiers. Leave the opening bracket in the lexical stream
-  // so quoted array elements cannot corrupt the following SQL state.
-  if (databaseType === "postgres") return start + 1;
+  // Several engines use square brackets for ARRAY / LIST literals or subscripts
+  // (PostgreSQL, StarRocks, Doris, ClickHouse, DuckDB, ...) rather than for
+  // delimited identifiers. Leave their opening bracket in the lexical stream
+  // so shell/MyBatis parameters inside array elements are still recognized.
+  if (!usesBracketQuotedIdentifiers(databaseType)) return start + 1;
 
   let i = start + 1;
   while (i < sql.length) {
@@ -2017,6 +2039,12 @@ function skipBracketIdentifier(sql: string, start: number, databaseType?: Databa
     i += 1;
   }
   return sql.length;
+}
+
+function usesBracketQuotedIdentifiers(databaseType?: DatabaseType): boolean {
+  // Keep the historical no-dialect fallback and the dialects that parse `[name]`
+  // as a quoted identifier. Other engines must not swallow bracketed arrays.
+  return databaseType === undefined || databaseType === "sqlserver" || databaseType === "sqlite" || databaseType === "jdbc" || databaseType === "access";
 }
 
 function skipLine(sql: string, start: number): number {

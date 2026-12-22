@@ -8469,7 +8469,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Selecciona una base o introduce un nombre nuevo",
     createDatabaseHint: "Al confirmar se creará la base antes de la vista previa. Se conservará si cancelas la transferencia.",
     preparingReview: "Preparando el plan de transferencia",
-    reviewBeforeStart: "Selecciona Iniciar transferencia para revisar el plan y confirmar antes de escribir datos.",
+    reviewBeforeStart: "Los datos solo se escribirán después de confirmar.",
     log: {
       title: "Registro de ejecución",
       tableStarted: "Transfiriendo tabla {table} ({index}/{total})",

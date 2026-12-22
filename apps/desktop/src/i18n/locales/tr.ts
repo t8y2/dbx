@@ -6772,7 +6772,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Veritabanı seçin veya yeni ad girin",
     createDatabaseHint: "Onayla birlikte önizlemeden önce veritabanı oluşturulur. Aktarım iptal edilse de korunur.",
     preparingReview: "Aktarım planı hazırlanıyor",
-    reviewBeforeStart: "Aktarımı Başlat'ı seçerek veriler yazılmadan önce aktarım planını inceleyip onaylayın.",
+    reviewBeforeStart: "Veriler yalnızca onaylandıktan sonra yazılır.",
     log: {
       title: "Yürütme günlüğü",
       tableStarted: "{table} tablosu aktarılıyor ({index}/{total})",

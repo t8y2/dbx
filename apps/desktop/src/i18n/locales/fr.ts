@@ -8960,7 +8960,7 @@ export default withEnglishFallback({
       title: "Journal d'exécution",
     },
     reexecute: "Réexécuter",
-    reviewBeforeStart: "Sélectionnez Démarrer le transfert pour consulter le plan de transfert et confirmer avant toute écriture de données.",
+    reviewBeforeStart: "Les données ne seront écrites qu'après confirmation.",
     tableRenameClear: "Réinitialiser le nom",
     tableRenameCollision: "Une autre table sélectionnée utilise déjà ce nom : « {table} ».",
     tableRenameEdit: "Nom cible",

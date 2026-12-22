@@ -8560,7 +8560,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Selecione um banco ou digite um novo nome",
     createDatabaseHint: "Ao confirmar, o banco será criado antes da prévia e mantido se você cancelar a transferência.",
     preparingReview: "Preparando o plano de transferência",
-    reviewBeforeStart: "Selecione Iniciar transferência para revisar o plano e confirmar antes de gravar dados.",
+    reviewBeforeStart: "Os dados só serão gravados após a confirmação.",
     log: {
       title: "Registro de execução",
       tableStarted: "Transferindo tabela {table} ({index}/{total})",

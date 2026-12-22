@@ -8266,7 +8266,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "Scegli un database o inserisci un nuovo nome",
     createDatabaseHint: "Alla conferma il database verrà creato prima dell’anteprima e mantenuto se annulli il trasferimento.",
     preparingReview: "Preparazione del piano di trasferimento",
-    reviewBeforeStart: "Seleziona Avvia trasferimento per rivedere il piano e confermare prima di scrivere i dati.",
+    reviewBeforeStart: "I dati verranno scritti solo dopo la conferma.",
     log: {
       title: "Log di esecuzione",
       tableStarted: "Trasferimento della tabella {table} ({index}/{total})",

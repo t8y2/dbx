@@ -10054,7 +10054,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "เลือกฐานข้อมูลหรือป้อนชื่อใหม่",
     createDatabaseHint: "เมื่อยืนยัน ระบบจะสร้างฐานข้อมูลก่อนแสดงตัวอย่างและเก็บไว้แม้ยกเลิกการถ่ายโอน",
     preparingReview: "กำลังเตรียมแผนการถ่ายโอน",
-    reviewBeforeStart: "เลือกเริ่มถ่ายโอนเพื่อตรวจสอบแผนและยืนยันก่อนเขียนข้อมูล",
+    reviewBeforeStart: "ข้อมูลจะถูกเขียนหลังยืนยันเท่านั้น",
     log: {
       title: "บันทึกการทำงาน",
       tableStarted: "กำลังถ่ายโอนตาราง {table} ({index}/{total})",

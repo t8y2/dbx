@@ -8618,7 +8618,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "データベースを選択または新しい名前を入力",
     createDatabaseHint: "確認するとプレビュー前にデータベースを作成します。転送を中止しても残ります。",
     preparingReview: "転送計画を準備中",
-    reviewBeforeStart: "「転送開始」で転送内容を確認できます。データの書き込みは確認後に始まります。",
+    reviewBeforeStart: "データは確認後にのみ書き込まれます。",
     log: {
       title: "実行ログ",
       tableStarted: "テーブル {table} を転送中（{index}/{total}）",

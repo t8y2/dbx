@@ -8294,7 +8294,7 @@ export default withEnglishFallback({
     selectOrCreateDatabase: "데이터베이스 선택 또는 새 이름 입력",
     createDatabaseHint: "확인하면 미리 보기 전에 데이터베이스가 생성됩니다. 전송을 취소해도 유지됩니다.",
     preparingReview: "전송 계획 준비 중",
-    reviewBeforeStart: "전송 시작을 선택하면 전송 계획을 검토하고 확인한 후에 데이터가 기록됩니다.",
+    reviewBeforeStart: "데이터는 확인 후에만 기록됩니다.",
     log: {
       title: "실행 로그",
       tableStarted: "테이블 {table} 전송 중({index}/{total})",

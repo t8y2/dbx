@@ -668,7 +668,7 @@ defineExpose({
 
 <template>
   <div v-show="!isObjectDependencySection(activeTab)" ref="toolbarRootRef" class="app-editor-toolbar h-9 min-w-0 shrink-0 border-b bg-background/80 px-3 flex items-center gap-1 text-xs text-muted-foreground relative z-10 overflow-hidden" :style="toolbarStyle">
-    <div ref="toolbarActionsRef" class="min-w-0 flex flex-1 items-center gap-0.5 overflow-hidden">
+    <div ref="toolbarActionsRef" class="flex min-w-[min(6rem,30%)] flex-1 items-center gap-0.5 overflow-hidden">
       <Tooltip>
         <TooltipTrigger as-child>
           <Button
@@ -1125,8 +1125,8 @@ defineExpose({
         </Tooltip>
       </div>
     </div>
-    <div class="flex shrink-0 items-center gap-2">
-      <div class="flex shrink-0 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
+    <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-10 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
         <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="250" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
@@ -1137,7 +1137,7 @@ defineExpose({
             :search-placeholder="t('editor.searchConnection')"
             :empty-text="t('grid.noSearchResults')"
             :hide-title="activeConnectionDetailRows.length > 0"
-            trigger-class="max-w-[min(28rem,36vw)] font-medium text-foreground"
+            trigger-class="max-w-[min(28rem,36vw)] shrink font-medium text-foreground"
             trigger-icon-class="h-3 w-3"
             list-class="w-96 max-w-[calc(100vw-2rem)]"
             @update:model-value="(connectionId) => emit('changeConnection', connectionId)"
@@ -1165,7 +1165,7 @@ defineExpose({
           </template>
         </LightTooltip>
       </div>
-      <div v-if="showCatalogSelector" class="flex shrink-0 items-center gap-1">
+      <div v-if="showCatalogSelector" class="flex min-w-10 items-center gap-1">
         <SearchableSelect
           object-kind="CATALOG"
           :model-value="activeCatalogValue"
@@ -1176,7 +1176,7 @@ defineExpose({
           :loading-text="t('common.loading')"
           :loading="loadingCatalogOptions[activeConnection?.id || ''] || switchingCatalog"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="changeCatalog"
           @update:open="
@@ -1205,7 +1205,7 @@ defineExpose({
           activeConnection?.db_type !== 'consul' &&
           !isSingleDb
         "
-        class="flex shrink-0 items-center gap-1"
+        class="flex min-w-10 items-center gap-1"
         :class="{ 'database-required-prompt': databaseRequiredVisible }"
       >
         <SearchableSelect
@@ -1220,7 +1220,7 @@ defineExpose({
           :loading="loadingActiveDatabaseOptions"
           :display-name="databaseDisplayName"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="(database) => emit('changeDatabase', database)"
           @update:open="
@@ -1269,7 +1269,7 @@ defineExpose({
           {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
         </Button>
       </div>
-      <div v-if="showSchemaSelector" class="flex shrink-0 items-center gap-1">
+      <div v-if="showSchemaSelector" class="flex min-w-10 items-center gap-1">
         <SearchableSelect
           object-kind="SCHEMA"
           ref="schemaPickerRef"
@@ -1283,7 +1283,7 @@ defineExpose({
           :clearable="activeConnection?.db_type === 'postgres' && activeTab.mode === 'query'"
           :clear-selected-option="supportsClearableQuerySchema(activeConnection?.db_type)"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="(schema) => emit('changeSchema', schema || undefined)"
           @update:open="

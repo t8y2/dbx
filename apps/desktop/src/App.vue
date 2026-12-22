@@ -4229,32 +4229,35 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
   const usesOracleSessionSchema = connection.db_type === "oracle" || connection.db_type === "oceanbase-oracle";
   const initialDatabase = resolveDefaultDatabase(connection, []);
   queryStore.updateConnection(tab.id, connectionId, initialDatabase);
-  const initialResultGeneration = tab.resultViewGeneration;
+  let resultGeneration = tab.resultViewGeneration;
   let isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
+  // Asynchronous database and schema defaults must not change a target after
+  // SQL or EXPLAIN has already used it, even if the request has finished.
+  const canApplyLoadedTarget = () => isCurrentTarget() && !tab.isExecuting && !tab.isExplaining && !tab.lastExplainedSql && tab.resultViewGeneration === resultGeneration;
   if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database: initialDatabase, catalog: undefined, schema: undefined });
   connectionStore.activeConnectionId = connectionId;
   try {
     await connectionStore.ensureConnected(connectionId, { activate: false });
-    if (!isCurrentTarget()) return;
+    if (!canApplyLoadedTarget()) return;
     let databaseOptions: string[] = [];
     if (!hasConfiguredDatabase) {
-      databaseOptions = await getDatabaseOptions(connectionId);
+      databaseOptions = await getDatabaseOptions(connectionId, { databasesOnly: true });
     } else if (previousDatabase && previousDatabase !== initialDatabase && !usesOracleSessionSchema) {
       // A configured database is still usable if listing alternate databases fails.
       databaseOptions = await getDatabaseOptions(connectionId, { databasesOnly: true }).catch(() => []);
     }
-    if (!isCurrentTarget()) return;
-    // Never retarget an execution that started while the database list was loading.
-    const keepPreviousDatabase = previousDatabase && databaseOptions.includes(previousDatabase) && !tab.isExecuting && tab.resultViewGeneration === initialResultGeneration;
+    if (!canApplyLoadedTarget()) return;
+    const keepPreviousDatabase = previousDatabase && databaseOptions.includes(previousDatabase);
     const database = keepPreviousDatabase ? previousDatabase : resolveDefaultDatabase(connection, databaseOptions);
     queryStore.updateDatabase(tab.id, database);
+    resultGeneration = tab.resultViewGeneration;
     isCurrentTarget = queryStore.createExecutionTargetGuard(tab.id);
     if (tab.externalSqlPath) rememberExternalSqlFileTarget(tab.externalSqlPath, { connectionId, database, catalog: undefined, schema: undefined });
     if (connection.default_schema || usesOracleSessionSchema) {
       try {
         // A configured default wins. Otherwise Oracle/OB returns the session's current schema first.
         const orderedSchemas = connection.default_schema ? [] : await api.listSchemas(connectionId, database);
-        if (!isCurrentTarget()) return;
+        if (!canApplyLoadedTarget()) return;
         const schema = schemaAfterConnectionSwitch(connection.db_type, orderedSchemas, connection.default_schema);
         const latestTab = queryStore.tabs.find((candidate) => candidate.id === tab.id);
         if (schema && latestTab && latestTab.connectionId === connectionId) {
@@ -4266,7 +4269,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
       }
     }
   } catch (e: any) {
-    if (!isCurrentTarget()) return;
+    if (!canApplyLoadedTarget()) return;
     toast(
       t("connection.connectFailed", {
         message: connectFailureMessage(e, connectionId),

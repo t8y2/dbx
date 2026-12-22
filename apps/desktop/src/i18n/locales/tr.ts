@@ -7074,6 +7074,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Bu bağlantı salt okunurdur. Veri içe aktarmadan önce yazma erişiminin kilidini açın.",
     editorTargetUnsupported: "Bu bağlantı için veri içe aktarma desteklenmiyor.",
     editorTargetVerifyFailed: "Hedef tablo doğrulanamadı: {message}",
+    previewCreateTableSql: "Tablo oluşturma SQL'ini önizle",
+    copyCreateTableSql: "SQL'i kopyala",
   },
   dataGenerate: {
     title: "Veri Üretimi",

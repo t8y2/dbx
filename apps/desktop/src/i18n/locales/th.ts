@@ -10450,6 +10450,8 @@ export default withEnglishFallback({
     templateApplied: "ใช้เทมเพลต「{name}」แล้ว: แมปแล้ว {matched} จาก {total} คอลัมน์",
     templateInUse: "เทมเพลต: {name}",
     templateDelete: "ลบเทมเพลต",
+    previewCreateTableSql: "ดูตัวอย่าง SQL สร้างตาราง",
+    copyCreateTableSql: "คัดลอก SQL",
   },
   dataGenerate: {
     title: "การสร้างข้อมูล",

@@ -7878,6 +7878,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Koneksi ini bersifat hanya-baca. Buka kunci akses tulis sebelum mengimpor data.",
     editorTargetUnsupported: "Impor data tidak didukung untuk koneksi ini.",
     editorTargetVerifyFailed: "Gagal memverifikasi tabel target: {message}",
+    previewCreateTableSql: "Pratinjau SQL Pembuatan Tabel",
+    copyCreateTableSql: "Salin SQL",
   },
   dataGenerate: {
     title: "Pembuatan Data",

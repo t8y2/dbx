@@ -8633,6 +8633,8 @@ export default withEnglishFallback({
     templateApplied: "Modello «{name}» applicato: {matched} colonne mappate su {total}",
     templateInUse: "Modello: {name}",
     templateDelete: "Elimina modello",
+    previewCreateTableSql: "Anteprima SQL di creazione tabella",
+    copyCreateTableSql: "Copia SQL",
   },
   dataGenerate: {
     title: "Generazione dati",

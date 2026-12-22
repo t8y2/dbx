@@ -7190,6 +7190,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Bu bağlantı yalnız oxumaq üçündür. Məlumat idxal etməzdən əvvəl yazma icazəsini açın.",
     editorTargetUnsupported: "Bu bağlantı üçün məlumat idxalı dəstəklənmir.",
     editorTargetVerifyFailed: "Hədəf cədvəl təsdiqlənmədi: {message}",
+    previewCreateTableSql: "Cədvəl yaratma SQL-ni önizlə",
+    copyCreateTableSql: "SQL-i kopyala",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

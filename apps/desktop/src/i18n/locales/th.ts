@@ -13542,6 +13542,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
     sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
+    queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
+    queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

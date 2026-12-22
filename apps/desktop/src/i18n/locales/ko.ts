@@ -11685,6 +11685,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
     sidebarPreloadSqlServerLinkedServersDescription: "끄면 SQL Server 연결을 펼칠 때 연결된 서버 열거를 건너뛰고, '연결된 서버' 그룹을 펼칠 때 로드합니다.",
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
+    queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
+    queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

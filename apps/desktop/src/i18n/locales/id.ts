@@ -10796,6 +10796,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
+    queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
+    queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

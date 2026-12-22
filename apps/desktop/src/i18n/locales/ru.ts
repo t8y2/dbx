@@ -13184,6 +13184,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
     searchFontStack: "Найдите или введите шрифты через запятую",
+    queryResultsOnRight: "Показывать результаты запросов справа",
+    queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

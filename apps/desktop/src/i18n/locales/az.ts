@@ -9965,6 +9965,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
+    queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
+    queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

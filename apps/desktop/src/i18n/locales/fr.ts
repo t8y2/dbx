@@ -12345,6 +12345,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
+    queryResultsOnRight: "Afficher les résultats de requête à droite",
+    queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

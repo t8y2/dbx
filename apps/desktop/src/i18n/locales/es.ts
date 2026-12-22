@@ -11865,6 +11865,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "Precargar servidores vinculados de SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Si se desactiva, al expandir una conexión de SQL Server se omite la enumeración de servidores vinculados y se cargan al expandir el grupo «Servidores vinculados».",
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
+    queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
+    queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

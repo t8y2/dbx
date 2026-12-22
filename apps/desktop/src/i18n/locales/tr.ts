@@ -9859,6 +9859,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "SQL Server Bağlı Sunucularını Önceden Yükle",
     sidebarPreloadSqlServerLinkedServersDescription: "Kapatıldığında, SQL Server bağlantısı genişletilirken bağlı sunucu numaralandırması atlanır ve «Bağlı Sunucular» grubu genişletildiğinde yeniden yüklenir.",
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
+    queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
+    queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

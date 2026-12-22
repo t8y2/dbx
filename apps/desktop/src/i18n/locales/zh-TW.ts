@@ -8888,6 +8888,8 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeActive: "僅啟用分頁",
     tabGroupFollowsSidebar: "點選側邊欄的連線時切換到對應的現有分頁群組",
     tabPlacement: "標籤欄位置",
+    queryResultsOnRight: "在右側顯示查詢結果",
+    queryResultsOnRightDescription: "將查詢結果顯示在 SQL 編輯器右側。關閉後顯示於編輯器下方。",
     tabPlacementTop: "上方",
     tabPlacementBottom: "下方",
     tabPlacementLeft: "左側",

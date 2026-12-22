@@ -10860,6 +10860,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "Wstępne wczytywanie serwerów połączonych SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
+    queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
+    queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

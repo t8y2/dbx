@@ -219,6 +219,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "tabLayout",
     "tabWrapMaxRows",
     "tabPlacement",
+    "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
     "colorizeConnectionTabs",

@@ -11244,6 +11244,8 @@ export default {
     colorizeConnectionTabsScopeActive: "Active tab only",
     tabGroupFollowsSidebar: "Switch to the existing tab group when clicking a sidebar connection",
     tabPlacement: "Tab bar position",
+    queryResultsOnRight: "Show query results on the right",
+    queryResultsOnRightDescription: "Show the query results beside the SQL editor. Turn off to show them below the editor.",
     tabPlacementTop: "Top",
     tabPlacementBottom: "Bottom",
     tabPlacementLeft: "Left side",

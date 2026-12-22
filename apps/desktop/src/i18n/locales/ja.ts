@@ -12004,6 +12004,8 @@ export default withEnglishFallback({
     sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
     sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
     searchFontStack: "フォントを検索または入力、カンマ区切り",
+    queryResultsOnRight: "クエリ結果を右側に表示",
+    queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

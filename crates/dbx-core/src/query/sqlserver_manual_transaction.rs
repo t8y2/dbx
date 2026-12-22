@@ -291,6 +291,7 @@ pub async fn begin(
         connection: Arc::new(tokio::sync::Mutex::new(conn)),
         pool_key,
         last_activity: Instant::now(),
+        keep_alive: Default::default(),
         idle_timeout: super::manual_transaction_idle_timeout(state, connection_id).await,
         busy: false,
         snapshot_rotation_safe: false,
@@ -425,7 +426,7 @@ pub async fn execute(
             return Err(failure(Kind::Busy, Outcome::Unknown, "The transaction is currently executing"));
         }
         let context_changed = session.database != database || session.schema.as_deref() != schema;
-        let expired = session.last_activity.elapsed() >= session.idle_timeout;
+        let expired = session.idle_expired();
         session.busy = true;
         (
             session.connection.clone(),
@@ -677,7 +678,7 @@ pub async fn finish(state: &AppState, id: &str, commit: bool) -> Result<db::Quer
     };
     let metadata = session.sqlserver.as_ref().expect("SQL Server session metadata");
     let mut conn = session.connection.lock().await;
-    if metadata.lifecycle.cancellation().is_cancelled() || session.last_activity.elapsed() >= session.idle_timeout {
+    if metadata.lifecycle.cancellation().is_cancelled() || session.idle_expired() {
         let error = cleanup_failure(
             state,
             id,
@@ -798,7 +799,9 @@ fn spawn_idle_watcher(sessions: Arc<tokio::sync::RwLock<HashMap<String, Transact
                 let Some(session) = map.get(&id) else {
                     return;
                 };
-                if session.busy {
+                // A delayed keep-alive tick can leave the deadline in the past.
+                // Do not spin on a zero delay while the caller holds the guard.
+                if session.busy || session.keep_alive.strong_count() != 0 {
                     Duration::from_secs(1)
                 } else {
                     session.idle_timeout.saturating_sub(session.last_activity.elapsed())
@@ -808,9 +811,7 @@ fn spawn_idle_watcher(sessions: Arc<tokio::sync::RwLock<HashMap<String, Transact
             let removed = {
                 let mut map = sessions.write().await;
                 match map.get(&id) {
-                    Some(session) if !session.busy && session.last_activity.elapsed() >= session.idle_timeout => {
-                        map.remove(&id)
-                    }
+                    Some(session) if !session.busy && session.idle_expired() => map.remove(&id),
                     None => return,
                     _ => None,
                 }
@@ -970,6 +971,7 @@ for line in sys.stdin:
                 })),
                 pool_key: "mock-sqlserver".to_owned(),
                 last_activity: Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: ENDED_SESSION_RETENTION,
                 busy: false,
                 snapshot_rotation_safe: false,
@@ -990,6 +992,38 @@ for line in sys.stdin:
     }
     fn error_json(error: &str) -> serde_json::Value {
         serde_json::to_value(backend_error(error).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn keep_alive_protects_sql_server_execution_and_finish_after_missed_ticks() {
+        let (state, id, dir) = mock_session(false, false).await;
+        let _guard = crate::query::keep_manual_transaction_alive(&state, &id).await.unwrap();
+        let past = Instant::now() - ENDED_SESSION_RETENTION - Duration::from_secs(1);
+        state.transaction_sessions.write().await.get_mut(&id).unwrap().last_activity = past;
+        execute(&state, &id, "SELECT 1", "db", None, ManualTransactionExecutionOptions::default()).await.unwrap();
+        state.transaction_sessions.write().await.get_mut(&id).unwrap().last_activity = past;
+        finish(&state, &id, true).await.unwrap();
+        assert_eq!(events(&dir).iter().filter(|e| e["method"] == "commit_manual_transaction").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn sql_server_idle_watcher_records_rollback_after_keep_alive_ends() {
+        let (state, id, _dir) = mock_session(false, false).await;
+        let guard = crate::query::keep_manual_transaction_alive(&state, &id).await.unwrap();
+        state.transaction_sessions.write().await.get_mut(&id).unwrap().last_activity =
+            Instant::now() - ENDED_SESSION_RETENTION - Duration::from_secs(1);
+        spawn_idle_watcher(state.transaction_sessions.clone(), id.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(state.transaction_sessions.read().await.contains_key(&id));
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while error_json(&missing(&state, &id))["transactionOutcome"] != "rolled_back" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("SQL Server watcher must record the confirmed rollback");
+        assert!(!state.transaction_sessions.read().await.contains_key(&id));
     }
 
     #[tokio::test]

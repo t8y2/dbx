@@ -9,6 +9,55 @@ import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 type RoutineKind = "PROCEDURE" | "FUNCTION";
 
+interface LocatedRoutineDefinition {
+  kind: RoutineKind;
+  /** Where execution starts: the preamble when there is one, otherwise the definition. */
+  from: number;
+  definitionFrom: number;
+}
+
+/**
+ * Session options that scripts generated for SQL Server set ahead of a module. Only options that
+ * leave the following `CREATE` running normally belong here: `NOEXEC` or `PARSEONLY`, for example,
+ * would report a successful save without creating anything.
+ */
+const sqlServerPreambleOptions = new Set(["ansi_nulls", "ansi_padding", "ansi_warnings", "arithabort", "concat_null_yields_null", "nocount", "numeric_roundabort", "quoted_identifier", "xact_abort"]);
+
+/** Whether a statement only prepares the session: `SET <options> ON|OFF`, or `USE` of the tab's own database. */
+function isSqlServerRoutinePreamble(sql: string, database: string | undefined): boolean {
+  const tokens = tokenizeSqlSemantic(sql, "sqlserver").filter((token) => token.kind !== "comment" && token.text !== ";");
+  if (tokens.length === 0) return false;
+  let index = 0;
+  while (index < tokens.length) {
+    const keyword = tokens[index++]?.normalized;
+    if (keyword === "use") {
+      const target = tokens[index++]?.text.replace(/^\[(.*)\]$/s, (_, name: string) => name.replaceAll("]]", "]"));
+      if (!target || !database || target.toLowerCase() !== database.toLowerCase()) return false;
+      continue;
+    }
+    if (keyword !== "set") return false;
+    do {
+      if (!sqlServerPreambleOptions.has(tokens[index++]?.normalized ?? "")) return false;
+    } while (tokens[index]?.text === "," && ++index);
+    if (!["on", "off"].includes(tokens[index++]?.normalized ?? "")) return false;
+  }
+  return true;
+}
+
+/**
+ * Finds the routine definition a script starts with. SQL Server scripts usually open with
+ * `USE` and `SET` batches because `CREATE` has to be the first statement of its own batch.
+ */
+function locateRoutineDefinition(sql: string, databaseType?: DatabaseType, database?: string): LocatedRoutineDefinition | undefined {
+  const leadingKind = routineDefinitionKind(sql, databaseType);
+  if (leadingKind) return { kind: leadingKind, from: 0, definitionFrom: 0 };
+  if (databaseType !== "sqlserver" || !/\b(?:procedure|proc|function)\b/i.test(sql)) return;
+  const ranges = splitSqlStatementRanges(sql, databaseType);
+  const definition = ranges.find((range) => !isSqlServerRoutinePreamble(range.sql, database));
+  const kind = definition && routineDefinitionKind(definition.sql, databaseType);
+  if (kind) return { kind, from: ranges[0]!.from, definitionFrom: definition.from };
+}
+
 /** Recognizes the leading definition only; execution uses the backend's complete statement boundary. */
 export function routineDefinitionKind(sql: string, databaseType?: DatabaseType): RoutineKind | undefined {
   if (!databaseType || !/\b(?:procedure|proc|function)\b/i.test(sql)) return;
@@ -40,7 +89,7 @@ export function routineDefinitionKind(sql: string, databaseType?: DatabaseType):
 
 export function canSaveRoutineToDatabase(tab: QueryTab, connection?: ConnectionConfig): boolean {
   if (tab.mode !== "query" || tab.objectSource || tab.sourceLoad || tab.sourceView || !connection || connection.id !== tab.connectionId) return false;
-  return !!routineDefinitionKind(tab.sql, kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection));
+  return !!locateRoutineDefinition(tab.sql, kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection), tab.database);
 }
 
 interface RoutineDefinitionSaveContext {
@@ -50,16 +99,20 @@ interface RoutineDefinitionSaveContext {
   isCurrent?: () => boolean;
 }
 
-/** Saves only the definition, preserving the ordinary execution guards, errors and metadata refresh. */
+/** Saves the definition together with the session preamble it depends on, preserving the ordinary execution guards, errors and metadata refresh. */
 export async function saveRoutineDefinitionToDatabase(tab: QueryTab, sql: string, { connection, tabs, execute, isCurrent = () => true }: RoutineDefinitionSaveContext): Promise<SqlExecutionOutcome | undefined> {
   if (!isCurrent() || tab.isExecuting || tab.isCancelling || tab.isExplaining || !canSaveRoutineToDatabase({ ...tab, sql }, connection)) return;
   const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
-  const kind = routineDefinitionKind(sql, databaseType);
+  const definition = locateRoutineDefinition(sql, databaseType, tab.database);
+  if (!definition) return;
   const { connectionId, database, schema, catalog } = tab;
-  const statement = await api.findStatementAtCursor(sql, 0, databaseType);
+  const statement = await api.findStatementAtCursor(sql, definition.definitionFrom, databaseType);
   if (!isCurrent() || !tabs.includes(tab) || tab.connectionId !== connectionId || tab.database !== database || tab.schema !== schema || tab.catalog !== catalog || tab.objectSource || tab.sourceLoad || tab.sourceView || tab.isExecuting || tab.isCancelling || tab.isExplaining) return;
-  if (!statement.trim() || routineDefinitionKind(statement, databaseType) !== kind) return;
-  const from = sql.indexOf(statement);
-  const source = from < 0 ? statement : { fullSql: sql, selectedSql: statement, cursorPos: from, selectionFrom: from, selectionTo: from + statement.length };
+  if (!statement.trim() || routineDefinitionKind(statement, databaseType) !== definition.kind) return;
+  const statementFrom = sql.indexOf(statement, definition.definitionFrom);
+  const hasPreamble = definition.from < definition.definitionFrom;
+  const from = hasPreamble ? definition.from : statementFrom;
+  const to = statementFrom + statement.length;
+  const source = statementFrom < 0 ? (hasPreamble ? sql.slice(definition.from, definition.definitionFrom) + statement : statement) : { fullSql: sql, selectedSql: sql.slice(from, to), cursorPos: from, selectionFrom: from, selectionTo: to };
   return execute(source, { tabId: tab.id });
 }

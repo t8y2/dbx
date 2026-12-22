@@ -4727,6 +4727,7 @@ fn is_dbx_sqlserver_row_number_page_sql(sql: &str) -> bool {
 fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
     let contains_transaction_control = contains_transaction_control(sql);
     !requires_simple_query_batch(sql)
+        && !sqlserver_batch_only_sets_session_options(sql)
         && !sqlserver_batch_may_emit_info_messages(sql)
         // Tiberius executes this path through an RPC. SQL Server rejects an RPC
         // that changes @@TRANCOUNT with error 266, while a regular batch is allowed
@@ -4734,6 +4735,16 @@ fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
         && (!contains_transaction_control || sqlserver_balanced_transaction_batch_can_use_execute(sql))
         && !sqlserver_batch_may_return_result_set(sql)
         && !sqlserver_dml_output_returns_rows(sql)
+}
+
+/// Whether a batch exists to change the session, such as the `SET ANSI_NULLS ON` / `GO` that
+/// precedes a module. The RPC path runs the text through `sp_executesql`, and SQL Server
+/// restores every `SET` option when that returns, so the option would never reach the next
+/// batch. Batches that also change rows stay on the RPC path for their affected-row counts.
+fn sqlserver_batch_only_sets_session_options(sql: &str) -> bool {
+    let tokens = top_level_sqlserver_tokens(sql);
+    tokens.first().is_some_and(|token| token.text == "SET")
+        && !tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"))
 }
 
 fn sqlserver_batch_may_emit_info_messages(sql: &str) -> bool {
@@ -6757,10 +6768,26 @@ mod tests {
             "-- dbo.list_users\nDELETE FROM dbo.users;",
             "TRUNCATE TABLE dbo.users;",
             "DROP TABLE dbo.users;",
-            "SET ANSI_NULLS ON;",
             "USE [app];",
             "GRANT INSERT ON dbo.users TO writer;",
         ] {
+            assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_session_option_batches_keep_simple_query_path() {
+        for sql in [
+            "SET ANSI_NULLS OFF",
+            "set quoted_identifier on;",
+            "-- header\nSET ANSI_NULLS ON\nSET QUOTED_IDENTIFIER ON",
+            "SET IDENTITY_INSERT [dbo].[users] ON;",
+            "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+        ] {
+            assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
+        }
+
+        for sql in ["SET NOCOUNT ON; UPDATE dbo.users SET active = 0;", "UPDATE dbo.users SET active = 0;"] {
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
         }
     }

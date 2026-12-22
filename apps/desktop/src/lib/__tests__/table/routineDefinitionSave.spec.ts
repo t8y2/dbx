@@ -128,3 +128,49 @@ describe("save a routine definition to the database", () => {
     expect(execute.mock.calls[0]?.[0]).toMatchObject({ fullSql: tab.sql, selectedSql: statement, selectionFrom: tab.sql.indexOf("CREATE"), selectionTo: tab.sql.indexOf("END$$") + 3 });
   });
 });
+
+describe("SQL Server routine scripts that open with session batches", () => {
+  const preamble = "USE [app]\nGO\n-- generated\nSET ANSI_NULLS OFF\nGO\nSET QUOTED_IDENTIFIER ON\nGO\n";
+  const definition = "-- Author:\nCREATE FUNCTION dbo.f(@p INT)\nRETURNS INT\nAS\nBEGIN\n  DECLARE @r INT;\n  SELECT @r = @p;\n  RETURN @r;\nEND";
+
+  function canSave(sql: string, databaseType: DatabaseType = "sqlserver") {
+    const { tab, connection } = setup(databaseType);
+    return canSaveRoutineToDatabase({ ...tab, sql }, connection);
+  }
+
+  it.each([
+    ["USE and SET batches", preamble],
+    ["several SET statements in one batch", "SET ANSI_NULLS ON;\nSET QUOTED_IDENTIFIER ON;\nGO\n"],
+    ["SET statements without semicolons", "SET ANSI_NULLS ON\nSET QUOTED_IDENTIFIER ON\nGO\n"],
+    ["a combined option list", "SET ANSI_NULLS, QUOTED_IDENTIFIER ON\nGO\n"],
+    ["an unquoted USE in another case", "use APP\ngo\n"],
+  ])("offers the save after %s", (_, prefix) => {
+    expect(canSave(`${prefix}${definition}\nGO\n`)).toBe(true);
+  });
+
+  it.each([
+    ["USE of another database", "USE [other]\nGO\n"],
+    ["an option that suppresses execution", "SET NOEXEC ON\nGO\n"],
+    ["a data change", "DELETE FROM dbo.orders\nGO\n"],
+    ["a data change hidden behind a SET", "SET NOCOUNT ON DELETE FROM dbo.orders\nGO\n"],
+    ["a DROP", "DROP FUNCTION dbo.f\nGO\n"],
+  ])("does not offer the save after %s", (_, prefix) => {
+    expect(canSave(`${prefix}${definition}\nGO\n`)).toBe(false);
+  });
+
+  it("does not skip leading statements for other databases", () => {
+    expect(canSave("SET autocommit = 1;\nCREATE PROCEDURE p() SELECT 1;", "mysql")).toBe(false);
+  });
+
+  it("executes the session batches with the definition and nothing after it", async () => {
+    const { tab, execute, save } = setup("sqlserver");
+    tab.sql = `${preamble}${definition}\nGO\nDROP TABLE dbo.orders\nGO\n`;
+    vi.mocked(api.findStatementAtCursor).mockResolvedValueOnce(definition);
+
+    await save();
+
+    expect(api.findStatementAtCursor).toHaveBeenCalledWith(tab.sql, preamble.length, "sqlserver");
+    const selectedSql = `${preamble}${definition}`;
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ fullSql: tab.sql, selectedSql, cursorPos: 0, selectionFrom: 0, selectionTo: selectedSql.length }, { tabId: tab.id });
+  });
+});

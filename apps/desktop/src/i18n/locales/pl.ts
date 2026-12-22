@@ -3519,6 +3519,9 @@ export default withEnglishFallback({
     noMatches: "Brak wyników",
     processing: "Przetwarzanie...",
     default: "Domyślne",
+    searchHistory: "Historia wyszukiwania",
+    searchHistoryEmpty: "Brak historii wyszukiwania",
+    clearSearchHistory: "Wyczyść historię wyszukiwania",
   },
   dateTimePicker: {
     inputPlaceholder: "RRRR-MM-DD GG:mm:ss",

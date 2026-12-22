@@ -3468,6 +3468,9 @@ export default withEnglishFallback({
     disabled: "Dinonaktifkan",
     back: "Kembali",
     actions: "Aksi",
+    searchHistory: "Riwayat pencarian",
+    searchHistoryEmpty: "Belum ada riwayat pencarian",
+    clearSearchHistory: "Hapus riwayat pencarian",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

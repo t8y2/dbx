@@ -3122,6 +3122,9 @@ export default withEnglishFallback({
     delete: "Sil",
     disabled: "Devre dışı",
     back: "Geri",
+    searchHistory: "Arama geçmişi",
+    searchHistoryEmpty: "Henüz arama geçmişi yok",
+    clearSearchHistory: "Arama geçmişini temizle",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

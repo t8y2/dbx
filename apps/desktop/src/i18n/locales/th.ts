@@ -4460,6 +4460,9 @@ export default withEnglishFallback({
     noMatches: "ไม่ตรงกัน",
     processing: "กำลังประมวลผล...",
     default: "ค่าเริ่มต้น",
+    searchHistory: "ประวัติการค้นหา",
+    searchHistoryEmpty: "ยังไม่มีประวัติการค้นหา",
+    clearSearchHistory: "ล้างประวัติการค้นหา",
   },
   dateTimePicker: {
     inputPlaceholder: "YYYY-MM-DD HH:mm:ss",

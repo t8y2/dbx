@@ -4273,6 +4273,9 @@ export default withEnglishFallback({
     disabled: "Отключено",
     back: "Назад",
     actions: "Действия",
+    searchHistory: "История поиска",
+    searchHistoryEmpty: "История поиска пуста",
+    clearSearchHistory: "Очистить историю поиска",
   },
   dateTimePicker: {
     inputPlaceholder: "ГГГГ-ММ-ДД ЧЧ:мм:сс",

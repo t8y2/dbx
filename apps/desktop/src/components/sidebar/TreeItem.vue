@@ -1718,7 +1718,7 @@ function onKeydown(event: KeyboardEvent) {
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
-          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1"
+          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1 dark:selection:bg-foreground dark:selection:text-background"
           :class="isCompactSidebar ? 'h-5' : 'h-6'"
           :style="{ backgroundColor: 'var(--tree-table-search-input-bg)', borderColor: 'var(--tree-table-search-border)' }"
           :placeholder="t(node.label)"
@@ -2148,7 +2148,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .tree-item-active {
-  --tree-selection-bg: var(--tree-connection-active-bg, var(--sidebar-accent));
+  /* The plain --sidebar-accent is nearly indistinguishable from the sidebar
+     background in the default light theme. Mix in --sidebar-primary so a
+     located row stays visible after focus returns to the SQL editor (#17281). */
+  --tree-selection-bg: var(--tree-connection-active-bg, color-mix(in srgb, var(--sidebar-primary) 14%, var(--sidebar-accent)));
   --tree-selection-focus-bg: rgb(211 227 245);
   background-color: var(--tree-selection-bg) !important;
 }
@@ -2184,23 +2187,27 @@ function onKeydown(event: KeyboardEvent) {
   background-color: var(--tree-selection-bg);
 }
 
-/* Locate highlight: instant warning tint, then fade on removal */
+/* Locate highlight: strong warning tint plus an inset ring so the located row
+   is easy to spot even in fullscreen; ConnectionTree removes the class after
+   the locate flash duration. */
 .tree-item-highlight {
-  background-color: var(--warning-bg) !important;
-  transition: background-color 0.28s ease-out;
+  --tree-locate-bg: color-mix(in srgb, var(--warning) 30%, transparent);
+  --tree-locate-ring: var(--warning);
+  background-color: var(--tree-locate-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--tree-locate-ring) !important;
 }
 
 :root.dark .tree-item-highlight {
-  background-color: var(--warning-bg) !important;
-  transition: background-color 0.28s ease-out;
+  --tree-locate-bg: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+
+.tree-item-connection-tint.tree-item-highlight {
+  background-color: transparent !important;
 }
 
 .tree-item-connection-tint.tree-item-highlight::before {
-  background-color: var(--warning-bg) !important;
-}
-
-:root.dark .tree-item-connection-tint.tree-item-highlight::before {
-  background-color: var(--warning-bg) !important;
+  background-color: var(--tree-locate-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--tree-locate-ring);
 }
 
 .sidebar-search-highlight {

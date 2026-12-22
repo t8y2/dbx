@@ -506,6 +506,9 @@ describe("container-kind scoped groups (views/procedures/triggers)", () => {
     expect(tableVGroupKindOfContainerNode({ type: "group-materialized-views" })).toBe("materialized_views");
     expect(tableVGroupKindOfContainerNode({ type: "group-procedures" })).toBe("procedures");
     expect(tableVGroupKindOfContainerNode({ type: "group-functions" })).toBe("functions");
+    expect(tableVGroupKindOfContainerNode({ type: "group-function-kinds" })).toBeNull();
+    expect(tableVGroupKindOfContainerNode({ type: "group-table-valued-functions" })).toBe("table_valued_functions");
+    expect(tableVGroupKindOfContainerNode({ type: "group-scalar-functions" })).toBe("scalar_functions");
     expect(tableVGroupKindOfContainerNode({ type: "group-triggers" })).toBe("triggers");
     expect(tableVGroupKindOfContainerNode({ type: "group-triggers", tableName: "t1" })).toBeNull();
     expect(tableVGroupKindOfContainerNode({ type: "group-sequences" })).toBe("sequences");

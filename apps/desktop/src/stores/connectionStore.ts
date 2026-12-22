@@ -116,12 +116,13 @@ import { buildSidebarIndexedTableNodes, findNodePathByIdentity, nodeMatchesRegex
 import { createSidebarTableCommentUpdates, patchSidebarTableComments, patchSidebarTableCommentIndex, type SidebarTableCommentUpdate } from "@/lib/sidebar/sidebarTableCommentUpdates";
 import { createSidebarActionTarget, findSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
+import { tableNameFilterNodeKind } from "@/lib/sidebar/sidebarObjectNameFilter";
 import { invalidateSidebarTableSearchBuild, loadOrBuildSidebarTableSearchIndex } from "@/lib/sidebar/sidebarTableSearchIndex";
 import { findDatabaseTreeNode } from "@/lib/sidebar/treeRefreshTarget";
 import { isTableDetailGroupNode, simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
 import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
-import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
+import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY, sqlServerSplitsFunctionKinds } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { sqlServerUsesWindowsAuthentication } from "@/lib/connection/sqlServerAuthentication";
 import { deleteTabResultSnapshotsForOwner } from "@/lib/tabs/tabResultCache";
 import { deletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
@@ -137,6 +138,7 @@ import {
   visibleDatabasePatternsAreEnabled,
 } from "@/lib/database/visibleDatabases";
 import {
+  buildFunctionKindGroupNodes,
   buildObjectGroupPlaceholderNodes,
   buildGroupedObjectTreeNodes,
   buildSimpleObjectTreeNodes,
@@ -1796,6 +1798,11 @@ export const useConnectionStore = defineStore("connection", () => {
           if (old?.isExpanded) {
             return { ...child, isExpanded: true, children: old.children, objectCount: child.objectCount ?? old.objectCount };
           }
+          // This container is never loaded itself; keep the folders below it, whose
+          // loaded markers survive, even while the container is collapsed.
+          if (child.type === "group-function-kinds" && old?.type === child.type && old.children?.length) {
+            return { ...child, children: old.children };
+          }
           // A partitioned table is rebuilt with its fresh `group-partitions`
           // child even while the collapsed table keeps loaded detail groups
           // such as columns and indexes. Preserve those loaded groups instead
@@ -2164,6 +2171,8 @@ export const useConnectionStore = defineStore("connection", () => {
       scopedVersion = `${scopedVersion}-a-packages-v1`;
     }
     if (oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(config))) scopedVersion += "-oracle-trigger-exact-v1";
+    // Older snapshots hold one flat functions group.
+    if (baseVersion === "objects-grouped-v9" && sqlServerSplitsFunctionKinds(config)) scopedVersion += "-function-kinds-v1";
     return ownerAwareMetadataCacheVersion(config, scopedVersion, schema);
   }
 
@@ -2260,7 +2269,7 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function tableNameFilterScopeKey(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): string {
-    return schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", parts.schema || "", parts.nodeKind || "group-tables");
+    return schemaCacheKey(parts.connectionId || "", parts.catalog || "", parts.database || "", parts.schema || "", tableNameFilterNodeKind(parts.nodeKind) || "group-tables");
   }
 
   function tableNameFilterForScope(parts: { connectionId?: string | null; database?: string | null; schema?: string | null; nodeKind?: string | null; catalog?: string | null }): TableNameFilter | undefined {
@@ -6440,6 +6449,7 @@ export const useConnectionStore = defineStore("connection", () => {
               schema: effectiveSchema,
               objectTypes: sidebarObjectTypesForScope(config, database, schema),
               groupOverrides: objectTreeProfile?.groupOverrides,
+              splitFunctionKinds: node.type !== "linked-server-schema" && sqlServerSplitsFunctionKinds(config),
             });
             if (!schema && isPostgresLikeForExtensions(config?.db_type)) {
               children.push(buildExtensionManagementNode(connectionId, database));
@@ -7584,6 +7594,9 @@ export const useConnectionStore = defineStore("connection", () => {
       await loadPartitions(node.connectionId, node.database, node.tableName, node.schema, node.id, node.catalog);
     } else if (node.type === "group-table-subpartitions" && node.connectionId && hasTreeNodeDatabaseContext(node) && node.tableName) {
       await loadSubpartitions(node.connectionId, node.database, node.tableName, node.schema, node.id, node.catalog);
+    } else if (node.type === "group-function-kinds") {
+      if (!node.children?.length) setChildren(node, buildFunctionKindGroupNodes(node));
+      node.isExpanded = true;
     } else if (objectTypesForGroupNode(node.type)) {
       await loadObjectGroupChildren(node, options);
     } else if (node.type === "group-partitions") {

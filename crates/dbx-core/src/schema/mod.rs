@@ -3489,8 +3489,22 @@ fn object_info_matches_object_types(object: &db::ObjectInfo, object_types: Optio
     object_types.iter().any(|expected| normalize_object_info_object_type(expected) == object_type)
 }
 
+/// Whether the caller wants SQL Server functions separated by what they return.
+fn requests_split_function_kinds(object_types: Option<&[String]>) -> bool {
+    object_types.is_some_and(|types| {
+        types.iter().any(|object_type| {
+            object_type.eq_ignore_ascii_case(db::sqlserver::TABLE_VALUED_FUNCTION_OBJECT_TYPE)
+                || object_type.eq_ignore_ascii_case(db::sqlserver::SCALAR_FUNCTION_OBJECT_TYPE)
+        })
+    })
+}
+
 fn normalize_object_info_object_type(value: &str) -> String {
     let upper = value.to_ascii_uppercase().replace(' ', "_");
+    // `FUNCTION_TABLE_VALUED` names a function, not a table.
+    if upper.starts_with("FUNCTION_") {
+        return upper;
+    }
     if upper.contains("MATERIALIZED") && upper.contains("VIEW") {
         return "MATERIALIZED_VIEW".to_string();
     }
@@ -6575,6 +6589,35 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn filter_object_infos_separates_sqlserver_function_kinds_from_tables() {
+        let objects = vec![
+            test_object_info("orders", "TABLE"),
+            test_object_info("fn_split", "FUNCTION_TABLE_VALUED"),
+            test_object_info("fn_age", "FUNCTION_SCALAR"),
+        ];
+        let names = |object_type: &str| {
+            filter_object_infos(objects.clone(), None, None, None, Some(&[object_type.to_string()]), None)
+                .into_iter()
+                .map(|object| object.name)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(names("FUNCTION_TABLE_VALUED"), vec!["fn_split"]);
+        assert_eq!(names("FUNCTION_SCALAR"), vec!["fn_age"]);
+        assert_eq!(names("TABLE"), vec!["orders"]);
+    }
+
+    #[test]
+    fn split_function_kinds_are_used_only_when_requested() {
+        let requests = |object_type: &str| super::requests_split_function_kinds(Some(&[object_type.to_string()]));
+
+        assert!(requests("FUNCTION_TABLE_VALUED"));
+        assert!(requests("FUNCTION_SCALAR"));
+        assert!(!requests("FUNCTION"));
+        assert!(!super::requests_split_function_kinds(None));
+    }
+
+    #[test]
     fn filter_object_infos_pages_starrocks_materialized_views_independently() {
         let objects = vec![
             test_object_info("orders", "TABLE"),
@@ -9571,7 +9614,10 @@ async fn list_objects_once(
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) {
             let mut client = lock_sqlserver_metadata_client(&client).await?;
-            return db::sqlserver::list_objects(&mut client, schema).await.map(unpaged_object_list);
+            let split_function_kinds = requests_split_function_kinds(object_types);
+            return db::sqlserver::list_objects(&mut client, schema, split_function_kinds)
+                .await
+                .map(unpaged_object_list);
         }
         if let Some(agent_client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let is_oracle = db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Oracle);

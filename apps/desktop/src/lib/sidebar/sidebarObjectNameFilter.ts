@@ -1,6 +1,15 @@
 import type { TreeNode, TreeNodeType } from "@/types/database";
 
-const sidebarObjectNameFilterGroupTypes: ReadonlySet<TreeNodeType> = new Set(["group-tables", "group-views", "group-materialized-views", "group-procedures", "group-functions"]);
+const sidebarObjectNameFilterGroupTypes: ReadonlySet<TreeNodeType> = new Set(["group-tables", "group-views", "group-materialized-views", "group-procedures", "group-functions", "group-function-kinds"]);
+
+/**
+ * SQL Server separates functions into folders, but the name filter stays one
+ * setting for all functions, shared with the object browser and with filters
+ * saved before the folders existed.
+ */
+export function tableNameFilterNodeKind(nodeKind: string | null | undefined): string | null | undefined {
+  return nodeKind === "group-function-kinds" || nodeKind === "group-table-valued-functions" || nodeKind === "group-scalar-functions" ? "group-functions" : nodeKind;
+}
 
 type SidebarObjectNameFilterTarget = {
   type: TreeNodeType;

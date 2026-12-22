@@ -123,6 +123,8 @@ export interface ResolveNewQueryInitialSqlInput extends ResolveNewQueryTableInpu
   identifierQuote?: string;
   includeDatabaseName?: boolean;
   quoteIdentifiers?: boolean;
+  /** Identifier-folding dialect for the unquoted setting (connection compatibility mode, #17260). */
+  quoteFoldingDatabaseType?: DatabaseType;
   keywordCase?: SqlFormatterCase;
 }
 
@@ -192,9 +194,10 @@ export function buildSelectAllSql(
   includeDatabaseName = false,
   quoteIdentifiers = true,
   keywordCase?: SqlFormatterCase,
+  quoteFoldingDatabaseType?: DatabaseType,
 ): string {
   if (databaseType === "victoriametrics") return metricRangeQuery(table.tableName);
-  const ref = qualifiedTableName({ databaseType, driverProfile, identifierQuote, database: table.database, schema: table.schema, catalog: table.catalog, tableName: table.tableName, includeDatabaseName, quoteIdentifiers });
+  const ref = qualifiedTableName({ databaseType, driverProfile, identifierQuote, database: table.database, schema: table.schema, catalog: table.catalog, tableName: table.tableName, includeDatabaseName, quoteIdentifiers, quoteFoldingDatabaseType });
   const keywords = (sql: string) => (keywordCase === "lower" ? sql.toLowerCase() : sql);
   return `${keywords("SELECT * FROM")} ${ref}`;
 }
@@ -210,5 +213,5 @@ export function resolveNewQueryInitialSql(input: ResolveNewQueryInitialSqlInput)
   const table = resolveNewQueryTable(input);
   if (!table || table.connectionId !== input.targetConnectionId || table.database !== input.targetDatabase) return undefined;
 
-  return buildSelectAllSql(input.databaseType, table, input.identifierQuote, input.driverProfile, input.includeDatabaseName, input.quoteIdentifiers, input.keywordCase);
+  return buildSelectAllSql(input.databaseType, table, input.identifierQuote, input.driverProfile, input.includeDatabaseName, input.quoteIdentifiers, input.keywordCase, input.quoteFoldingDatabaseType);
 }

@@ -34,7 +34,7 @@ pub struct SqlEditorAnalysis {
 /// Analyzes one editor statement with a single reference-parser invocation.
 /// The original parser error remains available for the existing keyword-recovery fallback.
 pub fn analyze_sql_editor(sql: &str, dialect: Option<&str>) -> SqlEditorAnalysis {
-    analyze_statement(sql, normalize_dialect(dialect).id)
+    analyze_statement(sql, dialect)
 }
 
 /// Analyzes each statement independently so one parser failure cannot hide later
@@ -48,7 +48,7 @@ pub fn analyze_sql_syntax(sql: &str, dialect: Option<&str>) -> Vec<SqlSyntaxDiag
         if range.text.trim().is_empty() {
             continue;
         }
-        let analysis = analyze_statement(&range.text, normalized.id);
+        let analysis = analyze_statement(&range.text, dialect);
         for diagnostic in analysis.syntax {
             let diagnostic = offset_diagnostic(diagnostic, sql, range.start);
             if !diagnostics.contains(&diagnostic) {
@@ -59,8 +59,9 @@ pub fn analyze_sql_syntax(sql: &str, dialect: Option<&str>) -> Vec<SqlSyntaxDiag
     diagnostics
 }
 
-fn analyze_statement(sql: &str, dialect: &str) -> SqlEditorAnalysis {
-    let analysis = analyze_sql_references(sql, Some(dialect));
+fn analyze_statement(sql: &str, dialect: Option<&str>) -> SqlEditorAnalysis {
+    let analysis = analyze_sql_references(sql, dialect);
+    let dialect = normalize_dialect(dialect).id;
     let diagnostic = missing_expression_diagnostic(sql, dialect)
         .or_else(|| analysis.as_ref().err().map(|error| diagnostic_for_error(sql, dialect, error)));
     match analysis {
@@ -106,6 +107,8 @@ fn missing_expression_diagnostic(sql: &str, dialect: &str) -> Option<SqlSyntaxDi
 
 fn database_type_for_dialect(dialect: &str) -> DatabaseType {
     match dialect {
+        "oracle" => DatabaseType::Oracle,
+        "dameng" => DatabaseType::Dameng,
         "postgres" => DatabaseType::Postgres,
         "mysql" => DatabaseType::Mysql,
         "sqlite" => DatabaseType::Sqlite,
@@ -287,6 +290,67 @@ mod tests {
         assert_eq!(diagnostics[0].span.start_line, 1);
         assert_eq!(diagnostics[1].span.start_line, 2);
         assert!(diagnostics[1].span.start_column > 1);
+    }
+
+    #[test]
+    fn oracle_add_columns_keeps_diagnostics_for_later_errors() {
+        let sql = "ALTER TABLE t ADD (TYPE_SOURCE VARCHAR2 (1));\nSELECT * FROM t WHERE );";
+        for dialect in ["oracle", "dameng"] {
+            let diagnostics = analyze_sql_syntax(sql, Some(dialect));
+            assert_eq!(diagnostics.len(), 1, "{dialect}: {diagnostics:?}");
+            assert_eq!(diagnostics[0].span.start_line, 2);
+        }
+    }
+
+    #[test]
+    fn grouping_sets_with_grand_total() {
+        let sql = "select a.code from tmp.tmp_yp_kk a group by grouping sets((a.code), ())";
+        for dialect in ["sqlserver", "mssql", "doris", "starrocks"] {
+            let editor = analyze_sql_editor(sql, Some(dialect));
+            assert!(editor.syntax.is_empty(), "{dialect}: {:?}", editor.syntax);
+            assert_eq!(editor.references.unwrap().tables.len(), 1);
+            assert!(analyze_sql_syntax(sql, Some(dialect)).is_empty());
+            let broken = "SELECT a FROM t GROUP BY GROUPING SETS ((a), (";
+            assert!(!analyze_sql_syntax(broken, Some(dialect)).is_empty());
+        }
+        assert!(!analyze_sql_syntax(sql, Some("mysql")).is_empty());
+    }
+
+    #[test]
+    fn grouping_sets_preserve_native_dialect_syntax() {
+        let sql = "SELECT CONVERT(varchar(10), [a]) FROM db..t GROUP BY GROUPING /* note */ SETS (([a]), ()) OPTION (RECOMPILE)";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        assert!(analysis.columns.iter().any(|column| column.name == "a"));
+        for dialect in ["doris", "starrocks"] {
+            let sql = "SELECT `key` FROM `t` GROUP BY GROUPING /* note */ SETS ((`key`), ()) LIMIT 1, 2";
+            assert!(analyze_sql_syntax(sql, Some(dialect)).is_empty());
+        }
+        let invalid = "SELECT a FROM t GROUP BY GROUPING SETS ((a), ()) LIMIT 1, 2";
+        assert!(!analyze_sql_syntax(invalid, Some("sqlserver")).is_empty());
+    }
+
+    #[test]
+    fn grouping_operators_do_not_capture_bare_column_names() {
+        for dialect in ["sqlserver", "mssql", "doris", "starrocks"] {
+            let bare = "SELECT cube, COUNT(*) FROM t GROUP BY cube";
+            assert!(analyze_sql_syntax(bare, Some(dialect)).is_empty(), "{dialect}");
+            let mixed = "SELECT COUNT(*) FROM t GROUP BY cube, /* column */ rollup, GROUPING SETS ((a), ()), CUBE /* op */ (b), ROLLUP(c)";
+            let analysis = analyze_sql_references(mixed, Some(dialect)).unwrap();
+            let names: Vec<_> = analysis.columns.iter().map(|column| column.name.as_str()).collect();
+            assert_eq!(names, ["cube", "rollup", "a", "b", "c"], "{dialect}");
+            let broken = "SELECT COUNT(*) FROM t GROUP BY cube, ROLLUP(";
+            assert!(!analyze_sql_syntax(broken, Some(dialect)).is_empty(), "{dialect}");
+        }
+        let with_hint = "SELECT rollup FROM t GROUP BY rollup OPTION (RECOMPILE)";
+        assert!(analyze_sql_references(with_hint, Some("sqlserver")).is_ok());
+    }
+
+    #[test]
+    fn grouping_expressions_collect_all_column_references() {
+        let sql = "SELECT COUNT(*) FROM t GROUP BY GROUPING SETS ((a), ()), CUBE(b), ROLLUP(c)";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        let names: Vec<_> = analysis.columns.iter().map(|column| column.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c"]);
     }
 
     #[test]

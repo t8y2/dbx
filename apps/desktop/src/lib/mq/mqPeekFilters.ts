@@ -10,3 +10,9 @@ export function parseNonNegativeSafeInteger(text: string): number | null {
   }
   return value;
 }
+
+/** Trim a server-side peek keyword filter; returns undefined when blank so callers omit the option. */
+export function normalizePeekKeyword(text: string): string | undefined {
+  const trimmed = text.trim();
+  return trimmed === "" ? undefined : trimmed;
+}

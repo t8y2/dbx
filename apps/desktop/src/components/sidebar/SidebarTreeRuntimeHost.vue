@@ -638,6 +638,7 @@ const emit = defineEmits<{
   "open-dialog-controller": [controller: Record<string, any> | null];
   "open-install-extension": [node: TreeNode];
   "open-extension-details": [node: TreeNode];
+  "open-sqlserver-security-details": [node: TreeNode];
   "open-event-trigger-details": [node: TreeNode];
 }>();
 
@@ -999,6 +1000,8 @@ const groupTypes: Set<TreeNodeType> = new Set([
   "group-event-triggers",
   "group-tablespaces",
   "group-datafiles",
+  "sqlserver-security",
+  "sqlserver-security-group",
 ]);
 
 function isGroupLabel(node: TreeNode): boolean {
@@ -1398,7 +1401,7 @@ async function toggle(requestId = beginNavigationRequest()) {
       await connectionStore.loadDorisCatalogDatabases(node, treeLoadSearchOptions);
     } else if (node.type === "schema" && node.connectionId && hasTreeNodeDatabaseContext(node) && schemaNodeHasLoadableName(effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)), node.schema)) {
       await connectionStore.loadTables(node.connectionId, node.database, node.schema, treeLoadSearchOptions);
-    } else if (node.type === "oracle-db-links") {
+    } else if (node.type === "oracle-db-links" || node.type === "sqlserver-security" || node.type === "sqlserver-security-group") {
       await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await connectionStore.loadSqlServerLinkedServers(node.connectionId, treeLoadSearchOptions);
@@ -1504,6 +1507,8 @@ function runRowClickAction(clickDetail: number) {
     openObjectSourceDialog(false);
   } else if (action === "open-extension-details") {
     emit("open-extension-details", node);
+  } else if (action === "open-sqlserver-security-details") {
+    emit("open-sqlserver-security-details", node);
   } else if (action === "open-event-trigger-details") {
     emit("open-event-trigger-details", node);
   } else if (action === "open-saved-sql") {
@@ -2074,6 +2079,8 @@ function onDoubleClick(event: MouseEvent) {
     openObjectSourceDialog(false);
   } else if (action === "open-extension-details") {
     emit("open-extension-details", activeNode.value);
+  } else if (action === "open-sqlserver-security-details") {
+    emit("open-sqlserver-security-details", activeNode.value);
   } else if (action === "open-event-trigger-details") {
     emit("open-event-trigger-details", activeNode.value);
   } else if (action === "open-saved-sql") {
@@ -9014,6 +9021,12 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   // 8.5 Extension
   if (node.type === "extension") {
     items.push({ label: t("extension.viewDetails"), action: () => emit("open-extension-details", node), icon: Info });
+    items.push({ label: "", separator: true });
+    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    return true;
+  }
+  if (node.type === "sqlserver-security-item") {
+    items.push({ label: t("sqlServerSecurity.viewDetails"), action: () => emit("open-sqlserver-security-details", node), icon: Info });
     items.push({ label: "", separator: true });
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     return true;

@@ -22,6 +22,8 @@ define_registry![
     list_sqlserver_linked_server_catalogs,
     list_sqlserver_linked_server_schemas,
     list_sqlserver_linked_server_tables,
+    list_sqlserver_security_items,
+    get_sqlserver_security_detail,
     list_tables,
     list_table_children,
     get_table_comment,

@@ -9,5 +9,7 @@ pub use dbx_types::types;
 mod entra;
 mod entra_interactive;
 mod sqlserver;
+mod sqlserver_security;
 
 pub use sqlserver::*;
+pub use sqlserver_security::*;

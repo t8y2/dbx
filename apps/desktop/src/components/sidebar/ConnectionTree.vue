@@ -106,6 +106,7 @@ import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
 import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
+import SqlServerSecurityDetailsDialog from "@/components/objects/SqlServerSecurityDetailsDialog.vue";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -209,6 +210,8 @@ const sidebarInstallExtensionTarget = ref<TreeNode | null>(null);
 const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensionDialog> | null>(null);
 const sidebarExtensionDetailsTarget = ref<TreeNode | null>(null);
 const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetailsDialog> | null>(null);
+const sidebarSqlServerSecurityTarget = ref<TreeNode | null>(null);
+const sidebarSqlServerSecurityDialogRef = ref<InstanceType<typeof SqlServerSecurityDetailsDialog> | null>(null);
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
@@ -2662,6 +2665,12 @@ async function openSidebarExtensionDetails(node: TreeNode) {
   sidebarExtensionDetailsDialogRef.value?.show();
 }
 
+async function openSidebarSqlServerSecurityDetails(node: TreeNode) {
+  sidebarSqlServerSecurityTarget.value = createSidebarActionTarget(node);
+  await nextTick();
+  void sidebarSqlServerSecurityDialogRef.value?.show();
+}
+
 async function openSidebarEventTriggerDetails(node: TreeNode) {
   sidebarEventTriggerDetailsTarget.value = createSidebarActionTarget(node);
   await nextTick();
@@ -3531,6 +3540,7 @@ defineExpose({
       @open-dialog-controller="updateSidebarTreeItemDialogController"
       @open-install-extension="openSidebarInstallExtension"
       @open-extension-details="openSidebarExtensionDetails"
+      @open-sqlserver-security-details="openSidebarSqlServerSecurityDetails"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
@@ -3920,6 +3930,7 @@ defineExpose({
     <SidebarTreeItemDialogs v-if="sidebarTreeItemDialogController" :key="sidebarTreeItemDialogController.node?.id" :controller="sidebarTreeItemDialogController" @closed="sidebarTreeItemDialogController = null" />
     <SidebarTableVGroupDialog @created="focusCreatedTableVGroup" />
     <InstallExtensionDialog v-if="sidebarInstallExtensionTarget" ref="sidebarInstallExtensionDialogRef" :node="sidebarInstallExtensionTarget" @close="refreshSidebarActionTarget" @changed="refreshSidebarActionTarget" />
+    <SqlServerSecurityDetailsDialog v-if="sidebarSqlServerSecurityTarget" ref="sidebarSqlServerSecurityDialogRef" :node="sidebarSqlServerSecurityTarget" />
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">

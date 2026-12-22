@@ -139,6 +139,42 @@ pub async fn list_doris_catalog_databases(
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
 }
 
+#[derive(Deserialize)]
+pub struct SqlServerSecurityItemsQuery {
+    pub connection_id: String,
+    pub database: Option<String>,
+    pub kind: dbx_core::db::sqlserver::SqlServerSecurityKind,
+}
+
+#[derive(Deserialize)]
+pub struct SqlServerSecurityDetailQuery {
+    pub connection_id: String,
+    pub database: Option<String>,
+    pub kind: dbx_core::db::sqlserver::SqlServerSecurityKind,
+    pub name: String,
+}
+
+pub async fn list_sqlserver_security_items(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SqlServerSecurityItemsQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerSecurityListing>, AppError> {
+    dbx_core::schema::list_sqlserver_security_items_core(&state.app, &q.connection_id, q.database.as_deref(), q.kind)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
+pub async fn get_sqlserver_security_detail(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SqlServerSecurityDetailQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerSecurityDetail>, AppError> {
+    let database = q.database.as_deref();
+    dbx_core::schema::get_sqlserver_security_detail_core(&state.app, &q.connection_id, database, q.kind, &q.name)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
 pub async fn list_sqlserver_linked_servers(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
@@ -1364,6 +1400,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn sqlserver_security_queries_parse_what_the_frontend_sends() {
+        use dbx_core::db::sqlserver::SqlServerSecurityKind;
+        let items = |uri: &str| Query::<SqlServerSecurityItemsQuery>::try_from_uri(&uri.parse().unwrap());
+        let server = items("/x?connection_id=c&kind=server_roles").unwrap().0;
+        assert_eq!((server.kind, server.database), (SqlServerSecurityKind::ServerRoles, None));
+        assert!(items("/x?connection_id=c&kind=passwords").is_err());
+
+        let detail = Query::<SqlServerSecurityDetailQuery>::try_from_uri(
+            &"/x?connection_id=c&kind=users&name=DOM%5Ca%26b&database=app".parse().unwrap(),
+        )
+        .unwrap()
+        .0;
+        assert_eq!((detail.name.as_str(), detail.database.as_deref()), ("DOM\\a&b", Some("app")));
+    }
 
     #[test]
     fn metadata_cache_keys_match_table_invalidation_prefixes() {

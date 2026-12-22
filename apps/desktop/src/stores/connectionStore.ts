@@ -111,6 +111,7 @@ import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connec
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
+import { buildSqlServerSecurityFolder, buildSqlServerSecurityGroups, buildSqlServerSecurityItems, stripSqlServerSecurityNodes, supportsSqlServerSecurityTree } from "@/lib/database/sqlServerSecurity";
 import { collapseExpandedTreeNodes, collapseSubtreeDescendants } from "@/lib/sidebar/sidebarTreeCollapse";
 import { buildSidebarIndexedTableNodes, findNodePathByIdentity, nodeMatchesRegexScopeIdentity, type SidebarRegexScopeIdentity } from "@/lib/sidebar/sidebarSearchTree";
 import { createSidebarTableCommentUpdates, patchSidebarTableComments, patchSidebarTableCommentIndex, type SidebarTableCommentUpdate } from "@/lib/sidebar/sidebarTableCommentUpdates";
@@ -1578,6 +1579,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // AND append fresh ones on every useCachedChildren pass, duplicating the
     // 用户/角色 menus once per refresh cycle.
     return (
+      node.type === "sqlserver-security" ||
       node.type === "oracle-db-links" ||
       node.type === "user-admin" ||
       node.type === "xugu-user-admin" ||
@@ -2044,6 +2046,18 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
+  function buildSqlServerSecurityNode(connectionId: string, database: string | undefined, parent?: TreeNode): TreeNode | undefined {
+    if (!supportsSqlServerSecurityTree(getConfig(connectionId), useSettingsStore().editorSettings.sidebarObjectDisplay)) return undefined;
+    return buildSqlServerSecurityFolder(connectionId, database, parent?.children);
+  }
+
+  // Synthesized after every load; savePersistedTreeChildren strips it from the cache.
+  function withSqlServerDatabaseSecurityNode(parent: TreeNode, children: TreeNode[]): TreeNode[] {
+    if (parent.type !== "database" || !parent.connectionId || parent.database === undefined) return children;
+    const security = buildSqlServerSecurityNode(parent.connectionId, parent.database, parent);
+    return security ? [...children, security] : children;
+  }
+
   function buildOracleDatabaseLinksNode(connectionId: string, existingConnectionNode?: TreeNode): TreeNode | undefined {
     const config = getConfig(connectionId);
     if (!supportsOracleDatabaseLinks(effectiveDatabaseTypeForConnection(config))) return undefined;
@@ -2097,7 +2111,18 @@ export const useConnectionStore = defineStore("connection", () => {
     const damengRoleNode = buildDamengRoleNode(connectionId, existingConnectionNode);
     const damengJobAdminNode = buildDamengJobAdminNode(connectionId, existingConnectionNode);
     const xuguTablespacesNode = buildXuguTablespacesNode(connectionId, existingConnectionNode);
-    return [...nonUtilityChildren, buildOracleDatabaseLinksNode(connectionId, existingConnectionNode), buildDatabaseJobAdminNode(connectionId), userAdminNode, xuguUserAdminNode, damengUserNode, damengRoleNode, damengJobAdminNode, xuguTablespacesNode].filter(Boolean) as TreeNode[];
+    return [
+      ...nonUtilityChildren,
+      buildSqlServerSecurityNode(connectionId, undefined, existingConnectionNode),
+      buildOracleDatabaseLinksNode(connectionId, existingConnectionNode),
+      buildDatabaseJobAdminNode(connectionId),
+      userAdminNode,
+      xuguUserAdminNode,
+      damengUserNode,
+      damengRoleNode,
+      damengJobAdminNode,
+      xuguTablespacesNode,
+    ].filter(Boolean) as TreeNode[];
   }
 
   function withSavedSqlRoot(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
@@ -3087,7 +3112,7 @@ export const useConnectionStore = defineStore("connection", () => {
       return { hit: false, isStale: false };
     }
     const normalizedChildren = sortSidebarTreeChildrenForParent(targetNode, childrenWithLinkedServers, config?.db_type);
-    setChildren(targetNode, targetNode.type === "connection" && targetNode.connectionId ? withSavedSqlRoot(targetNode.connectionId, normalizedChildren, targetNode) : normalizedChildren);
+    setChildren(targetNode, targetNode.type === "connection" && targetNode.connectionId ? withSavedSqlRoot(targetNode.connectionId, normalizedChildren, targetNode) : withSqlServerDatabaseSecurityNode(targetNode, normalizedChildren));
     targetNode.isExpanded = true;
     logMetadataLoadTrace(metadataTraceLogger, trace, "cache-hit", {
       cacheStatus: decoded.isStale ? "stale" : "hit",
@@ -3210,7 +3235,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function savePersistedTreeChildren(cacheKey: string, children: TreeNode[], parent?: TreeNode) {
     if (parent && isPostgresTreeParent(parent) && activeTableNameFilterForScope({ ...parent, nodeKind: parent.type === "group-tables" ? parent.type : "simple-tables" })) return;
     // 分组是显示层投影，绝不写入元数据缓存——否则重启后会随缓存复现。
-    const cacheChildren = stripTableVGroupsFromChildren(children);
+    const cacheChildren = stripSqlServerSecurityNodes(stripTableVGroupsFromChildren(children));
     const payload = encodeSchemaTreeCache(stripTreeNodeExpansionState(stripDatabaseSavedSqlTreeNodes(cacheChildren)));
     if (!parent || !isReusableTreeParent(parent)) {
       await api.saveSchemaCache(cacheKey, payload).catch(() => undefined);
@@ -6028,10 +6053,32 @@ export const useConnectionStore = defineStore("connection", () => {
       if (isSidebarSearchQueryChanged(options)) return;
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
-      setChildren(targetNode, children);
+      setChildren(targetNode, withSqlServerDatabaseSecurityNode(targetNode, children));
       await savePersistedTreeChildren(cacheKey, children);
       const currentTargetNode = treeNodeLoadTarget(load);
       if (currentTargetNode) currentTargetNode.isExpanded = true;
+    } catch (e) {
+      recordMetadataLoadError(connectionId, e, load);
+      throw e;
+    } finally {
+      finishTreeNodeLoad(load);
+    }
+  }
+
+  async function loadSqlServerSecurity(node: TreeNode, options?: LoadTreeOptions) {
+    const { connectionId, database, sqlServerSecurityKind: kind } = node;
+    if (!connectionId) return;
+    let load = beginTreeNodeLoad(node);
+    try {
+      await ensureConnected(connectionId);
+      load = reclaimTreeNodeLoad(load, node);
+      if (useCachedChildren(node, options, load)) return;
+      const listing = kind ? await withMetadataLoadTimeout(connectionId, api.listSqlServerSecurityItems(connectionId, kind, database), "security") : null;
+      const targetNode = treeNodeLoadTarget(load);
+      if (!targetNode) return;
+      setChildren(targetNode, listing ? buildSqlServerSecurityItems(targetNode, listing) : buildSqlServerSecurityGroups(targetNode));
+      if (listing) targetNode.objectCount = listing.unavailable ? undefined : listing.items.length;
+      targetNode.isExpanded = true;
     } catch (e) {
       recordMetadataLoadError(connectionId, e, load);
       throw e;
@@ -7520,6 +7567,8 @@ export const useConnectionStore = defineStore("connection", () => {
       } else {
         await loadDatabases(node.connectionId, options);
       }
+    } else if (node.type === "sqlserver-security" || node.type === "sqlserver-security-group") {
+      await loadSqlServerSecurity(node, options);
     } else if (node.type === "oracle-db-links") {
       await loadOracleDatabaseLinks(node, options);
     } else if (node.type === "mongo-db" && node.connectionId && node.database) {

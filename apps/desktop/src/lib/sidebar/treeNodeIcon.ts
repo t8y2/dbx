@@ -1,5 +1,5 @@
 import type { Component } from "vue";
-import { Archive, Braces, Clock, Columns3, Database, Eye, FileCode, FolderClosed, FolderOpen, Gauge, Key, Link, Link2, ListTree, Network, Package, Plus, ScrollText, Server, ShieldCheck, Table, TableProperties, UsersRound, Zap } from "@lucide/vue";
+import { Archive, Braces, Clock, Columns3, Database, Eye, FileCode, FolderClosed, FolderOpen, Gauge, Info, Key, Link, Link2, ListTree, Network, Package, Plus, ScrollText, Server, ShieldCheck, Table, TableProperties, UsersRound, Zap } from "@lucide/vue";
 import type { ColumnInfo, TreeNode } from "@/types/database";
 
 export type TreeNodeIconInfo = {
@@ -21,6 +21,14 @@ export function getTreeNodeIconInfo(node: TreeNode): TreeNodeIconInfo | null {
       return { icon: FileCode, colorClass: "text-slate-500" };
     case "vector-database":
       return { icon: Database, colorClass: "text-cyan-500" };
+    case "sqlserver-security":
+      return { icon: ShieldCheck, colorClass: "text-primary" };
+    case "sqlserver-security-group":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-primary" };
+    case "sqlserver-security-item":
+      return { icon: node.sqlServerSecurityKind === "users" || node.sqlServerSecurityKind === "logins" ? UsersRound : node.sqlServerSecurityKind === "credentials" ? Key : ShieldCheck, colorClass: "text-muted-foreground" };
+    case "sqlserver-security-notice":
+      return { icon: Info, colorClass: "text-muted-foreground" };
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":

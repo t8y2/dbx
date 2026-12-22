@@ -113,6 +113,7 @@ import { ExternalSqlFileTooLargeError } from "@/lib/sql/sqlFileOpen";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { decodeMeilisearchDocumentPage, decodeMeilisearchSearchResult, type MeilisearchDocumentPage, type MeilisearchDocumentPageWire, type MeilisearchSearchResult, type MeilisearchSearchWireResult } from "@/lib/backend/meilisearchTransport";
 import type { XuguTablespaceInfo } from "@/types/database";
+import type { SqlServerSecurityDetail, SqlServerSecurityKind, SqlServerSecurityListing } from "@/types/sqlServerSecurity";
 import type { CreatedKey, EnqueuedTaskSummary, KeyCreateInput, KeyListItem, KeyPage, KeyUpdateInput, MeilisearchCreateIndexInput, MeilisearchSystemOverview, MeilisearchTask, TaskListInput, TaskPage, TaskSelector } from "@/types/meilisearchManagement";
 import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { SqlExportColumnSelection, SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
@@ -2036,6 +2037,14 @@ export async function listDorisCatalogs(connectionId: string): Promise<CatalogIn
 
 export async function listDorisCatalogDatabases(connectionId: string, catalog: string): Promise<DatabaseInfo[]> {
   return invoke("list_doris_catalog_databases", { connectionId, catalog });
+}
+
+export async function listSqlServerSecurityItems(connectionId: string, kind: SqlServerSecurityKind, database?: string): Promise<SqlServerSecurityListing> {
+  return invoke("list_sqlserver_security_items", { connectionId, database, kind });
+}
+
+export async function getSqlServerSecurityDetail(connectionId: string, kind: SqlServerSecurityKind, name: string, database?: string): Promise<SqlServerSecurityDetail> {
+  return invoke("get_sqlserver_security_detail", { connectionId, database, kind, name });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

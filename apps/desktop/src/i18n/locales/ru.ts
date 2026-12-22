@@ -13148,6 +13148,9 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Если отключено, при разворачивании подключения SQL Server перечисление связанных серверов пропускается, а загрузка выполняется при разворачивании группы «Связанные серверы».",
+    dataGridTypeColorSchemeLight: "Цветовая схема светлой темы",
+    dataGridTypeColorSchemeDark: "Цветовая схема тёмной темы",
+    dataGridTypeColorSchemeBuiltIn: "Встроенная цветовая схема",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

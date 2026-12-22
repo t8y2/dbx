@@ -11946,6 +11946,9 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Não adiciona automaticamente números de sequência nem sufixos com o nome da conexão; mantém o título original (sufixos personalizados definidos manualmente ainda serão exibidos).",
     sidebarPreloadSqlServerLinkedServers: "Pré-carregar servidores vinculados do SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Quando desativado, ao expandir uma conexão do SQL Server, a enumeração de servidores vinculados é ignorada; os servidores vinculados são carregados ao expandir o grupo "Servidores Vinculados".',
+    dataGridTypeColorSchemeLight: "Esquema de cores do tema claro",
+    dataGridTypeColorSchemeDark: "Esquema de cores do tema escuro",
+    dataGridTypeColorSchemeBuiltIn: "Esquema de cores integrado",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

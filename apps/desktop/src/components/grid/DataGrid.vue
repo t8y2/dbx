@@ -19119,6 +19119,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 ]"
                 @pointerenter="goToColumnSelectedIndex = index"
                 @click="scrollToColumn(column.index)"
+                @contextmenu="onContextMenu($event, [{ label: t('grid.copyColumnName'), action: () => void copyText(column.name), icon: Copy }])"
               >
                 <span class="min-w-0 truncate">{{ column.name }}</span>
                 <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ column.index + 1 }}</span>

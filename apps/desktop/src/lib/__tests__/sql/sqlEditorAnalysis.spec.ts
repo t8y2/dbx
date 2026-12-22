@@ -167,6 +167,28 @@ describe("background statement and diagnostic parity", () => {
     expect(actual.folds?.get(5)).toBeDefined();
   });
 
+  it.each([
+    ["postgres", "BEGIN"],
+    ["mysql", "START TRANSACTION"],
+  ] as const)("keeps upstream %s transaction folds independent of named region execution", (databaseType, begin) => {
+    const sql = [`${begin};`, "-- region Named", "SELECT 1;", "SELECT 2;", "-- endregion", "COMMIT;", "SELECT 3;"].join("\n");
+    const doc = Text.of(sql.split("\n"));
+    const request = { sql, databaseType, syntaxDialect: databaseType } as const;
+    const fast = analyzeSqlStatements({ ...request, includeFolds: false });
+    const full = analyzeSqlStatements({ ...request, includeFolds: true });
+    const transaction = { from: doc.line(1).to, to: doc.line(6).from };
+    expect(fast.folds?.get(1)).toEqual(transaction);
+    expect(full.folds?.get(1)).toEqual(transaction);
+    expect(full.codeBlocks).toHaveLength(1);
+    expect(fast.codeBlocks).toEqual(full.codeBlocks);
+    expect(fast.executableCodeBlockByHeaderFrom).toEqual(full.executableCodeBlockByHeaderFrom);
+    const block = full.codeBlocks[0]!;
+    expect(full.executableCodeBlockByHeaderFrom.get(block.headerFrom)).toEqual(block);
+    expect(full.folds?.get(block.startLine)).toEqual({ from: block.headerTo, to: block.footerTo });
+    expect(doc.sliceString(block.bodyFrom, block.bodyTo)).toBe("SELECT 1;\nSELECT 2;");
+    expect(full.executableCodeBlockByHeaderFrom.has(doc.line(1).from)).toBe(false);
+  });
+
   it("keeps editor-supplied region rules in the worker result", () => {
     const sql = ["/* outer /* inner */", "-- region Nested", "SELECT 1;", "-- endregion", "*/"].join("\n");
     const regionDialect = { regionNestedBlockComments: true };

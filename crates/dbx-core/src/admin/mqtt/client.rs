@@ -1149,6 +1149,13 @@ impl MqttClient {
         self.message_history_operation.lock().await
     }
 
+    /// Remove expired live messages so a later, longer history window cannot restore them.
+    pub async fn prune_messages_before(&self, cutoff_ms: u64) {
+        if cutoff_ms > 0 {
+            self.message_buffer.write().await.retain(|message| message.received_at_ms >= cutoff_ms);
+        }
+    }
+
     /// 清空消息缓冲区
     pub async fn clear_messages(&self) {
         self.message_buffer.write().await.clear();

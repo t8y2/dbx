@@ -13694,6 +13694,8 @@ export default withEnglishFallback({
     title: "ส่งออกฐานข้อมูล",
     options: "Options",
     includeStructure: "โครงสร้างตาราง (DDL)",
+    structureOnly: "เฉพาะโครงสร้าง",
+    structureOnlyHint: "ตารางที่เลือก “เฉพาะโครงสร้าง”: {count} ตาราง โปรดยกเลิกการเลือกก่อนปิดการส่งออกโครงสร้าง",
     includeCreateDatabase: "รวมการตั้งค่าฐานข้อมูล (CREATE DATABASE / USE)",
     dropTableIfExists: "เพิ่ม DROP TABLE IF EXISTS ก่อน DDL",
     dropTableIfExistsWithoutObjects: "หากฐานข้อมูลปลายทางมีวิวที่พึ่งพาตารางและไม่ได้รวมอยู่ในการส่งออก การกู้คืนจะหยุดและเก็บอ็อบเจ็กต์เดิมไว้",

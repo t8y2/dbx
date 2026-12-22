@@ -13337,6 +13337,8 @@ export default withEnglishFallback({
     title: "Экспорт базы данных",
     options: "Параметры",
     includeStructure: "Структура таблиц (DDL)",
+    structureOnly: "Только структура",
+    structureOnlyHint: "Таблиц с отметкой «Только структура»: {count}. Снимите эти отметки перед отключением экспорта структуры.",
     includeCreateDatabase: "Включить создание базы данных (CREATE DATABASE / USE)",
     dropTableIfExists: "Добавлять DROP TABLE IF EXISTS перед DDL",
     dropTableIfExistsWithoutObjects: "Если в целевой базе есть зависимое представление, не включённое в экспорт, восстановление остановится и сохранит существующие объекты.",

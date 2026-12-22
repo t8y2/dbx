@@ -1851,6 +1851,17 @@ function tryReadQuotedBracedPlaceholder(sql: string, start: number, quote: "'" |
   };
 }
 
+// DATE/TIMESTAMP literals attach their keyword to the quote (`date'2026-01-01'`,
+// `timestamp'...'`), unlike character-set introducers (`_utf8mb4'...'`) that the
+// prefix check keeps intact. Parameters inside them fill the literal as usual.
+function isDateTimeLiteralIntroducer(sql: string, quoteStart: number): boolean {
+  let wordStart = quoteStart;
+  while (wordStart > 0 && PARAMETER_NAME_CHAR_RE.test(sql[wordStart - 1] ?? "")) wordStart -= 1;
+  if (wordStart === quoteStart) return false;
+  const introducer = sql.slice(wordStart, quoteStart).toLowerCase();
+  return introducer === "date" || introducer === "time" || introducer === "timestamp" || introducer === "interval";
+}
+
 function tryReadQuotedSubstitutionPlaceholder(sql: string, start: number, databaseType?: DatabaseType): ParameterOccurrence | null {
   if (sql[start] !== "'") return null;
   if (hasSqlStringLiteralPrefix(sql, start)) return null;
@@ -1975,6 +1986,10 @@ function hasSqlStringLiteralPrefix(sql: string, quoteStart: number): boolean {
   if (quoteStart >= 2 && sql[quoteStart - 1] === "&" && (sql[quoteStart - 2] === "U" || sql[quoteStart - 2] === "u") && !PARAMETER_NAME_CHAR_RE.test(sql[quoteStart - 3] ?? "")) {
     return true;
   }
+
+  // DATE/TIME/TIMESTAMP/INTERVAL literals are keywords attached to the quote
+  // (`date'...'`), not introducers: parameters in them keep their quoted form.
+  if (isDateTimeLiteralIntroducer(sql, quoteStart)) return false;
 
   // SQL dialects attach word-like introducers directly to the quote. Reject the
   // whole category so typed replacement cannot leave invalid prefixes such as

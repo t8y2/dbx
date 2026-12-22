@@ -3231,3 +3231,42 @@ html.dbx-bg-active .cm-gutters.cm-gutters-scrolled-x {
 html.dark .dbx-panel {
   border-color: color-mix(in srgb, rgb(104 112 126) 40%, var(--background));
 }
+
+.table-info-columns {
+  container-type: inline-size;
+}
+
+/* Bound the name/comment cell so one long comment cannot push every type out of the drawer. */
+.table-info-columns .table-info-column-name {
+  min-width: 6rem;
+  max-width: 9rem;
+  max-width: clamp(6rem, 40cqw, 20rem);
+  overflow-wrap: anywhere;
+}
+
+.table-info-columns .table-info-column-label > span {
+  max-width: 100%;
+}
+
+@container (min-width: 32rem) {
+  .table-info-columns .table-info-column-label {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+  }
+
+  .table-info-columns .table-info-column-label:has(> .table-info-column-comment) > span {
+    max-width: 55%;
+  }
+
+  .table-info-columns .table-info-column-label > span > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .table-info-columns .table-info-column-comment {
+    min-width: 0;
+    margin-top: 0;
+  }
+}

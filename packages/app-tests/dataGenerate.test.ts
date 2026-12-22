@@ -439,11 +439,11 @@ test("generates TDengine stable rows with one child table identity and stable ta
       [2, 21, 100],
     ],
   );
-  assert.match(result.sql, /^INSERT INTO `sensor_data` \(`tbname`, `ts`, `temperature`, `device_id`\) VALUES\n/);
+  assert.match(result.sql, /^INSERT INTO `dbx_issue4512`\.`sensor_data` \(`tbname`, `ts`, `temperature`, `device_id`\) VALUES\n/);
   assert.equal(result.sql.match(/'dbx_gen_[a-z0-9]+_[a-z0-9]+'/g)?.length, 2);
 });
 
-test("keeps ordinary TDengine table generation unchanged", () => {
+test("qualifies ordinary TDengine tables without adding tbname", () => {
   const result = generateTableData(
     {
       tableName: "sensor_data_001",
@@ -466,6 +466,7 @@ test("keeps ordinary TDengine table generation unchanged", () => {
 
   assert.deepEqual(result.columns, ["ts"]);
   assert.deepEqual(result.rows, [[1]]);
+  assert.match(result.sql, /^INSERT INTO `dbx_issue4512`\.`sensor_data_001` \(`ts`\) VALUES/);
   assert.doesNotMatch(result.sql, /tbname/);
 });
 

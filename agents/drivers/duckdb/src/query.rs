@@ -1,5 +1,7 @@
 #![allow(clippy::items_after_test_module)]
 
+use std::net::Ipv4Addr;
+
 use chrono::{DateTime, Duration as ChronoDuration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, Offset, Utc};
 use chrono_tz::Tz;
 use duckdb::core::{LogicalTypeHandle, LogicalTypeId};
@@ -10,6 +12,9 @@ use crate::wire as db;
 
 const MAX_ROWS: usize = 10000;
 
+#[cfg(test)]
+#[path = "query_inet_tests.rs"]
+mod inet_tests;
 #[cfg(test)]
 #[path = "query_timezone_tests.rs"]
 mod timezone_tests;
@@ -441,10 +446,44 @@ pub fn duckdb_execute(con: &duckdb::Connection, sql: &str) -> Result<db::QueryRe
     duckdb_execute_with_max_rows(con, sql, None)
 }
 
+#[derive(Clone, Copy)]
+enum DuckDbColumnDecodeKind {
+    Default,
+    TimestampTz,
+    Inet,
+}
+
+fn duckdb_is_inet_logical_type(handle: &LogicalTypeHandle) -> bool {
+    // The inet extension models INET as STRUCT(ip_type UTINYINT, address HUGEINT, mask USMALLINT)
+    // with logical type alias "INET"; detect it by alias only so user STRUCTs keep their JSON shape.
+    handle.id() == LogicalTypeId::Struct
+        && handle.get_alias().is_some_and(|alias| alias.trim().eq_ignore_ascii_case("INET"))
+}
+
+fn duckdb_column_decode_kind(handle: &LogicalTypeHandle) -> DuckDbColumnDecodeKind {
+    if duckdb_is_inet_logical_type(handle) {
+        DuckDbColumnDecodeKind::Inet
+    } else if handle.id() == LogicalTypeId::TimestampTZ {
+        DuckDbColumnDecodeKind::TimestampTz
+    } else {
+        DuckDbColumnDecodeKind::Default
+    }
+}
+
+fn duckdb_column_type_name(handle: &LogicalTypeHandle) -> String {
+    // Only top-level INET columns are serialized as text; keep nested INET children rendered
+    // with their expanded STRUCT signature so the type label matches the value representation.
+    if duckdb_is_inet_logical_type(handle) {
+        "INET".to_string()
+    } else {
+        duckdb_logical_type_to_string(handle)
+    }
+}
+
 fn duckdb_value_to_json(
     row: &duckdb::Row<'_>,
     idx: usize,
-    timestamptz: bool,
+    decode_kind: DuckDbColumnDecodeKind,
     session_timezone: Option<DuckDbSessionTimezone>,
 ) -> serde_json::Value {
     let Ok(value_ref) = row.get_ref(idx) else {
@@ -476,10 +515,9 @@ fn duckdb_value_to_json(
             duckdb_time64_to_string(unit, value).map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)
         }
         ValueRef::Timestamp(unit, value) => {
-            let formatted = if timestamptz {
-                duckdb_timestamptz_to_string(unit, value, session_timezone)
-            } else {
-                duckdb_timestamp_to_string(unit, value)
+            let formatted = match decode_kind {
+                DuckDbColumnDecodeKind::TimestampTz => duckdb_timestamptz_to_string(unit, value, session_timezone),
+                _ => duckdb_timestamp_to_string(unit, value),
             };
             formatted.map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)
         }
@@ -493,14 +531,127 @@ fn duckdb_value_to_json(
         ValueRef::Interval { months, days, nanos } => {
             serde_json::Value::String(duckdb_interval_to_string(months, days, nanos))
         }
-        ValueRef::List(..)
-        | ValueRef::Array(..)
-        | ValueRef::Struct(..)
-        | ValueRef::Map(..)
-        | ValueRef::Enum(..)
-        | ValueRef::Union(..) => duckdb_owned_value_to_json(&value_ref.to_owned()),
+        ValueRef::Struct(..) => {
+            let owned = value_ref.to_owned();
+            if matches!(decode_kind, DuckDbColumnDecodeKind::Inet) {
+                if let Some(inet) = duckdb_inet_value_to_string(&owned) {
+                    return serde_json::Value::String(inet);
+                }
+            }
+            duckdb_owned_value_to_json(&owned)
+        }
+        ValueRef::List(..) | ValueRef::Array(..) | ValueRef::Map(..) | ValueRef::Enum(..) | ValueRef::Union(..) => {
+            duckdb_owned_value_to_json(&value_ref.to_owned())
+        }
         _ => duckdb_owned_value_to_json(&value_ref.to_owned()),
     }
+}
+
+fn duckdb_inet_value_to_string(value: &Value) -> Option<String> {
+    let Value::Struct(entries) = value else {
+        return None;
+    };
+    let mut ip_type = None;
+    let mut address = None;
+    let mut mask = None;
+    for (key, field) in entries.iter() {
+        match (key.as_str(), field) {
+            ("ip_type", Value::UTinyInt(value)) => ip_type = Some(*value),
+            ("address", Value::HugeInt(value)) => address = Some(*value),
+            ("mask", Value::USmallInt(value)) => mask = Some(*value),
+            _ => {}
+        }
+    }
+    format_duckdb_inet(ip_type?, address?, mask?)
+}
+
+fn format_duckdb_inet(ip_type: u8, address: i128, mask: u16) -> Option<String> {
+    match ip_type {
+        1 => {
+            if mask > 32 {
+                return None;
+            }
+            // IPv4 keeps the network-order u32 in the low bits and never flips the sign bit.
+            let addr = u32::try_from(address).ok()?;
+            let ip = Ipv4Addr::from(addr).to_string();
+            Some(if mask == 32 { ip } else { format!("{ip}/{mask}") })
+        }
+        2 => {
+            if mask > 128 {
+                return None;
+            }
+            // duckdb-inet stores IPv6 as a signed HUGEINT with the top bit flipped so
+            // signed ordering matches address ordering; flip it back before formatting.
+            let addr = (address as u128) ^ (1u128 << 127);
+            let ip = format_duckdb_ipv6(addr);
+            Some(if mask == 128 { ip } else { format!("{ip}/{mask}") })
+        }
+        _ => None,
+    }
+}
+
+/// Port of duckdb-inet `ipaddress_to_string_ipv6` so output matches DuckDB's own
+/// `CAST(inet AS VARCHAR)`. Rust's `Ipv6Addr` Display differs on the legacy
+/// IPv4-compatible (`::a.b.c.d`) and IPv4-translated (`::ffff:0:a.b.c.d`) forms.
+fn format_duckdb_ipv6(address: u128) -> String {
+    let mut quibbles = [0u16; 8];
+    for (index, quibble) in quibbles.iter_mut().enumerate() {
+        *quibble = ((address >> ((7 - index) * 16)) & 0xffff) as u16;
+    }
+
+    // Longest run of consecutive zero quibbles (at least two); ties keep the leftmost.
+    let mut zero_start = 8usize;
+    let mut zero_len = 0usize;
+    let mut run_start = 8usize;
+    for (index, &quibble) in quibbles.iter().enumerate() {
+        if quibble == 0 {
+            if run_start == 8 {
+                run_start = index;
+            }
+        } else if run_start != 8 {
+            let run_len = index - run_start;
+            if run_len > 1 && run_len > zero_len {
+                zero_start = run_start;
+                zero_len = run_len;
+            }
+            run_start = 8;
+        }
+    }
+    if run_start != 8 {
+        let run_len = 8 - run_start;
+        if run_len > 1 && run_len > zero_len {
+            zero_start = run_start;
+            zero_len = run_len;
+        }
+    }
+
+    let zero_end = zero_start + zero_len;
+    let mut out = String::new();
+    let mut index = 0;
+    while index < 8 {
+        if index > 0 {
+            out.push(':');
+        }
+        if index >= zero_start && index < zero_end {
+            if index == 0 {
+                out.push(':');
+            }
+            index = zero_end - 1;
+            if index == 7 {
+                out.push(':');
+            }
+        } else if (index == 6 && zero_start == 0 && zero_end == 6 && quibbles[7] != 1)
+            || (index == 6 && zero_start == 0 && zero_end == 5 && quibbles[5] == 0xffff)
+            || (index == 6 && zero_start == 0 && zero_end == 4 && quibbles[4] == 0xffff && quibbles[5] == 0)
+        {
+            out.push_str(&Ipv4Addr::from((address & 0xffff_ffff) as u32).to_string());
+            break;
+        } else {
+            out.push_str(&format!("{:x}", quibbles[index]));
+        }
+        index += 1;
+    }
+    out
 }
 
 fn duckdb_owned_value_to_json(value: &Value) -> serde_json::Value {
@@ -862,17 +1013,17 @@ pub fn duckdb_execute_with_max_rows(
             .map(|i| stmt_ref.column_name(i).map(|s| s.to_string()).unwrap_or_else(|_| "?".to_string()))
             .collect();
         let mut column_types = Vec::with_capacity(col_count);
-        let mut timestamptz_columns = Vec::with_capacity(col_count);
+        let mut column_decode_kinds = Vec::with_capacity(col_count);
         for i in 0..col_count {
             let logical_type = stmt_ref.column_logical_type(i);
-            timestamptz_columns.push(logical_type.id() == LogicalTypeId::TimestampTZ);
-            column_types.push(duckdb_logical_type_to_string(&logical_type));
+            column_decode_kinds.push(duckdb_column_decode_kind(&logical_type));
+            column_types.push(duckdb_column_type_name(&logical_type));
         }
 
         let mut result_rows = Vec::new();
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let vals: Vec<serde_json::Value> = (0..col_count)
-                .map(|i| duckdb_value_to_json(row, i, timestamptz_columns[i], session_timezone))
+                .map(|i| duckdb_value_to_json(row, i, column_decode_kinds[i], session_timezone))
                 .collect();
             result_rows.push(vals);
             if result_rows.len() > row_limit {

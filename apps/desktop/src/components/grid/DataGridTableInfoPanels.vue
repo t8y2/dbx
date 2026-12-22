@@ -21,7 +21,6 @@ interface DataGridTableInfoPanelsProps {
   overviewComment: string | null;
   overviewLoading: boolean;
   columns: ColumnInfo[];
-  inlineColumnComments?: boolean;
   columnsLoading: boolean;
   indexes: IndexInfo[];
   indexesLoading: boolean;
@@ -107,7 +106,7 @@ const overviewRows = computed(() => {
 </script>
 
 <template>
-  <div v-if="props.activeTab === 'columns'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-if="props.activeTab === 'columns'" class="table-info-columns flex-1 min-h-0 overflow-auto">
     <div v-if="props.columnsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -147,7 +146,7 @@ const overviewRows = computed(() => {
           class="border-b cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-800/30"
           role="button"
           tabindex="0"
-          :title="column.name"
+          :title="column.comment ? `${column.name}\n${column.comment}` : column.name"
           @click="emit('tableInfoColumnClick', column.name)"
           @keydown.enter.prevent="emit('scrollToTableInfoColumn', column.name)"
           @keydown.space.prevent="emit('scrollToTableInfoColumn', column.name)"
@@ -155,13 +154,13 @@ const overviewRows = computed(() => {
           <td class="px-3 py-2 text-muted-foreground w-8">
             {{ index + 1 }}
           </td>
-          <td class="cursor-text select-text px-3 py-2 font-medium">
-            <div :class="{ 'flex items-center gap-2': props.inlineColumnComments }">
-              <span class="inline-flex shrink-0 items-center gap-1.5">
-                <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-                {{ column.name }}
+          <td class="table-info-column-name cursor-text select-text px-3 py-2 font-medium">
+            <div class="table-info-column-label">
+              <span class="inline-flex items-center gap-1.5">
+                <KeyRound v-if="column.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
+                <span class="min-w-0">{{ column.name }}</span>
               </span>
-              <div v-if="column.comment" class="truncate text-[11px] text-muted-foreground" :class="props.inlineColumnComments ? 'min-w-0 max-w-36' : 'mt-0.5'" :title="props.inlineColumnComments ? column.comment : undefined">
+              <div v-if="column.comment" class="table-info-column-comment mt-0.5 truncate text-[11px] text-muted-foreground">
                 {{ column.comment }}
               </div>
             </div>
@@ -187,7 +186,7 @@ const overviewRows = computed(() => {
     </table>
   </div>
 
-  <div v-else-if="props.activeTab === 'indexes'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'indexes'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.indexesLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -223,7 +222,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'foreignKeys'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'foreignKeys'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.foreignKeysLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -244,7 +243,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'triggers'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'triggers'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.triggersLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -265,7 +264,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'constraints'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'constraints'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.constraintsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -292,7 +291,7 @@ const overviewRows = computed(() => {
       </div>
     </div>
   </div>
-  <div v-else-if="props.activeTab === 'info'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'info'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.overviewLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -310,38 +309,3 @@ const overviewRows = computed(() => {
   <TablePartitionsPanel v-else-if="props.activeTab === 'partitions'" :partitioning="props.partitioning" :loading="props.partitionsLoading" :error="props.partitionsError" :search-query="props.searchQuery" />
   <DorisLayoutPanel v-else-if="props.activeTab === 'layout'" :layout="props.layout" :loading="props.layoutLoading" :error="props.layoutError" :search-query="props.searchQuery" />
 </template>
-
-<style scoped>
-/* Unified scrollbar look for the Table Info panel tabs (matches structure editor). */
-.table-info-scroller::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-.table-info-scroller::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.table-info-scroller::-webkit-scrollbar-thumb {
-  background: rgba(82, 82, 82, 0.3);
-  background: color-mix(in oklab, var(--foreground) 30%, transparent);
-  border: 3px solid transparent;
-  background-clip: padding-box;
-  border-radius: 999px;
-}
-
-.table-info-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(82, 82, 82, 0.48);
-  background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
-  background-clip: padding-box;
-}
-
-html.dbx-legacy-webview.dark .table-info-scroller::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.3);
-}
-
-html.dbx-legacy-webview.dark .table-info-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(212, 212, 216, 0.48);
-}
-</style>

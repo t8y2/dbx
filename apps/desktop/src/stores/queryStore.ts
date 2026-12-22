@@ -10679,7 +10679,7 @@ export const useQueryStore = defineStore("query", () => {
     const fingerprint = originalConfig ? connectionConfigFingerprint(originalConfig) : undefined;
     const settings = { ...useSettingsStore().editorSettings };
     const baseSql = queryResultBaseSql(tab);
-    const resultStatementIndex = sourceResult.statement_index;
+    const resultStatementIndex = sourceResult.statement_index ?? 0;
     const batchSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
     const sourceStatement = sourceResult.sourceStatement;
     const truncated = sourceResult.truncated;
@@ -10708,11 +10708,17 @@ export const useQueryStore = defineStore("query", () => {
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);
       const executableSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(sql) : sql;
       const queryBaseSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(baseSql) : baseSql;
-      // The export runs on its own session, so replay earlier statements of the batch: PostgreSQL
-      // temp tables, MySQL user variables (#13111). The backend keeps only side-effect-free ones.
-      const replaysBatchSetup = effectiveDbType === "postgres" || effectiveDbType === "mysql";
-      const batchStatements = replaysBatchSetup && truncated === true && Number.isInteger(resultStatementIndex) && resultStatementIndex! > 0 ? splitSqlStatementRanges(batchSql, effectiveDbType) : [];
-      const setupSql = batchStatements[resultStatementIndex!]?.sql === sourceStatement ? batchStatements.slice(0, resultStatementIndex).map((statement) => statement.sql) : undefined;
+      // SQL pagination can return a full page without setting driver truncation.
+      // If MySQL exports on a separate session, the backend still needs the
+      // original batch prefix to recover literal user-variable assignments.
+      const replaysBatchSetup = effectiveDbType === "mysql" || (effectiveDbType === "postgres" && truncated === true);
+      let setupSql: string[] | undefined;
+      if (replaysBatchSetup && Number.isInteger(resultStatementIndex) && resultStatementIndex > 0) {
+        const batchStatements = splitSqlStatementRanges(batchSql, effectiveDbType);
+        if (batchStatements[resultStatementIndex]?.sql === sourceStatement) {
+          setupSql = batchStatements.slice(0, resultStatementIndex).map((statement) => statement.sql);
+        }
+      }
       const rowLimit = settings.exportRowLimitEnabled ? settings.exportRowLimit : null;
       const totalRows = typeof sourceTotalRows === "number" ? (rowLimit === null ? sourceTotalRows : Math.min(sourceTotalRows, rowLimit)) : null;
       const clientSessionId = `${exportClientSessionPrefix}:${options.exportId}`;

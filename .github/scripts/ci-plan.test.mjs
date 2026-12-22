@@ -90,7 +90,7 @@ test("foundation changes select transitive consumers and standalone DuckDB", () 
   for (const name of ["dbx-types", "dbx-sql", "dbx-drivers", "dbx-core", "dbx-web", "dbx-cli", "dbx-mcp", "dbx"]) {
     assert.ok(result.affected_packages.includes(name), name);
   }
-  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }]);
+  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }, { driver: "duckdb-2" }]);
   assert.equal(result.duckdb_changed, true);
   assert.equal(result.duckdb_windows, false);
   assert.equal(result.rust_groups_known, true);
@@ -109,6 +109,14 @@ test("Win7 candidate follows the desktop package dependency graph", () => {
   assert.equal(plan(["crates/dbx-core/src/query/mod.rs"]).windows_win7_candidate, true);
   assert.equal(plan(["crates/dbx-drivers/src/lib.rs"]).windows_win7_candidate, true);
   assert.equal(plan(["crates/dbx-cli/src/main.rs"]).windows_win7_candidate, false);
+});
+
+test("CMD installer changes exercise Windows without the Win7 bundle", () => {
+  for (const file of ["docs/public/install-mcp.cmd", ".github/scripts/install-mcp-cmd.test.mjs"]) {
+    const result = plan([file]);
+    assert.equal(result.windows_standard, true, file);
+    assert.equal(result.windows_win7_bundle, false, file);
+  }
 });
 
 test("ordinary desktop Rust changes keep Windows compilation without full Win7 packaging", () => {
@@ -370,7 +378,7 @@ test("Rust groups cover the actual workspace metadata, including extracted Tauri
   assert.equal(result.rust_groups_known, true);
   assert.equal(result.rust_full, false);
   assert.deepEqual(groups(result), ["application"]);
-  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }]);
+  assert.deepEqual(result.agent_rust.include, [{ driver: "duckdb" }, { driver: "duckdb-2" }]);
   assert.equal(result.agent_java, false);
   assert.equal(result.agent_go.include.length, 0);
   assert.equal(result.agent_integration.include.length, 0);

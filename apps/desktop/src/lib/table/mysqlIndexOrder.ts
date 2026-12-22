@@ -1,5 +1,5 @@
 import type { ConnectionConfig, IndexInfo } from "@/types/database";
-import type { EditableStructureIndex, MysqlIndexDirection, MysqlOrderContext } from "./tableStructureEditorSql";
+import type { EditableStructureIndex, MysqlIndexDirection, MysqlOrderContext, TableStructureChangeSql } from "./tableStructureEditorSql";
 import { supportsMysqlTableEngine } from "./mysqlTableEngine";
 
 export function formatIndexKeys(columns: string[], directions?: readonly string[] | null): string {
@@ -32,6 +32,20 @@ export function mysqlDraftDirections(index: EditableStructureIndex): MysqlIndexD
   const original = index.original;
   if (original.columns.length !== index.columns.length || index.columns.some((c, i) => c !== original.columns[i])) return undefined;
   return originalMysqlDirections(original);
+}
+
+export function mysqlIndexForSql(index: EditableStructureIndex, needsOrder: boolean, context?: MysqlOrderContext): EditableStructureIndex {
+  // Never trust a context from a persisted draft. Engine and connection may have changed.
+  if (needsOrder) return { ...index, keyDirections: mysqlDraftDirections(index), mysqlOrderContext: context };
+  if (!index.keyDirections && !index.mysqlOrderContext) return index;
+  const { keyDirections: _order, mysqlOrderContext: _context, ...plain } = index;
+  return plain;
+}
+
+export function assertMysqlOrderPreview(result: TableStructureChangeSql, unavailable: string) {
+  if (result.warnings.length) throw new Error(result.warnings.join("\n"));
+  // A previous SQL provider silently deserializes away the new fields.
+  if (result.mysqlIndexOrderContract !== 1) throw new Error(unavailable);
 }
 
 export function mysqlOrderChanged(index: EditableStructureIndex): boolean {

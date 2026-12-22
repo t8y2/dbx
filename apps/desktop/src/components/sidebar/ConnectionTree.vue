@@ -85,7 +85,7 @@ import {
   type ActiveTabSidebarTarget,
   type SidebarNodeScrollAlign,
 } from "@/lib/sidebar/sidebarActiveTabTarget";
-import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
+import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorTableCandidate, resolveConnectionRootLocateSchema, resolveLoadedLocateTarget, sidebarLocateSchema, type QueryCursorTableCandidate } from "@/lib/sql/queryCursorTableTarget";
 import { createFlatTreeIndex, flatTreeRowsChanged, getSidebarTreeRowHeight, SIDEBAR_TREE_PRERENDER_COUNT, SIDEBAR_TREE_SCROLL_BUFFER, SIDEBAR_TREE_VIRTUALIZE_HYSTERESIS, SIDEBAR_TREE_VIRTUALIZE_THRESHOLD, flattenTree, shouldVirtualizeFlatTree, type FlatTreeNode } from "@/composables/useFlatTree";
 import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
@@ -168,7 +168,7 @@ const regexMode = ref(false);
 const searchMatchMode = computed(() => settingsStore.editorSettings.sidebarSearchMatchMode);
 store.sidebarSearchQuery = "";
 const showConnectedConnectionsOnly = ref(false);
-const pinnedObjectsOpen = ref(true);
+const pinnedObjectsOpen = ref(false);
 const openingPinnedObjectKey = ref<string | null>(null);
 const { openData: openPinnedTableData } = useSidebarDataOpenRuntime();
 const pinnedSidebarItems = computed(() =>
@@ -1979,7 +1979,7 @@ async function flashSidebarNode(nodeId: string) {
   highlightedNodeId.value = nodeId;
   highlightTimer = window.setTimeout(() => {
     if (highlightedNodeId.value === nodeId) highlightedNodeId.value = null;
-  }, 1800);
+  }, 2200);
 }
 
 function topOcclusionHeightForSidebarNode(nodeId: string): number {
@@ -2164,9 +2164,13 @@ async function locateTabInSidebarTarget(tab: QueryTab | undefined | null, align:
   const tabTableCandidate = locatesSavedSql || cursorCandidate ? null : tableLocateCandidateFromTarget(tabTarget, config);
   let locateTableCandidate = cursorCandidate ?? tabTableCandidate;
   let fallbackTarget = locatesSavedSql ? tabTarget : (queryContextTargetFromCandidate(tab, locateTableCandidate ?? rawCursorCandidate) ?? tabTarget);
-  if (fallbackTarget?.type === "query-context" && connectionUsesConnectionRootSchemaMode(config)) {
-    const schema = resolveConnectionRootLocateSchema(store.treeNodes, connId, fallbackTarget.schema || fallbackTarget.database, config);
-    fallbackTarget = { ...fallbackTarget, database: schema, schema };
+  if (fallbackTarget?.type === "query-context") {
+    if (connectionUsesConnectionRootSchemaMode(config)) {
+      const schema = resolveConnectionRootLocateSchema(store.treeNodes, connId, fallbackTarget.schema || fallbackTarget.database, config);
+      fallbackTarget = { ...fallbackTarget, database: schema, schema };
+    } else {
+      fallbackTarget = { ...fallbackTarget, schema: sidebarLocateSchema(config, fallbackTarget.database, fallbackTarget.schema) };
+    }
   }
   let initialTarget = locateTableCandidate ? tableTargetFromCandidate(locateTableCandidate) : fallbackTarget;
   if (!initialTarget) return;
@@ -2905,14 +2909,14 @@ function clearSidebarTableNameFilters() {
 
 function openSidebarProcedureSql(sql: string) {
   const target = sidebarProcedureTarget.value;
-  if (!target?.connectionId || !target.database || !sql) return;
+  if (!target?.connectionId || !hasTreeNodeDatabaseContext(target) || !sql) return;
   const tabId = queryStore.createTab(target.connectionId, target.database, `Execute - ${target.label}`, "query", target.schema, undefined, target.catalog);
   queryStore.updateSql(tabId, sql);
 }
 
 async function executeSidebarProcedureSql(sql: string) {
   const target = sidebarProcedureTarget.value;
-  if (!target?.connectionId || !target.database || !sql) return;
+  if (!target?.connectionId || !hasTreeNodeDatabaseContext(target) || !sql) return;
   const tabId = queryStore.createTab(target.connectionId, target.database, `Execute - ${target.label}`, "query", target.schema, undefined, target.catalog);
   queryStore.updateSql(tabId, sql);
   await queryStore.executeTabSql(tabId, sql);
@@ -3540,7 +3544,7 @@ defineExpose({
             autocapitalize="off"
             autocorrect="off"
             spellcheck="false"
-            class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring"
+            class="w-full h-6 pl-7 pr-[4.75rem] text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
             :class="regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
             :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
             :placeholder="t('grid.search')"
@@ -3589,7 +3593,7 @@ defineExpose({
         <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
       </div>
     </div>
-    <section v-if="pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
+    <section v-if="settingsStore.editorSettings.sidebarShowPinnedObjects !== false && pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
       <button type="button" class="flex w-full items-center gap-1.5 px-2 py-1 font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground" :aria-expanded="pinnedObjectsOpen" @click="pinnedObjectsOpen = !pinnedObjectsOpen">
         <ChevronRight class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-90': pinnedObjectsOpen }" aria-hidden="true" />
         <Pin class="size-3.5 shrink-0" aria-hidden="true" />
@@ -3840,7 +3844,7 @@ defineExpose({
     />
 
     <SidebarProcedureExecutionDialog
-      v-if="sidebarProcedureTarget?.connectionId && sidebarProcedureTarget.database"
+      v-if="sidebarProcedureTarget?.connectionId && hasTreeNodeDatabaseContext(sidebarProcedureTarget)"
       v-model:open="sidebarProcedureOpen"
       :connection-id="sidebarProcedureTarget.connectionId"
       :database="sidebarProcedureTarget.database"

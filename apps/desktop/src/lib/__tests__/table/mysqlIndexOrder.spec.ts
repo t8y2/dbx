@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig, IndexInfo } from "@/types/database";
 import { createIndexDrafts } from "@/lib/table/tableStructureEditorState";
-import { formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlOrderContext, mysqlOrderEditable, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import { assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
 
 const mysql: ConnectionConfig = { id: "test", name: "mysql", db_type: "mysql", host: "localhost", port: 3306, username: "", password: "", database_info: { productVersion: "8.4.6", serverComment: "MySQL Community Server - GPL" } };
 const context = mysqlOrderContext(mysql, "InnoDB");
@@ -52,6 +52,33 @@ describe("MySQL index order", () => {
     legacy.columns.reverse();
     expect(mysqlDraftDirections(legacy)).toBeUndefined();
     expect(mysqlIndexBaselineChanged(mixed, { ...mixed, key_directions: ["ASC", "ASC"] })).toBe(true);
+  });
+
+  it("tracks direction-only changes and restores the original order after moving or reselecting a key", () => {
+    const draft = createIndexDrafts([mixed], true)[0]!;
+    draft.keyDirections![1] = "ASC";
+    expect(mysqlOrderChanged(draft)).toBe(true);
+    expect(mysqlIndexForSql(draft, true, context)).toMatchObject({ keyDirections: ["ASC", "ASC"], original: { key_directions: ["ASC", "DESC"] } });
+    draft.keyDirections![1] = "DESC";
+    expect(mysqlOrderChanged(draft)).toBe(false);
+    updateMysqlIndexKeys(draft, ["score", "tenant_id"]);
+    expect(formatIndexKeys(draft.columns, draft.keyDirections)).toBe("score DESC, tenant_id");
+    updateMysqlIndexKeys(draft, ["tenant_id"]);
+    updateMysqlIndexKeys(draft, ["tenant_id", "score"]);
+    expect(mysqlOrderChanged(draft)).toBe(false);
+    expect(mixed.key_directions).toEqual(["ASC", "DESC"]);
+  });
+
+  it("keeps DESC for comment-only changes and rejects a preview from an older SQL provider", () => {
+    const draft = createIndexDrafts([mixed])[0]!;
+    draft.comment = "probe";
+    const request = mysqlIndexForSql(draft, true, context);
+    expect(request).toMatchObject({ comment: "probe", keyDirections: ["ASC", "DESC"], mysqlOrderContext: { engine: "InnoDB", version: "8.4.6" } });
+    expect(mysqlIndexForSql(request, false, context)).not.toHaveProperty("mysqlOrderContext");
+    const legacy = { statements: ["ALTER TABLE users DROP INDEX ix_mix;"], warnings: [] };
+    expect(() => assertMysqlOrderPreview(legacy, "unavailable")).toThrow("unavailable");
+    expect(() => assertMysqlOrderPreview({ statements: [], warnings: ["incomplete"], mysqlIndexOrderContract: 1 }, "unavailable")).toThrow("incomplete");
+    expect(() => assertMysqlOrderPreview({ statements: [], warnings: [], mysqlIndexOrderContract: 1 }, "unavailable")).not.toThrow();
   });
 
   it("retains the last explicit order on reselection and defaults new keys to ASC", () => {

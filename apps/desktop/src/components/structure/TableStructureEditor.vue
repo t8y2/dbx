@@ -15,6 +15,7 @@ import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/data
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
+import StructureCellPopup from "./StructureCellPopup.vue";
 import StructureColumnFilterPopover from "./StructureColumnFilterPopover.vue";
 import StructureIndexColumnPicker from "./StructureIndexColumnPicker.vue";
 import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
@@ -80,7 +81,7 @@ import {
   UserRound,
   X,
 } from "@lucide/vue";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -160,7 +161,7 @@ import {
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
-import { formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, originalMysqlDirections, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import { assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, originalMysqlDirections, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
 import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
@@ -185,7 +186,7 @@ import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, quoteFoldingDatabaseTypeForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type {
@@ -282,6 +283,7 @@ const historyStore = useHistoryStore();
 const settingsStore = useSettingsStore();
 const { toast } = useToast();
 const rootRef = ref<HTMLElement>();
+const embeddedShell = typeof window !== "undefined" && !!(window as Window & { __DBX_EMBEDDED_SHELL__?: boolean }).__DBX_EMBEDDED_SHELL__;
 const useColumnVirtualFlowMode = isTauriRuntime() && isMacOS();
 type StructureScrollerRef =
   | HTMLElement
@@ -446,6 +448,7 @@ function formatStructureDdl(ddl: string): Promise<string> {
     ddl,
     {
       dialect: sqlFormatDialectForDbType(databaseType.value),
+      quoteFoldingDialect: ddlQuoteFoldingDialect.value,
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
@@ -617,7 +620,7 @@ function applyDdlGenerationPreferences(sql: string, dialect: SqlFormatDialect): 
   // Kingbase can resolve an unqualified DDL target to a system table with the same name.
   const targetSql = databaseType.value === "kingbase" ? sql : applyDdlDatabaseQualifier(sql, dialect, databaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
   if (settingsStore.editorSettings.generateSqlQuoteIdentifiers) return targetSql;
-  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
+  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { databaseType: databaseType.value, preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
 }
 
 type StructureDdlRequest = {
@@ -1474,8 +1477,10 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
-const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = 320;
-const STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS = 24;
+// WebKitGTK pays for every mounted control, including off-screen rows. Let
+// the scroller measure tall viewports instead of always constructing 24 rows.
+const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = embeddedShell ? 144 : 320;
+const STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS = embeddedShell ? 12 : 24;
 const STRUCTURE_COLUMN_SCROLL_INTERACTION_DELAY_MS = 120;
 const STRUCTURE_SCROLL_DRAFT_SYNC_DELAY_MS = 180;
 const STRUCTURE_COLUMN_WIDTH_COUNT = 12;
@@ -1896,6 +1901,9 @@ function onIndexColResize(e: MouseEvent, col: number) {
 
 const connection = computed(() => (props.connectionId ? store.getConfig(props.connectionId) : undefined));
 const databaseType = computed(() => tableStructureDatabaseTypeForConnection(connection.value));
+// Kingbase compatibility modes fold identifiers like their mode dialect;
+// generated/displayed DDL quote stripping must follow that folding (#17260).
+const ddlQuoteFoldingDialect = computed(() => sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(connection.value) ?? databaseType.value));
 const postgresForeignTable = ref(emptyPostgresForeignTableDraft());
 const canCreateForeignTable = computed(() => !props.tableName && supportsPostgresForeignTableCreation(connection.value));
 const isCreatingForeignTable = computed(() => canCreateForeignTable.value && postgresForeignTable.value.enabled);
@@ -2951,13 +2959,6 @@ function needsMysqlOrder(index: EditableStructureIndex): boolean {
   return mysqlOrderEditable(index, mysqlIndexContext.value);
 }
 
-function indexForSql(index: EditableStructureIndex): EditableStructureIndex {
-  // Never trust a context from a persisted draft. Engine and connection may have changed.
-  if (needsMysqlOrder(index)) return { ...index, keyDirections: mysqlDraftDirections(index), mysqlOrderContext: mysqlIndexContext.value };
-  if (!index.keyDirections && !index.mysqlOrderContext) return index;
-  const { keyDirections: _order, mysqlOrderContext: _context, ...plain } = index;
-  return plain;
-}
 const hasPersistedMysqlAutoIncrementColumn = computed(() => columns.value.some((column) => !column.markedForDrop && (column.original?.extra ?? "").toLowerCase().includes("auto_increment")));
 function isMysqlAutoIncrementCounterColumn(column: EditableStructureColumn): boolean {
   return canEditMysqlAutoIncrement.value && !column.markedForDrop && column.extra.autoIncrement === true;
@@ -3849,7 +3850,7 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
       }
       return normalized;
     }),
-    indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value).map(indexForSql),
+    indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value).map((index) => mysqlIndexForSql(index, needsMysqlOrder(index), mysqlIndexContext.value)),
     foreignKeys: foreignKeys.value,
     triggers: triggers.value.map((trigger) => {
       const metadata = exactOracleTriggerMetadata(trigger.original);
@@ -4222,18 +4223,14 @@ async function refreshSqlPreview() {
       partitionResultPromise,
     ]);
     if (requestId !== sqlPreviewRequestId) return;
-    if (options.indexes.some((index) => index.mysqlOrderContext)) {
-      if (result.warnings.length) throw new Error(result.warnings.join("\n"));
-      // A previous SQL provider silently deserializes away the new fields.
-      if (!("mysqlIndexOrderContract" in result) || result.mysqlIndexOrderContract !== 1) throw new Error(t("structureEditor.indexOrderUnavailable"));
-    }
+    if (options.indexes.some((index) => index.mysqlOrderContext)) assertMysqlOrderPreview(result, t("structureEditor.indexOrderUnavailable"));
     const statements = [...result.statements, ...ownerResult.statements, ...(mysqlAutoIncrementStatement ? [mysqlAutoIncrementStatement] : []), ...partitionResult.statements];
     // SQLite type-change apply regenerates this revision-checked plan, so its preview must stay byte-for-byte aligned.
     const triggerOperations = "triggerOperations" in result ? result.triggerOperations : undefined;
     const exactChanges = options.triggers?.some((trigger) => trigger.oracleExact && triggerChanged(trigger));
     if (exactChanges && !result.warnings.length && !("oracleTriggerContract" in result && result.oracleTriggerContract === 1) && !triggerOperations?.length) throw new Error("Update the trigger SQL provider and regenerate the table preview; exact trigger operations are missing");
     const exactStatement = (index: number) => triggerOperations?.some((operation) => index >= operation.statementIndex && index < operation.statementIndex + operation.statementCount);
-    const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, sqlFormatDialectForDbType(databaseType.value))));
+    const actualStatements = hasSqliteTypeChange.value ? statements : statements.map((statement, index) => (exactStatement(index) ? statement : applyDdlGenerationPreferences(statement, ddlQuoteFoldingDialect.value)));
     if (triggerOperations?.length && !result.warnings.length) {
       const plan = await prepareOracleTriggerStructurePlan({
         target: {
@@ -9826,6 +9823,7 @@ watch(
                           <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
                             <SearchableSelect
                               v-if="!isColumnTypeDisabled(column)"
+                              :defer-popup="embeddedShell"
                               :model-value="dataTypeBaseInputValue(databaseType, column.dataType)"
                               :options="dataTypeOptions"
                               :placeholder="t('structureEditor.typePlaceholder')"
@@ -9938,29 +9936,29 @@ watch(
                           <td v-if="columnEditorControls.defaultValue" :class="[structureCellClass, 'structure-column-default-value', structureDefaultValueToneClass(column.defaultValue, column.dataType), structureColumnSelectionClass('defaultValue')]" :title="column.defaultValue || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.defaultValue" :class="[structureControlClass, 'flex-1']" :disabled="isColumnDefaultDisabled(column)" />
-                              <DropdownMenu>
-                                <DropdownMenuTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
+                              <StructureCellPopup :defer="embeddedShell" menu>
+                                <template #trigger="{ attrs }">
+                                  <Button v-bind="attrs" variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
                                     <ChevronDown :class="structureIconClass" />
                                   </Button>
-                                </DropdownMenuTrigger>
+                                </template>
                                 <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureDensityStyle">
                                   <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" @click="column.defaultValue = preset.value">
                                     <code :class="['structure-data-type-option block truncate [font-family:inherit] text-[length:var(--structure-font-size)]', structureDefaultValueToneClass(preset.value, preset.dataType)]">{{ preset.label }}</code>
                                   </DropdownMenuItem>
                                 </DropdownMenuContent>
-                              </DropdownMenu>
+                              </StructureCellPopup>
                             </div>
                           </td>
                           <td v-if="columnEditorControls.comment" :class="[structureCellClass, structureColumnSelectionClass('comment')]" :title="column.comment || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.comment" :class="[structureControlClass, 'flex-1', columnSearchFieldClass(column, column.comment)]" :disabled="isColumnCommentDisabled(column)" />
-                              <Popover>
-                                <PopoverTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
+                              <StructureCellPopup :defer="embeddedShell">
+                                <template #trigger="{ attrs }">
+                                  <Button v-bind="attrs" variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
                                     <Maximize2 :class="structureIconClass" />
                                   </Button>
-                                </PopoverTrigger>
+                                </template>
                                 <PopoverContent align="end" class="w-[420px] p-2.5">
                                   <div class="mb-2 flex items-center justify-between gap-2">
                                     <span class="min-w-0 truncate text-xs font-medium">
@@ -9977,11 +9975,12 @@ watch(
                                     :disabled="isColumnCommentDisabled(column)"
                                   />
                                 </PopoverContent>
-                              </Popover>
+                              </StructureCellPopup>
                             </div>
                           </td>
                           <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('characterSet')]" :title="columnCharset(column) || undefined">
                             <SearchableSelect
+                              :defer-popup="embeddedShell"
                               :model-value="columnCharset(column)"
                               :options="mysqlCharsetOptions"
                               :placeholder="t('structureEditor.charsetPlaceholder')"
@@ -9995,6 +9994,7 @@ watch(
                           </td>
                           <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('collation')]" :title="columnCollation(column) || undefined">
                             <SearchableSelect
+                              :defer-popup="embeddedShell"
                               :model-value="columnCollation(column)"
                               :options="collationOptionsForCharset(columnCharset(column))"
                               :placeholder="t('structureEditor.collationPlaceholder')"

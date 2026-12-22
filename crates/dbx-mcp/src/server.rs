@@ -14,7 +14,7 @@ use rmcp::{
     },
     schemars, tool, tool_handler, tool_router, ServerHandler,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::Url;
 use uuid::Uuid;
@@ -23,7 +23,9 @@ use crate::backend::{
     format_query_result, new_connection_config_with_external_config, parse_database_type, ConnectionSummary,
     DbxBackend, DBX_NOT_RUNNING_MESSAGE,
 };
+use crate::cursor::{CursorLookupError, CursorOwnerContext, CursorPageResult, QueryCursorStore};
 use crate::explain::{build_explain_structured_content, format_explain_result_text, summarize_estimated_plan};
+use crate::http_auth::HttpAuth;
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
 use crate::runtime::McpTransport;
 use crate::session::{McpSession, McpSessionStore};
@@ -506,8 +508,18 @@ pub struct ExecuteQueryRequest {
     #[schemars(description = "Database name")]
     #[schemars(extend("type" = "string"))]
     pub database: Option<String>,
-    #[schemars(description = "SQL query to execute")]
-    pub sql: String,
+    #[serde(default)]
+    #[schemars(
+        description = "SQL query to execute. Required on the initial call; omit when passing cursor to fetch the next page."
+    )]
+    #[schemars(extend("type" = "string"))]
+    pub sql: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Opaque server-side pagination cursor returned as next_cursor by a previous dbx_execute_query response. Pass cursor without sql to continue reading deterministically from the same server-side result snapshot; optional max_rows overrides the page size."
+    )]
+    #[schemars(extend("type" = "string"))]
+    pub cursor: Option<String>,
     #[schemars(
         description = "Session ID from dbx_open_session. When set, the query runs on the session's pinned connection, preserving USE/SET and other session state across calls."
     )]
@@ -524,7 +536,7 @@ pub struct ExecuteQueryRequest {
     #[schemars(extend("type" = "integer"))]
     pub cell_char_limit: Option<u64>,
     #[schemars(
-        description = "Maximum rows returned for this call (default 100, max 1000; larger values are clamped). SQL connections only - MongoDB shell commands always return at most 100 rows, and multi-statement scripts routed to the batch executor return at most 100 rows per statement."
+        description = "Maximum rows returned for this page (default 100, max 1000; out-of-range values are clamped and reported via max_rows_clamped_to). SQL connections only - MongoDB shell commands always return at most 100 rows, and multi-statement scripts routed to the batch executor return at most 100 rows per statement."
     )]
     #[schemars(extend("type" = "integer"))]
     pub max_rows: Option<u64>,
@@ -846,14 +858,22 @@ pub struct ReadOnlyQueryRequest {
     #[schemars(description = "Database name")]
     #[schemars(extend("type" = "string"))]
     pub database: Option<String>,
+    #[serde(default)]
     #[schemars(
-        description = "Single read-only SQL statement. Only SELECT, SHOW, DESC/DESCRIBE, EXPLAIN and WITH ... SELECT are accepted; writes, DDL, multi-statement scripts, EXPLAIN ANALYZE, locking reads and SELECT ... INTO OUTFILE are rejected."
+        description = "Single read-only SQL statement. Required on the initial call; omit when passing cursor. Only SELECT, SHOW, DESC/DESCRIBE, EXPLAIN and WITH ... SELECT are accepted; writes, DDL, multi-statement scripts, EXPLAIN ANALYZE, locking reads and SELECT ... INTO OUTFILE are rejected."
     )]
-    pub sql: String,
+    #[schemars(extend("type" = "string"))]
+    pub sql: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Opaque server-side pagination cursor returned as next_cursor by a previous dbx_query response. Pass cursor without sql to fetch the next page deterministically from the same server-side result snapshot."
+    )]
+    #[schemars(extend("type" = "string"))]
+    pub cursor: Option<String>,
     #[serde(flatten)]
     pub cell_window: CellWindowArgs,
     #[schemars(
-        description = "Maximum rows returned for this call (default 100, max 1000; larger values are clamped)."
+        description = "Maximum rows returned for this page (default 100, max 1000; out-of-range values are clamped and reported via max_rows_clamped_to)."
     )]
     #[schemars(extend("type" = "integer"))]
     pub max_rows: Option<u64>,
@@ -1221,7 +1241,9 @@ pub struct DbxMcpServer {
     scope: McpScope,
     plugin_tools_mode: PluginToolsMode,
     sessions: Arc<McpSessionStore>,
+    cursors: Arc<QueryCursorStore>,
     pending_salesforce_writes: Arc<PendingSalesforceWrites>,
+    http_auth: Option<HttpAuth>,
     transport: McpTransport,
     tool_router: ToolRouter<Self>,
 }
@@ -1719,30 +1741,52 @@ impl DbxMcpServer {
             web_mode,
             plugin_tools_mode,
             McpSessionStore::new(),
+            QueryCursorStore::new(),
             PendingSalesforceWrites::new(SALESFORCE_WRITE_CONFIRM_TTL),
+            None,
         )
     }
 
-    /// Same as [`with_plugin_tools_mode`], but reuses session and pending-write
-    /// state that outlives this instance.
+    /// Replaces the query cursor store on this server instance. Useful for
+    /// tests that configure custom TTLs, cursor caps, or byte budgets.
+    pub fn with_cursor_store(mut self, cursors: Arc<QueryCursorStore>) -> Self {
+        self.cursors = cursors;
+        self
+    }
+
+    /// Same as [`with_plugin_tools_mode`], but reuses session, query-cursor,
+    /// and pending-write state that outlives this instance.
     ///
     /// The Streamable HTTP transport drives a `Stateful` (protocol `< 2026-07-28`)
     /// conversation through one long-lived service, but it calls the service
     /// factory **per request** for every other mode: stateless `2026-07-28`
     /// requests, tool-schema discovery, and session restoration. Tools that hand
     /// state back to the model — `dbx_open_session` and the transaction tools,
+    /// `dbx_execute_query` / `dbx_query` server-side cursors,
     /// `dbx_salesforce_prepare_write` and its confirmation — must therefore keep
     /// that state in `Arc`s owned by the transport, not in the per-instance
-    /// defaults, or the next request would not find its own session.
+    /// defaults, or the next request would not find its own session or cursor.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_shared_state(
         backend: Arc<dyn DbxBackend>,
         scope: McpScope,
         web_mode: bool,
         plugin_tools_mode: PluginToolsMode,
         sessions: Arc<McpSessionStore>,
+        cursors: Arc<QueryCursorStore>,
         pending_salesforce_writes: Arc<PendingSalesforceWrites>,
+        http_auth: Option<HttpAuth>,
     ) -> Self {
-        Self::build(backend, scope, web_mode, plugin_tools_mode, sessions, pending_salesforce_writes)
+        Self::build(
+            backend,
+            scope,
+            web_mode,
+            plugin_tools_mode,
+            sessions,
+            cursors,
+            pending_salesforce_writes,
+            http_auth,
+        )
     }
 
     /// Overrides the transport label recorded in MCP call history. Embedded
@@ -1752,13 +1796,16 @@ impl DbxMcpServer {
         self
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build(
         backend: Arc<dyn DbxBackend>,
         scope: McpScope,
         web_mode: bool,
         plugin_tools_mode: PluginToolsMode,
         sessions: Arc<McpSessionStore>,
+        cursors: Arc<QueryCursorStore>,
         pending_salesforce_writes: Arc<PendingSalesforceWrites>,
+        http_auth: Option<HttpAuth>,
     ) -> Self {
         // The workspace enables more than one rustls crypto feature through
         // transitive dependencies. Native MCP runs outside the desktop/web
@@ -1798,7 +1845,9 @@ impl DbxMcpServer {
             scope,
             plugin_tools_mode,
             sessions,
+            cursors,
             pending_salesforce_writes,
+            http_auth,
             transport: McpTransport::Stdio,
             tool_router,
         }
@@ -3020,7 +3069,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_query",
-        description = "Execute a SQL query on a database connection (default 100 rows; pass max_rows to return up to 1000 rows; larger values are clamped; MongoDB shell commands and multi-statement scripts routed through the batch executor stay at 100 rows). For backwards compatibility, multi-statement scripts and stored-procedure scripts are routed through the dialect-aware batch executor. This tool can write, so it stays annotated destructive; for read-only queries use dbx_query, which is annotated read-only and rejects writes server-side.",
+        description = "Execute a SQL query on a database connection (default 100 rows per page; pass max_rows up to 1000; out-of-range values are clamped and reported via max_rows_clamped_to; MongoDB shell commands and multi-statement scripts routed through the batch executor stay at 100 rows). When more rows remain, the response returns has_more=true, rows_scanned, and an opaque next_cursor (or cursor_unsupported=true if the backend/query cannot hold a deterministic cursor); pass cursor without sql on the next call to continue reading deterministically from the same server-side result snapshot. For backwards compatibility, multi-statement scripts and stored-procedure scripts are routed through the dialect-aware batch executor. This tool can write, so it stays annotated destructive; for read-only queries use dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_query_tool(
@@ -3033,7 +3082,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_query",
-        description = "Run a single read-only SQL statement and return its result. Only SELECT, SHOW, DESC/DESCRIBE, EXPLAIN and WITH ... SELECT are accepted; INSERT/UPDATE/DELETE/DDL, multi-statement scripts, EXPLAIN ANALYZE, locking reads (FOR UPDATE/SHARE, LOCK IN SHARE MODE), SELECT ... INTO OUTFILE and USE/database switching are rejected. This tool has no session_id: use dbx_execute_query for stateful sessions, transactions or writes.",
+        description = "Run a single read-only SQL statement and return its result (default 100 rows per page; pass max_rows up to 1000; out-of-range values are clamped and reported via max_rows_clamped_to). When more rows remain, returns next_cursor and rows_scanned; pass cursor without sql to fetch the next page deterministically from the same server-side snapshot. Only SELECT, SHOW, DESC/DESCRIBE, EXPLAIN and WITH ... SELECT are accepted; INSERT/UPDATE/DELETE/DDL, multi-statement scripts, EXPLAIN ANALYZE, locking reads (FOR UPDATE/SHARE, LOCK IN SHARE MODE), SELECT ... INTO OUTFILE and USE/database switching are rejected. This tool has no session_id: use dbx_execute_query for stateful sessions, transactions or writes.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn query_tool(
@@ -3162,6 +3211,7 @@ impl DbxMcpServer {
             selector: request.selector,
             database: request.database,
             sql: request.sql,
+            cursor: request.cursor,
             session_id: None,
             cell_char_offset: request.cell_window.cell_char_offset,
             cell_char_limit: request.cell_window.cell_char_limit,
@@ -3175,6 +3225,184 @@ impl DbxMcpServer {
         self.execute_query_impl(request, false).await
     }
 
+    async fn execute_cursor_page(
+        &self,
+        request: ExecuteQueryRequest,
+        cursor_id: String,
+        read_only: bool,
+    ) -> CallToolResult {
+        let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
+        let resolved = match self.resolve_connection(&request.selector).await {
+            Ok(resolved) => resolved,
+            Err(error) => return error,
+        };
+        let connection = &resolved.connection;
+        if read_only && !supports_read_only_sql_query(connection.db_type) {
+            return tool_error(
+                "READ_ONLY_QUERY_UNSUPPORTED",
+                format!(
+                    "dbx_query supports SQL connections only; {} connections use their dedicated tools.",
+                    connection.db_type.as_str()
+                ),
+            );
+        }
+        let owner = match self.cursors.inspect_owner(&cursor_id).await {
+            Ok(owner) => owner,
+            Err(CursorLookupError::Expired) => {
+                return tool_error(
+                    "CURSOR_EXPIRED",
+                    format!("Cursor \"{cursor_id}\" has expired. Re-run the query to open a new cursor."),
+                );
+            }
+            Err(CursorLookupError::NotFound) => {
+                return tool_error(
+                    "CURSOR_NOT_FOUND",
+                    format!("Cursor \"{cursor_id}\" was not found or has already been consumed."),
+                );
+            }
+        };
+        let current_auth_generation = self.http_auth.as_ref().map(HttpAuth::token_generation);
+        if owner.auth_generation != current_auth_generation {
+            self.cursors.invalidate(&cursor_id, true).await;
+            return tool_error(
+                "CURSOR_EXPIRED",
+                format!("Cursor \"{cursor_id}\" is no longer valid after authentication token rotation."),
+            );
+        }
+        if owner.tool_name != tool_name {
+            return tool_error(
+                "CURSOR_TOOL_MISMATCH",
+                format!("Cursor \"{cursor_id}\" belongs to {} and cannot be read with {tool_name}.", owner.tool_name),
+            );
+        }
+        if owner.connection_id != connection.id {
+            return tool_error(
+                "CURSOR_CONNECTION_MISMATCH",
+                format!("Cursor \"{cursor_id}\" is bound to a different connection."),
+            );
+        }
+        if owner.schema != self.scope.schema {
+            return tool_error(
+                "CURSOR_SCOPE_MISMATCH",
+                format!("Cursor \"{cursor_id}\" is outside the active MCP schema scope."),
+            );
+        }
+        if let Some(scoped_db) = self.scope.database.as_deref() {
+            if owner.database != scoped_db {
+                return tool_error(
+                    "DATABASE_OUT_OF_SCOPE",
+                    format!(
+                        "Cursor \"{cursor_id}\" belongs to a database outside the scoped database \"{scoped_db}\"."
+                    ),
+                );
+            }
+        }
+        if let Some(requested_database) = request.database.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            let resolved_database = match self.resolve_database(Some(requested_database.to_string()), &resolved) {
+                Ok(database) => database,
+                Err(error) => return error,
+            };
+            if resolved_database != owner.database {
+                return tool_error(
+                    "CURSOR_DATABASE_MISMATCH",
+                    format!(
+                        "Cursor \"{cursor_id}\" is bound to database \"{}\", not \"{resolved_database}\".",
+                        owner.database
+                    ),
+                );
+            }
+        }
+        if let Err(error) = ensure_database_in_scope(&resolved.database_scope, &owner.database) {
+            return error;
+        }
+        if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &owner.database, &owner.sql)
+        {
+            return error;
+        }
+        if let Err(error) =
+            ensure_sql_database_execution_scope(&resolved.policy, connection, &owner.database, &owner.sql)
+        {
+            return error;
+        }
+        let policy = effective_policy_for_database_with_groups(
+            &resolved.policy,
+            &resolved.group_ids,
+            connection,
+            &owner.database,
+        );
+        if owner.was_read_only_sql {
+            if let Err(error) =
+                validate_sql_policy(connection, &policy, &owner.database, &owner.sql, owner.allow_database_switch)
+            {
+                return error;
+            }
+        }
+        let requested_session_id = request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
+        if let Some(req_sid) = requested_session_id {
+            if owner.session_id.as_deref() != Some(req_sid) {
+                return tool_error(
+                    "CURSOR_SESSION_MISMATCH",
+                    format!("Cursor \"{cursor_id}\" is not bound to session \"{req_sid}\"."),
+                );
+            }
+        }
+        if let Some(owner_sid) = owner.session_id.as_deref() {
+            let (session, expired) = self.sessions.resolve(owner_sid).await.into_parts();
+            self.close_backend_sessions_best_effort(expired).await;
+            let session_valid = session
+                .as_ref()
+                .is_some_and(|session| session.connection_id == connection.id && session.database == owner.database);
+            if !session_valid {
+                self.cursors.invalidate(&cursor_id, true).await;
+                return tool_error(
+                    "CURSOR_EXPIRED",
+                    format!("Cursor \"{cursor_id}\" expired because session \"{owner_sid}\" is no longer active."),
+                );
+            }
+        }
+
+        let (page_size, max_rows_clamped_to) =
+            resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
+        let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
+        let started_at = Instant::now();
+        let mut page = match self.cursors.take_next_page(&cursor_id, &owner, page_size).await {
+            Ok(page) => page,
+            Err(CursorLookupError::Expired) => {
+                return tool_error(
+                    "CURSOR_EXPIRED",
+                    format!("Cursor \"{cursor_id}\" has expired. Re-run the query to open a new cursor."),
+                );
+            }
+            Err(CursorLookupError::NotFound) => {
+                return tool_error(
+                    "CURSOR_NOT_FOUND",
+                    format!("Cursor \"{cursor_id}\" was not found or has already been consumed."),
+                );
+            }
+        };
+        page.result.execution_time_ms = started_at.elapsed().as_millis();
+        let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
+            Ok(rendered) => rendered,
+            Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+        };
+        self.save_mcp_sql_history(tool_name, connection, &owner.database, &owner.sql, started_at, true, None, None)
+            .await;
+        let pagination = QueryPaginationMeta {
+            next_cursor: page.next_cursor,
+            rows_scanned: Some(page.rows_scanned),
+            max_rows_clamped_to,
+            cursor_unsupported: page.cursor_unsupported.then_some(true),
+        };
+        let tool_result = dbx_core::agent_events::ToolResult {
+            tool_call_id: format!("mcp-{tool_name}"),
+            tool_name: tool_name.to_string(),
+            content: rendered,
+            is_error: false,
+            explain_data: None,
+        };
+        paginated_query_tool_result(tool_result, Some(page.result), pagination)
+    }
+
     async fn execute_query_impl(&self, request: ExecuteQueryRequest, read_only: bool) -> CallToolResult {
         // The allowlist and history are keyed by tool name, so a read-only call
         // must be authorized as `dbx_query` and cannot inherit a grant that
@@ -3186,8 +3414,33 @@ impl DbxMcpServer {
         if let Err(error) = validate_mcp_call_timeout_secs(request.timeout_secs, MAX_MCP_QUERY_TIMEOUT_SECS) {
             return error;
         }
+        let sql = match (request.sql.as_deref(), request.cursor.as_deref()) {
+            (Some(_), Some(_)) => {
+                return tool_error("INVALID_ARGUMENTS", "Pass either sql or cursor, not both.");
+            }
+            (None, None) => {
+                return tool_error("INVALID_ARGUMENTS", "Missing required parameter: pass either sql or cursor.");
+            }
+            (None, Some(raw_cursor)) => {
+                let cursor_id = raw_cursor.trim().to_string();
+                if cursor_id.is_empty() {
+                    return tool_error(
+                        "INVALID_ARGUMENTS",
+                        "Cursor cannot be empty. Pass a valid next_cursor value returned by a previous query.",
+                    );
+                }
+                return self.execute_cursor_page(request, cursor_id, read_only).await;
+            }
+            (Some(raw_sql), None) => {
+                if raw_sql.trim().is_empty() {
+                    return tool_error("INVALID_ARGUMENTS", "SQL query cannot be empty.");
+                }
+                raw_sql.to_string()
+            }
+        };
         let explicit_cell_window = (request.cell_char_offset.is_some() || request.cell_char_limit.is_some())
             .then(|| QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit));
+        let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
         let resolved = match self.resolve_connection(&request.selector).await {
             Ok(resolved) => resolved,
             Err(error) => return error,
@@ -3209,7 +3462,7 @@ impl DbxMcpServer {
                 );
             }
             if let Err(error) =
-                dbx_core::query::read_only_gate::require_single_read_only_statement(&request.sql, connection.db_type)
+                dbx_core::query::read_only_gate::require_single_read_only_statement(&sql, connection.db_type)
             {
                 return tool_error("READ_ONLY_QUERY_REJECTED", error.to_string());
             }
@@ -3217,7 +3470,7 @@ impl DbxMcpServer {
             // keyword scan catches dialect-specific writes such as MySQL
             // executable comments and SELECT ... INTO OUTFILE. Fail closed on
             // either signal, matching validate_sql_policy.
-            if is_write_sql_for_database(&request.sql, connection.db_type) {
+            if is_write_sql_for_database(&sql, connection.db_type) {
                 return tool_error(
                     "READ_ONLY_QUERY_REJECTED",
                     "The statement is not read-only; the request was rejected",
@@ -3231,8 +3484,8 @@ impl DbxMcpServer {
             );
         }
         if connection.db_type == DatabaseType::Salesforce
-            && !is_database_discovery_sql(&request.sql)
-            && is_write_sql_for_database(&request.sql, DatabaseType::Salesforce)
+            && !is_database_discovery_sql(&sql)
+            && is_write_sql_for_database(&sql, DatabaseType::Salesforce)
         {
             // SOQL has no write verbs, so anything the Salesforce classifier reads
             // as a write here is a `DBX SALESFORCE DML` pseudo-command. Letting it
@@ -3246,7 +3499,7 @@ impl DbxMcpServer {
                 "Salesforce writes cannot run through dbx_execute_query. Call dbx_salesforce_prepare_write, show its summary to the user, then dbx_salesforce_apply_write with the confirm_token it returns.",
             );
         }
-        if sql_requires_batch_execution(&request.sql, connection.db_type) {
+        if sql_requires_batch_execution(&sql, connection.db_type) {
             return self
                 .execute_batch_request(ExecuteBatchQueryRequest {
                     selector: ConnectionSelector { connection_id: Some(connection.id.clone()), connection_name: None },
@@ -3255,7 +3508,7 @@ impl DbxMcpServer {
                         cell_char_limit: request.cell_char_limit,
                     },
                     database: request.database.clone(),
-                    sql: request.sql.clone(),
+                    sql,
                     session_id: request.session_id.clone(),
                     continue_on_error: None,
                     use_transaction: None,
@@ -3267,7 +3520,7 @@ impl DbxMcpServer {
         // narrowed MCP scope it must never reveal names outside the allowlist,
         // so serve it directly from the scoped discovery path instead of
         // passing SHOW DATABASES to the database driver.
-        if is_database_discovery_sql(&request.sql) {
+        if is_database_discovery_sql(&sql) {
             return self.list_databases_for_resolved(&resolved).await;
         }
         // Resolve the session before the database so its connection/database
@@ -3314,16 +3567,17 @@ impl DbxMcpServer {
             }
         }
         if connection.db_type == DatabaseType::MongoDb {
-            // max_rows is deliberately ignored here: MongoDB shell commands
-            // always return at most 100 rows, and this branch returns before the
-            // arguments below are built.
+            // MongoDB shell commands always return at most 100 rows; surface a
+            // clamp signal when the caller explicitly requested outside 1..=100,
+            // and mark `cursor_unsupported` when the command truncated rows.
+            let (_, mongo_clamped_to) = resolve_execute_query_max_rows(request.max_rows, 100);
             let command = match validate_mongo_command_with_groups(
                 connection,
                 &resolved.policy,
                 &resolved.group_ids,
                 &resolved.database_scope,
                 &database,
-                &request.sql,
+                &sql,
             ) {
                 Ok(command) => command,
                 Err(error) => return error,
@@ -3340,7 +3594,7 @@ impl DbxMcpServer {
                 let approval = crate::approval::ToolApprovalRequest::new(
                     crate::approval::ToolApprovalKind::MongoCommand,
                     tool_name,
-                    &request.sql,
+                    &sql,
                 )
                 .with_target(Some(&connection.id), Some(target_database));
                 mark_call_confirmation("requested");
@@ -3373,7 +3627,7 @@ impl DbxMcpServer {
                     &refreshed.group_ids,
                     &refreshed.database_scope,
                     &database,
-                    &request.sql,
+                    &sql,
                 ) {
                     return error;
                 }
@@ -3396,13 +3650,38 @@ impl DbxMcpServer {
                 None => self.backend.execute_mongo_command(connection, &database, &command).await,
             };
             return match mongo_result {
-                Ok(result) => match explicit_cell_window {
-                    Some(window) => match format_query_result_as_text(&result, 100, window) {
-                        Ok(output) => text(output),
-                        Err(error) => backend_tool_error("QUERY_FORMAT_ERROR", error),
-                    },
-                    None => text(format_query_result(&result, 100)),
-                },
+                Ok(result) => {
+                    let mut output = match explicit_cell_window {
+                        Some(window) => match format_query_result_as_text(&result, 100, window) {
+                            Ok(output) => output,
+                            Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                        },
+                        None => format_query_result(&result, 100),
+                    };
+                    let truncated = result.truncated || result.has_more;
+                    let pagination = QueryPaginationMeta {
+                        next_cursor: None,
+                        rows_scanned: None,
+                        max_rows_clamped_to: mongo_clamped_to,
+                        cursor_unsupported: truncated.then_some(true),
+                    };
+                    if pagination.is_empty() {
+                        text(output)
+                    } else {
+                        append_pagination_footer(&mut output, &pagination);
+                        let mut call = text(output);
+                        let mut payload = serde_json::Map::new();
+                        if truncated {
+                            payload.insert("has_more".to_string(), json!(true));
+                            payload.insert("cursor_unsupported".to_string(), json!(true));
+                        }
+                        if let Some(clamped_to) = mongo_clamped_to {
+                            payload.insert("max_rows_clamped_to".to_string(), json!(clamped_to));
+                        }
+                        call.structured_content = Some(serde_json::Value::Object(payload));
+                        call
+                    }
+                }
                 Err(error) => backend_tool_error("QUERY_ERROR", error),
             };
         }
@@ -3411,13 +3690,10 @@ impl DbxMcpServer {
         // which a USE statement could otherwise escape.
         let allow_database_switch = session.is_some() && self.scope.database.is_none();
         if connection.db_type != DatabaseType::MongoDb {
-            if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, &request.sql)
-            {
+            if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, &sql) {
                 return error;
             }
-            if let Err(error) =
-                ensure_sql_database_execution_scope(&resolved.policy, connection, &database, &request.sql)
-            {
+            if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, &sql) {
                 return error;
             }
         }
@@ -3426,7 +3702,7 @@ impl DbxMcpServer {
                 connection,
                 &policy,
                 &database,
-                &request.sql,
+                &sql,
                 allow_database_switch,
                 session.as_ref().is_some_and(|session| session.transaction_owner.is_some()),
             )
@@ -3440,21 +3716,31 @@ impl DbxMcpServer {
                 return error;
             }
         }
-        let permissions = match validate_sql_policy(connection, &policy, &database, &request.sql, allow_database_switch)
-        {
+        let permissions = match validate_sql_policy(connection, &policy, &database, &sql, allow_database_switch) {
             Ok(permissions) => permissions,
             Err(error) => return error,
         };
-        let max_rows = request.max_rows.map(|value| value.clamp(1, MAX_EXECUTE_QUERY_ROWS as u64)).unwrap_or(100);
+        let (page_size, max_rows_clamped_to) =
+            resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
+        let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
+        let cursor_owner = CursorOwnerContext {
+            connection_id: connection.id.clone(),
+            database: database.clone(),
+            tool_name: tool_name.to_string(),
+            session_id: session.as_ref().map(|session| session.id.clone()),
+            schema: self.scope.schema.clone(),
+            sql: sql.clone(),
+            allow_database_switch,
+            was_read_only_sql,
+            auth_generation: self.http_auth.as_ref().map(HttpAuth::token_generation),
+        };
         if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
-            if let Err(error) = validate_transaction_sql_shape(&request.sql) {
+            if let Err(error) = validate_transaction_sql_shape(&sql) {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
-            if let Some(reason) = confirmed_batch_sql_block_reason(
-                &request.sql,
-                connection.db_type,
-                permissions.confirmed_write_sql.as_deref(),
-            ) {
+            if let Some(reason) =
+                confirmed_batch_sql_block_reason(&sql, connection.db_type, permissions.confirmed_write_sql.as_deref())
+            {
                 return tool_error("SQL_BLOCKED", reason);
             }
             let owner = session.transaction_owner.as_ref().expect("filtered transaction owner").clone();
@@ -3484,20 +3770,14 @@ impl DbxMcpServer {
             {
                 return tool_error("TRANSACTION_UNSUPPORTED", "The bound native MySQL connection changed.");
             }
-            if let Err(error) = ensure_sql_database_scope(
-                &refreshed.database_scope,
-                &refreshed.connection,
-                &session.database,
-                &request.sql,
-            ) {
+            if let Err(error) =
+                ensure_sql_database_scope(&refreshed.database_scope, &refreshed.connection, &session.database, &sql)
+            {
                 return error;
             }
-            if let Err(error) = ensure_sql_database_execution_scope(
-                &refreshed.policy,
-                &refreshed.connection,
-                &session.database,
-                &request.sql,
-            ) {
+            if let Err(error) =
+                ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &session.database, &sql)
+            {
                 return error;
             }
             let refreshed_policy = effective_policy_for_database_with_groups(
@@ -3512,7 +3792,7 @@ impl DbxMcpServer {
                     &policy,
                     refreshed_policy,
                     &session.database,
-                    &request.sql,
+                    &sql,
                     approval_token.as_deref(),
                 )
                 .await
@@ -3520,31 +3800,44 @@ impl DbxMcpServer {
                 Ok(permissions) => permissions,
                 Err(error) => return error,
             };
-            if let Err(error) = validate_transaction_sql_shape(&request.sql) {
+            if let Err(error) = validate_transaction_sql_shape(&sql) {
                 return tool_error("TRANSACTION_SQL_BLOCKED", error);
             }
             if let Some(reason) = confirmed_batch_sql_block_reason(
-                &request.sql,
+                &sql,
                 refreshed.connection.db_type,
                 refreshed_permissions.confirmed_write_sql.as_deref(),
             ) {
                 return tool_error("SQL_BLOCKED", reason);
             }
 
-            let history_sql = request.sql.clone();
+            let history_sql = sql.clone();
             let started_at = Instant::now();
             let transaction_timeout = request
                 .timeout_secs
                 .or(refreshed.policy.query_timeout_secs)
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs);
-            return match lease.query_with_timeout(request.sql, Some(max_rows as usize), transaction_timeout).await {
-                Ok(execution) => {
-                    let rendered = explicit_cell_window
-                        .and_then(|window| {
-                            format_query_result_as_text(&execution.result, max_rows as usize, window).ok()
-                        })
-                        .unwrap_or_else(|| format_query_result(&execution.result, max_rows as usize));
+            let snapshot_limit = self.cursors.max_buffer_rows().max(page_size);
+            return match lease.query_with_timeout(sql, Some(snapshot_limit), transaction_timeout).await {
+                Ok(mut execution) => {
+                    let affected_rows = execution.result.affected_rows as i64;
+                    let pagination = if execution.result.columns.is_empty() {
+                        QueryPaginationMeta { max_rows_clamped_to, ..Default::default() }
+                    } else {
+                        let page = self.cursors.paginate_initial(cursor_owner, execution.result, page_size).await;
+                        execution.result = page.result;
+                        QueryPaginationMeta {
+                            next_cursor: page.next_cursor,
+                            rows_scanned: Some(page.rows_scanned),
+                            max_rows_clamped_to,
+                            cursor_unsupported: page.cursor_unsupported.then_some(true),
+                        }
+                    };
+                    let mut rendered = explicit_cell_window
+                        .and_then(|window| format_query_result_as_text(&execution.result, page_size, window).ok())
+                        .unwrap_or_else(|| format_query_result(&execution.result, page_size));
+                    append_pagination_footer(&mut rendered, &pagination);
                     self.save_mcp_sql_history(
                         tool_name,
                         &refreshed.connection,
@@ -3553,10 +3846,10 @@ impl DbxMcpServer {
                         started_at,
                         true,
                         None,
-                        Some(execution.result.affected_rows as i64),
+                        Some(affected_rows),
                     )
                     .await;
-                    transaction_success_result(&session.id, &rendered, execution)
+                    transaction_success_result_with_pagination(&session.id, &rendered, execution, pagination)
                 }
                 Err(error) => {
                     self.save_mcp_sql_history(
@@ -3574,8 +3867,8 @@ impl DbxMcpServer {
                 }
             };
         }
-        let history_sql = request.sql.clone();
-        let mut arguments = json!({ "sql": request.sql, "limit": max_rows });
+        let history_sql = sql.clone();
+        let mut arguments = json!({ "sql": sql, "limit": page_size as u64 });
         if let Some(schema) = self.scope.schema.as_deref() {
             arguments["schema"] = json!(schema);
         }
@@ -3595,13 +3888,69 @@ impl DbxMcpServer {
             arguments["timeout_secs"] = json!(secs);
         }
         let started_at = Instant::now();
-        let (result, query_result) =
-            self.backend.execute_query_agent_tool(connection, &database, arguments, permissions).await;
-        let success = !result.is_error;
-        let error = result.is_error.then(|| result.content.trim_start_matches("Error: ").to_string());
+        let execution = self
+            .backend
+            .execute_query_for_cursor(connection, &database, arguments, permissions, self.cursors.max_buffer_rows())
+            .await;
+        let success = !execution.tool_result.is_error;
+        let error = execution
+            .tool_result
+            .is_error
+            .then(|| execution.tool_result.content.trim_start_matches("Error: ").to_string());
         self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, success, error, None)
             .await;
-        query_tool_result(result, query_result)
+        if execution.tool_result.is_error {
+            return agent_result(execution.tool_result);
+        }
+        match execution.query_result {
+            Some(query_result) if execution.snapshot_buffered => {
+                if query_result.columns.is_empty() {
+                    let rendered = match format_query_result_as_text(&query_result, page_size, cell_window) {
+                        Ok(rendered) => rendered,
+                        Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                    };
+                    let mut tool_result = execution.tool_result;
+                    tool_result.content = rendered;
+                    return paginated_query_tool_result(
+                        tool_result,
+                        Some(query_result),
+                        QueryPaginationMeta { max_rows_clamped_to, ..Default::default() },
+                    );
+                }
+                let page = self.cursors.paginate_initial(cursor_owner, query_result, page_size).await;
+                let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
+                    Ok(rendered) => rendered,
+                    Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
+                };
+                let mut tool_result = execution.tool_result;
+                tool_result.content = rendered;
+                let pagination = QueryPaginationMeta {
+                    next_cursor: page.next_cursor,
+                    rows_scanned: Some(page.rows_scanned),
+                    max_rows_clamped_to,
+                    cursor_unsupported: page.cursor_unsupported.then_some(true),
+                };
+                paginated_query_tool_result(tool_result, Some(page.result), pagination)
+            }
+            Some(mut query_result) => {
+                let source_truncated = query_result.truncated || query_result.has_more;
+                if source_truncated {
+                    query_result.has_more = true;
+                }
+                let rows_scanned = (!query_result.columns.is_empty()).then_some(query_result.rows.len() as u64);
+                let pagination = QueryPaginationMeta {
+                    next_cursor: None,
+                    rows_scanned,
+                    max_rows_clamped_to,
+                    cursor_unsupported: source_truncated.then_some(true),
+                };
+                paginated_query_tool_result(execution.tool_result, Some(query_result), pagination)
+            }
+            None => {
+                let pagination = QueryPaginationMeta { max_rows_clamped_to, ..Default::default() };
+                paginated_query_tool_result(execution.tool_result, None, pagination)
+            }
+        }
     }
 
     #[tool(
@@ -7264,17 +7613,28 @@ async fn cancellable_tool_call(
 }
 
 fn transaction_success_result(session_id: &str, message: &str, execution: TransactionResult) -> CallToolResult {
+    transaction_success_result_with_pagination(session_id, message, execution, QueryPaginationMeta::default())
+}
+
+fn transaction_success_result_with_pagination(
+    session_id: &str,
+    message: &str,
+    execution: TransactionResult,
+    pagination: QueryPaginationMeta,
+) -> CallToolResult {
     let mut result = text(format!(
         "{message}\nsession_id: {session_id}\ntransaction_state: {}{}",
         execution.state.as_str(),
         execution.outcome.map(|outcome| format!("\ntransaction_outcome: {}", outcome.as_str())).unwrap_or_default()
     ));
-    result.structured_content = Some(json!({
-        "session_id": session_id,
-        "transaction_state": execution.state,
-        "transaction_outcome": execution.outcome,
-        "result": execution.result,
-    }));
+    let mut payload = serde_json::Map::new();
+    payload.insert("session_id".to_string(), json!(session_id));
+    payload.insert("transaction_state".to_string(), json!(execution.state));
+    payload.insert("transaction_outcome".to_string(), json!(execution.outcome));
+    payload.insert("has_more".to_string(), json!(execution.result.has_more));
+    payload.insert("result".to_string(), json!(execution.result));
+    pagination.insert_into(&mut payload);
+    result.structured_content = Some(serde_json::Value::Object(payload));
     result
 }
 
@@ -7520,18 +7880,117 @@ fn agent_result(result: dbx_core::agent_events::ToolResult) -> CallToolResult {
     }
 }
 
-/// Stateless `dbx_execute_query` result: the markdown text stays model-facing
-/// while `structuredContent.result` carries the raw QueryResult, matching the
-/// transaction-session shape so clients can tell NULL from "NULL" and keep
-/// column types (#15149). Errors keep the text-only contract.
-fn query_tool_result(
-    result: dbx_core::agent_events::ToolResult,
+const DEFAULT_EXECUTE_QUERY_ROWS: u64 = 100;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct QueryPaginationMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rows_scanned: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_rows_clamped_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor_unsupported: Option<bool>,
+}
+
+impl QueryPaginationMeta {
+    fn is_empty(&self) -> bool {
+        self.next_cursor.is_none()
+            && self.rows_scanned.is_none()
+            && self.max_rows_clamped_to.is_none()
+            && self.cursor_unsupported.is_none()
+    }
+
+    fn insert_into(self, payload: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(next_cursor) = self.next_cursor {
+            payload.insert("next_cursor".to_string(), json!(next_cursor));
+        }
+        if let Some(rows_scanned) = self.rows_scanned {
+            payload.insert("rows_scanned".to_string(), json!(rows_scanned));
+        }
+        if let Some(clamped_to) = self.max_rows_clamped_to {
+            payload.insert("max_rows_clamped_to".to_string(), json!(clamped_to));
+        }
+        if let Some(cursor_unsupported) = self.cursor_unsupported {
+            payload.insert("cursor_unsupported".to_string(), json!(cursor_unsupported));
+        }
+    }
+}
+
+fn resolve_execute_query_max_rows(requested: Option<u64>, cap: u64) -> (usize, Option<u64>) {
+    let cap = cap.max(1);
+    match requested {
+        Some(raw) => {
+            let effective = raw.clamp(1, cap);
+            let clamped_to = (raw != effective).then_some(effective);
+            (effective as usize, clamped_to)
+        }
+        None => (DEFAULT_EXECUTE_QUERY_ROWS.min(cap) as usize, None),
+    }
+}
+
+fn format_cursor_page_text(
+    page: &CursorPageResult,
+    page_size: usize,
+    cell_window: QueryCellWindow,
+) -> Result<String, String> {
+    // When the snapshot confirmed no additional rows exist, pass a render cap
+    // strictly above the returned row count so an exact-size final page does
+    // not emit a misleading "row cap was reached — may be truncated" notice.
+    let render_limit = if !page.result.has_more && !page.result.truncated {
+        page_size.max(page.result.rows.len()).saturating_add(1)
+    } else {
+        page_size
+    };
+    format_query_result_as_text(&page.result, render_limit, cell_window)
+}
+
+fn append_pagination_footer(content: &mut String, pagination: &QueryPaginationMeta) {
+    let mut lines = Vec::new();
+    if let Some(next_cursor) = pagination.next_cursor.as_deref() {
+        lines.push(format!("next_cursor: {next_cursor}"));
+        if let Some(rows_scanned) = pagination.rows_scanned {
+            lines.push(format!("rows_scanned: {rows_scanned}"));
+        }
+    }
+    if pagination.cursor_unsupported == Some(true) {
+        lines.push("cursor_unsupported: true".to_string());
+    }
+    if let Some(clamped_to) = pagination.max_rows_clamped_to {
+        lines.push(format!("max_rows_clamped_to: {clamped_to}"));
+    }
+    if !lines.is_empty() {
+        if !content.is_empty() && !content.ends_with('\n') {
+            content.push('\n');
+        }
+        content.push_str(&lines.join("\n"));
+    }
+}
+
+/// Stateless `dbx_execute_query` / `dbx_query` result: the markdown text stays
+/// model-facing while `structuredContent.result` carries the raw QueryResult,
+/// plus optional cursor pagination and clamp metadata (`next_cursor`,
+/// `rows_scanned`, `max_rows_clamped_to`, `cursor_unsupported`). Errors keep
+/// the text-only contract.
+fn paginated_query_tool_result(
+    mut result: dbx_core::agent_events::ToolResult,
     query_result: Option<dbx_core::db::QueryResult>,
+    pagination: QueryPaginationMeta,
 ) -> CallToolResult {
+    if !result.is_error {
+        append_pagination_footer(&mut result.content, &pagination);
+    }
     let mut call = agent_result(result);
     if call.is_error != Some(true) {
+        let mut payload = serde_json::Map::new();
         if let Some(query_result) = query_result {
-            call.structured_content = Some(json!({ "result": query_result }));
+            payload.insert("has_more".to_string(), json!(query_result.has_more));
+            payload.insert("result".to_string(), json!(query_result));
+        }
+        pagination.insert_into(&mut payload);
+        if !payload.is_empty() {
+            call.structured_content = Some(serde_json::Value::Object(payload));
         }
     }
     call
@@ -9303,6 +9762,9 @@ mod tests {
         /// Returned by `execute_query_agent_tool` so tests can exercise the
         /// structured `dbx_execute_query` path (#15149).
         query_result: Option<dbx_core::db::QueryResult>,
+        /// When true, `execute_query_for_cursor` reports `snapshot_buffered = true`
+        /// so tests can exercise cursor slicing without a live database.
+        snapshot_buffered: bool,
         /// Returned by `explain_query` so unit tests can exercise `dbx_explain_query`.
         explain_result: Option<Result<dbx_core::query::plugin_plan::PluginPlanResult, String>>,
         /// Desktop reply returned by `bridge_request`; `None` = app not running.
@@ -9352,6 +9814,7 @@ mod tests {
                 tables: Vec::new(),
                 columns: Vec::new(),
                 query_result: None,
+                snapshot_buffered: false,
                 explain_result: None,
                 bridge_error: None,
                 group_details: HashMap::new(),
@@ -9422,7 +9885,8 @@ mod tests {
                     .execute_query(Parameters(ExecuteQueryRequest {
                         selector: selector("mongo"),
                         database: Some("app".into()),
-                        sql: "db.items.drop()".into(),
+                        sql: Some("db.items.drop()".into()),
+                        cursor: None,
                         session_id: None,
                         cell_char_offset: None,
                         cell_char_limit: None,
@@ -9588,7 +10052,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("mysql"),
                 database: None,
-                sql: "CREATE TABLE revoked (id INT)".into(),
+                sql: Some("CREATE TABLE revoked (id INT)".into()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -9656,7 +10121,8 @@ mod tests {
         let query = || ExecuteQueryRequest {
             selector: selector("mysql"),
             database: None,
-            sql: query_sql.to_string(),
+            sql: Some(query_sql.to_string()),
+            cursor: None,
             session_id: None,
             cell_char_offset: None,
             cell_char_limit: None,
@@ -9936,6 +10402,23 @@ mod tests {
         ) -> (dbx_core::agent_events::ToolResult, Option<dbx_core::db::QueryResult>) {
             let result = self.execute_agent_tool(connection, database, "execute_query", arguments, permissions).await;
             (result, self.query_result.clone())
+        }
+
+        async fn execute_query_for_cursor(
+            &self,
+            connection: &ConnectionConfig,
+            database: &str,
+            arguments: serde_json::Value,
+            permissions: dbx_core::agent_tools::AgentSqlPermissions,
+            _snapshot_max_rows: usize,
+        ) -> crate::backend::QueryToolExecution {
+            let (tool_result, query_result) =
+                self.execute_query_agent_tool(connection, database, arguments, permissions).await;
+            crate::backend::QueryToolExecution {
+                snapshot_buffered: self.snapshot_buffered && !tool_result.is_error && query_result.is_some(),
+                tool_result,
+                query_result,
+            }
         }
 
         async fn salesforce_current_user(
@@ -11086,7 +11569,10 @@ mod tests {
         let tools = catalog.toolsets.iter().flat_map(|toolset| toolset.tools.iter()).collect::<Vec<_>>();
         assert!(tools.iter().all(|tool| !tool.description.is_empty()), "every tool has a description");
         let query = tools.iter().find(|tool| tool.name == "dbx_execute_query").unwrap();
-        assert!(query.parameters.iter().any(|parameter| parameter.name == "sql" && parameter.required));
+        assert!(query.parameters.iter().any(|parameter| parameter.name == "sql" && !parameter.required));
+        assert!(query.parameters.iter().any(|parameter| parameter.name == "cursor" && !parameter.required));
+        let batch = tools.iter().find(|tool| tool.name == "dbx_execute_batch").unwrap();
+        assert!(batch.parameters.iter().any(|parameter| parameter.name == "sql" && parameter.required));
         let peek = tools.iter().find(|tool| tool.name == "dbx_peek_messages").unwrap();
         let start = peek.parameters.iter().find(|parameter| parameter.name == "start_position").unwrap();
         assert_eq!(start.value_type, "latest | earliest | offset", "local $defs references resolve");
@@ -12842,9 +13328,21 @@ mod tests {
             ("dbx_get_routine_source", &["database", "schema", "signature"]),
             (
                 "dbx_execute_query",
-                &["database", "session_id", "cell_char_offset", "cell_char_limit", "max_rows", "timeout_secs"],
+                &[
+                    "database",
+                    "sql",
+                    "cursor",
+                    "session_id",
+                    "cell_char_offset",
+                    "cell_char_limit",
+                    "max_rows",
+                    "timeout_secs",
+                ],
             ),
-            ("dbx_query", &["database", "cell_char_offset", "cell_char_limit", "max_rows", "timeout_secs"]),
+            (
+                "dbx_query",
+                &["database", "sql", "cursor", "cell_char_offset", "cell_char_limit", "max_rows", "timeout_secs"],
+            ),
             ("dbx_explain_query", &["database", "schema", "timeout_secs"]),
             (
                 "dbx_execute_batch",
@@ -13742,7 +14240,8 @@ mod tests {
                     .execute_query(Parameters(ExecuteQueryRequest {
                         selector: selector("sql"),
                         database: Some("reporting".to_string()),
-                        sql: sql.to_string(),
+                        sql: Some(sql.to_string()),
+                        cursor: None,
                         session_id: None,
                         cell_char_offset: None,
                         cell_char_limit: None,
@@ -13799,7 +14298,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sql"),
                 database: None,
-                sql: "SHOW DATABASES".to_string(),
+                sql: Some("SHOW DATABASES".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -14262,7 +14762,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("mysql"),
                 database: None,
-                sql: "SELECT id FROM accounts WHERE id = 1 FOR UPDATE".to_string(),
+                sql: Some("SELECT id FROM accounts WHERE id = 1 FOR UPDATE".to_string()),
+                cursor: None,
                 session_id: Some(session_id.clone()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -14441,7 +14942,8 @@ mod tests {
                     .execute_query(Parameters(ExecuteQueryRequest {
                         selector: selector("mysql"),
                         database: None,
-                        sql: sql.into(),
+                        sql: Some(sql.into()),
+                        cursor: None,
                         session_id: Some(session_id.clone()),
                         max_rows: None,
                         cell_char_offset: None,
@@ -14566,7 +15068,8 @@ mod tests {
                     .execute_query(Parameters(ExecuteQueryRequest {
                         selector: selector("mysql"),
                         database: None,
-                        sql: "SELECT id FROM accounts WHERE id = 1 FOR UPDATE".to_string(),
+                        sql: Some("SELECT id FROM accounts WHERE id = 1 FOR UPDATE".to_string()),
+                        cursor: None,
                         session_id: Some(session_id),
                         cell_char_offset: None,
                         cell_char_limit: None,
@@ -14587,7 +15090,8 @@ mod tests {
                     .execute_query(Parameters(ExecuteQueryRequest {
                         selector: selector("mysql"),
                         database: None,
-                        sql: "UPDATE accounts SET name = 'revoked' WHERE id = 1".to_string(),
+                        sql: Some("UPDATE accounts SET name = 'revoked' WHERE id = 1".to_string()),
+                        cursor: None,
                         session_id: Some(session_id),
                         cell_char_offset: None,
                         cell_char_limit: None,
@@ -14669,7 +15173,8 @@ mod tests {
                     .execute_query(Parameters(ExecuteQueryRequest {
                         selector: selector("mysql"),
                         database: None,
-                        sql: "SELECT id FROM accounts WHERE id = 2".to_string(),
+                        sql: Some("SELECT id FROM accounts WHERE id = 2".to_string()),
+                        cursor: None,
                         session_id: Some(session_id),
                         cell_char_offset: None,
                         cell_char_limit: None,
@@ -14819,7 +15324,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sr"),
                 database: None,
-                sql: "USE analytics".to_string(),
+                sql: Some("USE analytics".to_string()),
+                cursor: None,
                 session_id: Some(session_id.clone()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -14840,7 +15346,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sr"),
                 database: Some("other".to_string()),
-                sql: "SELECT 1".to_string(),
+                sql: Some("SELECT 1".to_string()),
+                cursor: None,
                 session_id: Some(session_id.clone()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -14860,7 +15367,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sr"),
                 database: None,
-                sql: "SELECT 1".to_string(),
+                sql: Some("SELECT 1".to_string()),
+                cursor: None,
                 session_id: Some(session_id.clone()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -14884,7 +15392,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("es"),
                 database: None,
-                sql: "GET /logs/_search".to_string(),
+                sql: Some("GET /logs/_search".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: Some(200),
                 cell_char_limit: Some(800),
@@ -14906,12 +15415,19 @@ mod tests {
         let backend = Arc::new(FakeBackend { connections: vec![elasticsearch], ..Default::default() });
         let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
 
-        for max_rows in [None, Some(500), Some(100_000), Some(0)] {
+        for (max_rows, expected_clamped_to) in [
+            (None, None),
+            (Some(500), None),
+            (Some(MAX_EXECUTE_QUERY_ROWS as u64), None),
+            (Some(100_000), Some(MAX_EXECUTE_QUERY_ROWS as u64)),
+            (Some(0), Some(1)),
+        ] {
             let result = server
                 .execute_query(Parameters(ExecuteQueryRequest {
                     selector: selector("esm"),
                     database: None,
-                    sql: "GET /logs/_search".to_string(),
+                    sql: Some("GET /logs/_search".to_string()),
+                    cursor: None,
                     session_id: None,
                     cell_char_offset: None,
                     cell_char_limit: None,
@@ -14919,7 +15435,20 @@ mod tests {
                     timeout_secs: None,
                 }))
                 .await;
-            assert_eq!(result_text(&result), "ok");
+            let body = result_text(&result);
+            assert!(body.starts_with("ok"), "{body}");
+            if let Some(cap) = expected_clamped_to {
+                assert!(body.contains(&format!("max_rows_clamped_to: {cap}")), "{body}");
+                let structured =
+                    result.structured_content.as_ref().expect("clamped call should report structuredContent");
+                assert_eq!(structured["max_rows_clamped_to"], json!(cap));
+            } else {
+                assert_eq!(body, "ok");
+                assert!(
+                    result.structured_content.as_ref().and_then(|value| value.get("max_rows_clamped_to")).is_none(),
+                    "unclamped call must omit max_rows_clamped_to"
+                );
+            }
         }
 
         let recorded = backend.recorded_arguments.lock().unwrap();
@@ -14930,7 +15459,7 @@ mod tests {
             .collect::<Vec<_>>();
         // Omitted keeps the historical 100-row default; explicit values are clamped
         // into 1..=MAX_EXECUTE_QUERY_ROWS rather than rejected.
-        assert_eq!(limits, vec![100, 500, MAX_EXECUTE_QUERY_ROWS as u64, 1]);
+        assert_eq!(limits, vec![100, 500, MAX_EXECUTE_QUERY_ROWS as u64, MAX_EXECUTE_QUERY_ROWS as u64, 1]);
     }
 
     #[tokio::test]
@@ -14953,7 +15482,8 @@ mod tests {
                 .execute_query(Parameters(ExecuteQueryRequest {
                     selector: selector("sr"),
                     database: None,
-                    sql: "SELECT 1".to_string(),
+                    sql: Some("SELECT 1".to_string()),
+                    cursor: None,
                     session_id: Some(session_id.clone()),
                     cell_char_offset: None,
                     cell_char_limit: None,
@@ -15164,7 +15694,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sr"),
                 database: None,
-                sql: "SELECT 1".to_string(),
+                sql: Some("SELECT 1".to_string()),
+                cursor: None,
                 session_id: Some(session_id.clone()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -15182,7 +15713,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sr"),
                 database: None,
-                sql: "SELECT 1".to_string(),
+                sql: Some("SELECT 1".to_string()),
+                cursor: None,
                 session_id: Some(session_id.clone()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -15220,7 +15752,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT 1".to_string(),
+                sql: Some("SELECT 1".to_string()),
+                cursor: None,
                 session_id: Some("mcp-session-nope".to_string()),
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -15388,7 +15921,8 @@ mod tests {
         let query = |sql: &str| ExecuteQueryRequest {
             selector: selector("pg"),
             database: None,
-            sql: sql.to_string(),
+            sql: Some(sql.to_string()),
+            cursor: None,
             session_id: None,
             max_rows: None,
             cell_char_offset: None,
@@ -15795,7 +16329,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT 1 AS i, NULL AS n, 'NULL' AS s".to_string(),
+                sql: Some("SELECT 1 AS i, NULL AS n, 'NULL' AS s".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -15836,7 +16371,8 @@ mod tests {
             .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT 1 AS i".to_string(),
+                sql: Some("SELECT 1 AS i".to_string()),
+                cursor: None,
                 cell_window: CellWindowArgs::default(),
                 max_rows: None,
                 timeout_secs: None,
@@ -15866,7 +16402,8 @@ mod tests {
                 .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
                     selector: selector("pg"),
                     database: None,
-                    sql: sql.to_string(),
+                    sql: Some(sql.to_string()),
+                    cursor: None,
                     cell_window: CellWindowArgs::default(),
                     max_rows: None,
                     timeout_secs: None,
@@ -15881,7 +16418,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "DELETE FROM users WHERE id = 1".to_string(),
+                sql: Some("DELETE FROM users WHERE id = 1".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -15909,7 +16447,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT FAIL_MCP_TEST".to_string(),
+                sql: Some("SELECT FAIL_MCP_TEST".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -16557,7 +17096,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sfdc"),
                 database: None,
-                sql: statement,
+                sql: Some(statement),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -16575,7 +17115,8 @@ mod tests {
                 .execute_query(Parameters(ExecuteQueryRequest {
                     selector: selector("sfdc"),
                     database: None,
-                    sql: soql.to_string(),
+                    sql: Some(soql.to_string()),
+                    cursor: None,
                     session_id: None,
                     cell_char_offset: None,
                     cell_char_limit: None,
@@ -16603,7 +17144,8 @@ mod tests {
                 .execute_query(Parameters(ExecuteQueryRequest {
                     selector: selector("sfdc"),
                     database: None,
-                    sql: probe.to_string(),
+                    sql: Some(probe.to_string()),
+                    cursor: None,
                     session_id: None,
                     cell_char_offset: None,
                     cell_char_limit: None,
@@ -16622,8 +17164,11 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("sfdc"),
                 database: None,
-                sql: "show databases; DBX SALESFORCE DML\n{\"op\":\"delete\",\"object\":\"Account\",\"id\":\"001x\"}"
-                    .to_string(),
+                sql: Some(
+                    "show databases; DBX SALESFORCE DML\n{\"op\":\"delete\",\"object\":\"Account\",\"id\":\"001x\"}"
+                        .to_string(),
+                ),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -17099,7 +17644,8 @@ mod tests {
                 .execute_query(Parameters(ExecuteQueryRequest {
                     selector: selector("pg"),
                     database: None,
-                    sql: "SELECT 1".to_string(),
+                    sql: Some("SELECT 1".to_string()),
+                    cursor: None,
                     session_id: None,
                     cell_char_offset: None,
                     cell_char_limit: None,
@@ -17113,7 +17659,8 @@ mod tests {
                 .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
                     selector: selector("pg"),
                     database: None,
-                    sql: "SELECT 1".to_string(),
+                    sql: Some("SELECT 1".to_string()),
+                    cursor: None,
                     cell_window: CellWindowArgs::default(),
                     max_rows: None,
                     timeout_secs: Some(bad_timeout),
@@ -17143,7 +17690,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT 1".to_string(),
+                sql: Some("SELECT 1".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -17157,7 +17705,8 @@ mod tests {
             .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT 2".to_string(),
+                sql: Some("SELECT 2".to_string()),
+                cursor: None,
                 cell_window: CellWindowArgs::default(),
                 max_rows: None,
                 timeout_secs: Some(7),
@@ -17183,7 +17732,8 @@ mod tests {
             .execute_query(Parameters(ExecuteQueryRequest {
                 selector: selector("pg"),
                 database: None,
-                sql: "SELECT 3; SELECT 4".to_string(),
+                sql: Some("SELECT 3; SELECT 4".to_string()),
+                cursor: None,
                 session_id: None,
                 cell_char_offset: None,
                 cell_char_limit: None,
@@ -17234,5 +17784,374 @@ mod tests {
             .map(|tool| tool.name.to_string())
             .collect::<HashSet<_>>();
         assert!(!redis_names.contains("dbx_explain_query"));
+    }
+
+    #[tokio::test]
+    async fn execute_query_cursor_input_validation_rejects_ambiguous_or_empty_requests() {
+        let postgres = connection("pg", "Reporting", "postgres", "app");
+        let backend = Arc::new(FakeBackend { connections: vec![postgres], ..Default::default() });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+
+        for (sql, cursor, expected_fragment) in [
+            (Some("SELECT 1".to_string()), Some("mcp-cursor-1".to_string()), "not both"),
+            (None, None, "pass either sql or cursor"),
+            (None, Some("   ".to_string()), "Cursor cannot be empty"),
+            (Some("   ".to_string()), None, "SQL query cannot be empty"),
+        ] {
+            let result = server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    sql,
+                    cursor,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_eq!(result.is_error, Some(true));
+            let body = result_text(&result);
+            assert!(body.contains("INVALID_ARGUMENTS"), "{body}");
+            assert!(body.contains(expected_fragment), "{body}");
+            assert!(result.structured_content.is_none());
+        }
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn execute_query_reports_cursor_unsupported_when_backend_truncates_without_snapshot() {
+        let postgres = connection("pg", "Reporting", "postgres", "app");
+        let mut truncated_result = empty_query_result();
+        truncated_result.columns = vec!["id".to_string()];
+        truncated_result.column_types = vec!["integer".to_string()];
+        truncated_result.rows = vec![vec![json!(1)], vec![json!(2)]];
+        truncated_result.truncated = true;
+        let backend = Arc::new(FakeBackend {
+            connections: vec![postgres],
+            query_result: Some(truncated_result),
+            snapshot_buffered: false,
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+
+        let result = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: Some("SELECT id FROM items".to_string()),
+                cursor: None,
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(result.is_error, Some(true));
+        let body = result_text(&result);
+        assert!(body.contains("cursor_unsupported: true"), "{body}");
+        let structured = result.structured_content.as_ref().expect("structured content");
+        assert_eq!(structured["has_more"], json!(true));
+        assert_eq!(structured["result"]["has_more"], json!(true));
+        assert_eq!(structured["cursor_unsupported"], json!(true));
+        assert!(structured.get("next_cursor").is_none());
+        assert_eq!(structured["rows_scanned"], json!(2));
+    }
+
+    #[tokio::test]
+    async fn execute_query_cursor_enforces_connection_database_tool_policy_and_auth_token_rotation() {
+        let pg_a = connection("pg-a", "ConnA", "postgres", "app_a");
+        let pg_b = connection("pg-b", "ConnB", "postgres", "app_b");
+        let mut full_snapshot = empty_query_result();
+        full_snapshot.columns = vec!["id".to_string()];
+        full_snapshot.column_types = vec!["integer".to_string()];
+        full_snapshot.rows = (1..=6).map(|id| vec![json!(id)]).collect();
+
+        let backend = Arc::new(FakeBackend {
+            connections: vec![pg_a, pg_b],
+            query_result: Some(full_snapshot),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let auth = HttpAuth::new("token-v1".to_string(), Vec::<String>::new(), true).unwrap();
+        let cursors = QueryCursorStore::new();
+        let server = DbxMcpServer::with_shared_state(
+            backend.clone(),
+            McpScope::default(),
+            false,
+            PluginToolsMode::Auto,
+            McpSessionStore::new(),
+            cursors.clone(),
+            PendingSalesforceWrites::new(SALESFORCE_WRITE_CONFIRM_TTL),
+            Some(auth.clone()),
+        );
+
+        // Page 1 on ConnA
+        let page1 = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg-a"),
+                database: None,
+                sql: Some("SELECT id FROM items".to_string()),
+                cursor: None,
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page1.is_error, Some(true), "{}", result_text(&page1));
+        let s1 = page1.structured_content.as_ref().unwrap();
+        assert_eq!(s1["has_more"], json!(true));
+        assert_eq!(s1["rows_scanned"], json!(6));
+        assert_eq!(s1["result"]["rows"], json!([[1], [2]]));
+        let cursor1 = s1["next_cursor"].as_str().unwrap().to_string();
+
+        // Wrong connection must be rejected WITHOUT consuming the cursor.
+        let wrong_conn = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg-b"),
+                database: None,
+                sql: None,
+                cursor: Some(cursor1.clone()),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(wrong_conn.is_error, Some(true));
+        assert!(result_text(&wrong_conn).contains("CURSOR_CONNECTION_MISMATCH"), "{}", result_text(&wrong_conn));
+
+        // Wrong database explicitly passed must be rejected WITHOUT consuming the cursor.
+        let wrong_db = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg-a"),
+                database: Some("other_db".to_string()),
+                sql: None,
+                cursor: Some(cursor1.clone()),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(wrong_db.is_error, Some(true));
+        assert!(result_text(&wrong_db).contains("CURSOR_DATABASE_MISMATCH"), "{}", result_text(&wrong_db));
+
+        // Cross-tool reuse (`dbx_query` trying to read a `dbx_execute_query` cursor) must be rejected.
+        let wrong_tool = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg-a"),
+                database: None,
+                sql: None,
+                cursor: Some(cursor1.clone()),
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(wrong_tool.is_error, Some(true));
+        assert!(result_text(&wrong_tool).contains("CURSOR_TOOL_MISMATCH"), "{}", result_text(&wrong_tool));
+
+        // Legitimate Page 2 succeeds after rejected attempts.
+        let page2 = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg-a"),
+                database: None,
+                sql: None,
+                cursor: Some(cursor1.clone()),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page2.is_error, Some(true), "{}", result_text(&page2));
+        let s2 = page2.structured_content.as_ref().unwrap();
+        assert_eq!(s2["result"]["rows"], json!([[3], [4]]));
+        let cursor2 = s2["next_cursor"].as_str().unwrap().to_string();
+
+        // Policy revocation (hiding pg-a) blocks Page 3.
+        *backend.policy_override.lock().unwrap() =
+            Some(McpGlobalPolicy { allowed_connection_ids: Some(vec!["pg-b".to_string()]), ..Default::default() });
+        let revoked = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg-a"),
+                database: None,
+                sql: None,
+                cursor: Some(cursor2.clone()),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(revoked.is_error, Some(true));
+        assert!(result_text(&revoked).contains("CONNECTION_OUT_OF_SCOPE"), "{}", result_text(&revoked));
+        *backend.policy_override.lock().unwrap() = None;
+
+        // Rotating the HTTP bearer token invalidates existing cursors immediately.
+        auth.reconfigure(Some("token-v2".to_string()), Vec::<String>::new(), Vec::<String>::new()).unwrap();
+        let after_rotation = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg-a"),
+                database: None,
+                sql: None,
+                cursor: Some(cursor2),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(after_rotation.is_error, Some(true));
+        assert!(result_text(&after_rotation).contains("CURSOR_EXPIRED"), "{}", result_text(&after_rotation));
+        assert_eq!(cursors.active_count_for_test().await, 0);
+    }
+
+    #[tokio::test]
+    async fn execute_query_cursor_ttl_expiry_and_lru_eviction() {
+        let postgres = connection("pg", "Reporting", "postgres", "app");
+        let mut full_snapshot = empty_query_result();
+        full_snapshot.columns = vec!["id".to_string()];
+        full_snapshot.rows = (1..=4).map(|id| vec![json!(id)]).collect();
+        let backend = Arc::new(FakeBackend {
+            connections: vec![postgres],
+            query_result: Some(full_snapshot),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let cursors = QueryCursorStore::with_limits(Duration::from_secs(60), 2, 100, 1024 * 1024, 4 * 1024 * 1024);
+        let server =
+            DbxMcpServer::with_runtime_options(backend, McpScope::default(), false).with_cursor_store(cursors.clone());
+
+        let open_cursor = || async {
+            let res = server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    sql: Some("SELECT id FROM items".to_string()),
+                    cursor: None,
+                    session_id: None,
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: Some(2),
+                    timeout_secs: None,
+                }))
+                .await;
+            res.structured_content.unwrap()["next_cursor"].as_str().unwrap().to_string()
+        };
+
+        let c1 = open_cursor().await;
+        let c2 = open_cursor().await;
+        // Opening a 3rd cursor with cap=2 evicts oldest (c1).
+        let c3 = open_cursor().await;
+        assert_eq!(cursors.active_count_for_test().await, 2);
+
+        let evicted = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: None,
+                cursor: Some(c1),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(evicted.is_error, Some(true));
+        assert!(result_text(&evicted).contains("CURSOR_NOT_FOUND"), "{}", result_text(&evicted));
+
+        // TTL expiry on c2 returns CURSOR_EXPIRED.
+        cursors.expire_for_test(&c2).await;
+        let expired = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: None,
+                cursor: Some(c2),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_eq!(expired.is_error, Some(true));
+        assert!(result_text(&expired).contains("CURSOR_EXPIRED"), "{}", result_text(&expired));
+
+        // c3 remains valid and finishes cleanly.
+        let final_page = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: None,
+                cursor: Some(c3),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(final_page.is_error, Some(true));
+        assert_eq!(final_page.structured_content.as_ref().unwrap()["has_more"], json!(false));
+        assert_eq!(cursors.active_count_for_test().await, 0);
+    }
+
+    #[tokio::test]
+    async fn dbx_query_supports_cursor_pagination() {
+        let postgres = connection("pg", "Reporting", "postgres", "app");
+        let mut full_snapshot = empty_query_result();
+        full_snapshot.columns = vec!["id".to_string()];
+        full_snapshot.rows = (1..=3).map(|id| vec![json!(id)]).collect();
+        let backend = Arc::new(FakeBackend {
+            connections: vec![postgres],
+            query_result: Some(full_snapshot),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+
+        let page1 = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: Some("SELECT id FROM items".to_string()),
+                cursor: None,
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page1.is_error, Some(true));
+        let cursor = page1.structured_content.as_ref().unwrap()["next_cursor"].as_str().unwrap().to_string();
+
+        let page2 = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: None,
+                cursor: Some(cursor),
+                cell_window: CellWindowArgs::default(),
+                max_rows: Some(2),
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(page2.is_error, Some(true));
+        let s2 = page2.structured_content.as_ref().unwrap();
+        assert_eq!(s2["result"]["rows"], json!([[3]]));
+        assert_eq!(s2["has_more"], json!(false));
+        assert!(s2.get("next_cursor").is_none());
     }
 }

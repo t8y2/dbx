@@ -167,6 +167,16 @@ pub struct BatchStatementResult {
     pub transaction_outcome: Option<crate::transaction::TransactionOutcome>,
 }
 
+/// Result of executing a SQL query through [`DbxBackend::execute_query_for_cursor`].
+pub struct QueryToolExecution {
+    pub tool_result: ToolResult,
+    pub query_result: Option<dbx_core::db::QueryResult>,
+    /// True when the backend executed with the server-side cursor snapshot
+    /// budget (so `query_result.rows` holds the full snapshot prefix up to
+    /// `snapshot_max_rows`). False when the backend only returned a single page.
+    pub snapshot_buffered: bool,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -384,6 +394,25 @@ pub trait DbxBackend: Send + Sync {
         permissions: AgentSqlPermissions,
     ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
         (self.execute_agent_tool(connection, database, "execute_query", arguments, permissions).await, None)
+    }
+    /// Runs `execute_query` with a bounded snapshot row budget so the MCP
+    /// server can paginate deterministically with server-side cursors.
+    ///
+    /// Backends that do not override this fall back to `execute_query_agent_tool`
+    /// with `snapshot_buffered = false`, signalling that truncated single-page
+    /// results cannot hold a server-side cursor (`cursor_unsupported: true`).
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let _ = snapshot_max_rows;
+        let (tool_result, query_result) =
+            self.execute_query_agent_tool(connection, database, arguments, permissions).await;
+        QueryToolExecution { tool_result, query_result, snapshot_buffered: false }
     }
     #[cfg(feature = "mq-admin")]
     async fn send_message(
@@ -694,6 +723,116 @@ impl std::fmt::Debug for WebBackend {
 }
 
 impl WebBackend {
+    async fn execute_web_query_tool(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        tool_name: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_row_limit: Option<usize>,
+    ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
+        let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
+        let result = async {
+            if tool_name != "execute_query" {
+                return Err(format!("Unsupported DBX Web agent tool: {tool_name}"));
+            }
+            if connection.db_type == DatabaseType::MongoDb {
+                return Err(
+                    "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
+                );
+            }
+            self.ensure_connected(connection).await?;
+            let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
+
+            // Replicate the confirmed-SQL binding check here because the
+            // /api/query/execute endpoint performs its own risk checks but
+            // does NOT receive the confirmed_write_sql binding from the MCP
+            // layer.  Without this, a CLI/MCP agent could execute a different
+            // write/DDL statement after a single user confirmation.
+            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
+                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
+            if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
+                if let Some(ref confirmed) = permissions.confirmed_write_sql {
+                    let normalized = agent_tools::normalize_sql_for_confirmation(sql);
+                    let normalized_confirmed = agent_tools::normalize_sql_for_confirmation(confirmed);
+                    if normalized != normalized_confirmed {
+                        return Err(format!(
+                            "Blocked: the executed SQL does not match the user-confirmed SQL.\n\
+                             Confirmed: {}\n\
+                             Attempted: {}",
+                            confirmed, sql,
+                        ));
+                    }
+                }
+            }
+
+            // Clamp page size to the published max_rows ceiling; when cursor
+            // snapshot buffering is enabled, request up to the bounded snapshot
+            // row cap so the MCP server can paginate deterministically without
+            // re-running SQL.
+            let max_rows = arguments
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
+            let fetch_rows = match snapshot_row_limit {
+                Some(snapshot_cap) => snapshot_cap.clamp(max_rows, dbx_core::query::MAX_ROWS),
+                None => max_rows,
+            };
+            let mut body =
+                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": fetch_rows });
+            // Stateful MCP sessions pin every query to the same backend pool.
+            if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
+                body["clientSessionId"] = json!(client_session_id);
+            }
+            // The query timeout is resolved once here and carried on every
+            // request: policy > connection effective timeout (see
+            // `agent_query_timeout_secs`). `arguments["timeout_secs"]` holds the
+            // global MCP policy value injected by the server; an absent value
+            // means inherit the connection's setting.
+            body["timeoutSecs"] = json!(agent_tools::agent_query_timeout_secs(
+                arguments.get("timeout_secs").and_then(Value::as_u64),
+                Some(connection),
+            ));
+            let response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
+            let query_result: dbx_core::db::QueryResult =
+                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?;
+            let content = if snapshot_row_limit.is_some() {
+                String::new()
+            } else {
+                match explicit_cell_window {
+                    Some(window) => format_query_result_as_text(&query_result, max_rows, window)?,
+                    None => format_query_result(&query_result, max_rows),
+                }
+            };
+            Ok((content, query_result))
+        }
+        .await;
+        match result {
+            Ok((content, query_result)) => (
+                ToolResult {
+                    tool_call_id: format!("mcp-{tool_name}"),
+                    tool_name: tool_name.to_string(),
+                    content,
+                    is_error: false,
+                    explain_data: None,
+                },
+                Some(query_result),
+            ),
+            Err(error) => (
+                ToolResult {
+                    tool_call_id: format!("mcp-{tool_name}"),
+                    tool_name: tool_name.to_string(),
+                    content: format!("Error: {error}"),
+                    is_error: true,
+                    explain_data: None,
+                },
+                None,
+            ),
+        }
+    }
+
     pub fn new(base_url: String, password: String) -> Result<Self, String> {
         let (proxy, no_proxy) = standard_web_proxy(&base_url);
         let tls_skip_verify = std::env::var("DBX_WEB_INSECURE_SKIP_VERIFY")
@@ -1572,6 +1711,36 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let schema = arguments.get("schema").and_then(|value| value.as_str()).map(ToOwned::to_owned);
+        let call = ToolCall {
+            id: "mcp-execute_query".to_string(),
+            name: "execute_query".to_string(),
+            arguments,
+            provider_payload: None,
+        };
+        let (tool_result, query_result) = agent_tools::execute_query_tool_with_snapshot_limit(
+            &call,
+            &self.state,
+            &connection.id,
+            database,
+            schema.as_deref(),
+            &connection.db_type,
+            permissions,
+            snapshot_max_rows,
+        )
+        .await;
+        let snapshot_buffered = !tool_result.is_error && query_result.is_some();
+        QueryToolExecution { tool_result, query_result, snapshot_buffered }
+    }
+
     #[cfg(feature = "mq-admin")]
     async fn send_message(
         &self,
@@ -2177,81 +2346,29 @@ impl DbxBackend for WebBackend {
         arguments: Value,
         permissions: AgentSqlPermissions,
     ) -> ToolResult {
-        let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
-        let result = async {
-            if tool_name != "execute_query" {
-                return Err(format!("Unsupported DBX Web agent tool: {tool_name}"));
-            }
-            if connection.db_type == DatabaseType::MongoDb {
-                return Err(
-                    "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
-                );
-            }
-            self.ensure_connected(connection).await?;
-            let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
+        self.execute_web_query_tool(connection, database, tool_name, arguments, permissions, None).await.0
+    }
 
-            // Replicate the confirmed-SQL binding check here because the
-            // /api/query/execute endpoint performs its own risk checks but
-            // does NOT receive the confirmed_write_sql binding from the MCP
-            // layer.  Without this, a CLI/MCP agent could execute a different
-            // write/DDL statement after a single user confirmation.
-            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
-                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
-            if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
-                if let Some(ref confirmed) = permissions.confirmed_write_sql {
-                    let normalized = agent_tools::normalize_sql_for_confirmation(sql);
-                    let normalized_confirmed = agent_tools::normalize_sql_for_confirmation(confirmed);
-                    if normalized != normalized_confirmed {
-                        return Err(format!(
-                            "Blocked: the executed SQL does not match the user-confirmed SQL.\n\
-                             Confirmed: {}\n\
-                             Attempted: {}",
-                            confirmed, sql,
-                        ));
-                    }
-                }
-            }
-
-            // Clamp here too: the Web backend does not go through the in-process
-            // `execute_tool` clamp, so an unclamped value would bypass the
-            // published max_rows ceiling. `maxRows` also bounds how many rows the
-            // route fetches, not just how many are rendered.
-            let max_rows = arguments
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
-            let mut body =
-                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
-            // Stateful MCP sessions pin every query to the same backend pool.
-            if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
-                body["clientSessionId"] = json!(client_session_id);
-            }
-            // The query timeout is resolved once here and carried on every
-            // request: policy > connection effective timeout (see
-            // `agent_query_timeout_secs`). `arguments["timeout_secs"]` holds the
-            // global MCP policy value injected by the server; an absent value
-            // means inherit the connection's setting.
-            body["timeoutSecs"] = json!(agent_tools::agent_query_timeout_secs(
-                arguments.get("timeout_secs").and_then(Value::as_u64),
-                Some(connection),
-            ));
-            let response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
-            let query_result: dbx_core::db::QueryResult =
-                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?;
-            match explicit_cell_window {
-                Some(window) => format_query_result_as_text(&query_result, max_rows, window),
-                None => Ok(format_query_result(&query_result, max_rows)),
-            }
-        }
-        .await;
-        ToolResult {
-            tool_call_id: format!("mcp-{tool_name}"),
-            tool_name: tool_name.to_string(),
-            content: result.as_ref().cloned().unwrap_or_else(|error| format!("Error: {error}")),
-            is_error: result.is_err(),
-            explain_data: None,
-        }
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let (tool_result, query_result) = self
+            .execute_web_query_tool(
+                connection,
+                database,
+                "execute_query",
+                arguments,
+                permissions,
+                Some(snapshot_max_rows),
+            )
+            .await;
+        let snapshot_buffered = !tool_result.is_error && query_result.is_some();
+        QueryToolExecution { tool_result, query_result, snapshot_buffered }
     }
 
     #[cfg(feature = "mq-admin")]

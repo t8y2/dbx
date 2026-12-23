@@ -20,9 +20,9 @@ use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
 use crate::sql_dialect::{qualified_table_name, uses_single_row_insert_statements};
 use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
-    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra,
-    is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote, quote_identifier,
-    quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
+    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
+    is_postgres_generated_always_identity_extra, is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote,
+    quote_identifier, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
@@ -2251,7 +2251,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
     // the "one INSERT per row" output of the single-row insert mode.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && insert_columns.iter().any(|(index, _, _)| {
             is_postgres_generated_always_identity_extra(
                 options.column_extras.get(*index).and_then(|value| value.as_deref()),
@@ -2611,6 +2611,7 @@ fn is_export_insert_column(
         && !is_postgres_tsvector_export_column(database_type, column_type)
         && !is_sqlserver_non_insertable_export_column(database_type, column_type, column_extra)
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
+        && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -13134,6 +13135,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 }
             }
         }
+    }
+
+    #[test]
+    fn kingbase_identity_export_preserves_explicit_values_like_postgres() {
+        // #17542: KingbaseES accepts OVERRIDING SYSTEM VALUE for GENERATED
+        // ALWAYS identity columns, so an exported Kingbase INSERT carries it.
+        let options = serde_json::from_value(json!({
+            "databaseType": "kingbase", "schema": "public", "tableName": "users",
+            "columns": ["id", "double_id", "name"], "columnTypes": ["bigint", "bigint", "text"],
+            "columnExtras": ["generated always as identity", "GENERATED ALWAYS AS (id * 2) STORED", null],
+            "rows": [[42, 84, "Ada"]]
+        }))
+        .unwrap();
+        assert_eq!(
+            build_export_sql_insert(options).unwrap(),
+            "INSERT INTO \"public\".\"users\" (\"id\", \"name\") OVERRIDING SYSTEM VALUE VALUES (42, 'Ada');"
+        );
     }
 
     #[test]

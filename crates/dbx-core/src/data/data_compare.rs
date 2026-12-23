@@ -17,7 +17,7 @@ use crate::sql_dialect::{
 };
 use crate::transfer::{
     generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra,
-    is_postgres_generated_always_identity_extra, postgres_sequence_sync_statement,
+    is_postgres_generated_always_identity_extra, kingbase_sequence_sync_statement, postgres_sequence_sync_statement,
     wrap_dameng_identity_insert_sql_for_table,
 };
 
@@ -1065,8 +1065,9 @@ fn generate_insert_sync_statements(
     // The wrapper stays inside each statement so a per-statement retry keeps it.
     let sqlserver_identity_insert =
         options.database_type == Some(DatabaseType::SqlServer) && writes_identity(is_identity_column_extra);
-    // PostgreSQL rejects explicit values for GENERATED ALWAYS identity columns without an override.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    // PostgreSQL and KingbaseES reject explicit values for GENERATED ALWAYS
+    // identity columns without an override.
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && writes_identity(is_postgres_generated_always_identity_extra)
     {
         " OVERRIDING SYSTEM VALUE"
@@ -1106,26 +1107,38 @@ fn generate_insert_sync_statements(
         .collect()
 }
 
-/// Explicit inserts into serial/identity columns do not advance PostgreSQL sequences,
-/// so the next default value would collide with a synchronized row. Move each sequence
-/// past the column's current maximum once the inserts have run.
+/// Explicit inserts into serial/identity columns do not advance PostgreSQL or
+/// KingbaseES sequences, so the next default value can collide with a synchronized
+/// row. Move each sequence past the column's current maximum once the inserts have
+/// run.
 ///
-/// Shares the transfer pipeline's `setval` shape, so like pg_dump the reset can also
-/// move a sequence backward when it sits above the table maximum (ids that were
-/// allocated and later deleted).
+/// PostgreSQL keeps its existing `setval` shape (like pg_dump it can also move a
+/// sequence backward when it sits above the table maximum). KingbaseES uses the
+/// forward-only `DO` block from `transfer.rs` instead, so a sequence that is already
+/// ahead of the synchronized rows is never rolled back.
 fn generate_sequence_reset_statements(
     options: &GenerateDataSyncSqlOptions<'_>,
     table: &str,
     column_info: &[DataGridColumnInfo],
 ) -> Vec<String> {
-    if options.database_type != Some(DatabaseType::Postgres) || options.diff.added.is_empty() {
-        return Vec::new();
-    }
+    let database_type = match options.database_type {
+        Some(database_type @ (DatabaseType::Postgres | DatabaseType::Kingbase)) if !options.diff.added.is_empty() => {
+            database_type
+        }
+        _ => return Vec::new(),
+    };
     options
         .columns
         .iter()
         .filter(|column| is_postgres_sequence_backed_column(column_info_for(column_info, column)))
-        .map(|column| format!("{};", postgres_sequence_sync_statement(table, column)))
+        .map(|column| {
+            let statement = if database_type == DatabaseType::Kingbase {
+                kingbase_sequence_sync_statement(table, column)
+            } else {
+                postgres_sequence_sync_statement(table, column)
+            };
+            format!("{statement};")
+        })
         .collect()
 }
 
@@ -2633,6 +2646,87 @@ mod tests {
             .join("\n")
         );
         assert_eq!(preparation.sync_statements.len(), 3);
+    }
+
+    #[test]
+    fn kingbase_sync_omits_generated_columns_and_overrides_identity_columns() {
+        // #17542: KingbaseES shares PostgreSQL's OVERRIDING SYSTEM VALUE
+        // requirement for GENERATED ALWAYS AS IDENTITY columns.
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            ignored_columns: Vec::new(),
+            table_name: "generated_column_sync_test".to_string(),
+            schema: Some("public".to_string()),
+            columns: vec!["id".to_string(), "quantity".to_string(), "total_price".to_string()],
+            key_columns: vec!["id".to_string()],
+            column_info: vec![
+                data_compare_column_with_extra("id", "bigint", "generated always as identity"),
+                data_compare_column("quantity", "integer"),
+                data_compare_column_with_extra(
+                    "total_price",
+                    "numeric(12,2)",
+                    "generated always as (quantity * 3.50) stored",
+                ),
+            ],
+            source_rows: vec![vec![json!(1), json!(2), json!(7.0)], vec![json!(2), json!(3), json!(10.5)]],
+            target_rows: vec![vec![json!(2), json!(1), json!(3.5)]],
+            database_type: Some(DatabaseType::Kingbase),
+        })
+        .expect("data compare preparation should succeed");
+
+        let expected_sequence_sync =
+            kingbase_sequence_sync_statement("\"public\".\"generated_column_sync_test\"", "id");
+        assert!(
+            expected_sequence_sync
+                .contains("pg_catalog.pg_get_serial_sequence('\"public\".\"generated_column_sync_test\"', 'id')"),
+            "{expected_sequence_sync}"
+        );
+        assert!(expected_sequence_sync.contains("ALTER SEQUENCE "), "{expected_sequence_sync}");
+        assert!(!expected_sequence_sync.contains("setval("), "{expected_sequence_sync}");
+        assert_eq!(
+            preparation.sync_sql,
+            format!(
+                "{}\n{};\n{}",
+                "INSERT INTO \"public\".\"generated_column_sync_test\" (\"id\", \"quantity\") OVERRIDING SYSTEM VALUE VALUES (1, 2);",
+                expected_sequence_sync,
+                "UPDATE \"public\".\"generated_column_sync_test\" SET \"quantity\" = 3 WHERE \"id\" = 2;"
+            )
+        );
+    }
+
+    #[test]
+    fn kingbase_sync_sequence_sync_is_forward_only_for_serial_and_identity_columns() {
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            ignored_columns: Vec::new(),
+            table_name: "migration".to_string(),
+            schema: Some("public".to_string()),
+            columns: vec!["id".to_string(), "legacy_id".to_string()],
+            key_columns: vec!["id".to_string()],
+            column_info: vec![
+                data_compare_column_with_extra("id", "integer", "generated always as identity"),
+                DataGridColumnInfo {
+                    column_default: Some("nextval('legacy_seq'::regclass)".to_string()),
+                    ..data_compare_column("legacy_id", "bigint")
+                },
+            ],
+            source_rows: vec![vec![json!(5), json!(9)]],
+            target_rows: Vec::new(),
+            database_type: Some(DatabaseType::Kingbase),
+        })
+        .expect("data compare preparation should succeed");
+
+        let reset_statements: Vec<&String> =
+            preparation.sync_statements.iter().filter(|statement| statement.starts_with("DO ")).collect();
+        assert_eq!(reset_statements.len(), 2);
+        for statement in reset_statements {
+            assert!(statement.starts_with("DO $dbx_seq$\n"), "{statement}");
+            assert!(statement.contains("ALTER SEQUENCE "), "{statement}");
+            assert!(statement.contains("RESTART WITH "), "{statement}");
+            assert!(statement.contains("PERFORM pg_catalog.nextval(dbx_sequence)"), "{statement}");
+            assert!(!statement.contains("setval("), "{statement}");
+            assert!(statement.contains("dbx_increment > 0 AND dbx_edge >= dbx_next"), "{statement}");
+            assert!(statement.contains("dbx_increment < 0 AND dbx_edge <= dbx_next"), "{statement}");
+            assert!(statement.ends_with("$dbx_seq$;"), "{statement}");
+        }
     }
 
     #[test]

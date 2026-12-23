@@ -72,6 +72,19 @@ const consul = {
 
 export default withEnglishFallback({
   routineExecution: { ...routineExecutionMessages.zhTW },
+  sundbSequence: {
+    properties: "屬性",
+    value: "序列值",
+    ordered: "有序",
+    undo: "復原修改",
+    cache: "1 表示不快取",
+    noValue: "無法讀取序列值，請檢查字典檢視權限。",
+    restart: "字典值為 {from}。下次取值將重設為 {to}，可能產生重複鍵。",
+    conflict: "序列定義、權限或待重設的值已變更，請重新整理後重試。",
+    invalidIncrement: "步長不得為零，且絕對值必須小於最大值與最小值之差。",
+    invalidCacheSize: "快取數量須為正整數。啟用循環時，快取須小於循環長度。",
+    partial: "各陳述式分別生效，失敗時可能已套用部分變更。",
+  },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "原始碼已開啟，但無法核實錯誤位置，請依原行列檢查。",
@@ -1734,7 +1747,7 @@ export default withEnglishFallback({
     nacosMetricsUrl: "指標位址",
     nacosMetricsUrlInvalid: "請輸入不含認證資訊與片段的 HTTP 或 HTTPS Prometheus 指標絕對位址。",
     searchDatabasePlaceholder: "搜尋資料庫類型",
-    polarDbPostgresPickerHint: "如果使用 PolarDB PostgreSQL 版，請選擇 PostgreSQL。",
+    polarDbPostgresPickerHint: "在 PolarDB 連線設定中選擇 MySQL 或 PostgreSQL 模式。",
     searchResults: "搜尋結果",
     databaseCategories: "分類",
     databaseCategorySql: "關聯式資料庫",

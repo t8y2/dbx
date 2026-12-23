@@ -70,6 +70,19 @@ const consul = {
 
 export default withEnglishFallback({
   routineExecution: { ...routineExecutionMessages.ptBR },
+  sundbSequence: {
+    properties: "Propriedades",
+    value: "Valor da sequência",
+    ordered: "Ordenada",
+    undo: "Desfazer alterações",
+    cache: "1 desativa o cache",
+    noValue: "Valor indisponível. Verifique o acesso ao dicionário.",
+    restart: "Valor armazenado: {from}. Redefinir o próximo valor para {to} pode duplicar chaves.",
+    conflict: "Definição, permissões ou valor alterados. Atualize e tente novamente.",
+    invalidIncrement: "O incremento deve ser diferente de zero e seu módulo menor que a diferença entre os limites.",
+    invalidCacheSize: "Use um cache positivo e menor que a duração do ciclo quando ativo.",
+    partial: "Os comandos são aplicados separadamente. Em caso de falha, pode haver alterações parciais.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "Código-fonte aberto. Não foi possível verificar a posição do erro; confira a linha e a coluna indicadas.",
     reconcileStructure: "Reconciliar alterações aplicadas",
@@ -2502,7 +2515,7 @@ export default withEnglishFallback({
       revealRaw: "Mostrar texto original",
       apply: "Aplicar",
     },
-    polarDbPostgresPickerHint: "Se você estiver usando a edição PolarDB PostgreSQL, selecione PostgreSQL.",
+    polarDbPostgresPickerHint: "Escolha MySQL ou PostgreSQL nas configurações de conexão do PolarDB.",
     mysqlPasswordExpiredHint: "A senha desta conta MySQL expirou. Defina uma nova senha na janela pop-up ou redefina a senha no servidor e tente novamente.",
     expiredPasswordTitle: "Senha expirada",
     expiredPasswordMessage: "A senha do banco de dados da conexão “{connection}” expirou. Defina uma nova senha para continuar.",

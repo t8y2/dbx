@@ -688,6 +688,13 @@ describe("splitSqlStatementRanges", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges(sql, "sqlserver"))).toEqual(["SELECT 'GO'\n-- GO\nSELECT 2", "SELECT 3"]);
   });
 
+  it("keeps the predicate after a line comment inside a SQL Server OPENQUERY string", () => {
+    const query = "SELECT * FROM OPENQUERY(remote_db,\n'SELECT id FROM charges\nWHERE status <> 9 --9为撤销\nAND paid = 1')";
+    const sql = `${query} --已收费`;
+    expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual([query]);
+    expect(currentExecutableStatementRange(sql, sql.indexOf("paid"), "sqlserver")?.sql).toBe(query);
+  });
+
   it("preserves the SQL Server procedure documentation header in execution ranges", () => {
     const procedure = `-- =============================================================
 -- 存储过程名 : usp_GetUserById

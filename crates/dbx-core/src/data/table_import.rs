@@ -42,6 +42,8 @@ use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
+// Soft limit on decoded CSV/TSV batches. SQL packet limits still apply after escaping.
+const DELIMITED_BATCH_TARGET_BYTES: usize = 8 * 1024 * 1024;
 pub const CREATE_TABLE_INFERENCE_ROWS: usize = 100;
 /// 分隔文本、`.sql` 脚本与 JSON 都已改为流式解析，不再受体积上限约束；
 /// `.xlsx`/`.xlsm` 的预览与导入同样按增量方式读取工作表；
@@ -405,6 +407,7 @@ pub struct TableImportRequest {
     pub mode: TableImportMode,
     #[serde(default)]
     pub create_table: bool,
+    #[serde(default)]
     pub batch_size: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_time_format: Option<String>,
@@ -5489,6 +5492,22 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
     requested.max(1).min(max_rows)
 }
 
+fn default_import_batch_size(db_type: &DatabaseType, profile: Option<&str>) -> usize {
+    // Other products (e.g. TiDB and Doris) also use the native MySQL driver.
+    let profile = profile.unwrap_or_default().trim();
+    match db_type {
+        DatabaseType::Mysql
+            if ["", "mysql", "mariadb", "oceanbase"].iter().any(|name| profile.eq_ignore_ascii_case(name)) =>
+        {
+            10_000
+        }
+        DatabaseType::SapHana => 10_000,
+        // COPY accumulates across source batches using its own byte and row limits.
+        DatabaseType::Postgres => 5_000,
+        _ => DEFAULT_BATCH_SIZE,
+    }
+}
+
 fn normalize_import_temporal_value_cow<'a>(
     value: &'a serde_json::Value,
     data_type: Option<&str>,
@@ -6306,30 +6325,72 @@ async fn execute_import_statement(
     result
 }
 
+enum HanaImportParameter {
+    Text,
+    Temporal(&'static str),
+    Number,
+    Boolean,
+}
+
+impl HanaImportParameter {
+    fn for_column(data_type: &str) -> Option<Self> {
+        let base = data_type.trim().split(['(', ' ', '\t', '\n']).next()?.to_ascii_uppercase();
+        match base.as_str() {
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" | "TEXT" | "CLOB" | "NCLOB" => {
+                Some(Self::Text)
+            }
+            // With bare placeholders ngdbc silently rolls invalid dates forward
+            // (e.g. February 30). Let HANA parse the text as it does for SQL literals.
+            "DATE" => Some(Self::Temporal("TO_DATE(?)")),
+            "TIME" => Some(Self::Temporal("TO_TIME(?)")),
+            "SECONDDATE" => Some(Self::Temporal("TO_SECONDDATE(?)")),
+            "TIMESTAMP" => Some(Self::Temporal("TO_TIMESTAMP(?)")),
+            "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
+                Some(Self::Number)
+            }
+            "BOOLEAN" => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self {
+            Self::Temporal(expression) => expression,
+            _ => "?",
+        }
+    }
+
+    fn accepts(&self, value: &serde_json::Value) -> bool {
+        value.is_null()
+            || match self {
+                Self::Text | Self::Temporal(_) => value.is_string(),
+                Self::Number => value.is_number() || value.is_string(),
+                Self::Boolean => value.is_boolean(),
+            }
+    }
+}
+
 fn hana_parameterized_import_statements(
     rows: &[Vec<serde_json::Value>],
     plan: &CompiledImportPlan,
     table: &str,
     schema: &str,
-    db_type: &DatabaseType,
     date_time_format: Option<&str>,
-    start_row_offset: usize,
-) -> Result<Vec<dbx_types::types::BlobBoundStatement>, String> {
-    if rows.is_empty() || plan.target_columns.is_empty() {
-        return Ok(Vec::new());
-    }
-    if plan.column_sources.iter().any(|source| {
-        matches!(
-            source,
-            ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate)
-        )
-    }) || rows.iter().flatten().any(sql_import_is_current_timestamp_value)
+) -> Option<Vec<dbx_types::types::BlobBoundStatement>> {
+    if rows.is_empty()
+        || plan.target_columns.is_empty()
+        || plan.column_types.len() != plan.target_columns.len()
+        || plan.column_sources.len() != plan.target_columns.len()
     {
-        return Ok(Vec::new());
+        return None;
     }
-    if !hana_prepared_import_supported(rows, plan, db_type, date_time_format) {
-        return Ok(Vec::new());
+    let mut bindings = Vec::with_capacity(plan.target_columns.len());
+    for (source, data_type) in plan.column_sources.iter().zip(&plan.column_types) {
+        let ImportColumnSource::SourceIndex(index) = source else { return None };
+        let data_type = data_type.as_deref()?;
+        bindings.push((*index, data_type, HanaImportParameter::for_column(data_type)?));
     }
+    let db_type = &DatabaseType::SapHana;
     let table_sql = qualified_table(table, schema, db_type, None);
     let columns = plan
         .target_columns
@@ -6337,99 +6398,32 @@ fn hana_parameterized_import_statements(
         .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = std::iter::repeat_n("?", plan.target_columns.len()).collect::<Vec<_>>().join(", ");
+    let placeholders = bindings.iter().map(|(_, _, binding)| binding.placeholder()).collect::<Vec<_>>().join(", ");
     let sql = format!("INSERT INTO {table_sql} ({columns}) VALUES ({placeholders})");
     let mut result = Vec::with_capacity(rows.len());
-    for (row_index, row) in rows.iter().enumerate() {
+    for row in rows {
+        let mut parameters = Vec::with_capacity(bindings.len());
+        for (index, data_type, binding) in &bindings {
+            let raw = row.get(*index).unwrap_or(&serde_json::Value::Null);
+            let value = match binding {
+                // Text is already in its final form, including empty strings and leading zeros.
+                HanaImportParameter::Text => Cow::Borrowed(raw),
+                _ => normalize_import_value_cow(raw, Some(data_type), db_type, false, date_time_format),
+            };
+            // SQL expressions are represented by objects and must stay on the SQL path.
+            if !binding.accepts(&value) {
+                return None;
+            }
+            parameters.push(value.into_owned());
+        }
         result.push(dbx_types::types::BlobBoundStatement {
             preview_sql: sql.clone(),
             sql: sql.clone(),
-            parameters: map_import_row_with_plan(
-                row,
-                plan,
-                db_type,
-                false,
-                date_time_format,
-                (start_row_offset + row_index + 1) as u64,
-            ),
+            parameters,
             blob_parameters: Vec::new(),
         });
     }
-    Ok(result)
-}
-
-fn hana_prepared_import_supported(
-    rows: &[Vec<serde_json::Value>],
-    plan: &CompiledImportPlan,
-    db_type: &DatabaseType,
-    date_time_format: Option<&str>,
-) -> bool {
-    if *db_type != DatabaseType::SapHana || date_time_format.is_some() {
-        return false;
-    }
-    if plan.column_types.len() != plan.column_sources.len()
-        || plan.column_types.iter().any(|data_type| !hana_prepared_column_type_supported(data_type.as_deref()))
-    {
-        return false;
-    }
-    plan.column_sources.iter().enumerate().all(|(target_index, source)| {
-        rows.iter().all(|row| {
-            let value = match source {
-                ImportColumnSource::SourceIndex(source_index) => {
-                    row.get(*source_index).unwrap_or(&serde_json::Value::Null)
-                }
-                ImportColumnSource::Generator(_) => return false,
-            };
-            let data_type = plan.column_types[target_index].as_deref();
-            let normalized = normalize_import_value(value, data_type, db_type, false, date_time_format);
-            hana_prepared_value_supported(&normalized, data_type)
-        })
-    })
-}
-
-fn hana_prepared_column_type_supported(data_type: Option<&str>) -> bool {
-    let Some(data_type) = data_type else {
-        return false;
-    };
-    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
-    matches!(
-        base.as_str(),
-        "TINYINT"
-            | "SMALLINT"
-            | "INTEGER"
-            | "BIGINT"
-            | "DECIMAL"
-            | "NUMERIC"
-            | "REAL"
-            | "DOUBLE"
-            | "DOUBLE PRECISION"
-            | "FLOAT"
-            | "BOOLEAN"
-            | "CHAR"
-            | "NCHAR"
-            | "VARCHAR"
-            | "NVARCHAR"
-            | "ALPHANUM"
-            | "SHORTTEXT"
-    )
-}
-
-fn hana_prepared_value_supported(value: &serde_json::Value, data_type: Option<&str>) -> bool {
-    let Some(data_type) = data_type else {
-        return false;
-    };
-    if value.is_null() {
-        return true;
-    }
-    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
-    match base.as_str() {
-        "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" => value.is_string(),
-        "BOOLEAN" => value.is_boolean(),
-        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
-            value.is_number() || value.is_string()
-        }
-        _ => false,
-    }
+    Some(result)
 }
 
 async fn execute_hana_prepared_import_batch(
@@ -7170,17 +7164,7 @@ async fn execute_import_rows_batch(
             && !pending_truncate
     }) {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        let prepared = hana_parameterized_import_statements(
-            rows,
-            plan,
-            table,
-            schema,
-            db_type,
-            date_time_format,
-            start_row_offset,
-        )
-        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-        if !prepared.is_empty() {
+        if let Some(prepared) = hana_parameterized_import_statements(rows, plan, table, schema, date_time_format) {
             let result = execute_hana_prepared_import_batch(
                 state,
                 pool_key,
@@ -7679,6 +7663,7 @@ fn stream_delimited_rows_to_channel(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     batch_size: usize,
+    target_batch_bytes: usize,
     sender: tokio::sync::mpsc::Sender<Result<DelimitedStreamMessage, String>>,
 ) -> Result<(), String> {
     // Keep CSV parsing off the async executor while the bounded channel prevents unbounded
@@ -7691,6 +7676,9 @@ fn stream_delimited_rows_to_channel(
 
     let batch_size = batch_size.max(1);
     let mut pending_rows = Vec::with_capacity(batch_size);
+    let mut pending_bytes = 0usize;
+    let row_overhead = std::mem::size_of::<Vec<serde_json::Value>>()
+        .saturating_add(columns.len().saturating_mul(std::mem::size_of::<serde_json::Value>()));
     let mut next_record = first_record;
     let mut source_row_number = config.row_range.data_start_row.saturating_sub(1);
     loop {
@@ -7707,8 +7695,10 @@ fn stream_delimited_rows_to_channel(
         if config.row_range.last_data_row.is_some_and(|last| source_row_number > last) {
             break;
         }
+        // Include empty cells and decoded text. A single large row must still make progress.
+        pending_bytes = pending_bytes.saturating_add(row_overhead).saturating_add(record.as_slice().len());
         pending_rows.push(delimited_record_to_row(&record, columns.len(), &config));
-        if pending_rows.len() >= batch_size {
+        if pending_rows.len() >= batch_size || pending_bytes >= target_batch_bytes {
             sender
                 .blocking_send(Ok(DelimitedStreamMessage::Rows {
                     rows: std::mem::take(&mut pending_rows),
@@ -7716,6 +7706,7 @@ fn stream_delimited_rows_to_channel(
                 }))
                 .map_err(|_| "Delimited import consumer closed before the stream finished".to_string())?;
             pending_rows = Vec::with_capacity(batch_size);
+            pending_bytes = 0;
         }
     }
     if !pending_rows.is_empty() {
@@ -8415,7 +8406,13 @@ where
     let started_at = Instant::now();
     let mut db_write_ms = 0u128;
     let mut statement_count = 0usize;
-    let batch_size = if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size };
+    let (default_batch_size, identifier_quote) = {
+        let configs = state.configs.read().await;
+        let config = configs.get(&request.connection_id);
+        let profile = config.and_then(|config| config.driver_profile.as_deref());
+        (default_import_batch_size(db_type, profile), config.and_then(jdbc_import_identifier_quote))
+    };
+    let batch_size = if request.batch_size == 0 { default_batch_size } else { request.batch_size };
     // Mark the import's pool busy for the whole run. A session-scoped pool keeps a single
     // connection, and the transactional batch path holds it for an entire chunk, so the
     // keepalive probe cannot check out a connection on time. Without this registration the
@@ -8427,7 +8424,6 @@ where
     state.touch_pool_activity(pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key);
     let kingbase_oracle_mode = kingbase_oracle_compatibility_mode(state, pool_key, db_type).await;
-    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
     let conflict_policy = request.effective_conflict_policy();
     if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
@@ -8668,8 +8664,18 @@ where
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<Result<DelimitedStreamMessage, String>>(2);
         let path = request.file_path.clone();
         let producer_options = streaming_options.clone();
+        // Limit buffered data for the larger defaults without changing other targets' batch boundaries.
+        let target_batch_bytes =
+            if default_batch_size > DEFAULT_BATCH_SIZE { DELIMITED_BATCH_TARGET_BYTES } else { usize::MAX };
         let producer = tokio::task::spawn_blocking(move || {
-            stream_delimited_rows_to_channel(&path, source_format, &producer_options, effective_batch_size, sender)
+            stream_delimited_rows_to_channel(
+                &path,
+                source_format,
+                &producer_options,
+                effective_batch_size,
+                target_batch_bytes,
+                sender,
+            )
         });
         let columns = match receiver.recv().await {
             Some(Ok(DelimitedStreamMessage::Header(columns))) => columns,
@@ -11872,8 +11878,15 @@ second</t></si>
         };
         let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
 
-        stream_delimited_rows_to_channel(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 2, sender)
-            .unwrap();
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            2,
+            DELIMITED_BATCH_TARGET_BYTES,
+            sender,
+        )
+        .unwrap();
 
         let messages =
             std::iter::from_fn(|| receiver.blocking_recv()).map(|message| message.unwrap()).collect::<Vec<_>>();
@@ -11910,6 +11923,39 @@ second</t></si>
     }
 
     #[test]
+    fn wide_csv_batches_flush_early_and_keep_row_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.csv");
+        let wide = "宽".repeat(1024);
+        std::fs::write(&path, format!("id,name\n1,{wide}\n2,Ada\n3,Grace\n")).unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        stream_delimited_rows_to_channel(
+            path.to_str().unwrap(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions::default(),
+            10_000,
+            2048,
+            sender,
+        )
+        .unwrap();
+        let batches = std::iter::from_fn(|| receiver.blocking_recv())
+            .filter_map(|message| match message.unwrap() {
+                DelimitedStreamMessage::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0], vec![vec![serde_json::json!("1"), serde_json::json!(wide)]]);
+        assert_eq!(
+            batches[1],
+            vec![
+                vec![serde_json::json!("2"), serde_json::json!("Ada")],
+                vec![serde_json::json!("3"), serde_json::json!("Grace")]
+            ]
+        );
+    }
+
+    #[test]
     fn streaming_csv_uses_the_same_unique_duplicate_headers_as_preview() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-duplicate-stream-{}.csv", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"name,name\nAda,Lovelace\n").unwrap();
@@ -11917,8 +11963,15 @@ second</t></si>
         let preview = parse_csv_bytes(b"name,name\nAda,Lovelace\n", 10).unwrap();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
 
-        stream_delimited_rows_to_channel(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 500, sender)
-            .unwrap();
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            500,
+            DELIMITED_BATCH_TARGET_BYTES,
+            sender,
+        )
+        .unwrap();
 
         let messages =
             std::iter::from_fn(|| receiver.blocking_recv()).map(|message| message.unwrap()).collect::<Vec<_>>();
@@ -11990,6 +12043,7 @@ second</t></si>
             TableImportSourceFormat::Delimited,
             &options,
             2,
+            DELIMITED_BATCH_TARGET_BYTES,
             sender,
         )
         .unwrap();
@@ -14912,9 +14966,7 @@ second</t></si>
             &plan,
             "USERS",
             "",
-            &DatabaseType::SapHana,
             None,
-            0,
         )
         .unwrap();
         assert_eq!(statements.len(), 2);
@@ -14924,40 +14976,55 @@ second</t></si>
     }
 
     #[test]
+    fn hana_prepared_import_binds_temporal_and_long_text_columns() {
+        let types = ["DATE", "TIMESTAMP(7)", "NCLOB", "text", "CLOB", "TIME", "SECONDDATE"];
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![1, 0, 2, 2, 2, 3, 4],
+            (0..types.len()).map(|i| format!("C{i}")).collect(),
+            types.iter().map(|t| Some(t.to_string())).collect(),
+        );
+        let long_text = "中文,\n\"单引号'".repeat(2000);
+        let rows = vec![
+            vec![
+                serde_json::json!("2026-12-22T12:34:56.1234567"),
+                serde_json::json!("22/12/2026"),
+                serde_json::json!(long_text),
+                serde_json::json!("12:34:56"),
+                serde_json::json!("2026-12-22 12:34:56"),
+            ],
+            vec![serde_json::json!(""), serde_json::Value::Null, serde_json::json!("")],
+        ];
+        let batch = hana_parameterized_import_statements(&rows, &plan, "T", "APP", Some("DD/MM/YYYY")).unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].sql, batch[1].sql);
+        assert!(batch[0].sql.ends_with("VALUES (TO_DATE(?), TO_TIMESTAMP(?), ?, ?, ?, TO_TIME(?), TO_SECONDDATE(?))"));
+        assert_eq!(batch[0].parameters[0], "2026-12-22");
+        assert_eq!(batch[0].parameters[1], "2026-12-22 12:34:56.123456700");
+        for value in &batch[0].parameters[2..5] {
+            assert_eq!(value, &long_text);
+        }
+        assert_eq!(batch[0].parameters[5], "12:34:56");
+        assert_eq!(batch[0].parameters[6], "2026-12-22 12:34:56");
+        assert_eq!(serde_json::json!(batch[1].parameters), serde_json::json!([null, null, "", "", "", null, null]));
+    }
+
+    #[test]
     fn hana_prepared_import_falls_back_for_unsupported_values_and_types() {
-        let scalar_plan = CompiledImportPlan::from_source_indexes(
+        let mut plan = CompiledImportPlan::from_source_indexes(
             vec![0],
             vec!["PAYLOAD".to_string()],
-            vec![Some("NVARCHAR(100)".to_string())],
+            vec![Some("NCLOB".to_string())],
         );
-        assert!(hana_parameterized_import_statements(
-            &[vec![serde_json::json!({"nested": true})]],
-            &scalar_plan,
-            "USERS",
-            "APP",
-            &DatabaseType::SapHana,
-            None,
-            0,
-        )
-        .unwrap()
-        .is_empty());
-
-        let temporal_plan = CompiledImportPlan::from_source_indexes(
-            vec![0],
-            vec!["CREATED_AT".to_string()],
-            vec![Some("TIMESTAMP".to_string())],
-        );
-        assert!(hana_parameterized_import_statements(
-            &[vec![serde_json::json!("2026-12-22 12:00:00")]],
-            &temporal_plan,
-            "USERS",
-            "APP",
-            &DatabaseType::SapHana,
-            None,
-            0,
-        )
-        .unwrap()
-        .is_empty());
+        let rows = vec![vec![serde_json::json!("ok")], vec![serde_json::json!({"nested": true})]];
+        assert!(hana_parameterized_import_statements(&rows, &plan, "T", "APP", None).is_none());
+        for data_type in [Some("BLOB".to_string()), None] {
+            plan.column_types[0] = data_type;
+            assert!(hana_parameterized_import_statements(&[vec![serde_json::Value::Null]], &plan, "T", "APP", None)
+                .is_none());
+        }
+        plan.column_types[0] = Some("TIMESTAMP".to_string());
+        plan.column_sources[0] = ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp);
+        assert!(hana_parameterized_import_statements(&rows[..1], &plan, "T", "APP", None).is_none());
     }
 
     #[test]
@@ -15293,6 +15360,22 @@ second</t></si>
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].sql, "INSERT INTO \"SQLUSER\".\"items\" (\"id\") VALUES\n(1)");
         assert_eq!(batches[0].row_count, 1);
+    }
+
+    #[test]
+    fn import_defaults_follow_target_database_and_native_mysql_profile() {
+        for profile in [None, Some(""), Some("mysql"), Some(" MariaDB "), Some("oceanbase")] {
+            assert_eq!(default_import_batch_size(&DatabaseType::Mysql, profile), 10_000);
+        }
+        for profile in ["tidb", "doris", "starrocks", "custom_mysql"] {
+            assert_eq!(default_import_batch_size(&DatabaseType::Mysql, Some(profile)), 500);
+        }
+        assert_eq!(default_import_batch_size(&DatabaseType::Postgres, None), 5_000);
+        assert_eq!(default_import_batch_size(&DatabaseType::SapHana, None), 10_000);
+        assert_eq!(default_import_batch_size(&DatabaseType::Sqlite, None), 500);
+        assert_eq!(default_import_batch_size(&DatabaseType::OceanbaseOracle, Some("oceanbase")), 500);
+        assert_eq!(default_import_batch_size(&DatabaseType::Jdbc, Some("mysql")), 500);
+        assert_eq!(effective_import_batch_size(&DatabaseType::Mysql, 500), 500);
     }
 
     #[test]

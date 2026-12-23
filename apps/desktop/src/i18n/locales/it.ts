@@ -68,6 +68,19 @@ const consul = {
 
 export default withEnglishFallback({
   routineExecution: { ...routineExecutionMessages.it },
+  sundbSequence: {
+    properties: "Proprietà",
+    value: "Valore sequenza",
+    ordered: "Ordinata",
+    undo: "Annulla modifiche",
+    cache: "1 disattiva la cache",
+    noValue: "Valore non disponibile. Verifica i permessi del dizionario.",
+    restart: "Valore memorizzato: {from}. Reimpostare il prossimo valore a {to} può duplicare le chiavi.",
+    conflict: "Definizione, permessi o valore cambiati. Aggiorna e riprova.",
+    invalidIncrement: "L’incremento deve essere diverso da zero e in valore assoluto minore della differenza tra i limiti.",
+    invalidCacheSize: "La cache deve essere positiva e inferiore alla lunghezza del ciclo se attivo.",
+    partial: "Le istruzioni sono applicate separatamente. In caso di errore possono restare modifiche parziali.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "Sorgente aperto. Impossibile verificare la posizione dell'errore; controllare la riga e la colonna indicate.",
     reconcileStructure: "Riconcilia le modifiche applicate",
@@ -2414,7 +2427,7 @@ export default withEnglishFallback({
       revealRaw: "Mostra testo non elaborato",
       apply: "Applica",
     },
-    polarDbPostgresPickerHint: "Se utilizzi PolarDB PostgreSQL, seleziona PostgreSQL.",
+    polarDbPostgresPickerHint: "Scegli MySQL o PostgreSQL nelle impostazioni di connessione di PolarDB.",
     mysqlPasswordExpiredHint: "La password di questo account MySQL è scaduta. Imposta una nuova password nella finestra di dialogo oppure reimpostala sul server e riprova.",
     expiredPasswordTitle: "Password scaduta",
     expiredPasswordMessage: "La password del database per la connessione “{connection}” è scaduta. Imposta una nuova password per continuare.",

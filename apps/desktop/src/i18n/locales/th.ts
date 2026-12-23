@@ -52,6 +52,19 @@ const damengDump = {
 
 export default withEnglishFallback({
   routineExecution: { ...routineExecutionMessages.th },
+  sundbSequence: {
+    properties: "คุณสมบัติ",
+    value: "ค่าลำดับ",
+    ordered: "เรียงตามลำดับ",
+    undo: "เลิกทำการเปลี่ยนแปลง",
+    cache: "1 ปิดแคช",
+    noValue: "อ่านค่าไม่ได้ โปรดตรวจสอบสิทธิ์เข้าถึงมุมมองพจนานุกรม",
+    restart: "ค่าที่บันทึกคือ {from} การตั้งค่าถัดไปเป็น {to} อาจทำให้คีย์ซ้ำ",
+    conflict: "นิยาม สิทธิ์ หรือค่าเปลี่ยนไป โปรดรีเฟรชแล้วลองอีกครั้ง",
+    invalidIncrement: "ค่าขั้นต้องไม่เป็นศูนย์และค่าสัมบูรณ์ต้องน้อยกว่าผลต่างของขอบเขต",
+    invalidCacheSize: "ขนาดแคชต้องเป็นบวกและน้อยกว่าความยาวรอบเมื่อเปิดการวนรอบ",
+    partial: "คำสั่งมีผลแยกกัน หากเกิดข้อผิดพลาด การเปลี่ยนแปลงบางส่วนอาจยังคงอยู่",
+  },
   oracleSecurity: {
     tableGrants: "สิทธิ์ของตาราง",
     grantor: "ผู้ให้สิทธิ์",
@@ -2566,7 +2579,7 @@ export default withEnglishFallback({
       revealRaw: "แสดงข้อความดิบ",
       apply: "นำไปใช้",
     },
-    polarDbPostgresPickerHint: "หากใช้ PolarDB PostgreSQL เวอร์ชัน โปรดเลือก PostgreSQL",
+    polarDbPostgresPickerHint: "เลือก MySQL หรือ PostgreSQL ในการตั้งค่าการเชื่อมต่อ PolarDB",
     mysqlPasswordExpiredHint: "รหัสผ่านของบัญชี MySQL นี้หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
     expiredPasswordTitle: "รหัสผ่านหมดอายุแล้ว",
     expiredPasswordMessage: "รหัสผ่านฐานข้อมูลสำหรับการเชื่อมต่อ “{connection}” หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่แล้วดำเนินการต่อ",

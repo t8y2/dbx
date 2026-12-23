@@ -244,6 +244,19 @@ const consul = {
 
 export default withEnglishFallback({
   routineExecution: { ...routineExecutionMessages.ja },
+  sundbSequence: {
+    properties: "プロパティ",
+    value: "シーケンス値",
+    ordered: "順序保証",
+    undo: "変更を元に戻す",
+    cache: "1 はキャッシュなし",
+    noValue: "値を読み取れません。辞書ビューの権限を確認してください。",
+    restart: "記録値は {from} です。次の値を {to} にリセットすると、キーが重複する場合があります。",
+    conflict: "定義、権限、または値が変わりました。更新して再試行してください。",
+    invalidIncrement: "増分はゼロ以外で、絶対値が最大値と最小値の差より小さい必要があります。",
+    invalidCacheSize: "キャッシュは正の整数で、循環時は周期より小さくしてください。",
+    partial: "文は個別に適用されるため、失敗時に一部の変更が残ることがあります。",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",
@@ -2676,7 +2689,7 @@ export default withEnglishFallback({
     tableLoading: "テーブル読み込みポリシー",
     autoLoadAllTables: "すべてのテーブルを自動的に読み込む",
     autoLoadAllTablesHint: "高度なサイドバービューで「テーブル」グループを開くと、この接続のすべてのページが読み込まれ、テーブル名フィルターの対象がすべてのテーブルになります。大規模なスキーマでは時間がかかる場合があります。",
-    polarDbPostgresPickerHint: "PolarDB PostgreSQL 版を使用する場合は、PostgreSQL を選択してください。",
+    polarDbPostgresPickerHint: "PolarDB の接続設定で MySQL または PostgreSQL を選択してください。",
     mysqlPasswordExpiredHint: "この MySQL アカウントのパスワードは期限切れです。ダイアログで新しいパスワードを設定するか、サーバー側でパスワードをリセットしてから再試行してください。",
     expiredPasswordTitle: "パスワードの有効期限が切れています",
     expiredPasswordMessage: "接続「{connection}」のデータベースパスワードの有効期限が切れています。新しいパスワードを設定して続行してください。",

@@ -109,6 +109,7 @@ import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
 import SqlServerServerTriggerDialog from "@/components/objects/SqlServerServerTriggerDialog.vue";
 import SqlServerLinkedServerDialog from "@/components/sqlserver/SqlServerLinkedServerDialog.vue";
+import SqlServerLinkedServerPropertiesDialog from "@/components/sqlserver/SqlServerLinkedServerPropertiesDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -3946,7 +3947,8 @@ defineExpose({
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
     <SqlServerServerTriggerDialog v-if="sidebarServerTriggerTarget" v-model:open="sidebarServerTriggerOpen" :node="sidebarServerTriggerTarget" />
-    <SqlServerLinkedServerDialog v-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" :server="sidebarLinkedServerName" />
+    <SqlServerLinkedServerPropertiesDialog v-if="sidebarLinkedServerConnectionId && sidebarLinkedServerName" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" :server="sidebarLinkedServerName" />
+    <SqlServerLinkedServerDialog v-else-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>

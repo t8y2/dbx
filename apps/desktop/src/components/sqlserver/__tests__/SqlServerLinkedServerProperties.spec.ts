@@ -9,11 +9,11 @@ import type { SqlServerLinkedServerProperties } from "@/types/sqlServerServerObj
 const mocks = vi.hoisted(() => ({ properties: vi.fn(), executeQuery: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({ ...(await load<typeof import("@/lib/backend/api")>()), getSqlServerLinkedServerProperties: mocks.properties, executeQuery: mocks.executeQuery }));
 
-import SqlServerLinkedServerDialog from "../SqlServerLinkedServerDialog.vue";
+import SqlServerLinkedServerPropertiesDialog from "../SqlServerLinkedServerPropertiesDialog.vue";
 
 const t = i18n.global.t;
 const open = ref(true);
-const server = ref<string>();
+const server = ref("SRV");
 const createTab = vi.fn();
 let app: App;
 
@@ -41,8 +41,9 @@ const properties = (overrides: Partial<SqlServerLinkedServerProperties> = {}): S
   ...overrides,
 });
 
-const all = <T extends HTMLElement>(selector: string) => [...document.querySelectorAll<T>(selector)];
-const field = (name: string) => document.querySelector<HTMLInputElement>(`[data-field="${name}"]`)!;
+const all = (selector: string) => [...document.querySelectorAll<HTMLTableRowElement>(selector)];
+const property = (name: string) => document.querySelector(`[data-property="${name}"]`)?.textContent;
+const otherLogins = () => document.querySelector<HTMLElement>("[data-other-logins]")?.dataset.otherLogins;
 const script = () => document.querySelector<HTMLButtonElement>('[data-action="script"]')!;
 const notice = (name: string) => document.querySelector(`[data-notice="${name}"]`);
 
@@ -50,7 +51,7 @@ async function show(value: SqlServerLinkedServerProperties | null) {
   mocks.properties.mockResolvedValue(value);
   server.value = "SRV";
   open.value = true;
-  await vi.waitFor(() => expect(field("name") ?? document.querySelector("[role=alert]")).toBeTruthy());
+  await vi.waitFor(() => expect(property("name") ?? document.querySelector("[role=alert]")).toBeTruthy());
 }
 
 beforeEach(() => {
@@ -59,7 +60,7 @@ beforeEach(() => {
   const pinia = createPinia();
   setActivePinia(pinia);
   vi.spyOn(useQueryStore(), "createTab").mockImplementation(createTab);
-  app = createApp({ render: () => h(SqlServerLinkedServerDialog, { connectionId: "c", server: server.value, open: open.value, "onUpdate:open": (value: boolean) => (open.value = value) }) })
+  app = createApp({ render: () => h(SqlServerLinkedServerPropertiesDialog, { connectionId: "c", server: server.value, open: open.value, "onUpdate:open": (value: boolean) => (open.value = value) }) })
     .use(pinia)
     .use(i18n);
   app.mount(document.body.appendChild(document.createElement("div")));
@@ -73,15 +74,14 @@ afterEach(() => {
 it("shows every setting and lets none be changed or submitted", async () => {
   await show(properties());
   expect(mocks.properties).toHaveBeenCalledExactlyOnceWith("c", "SRV");
-  expect([field("name").value, field("provider").value, field("dataSource").value, field("queryTimeout").value]).toEqual(["SRV", "MSOLEDBSQL", "db01", "30"]);
-  expect(field("rpcOut").checked).toBe(true);
-  expect(all("[data-mapping]").map((row) => [...row.querySelectorAll("input")].map((input) => (input.type === "checkbox" ? input.checked : input.value)))).toEqual([
+  expect(["name", "provider", "dataSource", "queryTimeout", "rpc", "rpcOut"].map(property)).toEqual(["SRV", "MSOLEDBSQL", "db01", "30", t("oracleSecurity.no"), t("oracleSecurity.yes")]);
+  expect(all("[data-mapping]").map((row) => [row.cells[0].textContent, !!row.querySelector("[role=img]"), row.cells[2].textContent])).toEqual([
     ["app", false, "remote_app"],
-    ["DOM\\ann", true, ""],
+    ["DOM\\ann", true, "-"],
   ]);
-  expect(document.querySelector<HTMLInputElement>("input[value=specified]")!.checked).toBe(true);
-  expect(field("remoteLogin").value).toBe("guest");
-  expect(all<HTMLInputElement>("form input").filter((input) => !input.readOnly && !input.disabled)).toEqual([]);
+  expect(otherLogins()).toBe("specified");
+  expect(property("remoteLogin")).toBe("guest");
+  expect(all("form input, form select, form textarea")).toEqual([]);
   expect(document.querySelector('[data-action="submit"]')).toBeNull();
   document.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
   expect(mocks.executeQuery).not.toHaveBeenCalled();
@@ -89,12 +89,11 @@ it("shows every setting and lets none be changed or submitted", async () => {
 
 it("never shows a password and says that it cannot be read", async () => {
   await show(properties());
-  expect(field("remotePassword").value).toBe("");
-  expect(field("remotePassword").placeholder).toBe(t("tree.linkedServer.passwordUnreadable"));
+  expect(property("remotePassword")).toBe(t("tree.linkedServer.passwordUnreadable"));
   const [mapped, impersonated] = all("[data-mapping]").map((row) => row.textContent);
   expect(mapped).toContain(t("tree.linkedServer.passwordUnreadable"));
   expect(impersonated).not.toContain(t("tree.linkedServer.passwordUnreadable"));
-  expect(field("providerString").value).toBe("Encrypt=no;PWD=******");
+  expect(property("providerString")).toBe("Encrypt=no;PWD=******");
 });
 
 it("scripts the server with masked passwords", async () => {
@@ -102,7 +101,7 @@ it("scripts the server with masked passwords", async () => {
   script().click();
   await nextTick();
   const [connectionId, database, title, , , sql] = createTab.mock.calls[0];
-  expect([connectionId, database, title]).toEqual(["c", "master", t("tree.linkedServer.propertiesTitle")]);
+  expect([connectionId, database, title]).toEqual(["c", "master", `${t("tree.linkedServer.propertiesTitle")} - SRV`]);
   expect(sql).toContain("@rmtuser = N'remote_app', @rmtpassword = N'******'");
   expect(sql).toContain("PWD=******");
   expect(sql).not.toContain("hunter2");
@@ -113,7 +112,7 @@ it("tells no mappings apart from mappings that cannot be seen", async () => {
   await show(properties({ logins: [], default_login: null }));
   expect(notice("no-mappings")).toBeTruthy();
   expect(notice("mappings")).toBeNull();
-  expect(document.querySelector<HTMLInputElement>("input[value=not_made]")!.checked).toBe(true);
+  expect(otherLogins()).toBe("not_made");
   open.value = false;
   await nextTick();
 
@@ -121,20 +120,20 @@ it("tells no mappings apart from mappings that cannot be seen", async () => {
   expect(notice("no-mappings")).toBeNull();
   expect(notice("mappings")).toBeTruthy();
   expect(notice("other-logins")).toBeTruthy();
-  expect(all("input[value=not_made]")).toEqual([]);
+  expect(otherLogins()).toBeUndefined();
   expect(script().disabled).toBe(true);
 });
 
 it("explains a provider string that needs a permission", async () => {
   await show(properties({ provider_string: null, can_view_provider_string: false }));
-  expect(field("providerString").placeholder).toBe(t("tree.linkedServer.providerStringUnreadable"));
+  expect(property("providerString")).toBe(t("tree.linkedServer.providerStringUnreadable"));
   expect(script().disabled).toBe(true);
 });
 
 it("shows only the error when the server is gone or reading fails", async () => {
   await show(null);
   expect(document.querySelector("[role=alert]")!.textContent).toBe(t("tree.linkedServer.notFound"));
-  expect(all("form input")).toEqual([]);
+  expect(all("[data-property]")).toEqual([]);
   expect(script().disabled).toBe(true);
   open.value = false;
   await nextTick();
@@ -142,7 +141,7 @@ it("shows only the error when the server is gone or reading fails", async () => 
   mocks.properties.mockRejectedValue(new Error("connection lost"));
   open.value = true;
   await vi.waitFor(() => expect(document.querySelector("[role=alert]")?.textContent).toContain("connection lost"));
-  expect(all("form input")).toEqual([]);
+  expect(all("[data-property]")).toEqual([]);
 });
 
 it("ignores properties that arrive after another server was opened", async () => {
@@ -156,16 +155,5 @@ it("ignores properties that arrive after another server was opened", async () =>
   await show(properties());
   resolveFirst(properties({ name: "OLD" }));
   await nextTick();
-  expect(field("name").value).toBe("SRV");
-});
-
-it("starts with an empty form when creating after viewing properties", async () => {
-  await show(properties());
-  open.value = false;
-  await nextTick();
-  server.value = undefined;
-  open.value = true;
-  await vi.waitFor(() => expect(field("name")).toBeTruthy());
-  expect([field("name").value, field("name").readOnly]).toEqual(["", false]);
-  expect(document.querySelector('[data-action="submit"]')).toBeTruthy();
+  expect(property("name")).toBe("SRV");
 });

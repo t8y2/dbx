@@ -335,8 +335,7 @@ mod tests {
     }
 
     fn enabled_config() -> WebSearchConfig {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.providers.tavily = TavilyConfig {
             auth_mode: TavilyAuthMode::Keyless,
             endpoint: "https://api.tavily.com".to_string(),

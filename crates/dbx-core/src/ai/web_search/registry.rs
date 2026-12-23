@@ -27,8 +27,7 @@ mod tests {
 
     #[test]
     fn registry_creates_each_configured_provider() {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         assert_eq!(create_provider(&config).unwrap().kind(), WebSearchProviderKind::Tavily);
 
         config.active_provider = WebSearchProviderKind::ExaMcp;
@@ -56,8 +55,7 @@ mod tests {
 
     #[test]
     fn registry_rejects_unconfigured_active_provider() {
-        let mut config = WebSearchConfig::default();
-        config.active_provider = WebSearchProviderKind::DeepSeek;
+        let mut config = WebSearchConfig { active_provider: WebSearchProviderKind::DeepSeek, ..Default::default() };
         assert!(matches!(create_provider(&config), Err(WebSearchError::ProviderNotConfigured)));
         config.active_provider = WebSearchProviderKind::SearXng;
         assert!(matches!(create_provider(&config), Err(WebSearchError::ProviderNotConfigured)));

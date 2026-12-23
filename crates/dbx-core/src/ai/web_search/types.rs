@@ -83,12 +83,10 @@ impl Default for SearchCapabilities {
 /// splitting a multi-byte character. Returns the truncated text and whether
 /// anything was dropped.
 pub fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
-    let mut count = 0usize;
-    for (byte_index, _) in text.char_indices() {
+    for (count, (byte_index, _)) in text.char_indices().enumerate() {
         if count == max_chars {
             return (text[..byte_index].to_string(), true);
         }
-        count += 1;
     }
     (text.to_string(), false)
 }

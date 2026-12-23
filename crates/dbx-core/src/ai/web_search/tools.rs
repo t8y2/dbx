@@ -300,8 +300,7 @@ mod tests {
     }
 
     fn service() -> Arc<WebSearchService> {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let config = WebSearchConfig { enabled: true, ..Default::default() };
         let provider: Arc<dyn WebSearchProvider> = Arc::new(StubProvider);
         Arc::new(WebSearchService::with_provider(config, provider))
     }

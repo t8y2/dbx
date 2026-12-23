@@ -461,8 +461,7 @@ mod tests {
 
     #[test]
     fn invalid_endpoint_is_preserved_for_validation_not_rewritten() {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
         config.providers.tavily.api_key = "tvly-custom".to_string();
         config.providers.tavily.endpoint = "ftp://example.com".to_string();
@@ -481,8 +480,7 @@ mod tests {
 
     #[test]
     fn unsupported_config_version_is_rejected() {
-        let mut config = WebSearchConfig::default();
-        config.version = WEB_SEARCH_CONFIG_VERSION + 1;
+        let config = WebSearchConfig { version: WEB_SEARCH_CONFIG_VERSION + 1, ..Default::default() };
         assert!(config.validate().is_err());
         assert!(!config.is_usable());
     }
@@ -515,7 +513,7 @@ mod tests {
         let parsed: WebSearchConfig = serde_json::from_value(sticky).unwrap();
         assert_eq!(parsed.toggle_mode, WebSearchToggleMode::Sticky);
         assert_eq!(WebSearchStatus::from_config(&parsed).toggle_mode, WebSearchToggleMode::Sticky);
-        assert_eq!(serde_json::to_value(&parsed.normalized()).unwrap()["toggleMode"], "sticky");
+        assert_eq!(serde_json::to_value(parsed.normalized()).unwrap()["toggleMode"], "sticky");
     }
 
     #[test]
@@ -589,8 +587,7 @@ mod tests {
 
     #[test]
     fn exa_mcp_anonymous_is_usable_and_api_key_mode_requires_key() {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.active_provider = WebSearchProviderKind::ExaMcp;
         assert!(config.validate().is_ok());
         assert!(config.is_usable(), "hosted Exa MCP works anonymously");
@@ -612,8 +609,7 @@ mod tests {
 
     #[test]
     fn deepseek_requires_endpoint_and_api_key() {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.active_provider = WebSearchProviderKind::DeepSeek;
         assert!(config.validate().is_err());
         assert!(!config.is_usable());
@@ -632,8 +628,7 @@ mod tests {
 
     #[test]
     fn searxng_requires_explicit_endpoint_and_rejects_invalid_one() {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.active_provider = WebSearchProviderKind::SearXng;
         assert!(config.validate().is_err(), "empty SearXNG endpoint is not usable");
         assert!(!config.is_usable());
@@ -651,8 +646,7 @@ mod tests {
 
     #[test]
     fn inactive_provider_credentials_do_not_block_switching() {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.active_provider = WebSearchProviderKind::Tavily;
         // Inactive providers may be half-configured or invalid; only the
         // active provider is required to validate.

@@ -139,19 +139,14 @@ async fn read_body_bounded(mut response: reqwest::Response, cap: usize) -> Resul
 
 async fn read_error_body_bounded(mut response: reqwest::Response, cap: usize) -> String {
     let mut body = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                let remaining = cap.saturating_sub(body.len());
-                if remaining == 0 {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                if body.len() >= cap {
-                    break;
-                }
-            }
-            _ => break,
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let remaining = cap.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        if body.len() >= cap {
+            break;
         }
     }
     String::from_utf8_lossy(&body).into_owned()

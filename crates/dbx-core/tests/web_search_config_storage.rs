@@ -16,8 +16,7 @@ async fn web_search_config_round_trips_and_clamps_limits() {
     assert_eq!(defaults.providers.tavily.endpoint, "https://api.tavily.com");
     assert_eq!(defaults.limits.max_results, 5);
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.toggle_mode = WebSearchToggleMode::Sticky;
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.api_key = "tvly-secret-key".to_string();
@@ -49,8 +48,7 @@ async fn web_search_api_key_never_appears_in_settings_json() {
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.api_key = "tvly-plaintext-must-not-leak".to_string();
     storage.save_web_search_config(&config).await.unwrap();
@@ -79,8 +77,7 @@ async fn save_rejects_invalid_config_and_switching_to_keyless_clears_secret() {
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.api_key = "tvly-key".to_string();
     config.providers.tavily.endpoint = "ftp://invalid.example".to_string();
@@ -118,8 +115,7 @@ async fn status_is_secret_free_and_invalid_persisted_endpoint_is_not_rewritten()
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.api_key = "tvly-status-secret".to_string();
     config.providers.tavily.endpoint = "https://search.example.internal".to_string();
@@ -156,8 +152,7 @@ async fn saving_other_app_settings_preserves_web_search_config() {
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.endpoint = "https://search.example.internal".to_string();
     storage.save_web_search_config(&config).await.unwrap();
 
@@ -175,8 +170,7 @@ async fn two_storage_instances_keep_web_search_config_and_secret_consistent() {
     let storage_a = dbx_core::persistence::test_storage::open(&path).await.unwrap();
     let storage_b = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.endpoint = "https://search-a.example.internal".to_string();
     config.providers.tavily.api_key = "tvly-key-a".to_string();
@@ -204,8 +198,7 @@ async fn stored_config_missing_endpoint_falls_back_to_disabled_without_reusing_k
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.endpoint = "https://search.example.internal".to_string();
     config.providers.tavily.api_key = "tvly-orphan-key".to_string();
@@ -249,8 +242,7 @@ async fn full_sync_restore_and_metadata_replacement_preserve_web_search_secret()
     // prune connection_secrets not referenced by the incoming connections.
     let snapshot = build_sync_snapshot(&source, "test-version", None, None).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.endpoint = "https://search.example.internal".to_string();
     config.providers.tavily.api_key = "tvly-sync-kept-key".to_string();
@@ -275,8 +267,7 @@ async fn non_empty_metadata_replacement_prunes_only_unreferenced_connection_secr
     let directory = tempfile::tempdir().unwrap();
     let storage = dbx_core::persistence::test_storage::open(&directory.path().join("dbx.db")).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.endpoint = "https://search.example.internal".to_string();
     config.providers.tavily.api_key = "tvly-non-empty-retained".to_string();
@@ -321,8 +312,7 @@ async fn all_provider_secrets_round_trip_and_switching_keeps_inactive_secrets() 
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.active_provider = WebSearchProviderKind::ExaMcp;
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.api_key = "tvly-multi-key".to_string();
@@ -395,8 +385,7 @@ async fn missing_or_corrupt_provider_settings_never_rebind_stored_secrets() {
     let path = directory.path().join("dbx.db");
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.active_provider = WebSearchProviderKind::DeepSeek;
     config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     config.providers.tavily.endpoint = "https://tavily.example.internal".to_string();
@@ -490,8 +479,7 @@ async fn inactive_provider_custom_endpoint_and_secret_are_preserved_on_reload() 
     let directory = tempfile::tempdir().unwrap();
     let storage = dbx_core::persistence::test_storage::open(&directory.path().join("dbx.db")).await.unwrap();
 
-    let mut config = WebSearchConfig::default();
-    config.enabled = true;
+    let mut config = WebSearchConfig { enabled: true, ..Default::default() };
     config.active_provider = WebSearchProviderKind::Tavily;
     config.providers.deepseek.endpoint = "https://proxy.example".to_string();
     config.providers.deepseek.api_key = "sk-inactive".to_string();
@@ -515,8 +503,7 @@ async fn saving_other_provider_rejects_credentials_in_inactive_endpoints() {
     let storage = dbx_core::persistence::test_storage::open(&path).await.unwrap();
 
     // Baseline with existing plaintext settings and encrypted secrets.
-    let mut baseline = WebSearchConfig::default();
-    baseline.enabled = true;
+    let mut baseline = WebSearchConfig { enabled: true, ..Default::default() };
     baseline.active_provider = WebSearchProviderKind::Tavily;
     baseline.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
     baseline.providers.tavily.api_key = "tvly-existing".to_string();
@@ -580,8 +567,7 @@ async fn saving_other_provider_rejects_credentials_in_inactive_endpoints() {
     ];
 
     for (provider, secret, mutate) in cases {
-        let mut config = WebSearchConfig::default();
-        config.enabled = true;
+        let mut config = WebSearchConfig { enabled: true, ..Default::default() };
         config.active_provider = WebSearchProviderKind::Tavily;
         config.providers.tavily.auth_mode = TavilyAuthMode::ApiKey;
         config.providers.tavily.api_key = "tvly-new-key-must-not-save".to_string();
@@ -597,8 +583,7 @@ async fn saving_other_provider_rejects_credentials_in_inactive_endpoints() {
     }
 
     // Empty inactive endpoints remain valid drafts and save normally.
-    let mut empty_inactive = WebSearchConfig::default();
-    empty_inactive.enabled = true;
+    let mut empty_inactive = WebSearchConfig { enabled: true, ..Default::default() };
     empty_inactive.active_provider = WebSearchProviderKind::Tavily;
     empty_inactive.providers.tavily.auth_mode = TavilyAuthMode::Keyless;
     empty_inactive.providers.exa_mcp.endpoint = String::new();
@@ -613,8 +598,7 @@ async fn saving_other_provider_rejects_credentials_in_inactive_endpoints() {
 
     // Legitimate query values containing literal or escaped plus signs are
     // not mistaken for form-encoded whitespace.
-    let mut plus_query = WebSearchConfig::default();
-    plus_query.enabled = true;
+    let mut plus_query = WebSearchConfig { enabled: true, ..Default::default() };
     plus_query.active_provider = WebSearchProviderKind::ExaMcp;
     plus_query.providers.exa_mcp.endpoint =
         "https://mcp.exa.ai/mcp?tools=web_search_exa+web_fetch_exa&version=c%2B%2B".to_string();

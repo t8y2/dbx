@@ -1491,9 +1491,7 @@ impl DbxMcpServer {
         target_database: &str,
         write: bool,
     ) -> Result<(), CallToolResult> {
-        if let Err(error) = self.ensure_tool_allowed(tool).await {
-            return Err(error);
-        }
+        self.ensure_tool_allowed(tool).await?;
         let access = self
             .backend
             .load_mcp_access_policy()

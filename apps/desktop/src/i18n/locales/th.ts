@@ -13076,6 +13076,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "การค้นหาและบริบท", description: "แสดงรายการการเชื่อมต่อและฐานข้อมูล พร้อมดึงบริบทสคีมาสำหรับโมเดล" },
+      dataTransfer: { title: "การโยกย้ายฐานข้อมูล", description: "ดูตัวอย่าง เรียกใช้ ตรวจสอบ และยกเลิกการโยกย้ายฐานข้อมูลที่เข้ากันได้กับ MySQL" },
       sqlQuery: { title: "คิวรี SQL", description: "เรียกใช้คิวรีและสคริปต์ โดยจำแนกความเสี่ยงของแต่ละคำสั่งในแต่ละครั้งที่เรียก" },
       sqlSession: { title: "เซสชันและธุรกรรม", description: "คงเซสชันระหว่างการเรียกและควบคุมธุรกรรม" },
       sqlSchema: { title: "ออบเจ็กต์สคีมา", description: "เรียกดูตาราง คอลัมน์ และซอร์สโค้ดของรูทีน" },
@@ -13541,6 +13542,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "จะไม่เพิ่มหมายเลขลำดับหรือคำต่อท้ายชื่อการเชื่อมต่อโดยอัตโนมัติ และคงชื่อเดิมไว้ (คำต่อท้ายแบบกำหนดเองที่ตั้งไว้ด้วยตนเองจะยังคงแสดงอยู่)",
     sidebarPreloadSqlServerLinkedServers: "โหลดลิงก์เซิร์ฟเวอร์ SQL Server ล่วงหน้า",
     sidebarPreloadSqlServerLinkedServersDescription: "เมื่อปิดใช้งาน การขยายการเชื่อมต่อ SQL Server จะข้ามการแจกแจงลิงก์เซิร์ฟเวอร์ และจะโหลดเมื่อขยายกลุ่ม “ลิงก์เซิร์ฟเวอร์” เท่านั้น",
+    mcpToolPrepareTransfer: "เตรียมการโยกย้ายฐานข้อมูล",
+    mcpToolStartTransfer: "เริ่มการโยกย้ายฐานข้อมูล",
+    mcpToolTransferStatus: "ดูสถานะการโยกย้าย",
+    mcpToolCancelTransfer: "ยกเลิกการโยกย้ายฐานข้อมูล",
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",

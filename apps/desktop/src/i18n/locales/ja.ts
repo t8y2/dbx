@@ -11406,6 +11406,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "検出とコンテキスト", description: "接続とデータベースを一覧表示し、モデル向けのスキーマ情報を取得します。" },
+      dataTransfer: { title: "データベース移行", description: "MySQL 互換データベースの移行をプレビュー、実行、監視、キャンセルします。" },
       sqlQuery: { title: "SQL クエリ", description: "クエリやスクリプトを実行します。各文のリスクは呼び出しごとに判定されます。" },
       sqlSession: { title: "セッションとトランザクション", description: "呼び出し間でセッションを維持し、トランザクションを制御します。" },
       sqlSchema: { title: "スキーマオブジェクト", description: "テーブル、列、ルーチンのソースを参照します。" },
@@ -12003,6 +12004,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
     sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
     sidebarPreloadSqlServerLinkedServersDescription: "オフにすると、SQL Server 接続を展開する際にリンク サーバーの列挙をスキップし、「リンク サーバー」グループを展開したときに読み込みます。",
+    mcpToolPrepareTransfer: "データベース移行を準備",
+    mcpToolStartTransfer: "データベース移行を開始",
+    mcpToolTransferStatus: "移行状態を確認",
+    mcpToolCancelTransfer: "データベース移行をキャンセル",
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",

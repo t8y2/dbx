@@ -9092,6 +9092,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: {
+      dataTransfer: { title: "Migracja bazy danych", description: "Podgląd, wykonywanie, monitorowanie i anulowanie migracji baz danych zgodnych z MySQL." },
         title: "Wykrywanie i kontekst",
         description: "Wyświetl połączenia i bazy oraz pobierz kontekst schematu dla modelu.",
       },
@@ -10859,6 +10860,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
     sidebarPreloadSqlServerLinkedServers: "Wstępne wczytywanie serwerów połączonych SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
+    mcpToolPrepareTransfer: "Przygotuj migrację bazy danych",
+    mcpToolStartTransfer: "Rozpocznij migrację bazy danych",
+    mcpToolTransferStatus: "Sprawdź status migracji",
+    mcpToolCancelTransfer: "Anuluj migrację bazy danych",
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",

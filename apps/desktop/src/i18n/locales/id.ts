@@ -10391,6 +10391,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "Penemuan & konteks", description: "Tampilkan koneksi dan basis data, serta ambil konteks skema untuk model." },
+      dataTransfer: { title: "Migrasi database", description: "Pratinjau, jalankan, pantau, dan batalkan migrasi database yang kompatibel dengan MySQL." },
       sqlQuery: { title: "Kueri SQL", description: "Jalankan kueri dan skrip. Risiko setiap pernyataan diklasifikasikan per panggilan." },
       sqlSession: { title: "Sesi & transaksi", description: "Pertahankan sesi antar panggilan dan kendalikan transaksi." },
       sqlSchema: { title: "Objek skema", description: "Telusuri tabel, kolom, dan kode sumber rutin." },
@@ -10795,6 +10796,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: 'Jika dinonaktifkan, saat memperluas koneksi SQL Server, enumerasi server tertaut akan dilewati; server tertaut dimuat saat memperluas grup "Server Tertaut".',
+    mcpToolPrepareTransfer: "Siapkan migrasi database",
+    mcpToolStartTransfer: "Mulai migrasi database",
+    mcpToolTransferStatus: "Lihat status migrasi",
+    mcpToolCancelTransfer: "Batalkan migrasi database",
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",

@@ -9565,6 +9565,7 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: { title: "Kəşf və kontekst", description: "Bağlantıları və verilənlər bazalarını siyahılayın, model üçün sxem kontekstini alın." },
+      dataTransfer: { title: "Verilənlər bazası miqrasiyası", description: "MySQL uyğun verilənlər bazası miqrasiyalarını önizləyin, icra edin, monitorinq edin və ləğv edin." },
       sqlQuery: { title: "SQL sorğusu", description: "Sorğuları və skriptləri icra edin. Hər ifadənin riski hər çağırışda təsnif edilir." },
       sqlSession: { title: "Sessiyalar və tranzaksiyalar", description: "Çağırışlar arasında eyni sessiyanı saxlayın və tranzaksiyaları idarə edin." },
       sqlSchema: { title: "Sxem obyektləri", description: "Cədvəllərə, sütunlara və prosedurların mənbə koduna baxın." },
@@ -9964,6 +9965,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
+    mcpToolPrepareTransfer: "Verilənlər bazası miqrasiyasını hazırlayın",
+    mcpToolStartTransfer: "Verilənlər bazası miqrasiyasına başlayın",
+    mcpToolTransferStatus: "Miqrasiya statusuna baxın",
+    mcpToolCancelTransfer: "Verilənlər bazası miqrasiyasını ləğv edin",
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",

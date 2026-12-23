@@ -12109,6 +12109,7 @@ export default withEnglishFallback({
         title: "Découverte et santé des services",
       },
       coreDiscovery: {
+      dataTransfer: { title: "Migration de base de données", description: "Prévisualisez, exécutez, surveillez et annulez les migrations de bases de données compatibles MySQL." },
         description: "Lister les connexions et les bases de données, et récupérer le contexte de schéma pour le modèle.",
         title: "Découverte et contexte",
       },
@@ -12344,6 +12345,10 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
     sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Une fois désactivé, l’énumération des serveurs liés est ignorée lors de l’expansion d’une connexion SQL Server ; les serveurs liés sont chargés à l’ouverture du groupe « Serveurs liés ».",
+    mcpToolPrepareTransfer: "Préparer une migration de base de données",
+    mcpToolStartTransfer: "Démarrer une migration de base de données",
+    mcpToolTransferStatus: "Afficher l’état de la migration",
+    mcpToolCancelTransfer: "Annuler une migration de base de données",
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",

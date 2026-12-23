@@ -4,7 +4,10 @@ import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPrefer
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { computed, defineAsyncComponent, nextTick, watch, onBeforeUnmount, onScopeDispose, inject, reactive, ref, shallowRef } from "vue";
-import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { sidebarDatabaseAlias, sidebarDatabaseAliasKey, sidebarScopeAliasTargets, saveSidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
 import PluginWorkbenchHost from "@/components/plugins/PluginWorkbenchHost.vue";
 import type { PluginWorkbenchContext } from "@/lib/plugins/pluginHostBridge";
 import { createRoutedSidebarDialogController, routedCanSetCreateDatabaseCharset } from "./sidebarDialogControllerRouting";
@@ -630,7 +633,7 @@ const emit = defineEmits<{
   "peek-structure": [node: TreeNode];
   "open-elasticsearch-index-metadata": [node: TreeNode, kind: ElasticsearchIndexMetadataKind];
   "open-object-source": [node: TreeNode, initialEditing: boolean, initialSection?: ObjectDetailsSection, createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding>];
-  "open-postgres-sequence": [node: TreeNode];
+  "open-postgres-sequence": [node: TreeNode, fallbackToSource?: () => void];
   "open-procedure": [node: TreeNode];
   "open-settings": [initialTab: string];
   "open-connection-settings": [connectionId: string];
@@ -1521,7 +1524,7 @@ function runRowClickAction(clickDetail: number) {
     void openObjectBrowser(false, false, true);
     if (!node.isExpanded) void toggle(requestId);
   } else if (action === "open-source") {
-    openObjectSourceDialog(false);
+    openObjectFromRow(requestId);
   } else if (action === "open-extension-details") {
     emit("open-extension-details", node);
   } else if (action === "open-event-trigger-details") {
@@ -2096,7 +2099,7 @@ function onDoubleClick(event: MouseEvent) {
   } else if (action === "open-structure-editor") {
     if (canOpenStructureEditor.value) openStructureEditor();
   } else if (action === "open-source") {
-    openObjectSourceDialog(false);
+    openObjectFromRow(requestId);
   } else if (action === "open-extension-details") {
     emit("open-extension-details", activeNode.value);
   } else if (action === "open-event-trigger-details") {
@@ -3634,6 +3637,21 @@ async function refreshDropTableChildObjectPreviewSql() {
   const options = dropTableChildObjectSqlOptions();
   dropTableChildObjectPreviewSql.value = "";
   dropTableChildObjectPreviewSql.value = options ? await buildDropTableChildObjectSql(options).catch(() => "") : "";
+}
+
+function canOpenPostgresSequenceProperties(node: TreeNode): boolean {
+  return node.type === "sequence" && node.postgresSequenceExactIdentity === true && !!node.objectName && !!node.connectionId && !!node.database && !!node.schema && connectionStore.getConfig(node.connectionId)?.db_type === "postgres";
+}
+
+function openObjectFromRow(requestId: number) {
+  const node = activeNode.value;
+  if (canOpenPostgresSequenceProperties(node)) {
+    emit("open-postgres-sequence", createSidebarActionTarget(node), () => {
+      if (isCurrentNavigationRequest(requestId) && activeNode.value.id === node.id) openObjectSourceDialog(false);
+    });
+    return;
+  }
+  openObjectSourceDialog(false);
 }
 
 function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false, dependencyNode?: TreeNode) {
@@ -8594,6 +8612,31 @@ function openCreateTableVGroupDialog(node: TreeNode) {
   showTableVGroupDialog.value = true;
 }
 
+const aliasDialog = ref<{ key: string; name: string; value: string; error: boolean } | null>(null);
+
+function confirmSidebarAlias() {
+  const dialog = aliasDialog.value;
+  if (!dialog) return;
+  try {
+    saveSidebarDatabaseAlias(dialog.key, dialog.value);
+    aliasDialog.value = null;
+  } catch {
+    dialog.error = true;
+  }
+}
+
+function sidebarAliasMenuItem(node: TreeNode): ContextMenuItem {
+  return {
+    sidebarActionId: "contextMenu.setSidebarAlias",
+    label: t("contextMenu.setSidebarAlias"),
+    icon: Pencil,
+    action: () => {
+      const key = sidebarDatabaseAliasKey(node);
+      if (key) aliasDialog.value = { key, name: node.label, value: sidebarDatabaseAlias(node) ?? "", error: false };
+    },
+  };
+}
+
 function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
   appendTableVGroupContainerItems(node, items);
@@ -8611,6 +8654,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       });
       return true;
     }
+    if (sidebarDatabaseAliasKey(node)) items.push(sidebarAliasMenuItem(node));
     if (currentDatabaseType() === "hbase") {
       items.push(copyNameMenuItem());
       if (canCreateTable.value) {
@@ -9478,7 +9522,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
 
-  if (node.type === "index" || node.type === "fkey" || (node.type === "trigger" && !!node.tableName)) {
+  if (node.type === "index" || node.type === "fkey" || node.type === "constraint" || (node.type === "trigger" && !!node.tableName)) {
     items.push(node.type === "trigger" || node.type === "index" ? copyNameMenuItem() : { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     if (node.type === "trigger") {
       items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
@@ -9498,6 +9542,10 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (node.type === "index" && canOpenStructureEditor.value) {
       items.push({ label: "", separator: true });
       items.push({ sidebarActionId: "contextMenu.editIndex", label: t("contextMenu.editIndex"), action: openStructureEditor, icon: PencilRuler });
+    }
+    if (node.type === "constraint" && canOpenStructureEditor.value) {
+      items.push({ label: "", separator: true });
+      items.push({ label: t("contextMenu.editStructure"), action: openStructureEditor, icon: PencilRuler });
     }
     if (node.type === "index" && canDropMongoIndex.value) {
       items.push({ label: "", separator: true });
@@ -9610,15 +9658,15 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     if (node.type === "sequence" && connectionStore.getConfig(node.connectionId || "")?.db_type === "postgres") {
       const sequenceTarget = createSidebarActionTarget(node);
-      const exactIdentity = sequenceTarget.postgresSequenceExactIdentity === true && !!sequenceTarget.objectName && !!sequenceTarget.schema;
+      const canOpenProperties = canOpenPostgresSequenceProperties(sequenceTarget);
       items.push({
         sidebarActionId: "postgresSequence.title",
         label: t("postgresSequence.title"),
         action: () => {
-          if (exactIdentity) emit("open-postgres-sequence", sequenceTarget);
+          if (canOpenProperties) emit("open-postgres-sequence", sequenceTarget);
         },
         icon: Pencil,
-        disabled: !exactIdentity,
+        disabled: !canOpenProperties,
       });
     }
     if (currentDatabaseType() === "oceanbase-oracle") {
@@ -10254,9 +10302,16 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
   if (node.type === "relational-scope") {
     const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
     const targets = postgresScopeRenameTargets(node, connectionStore.treeNodes, config);
-    if (!targets.length) return [];
-    if (node.relationalNavigationSelection?.kind === "named") return [postgresSchemaRenameMenuItem(targets[0])];
-    return [{ label: t("contextMenu.renameSchema"), icon: Pencil, children: targets.map((schema) => ({ ...postgresSchemaRenameMenuItem(schema), label: schema.label, shortcut: undefined })) }];
+    const aliases = sidebarScopeAliasTargets(node);
+    const items: ContextMenuItem[] = [];
+    if (node.relationalNavigationSelection?.kind === "named") {
+      if (aliases.length === 1) items.push(sidebarAliasMenuItem(aliases[0]));
+      if (targets.length === 1) items.push(postgresSchemaRenameMenuItem(targets[0]));
+    } else {
+      if (aliases.length) items.push({ label: t("contextMenu.setSidebarAlias"), icon: Pencil, children: aliases.map((range) => ({ ...sidebarAliasMenuItem(range), label: range.label })) });
+      if (targets.length) items.push({ label: t("contextMenu.renameSchema"), icon: Pencil, children: targets.map((schema) => ({ ...postgresSchemaRenameMenuItem(schema), label: schema.label, shortcut: undefined })) });
+    }
+    return items;
   }
   if (node.relationalNavigationSources) {
     const sources = connectionStore.relationalNavigationSourceNodes(node);
@@ -10406,6 +10461,29 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
+  <Dialog
+    :open="!!aliasDialog"
+    @update:open="
+      (open) => {
+        if (!open) aliasDialog = null;
+      }
+    "
+  >
+    <DialogContent v-if="aliasDialog" class="max-w-md">
+      <DialogHeader>
+        <DialogTitle class="break-all">{{ t("contextMenu.setSidebarAlias") }} · {{ aliasDialog.name }}</DialogTitle>
+        <DialogDescription>{{ t("contextMenu.sidebarAliasHint") }}</DialogDescription>
+      </DialogHeader>
+      <form class="space-y-4" @submit.prevent="confirmSidebarAlias">
+        <Input v-model="aliasDialog.value" :aria-label="t('contextMenu.setSidebarAlias')" @input="aliasDialog.error = false" />
+        <p v-if="aliasDialog.error" role="alert" class="text-sm text-destructive">{{ t("contextMenu.sidebarAliasSaveFailed") }}</p>
+        <DialogFooter>
+          <Button type="button" variant="outline" @click="aliasDialog = null">{{ t("common.cancel") }}</Button>
+          <Button type="submit">{{ t("common.save") }}</Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>
   <Dialog
     :open="!!pluginDialog"
     @update:open="

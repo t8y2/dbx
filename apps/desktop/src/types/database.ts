@@ -2550,6 +2550,7 @@ export interface TreeNode {
   relationalNavigationContainer?: import("@/lib/sidebar/relationalNavigationScope").RelationalNavigationContainer;
   relationalNavigationSelection?: import("@/lib/sidebar/relationalNavigationScope").RelationalNavigationSelection;
   relationalNavigationOptions?: string[];
+  relationalNavigationRanges?: TreeNode[];
   oracleNavigationStatus?: { kind: "denied" | "error" | "unknown" | "unsupported" | "truncated"; reason: string };
   loadedKeyCount?: number;
   totalKeyCount?: number;

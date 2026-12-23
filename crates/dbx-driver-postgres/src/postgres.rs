@@ -20937,6 +20937,39 @@ cat >&3"#,
     }
 
     #[tokio::test]
+    async fn postgres_connect_preserves_server_error_without_severity() {
+        let cases: [(&[u8], &str); 3] = [(b"SFATAL\0", "FATAL: "), (b"VFATAL\0", "FATAL: "), (b"", "")];
+        for (severity, prefix) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let startup_len = socket.read_u32().await.unwrap();
+                let mut startup = vec![0; usize::try_from(startup_len - 4).unwrap()];
+                socket.read_exact(&mut startup).await.unwrap();
+
+                let fields = b"C28P01\0Mpassword authentication failed\0DLogin is rejected.\0HCheck the account configuration.\0\0";
+                let message_len = u32::try_from(4 + severity.len() + fields.len()).unwrap();
+                socket.write_u8(b'E').await.unwrap();
+                socket.write_u32(message_len).await.unwrap();
+                socket.write_all(severity).await.unwrap();
+                socket.write_all(fields).await.unwrap();
+            });
+
+            let url = format!("postgresql://user@127.0.0.1:{port}/db?sslmode=disable");
+            let error = connect(&url, Duration::from_secs(3)).await.unwrap_err();
+            server.await.unwrap();
+            assert_eq!(
+                error,
+                format!(
+                    "PostgreSQL connection failed: {prefix}password authentication failed\nDETAIL: Login is rejected.\nHINT: Check the account configuration. (SQLSTATE 28P01)"
+                ),
+                "server severity fields: {severity:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn list_table_roots_page_surfaces_server_db_error_without_cursor_marker() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

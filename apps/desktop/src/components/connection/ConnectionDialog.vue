@@ -155,7 +155,7 @@ import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysq
 import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
 import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
-import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
+import { mysqlTlsServerName, savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
 import { copyDialogPasswordFieldValue, preventDialogDocumentSelectAll } from "@/lib/connection/dialogTextSelection";
 import { postgresLegacyTlsEnabled, postgresTlsModeForForm, setPostgresLegacyTlsEnabled } from "@/lib/connection/postgresTlsMode";
 import { buildMqKafkaConnectionExtra, mqKafkaConnectionTarget, resolveMqKafkaConnectionSource, type MqKafkaConnectionSource } from "@/lib/connection/mqKafkaConnection";
@@ -311,7 +311,7 @@ type DbCategory = { key: DbCategoryKey; title: string; options: DbOption[] };
 type DbPickerCategoryKey = DbCategoryKey | "favorites";
 type DbPickerCategory = Omit<DbCategory, "key"> & { key: DbPickerCategoryKey };
 type DialogStep = "select" | "config";
-export type ConfigTab = "connection" | "advanced" | "tls" | "transport";
+export type ConfigTab = "connection" | "advanced" | "tls" | "transport" | "parameters";
 type ProductionScope = "connection" | "databases";
 type MqTokenSigningMode = "none" | "hs256" | "rs256";
 type NacosAuthKind = NacosAuthConfig["kind"];
@@ -510,7 +510,7 @@ let testRunId = 0;
 let unlistenAgentInstallProgress: (() => void) | null = null;
 
 function initialConfigTab(): ConfigTab {
-  return props.initialTab ?? "connection";
+  return props.initialTab === "parameters" ? "connection" : (props.initialTab ?? "connection");
 }
 
 const defaultForm = (): ConnectionForm => ({
@@ -3622,6 +3622,7 @@ watch(
       customDriverName.value = isCustomCompatibleProfile() ? config.driver_label || "" : "";
       dialogStep.value = "config";
       configTab.value = initialConfigTab();
+      parameterEditorOpen.value = isOpen && props.initialTab === "parameters";
       if (connectionUpdate) {
         finishApplyingConnectionUpdate();
         if (connectionUpdate.source !== "plugin") submitUpdateIfAutoConfirmed(connectionUpdate);
@@ -4377,8 +4378,9 @@ const damengSslProtocol = computed({
     form.value.url_params = applyDamengSslUrlParams(form.value.url_params, true, current.sslFilesPath, current.sslKeystorePassword, value);
   },
 });
+const mysqlServerName = computed(() => mysqlTlsServerName(form.value.url_params));
 const mysqlTlsMode = computed({
-  get: () => mysqlTlsModeFromParams(form.value.url_params, form.value.ssl),
+  get: () => (mysqlServerName.value ? "verify_identity" : mysqlTlsModeFromParams(form.value.url_params, form.value.ssl)),
   set: (value: string) => {
     form.value.ssl = value !== "preferred" && value !== "disabled";
     form.value.url_params = applyMysqlTlsMode(form.value.url_params, value);
@@ -11166,7 +11168,7 @@ function openExternalUrl(url: string) {
 
                   <div class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.mysqlTlsMode") }}</Label>
-                    <Select v-model="mysqlTlsMode">
+                    <Select v-model="mysqlTlsMode" :disabled="!!mysqlServerName">
                       <SelectTrigger class="col-span-3 h-9">
                         <SelectValue />
                       </SelectTrigger>
@@ -11178,6 +11180,7 @@ function openExternalUrl(url: string) {
                         <SelectItem value="verify_identity">{{ t("connection.mysqlTlsModeVerifyIdentity") }}</SelectItem>
                       </SelectContent>
                     </Select>
+                    <p v-if="mysqlServerName" class="col-span-3 col-start-2 break-all font-mono text-xs text-muted-foreground">tlsServerName={{ mysqlServerName }}</p>
                   </div>
 
                   <div class="grid grid-cols-4 items-start gap-4">
@@ -12340,7 +12343,17 @@ function openExternalUrl(url: string) {
     </DialogContent>
   </Dialog>
 
-  <ConnectionParametersDialog v-if="open" v-model:open="parameterEditorOpen" :model-value="form.url_params" :context="form" :definitions="parameterDriverDefinitions" :loading="parameterMetadataLoading" :metadata-error="parameterMetadataError" @apply="applyConnectionParameters" />
+  <ConnectionParametersDialog
+    v-if="open"
+    v-model:open="parameterEditorOpen"
+    :initial-parameter="initialTab === 'parameters' ? 'charset' : undefined"
+    :model-value="form.url_params"
+    :context="form"
+    :definitions="parameterDriverDefinitions"
+    :loading="parameterMetadataLoading"
+    :metadata-error="parameterMetadataError"
+    @apply="applyConnectionParameters"
+  />
 
   <DangerConfirmDialog
     v-if="open && showConnectionUrlCopyConfirm"

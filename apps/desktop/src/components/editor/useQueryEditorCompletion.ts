@@ -55,6 +55,9 @@ import {
 import { appendSqlCompletionSpace, additionalSnippetApplyTargets } from "@/lib/editor/sqlCompletionInsertion";
 import { completionReplacementTo, shouldResolveSqlColumnCompletion } from "@/lib/editor/batchColumnSelection";
 import { completionLabelPresentation } from "@/lib/editor/sqlCompletionPresentation";
+import { loadRoutineParameters } from "@/lib/table/routineParameters";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { currentExecutableStatementRange } from "@/lib/sql/sqlStatementRanges";
 import { supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSupport";
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
@@ -456,7 +459,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return true;
   }
 
-  function buildCompletionResult(sourceItems: Array<QueryCompletionItem | BatchColumnSelectionActionItem>, from: number, validFor?: RegExp, prefix?: string, queryText?: string) {
+  function buildCompletionResult(sourceItems: Array<QueryCompletionItem | BatchColumnSelectionActionItem>, from: number, validFor?: RegExp, prefix?: string, queryText?: string, routineScope?: CompletionMetadataScope) {
     const items = filterExcludedCompletions(sourceItems, excludedCompletionLabelSet(settingsStore.editorSettings.excludedCompletionItems));
     if (items.length === 0) return null;
     const matcherBypass = !!prefix && shouldBypassCompletionFilter(prefix, items);
@@ -481,7 +484,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       from,
       // Keep CodeMirror's live filtering enabled so an already-open menu follows the typed prefix.
       options: resultItems.map((item) => {
-        const option = completionOptionForItem(item, section, compact, databaseScopes.size > 1);
+        const option = completionOptionForItem(item, section, compact, databaseScopes.size > 1, routineScope);
         const insertion = "apply" in item && typeof item.apply === "string" ? item.apply : undefined;
         optionIdentities.set(option, JSON.stringify([item.type, item.label, insertion, "dedupeKey" in item ? item.dedupeKey : undefined, "sessionKey" in item ? item.sessionKey : undefined]));
         return option;
@@ -496,7 +499,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     };
   }
 
-  function buildSqlCompletionResult(items: SqlCompletionItem[], completionContext: SqlCompletionContext, fullDoc: string, position: number) {
+  function buildSqlCompletionResult(items: SqlCompletionItem[], completionContext: SqlCompletionContext, fullDoc: string, position: number, scope?: CompletionMetadataScope) {
     const replacement = prepareSqlCompletionReplacement(fullDoc, position, completionContext, items);
     const session = prepareBatchColumnSelectionSession(replacement.items, fullDoc, replacement.from, position);
     const actions: BatchColumnSelectionActionItem[] = session
@@ -524,7 +527,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           },
         ]
       : [];
-    return buildCompletionResult(actions.length > 0 ? [...replacement.items, ...actions] : replacement.items, replacement.from, getSqlCompletionResultValidFor(fullDoc, position), completionContext.prefix, fullDoc.slice(replacement.from, position));
+    const routineScope = scope && props.databaseType === "sqlserver" && completionContext.contextKind === "exec" ? routineCompletionTargetForContext(completionContext, scope) : undefined;
+    return buildCompletionResult(actions.length > 0 ? [...replacement.items, ...actions] : replacement.items, replacement.from, getSqlCompletionResultValidFor(fullDoc, position), completionContext.prefix, fullDoc.slice(replacement.from, position), routineScope);
   }
 
   function itemHasHanText(item: QueryCompletionItem | BatchColumnSelectionActionItem): boolean {
@@ -633,7 +637,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return item.type === "snippet" || item.type === "function";
   }
 
-  function completionOptionForItem(item: QueryCompletionItem | BatchColumnSelectionActionItem, section?: string, compact = false, showDatabaseScope = false) {
+  function completionOptionForItem(item: QueryCompletionItem | BatchColumnSelectionActionItem, section?: string, compact = false, showDatabaseScope = false, routineScope?: CompletionMetadataScope) {
     const popup = compact && "popupSource" in item ? item.popupSource : undefined;
     const dbxSourcePrefix = popup && !section && item.type === "table" ? `${showDatabaseScope ? popup.name : popup.schema || popup.name}.` : undefined;
     const detail = popup && (section || dbxSourcePrefix) ? popup.detail || undefined : item.detail;
@@ -664,8 +668,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       recordCompletionSelection(item.label, item.type);
     };
     const batchColumnSelection = batchColumnSelectionMarkerForItem(item);
-    if (shouldApplyCompletionAsSnippet(item) && item.apply) {
-      const completion = runtime.codeMirrorSnippetCompletion(item.apply, {
+    const apply = item.apply;
+    if (shouldApplyCompletionAsSnippet(item) && apply) {
+      const completion = runtime.codeMirrorSnippetCompletion(apply, {
         ...labelPresentation,
         ...(sortText ? { sortText } : {}),
         type: item.type,
@@ -688,6 +693,18 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             replaceClosingQuote: "replaceClosingQuote" in item ? item.replaceClosingQuote : undefined,
             replaceSelectWildcard: "replaceSelectWildcard" in item ? item.replaceSelectWildcard : undefined,
           });
+          const procedure = "sqlServerExecProcedure" in item ? item.sqlServerExecProcedure : undefined;
+          const connectionId = props.connectionId;
+          const schema = procedure?.schema ?? routineScope?.schema;
+          if (procedure && connectionId && routineScope && schema && settingsStore.editorSettings.functionCompletionIncludeParams && canInsertSqlServerExecParameters(view, from, replaceTo)) {
+            void applySqlServerExecCompletion(view, completionItem, from, to, replaceTo, apply, {
+              connectionId,
+              database: routineScope.database,
+              schema,
+              routineName: procedure.name,
+            });
+            return;
+          }
           if (typeof originalApply === "function") {
             applySnippetWithAdditionalCursors(view, originalApply as never, completionItem, from, to, replaceTo);
           } else {
@@ -750,6 +767,46 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         }
       },
     });
+  }
+
+  function canInsertSqlServerExecParameters(editor: EditorViewType, from: number, to: number): boolean {
+    const sql = sqlDocumentText(editor.state.doc);
+    const statement = currentExecutableStatementRange(sql, from, "sqlserver");
+    if (!statement || to >= statement.to) return true;
+    // SQL Server execution ranges can include the rest of a block or procedure
+    // body. Inspect the next token before deciding whether EXEC has arguments.
+    const tokens = tokenizeSqlSemantic(sql.slice(to, statement.to), "sqlserver").filter((token) => token.kind !== "comment");
+    const next = tokens[0];
+    if (!next || next.text === ";") return true;
+    if (next.kind !== "word") return false;
+    if (next.normalized === "with") return tokens[1]?.normalized === "recompile" || tokens[1]?.normalized === "result";
+    return /^(?:alter|begin|break|close|commit|continue|create|deallocate|declare|delete|drop|else|end|exec|execute|fetch|goto|if|insert|merge|open|print|raiserror|return|rollback|select|set|throw|truncate|update|use|waitfor|while)$/.test(next.normalized);
+  }
+
+  async function applySqlServerExecCompletion(editor: EditorViewType, completion: unknown, from: number, to: number, replaceTo: number, applyName: string, target: { connectionId: string; database: string; schema: string; routineName: string }): Promise<void> {
+    const { doc, selection } = editor.state;
+    const { database, schema } = props;
+    let template = applyName;
+    try {
+      const parameters = await loadRoutineParameters({ ...target, databaseType: "sqlserver" });
+      // Preserve the names and ordering from sys.parameters. A partial list or
+      // a row without a valid parameter name cannot form a callable template.
+      if (parameters.length > 0 && parameters.length < 200 && parameters.every((parameter) => /^@[\p{ID_Start}_#][\p{ID_Continue}#$@]*$/u.test(parameter.name))) {
+        const args = parameters
+          .sort((left, right) => left.ordinal - right.ordinal)
+          .map((parameter, index) => {
+            const output = parameter.mode === "OUT" || parameter.mode === "INOUT" ? " OUTPUT" : "";
+            const type = parameter.dataType.replaceAll("/*", "/ *").replaceAll("*/", "* /").replace(/[{}]/g, "\\$&").replaceAll(/\s+/g, " ").trim();
+            return `${parameter.name} = \${${index + 1}}${output}${type ? ` /* ${type} */` : ""}`;
+          });
+        template += ` ${args.join(", ")}`;
+      }
+    } catch (error) {
+      console.warn("[DBX][query-editor:sqlserver-exec-parameters-failed]", error);
+    }
+    if (view.value !== editor || editor.state.doc !== doc || !editor.state.selection.eq(selection) || props.connectionId !== target.connectionId || props.database !== database || props.schema !== schema) return;
+    const snippet = runtime.codeMirrorSnippetCompletion(template, { label: target.routineName });
+    if (typeof snippet.apply === "function") applySnippetWithAdditionalCursors(editor, snippet.apply as never, completion, from, to, replaceTo);
   }
 
   async function provideElasticsearchCompletions(currentState: import("@codemirror/state").EditorState, position: number, explicit: boolean) {
@@ -1682,7 +1739,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
 
-    return buildSqlCompletionResult(items, completionContext, fullDoc, position);
+    return buildSqlCompletionResult(items, completionContext, fullDoc, position, scope);
   }
 
   function lookupFullCompletionColumns(table: Pick<SqlCompletionReferencedTable, "name" | "schema" | "nameQuoted" | "schemaQuoted">, target: ReturnType<typeof completionMetadataTarget>, scope: CompletionMetadataScope): SqlCompletionColumn[] {
@@ -2326,7 +2383,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       completionMatchMode: settingsStore.editorSettings.completionMatchMode,
     });
 
-    return buildSqlCompletionResult(items, completionContext, fullDoc, position);
+    return buildSqlCompletionResult(items, completionContext, fullDoc, position, scope);
   }
 
   function isReferencedTableQualifier(completionContext: ReturnType<typeof getSqlCompletionContext>): boolean {

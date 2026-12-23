@@ -20,8 +20,8 @@ use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::models::connection::{
-    is_mysql_jdbc_tls_param, mysql_jdbc_tls_mode, ConnectionConfig, DatabaseConnectionInfo, DatabaseType,
-    MysqlJdbcTlsMode,
+    is_mysql_jdbc_tls_param, is_mysql_tls_server_name_param, mysql_jdbc_tls_mode, ConnectionConfig,
+    DatabaseConnectionInfo, DatabaseType, MysqlJdbcTlsMode,
 };
 use crate::sql::{
     contains_ascii_case_insensitive, starts_with_executable_sql_keyword,
@@ -2286,9 +2286,10 @@ where
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct MySqlTlsFiles {
+struct MySqlTlsParams {
     sslcert: Option<String>,
     sslkey: Option<String>,
+    server_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3076,7 +3077,7 @@ fn create_pool_with_reset_mode_and_resolved_ips(
     if let Some(ips) = resolved_ips.filter(|ips| !ips.is_empty()) {
         builder = builder.resolved_ips(Some(ips.to_vec()));
     }
-    if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.files)? {
+    if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.params)? {
         builder = builder.ssl_opts(ssl_opts);
     }
     if !local_infile_paths.is_empty() {
@@ -3103,22 +3104,34 @@ fn mysql_async_tcp_host(host: &str) -> &str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct MySqlTlsUrl {
     url: String,
-    files: MySqlTlsFiles,
+    params: MySqlTlsParams,
 }
 
 fn mysql_tls_url(url: &str) -> Result<MySqlTlsUrl, String> {
     let Some(query_start) = url.find('?') else {
-        return Ok(MySqlTlsUrl { url: url.to_string(), files: MySqlTlsFiles::default() });
+        return Ok(MySqlTlsUrl { url: url.to_string(), params: MySqlTlsParams::default() });
     };
 
     let prefix = &url[..query_start];
     let suffix = &url[query_start + 1..];
     let (query_string, fragment) = suffix.split_once('#').map_or((suffix, ""), |(query, fragment)| (query, fragment));
-    let mut files = MySqlTlsFiles::default();
+    let mut params = MySqlTlsParams::default();
     let mut kept_params = Vec::new();
 
     for param in query_string.split('&') {
         if param.is_empty() {
+            continue;
+        }
+
+        if is_mysql_tls_server_name_param(param) {
+            if params.server_name.is_some() {
+                return Err("Duplicate MySQL tlsServerName".to_string());
+            }
+            let value = param.split_once('=').map_or("", |(_, value)| value);
+            let name = percent_decode_str(value).decode_utf8().map_err(|_| "Invalid MySQL tlsServerName encoding")?;
+            rustls::pki_types::DnsName::try_from(name.as_ref())
+                .map_err(|_| "MySQL tlsServerName must be a DNS name")?;
+            params.server_name = Some(name.into_owned());
             continue;
         }
 
@@ -3135,9 +3148,9 @@ fn mysql_tls_url(url: &str) -> Result<MySqlTlsUrl, String> {
             validate_file_path(&decoded, |_| false).map_err(|e| format!("{key}: {e}"))?;
 
             if mysql_tls_file_param_is(key, "cert") {
-                files.sslcert = Some(decoded);
+                params.sslcert = Some(decoded);
             } else {
-                files.sslkey = Some(decoded);
+                params.sslkey = Some(decoded);
             }
         } else {
             kept_params.push(param.to_string());
@@ -3154,7 +3167,7 @@ fn mysql_tls_url(url: &str) -> Result<MySqlTlsUrl, String> {
         sanitized_url.push_str(fragment);
     }
 
-    Ok(MySqlTlsUrl { url: sanitized_url, files })
+    Ok(MySqlTlsUrl { url: sanitized_url, params })
 }
 
 fn mysql_tls_file_param_is(key: &str, target: &str) -> bool {
@@ -3166,23 +3179,32 @@ fn mysql_ssl_opts(
     base_ssl_opts: Option<mysql_async::SslOpts>,
     url: &str,
     ca_cert_path: Option<&str>,
-    files: &MySqlTlsFiles,
+    params: &MySqlTlsParams,
 ) -> Result<Option<mysql_async::SslOpts>, String> {
     let ca_cert_path = ca_cert_path.map(str::trim).filter(|path| !path.is_empty());
-    let has_client_identity = files.sslcert.as_deref().is_some() || files.sslkey.as_deref().is_some();
+    let has_client_identity = params.sslcert.is_some() || params.sslkey.is_some();
     if !mysql_url_attempts_ssl(url) && !has_client_identity {
         return Ok(None);
     }
 
     let mut ssl_opts = base_ssl_opts.unwrap_or_default();
-    if let Some(ca_cert_path) = ca_cert_path.filter(|_| mysql_url_attempts_ssl(url) || has_client_identity) {
+    if let Some(ca_cert_path) = ca_cert_path {
         ssl_opts = ssl_opts.with_root_certs(vec![PathBuf::from(ca_cert_path).into()]);
-        if !mysql_url_verifies_identity(url) {
+        if params.server_name.is_none() && !mysql_url_verifies_identity(url) {
             ssl_opts = ssl_opts.with_danger_skip_domain_validation(true);
         }
     }
 
-    match (files.sslcert.as_deref(), files.sslkey.as_deref()) {
+    // Keep TCP routing on the configured forward. The DNS name is only for SNI
+    // and certificate verification, even for direct callers with relaxed URL flags.
+    if let Some(name) = &params.server_name {
+        ssl_opts = ssl_opts
+            .with_danger_tls_hostname_override(Some(name.clone()))
+            .with_danger_accept_invalid_certs(false)
+            .with_danger_skip_domain_validation(false);
+    }
+
+    match (params.sslcert.as_deref(), params.sslkey.as_deref()) {
         (Some(cert_path), Some(key_path)) => {
             ssl_opts = ssl_opts.with_client_identity(Some(mysql_async::ClientIdentity::new(
                 PathBuf::from(cert_path).into(),
@@ -3904,7 +3926,7 @@ fn build_expired_password_sandbox_opts(
     if let Some(ips) = resolved_ips.filter(|ips| !ips.is_empty()) {
         builder = builder.resolved_ips(Some(ips.to_vec()));
     }
-    if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.files)? {
+    if let Some(ssl_opts) = mysql_ssl_opts(base_ssl_opts, url, ca_cert_path, &tls_url.params)? {
         builder = builder.ssl_opts(ssl_opts);
     }
     Ok((builder, url_password))
@@ -4211,6 +4233,9 @@ fn mysql_url_requires_ssl(url: &str) -> bool {
             || key.eq_ignore_ascii_case("require_ssl")
     });
     let native_requires_ssl = query.split('&').any(|segment| {
+        if is_mysql_tls_server_name_param(segment) {
+            return true;
+        }
         let Some((key, value)) = segment.split_once('=') else {
             return false;
         };
@@ -13526,6 +13551,8 @@ mod tests {
 
     #[test]
     fn mysql_tls_url_strips_client_identity_params_before_driver_parse() {
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
         let dir = std::env::temp_dir();
         let cert = dir.join(format!("dbx-mysql-client-cert-{}.pem", std::process::id()));
         let key = dir.join(format!("dbx-mysql-client-key-{}.pem", std::process::id()));
@@ -13533,15 +13560,16 @@ mod tests {
         std::fs::write(&key, "not a real key").unwrap();
 
         let url = format!(
-            "mysql://root:secret@localhost/test?require_ssl=true&ssl-cert={}&ssl-key={}&charset=utf8mb4",
-            cert.display(),
-            key.display()
+            "mysql://root:secret@localhost/test?require_ssl=true&ssl-cert={}&ssl-key={}&tlsServerName=db.example.com&charset=utf8mb4",
+            utf8_percent_encode(cert.to_str().unwrap(), NON_ALPHANUMERIC),
+            utf8_percent_encode(key.to_str().unwrap(), NON_ALPHANUMERIC)
         );
         let parsed = mysql_tls_url(&url).unwrap();
 
         assert_eq!(parsed.url, "mysql://root:secret@localhost/test?require_ssl=true&charset=utf8mb4");
-        assert_eq!(parsed.files.sslcert.as_deref(), Some(cert.to_str().unwrap()));
-        assert_eq!(parsed.files.sslkey.as_deref(), Some(key.to_str().unwrap()));
+        assert_eq!(parsed.params.sslcert.as_deref(), Some(cert.to_str().unwrap()));
+        assert_eq!(parsed.params.sslkey.as_deref(), Some(key.to_str().unwrap()));
+        assert_eq!(parsed.params.server_name.as_deref(), Some("db.example.com"));
         mysql_async::Opts::from_url(&mysql_async_url(&parsed.url)).unwrap();
 
         let _ = std::fs::remove_file(cert);
@@ -13550,7 +13578,7 @@ mod tests {
 
     #[test]
     fn mysql_tls_rejects_unpaired_client_cert_and_key() {
-        let files = MySqlTlsFiles { sslcert: Some("/tmp/client.crt".to_string()), sslkey: None };
+        let files = MySqlTlsParams { sslcert: Some("/tmp/client.crt".to_string()), ..Default::default() };
 
         let error = mysql_ssl_opts(None, "mysql://root@localhost/db?require_ssl=true", None, &files).unwrap_err();
         assert!(error.contains("ssl-key"));
@@ -13571,7 +13599,7 @@ mod tests {
             ssl_fallback_url(url),
             Some("mysql://root@localhost/db?ssl-mode=disabled&charset=utf8mb4".to_string())
         );
-        assert!(mysql_ssl_opts(None, url, None, &MySqlTlsFiles::default()).unwrap().is_some());
+        assert!(mysql_ssl_opts(None, url, None, &MySqlTlsParams::default()).unwrap().is_some());
     }
 
     #[test]
@@ -17029,8 +17057,7 @@ mod tests {
         assert!(!ssl_opts.skip_domain_validation());
     }
 
-    #[tokio::test]
-    async fn mysql_cached_ip_connection_preserves_original_hostname_in_tls_sni() {
+    async fn mysql_test_client_hello_sni(host: &str, params: &str) -> Option<String> {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::packets::HandshakePacket;
         use mysql_common::proto::MySerialize;
@@ -17087,8 +17114,8 @@ mod tests {
         });
 
         let cache = dbx_driver_support::dns_cache::DnsCache::new(Duration::from_secs(60), 16);
-        let url = format!("mysql://test:secret@db.corp.local:{port}/?ssl-mode=required");
-        let _ = connect_pool_attempt_with_keepalive_and_dns(
+        let url = format!("mysql://test:secret@{host}:{port}/?{params}");
+        let result = connect_pool_attempt_with_keepalive_and_dns(
             &url,
             None,
             Duration::from_secs(3),
@@ -17104,8 +17131,64 @@ mod tests {
         )
         .await;
 
-        let received_sni = server.await.unwrap();
-        assert_eq!(received_sni.as_deref(), Some("db.corp.local"));
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap_or_else(|_| panic!("no TLS ClientHello: {:?}", result.err()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn mysql_cached_ip_connection_preserves_original_hostname_in_tls_sni() {
+        let sni = mysql_test_client_hello_sni("db.corp.local", "ssl-mode=required").await;
+        assert_eq!(sni.as_deref(), Some("db.corp.local"));
+    }
+
+    #[tokio::test]
+    async fn mysql_forwarded_tls_uses_server_name_without_changing_the_tcp_endpoint() {
+        let host = "127.0.0.1";
+        assert_eq!(mysql_test_client_hello_sni(host, "ssl-mode=verify_ca").await, None);
+        let sni = mysql_test_client_hello_sni(host, "ssl-mode=verify_ca&tlsServerName=gateway.example.com").await;
+        assert_eq!(sni.as_deref(), Some("gateway.example.com"));
+    }
+
+    #[test]
+    fn mysql_forwarded_tls_requires_verified_tls_even_with_preferred_mode() {
+        let url = "mysql://user@127.0.0.1:13306/db?ssl-mode=preferred&tlsServerName=gateway%2Eexample.com";
+        assert_eq!(ssl_fallback_url(url), None);
+        assert_eq!(mysql_url_tcp_endpoint(url).unwrap(), None);
+        let (builder, _) = build_expired_password_sandbox_opts(
+            url,
+            Some("root.pem"),
+            MySqlEofMode::Legacy,
+            MySqlTcpKeepaliveMode::Enabled,
+            None,
+        )
+        .unwrap();
+        let opts = mysql_async::Opts::from(builder);
+        assert_eq!(opts.ip_or_hostname(), "127.0.0.1");
+        assert_eq!(opts.tcp_port(), 13306);
+        let ssl = opts.ssl_opts().unwrap();
+        assert_eq!(ssl.tls_hostname_override(), Some("gateway.example.com"));
+        assert!(!ssl.accept_invalid_certs());
+        assert!(!ssl.skip_domain_validation());
+        assert_eq!(ssl.root_certs().len(), 1);
+    }
+
+    #[test]
+    fn mysql_forwarded_tls_rejects_invalid_or_ambiguous_server_names() {
+        for value in [
+            "",
+            "192.0.2.1",
+            "::1",
+            "bad%20name",
+            "*.example.com",
+            "db:4000",
+            "%FF",
+            "gateway.example.com&tlsServerName=other.example.com",
+        ] {
+            let url = format!("mysql://user@127.0.0.1/db?tlsServerName={value}");
+            assert!(mysql_tls_url(&url).is_err(), "{value}");
+        }
     }
 
     #[tokio::test]

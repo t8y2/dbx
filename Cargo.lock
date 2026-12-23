@@ -7240,7 +7240,7 @@ dependencies = [
 [[package]]
 name = "postgres-protocol"
 version = "0.6.12"
-source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=5aee0b0e8d211057fca72932e612efdf5aa2c125#5aee0b0e8d211057fca72932e612efdf5aa2c125"
+source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693"
 dependencies = [
  "base64 0.23.0",
  "byteorder",
@@ -7260,7 +7260,7 @@ dependencies = [
 [[package]]
 name = "postgres-types"
 version = "0.2.14"
-source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=5aee0b0e8d211057fca72932e612efdf5aa2c125#5aee0b0e8d211057fca72932e612efdf5aa2c125"
+source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693"
 dependencies = [
  "bytes",
  "chrono",
@@ -10381,7 +10381,7 @@ dependencies = [
 [[package]]
 name = "tokio-postgres"
 version = "0.7.18"
-source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=5aee0b0e8d211057fca72932e612efdf5aa2c125#5aee0b0e8d211057fca72932e612efdf5aa2c125"
+source = "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693"
 dependencies = [
  "async-trait",
  "byteorder",

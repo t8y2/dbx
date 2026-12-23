@@ -14,7 +14,9 @@ import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
 const compiled = compileConnectionTreeTestScript([
+  "globalSearchRoots",
   "globalSearchConnectionRoots",
+  "globalSearchDatabaseScope",
   "globalSearchContext",
   "qualifiedGlobalSearch",
   "globalIndexSearchQuery",
@@ -69,6 +71,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     queryStore,
     store,
     selectedSearchScopes: ref([]),
+    activeSearchDatabase: ref(undefined),
     searchableNodeTypes: ref(undefined),
     useSidebarSearchIndexes,
     useSidebarRemoteSearch,

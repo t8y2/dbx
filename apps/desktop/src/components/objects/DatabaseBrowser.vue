@@ -193,7 +193,16 @@ const sortKeyOptions = computed(() => columns.value);
 const visibleRows = computed(() => {
   const query = search.value.trim().toLocaleLowerCase();
   const filtered = rows.value.filter((row) => !query || row.name.toLocaleLowerCase().includes(query) || row.comment?.toLocaleLowerCase().includes(query));
-  return [...filtered].sort((left, right) => compareRows(left, right, sortKey.value, sortDirection.value));
+  const sorted = filtered.sort((left, right) => compareRows(left, right, sortKey.value, sortDirection.value));
+  const connection = props.connection;
+  const schemaOverview = connectionUsesConnectionRootSchemaMode(connection);
+  return connectionStore.orderByPinnedTreeNodes(sorted, (row, pin) => {
+    if (pin.connectionId !== connection.id || pin.catalog || pin.database !== row.name) return false;
+    // Connection-level schema rows share a scope with both the sidebar schema
+    // node and the database browser's existing context-menu target.
+    if (schemaOverview) return pin.schema === row.name && (pin.type === "schema" || pin.type === "database");
+    return pin.type === "database" && !pin.schema;
+  });
 });
 
 // ---- Virtualized rendering ----

@@ -1,6 +1,7 @@
 import type { TreeNode, DatabaseType, CustomTypeTreeMemberMeta, PartitionInfo } from "@/types/database";
 import { isTreeGroupNodeType } from "@/lib/sidebar/treeNodeGroup";
 import { xuguSchemaDisplayName } from "@/lib/sidebar/xuguPublicSynonyms";
+import { sidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { elasticsearchIndexAliasLabel } from "@/lib/sidebar/elasticsearchIndexActions";
 import { supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 export type SidebarTreeTranslate = (key: string, values?: Record<string, number>) => string;
@@ -39,6 +40,7 @@ export function sidebarTreeSecondaryValue(node: TreeNode, t: SidebarTreeTranslat
     const detail = sidebarTreeSecondaryValue({ ...node, relationalNavigationOwner: undefined }, t, databaseType);
     return detail ? `${node.relationalNavigationOwner} · ${detail}` : node.relationalNavigationOwner;
   }
+  if (node.type === "database" || node.type === "schema") return sidebarDatabaseAlias(node);
   if (node.type === "partition") {
     const count = (node.meta as PartitionInfo | undefined)?.estimated_rows;
     return count == null ? undefined : `~${t("grid.rowsCount", { count })}`;

@@ -7,6 +7,7 @@ import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { mongoCollectionKindFromNode } from "@/lib/sidebar/mongoCollectionMutation";
 import { loadTableIndexes, loadTableColumns } from "@/lib/metadata/tableMetadataCache";
 import { buildColumnIndexMap, columnIndexNameKey } from "@/lib/dataGrid/dataGridColumnIndexIcon";
@@ -274,7 +275,9 @@ export function createTableDetails({
     if (!node) return;
     const load = beginTreeNodeLoad(node);
     try {
-      const constraints = await api.listConstraints(connectionId, database, metadataQuerySchema(connectionId, database, schema), table, catalog);
+      const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+      const metadataCapabilities = getTableMetadataCapabilities(databaseType);
+      const constraints = constraintsForConstraintsTab(await api.listConstraints(connectionId, database, metadataQuerySchema(connectionId, database, schema), table, catalog), metadataCapabilities.foreignKeys);
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
       setLoadedTableMetadataChildren(

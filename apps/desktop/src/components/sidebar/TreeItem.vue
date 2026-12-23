@@ -46,7 +46,7 @@ import {
 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import { useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_GROUP_SELECT_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import ConnectionBadgeIcon from "@/components/icons/ConnectionBadgeIcon.vue";
@@ -107,10 +107,12 @@ import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as o
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { applyConnectionMultiSelection, applyTreeNodeSelection, connectionMultiSelectionAfterToggle } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupConnectionCounts, sidebarGroupConnectionCountLabel } from "@/lib/sidebar/connectionGroupCounts";
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { postgresScopeRenameTargets } from "@/lib/sidebar/postgresSchemaRenameTarget";
+import { sidebarScopeAliasTargets, sidebarScopeOptionLabel } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { columnIndexColorClass } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { connectionCanConfigureSidebarVisibleDatabases } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
@@ -241,8 +243,9 @@ const treeRuntime = sidebarTreeRuntime;
 const sidebarTreeContext = inject(sidebarTreeContextKey, null);
 const scopeRenameMenu = shallowRef<ContextMenuItem[]>([]);
 const scopeRenameMenuOpen = ref(false);
-const hasScopeRenameTargets = computed(() => {
+const hasScopeActions = computed(() => {
   const node = props.node;
+  if (sidebarScopeAliasTargets(node).length) return true;
   return postgresScopeRenameTargets(node, connectionStore.treeNodes, node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined).length > 0;
 });
 
@@ -252,7 +255,7 @@ function setScopeRenameMenuOpen(open: boolean) {
 }
 
 function onScopeContextMenu(event: MouseEvent | KeyboardEvent) {
-  if (!hasScopeRenameTargets.value) return;
+  if (!hasScopeActions.value) return;
   event.preventDefault();
   setScopeRenameMenuOpen(true);
 }
@@ -860,6 +863,10 @@ const groupConnectionIds = computed(() => {
   return projectedConnectionIds ? ids.filter((id) => projectedConnectionIds.has(id)) : ids;
 });
 
+const groupConnectionCounts = computed(() => connectionGroupConnectionCounts(groupConnectionIds.value, connectionStore.connectedIds));
+
+const groupConnectionCountLabel = computed(() => sidebarGroupConnectionCountLabel(activeNode.value.type, settingsStore.editorSettings.sidebarShowGroupConnectionCounts, groupConnectionIds.value, connectionStore.connectedIds));
+
 const connectionGroupSelectionState = computed<"none" | "partial" | "all">(() => {
   const ids = groupConnectionIds.value;
   if (ids.length === 0) return "none";
@@ -1006,7 +1013,7 @@ function refreshTrailingCommentMeasurement() {
 function formattedObjectStorage(): string {
   const mode = navigationSettings.value.sidebarObjectInfoMode;
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
-  return formatSidebarObjectStorage(activeNode.value.sizeBytes);
+  return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
 }
 
 // 连接节点不参与 aligned 对齐：顶层连接各自独立，按同层最大 label 宽对齐只会让短连接名
@@ -1031,7 +1038,6 @@ const usesFullWidthLabel = computed(() => usesFullWidthTreeLabel(activeNode.valu
 const isCompactSidebar = computed(() => settingsStore.editorSettings.sidebarDensity === "compact");
 
 const isConnectionRow = computed(() => activeNode.value.type === "connection" || activeNode.value.type === "connection-group");
-const showGroupConnectionCount = computed(() => activeNode.value.type === "connection-group" && settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
 const rowWidthClass = computed(() => (usesFullWidthLabel.value ? "w-max min-w-full" : "w-full min-w-0 tree-row-viewport"));
 
 const labelWidthClass = computed(() => {
@@ -1704,6 +1710,9 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
+  if (settingsStore.editorSettings.tabGroupFollowsSidebar && props.node.type === "connection" && props.node.connectionId && event.detail > 0 && !event.altKey) {
+    window.dispatchEvent(new CustomEvent(QUERY_TAB_GROUP_SELECT_EVENT, { detail: props.node.connectionId }));
+  }
   const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
@@ -1801,16 +1810,11 @@ function onKeydown(event: KeyboardEvent) {
       @keydown.context-menu="onScopeContextMenu"
     >
       <option :value="JSON.stringify({ kind: 'all' })">{{ t("common.all") }}</option>
-      <option v-for="name in node.relationalNavigationOptions" :key="name" :value="JSON.stringify({ kind: 'named', name })">{{ name || t("tree.defaultDatabase") }}</option>
+      <option v-for="(name, index) in node.relationalNavigationOptions" :key="name" :value="JSON.stringify({ kind: 'named', name })">{{ sidebarScopeOptionLabel(name || t("tree.defaultDatabase"), node.relationalNavigationRanges?.[index]) }}</option>
     </select>
-    <DropdownMenu v-if="hasScopeRenameTargets" :open="scopeRenameMenuOpen" :modal="false" @update:open="setScopeRenameMenuOpen">
+    <DropdownMenu v-if="hasScopeActions" :open="scopeRenameMenuOpen" :modal="false" @update:open="setScopeRenameMenuOpen">
       <DropdownMenuTrigger as-child>
-        <button
-          type="button"
-          class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          :aria-label="t('contextMenu.renameSchema')"
-          :title="t('contextMenu.renameSchema')"
-        >
+        <button type="button" class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" :aria-label="t('common.more')" :title="t('common.more')">
           <Ellipsis class="size-4" aria-hidden="true" />
         </button>
       </DropdownMenuTrigger>
@@ -1926,7 +1930,7 @@ function onKeydown(event: KeyboardEvent) {
               :class="[
                 labelWidthClass,
                 {
-                  'flex-1': isConnectionRow && !showGroupConnectionCount && !trailingComment && !connectionEndpointText,
+                  'flex-1': isConnectionRow && !groupConnectionCountLabel && !trailingComment && !connectionEndpointText,
                   'tree-connection-label': node.type === 'connection' || node.type === 'connection-group',
                   'tree-object-label': node.type !== 'connection' && node.type !== 'connection-group',
                   'font-semibold': isLoginUserNode(),
@@ -1939,8 +1943,13 @@ function onKeydown(event: KeyboardEvent) {
                 ><template v-if="node.valid === false"> · INVALID</template></template
               ><template v-else>{{ visibleLabel(node) }}</template></span
             >
-            <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
-              {{ groupConnectionIds.length }}
+            <span
+              v-if="groupConnectionCountLabel && !isRenamingGroup"
+              data-sidebar-group-connection-count
+              class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums"
+              :title="t('connectionGroup.connectionCount', { connected: groupConnectionCounts.connected, total: groupConnectionCounts.total })"
+            >
+              {{ groupConnectionCountLabel }}
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span

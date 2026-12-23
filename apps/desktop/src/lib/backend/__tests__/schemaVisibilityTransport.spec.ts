@@ -10,7 +10,7 @@ describe("schema visibility read options", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubGlobal("fetch", fetch);
-    fetch.mockImplementation(async () => new Response(JSON.stringify(["APP"]), { status: 200, headers: { "Content-Type": "application/json" } }));
+    fetch.mockImplementation(async () => Response.json([{ name: "APP", comment: "Application" }]));
     invoke.mockResolvedValue([]);
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -20,9 +20,9 @@ describe("schema visibility read options", () => {
     expect(invoke).toHaveBeenLastCalledWith("list_schemas", { connectionId: "connection", database: "DB", applyVisibleFilter: false, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
     await tauri.listSchemaInfos("connection", "DB", showSystemSchemas);
     expect(invoke).toHaveBeenLastCalledWith("list_schema_infos", { connectionId: "connection", database: "DB", ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
-    expect(await http.listSchemaInfos("connection", "DB", showSystemSchemas)).toEqual([{ name: "APP", comment: null }]);
+    expect(await http.listSchemaInfos("connection", "DB", showSystemSchemas)).toEqual([{ name: "APP", comment: "Application" }]);
     const url = new URL(String(fetch.mock.calls[0]![0]), "http://localhost");
-    expect(url.pathname).toBe("/api/schema/schemas");
+    expect(url.pathname).toBe("/api/schema/schema-infos");
     expect(url.searchParams.get("show_system_schemas")).toBe(showSystemSchemas === undefined ? null : String(showSystemSchemas));
     expect(url.searchParams.has("apply_visible_filter")).toBe(false);
     expect(invoke).toHaveBeenCalledTimes(2);

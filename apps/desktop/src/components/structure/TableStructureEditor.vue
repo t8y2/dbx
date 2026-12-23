@@ -6287,6 +6287,20 @@ function openColumnContextMenu(event: MouseEvent, column: EditableStructureColum
   openContextMenu(event, items);
 }
 
+function openColumnWorkspaceContextMenu(event: MouseEvent, openContextMenu: (event: MouseEvent, itemsOverride?: ContextMenuItem[]) => void) {
+  const target = event.target;
+  if (!(target instanceof Element) || target.closest("table, [data-column-id], button, input, textarea, [contenteditable]")) return;
+
+  const items: ContextMenuItem[] = [];
+  if (!isCreateMode.value) {
+    items.push({ label: t("structureEditor.refresh"), icon: RefreshCw, disabled: loading.value || saving.value || ddlLoading.value, action: reloadStructureFromDatabase });
+  }
+  if (canAddColumn.value) {
+    items.push({ label: t("structureEditor.addColumn"), icon: Plus, disabled: loading.value || saving.value, action: () => addColumn() });
+  }
+  openContextMenu(event, items);
+}
+
 function clearColumnContextMenuTarget() {
   columnContextMenuTarget.value = null;
 }
@@ -9553,6 +9567,7 @@ watch(
                   tabindex="-1"
                   @keydown="onColumnGridKeydown"
                   @paste="onColumnGridPaste"
+                  @contextmenu="openColumnWorkspaceContextMenu($event, columnContextMenuSlot.onContextMenu)"
                   @scroll.passive="onStructureContentScroll('columns', $event)"
                   @update="onColumnVirtualRowsUpdated"
                 >

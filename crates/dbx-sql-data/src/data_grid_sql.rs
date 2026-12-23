@@ -131,6 +131,8 @@ pub struct DataGridSaveStatementOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
     /// Server version reported by the connection (for example `Neo4j/4.4.44`). Neo4j renamed the
     /// node identity function in 5.0, so the saved statements must address rows the same way the
     /// grid read them.
@@ -155,6 +157,23 @@ pub struct DataGridSaveStatementOptions {
     pub include_database_name: bool,
 }
 
+/// SQL generation is connection-specific: a quote character alone cannot
+/// distinguish Kingbase's PostgreSQL and SQL Server compatibility modes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GridLiteralContext<'a> {
+    pub(crate) identifier_quote: Option<&'a str>,
+    pub(crate) compatibility_mode: Option<&'a str>,
+}
+
+impl DataGridSaveStatementOptions {
+    fn literal_context(&self) -> GridLiteralContext<'_> {
+        GridLiteralContext {
+            identifier_quote: self.identifier_quote.as_deref(),
+            compatibility_mode: self.compatibility_mode.as_deref(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DataGridCopyUpdateStatementOptions {
@@ -162,6 +181,8 @@ pub struct DataGridCopyUpdateStatementOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
     pub table_meta: DataGridTableMeta,
     pub columns: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -191,6 +212,8 @@ pub struct DataGridCopyInsertStatementOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table_meta: Option<DataGridTableMeta>,
     pub columns: Vec<String>,
@@ -300,6 +323,8 @@ pub struct DataGridContextFilterConditionOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
     pub column_name: String,
     pub mode: DataGridContextFilterMode,
     pub value: Value,
@@ -318,6 +343,8 @@ pub struct DataGridColumnValueFilterConditionOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
     pub column_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_info: Option<DataGridColumnInfo>,
@@ -331,6 +358,8 @@ pub struct DataGridColumnValuesFilterConditionOptions {
     pub database_type: Option<DatabaseType>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility_mode: Option<String>,
     pub column_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_info: Option<DataGridColumnInfo>,
@@ -529,6 +558,10 @@ pub fn supports_relational_copy_predicates(database_type: Option<DatabaseType>) 
 }
 
 pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStatementOptions) -> Vec<String> {
+    let context = GridLiteralContext {
+        identifier_quote: options.identifier_quote.as_deref(),
+        compatibility_mode: options.compatibility_mode.as_deref(),
+    };
     if !supports_relational_copy_predicates(options.database_type) {
         return Vec::new();
     }
@@ -616,7 +649,7 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
                         row.get(*index).unwrap_or(&Value::Null),
                         options.database_type,
                         *info,
-                        options.identifier_quote.as_deref(),
+                        context,
                         spatial_srid,
                     )
                 )
@@ -630,13 +663,13 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
             .iter()
             .enumerate()
             .map(|(index, primary_key)| {
-                build_column_predicate(
+                build_column_predicate_with_context(
                     options.database_type,
                     primary_key,
                     row.get(primary_key_indexes[index]).unwrap_or(&Value::Null),
                     primary_key_info[index],
                     false,
-                    options.identifier_quote.as_deref(),
+                    context,
                 )
             })
             .collect::<Vec<_>>()
@@ -662,7 +695,13 @@ pub(crate) fn build_data_grid_copy_insert_statement_with_formatters(
     insert_keyword: &str,
     options: DataGridCopyInsertStatementOptions,
     format_reference: impl Fn(String) -> String,
-    format_literal: impl Fn(&Value, Option<DatabaseType>, Option<&DataGridColumnInfo>, Option<&str>, Option<u32>) -> String,
+    format_literal: impl Fn(
+        &Value,
+        Option<DatabaseType>,
+        Option<&DataGridColumnInfo>,
+        GridLiteralContext<'_>,
+        Option<u32>,
+    ) -> String,
 ) -> Option<String> {
     build_data_grid_copy_insert_statements_with_formatters(insert_keyword, options, format_reference, format_literal)
         .map(|statements| statements.join("\n"))
@@ -672,8 +711,18 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     insert_keyword: &str,
     options: DataGridCopyInsertStatementOptions,
     format_reference: impl Fn(String) -> String,
-    format_literal: impl Fn(&Value, Option<DatabaseType>, Option<&DataGridColumnInfo>, Option<&str>, Option<u32>) -> String,
+    format_literal: impl Fn(
+        &Value,
+        Option<DatabaseType>,
+        Option<&DataGridColumnInfo>,
+        GridLiteralContext<'_>,
+        Option<u32>,
+    ) -> String,
 ) -> Option<Vec<String>> {
+    let context = GridLiteralContext {
+        identifier_quote: options.identifier_quote.as_deref(),
+        compatibility_mode: options.compatibility_mode.as_deref(),
+    };
     let spatial_columns: std::collections::HashMap<usize, Option<u32>> =
         options.spatial_columns.unwrap_or_default().into_iter().map(|col| (col.column_index, col.srid)).collect();
     let save_columns = effective_copy_columns(options.source_columns.as_deref(), &options.columns);
@@ -846,13 +895,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
                         if value.is_null() && is_generated_always_identity_column(info.as_ref()) {
                             return "DEFAULT".to_string();
                         }
-                        format_literal(
-                            value,
-                            options.database_type,
-                            info.as_ref(),
-                            options.identifier_quote.as_deref(),
-                            spatial_srid,
-                        )
+                        format_literal(value, options.database_type, info.as_ref(), context, spatial_srid)
                     })
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -919,6 +962,10 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
 }
 
 pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterConditionOptions) -> Option<String> {
+    let context = GridLiteralContext {
+        identifier_quote: options.identifier_quote.as_deref(),
+        compatibility_mode: options.compatibility_mode.as_deref(),
+    };
     if !supports_data_grid_context_filter_mode(options.database_type, options.mode) {
         return None;
     }
@@ -981,7 +1028,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
                 options.database_type,
                 &options.column_name,
                 options.column_info.as_ref(),
-                options.identifier_quote.as_deref(),
+                context,
             )
         )),
         DataGridContextFilterMode::LessThanOrEqual => Some(format!(
@@ -991,7 +1038,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
                 options.database_type,
                 &options.column_name,
                 options.column_info.as_ref(),
-                options.identifier_quote.as_deref(),
+                context,
             )
         )),
         DataGridContextFilterMode::GreaterThan => Some(format!(
@@ -1001,7 +1048,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
                 options.database_type,
                 &options.column_name,
                 options.column_info.as_ref(),
-                options.identifier_quote.as_deref(),
+                context,
             )
         )),
         DataGridContextFilterMode::GreaterThanOrEqual => Some(format!(
@@ -1011,7 +1058,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
                 options.database_type,
                 &options.column_name,
                 options.column_info.as_ref(),
-                options.identifier_quote.as_deref(),
+                context,
             )
         )),
         DataGridContextFilterMode::In => build_data_grid_context_membership_filter_condition(
@@ -1020,7 +1067,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
             options.database_type,
             &options.column_name,
             options.column_info.as_ref(),
-            options.identifier_quote.as_deref(),
+            context,
             false,
         ),
         DataGridContextFilterMode::NotIn => build_data_grid_context_membership_filter_condition(
@@ -1029,7 +1076,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
             options.database_type,
             &options.column_name,
             options.column_info.as_ref(),
-            options.identifier_quote.as_deref(),
+            context,
             true,
         ),
         DataGridContextFilterMode::Between => build_data_grid_context_range_filter_condition(
@@ -1039,7 +1086,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
             options.database_type,
             &options.column_name,
             options.column_info.as_ref(),
-            options.identifier_quote.as_deref(),
+            context,
             false,
         ),
         DataGridContextFilterMode::NotBetween => build_data_grid_context_range_filter_condition(
@@ -1049,7 +1096,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
             options.database_type,
             &options.column_name,
             options.column_info.as_ref(),
-            options.identifier_quote.as_deref(),
+            context,
             true,
         ),
         DataGridContextFilterMode::Equals => Some(format!(
@@ -1059,7 +1106,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
                 options.database_type,
                 &options.column_name,
                 options.column_info.as_ref(),
-                options.identifier_quote.as_deref(),
+                context,
             )
         )),
         DataGridContextFilterMode::NotEquals => Some(format!(
@@ -1069,7 +1116,7 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
                 options.database_type,
                 &options.column_name,
                 options.column_info.as_ref(),
-                options.identifier_quote.as_deref(),
+                context,
             )
         )),
     }
@@ -1080,14 +1127,14 @@ fn format_data_grid_context_filter_literal(
     database_type: Option<DatabaseType>,
     column_name: &str,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
     if database_type == Some(DatabaseType::Iotdb) && column_info.is_none() && column_name.eq_ignore_ascii_case("time") {
         if let Some(value) = value.as_str().filter(|value| is_decimal_i64(value)) {
             return value.to_string();
         }
     }
-    let literal = format_grid_sql_literal_with_identifier_quote(value, database_type, column_info, identifier_quote);
+    let literal = format_grid_sql_literal_with_context(value, database_type, column_info, context, None);
     clickhouse_float_predicate_literal(literal, database_type, column_info.map(|column| column.data_type.as_str()))
 }
 
@@ -1102,7 +1149,7 @@ fn build_data_grid_context_membership_filter_condition(
     database_type: Option<DatabaseType>,
     column_name: &str,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
     negated: bool,
 ) -> Option<String> {
     if values.is_empty() {
@@ -1117,8 +1164,7 @@ fn build_data_grid_context_membership_filter_condition(
             has_null = true;
             continue;
         }
-        let literal =
-            format_data_grid_context_filter_literal(value, database_type, column_name, column_info, identifier_quote);
+        let literal = format_data_grid_context_filter_literal(value, database_type, column_name, column_info, context);
         if seen_literals.insert(literal.clone()) {
             literals.push(literal);
         }
@@ -1176,17 +1222,15 @@ fn build_data_grid_context_range_filter_condition(
     database_type: Option<DatabaseType>,
     column_name: &str,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
     negated: bool,
 ) -> Option<String> {
     let end_value = end_value?;
     if start_value.is_null() || end_value.is_null() {
         return None;
     }
-    let start =
-        format_data_grid_context_filter_literal(start_value, database_type, column_name, column_info, identifier_quote);
-    let end =
-        format_data_grid_context_filter_literal(end_value, database_type, column_name, column_info, identifier_quote);
+    let start = format_data_grid_context_filter_literal(start_value, database_type, column_name, column_info, context);
+    let end = format_data_grid_context_filter_literal(end_value, database_type, column_name, column_info, context);
     if database_type == Some(DatabaseType::Neo4j) {
         return if negated {
             Some(format!("({column} < {start} OR {column} > {end})"))
@@ -1210,7 +1254,15 @@ pub fn build_data_grid_column_value_filter_condition(
         return Some(format!("{column} IS NULL"));
     }
     let value = parse_typed_filter_value(text, options.database_type, options.column_info.as_ref());
-    let literal = format_grid_sql_literal(&value, options.database_type, options.column_info.as_ref());
+    let context =
+        GridLiteralContext { compatibility_mode: options.compatibility_mode.as_deref(), ..Default::default() };
+    let literal = format_grid_sql_literal_with_context(
+        &value,
+        options.database_type,
+        options.column_info.as_ref(),
+        context,
+        None,
+    );
     let literal = clickhouse_float_predicate_literal(
         literal,
         options.database_type,
@@ -1227,6 +1279,8 @@ pub fn build_data_grid_column_values_filter_condition(
     }
 
     let column = column_filter_ref(options.database_type, &options.column_name, options.identifier_quote.as_deref());
+    let context =
+        GridLiteralContext { compatibility_mode: options.compatibility_mode.as_deref(), ..Default::default() };
     let mut has_null = false;
     let mut literals = Vec::new();
     let mut seen_literals = HashSet::new();
@@ -1235,7 +1289,13 @@ pub fn build_data_grid_column_values_filter_condition(
             has_null = true;
             continue;
         }
-        let literal = format_grid_sql_literal(value, options.database_type, options.column_info.as_ref());
+        let literal = format_grid_sql_literal_with_context(
+            value,
+            options.database_type,
+            options.column_info.as_ref(),
+            context,
+            None,
+        );
         let literal = clickhouse_float_predicate_literal(
             literal,
             options.database_type,
@@ -1414,7 +1474,7 @@ pub fn build_data_grid_conditional_update_sql(options: DataGridConditionalUpdate
             &options.value,
             options.database_type,
             Some(column_info),
-            options.identifier_quote.as_deref(),
+            GridLiteralContext { identifier_quote: options.identifier_quote.as_deref(), ..Default::default() },
         )
     );
     Some(data_grid_statement(
@@ -1832,13 +1892,8 @@ fn validate_keyless_row_predicate(options: &DataGridSaveStatementOptions) -> Opt
         let Some(row) = options.rows.get(row_index) else {
             continue;
         };
-        let predicate = build_row_where(
-            options.database_type,
-            &save_columns,
-            row,
-            column_info,
-            options.identifier_quote.as_deref(),
-        );
+        let predicate =
+            build_row_where(options.database_type, &save_columns, row, column_info, options.literal_context());
         if predicate.trim().is_empty() {
             return Some(KEYLESS_UNIDENTIFIABLE_ROW_ERROR.to_string());
         }
@@ -2016,7 +2071,7 @@ fn build_data_grid_save_statements(
                         value,
                         options.database_type,
                         column_info_for(column_info, column),
-                        options.identifier_quote.as_deref(),
+                        options.literal_context(),
                     )
                 ))
             })
@@ -2031,7 +2086,7 @@ fn build_data_grid_save_statements(
             &save_columns,
             row,
             column_info,
-            options.identifier_quote.as_deref(),
+            options.literal_context(),
         );
         let guarded_lob = append_oracle_lob_save_guards(
             options,
@@ -2081,7 +2136,7 @@ fn build_data_grid_save_statements(
             &save_columns,
             row,
             column_info,
-            options.identifier_quote.as_deref(),
+            options.literal_context(),
         );
         let guarded_lob =
             append_oracle_lob_save_guards(options, &save_columns, row, 0..save_columns.len(), &mut predicate.sql);
@@ -2185,7 +2240,7 @@ fn build_data_grid_save_statements(
                     value,
                     options.database_type,
                     column_info_for(column_info, column),
-                    options.identifier_quote.as_deref(),
+                    options.literal_context(),
                 )
             })
             .collect::<Vec<_>>()
@@ -2199,7 +2254,7 @@ fn build_data_grid_save_statements(
                 &save_columns,
                 row,
                 column_info,
-                options.identifier_quote.as_deref(),
+                options.literal_context(),
             );
             keyless_guards.push(DataGridSaveGuard {
                 sql: format!("SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({})", predicate.sql),
@@ -2282,13 +2337,8 @@ fn build_data_grid_rollback_statements(
         ) {
             build_mysql_insert_rollback_where(options, &save_columns, row, column_info)
         } else {
-            let where_clause = build_save_row_where(
-                options.database_type,
-                &save_columns,
-                row,
-                column_info,
-                options.identifier_quote.as_deref(),
-            );
+            let where_clause =
+                build_save_row_where(options.database_type, &save_columns, row, column_info, options.literal_context());
             (!where_clause.is_empty()).then_some(where_clause)
         };
         // Returning only the other undo statements would present a partial rollback as complete.
@@ -2340,7 +2390,7 @@ fn build_data_grid_rollback_statements(
                     value,
                     options.database_type,
                     column_info_for(column_info, column),
-                    options.identifier_quote.as_deref(),
+                    options.literal_context(),
                 )
             })
             .collect::<Vec<_>>()
@@ -2407,7 +2457,7 @@ fn build_data_grid_rollback_statements(
                         row.get(*column_index).unwrap_or(&Value::Null),
                         options.database_type,
                         column_info_for(column_info, column),
-                        options.identifier_quote.as_deref(),
+                        options.literal_context(),
                     )
                 )
             })
@@ -2422,7 +2472,7 @@ fn build_data_grid_rollback_statements(
                 &save_columns,
                 &after_row,
                 column_info,
-                options.identifier_quote.as_deref(),
+                options.literal_context(),
             );
             if row_predicate.is_empty() {
                 continue;
@@ -2435,7 +2485,7 @@ fn build_data_grid_rollback_statements(
                 &save_columns,
                 &after_row,
                 column_info,
-                options.identifier_quote.as_deref(),
+                options.literal_context(),
             )
         };
         let mut predicates = vec![rollback_identity];
@@ -2447,7 +2497,7 @@ fn build_data_grid_rollback_statements(
                     value,
                     column_info_for(column_info, column),
                     true,
-                    options.identifier_quote.as_deref(),
+                    options.literal_context(),
                 )
             }));
         }
@@ -2693,7 +2743,7 @@ fn build_mysql_insert_rollback_where(
         columns,
         row,
         column_info,
-        options.identifier_quote.as_deref(),
+        options.literal_context(),
     ))
 }
 
@@ -2831,14 +2881,9 @@ fn build_hive_values_insert(
         .map(|(column, value)| {
             let info = column_info_for(metadata_columns, column);
             if save_literals {
-                format_grid_save_sql_literal(value, options.database_type, info, options.identifier_quote.as_deref())
+                format_grid_save_sql_literal(value, options.database_type, info, options.literal_context())
             } else {
-                format_grid_assignment_sql_literal(
-                    value,
-                    options.database_type,
-                    info,
-                    options.identifier_quote.as_deref(),
-                )
+                format_grid_assignment_sql_literal(value, options.database_type, info, options.literal_context())
             }
         })
         .collect::<Vec<_>>()
@@ -2901,14 +2946,20 @@ pub(crate) fn format_grid_copy_insert_sql_literal(
     column_info: Option<&DataGridColumnInfo>,
     identifier_quote: Option<&str>,
 ) -> String {
-    format_grid_copy_insert_sql_literal_with_spatial(value, database_type, column_info, identifier_quote, None)
+    format_grid_copy_insert_sql_literal_with_spatial(
+        value,
+        database_type,
+        column_info,
+        GridLiteralContext { identifier_quote, ..Default::default() },
+        None,
+    )
 }
 
 pub(crate) fn format_grid_copy_insert_sql_literal_with_spatial(
     value: &Value,
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
     spatial_srid: Option<u32>,
 ) -> String {
     if is_oracle_family(database_type) {
@@ -2920,23 +2971,23 @@ pub(crate) fn format_grid_copy_insert_sql_literal_with_spatial(
             }
         }
     }
-    format_grid_assignment_sql_literal_with_spatial(value, database_type, column_info, identifier_quote, spatial_srid)
+    format_grid_assignment_sql_literal_with_spatial(value, database_type, column_info, context, spatial_srid)
 }
 
 fn format_grid_assignment_sql_literal(
     value: &Value,
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
-    format_grid_assignment_sql_literal_with_spatial(value, database_type, column_info, identifier_quote, None)
+    format_grid_assignment_sql_literal_with_spatial(value, database_type, column_info, context, None)
 }
 
 fn format_grid_assignment_sql_literal_with_spatial(
     value: &Value,
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
     spatial_srid: Option<u32>,
 ) -> String {
     if let (Some(DatabaseType::Jdbc), Some(text), Some(column)) = (database_type, value.as_str(), column_info) {
@@ -2965,15 +3016,15 @@ fn format_grid_assignment_sql_literal_with_spatial(
         }
     }
     if (value.is_array() || value.is_object()) && is_json_document_column(column_info) {
-        return format_grid_sql_literal_with_spatial(
+        return format_grid_sql_literal_with_context(
             &Value::String(value.to_string()),
             database_type,
             column_info,
-            identifier_quote,
+            context,
             spatial_srid,
         );
     }
-    format_grid_sql_literal_with_spatial(value, database_type, column_info, identifier_quote, spatial_srid)
+    format_grid_sql_literal_with_context(value, database_type, column_info, context, spatial_srid)
 }
 
 fn format_oracle_lob_assignment_literal(text: &str, constructor: &str) -> String {
@@ -3055,17 +3106,49 @@ pub fn format_grid_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
+    format_grid_sql_literal_with_context(
+        value,
+        database_type,
+        column_info,
+        GridLiteralContext { identifier_quote, ..Default::default() },
+        spatial_srid,
+    )
+}
+
+pub(crate) fn format_grid_sql_literal_with_context(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_info: Option<&DataGridColumnInfo>,
+    context: GridLiteralContext<'_>,
+    spatial_srid: Option<u32>,
+) -> String {
     if value.is_null() {
         return "NULL".to_string();
+    }
+    let identifier_quote = context.identifier_quote;
+    // Kingbase's SQL Server flag type is sys.bit (format_type returns just
+    // `bit`). A bit-string literal instead has type pg_catalog.bit, which
+    // cannot be assigned to or compared with that flag.
+    let kingbase_flag = database_type == Some(DatabaseType::Kingbase)
+        && context.compatibility_mode.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("sqlserver"))
+        && column_info.is_some_and(|column| {
+            let ty = column.data_type.trim();
+            ty.eq_ignore_ascii_case("bit") || ty.eq_ignore_ascii_case("sys.bit")
+        });
+    if is_kingbase_bit_literal_column(database_type, column_info) {
+        if let Some(bits) = kingbase_bit_digits(value) {
+            return match bits {
+                "0" if kingbase_flag => "0".to_string(),
+                "1" if kingbase_flag => "1".to_string(),
+                _ => format!("b'{bits}'"),
+            };
+        }
     }
     // Boolean values on BIT columns use database-native boolean/bit literals.
     // This covers MySQL, SQL Server, and any other database where BIT
     // is a numeric/boolean type rather than a bit-string type like
     // PostgreSQL's bit(n).
     if let Some(value) = value.as_bool() {
-        if is_kingbase_bit_literal_column(database_type, column_info) {
-            return format!("b'{}'", if value { '1' } else { '0' });
-        }
         // SQL Server has no TRUE/FALSE literals (its boolean type is BIT, which
         // is_bit_literal_column already covers); any other column there still
         // needs numeric 1/0 instead of a literal.
@@ -3074,19 +3157,7 @@ pub fn format_grid_sql_literal_with_spatial(
         }
         return if value { "TRUE" } else { "FALSE" }.to_string();
     }
-    if is_kingbase_bit_literal_column(database_type, column_info) {
-        if let Some(number) = value.as_number() {
-            if let Some(literal) = format_kingbase_bit_literal_text(&number.to_string()) {
-                return literal;
-            }
-        }
-        if let Some(text) = value.as_str() {
-            if let Some(literal) = format_kingbase_bit_literal_text(text) {
-                return literal;
-            }
-        }
-    }
-    if is_mysql_bit_literal_column(database_type, column_info, identifier_quote) {
+    if !kingbase_flag && is_mysql_bit_literal_column(database_type, column_info, identifier_quote) {
         if let Some(number) = value.as_number() {
             return number.to_string();
         }
@@ -3421,12 +3492,12 @@ fn format_grid_save_sql_literal(
     value: &Value,
     database_type: Option<DatabaseType>,
     column_info: Option<&DataGridColumnInfo>,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
     if empty_string_saves_as_null(value, column_info) {
         "NULL".to_string()
     } else {
-        format_grid_assignment_sql_literal(value, database_type, column_info, identifier_quote)
+        format_grid_assignment_sql_literal(value, database_type, column_info, context)
     }
 }
 
@@ -3917,25 +3988,25 @@ fn mysql_bit_width(data_type: &str) -> Option<usize> {
     (width > 0).then_some(width)
 }
 
-fn format_kingbase_bit_literal_text(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    if trimmed.eq_ignore_ascii_case("true") {
-        return Some("b'1'".to_string());
+fn kingbase_bit_digits(value: &Value) -> Option<&str> {
+    let text = match value {
+        Value::Bool(flag) => return Some(if *flag { "1" } else { "0" }),
+        // Preserve the exact JSON number instead of rounding through f64.
+        Value::Number(number) => number.as_str(),
+        Value::String(text) => text.trim(),
+        _ => return None,
+    };
+    if text.eq_ignore_ascii_case("true") {
+        return Some("1");
     }
-    if trimmed.eq_ignore_ascii_case("false") {
-        return Some("b'0'".to_string());
+    if text.eq_ignore_ascii_case("false") {
+        return Some("0");
     }
-    if !trimmed.is_empty() && trimmed.chars().all(|ch| matches!(ch, '0' | '1')) {
-        return Some(format!("b'{trimmed}'"));
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("b'") && trimmed.ends_with('\'') {
-        let bits = &trimmed[2..trimmed.len() - 1];
-        if !bits.is_empty() && bits.chars().all(|ch| matches!(ch, '0' | '1')) {
-            return Some(format!("b'{bits}'"));
-        }
-    }
-    None
+    let bits = match text.strip_prefix(['b', 'B']) {
+        Some(quoted) => quoted.strip_prefix('\'')?.strip_suffix('\'')?,
+        None => text,
+    };
+    (!bits.is_empty() && bits.bytes().all(|ch| matches!(ch, b'0' | b'1'))).then_some(bits)
 }
 
 fn is_mysql_datetime_literal_database(database_type: Option<DatabaseType>) -> bool {
@@ -4103,9 +4174,9 @@ fn build_primary_key_where(
     columns: &[Option<String>],
     row: &[Value],
     column_info: &[DataGridColumnInfo],
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
-    build_primary_key_predicate(database_type, primary_keys, columns, row, column_info, identifier_quote).sql
+    build_primary_key_predicate(database_type, primary_keys, columns, row, column_info, context).sql
 }
 
 /// Builds a row's key `WHERE` clause and, for a single-column key, the structured
@@ -4118,7 +4189,7 @@ fn build_primary_key_predicate(
     columns: &[Option<String>],
     row: &[Value],
     column_info: &[DataGridColumnInfo],
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> MysqlKeyPredicate {
     if is_postgres_ctid_primary_keys(database_type, primary_keys) {
         if let Some(row_id_index) = find_column_index(database_type, columns, DBX_ROWID_COLUMN) {
@@ -4139,7 +4210,7 @@ fn build_primary_key_predicate(
         // A keyless row predicate matches every column value: never one plain
         // equality, and never batched (`supports_mysql_data_grid_batch`).
         return MysqlKeyPredicate {
-            sql: build_row_where(database_type, columns, row, column_info, identifier_quote),
+            sql: build_row_where(database_type, columns, row, column_info, context),
             plain: None,
         };
     }
@@ -4157,7 +4228,7 @@ fn build_primary_key_predicate(
             value,
             column_info_for(column_info, primary_key),
             false,
-            identifier_quote,
+            context,
         );
         parts.push(part);
         if single_key {
@@ -4202,7 +4273,7 @@ fn build_row_where(
     columns: &[Option<String>],
     row: &[Value],
     column_info: &[DataGridColumnInfo],
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
     columns
         .iter()
@@ -4212,13 +4283,13 @@ fn build_row_where(
             if is_synthetic_row_id(database_type, Some(column)) {
                 return None;
             }
-            Some(build_column_predicate(
+            Some(build_column_predicate_with_context(
                 database_type,
                 column,
                 row.get(index).unwrap_or(&Value::Null),
                 column_info_for(column_info, column),
                 true,
-                identifier_quote,
+                context,
             ))
         })
         .collect::<Vec<_>>()
@@ -4230,7 +4301,7 @@ fn build_save_row_where(
     columns: &[Option<String>],
     row: &[Value],
     column_info: &[DataGridColumnInfo],
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
     columns
         .iter()
@@ -4246,7 +4317,7 @@ fn build_save_row_where(
                 row.get(index).unwrap_or(&Value::Null),
                 column_info_for(column_info, column),
                 true,
-                identifier_quote,
+                context,
             ))
         })
         .collect::<Vec<_>>()
@@ -4261,15 +4332,25 @@ pub fn build_column_predicate(
     use_binary_text_comparison: bool,
     identifier_quote: Option<&str>,
 ) -> String {
-    build_column_predicate_with_plain(
+    build_column_predicate_with_context(
         database_type,
         column,
         value,
         column_info,
         use_binary_text_comparison,
-        identifier_quote,
+        GridLiteralContext { identifier_quote, ..Default::default() },
     )
-    .0
+}
+
+pub(crate) fn build_column_predicate_with_context(
+    database_type: Option<DatabaseType>,
+    column: &str,
+    value: &Value,
+    column_info: Option<&DataGridColumnInfo>,
+    use_binary_text_comparison: bool,
+    context: GridLiteralContext<'_>,
+) -> String {
+    build_column_predicate_with_plain(database_type, column, value, column_info, use_binary_text_comparison, context).0
 }
 
 /// Renders one key predicate and, alongside it, the structured
@@ -4283,9 +4364,9 @@ fn build_column_predicate_with_plain(
     value: &Value,
     column_info: Option<&DataGridColumnInfo>,
     use_binary_text_comparison: bool,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> (String, Option<MysqlPlainEquality>) {
-    let ident = predicate_ident(database_type, column, identifier_quote);
+    let ident = predicate_ident(database_type, column, context.identifier_quote);
     if value.is_null() {
         return (format!("{ident} IS NULL"), None);
     }
@@ -4296,12 +4377,12 @@ fn build_column_predicate_with_plain(
         return (
             format!(
                 "BINARY {ident} = {}",
-                format_grid_assignment_sql_literal(value, database_type, column_info, identifier_quote)
+                format_grid_assignment_sql_literal(value, database_type, column_info, context)
             ),
             None,
         );
     }
-    let literal = format_grid_assignment_sql_literal(value, database_type, column_info, identifier_quote);
+    let literal = format_grid_assignment_sql_literal(value, database_type, column_info, context);
     if use_binary_text_comparison {
         if let Some(predicate) = postgres_keyless_json_predicate(database_type, &ident, &literal, column_info) {
             return (predicate, None);
@@ -4317,20 +4398,17 @@ fn build_save_column_predicate(
     value: &Value,
     column_info: Option<&DataGridColumnInfo>,
     use_binary_text_comparison: bool,
-    identifier_quote: Option<&str>,
+    context: GridLiteralContext<'_>,
 ) -> String {
-    let ident = predicate_ident(database_type, column, identifier_quote);
+    let ident = predicate_ident(database_type, column, context.identifier_quote);
     if value.is_null() || empty_string_saves_as_null(value, column_info) {
         format!("{ident} IS NULL")
     } else if let Some(predicate) = oracle_lob_predicate(database_type, &ident, value, column_info) {
         predicate
     } else if use_binary_text_comparison && uses_mysql_binary_text_predicate(database_type, value, column_info) {
-        format!(
-            "BINARY {ident} = {}",
-            format_grid_save_sql_literal(value, database_type, column_info, identifier_quote)
-        )
+        format!("BINARY {ident} = {}", format_grid_save_sql_literal(value, database_type, column_info, context))
     } else {
-        let literal = format_grid_save_sql_literal(value, database_type, column_info, identifier_quote);
+        let literal = format_grid_save_sql_literal(value, database_type, column_info, context);
         if use_binary_text_comparison {
             if let Some(predicate) = postgres_keyless_json_predicate(database_type, &ident, &literal, column_info) {
                 return predicate;
@@ -4626,7 +4704,7 @@ pub fn format_oracle_lob_export_literal(
         extra: None,
         collation: None,
     };
-    Ok(Some(format_grid_assignment_sql_literal(value, database_type, Some(&column), None)))
+    Ok(Some(format_grid_assignment_sql_literal(value, database_type, Some(&column), Default::default())))
 }
 
 fn validate_oracle_blob_save(options: &DataGridSaveStatementOptions) -> Option<String> {
@@ -5800,6 +5878,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Sqlite),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: rule_column.to_string(),
                 mode,
                 value,
@@ -5995,6 +6074,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6046,7 +6126,7 @@ mod tests {
                 &value,
                 Some(DatabaseType::Jdbc),
                 Some(&column("v", data_type, true, None)),
-                None,
+                Default::default(),
             )
         };
         assert_eq!(
@@ -6062,7 +6142,7 @@ mod tests {
                 &json!("2026-12-25"),
                 Some(DatabaseType::Mysql),
                 Some(&column("v", "DATE", true, None)),
-                None
+                Default::default()
             ),
             "'2026-12-25'"
         );
@@ -6619,6 +6699,7 @@ mod tests {
         let options = |server_version: Option<&str>, rows: Vec<Vec<Value>>| DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Neo4j),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: server_version.map(str::to_string),
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6757,6 +6838,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Neo4j),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: Some("Neo4j/5.26.0".to_string()),
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6801,6 +6883,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Iris),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6839,6 +6922,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Iris),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6875,6 +6959,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Iris),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6903,6 +6988,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Iris),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6930,6 +7016,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Iris),
             identifier_quote: Some("\"".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -6974,6 +7061,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -7012,6 +7100,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -7089,6 +7178,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7118,6 +7208,7 @@ mod tests {
         let options = DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: Some("appdb".to_string()),
@@ -7153,6 +7244,7 @@ mod tests {
         let options = DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: Some("dbx".to_string()),
@@ -7179,6 +7271,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7263,6 +7356,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7323,6 +7417,7 @@ mod tests {
         DataGridCopyInsertStatementOptions {
             database_type: Some(database_type),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7467,6 +7562,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -7500,6 +7596,7 @@ mod tests {
         let options = |primary_key_mode| DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7538,6 +7635,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7591,6 +7689,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7650,6 +7749,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7673,6 +7773,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7731,6 +7832,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7777,6 +7879,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7813,6 +7916,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7872,6 +7976,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7900,6 +8005,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7939,6 +8045,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -7966,6 +8073,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Elasticsearch),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             columns: vec!["id".to_string(), "active".to_string(), "profile".to_string()],
             column_types: Some(vec![Some("number".to_string()), Some("boolean".to_string()), Some("json".to_string())]),
@@ -7990,6 +8098,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             columns: vec!["data".to_string()],
             column_types: Some(vec![Some("json".to_string())]),
@@ -8011,6 +8120,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             columns: vec!["data".to_string()],
             column_types: Some(vec![Some("json".to_string())]),
@@ -8032,6 +8142,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             columns: vec!["data".to_string()],
             column_types: Some(vec![Some("json".to_string())]),
@@ -8053,6 +8164,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8088,6 +8200,7 @@ mod tests {
         let json_statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8115,6 +8228,7 @@ mod tests {
         let generic_statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8150,6 +8264,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8181,6 +8296,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8214,6 +8330,7 @@ mod tests {
             let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 table_meta: Some(DataGridTableMeta {
                     catalog: None,
                     database: None,
@@ -8252,6 +8369,7 @@ mod tests {
         DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: Some("dbx_test".to_string()),
@@ -8385,6 +8503,7 @@ mod tests {
         let insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(table_meta.clone()),
             columns: columns.clone(),
             column_types: None,
@@ -8405,6 +8524,7 @@ mod tests {
         let updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta,
             columns,
             source_columns: None,
@@ -8437,6 +8557,7 @@ mod tests {
         let insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(table_meta.clone()),
             columns: columns.clone(),
             column_types: None,
@@ -8462,6 +8583,7 @@ mod tests {
         let updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta,
             columns,
             source_columns: None,
@@ -8504,6 +8626,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8543,6 +8666,7 @@ mod tests {
         let options = |include_computed_columns: bool| DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: Some("dbx_test".to_string()),
@@ -8619,6 +8743,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             columns: vec!["ID".to_string(), "CREATED_ON".to_string(), "RAW_TEXT".to_string()],
             column_types: Some(vec![
@@ -8660,6 +8785,7 @@ mod tests {
                 build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                     database_type: Some(database_type),
                     identifier_quote: identifier_quote.map(str::to_string),
+                    compatibility_mode: None,
                     column_name: column_name.to_string(),
                     mode: DataGridContextFilterMode::Equals,
                     value: json!(1),
@@ -8675,6 +8801,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Kingbase),
                 identifier_quote: Some("`".to_string()),
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode: DataGridContextFilterMode::Equals,
                 value: json!("34-B-0048"),
@@ -8693,6 +8820,7 @@ mod tests {
                 build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                     database_type: Some(DatabaseType::Mysql),
                     identifier_quote: None,
+                    compatibility_mode: None,
                     column_name: "score".to_string(),
                     mode,
                     value: json!(80),
@@ -8708,6 +8836,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::Kingbase),
                 identifier_quote: Some("`".to_string()),
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 column_info: Some(column("file_name", "varchar", false, None)),
                 raw_value: "34-B-0048".to_string(),
@@ -8719,6 +8848,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "id".to_string(),
                 column_info: Some(column("id", "int", false, None)),
                 raw_value: "49436".to_string(),
@@ -8732,6 +8862,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::Spanner),
                 identifier_quote: Some("`".to_string()),
+                compatibility_mode: None,
                 column_name: "slipnumber".to_string(),
                 column_info: Some(column("slipnumber", "INT64", false, None)),
                 raw_value: "1005".to_string(),
@@ -8743,6 +8874,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::Spanner),
                 identifier_quote: Some("`".to_string()),
+                compatibility_mode: None,
                 column_name: "ratio".to_string(),
                 column_info: Some(column("ratio", "FLOAT64", false, None)),
                 raw_value: "1.5".to_string(),
@@ -8754,6 +8886,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "status".to_string(),
                 mode: DataGridContextFilterMode::Like,
                 value: json!("active"),
@@ -8768,6 +8901,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "update_date".to_string(),
                 mode: DataGridContextFilterMode::Like,
                 value: json!("128"),
@@ -8782,6 +8916,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "created_at".to_string(),
                 mode: DataGridContextFilterMode::NotLike,
                 value: json!("2026"),
@@ -8796,6 +8931,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode: DataGridContextFilterMode::BeginsWith,
                 value: json!("FN"),
@@ -8810,6 +8946,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode: DataGridContextFilterMode::EndsWith,
                 value: json!(".sql"),
@@ -8824,6 +8961,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode: DataGridContextFilterMode::NotBeginsWith,
                 value: json!("tmp"),
@@ -8838,6 +8976,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode: DataGridContextFilterMode::NotEndsWith,
                 value: json!(".log"),
@@ -8852,6 +8991,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "update_date".to_string(),
                 mode: DataGridContextFilterMode::BeginsWith,
                 value: json!("128"),
@@ -8866,6 +9006,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::SqlServer),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "active".to_string(),
                 column_info: Some(column("active", "bitn", false, None)),
                 raw_value: "false".to_string(),
@@ -8881,6 +9022,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "id".to_string(),
                 mode,
                 value: json!(value),
@@ -8905,6 +9047,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode,
                 value: json!(value),
@@ -8948,6 +9091,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "update_date".to_string(),
                 mode: DataGridContextFilterMode::NotBeginsWith,
                 value: json!("12_8"),
@@ -8966,6 +9110,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type,
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "status".to_string(),
                 mode,
                 value: json!("Act_ve"),
@@ -9014,6 +9159,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "file_name".to_string(),
                 mode,
                 value: json!(value),
@@ -9040,6 +9186,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "code".to_string(),
                 mode,
                 value: json!(r"a%_\"),
@@ -9071,6 +9218,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(database_type),
                 identifier_quote: identifier_quote.map(str::to_string),
+                compatibility_mode: None,
                 column_name: column_name.to_string(),
                 mode,
                 value: Value::Null,
@@ -9135,6 +9283,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type,
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: column_name.to_string(),
                 mode: DataGridContextFilterMode::Equals,
                 value,
@@ -9161,6 +9310,7 @@ mod tests {
         let condition = build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             column_name: DBX_ROWID_COLUMN.to_string(),
             mode: DataGridContextFilterMode::Equals,
             value: json!("16384:(0,1):742"),
@@ -9181,6 +9331,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Iotdb),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "Time".to_string(),
                 mode,
                 value,
@@ -9215,6 +9366,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "id".to_string(),
                 mode: DataGridContextFilterMode::In,
                 value: Value::Null,
@@ -9229,6 +9381,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "status".to_string(),
                 mode: DataGridContextFilterMode::In,
                 value: Value::Null,
@@ -9243,6 +9396,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "status".to_string(),
                 mode: DataGridContextFilterMode::NotIn,
                 value: Value::Null,
@@ -9257,6 +9411,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Neo4j),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "name".to_string(),
                 mode: DataGridContextFilterMode::In,
                 value: Value::Null,
@@ -9271,6 +9426,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::SqlServer),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::Between,
                 value: json!(10),
@@ -9285,6 +9441,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::SqlServer),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::NotBetween,
                 value: json!(10),
@@ -9303,6 +9460,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Neo4j),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::In,
                 value: Value::Null,
@@ -9317,6 +9475,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Neo4j),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::NotIn,
                 value: Value::Null,
@@ -9331,6 +9490,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Neo4j),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::Between,
                 value: json!(10),
@@ -9345,6 +9505,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Neo4j),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::NotBetween,
                 value: json!(10),
@@ -9380,6 +9541,7 @@ mod tests {
                     build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                         database_type: Some(database_type),
                         identifier_quote: None,
+                        compatibility_mode: None,
                         column_name: "score".to_string(),
                         mode,
                         value,
@@ -9410,6 +9572,7 @@ mod tests {
                 build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                     database_type: Some(DatabaseType::VictoriaMetrics),
                     identifier_quote: None,
+                    compatibility_mode: None,
                     column_name: "value".to_string(),
                     mode,
                     value: json!(10),
@@ -9430,6 +9593,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::In,
                 value: Value::Null,
@@ -9443,6 +9607,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::Between,
                 value: json!(10),
@@ -9456,6 +9621,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::Between,
                 value: Value::Null,
@@ -9469,6 +9635,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "score".to_string(),
                 mode: DataGridContextFilterMode::NotBetween,
                 value: json!(10),
@@ -9500,6 +9667,7 @@ mod tests {
             build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "status".to_string(),
                 column_info: Some(column("status", "varchar", true, None)),
                 values: vec![json!("active"), json!("pending"), Value::Null, json!("active")],
@@ -9511,6 +9679,7 @@ mod tests {
             build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "id".to_string(),
                 column_info: Some(column("id", "int", false, None)),
                 values: vec![json!(42)],
@@ -9526,6 +9695,7 @@ mod tests {
         let in_condition = build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             column_name: "id".to_string(),
             mode: DataGridContextFilterMode::In,
             value: Value::Null,
@@ -9540,6 +9710,7 @@ mod tests {
         let not_in_condition = build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             column_name: "id".to_string(),
             mode: DataGridContextFilterMode::NotIn,
             value: Value::Null,
@@ -9563,6 +9734,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::Postgres),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "flags".to_string(),
                 column_info: Some(bit),
                 raw_value: "true".to_string(),
@@ -10073,6 +10245,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Hive),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10114,6 +10287,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Hive),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10154,6 +10328,7 @@ mod tests {
         let hive_options = DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Hive),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10177,6 +10352,7 @@ mod tests {
         let postgres_options = DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10202,6 +10378,7 @@ mod tests {
         let options = DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Transwarp),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10236,6 +10413,7 @@ mod tests {
             let options = DataGridSaveStatementOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
                     catalog: None,
@@ -10430,6 +10608,7 @@ mod tests {
                     let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
                         database_type: Some(database_type),
                         identifier_quote: None,
+                        compatibility_mode: None,
                         table_meta: Some(DataGridTableMeta {
                             catalog: None,
                             database: None,
@@ -10497,6 +10676,7 @@ mod tests {
         let mut options = DataGridSaveStatementOptions {
             database_type,
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10549,10 +10729,16 @@ mod tests {
     fn prepares_oceanbase_blob_bytes_and_snapshot_guards() {
         let blob = column("CONTENT", "BLOB", true, None);
         let database_type = Some(DatabaseType::OceanbaseOracle);
-        assert_eq!(format_grid_assignment_sql_literal(&json!("0x"), database_type, Some(&blob), None), "EMPTY_BLOB()");
-        assert_eq!(format_grid_assignment_sql_literal(&Value::Null, database_type, Some(&blob), None), "NULL");
         assert_eq!(
-            format_grid_assignment_sql_literal(&json!("0x00ff"), database_type, Some(&blob), None),
+            format_grid_assignment_sql_literal(&json!("0x"), database_type, Some(&blob), Default::default()),
+            "EMPTY_BLOB()"
+        );
+        assert_eq!(
+            format_grid_assignment_sql_literal(&Value::Null, database_type, Some(&blob), Default::default()),
+            "NULL"
+        );
+        assert_eq!(
+            format_grid_assignment_sql_literal(&json!("0x00ff"), database_type, Some(&blob), Default::default()),
             "TO_BLOB(HEXTORAW('00ff'))"
         );
         assert_eq!(
@@ -10564,6 +10750,7 @@ mod tests {
         let mut options = DataGridSaveStatementOptions {
             database_type,
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10605,6 +10792,7 @@ mod tests {
         let prepared = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::OceanbaseOracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10665,6 +10853,7 @@ mod tests {
         let mut options = DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::OceanbaseOracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10703,7 +10892,10 @@ mod tests {
     fn prepares_oceanbase_clob_guards_and_preserves_empty_lob() {
         let clob = column("BODY", "CLOB", true, None);
         let database_type = Some(DatabaseType::OceanbaseOracle);
-        assert_eq!(format_grid_assignment_sql_literal(&json!(""), database_type, Some(&clob), None), "EMPTY_CLOB()");
+        assert_eq!(
+            format_grid_assignment_sql_literal(&json!(""), database_type, Some(&clob), Default::default()),
+            "EMPTY_CLOB()"
+        );
         assert_eq!(
             build_column_predicate(database_type, "BODY", &json!(""), Some(&clob), true, None),
             "(DBMS_LOB.GETLENGTH(\"BODY\") = 0)"
@@ -10723,6 +10915,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type,
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10751,8 +10944,12 @@ mod tests {
     fn prepares_oracle_clob_update_without_oversized_string_literals() {
         let clob = column("body", "CLOB", true, None);
         let large_value = "x".repeat(4205);
-        let literal =
-            format_grid_assignment_sql_literal(&json!(large_value), Some(DatabaseType::Oracle), Some(&clob), None);
+        let literal = format_grid_assignment_sql_literal(
+            &json!(large_value),
+            Some(DatabaseType::Oracle),
+            Some(&clob),
+            Default::default(),
+        );
         let chunks = literal
             .split("TO_CLOB('")
             .skip(1)
@@ -10764,7 +10961,12 @@ mod tests {
         assert_eq!(chunks[0].len(), ORACLE_LOB_LITERAL_CHUNK_BYTES);
         assert_eq!(chunks[1].len(), 4205 - ORACLE_LOB_LITERAL_CHUNK_BYTES);
         assert_eq!(
-            format_grid_assignment_sql_literal(&json!("short"), Some(DatabaseType::Oracle), Some(&clob), None),
+            format_grid_assignment_sql_literal(
+                &json!("short"),
+                Some(DatabaseType::Oracle),
+                Some(&clob),
+                Default::default()
+            ),
             "'short'"
         );
         let nclob = column("body", "NCLOB", true, None);
@@ -10772,24 +10974,33 @@ mod tests {
             &json!(large_value),
             Some(DatabaseType::Oracle),
             Some(&nclob),
-            None
+            Default::default()
         )
         .starts_with("TO_NCLOB('"));
         let special_value = format!("{}'\\", "x".repeat(3998));
-        let special_literal =
-            format_grid_assignment_sql_literal(&json!(special_value), Some(DatabaseType::Oracle), Some(&clob), None);
+        let special_literal = format_grid_assignment_sql_literal(
+            &json!(special_value),
+            Some(DatabaseType::Oracle),
+            Some(&clob),
+            Default::default(),
+        );
         assert!(special_literal.starts_with("TO_CLOB('"));
         assert!(special_literal.contains("''"));
         assert!(!special_literal.contains("\\\\"));
         let varchar = column("body", "VARCHAR2(5000)", true, None);
-        let varchar_literal =
-            format_grid_assignment_sql_literal(&json!(large_value), Some(DatabaseType::Oracle), Some(&varchar), None);
+        let varchar_literal = format_grid_assignment_sql_literal(
+            &json!(large_value),
+            Some(DatabaseType::Oracle),
+            Some(&varchar),
+            Default::default(),
+        );
         assert!(varchar_literal.starts_with("'"));
         assert!(!varchar_literal.contains("TO_CLOB("));
 
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: Some("\"".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10858,6 +11069,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: Some("\"".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10894,6 +11106,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10921,6 +11134,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: Some("BarDB".to_string()),
@@ -10952,6 +11166,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -10991,6 +11206,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11027,6 +11243,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11063,6 +11280,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11094,6 +11312,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11172,6 +11391,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Vastbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11204,6 +11424,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Vastbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11248,6 +11469,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Goldendb),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11281,6 +11503,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Goldendb),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11322,6 +11545,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Goldendb),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11350,6 +11574,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Goldendb),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11378,6 +11603,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11415,6 +11641,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11447,6 +11674,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: Some("`".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11481,6 +11709,7 @@ mod tests {
         let googlesql = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Spanner),
             identifier_quote: Some("`".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11506,6 +11735,7 @@ mod tests {
         let postgres_dialect = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Spanner),
             identifier_quote: Some("\"".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11538,6 +11768,7 @@ mod tests {
         let no_reported_quote = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Spanner),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11565,6 +11796,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: Some("`".to_string()),
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -11597,6 +11829,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: Some("`".to_string()),
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -11621,6 +11854,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Vastbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11656,6 +11890,7 @@ mod tests {
             DataGridSaveStatementOptions {
                 database_type: Some(DatabaseType::Informix),
                 identifier_quote: Some(String::new()),
+                compatibility_mode: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
                     catalog: None,
@@ -11701,6 +11936,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Informix),
             identifier_quote: Some(String::new()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11737,6 +11973,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Gaussdb),
             identifier_quote: Some("\"".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11764,6 +12001,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: Some("`".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11794,6 +12032,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11833,6 +12072,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11870,6 +12110,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11905,6 +12146,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11940,6 +12182,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -11982,6 +12225,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::OceanbaseOracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12036,6 +12280,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::OceanbaseOracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12070,6 +12315,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::OceanbaseOracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12104,6 +12350,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Dameng),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12244,6 +12491,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Sqlite),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12267,6 +12515,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12524,6 +12773,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::OceanbaseOracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -12752,7 +13002,7 @@ mod tests {
             &[Some("id".to_string())],
             &[json!(1)],
             &[column("id", "int", false, None)],
-            None,
+            Default::default(),
         );
         assert_eq!(predicate.sql, "`id` = 1");
         assert!(predicate.plain.is_some());
@@ -12766,7 +13016,7 @@ mod tests {
             &[Some("payload".to_string())],
             &[json!(r#"{"a":1}"#)],
             &[column("payload", "json", false, None)],
-            None,
+            Default::default(),
         );
         assert!(json_predicate.sql.contains("CAST("), "{}", json_predicate.sql);
         assert!(json_predicate.plain.is_none(), "a wrapped literal must stay in the OR form");
@@ -13010,6 +13260,7 @@ mod tests {
         let options = DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13066,6 +13317,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13189,10 +13441,107 @@ mod tests {
     }
 
     #[test]
+    fn kingbase_sqlserver_bit_literals_require_both_mode_and_scalar_type() {
+        let insert = |mode: Option<&str>, data_type: Option<&str>, value: Value, quote: &str| {
+            let options = serde_json::from_value(json!({
+                "databaseType": "kingbase", "compatibilityMode": mode, "identifierQuote": quote,
+                "columns": ["flag"], "columnTypes": [data_type], "rows": [[value]],
+                "tableMeta": {"tableName": "flags", "primaryKeys": []}
+            }))
+            .unwrap();
+            build_data_grid_copy_insert_statement(options).unwrap()
+        };
+        for (value, expected) in [
+            (json!(false), "0"),
+            (json!(true), "1"),
+            (json!(0), "0"),
+            (json!(1), "1"),
+            (json!("0"), "0"),
+            (json!("1"), "1"),
+            (json!(" false "), "0"),
+            (json!("TRUE"), "1"),
+            (json!("b'0'"), "0"),
+            (json!("B'1'"), "1"),
+            (Value::Null, "NULL"),
+            (json!("010"), "b'010'"),
+            (json!("b'101'"), "b'101'"),
+            (json!("1' OR 'x"), "'1'' OR ''x'"),
+            (json!("b'"), "'b'''"),
+            (json!("2"), "'2'"),
+            (serde_json::from_str("1.0000000000000000001").unwrap(), "1.0000000000000000001"),
+        ] {
+            for (ty, quote) in [("bit", "\""), (" SYS.BIT ", "`")] {
+                let sql = insert(Some(" SqlServer "), Some(ty), value.clone(), quote);
+                assert!(sql.ends_with(&format!("VALUES ({expected});")), "{sql}");
+            }
+        }
+        for ty in ["pg_catalog.bit", "bit(1)", "bit varying", "bit(3)", "bitn"] {
+            assert!(insert(Some("sqlserver"), Some(ty), json!("1"), "\"").contains("b'1'"), "{ty}");
+        }
+        for mode in [None, Some("pg"), Some("mysql"), Some("oracle"), Some("unknown")] {
+            assert!(insert(mode, Some("bit"), json!("1"), "\"").contains("b'1'"));
+        }
+        for ty in [None, Some("varchar")] {
+            assert!(insert(Some("sqlserver"), ty, json!("0"), "\"").contains("VALUES ('0')"));
+        }
+    }
+
+    #[test]
+    fn kingbase_sqlserver_bit_save_rollback_guards_and_filters_agree() {
+        let mut options = json!({
+            "databaseType": "kingbase", "compatibilityMode": "sqlserver", "identifierQuote": "\"",
+            "columns": ["id", "flag"], "rows": [[7, "1"]], "dirtyRows": [[0, [[1, false]]]],
+            "newRows": [[8, 1]], "tableMeta": {"tableName": "flags", "primaryKeys": ["id"],
+                "columns": [column("id", "int", false, None), column("flag", "bit", true, None)]}
+        });
+        let result = prepare_data_grid_save(serde_json::from_value(options.clone()).unwrap());
+        assert_eq!(
+            result.statements,
+            [
+                r#"UPDATE "flags" SET "flag" = 0 WHERE "id" = 7;"#,
+                r#"INSERT INTO "flags" ("id", "flag") VALUES (8, 1);"#
+            ]
+        );
+        assert!(result
+            .rollback_statements
+            .iter()
+            .any(|s| s.contains(r#"SET "flag" = 1 WHERE "id" = 7 AND "flag" = 0"#)));
+        assert!(result.rollback_statements.iter().all(|s| !s.contains("b'")));
+        options["tableMeta"]["primaryKeys"] = json!([]);
+        let keyless = prepare_data_grid_save(serde_json::from_value(options.clone()).unwrap());
+        assert!(keyless.statements[0].contains(r#""id" = 7 AND "flag" = 1"#));
+        assert!(keyless.keyless_guards[0].sql.contains(r#""flag" = 1"#));
+        let mut filter = json!({
+            "databaseType": "kingbase", "compatibilityMode": "sqlserver", "identifierQuote": "\"",
+            "tableMeta": options["tableMeta"], "columnName": "flag", "columnInfo": options["tableMeta"]["columns"][1],
+            "mode": "equals", "value": "0", "endValue": 1, "values": [false, "1", null], "rawValue": "1", "whereInput": "id = 7"
+        });
+        let condition = |payload: &Value| {
+            build_data_grid_context_filter_condition(serde_json::from_value(payload.clone()).unwrap()).unwrap()
+        };
+        assert_eq!(condition(&filter), r#""flag" = 0"#);
+        filter["mode"] = json!("between");
+        assert_eq!(condition(&filter), r#""flag" BETWEEN 0 AND 1"#);
+        filter["mode"] = json!("in");
+        assert_eq!(condition(&filter), r#"("flag" IS NULL OR "flag" IN (0, 1))"#);
+        assert_eq!(
+            build_data_grid_column_values_filter_condition(serde_json::from_value(filter.clone()).unwrap()).unwrap(),
+            condition(&filter)
+        );
+        assert_eq!(
+            build_data_grid_column_value_filter_condition(serde_json::from_value(filter.clone()).unwrap()).unwrap(),
+            r#""flag" = 1"#
+        );
+        // Conditional bulk editing is MySQL-only; do not enable it for Kingbase.
+        assert!(build_data_grid_conditional_update_sql(serde_json::from_value(filter).unwrap()).is_none());
+    }
+
+    #[test]
     fn kingbase_bit_save_uses_bit_string_literals() {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: Some("`".to_string()),
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13424,6 +13773,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Dameng),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13461,6 +13811,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13641,6 +13992,7 @@ mod tests {
         let options = DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: Some("test_db".to_string()),
@@ -13690,6 +14042,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: Some("test_db".to_string()),
@@ -13731,6 +14084,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: Some("test_db".to_string()),
@@ -13759,6 +14113,7 @@ mod tests {
         let options = DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: Some("test_db".to_string()),
@@ -13829,6 +14184,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13875,13 +14231,23 @@ mod tests {
     fn oracle_clob_literals_keep_backslashes_single() {
         let clob = column("body", "CLOB", true, None);
         assert_eq!(
-            format_grid_assignment_sql_literal(&json!(r"a\b's"), Some(DatabaseType::Oracle), Some(&clob), None),
+            format_grid_assignment_sql_literal(
+                &json!(r"a\b's"),
+                Some(DatabaseType::Oracle),
+                Some(&clob),
+                Default::default()
+            ),
             r"'a\b''s'"
         );
         // Backslashes count as one byte toward the chunk budget, so a value at the
         // chunk boundary splits at the same offset it would without backslashes.
         let value = format!("{}\\", "x".repeat(ORACLE_SQL_LITERAL_MAX_BYTES));
-        let literal = format_grid_assignment_sql_literal(&json!(value), Some(DatabaseType::Oracle), Some(&clob), None);
+        let literal = format_grid_assignment_sql_literal(
+            &json!(value),
+            Some(DatabaseType::Oracle),
+            Some(&clob),
+            Default::default(),
+        );
         let chunks = literal
             .split("TO_CLOB('")
             .skip(1)
@@ -13898,6 +14264,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13933,6 +14300,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -13966,6 +14334,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14014,6 +14383,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14045,6 +14415,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14081,6 +14452,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::SqlServer),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14167,6 +14539,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14201,6 +14574,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14244,6 +14618,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14278,6 +14653,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14316,6 +14692,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14357,6 +14734,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14405,6 +14783,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14451,6 +14830,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14482,6 +14862,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14512,6 +14893,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14547,6 +14929,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Tdengine),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14579,6 +14962,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Databend),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14614,6 +14998,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14661,6 +15046,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14696,6 +15082,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14731,6 +15118,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14762,6 +15150,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14799,6 +15188,7 @@ mod tests {
         let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -14832,6 +15222,7 @@ mod tests {
         let copy_updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Doris),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: table_meta.clone(),
             columns: vec!["id".to_string(), "status".to_string()],
             source_columns: None,
@@ -14848,6 +15239,7 @@ mod tests {
         let copy_insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Doris),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(table_meta.clone()),
             columns: vec!["id".to_string(), "status".to_string()],
             column_types: None,
@@ -14868,6 +15260,7 @@ mod tests {
         let save = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Doris),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta,
             columns: vec!["id".to_string(), "status".to_string()],
@@ -14894,6 +15287,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Databend),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14926,6 +15320,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oscar),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14958,6 +15353,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -14995,6 +15391,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15050,6 +15447,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15079,6 +15477,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15131,6 +15530,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ManticoreSearch),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15165,6 +15565,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15207,6 +15608,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15244,6 +15646,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Xugu),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15282,6 +15685,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Sqlite),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15312,6 +15716,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Sqlite),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15345,6 +15750,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15375,6 +15781,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15407,6 +15814,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15438,6 +15846,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15470,6 +15879,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15500,6 +15910,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15531,6 +15942,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15562,6 +15974,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15599,6 +16012,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15633,6 +16047,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15667,6 +16082,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15697,6 +16113,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Mysql),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15734,6 +16151,7 @@ mod tests {
             let mut options = DataGridSaveStatementOptions {
                 database_type: Some(database),
                 identifier_quote: None,
+                compatibility_mode: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
                     catalog: None,
@@ -15780,6 +16198,7 @@ mod tests {
             let mut options = DataGridSaveStatementOptions {
                 database_type: Some(database),
                 identifier_quote: None,
+                compatibility_mode: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
                     catalog: None,
@@ -15844,6 +16263,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Firebird),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15874,6 +16294,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Kingbase),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15904,6 +16325,7 @@ mod tests {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Sqlite),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -15945,6 +16367,7 @@ mod tests {
         let save = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Doris),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: table_meta.clone(),
             columns: vec!["name".to_string(), "v2".to_string()],
@@ -15961,6 +16384,7 @@ mod tests {
         assert!(build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Doris),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(table_meta.clone()),
             columns: vec!["name".to_string(), "v2".to_string()],
             column_types: None,
@@ -15980,6 +16404,7 @@ mod tests {
         assert!(build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::Doris),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: keyed,
             columns: vec!["name".to_string(), "v2".to_string()],
             source_columns: None,
@@ -16006,6 +16431,7 @@ mod tests {
             build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "code".to_string(),
                 mode,
                 value,
@@ -16223,6 +16649,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::ClickHouse),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "code".to_string(),
                 column_info: Some(column("code", "Float32", false, None)),
                 raw_value: "0.000001".to_string(),
@@ -16234,6 +16661,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::ClickHouse),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "code".to_string(),
                 column_info: Some(column("code", "Nullable(Float32)", true, None)),
                 raw_value: "'0.000001'".to_string(),
@@ -16245,6 +16673,7 @@ mod tests {
             build_data_grid_column_value_filter_condition(DataGridColumnValueFilterConditionOptions {
                 database_type: Some(DatabaseType::ClickHouse),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "weight".to_string(),
                 column_info: Some(column("weight", "BFloat16", false, None)),
                 raw_value: "0.1".to_string(),
@@ -16257,6 +16686,7 @@ mod tests {
             build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
                 database_type: Some(DatabaseType::ClickHouse),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "code".to_string(),
                 column_info: Some(column("code", "Float32", false, None)),
                 values: vec![json!("0.000001")],
@@ -16268,6 +16698,7 @@ mod tests {
             build_data_grid_column_values_filter_condition(DataGridColumnValuesFilterConditionOptions {
                 database_type: Some(DatabaseType::ClickHouse),
                 identifier_quote: None,
+                compatibility_mode: None,
                 column_name: "code".to_string(),
                 column_info: Some(column("code", "Nullable(Float32)", true, None)),
                 values: vec![json!("0.000001"), json!("0.2"), Value::Null],
@@ -16300,6 +16731,7 @@ mod tests {
         let save = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
@@ -16340,6 +16772,7 @@ mod tests {
         let copy_updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
             database_type: Some(DatabaseType::ClickHouse),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: DataGridTableMeta {
                 catalog: None,
                 database: None,

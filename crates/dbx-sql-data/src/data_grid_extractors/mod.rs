@@ -199,6 +199,7 @@ fn validate_request_budget(request: &DataGridExtractRequest) -> Result<(), DataG
         .saturating_add(request.options.dsv.null_text.len())
         .saturating_add(request.options.dsv.line_feed_escape_string.len())
         .saturating_add(request.source_table_name.as_deref().map_or(0, str::len))
+        .saturating_add(request.compatibility_mode.as_deref().map_or(0, str::len))
         .saturating_add(request.options.dbunit.table_name.len())
         .saturating_add(request.options.dbunit.null_value_string.len())
         .saturating_add(request.options.php.variable_name.len())

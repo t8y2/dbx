@@ -77,6 +77,7 @@ interface UseDataGridExtractorOptions {
   smartSingleColumnFormat?: ComputedRef<DataGridSmartSingleColumnFormat>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   identifierQuote?: ComputedRef<string | undefined>;
+  compatibilityMode?: ComputedRef<string | undefined>;
   tableMeta: ComputedRef<DataGridTableMeta | undefined>;
   database?: ComputedRef<string | undefined>;
   /** Editor setting "Include database name in generated SQL". When false, SQL extractors omit optional schema/database qualifiers. */
@@ -369,6 +370,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       extractor,
       databaseType: descriptor.category === "sql" || extractor === "php" ? options.databaseType.value : undefined,
       identifierQuote: descriptor.category === "sql" ? options.identifierQuote?.value : undefined,
+      compatibilityMode: descriptor.category === "sql" && options.databaseType.value === "kingbase" ? options.compatibilityMode?.value : undefined,
       tableMeta,
       sourceTableName: options.tableMeta.value?.tableName,
       columns,

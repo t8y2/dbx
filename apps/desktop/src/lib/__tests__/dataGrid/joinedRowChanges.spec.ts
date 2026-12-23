@@ -81,6 +81,19 @@ describe("joined row updates", () => {
 });
 
 describe("joined save options", () => {
+  it("keeps the Kingbase compatibility mode when routing flag edits to their source table", () => {
+    const options = joinedSaveOptions([{ tableMeta: { tableName: "flags", primaryKeys: ["id"] }, sourceColumns: ["id", "flag"] }], {
+      databaseType: "kingbase",
+      compatibilityMode: "sqlserver",
+      columns: ["id", "flag"],
+      rows: [[7, false]],
+      dirtyRows: new Map([[0, new Map([[1, true]])]]),
+      newRows: [],
+      deletedRows: new Set(),
+    });
+    expect(options[0]?.compatibilityMode).toBe("sqlserver");
+  });
+
   it("keeps the connected server version so saved rows are addressed like the rows that were read", () => {
     const options = joinedSaveOptions([{ tableMeta: { tableName: "events", primaryKeys: ["id"] }, sourceColumns: ["id", "name"] }], {
       databaseType: "neo4j",

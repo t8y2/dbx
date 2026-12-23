@@ -178,6 +178,7 @@ export interface DataGridExtractRequest {
   destination?: "clipboard" | "file";
   databaseType?: DatabaseType;
   identifierQuote?: string;
+  compatibilityMode?: string;
   tableMeta?: DataGridTableMeta;
   sourceTableName?: string;
   columns: DataGridExtractColumn[];

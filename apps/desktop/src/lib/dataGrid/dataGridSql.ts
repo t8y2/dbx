@@ -24,12 +24,16 @@ export interface DataGridColumnInfo {
   collation?: string | null;
 }
 
-export interface DataGridSaveStatementOptions {
+interface DataGridLiteralOptions {
   databaseType?: DatabaseType;
+  identifierQuote?: string;
+  compatibilityMode?: string;
+}
+
+export interface DataGridSaveStatementOptions extends DataGridLiteralOptions {
   /** Server version reported by the connection (see `BuildTableSelectSqlOptions.serverVersion`).
    * The saved statements must address rows the same way the grid read them. */
   serverVersion?: string;
-  identifierQuote?: string;
   tableMeta: DataGridTableMeta;
   columns: string[];
   sourceColumns?: Array<string | undefined>;
@@ -41,9 +45,7 @@ export interface DataGridSaveStatementOptions {
   includeDatabaseName?: boolean;
 }
 
-export interface DataGridCopyUpdateStatementOptions {
-  databaseType?: DatabaseType;
-  identifierQuote?: string;
+export interface DataGridCopyUpdateStatementOptions extends DataGridLiteralOptions {
   tableMeta: DataGridTableMeta;
   columns: string[];
   sourceColumns?: Array<string | undefined>;
@@ -52,9 +54,7 @@ export interface DataGridCopyUpdateStatementOptions {
 
 export type DataGridCopyInsertMode = "merged" | "row-by-row";
 
-export interface DataGridCopyInsertStatementOptions {
-  databaseType?: DatabaseType;
-  identifierQuote?: string;
+export interface DataGridCopyInsertStatementOptions extends DataGridLiteralOptions {
   tableMeta?: DataGridTableMeta;
   columns: string[];
   columnTypes?: Array<string | null | undefined>;
@@ -94,9 +94,7 @@ export type DataGridContextFilterMode =
   | "between"
   | "not-between";
 
-export interface DataGridContextFilterConditionOptions {
-  databaseType?: DatabaseType;
-  identifierQuote?: string;
+export interface DataGridContextFilterConditionOptions extends DataGridLiteralOptions {
   columnName: string;
   mode: DataGridContextFilterMode;
   value: GridCellValue;
@@ -105,17 +103,13 @@ export interface DataGridContextFilterConditionOptions {
   columnInfo?: DataGridColumnInfo;
 }
 
-export interface DataGridColumnValueFilterConditionOptions {
-  databaseType?: DatabaseType;
-  identifierQuote?: string;
+export interface DataGridColumnValueFilterConditionOptions extends DataGridLiteralOptions {
   columnName: string;
   columnInfo?: DataGridColumnInfo;
   rawValue: string;
 }
 
-export interface DataGridColumnValuesFilterConditionOptions {
-  databaseType?: DatabaseType;
-  identifierQuote?: string;
+export interface DataGridColumnValuesFilterConditionOptions extends DataGridLiteralOptions {
   columnName: string;
   columnInfo?: DataGridColumnInfo;
   values: GridCellValue[];

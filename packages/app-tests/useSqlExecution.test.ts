@@ -93,3 +93,14 @@ test("TDengine runs a query without a selected database, like MySQL", () => {
   assert.equal(blocked("mysql"), false);
   assert.equal(blocked("clickhouse"), true);
 });
+
+test("SQL Server scripts confirm dangerous batches that have no semicolons", () => {
+  for (const statement of ["DROP TABLE dbo.t", "DELETE FROM dbo.t", "IF OBJECT_ID(N'dbo.t') IS NOT NULL\n  DROP TABLE dbo.t", "SET NOCOUNT ON DELETE FROM dbo.t", "WITH c AS (SELECT 1 AS id) DELETE FROM c"]) {
+    assert.equal(isDangerousSql(`CREATE TABLE dbo.n (id INT)\nGO\n${statement}\nGO\n`, "sqlserver"), true, statement);
+  }
+});
+
+test("SQL Server scripts that only create objects need no confirmation", () => {
+  const sql = "SET ANSI_NULLS ON\nGO\nIF OBJECT_ID(N'drop table') IS NULL\n  CREATE TABLE dbo.[delete] (id INT) -- drop\nGO\nCREATE TABLE dbo.c (id INT REFERENCES dbo.p(id) ON DELETE CASCADE)\nGO\nGRANT DELETE ON dbo.c TO reader\nGO\n";
+  assert.equal(isDangerousSql(sql, "sqlserver"), false);
+});

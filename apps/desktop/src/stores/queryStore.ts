@@ -150,7 +150,7 @@ import { appendIndexedResultCells, appendLargeValueCells, canUseTableDataLargeVa
 import { simpleDataGridOrderByReferencesMissingColumn } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows, resolveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
-import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerStatementRunOrder, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
@@ -533,13 +533,15 @@ function annotateQueryResultSources(results: QueryResult[], sql: string, databas
   const executedStatements = executedSql && executedSql !== sql ? splitSqlStatementRanges(executedSql, databaseType, parameterOptions) : undefined;
   const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
   const documentStatements = sourceDocumentSql && sourceOffset !== undefined ? splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions) : [];
+  const runOrder = databaseType === "sqlserver" ? sqlServerStatementRunOrder(sql, statements, results.length) : undefined;
   let statementIndex = 0;
   let sourceDatabase = database;
   let useDatabase: string | undefined;
   for (const result of results) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
-    const sourceIndex = explicitIndex ?? statementIndex;
-    statementIndex = Math.max(statementIndex, sourceIndex + 1);
+    const runIndex = explicitIndex ?? statementIndex;
+    statementIndex = Math.max(statementIndex, runIndex + 1);
+    const sourceIndex = explicitIndex ?? (runOrder ? (runOrder[runIndex] ?? -1) : runIndex);
     const statement = statements[sourceIndex];
     if (!statement) continue;
     annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to });

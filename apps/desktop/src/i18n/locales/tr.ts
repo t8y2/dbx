@@ -5167,7 +5167,6 @@ export default withEnglishFallback({
     writeToDatabase: "Veritabanına Yaz",
     cancelEdit: "İptal",
     sourceSaved: "Kaynak kaydedildi",
-    sourceSavedWithSkipped: "Kaynak kaydedildi. Rutin tanımlamayan {count} ifade çalıştırılmadı.",
     sourceSaveSuppressed: "Kaydedilmedi: betik NOEXEC veya PARSEONLY seçeneğini açıyor, bu yüzden hiçbir şey oluşturulmaz.",
     sourceSaveFailed: "Kaynak kaydedilemedi: {message}",
     postgresViewColumnChangeHint:

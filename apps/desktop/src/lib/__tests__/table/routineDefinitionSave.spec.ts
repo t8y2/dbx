@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectionConfig, DatabaseType, QueryTab } from "@/types/database";
 import * as api from "@/lib/backend/api";
-import { canSaveRoutineToDatabase, routineDefinitionKind, planSqlServerRoutineSave, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
+import { canSaveRoutineToDatabase, routineDefinitionKind, inspectSqlServerRoutineScript, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { buildMysqlObjectTemplate } from "@/lib/sidebar/mysqlObjectTemplates";
 import { buildFirebirdObjectTemplate } from "@/lib/sidebar/firebirdObjectTemplates";
 
@@ -141,53 +141,27 @@ describe("SQL Server routine scripts", () => {
     return execute.mock.calls[0]?.[0] as { fullSql: string; selectedSql: string; selectionFrom: number; selectionTo: number } | undefined;
   }
 
-  it.each([
-    ["USE and SET batches", preamble],
-    ["SET statements without semicolons", "SET ANSI_NULLS ON\nSET QUOTED_IDENTIFIER ON\nGO\n"],
-    ["a combined option list", "SET ANSI_NULLS, QUOTED_IDENTIFIER ON\nGO\n"],
-    ["USE of another database", "USE [other]\nGO\n"],
-    ["dropping the old version", "DROP FUNCTION IF EXISTS dbo.f\nGO\n"],
-    ["a guarded drop", "IF OBJECT_ID(N'dbo.f') IS NOT NULL\n  DROP FUNCTION dbo.f\nGO\n"],
-    ["re-enabling execution", "SET NOEXEC OFF\nGO\n"],
-  ])("saves the definition together with %s", async (_, prefix) => {
-    const source = await saved(`${prefix}${definition}\nGO\n`);
-    expect(source?.selectedSql).toBe(`${prefix}${definition}`);
-    expect(source?.selectionFrom).toBe(0);
+  it("runs a mixed script whole and in order", async () => {
+    const sql = [`${preamble}IF OBJECT_ID(N'dbo.orders') IS NULL\n  CREATE TABLE dbo.orders (id INT)`, "CREATE INDEX ix ON dbo.orders (id)", definition, "INSERT dbo.orders VALUES (dbo.f(1))", procedure, "EXEC dbo.p", "GRANT EXECUTE ON dbo.f TO reader", ""].join("\nGO\n");
+    expect(await saved(sql)).toEqual({ fullSql: sql, selectedSql: sql, cursorPos: 0, selectionFrom: 0, selectionTo: sql.length });
   });
 
-  it("saves every definition with its permissions and documentation", async () => {
-    const grant = "GRANT EXECUTE ON dbo.f TO reader";
-    const property = "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'update daily'";
-    const sql = `${definition}\nGO\n${grant}\nGO\n${property}\nGO\n${procedure}\nGO\n`;
-    expect((await saved(sql))?.selectedSql).toBe(`${definition}\nGO\n${grant}\nGO\n${property}\nGO\n${procedure}`);
-    expect(planSqlServerRoutineSave(sql)?.skipped).toEqual([]);
-  });
-
-  it.each(["DELETE FROM dbo.orders", "SET NOCOUNT ON DELETE FROM dbo.orders", "DROP TABLE dbo.orders", "IF 1 = 1 DROP TABLE dbo.orders", "EXEC dbo.p", "SELECT dbo.f(1)"])("leaves %s out and reports it", async (statement) => {
-    const sql = `${definition}\nGO\n${statement}\nGO\n${procedure}\nGO\n${statement}\nGO\n`;
-    const plan = planSqlServerRoutineSave(sql)!;
-    expect(plan.skipped.length).toBeGreaterThanOrEqual(2);
-
-    const source = (await saved(sql))!;
-    expect(source.selectedSql).toContain(definition);
-    expect(source.selectedSql).toContain(procedure);
-    expect(source.selectedSql).not.toContain(statement);
-    expect(source.selectedSql).not.toContain("orders");
-    // Error positions reported for the second definition still match the editor.
-    expect(source.fullSql).toHaveLength(sql.length);
-    expect(source.fullSql.indexOf("ALTER PROCEDURE")).toBe(sql.indexOf("ALTER PROCEDURE"));
+  it("saves when a table comes first and when execution is re-enabled", async () => {
+    for (const prefix of ["CREATE TABLE dbo.t (id INT)\nGO\n", "SET NOEXEC ON\nGO\nSET NOEXEC OFF\nGO\n"]) {
+      expect((await saved(`${prefix}${definition}\nGO\n`))?.selectedSql).toBe(`${prefix}${definition}\nGO\n`);
+    }
   });
 
   it.each(["NOEXEC", "PARSEONLY"])("refuses to report a save while %s suppresses execution", async (option) => {
     const sql = `SET ${option} ON\nGO\n${definition}\nGO\nSET ${option} OFF\nGO\n`;
     const { tab, connection } = setup("sqlserver");
     expect(canSaveRoutineToDatabase({ ...tab, sql }, connection)).toBe(true);
-    expect(planSqlServerRoutineSave(sql)?.suppressed).toBe(true);
+    expect(inspectSqlServerRoutineScript(sql)?.suppressed).toBe(true);
     expect(await saved(sql)).toBeUndefined();
   });
 
   it("offers no save for scripts without a definition", () => {
-    expect(planSqlServerRoutineSave("GRANT EXECUTE ON dbo.f TO reader\nGO\nDROP PROCEDURE dbo.p\nGO\n")).toBeUndefined();
+    expect(inspectSqlServerRoutineScript("GRANT EXECUTE ON dbo.f TO reader\nGO\nDROP PROCEDURE dbo.p\nGO\n")).toBeUndefined();
   });
 
   it("does not look past the first statement for other databases", () => {

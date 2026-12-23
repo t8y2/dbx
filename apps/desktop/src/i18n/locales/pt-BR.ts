@@ -6739,7 +6739,6 @@ export default withEnglishFallback({
     writeToDatabase: "Gravar no banco de dados",
     cancelEdit: "Cancelar",
     sourceSaved: "Código-fonte salvo",
-    sourceSavedWithSkipped: "Código-fonte salvo. {count} instrução(ões) que não definem uma rotina não foram executadas.",
     sourceSaveSuppressed: "Não salvo: o script ativa NOEXEC ou PARSEONLY, portanto nada seria criado.",
     typeManagementTitle: "Alterações de TYPE",
     typeManagementNonAtomic: "O DDL é confirmado por etapa. Fechar a prévia mantém os rascunhos e registros na aba do código.",

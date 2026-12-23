@@ -7489,7 +7489,6 @@ export default withEnglishFallback({
     writeToDatabase: "เขียนกลับไปยังฐานข้อมูล",
     cancelEdit: "ยกเลิก",
     sourceSaved: "บันทึก Source แล้ว",
-    sourceSavedWithSkipped: "บันทึก Source แล้ว มี {count} Statement ที่ไม่ได้กำหนด Routine และไม่ได้ถูกเรียกใช้",
     sourceSaveSuppressed: "ไม่ได้บันทึก: Script เปิดใช้ NOEXEC หรือ PARSEONLY จึงไม่มีการสร้างสิ่งใด",
     typeManagementTitle: "การเปลี่ยนแปลง TYPE",
     typeManagementNonAtomic: "DDL จะคอมมิตทีละขั้น การปิดตัวอย่างยังคงเก็บฉบับร่างและบันทึกการทำงานไว้ในแท็บซอร์ส",

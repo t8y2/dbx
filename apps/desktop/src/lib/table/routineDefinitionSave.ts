@@ -4,77 +4,31 @@ import type { SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import * as api from "@/lib/backend/api";
 import { effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { databaseObjectCapabilities } from "@/lib/database/databaseObjectCapabilities";
-import { sqlStatementWithoutLeadingComments } from "@/lib/sql/sqlCompletionLookupTarget";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 type RoutineKind = "PROCEDURE" | "FUNCTION";
 
-/** What "Save to database" does with a SQL Server script. */
-export interface SqlServerRoutineSavePlan {
-  from: number;
-  to: number;
-  /** Statements the save leaves out, because they neither define a routine nor belong to one. */
-  skipped: Array<{ from: number; to: number }>;
-  /** `SET NOEXEC ON` or `PARSEONLY ON` covers a definition, so running it would create nothing. */
-  suppressed: boolean;
-}
-
-const sqlServerDataOrObjectKeywords = new Set(["select", "insert", "update", "delete", "merge", "truncate", "create", "alter", "drop", "exec", "execute", "backup", "restore", "kill", "shutdown", "bulk", "dbcc", "grant", "deny", "revoke"]);
-const sqlServerExtendedProperty = /^exec(?:ute)?\s+(?:\[?sys\]?\.)?\[?sp_(?:add|update|drop)extendedproperty\b/i;
-
-/** Whether a statement only prepares or completes a routine: session options, `USE`, permissions, documentation, or dropping the old version. */
-function supportsSqlServerRoutine(words: string[], sql: string): boolean {
-  const count = (keywords: readonly string[]) => words.filter((word) => keywords.includes(word)).length;
-  switch (words[0]) {
-    case "use":
-    case "set":
-    case "print":
-      return !words.slice(1).some((word) => sqlServerDataOrObjectKeywords.has(word));
-    case "grant":
-    case "deny":
-    case "revoke":
-      return count(["grant", "deny", "revoke"]) <= 2 && !words.includes("drop");
-    case "exec":
-    case "execute":
-      return sqlServerExtendedProperty.test(sql) && count(["exec", "execute"]) === 1 && count(["insert", "update", "delete", "merge", "truncate", "drop"]) === 0;
-    case "if":
-    case "drop":
-      return words.includes("drop") && words.every((word, index) => word !== "drop" || ["function", "procedure", "proc"].includes(words[index + 1] ?? "")) && count(["insert", "update", "delete", "merge", "truncate", "exec", "execute", "create", "alter"]) === 0;
-    default:
-      return false;
-  }
-}
-
-/** Plans the save of every routine a SQL Server script defines, or returns nothing when it defines none. */
-export function planSqlServerRoutineSave(sql: string): SqlServerRoutineSavePlan | undefined {
+/** Inspects a SQL Server script for "Save to database", or returns nothing when it defines no routine. */
+export function inspectSqlServerRoutineScript(sql: string): { suppressed: boolean } | undefined {
   if (!/\b(?:procedure|proc|function)\b/i.test(sql)) return;
-  let from: number | undefined;
-  let to = 0;
   let defined = false;
   let suppressing = false;
   let suppressed = false;
-  const skipped: SqlServerRoutineSavePlan["skipped"] = [];
   for (const range of splitSqlStatementRanges(sql, "sqlserver")) {
     if (routineDefinitionKind(range.sql, "sqlserver")) {
       defined = true;
       suppressed ||= suppressing;
-    } else {
-      const tokens = tokenizeSqlSemantic(range.sql, "sqlserver").filter((token) => token.kind !== "comment" && token.text !== ";");
-      if (tokens.length === 0) continue;
-      const words = tokens.map((token) => token.normalized);
-      if (!supportsSqlServerRoutine(words, sqlStatementWithoutLeadingComments(range.sql))) {
-        skipped.push({ from: range.from, to: range.to });
-        continue;
-      }
-      const option = words.findIndex((word) => word === "noexec" || word === "parseonly");
-      if (words[0] === "set" && option > 0) suppressing = words.slice(option).find((word) => word === "on" || word === "off") === "on";
+      continue;
     }
-    from ??= range.from;
-    to = range.to;
+    const words = tokenizeSqlSemantic(range.sql, "sqlserver")
+      .filter((token) => token.kind !== "comment")
+      .map((token) => token.normalized);
+    const option = words.findIndex((word) => word === "noexec" || word === "parseonly");
+    if (words[0] === "set" && option > 0) suppressing = words.slice(option).find((word) => word === "on" || word === "off") === "on";
   }
-  if (!defined || from === undefined) return;
-  return { from, to, skipped, suppressed };
+  // `SET NOEXEC ON` or `PARSEONLY ON` over a definition: running the script would create nothing.
+  return defined ? { suppressed } : undefined;
 }
 
 /** Recognizes the leading definition only; execution uses the backend's complete statement boundary. */
@@ -109,7 +63,7 @@ export function routineDefinitionKind(sql: string, databaseType?: DatabaseType):
 export function canSaveRoutineToDatabase(tab: QueryTab, connection?: ConnectionConfig): boolean {
   if (tab.mode !== "query" || tab.objectSource || tab.sourceLoad || tab.sourceView || !connection || connection.id !== tab.connectionId) return false;
   const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
-  return databaseType === "sqlserver" ? !!planSqlServerRoutineSave(tab.sql) : !!routineDefinitionKind(tab.sql, databaseType);
+  return databaseType === "sqlserver" ? !!inspectSqlServerRoutineScript(tab.sql) : !!routineDefinitionKind(tab.sql, databaseType);
 }
 
 interface RoutineDefinitionSaveContext {
@@ -119,17 +73,14 @@ interface RoutineDefinitionSaveContext {
   isCurrent?: () => boolean;
 }
 
-/** Saves the routine definitions of a tab, preserving the ordinary execution guards, errors and metadata refresh. */
+/** Saves the routine definition of a tab (for SQL Server, the whole script around it), preserving the ordinary execution guards, errors and metadata refresh. */
 export async function saveRoutineDefinitionToDatabase(tab: QueryTab, sql: string, { connection, tabs, execute, isCurrent = () => true }: RoutineDefinitionSaveContext): Promise<SqlExecutionOutcome | undefined> {
   if (!isCurrent() || tab.isExecuting || tab.isCancelling || tab.isExplaining || !canSaveRoutineToDatabase({ ...tab, sql }, connection)) return;
   const databaseType = kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
   if (databaseType === "sqlserver") {
-    const plan = planSqlServerRoutineSave(sql);
-    if (!plan || plan.suppressed) return;
-    // Blank out what is not part of the save, so error positions still match the editor.
-    let source = sql;
-    for (const { from, to } of plan.skipped) source = source.slice(0, from) + source.slice(from, to).replace(/[^\r\n]/g, " ") + source.slice(to);
-    return execute({ fullSql: source, selectedSql: source.slice(plan.from, plan.to), cursorPos: plan.from, selectionFrom: plan.from, selectionTo: plan.to }, { tabId: tab.id });
+    // Scripts mix tables, routines and data; like SSMS, run them whole and in order.
+    if (inspectSqlServerRoutineScript(sql)?.suppressed) return;
+    return execute({ fullSql: sql, selectedSql: sql, cursorPos: 0, selectionFrom: 0, selectionTo: sql.length }, { tabId: tab.id });
   }
   const kind = routineDefinitionKind(sql, databaseType);
   const { connectionId, database, schema, catalog } = tab;

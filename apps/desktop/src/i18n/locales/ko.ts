@@ -6736,7 +6736,6 @@ export default withEnglishFallback({
     writeToDatabase: "데이터베이스에 쓰기",
     cancelEdit: "취소",
     sourceSaved: "소스를 저장했습니다",
-    sourceSavedWithSkipped: "소스를 저장했습니다. 루틴 정의가 아닌 구문 {count}개는 실행하지 않았습니다.",
     sourceSaveSuppressed: "저장되지 않았습니다. 스크립트에서 NOEXEC 또는 PARSEONLY를 켜서 아무것도 생성되지 않습니다.",
     typeManagementTitle: "타입 변경",
     typeManagementNonAtomic: "DDL은 단계별로 커밋됩니다. 미리보기를 닫아도 소스 탭에 초안과 실행 기록이 남습니다.",

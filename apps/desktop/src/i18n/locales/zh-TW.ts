@@ -5953,7 +5953,6 @@ export default withEnglishFallback({
     writeToDatabase: "寫回資料庫",
     cancelEdit: "取消",
     sourceSaved: "原始碼已儲存",
-    sourceSavedWithSkipped: "原始碼已儲存。另有 {count} 條語句不屬於函式或預存程序，未執行。",
     sourceSaveSuppressed: "未儲存：指令碼啟用了 NOEXEC 或 PARSEONLY，語句不會實際執行。",
     typeManagementTitle: "型別變更",
     typeManagementNonAtomic: "DDL 逐步提交。關閉預覽會保留原始碼頁籤中的草稿和執行記錄。",

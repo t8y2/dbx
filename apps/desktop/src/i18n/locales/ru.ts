@@ -7224,7 +7224,6 @@ export default withEnglishFallback({
     writeToDatabase: "Записать в базу данных",
     cancelEdit: "Отмена",
     sourceSaved: "Исходный код сохранён",
-    sourceSavedWithSkipped: "Исходный код сохранён. Не выполнено операторов, не определяющих подпрограмму: {count}.",
     sourceSaveSuppressed: "Не сохранено: скрипт включает NOEXEC или PARSEONLY, поэтому ничего не будет создано.",
     typeManagementTitle: "Изменения TYPE",
     typeManagementNonAtomic: "DDL фиксируется поэтапно. При закрытии просмотра черновики и записи выполнения сохраняются во вкладке исходного кода.",

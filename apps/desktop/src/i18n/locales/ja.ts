@@ -6844,7 +6844,6 @@ export default withEnglishFallback({
     writeToDatabase: "データベースに書き戻す",
     cancelEdit: "キャンセル",
     sourceSaved: "ソースを保存しました",
-    sourceSavedWithSkipped: "ソースを保存しました。ルーチン定義ではない {count} 件の文は実行していません。",
     sourceSaveSuppressed: "保存されませんでした。スクリプトで NOEXEC または PARSEONLY が有効なため、何も作成されません。",
     typeManagementTitle: "型の変更",
     typeManagementNonAtomic: "DDL は手順ごとにコミットされます。プレビューを閉じても、下書きと実行記録はソースタブに残ります。",

@@ -6903,7 +6903,6 @@ export default withEnglishFallback({
     writeToDatabase: "Écrire dans la base de données",
     cancelEdit: "Annuler",
     sourceSaved: "Source enregistrée",
-    sourceSavedWithSkipped: "Source enregistrée. {count} instruction(s) ne définissant pas de routine n’ont pas été exécutées.",
     sourceSaveSuppressed: "Non enregistré : le script active NOEXEC ou PARSEONLY, rien ne serait créé.",
     sourceSaveFailed: "Échec de l'enregistrement de la source : {message}",
     refreshDiscardConfirm: "L'actualisation abandonnera les modifications non enregistrées de la source. Continuer ?",

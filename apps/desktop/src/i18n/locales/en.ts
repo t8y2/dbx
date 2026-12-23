@@ -7641,7 +7641,6 @@ export default {
     writeToDatabase: "Write to Database",
     cancelEdit: "Cancel",
     sourceSaved: "Source saved",
-    sourceSavedWithSkipped: "Source saved. {count} other statement(s) that do not define a routine were not run.",
     sourceSaveSuppressed: "Not saved: the script turns on NOEXEC or PARSEONLY, so nothing would be created.",
     typeManagementTitle: "TYPE changes",
     typeManagementNonAtomic: "DDL commits step by step. Closing this preview keeps drafts and execution records in the source tab.",

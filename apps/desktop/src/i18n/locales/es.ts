@@ -6648,7 +6648,6 @@ export default withEnglishFallback({
     writeToDatabase: "Escribir en la base de datos",
     cancelEdit: "Cancelar",
     sourceSaved: "Código fuente guardado",
-    sourceSavedWithSkipped: "Código fuente guardado. No se ejecutaron {count} sentencia(s) que no definen una rutina.",
     sourceSaveSuppressed: "No se guardó: el script activa NOEXEC o PARSEONLY, por lo que no se crearía nada.",
     typeManagementTitle: "Cambios de TYPE",
     typeManagementNonAtomic: "El DDL se confirma paso a paso. Al cerrar la vista previa, los borradores y registros se conservan en la pestaña del código.",

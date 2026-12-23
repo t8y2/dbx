@@ -7608,7 +7608,6 @@ export default withEnglishFallback({
     writeToDatabase: "写回数据库",
     cancelEdit: "取消",
     sourceSaved: "源码已保存",
-    sourceSavedWithSkipped: "源码已保存。另有 {count} 条语句不属于函数或存储过程，未执行。",
     sourceSaveSuppressed: "没有保存：脚本启用了 NOEXEC 或 PARSEONLY，语句不会真正执行。",
     typeManagementTitle: "类型变更",
     typeManagementNonAtomic: "DDL 逐步提交。关闭预览会保留源码页签中的草稿和执行记录。",

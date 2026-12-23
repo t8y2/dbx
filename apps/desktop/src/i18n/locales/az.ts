@@ -5263,7 +5263,6 @@ export default withEnglishFallback({
     writeToDatabase: "Verilənlər bazasına yaz",
     cancelEdit: "Ləğv et",
     sourceSaved: "Mənbə yadda saxlanıldı",
-    sourceSavedWithSkipped: "Mənbə yadda saxlanıldı. Rutin təyin etməyən {count} əmr icra edilmədi.",
     sourceSaveSuppressed: "Yadda saxlanılmadı: skript NOEXEC və ya PARSEONLY seçimini aktiv edir, ona görə heç nə yaradılmaz.",
     sourceSaveFailed: "Mənbəni yadda saxlamaq mümkün olmadı: {message}",
     postgresViewColumnChangeHint:

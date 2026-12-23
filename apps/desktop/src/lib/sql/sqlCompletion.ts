@@ -15,7 +15,7 @@ import { hasExplicitMyBatisParameterSyntax, MYBATIS_BRACED_PARAMETER_OPTIONS, re
 import type { SqlSemanticBuildOptions, SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { isEditorStatePlausibleFor, resolveLexicalLeafFromSyntaxTree, resolveSqlStatementWindow } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { DEFAULT_SQL_SNIPPETS, MANTICORESEARCH_SQL_SNIPPETS, resolveSqlSnippetBodyForDatabase } from "@/lib/sql/sqlSnippetTemplates";
-import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "@/lib/sql/sqlStatementRanges";
+import { BACKSLASH_ESCAPE_STRING_DIALECTS, isSqlServerGoLineText } from "@/lib/sql/sqlStatementRanges";
 import { normalizePreferredTableAlias, requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier";
 import { isFullwidthParenthesis, isSqlIdentifierStart, MYSQL_FULLWIDTH_IDENTIFIER_CHARACTERS } from "@/lib/sql/sqlIdentifierCharacters";
 import { identifierMatchScore, matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
@@ -3910,7 +3910,7 @@ function collectSqlServerLocalVariables(sql: string, cursor: number, options: Sq
     const lineStart = beforeCursor.lastIndexOf("\n", token.span.start - 1) + 1;
     const lineEndIndex = beforeCursor.indexOf("\n", token.span.end);
     const lineEnd = lineEndIndex < 0 ? beforeCursor.length : lineEndIndex;
-    if (/^\s*go(?:\s+\d+)?\s*$/i.test(beforeCursor.slice(lineStart, lineEnd))) {
+    if (isSqlServerGoLineText(beforeCursor.slice(lineStart, lineEnd))) {
       batchStart = lineEndIndex < 0 ? lineEnd : lineEnd + 1;
     }
   }

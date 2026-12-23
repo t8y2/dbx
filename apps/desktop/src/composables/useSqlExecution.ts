@@ -21,6 +21,7 @@ import { defaultViewForResult, statementRunsWithoutResultGrid } from "@/lib/quer
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { classifyRedisCommandSafety } from "@/lib/redis/redisCommandSafety";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { isDangerousSolrRequest } from "@/lib/solr/solrRequestRisk";
 import { isDangerousCouchDbRequest } from "@/lib/couchdb/couchdbRequestRisk";
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride, type SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
@@ -154,6 +155,19 @@ function isDangerousMeilisearchRequest(method: "GET" | "POST" | "PUT" | "PATCH" 
   return !(pathname === "/multi-search" || /\/search$/i.test(pathname) || /\/facet-search$/i.test(pathname) || /\/similar$/i.test(pathname) || /\/documents\/fetch$/i.test(pathname));
 }
 
+const SQLSERVER_DANGER_WORDS = new Set(["drop", "delete", "truncate", "alter", "update", "merge"]);
+
+/** `GO` batches need no semicolons, and scripts guard changes with `IF OBJECT_ID(...) IS NOT NULL DROP TABLE ...`. */
+function hasDangerousSqlServerStatement(sql: string): boolean {
+  return splitSqlStatementRanges(sql, "sqlserver").some((range) => {
+    const words = tokenizeSqlSemantic(range.sql, "sqlserver")
+      .filter((token) => token.kind === "word")
+      .map((token) => token.normalized);
+    if (SQLSERVER_DANGER_WORDS.has(words[0] ?? "")) return true;
+    return ["if", "else", "begin", "while", "with", "set", "declare", "use"].includes(words[0] ?? "") && words.some((word) => SQLSERVER_DANGER_WORDS.has(word));
+  });
+}
+
 export function isDangerousSql(sql: string, databaseType?: DatabaseType): boolean {
   if (databaseType === "elasticsearch" || databaseType === "easysearch" || databaseType === "meilisearch" || databaseType === "solr" || databaseType === "couchdb") {
     const requests = splitSqlStatementRanges(sql, databaseType)
@@ -171,6 +185,7 @@ export function isDangerousSql(sql: string, databaseType?: DatabaseType): boolea
       );
     }
   }
+  if (databaseType === "sqlserver" && hasDangerousSqlServerStatement(sql)) return true;
   const cleaned = stripSqlComments(sql);
   return cleaned.split(";").some((stmt) => DANGER_RE.test(stmt));
 }

@@ -5887,7 +5887,6 @@ export default withEnglishFallback({
     writeToDatabase: "Zapisz w bazie danych",
     cancelEdit: "Anuluj",
     sourceSaved: "Źródło zapisane",
-    sourceSavedWithSkipped: "Źródło zapisane. Nie wykonano instrukcji, które nie definiują procedury ani funkcji: {count}.",
     sourceSaveSuppressed: "Nie zapisano: skrypt włącza NOEXEC lub PARSEONLY, więc nic nie zostałoby utworzone.",
     sourceSaveFailed: "Nie udało się zapisać źródła: {message}",
     refreshDiscardConfirm: "Odświeżenie spowoduje odrzucenie niezapisanych zmian w kodzie źródłowym. Kontynuować?",

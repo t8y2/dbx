@@ -4727,7 +4727,7 @@ fn is_dbx_sqlserver_row_number_page_sql(sql: &str) -> bool {
 fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
     let contains_transaction_control = contains_transaction_control(sql);
     !requires_simple_query_batch(sql)
-        && !sqlserver_batch_only_sets_session_options(sql)
+        && !sqlserver_batch_changes_session(sql)
         && !sqlserver_batch_may_emit_info_messages(sql)
         // Tiberius executes this path through an RPC. SQL Server rejects an RPC
         // that changes @@TRANCOUNT with error 266, while a regular batch is allowed
@@ -4737,12 +4737,50 @@ fn sqlserver_batch_can_use_execute(sql: &str) -> bool {
         && !sqlserver_dml_output_returns_rows(sql)
 }
 
-/// Whether a batch exists to change the session, such as the `SET ANSI_NULLS ON` / `GO` that
-/// precedes a module. The RPC path runs the text through `sp_executesql`, and SQL Server
-/// restores every `SET` option when that returns, so the option would never reach the next
-/// batch. Batches that also change rows stay on the RPC path for their affected-row counts.
-fn sqlserver_batch_only_sets_session_options(sql: &str) -> bool {
+/// `SET` options that later `GO` batches rely on. `NOCOUNT` is left out: it only affects row counts.
+const SQLSERVER_PERSISTENT_SET_OPTIONS: &[&str] = &[
+    "ANSI_DEFAULTS",
+    "ANSI_NULLS",
+    "ANSI_NULL_DFLT_OFF",
+    "ANSI_NULL_DFLT_ON",
+    "ANSI_PADDING",
+    "ANSI_WARNINGS",
+    "ARITHABORT",
+    "ARITHIGNORE",
+    "CONCAT_NULL_YIELDS_NULL",
+    "CONTEXT_INFO",
+    "CURSOR_CLOSE_ON_COMMIT",
+    "DATEFIRST",
+    "DATEFORMAT",
+    "DEADLOCK_PRIORITY",
+    "IDENTITY_INSERT",
+    "LANGUAGE",
+    "LOCK_TIMEOUT",
+    "NOEXEC",
+    "NUMERIC_ROUNDABORT",
+    "PARSEONLY",
+    "QUOTED_IDENTIFIER",
+    "ROWCOUNT",
+    "TEXTSIZE",
+    "TRANSACTION",
+    "XACT_ABORT",
+];
+
+/// Whether a batch changes the session for the batches after it, such as the `SET ANSI_NULLS ON`
+/// that precedes a module or the `SET IDENTITY_INSERT ... ON` of a data script. The RPC path runs
+/// the text through `sp_executesql`, and SQL Server restores `SET` options and the execution
+/// context when that returns.
+fn sqlserver_batch_changes_session(sql: &str) -> bool {
     let tokens = top_level_sqlserver_tokens(sql);
+    if tokens.first().is_some_and(|token| token.text == "REVERT")
+        || tokens.windows(2).any(|pair| {
+            pair[0].text == "SET"
+                && SQLSERVER_PERSISTENT_SET_OPTIONS.contains(&pair[1].text.as_str())
+                && !sql[..pair[1].start].ends_with('@')
+        })
+    {
+        return true;
+    }
     tokens.first().is_some_and(|token| token.text == "SET")
         && !tokens.iter().any(|token| matches!(token.text.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE"))
 }
@@ -6848,11 +6886,19 @@ mod tests {
             "-- header\nSET ANSI_NULLS ON\nSET QUOTED_IDENTIFIER ON",
             "SET IDENTITY_INSERT [dbo].[users] ON;",
             "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;",
+            "SET IDENTITY_INSERT dbo.users ON\nINSERT dbo.users (id) VALUES (1)",
+            "SET NOCOUNT ON; SET XACT_ABORT ON; UPDATE dbo.users SET active = 0;",
+            "INSERT dbo.users (id) VALUES (1); SET IDENTITY_INSERT dbo.users OFF;",
+            "REVERT",
         ] {
             assert!(!sqlserver_batch_can_use_execute(sql), "{sql}");
         }
 
-        for sql in ["SET NOCOUNT ON; UPDATE dbo.users SET active = 0;", "UPDATE dbo.users SET active = 0;"] {
+        for sql in [
+            "SET NOCOUNT ON; UPDATE dbo.users SET active = 0;",
+            "UPDATE dbo.users SET active = 0;",
+            "DECLARE @language INT; SET @language = 1; UPDATE dbo.users SET active = @language;",
+        ] {
             assert!(sqlserver_batch_can_use_execute(sql), "{sql}");
         }
     }

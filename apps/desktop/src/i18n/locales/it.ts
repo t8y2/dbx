@@ -6450,7 +6450,6 @@ export default withEnglishFallback({
     writeToDatabase: "Scrivi nel database",
     cancelEdit: "Annulla",
     sourceSaved: "Sorgente salvato",
-    sourceSavedWithSkipped: "Sorgente salvato. {count} istruzioni che non definiscono una routine non sono state eseguite.",
     sourceSaveSuppressed: "Non salvato: lo script attiva NOEXEC o PARSEONLY, quindi non verrebbe creato nulla.",
     typeManagementTitle: "Modifiche TYPE",
     typeManagementNonAtomic: "Il DDL viene confermato passo per passo. Chiudendo l’anteprima, bozze e registri restano nella scheda del sorgente.",

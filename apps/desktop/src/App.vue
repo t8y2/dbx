@@ -123,7 +123,7 @@ import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementReq
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
-import { planSqlServerRoutineSave, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
+import { inspectSqlServerRoutineScript, saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
 import { loadEditableObjectSourceForEditor } from "@/lib/table/objectSourceLoad";
 import { schemaAfterConnectionSwitch } from "@/lib/schema/connectionSchemaInitialization";
 import { canReuseTabForHistoryRestore, resolveHistorySqlRestoreTarget } from "@/lib/history/historyRestoreTarget";
@@ -1438,20 +1438,12 @@ function runEditorExecution(tabId: string | undefined, override?: SqlExecutionOv
 }
 
 const pendingRoutineSaves = new Set<string>();
-/** Saves parked on a parameter or danger dialog: tab id to the number of statements left out. */
-const deferredRoutineSaves = new Map<string, number>();
-
-function reportRoutineSaved(skipped: number) {
-  if (skipped > 0) toast(t("objects.sourceSavedWithSkipped", { count: skipped }), 6000);
-  else toast(t("objects.sourceSaved"), 2000);
-}
+/** Tabs whose save is parked on a parameter or danger dialog. */
+const deferredRoutineSaves = new Set<string>();
 
 function settleDeferredRoutineSave(outcome: SqlExecutionOutcome) {
-  if (outcome.status === "deferred" || !outcome.tabId) return;
-  const skipped = deferredRoutineSaves.get(outcome.tabId);
-  if (skipped === undefined) return;
-  deferredRoutineSaves.delete(outcome.tabId);
-  if (outcome.status === "started" && outcome.ok) reportRoutineSaved(skipped);
+  if (outcome.status === "deferred" || !outcome.tabId || !deferredRoutineSaves.delete(outcome.tabId)) return;
+  if (outcome.status === "started" && outcome.ok) toast(t("objects.sourceSaved"), 2000);
 }
 
 async function saveRoutineToDatabase(tabId: string) {
@@ -1459,17 +1451,15 @@ async function saveRoutineToDatabase(tabId: string) {
   const connection = tab && connectionStore.getConfig(tab.connectionId);
   if (!tab || !connection || pendingRoutineSaves.has(tabId)) return;
   const sql = contentAreaRef.value?.captureQueryEditorExecutionSnapshot?.(tabId)?.fullSql ?? tab.sql;
-  const plan = effectiveDatabaseTypeForConnection(connection) === "sqlserver" ? planSqlServerRoutineSave(sql) : undefined;
-  if (plan?.suppressed) {
+  if (effectiveDatabaseTypeForConnection(connection) === "sqlserver" && inspectSqlServerRoutineScript(sql)?.suppressed) {
     toast(t("objects.sourceSaveSuppressed"), 6000);
     return;
   }
-  const skipped = plan?.skipped.length ?? 0;
   pendingRoutineSaves.add(tabId);
   try {
     const result = await saveRoutineDefinitionToDatabase(tab, sql, { connection, tabs: queryStore.tabs, execute: tryExecute, isCurrent: () => queryStore.tabs.includes(tab) && connectionStore.getConfig(tab.connectionId) === connection });
-    if (result?.status === "started" && result.ok) reportRoutineSaved(skipped);
-    else if (result?.status === "deferred") deferredRoutineSaves.set(tabId, skipped);
+    if (result?.status === "started" && result.ok) toast(t("objects.sourceSaved"), 2000);
+    else if (result?.status === "deferred") deferredRoutineSaves.add(tabId);
   } catch (error: unknown) {
     toast(t("objects.sourceSaveFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   } finally {

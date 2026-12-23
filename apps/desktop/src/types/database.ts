@@ -188,6 +188,7 @@ export interface ConnectionConfig {
   write_timeout_secs?: number;
   write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
+  mysql_connection_limit?: number;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
   manual_transaction_timeout_secs?: number;

@@ -1517,6 +1517,10 @@ export default withEnglishFallback({
     idleTimeout: "Boşdayanma vaxt limiti (saniyə)",
     manualTransactionTimeout: "Tranzaksiyanın boşdayanma vaxt limiti (saniyə)",
     manualTransactionTimeoutHint: "Bu müddət ərzində heç bir ifadə icra edilməyən əl ilə idarə olunan tranzaksiya avtomatik geri qaytarılır. İcazə verilən aralıq: {min}–{max} saniyə.",
+    mysqlConnectionLimitShort: "Verilənlər bazasına giriş üçün istifadə olunan yerli portların sayını azaldır.",
+    mysqlConnectionLimit: "Maksimum bağlantı sayı",
+    mysqlConnectionLimitHint:
+      "0 standart davranışı saxlayır. 1–100 seçdikdə yenidən qoşulduqdan sonra vərəqlər və metadata sorğuları eyni hovuzdan istifadə edir. 1 ardıcıl icra üçündür. Müvəqqəti cədvəllər və sessiya dəyişənləri icralar arasında saxlanmır. Əl ilə başladılan tranzaksiya bir bağlantı tutur.",
     idleTimeoutHint: "Yalnız MySQL ailəsi və MongoDB üçün keçərlidir: hovuzdakı boşda qalan fiziki bağlantıları geri qaytarır, bağlantı statusunu dəyişmir (bağlı olaraq qalır).",
     idleDisconnect: "Boşda avtomatik ayırma (saniyə)",
     idleDisconnectHint: "Bu saniyə müddətində heç bir sorğu fəaliyyəti olmadıqda bağlantı hovuzu avtomatik bağlanır; yuxarıdaki «Boşdayanma vaxt limiti» fərqli olaraq, o yalnız hovuz daxilindəki boşda qalan fiziki bağlantıları geri qaytarır.",

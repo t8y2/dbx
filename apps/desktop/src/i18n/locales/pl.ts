@@ -1812,6 +1812,10 @@ export default withEnglishFallback({
     globalKeepaliveIntervalHint: "Zakres: od 0 do 3600 sekund. Ustaw 0, aby wyłączyć keepalive.",
     useConnectionQueryTimeout: "Połączenie",
     idleTimeout: "Limit czasu bezczynności (sekundy)",
+    mysqlConnectionLimitShort: "Zmniejsza liczbę lokalnych portów używanych do dostępu do bazy danych.",
+    mysqlConnectionLimit: "Maksymalna liczba połączeń",
+    mysqlConnectionLimitHint:
+      "0 zachowuje ustawienia domyślne. Przy wartości 1–100 po ponownym połączeniu karty i zapytania o metadane współdzielą pulę. Wybierz 1 dla pracy sekwencyjnej. Tabele tymczasowe i zmienne sesji nie są zachowywane między wykonaniami. Ręczna transakcja zajmuje jedno połączenie.",
     idleTimeoutHint: "Dotyczy odzyskiwania nieaktywnych połączeń w puli połączeń.",
     keepaliveInterval: "Interwał podtrzymywania połączenia (sekundy)",
     readOnly: "Tylko do odczytu",

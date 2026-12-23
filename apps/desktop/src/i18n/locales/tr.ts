@@ -1516,6 +1516,10 @@ export default withEnglishFallback({
     idleTimeout: "Boşta Kalma Zaman Aşımı (saniye)",
     manualTransactionTimeout: "İşlem Boşta Kalma Zaman Aşımı (saniye)",
     manualTransactionTimeoutHint: "Bu süre boyunca hiçbir ifade çalıştırılmayan manuel işlem otomatik olarak geri alınır. İzin verilen aralık: {min}–{max} saniye.",
+    mysqlConnectionLimitShort: "Veritabanına erişimde kullanılan yerel bağlantı noktası sayısını azaltır.",
+    mysqlConnectionLimit: "En fazla bağlantı",
+    mysqlConnectionLimitHint:
+      "0 varsayılan davranışı korur. 1–100 arasında bir değer seçildiğinde yeniden bağlandıktan sonra sekmeler ve meta veri sorguları aynı havuzu kullanır. Sıralı yürütme için 1 seçin. Geçici tablolar ve oturum değişkenleri yürütmeler arasında korunmaz. Her manuel işlem bir bağlantı ayırır.",
     idleTimeoutHint: "Yalnızca MySQL ailesi ve MongoDB için geçerlidir: havuzdaki boşta kalan fiziksel bağlantıları geri kazanır, bağlantı durumunu değiştirmez (bağlı olarak kalır).",
     idleDisconnect: "Boşta otomatik bağlantı kesme (saniye)",
     idleDisconnectHint: "Bağlantı havuzu, bu saniye sayısı boyunca sorgu etkinliği olmadan otomatik olarak kapatılır; yukarıdaki «Boşta Kalma Zaman Aşımı»'ndan farklı olarak, o yalnızca havuz içindeki boşta kalan fiziksel bağlantıları geri kazanır.",

@@ -2618,6 +2618,10 @@ export default {
     idleTimeout: "Idle Timeout (seconds)",
     manualTransactionTimeout: "Transaction Idle Timeout (seconds)",
     manualTransactionTimeoutHint: "A manual transaction with no statement executed for this long is rolled back automatically. Allowed range: {min}–{max} seconds.",
+    mysqlConnectionLimitShort: "Reduces the number of local ports used to access the database.",
+    mysqlConnectionLimit: "Maximum connections",
+    mysqlConnectionLimitHint:
+      "0 keeps the default behavior. Set 1–100 to share a pool across tabs and metadata queries after reconnecting. Use 1 for serial access or 3 for low concurrency. Temporary tables and session variables do not persist between runs. Use manual transactions, which reserve one connection.",
     idleTimeoutHint: "Only applies to MySQL-family and MongoDB: reclaims idle physical connections inside the pool without changing the connection state (it stays connected).",
     idleDisconnect: "Auto-disconnect when idle (seconds)",
     idleDisconnectHint: "0 disables this. The connection's pool is closed automatically after this many seconds without any query activity; unlike the “Idle Timeout” above, which only reclaims idle physical connections inside the pool.",

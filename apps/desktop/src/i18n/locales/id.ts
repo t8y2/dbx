@@ -1775,6 +1775,10 @@ export default withEnglishFallback({
     idleTimeout: "Timeout Idle (detik)",
     manualTransactionTimeout: "Timeout Idle Transaksi (detik)",
     manualTransactionTimeoutHint: "Transaksi manual tanpa pernyataan yang dijalankan selama durasi ini akan di-rollback otomatis. Rentang yang diizinkan: {min}–{max} detik.",
+    mysqlConnectionLimitShort: "Mengurangi jumlah port lokal yang digunakan untuk mengakses database.",
+    mysqlConnectionLimit: "Koneksi maksimum",
+    mysqlConnectionLimitHint:
+      "0 mempertahankan perilaku bawaan. Dengan 1–100, setelah tersambung kembali, tab dan kueri metadata berbagi satu kumpulan koneksi. Pilih 1 untuk eksekusi berurutan. Tabel sementara dan variabel sesi tidak bertahan antar eksekusi. Transaksi manual menggunakan satu koneksi.",
     idleTimeoutHint: "Hanya berlaku untuk keluarga MySQL dan MongoDB: memulihkan koneksi fisik idle di dalam pool tanpa mengubah status koneksi (tetap terhubung).",
     idleDisconnect: "Putus otomatis saat idle (detik)",
     idleDisconnectHint: "Kumpulan koneksi ditutup secara otomatis setelah jumlah detik ini tanpa aktivitas kueri; berbeda dengan “Timeout Idle” di atas, yang hanya memulihkan koneksi fisik idle di dalam kumpulan.",

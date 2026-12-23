@@ -2037,6 +2037,10 @@ export default withEnglishFallback({
     idleTimeout: "Tiempo de espera inactivo (segundos)",
     manualTransactionTimeout: "Tiempo de inactividad de la transacción (segundos)",
     manualTransactionTimeoutHint: "Una transacción manual sin ninguna sentencia ejecutada durante este tiempo se revierte automáticamente. Rango permitido: {min}–{max} segundos.",
+    mysqlConnectionLimitShort: "Reduce la cantidad de puertos locales usados para acceder a la base de datos.",
+    mysqlConnectionLimit: "Conexiones máximas",
+    mysqlConnectionLimitHint:
+      "0 mantiene el comportamiento predeterminado. Con 1–100, al reconectar, las pestañas y las consultas de metadatos comparten un grupo de conexiones. Use 1 para ejecutar en serie. Las tablas temporales y variables de sesión no se conservan entre ejecuciones. Las transacciones manuales reservan una conexión.",
     idleTimeoutHint: "Solo se aplica a la familia MySQL y MongoDB: recupera las conexiones físicas inactivas del grupo sin cambiar el estado de la conexión (sigue conectada).",
     idleDisconnect: "Desconexión automática por inactividad (segundos)",
     idleDisconnectHint: "El grupo de conexiones se cierra automáticamente tras este número de segundos sin actividad de consultas; a diferencia del «Tiempo de espera inactivo» anterior, que solo recupera las conexiones físicas inactivas dentro del grupo.",

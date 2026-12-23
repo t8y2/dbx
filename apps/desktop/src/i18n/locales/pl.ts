@@ -10862,6 +10862,10 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    mcpWindowsNative: "Instalacja bezpośrednio w aplikacji desktopowej, bez PowerShell lub CMD.",
+    mcpManualCommands: "Polecenie instalacji ręcznej (tylko kopiuj)",
+    mcpCmdUnavailable: "CMD obsługuje tylko Windows x64; najpierw pobierz stabilny numer wersji.",
+    mcpVersionMismatch: "Nie można zweryfikować MCP {target}; wykryto {actual}. Odśwież i spróbuj ponownie.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

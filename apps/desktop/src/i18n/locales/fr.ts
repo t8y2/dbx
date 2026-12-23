@@ -12347,6 +12347,10 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    mcpWindowsNative: "Installation directe sur le bureau, sans PowerShell ni CMD.",
+    mcpManualCommands: "Commande d'installation manuelle (copie uniquement)",
+    mcpCmdUnavailable: "CMD ne prend en charge que Windows x64, vous devez d'abord obtenir un numéro de version stable.",
+    mcpVersionMismatch: "Impossible de vérifier MCP {target}, détecté {actual}. Veuillez actualiser puis réessayer.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

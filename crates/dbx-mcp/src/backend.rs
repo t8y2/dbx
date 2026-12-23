@@ -1487,6 +1487,7 @@ impl DbxBackend for LocalBackend {
         .await?;
 
         let transfer_id = request.transfer_id.clone();
+        let task_transfer_id = transfer_id.clone();
         let history = match dbx_core::persistence::task_history::TransferTaskJournal::accept(
             &self.state.storage,
             &self.state,
@@ -1519,7 +1520,7 @@ impl DbxBackend for LocalBackend {
             if let Some(history) = history {
                 history.finish(&terminal).await;
             }
-            dbx_core::transfer::clear_cancelled(&transfer_id).await;
+            dbx_core::transfer::clear_cancelled(&task_transfer_id).await;
         });
         Ok(json!({ "transferId": transfer_id }))
     }
@@ -1530,12 +1531,8 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn transfer_status(&self, transfer_id: &str) -> Result<Option<Value>, String> {
-        let detail = self
-            .state
-            .storage
-            .get_task_run_detail(transfer_id)
-            .await
-            .map_err(|error| error.code().to_string())?;
+        let detail =
+            self.state.storage.get_task_run_detail(transfer_id).await.map_err(|error| error.code().to_string())?;
         let Some(detail) = detail else {
             return Ok(None);
         };
@@ -2298,15 +2295,11 @@ impl DbxBackend for WebBackend {
         &self,
         request: dbx_core::transfer::TransferRequest,
     ) -> Result<dbx_core::transfer::TransferOwnershipPreview, String> {
-        self.request(
-            reqwest::Method::POST,
-            "/api/transfer/ownership-preview",
-            Some(json!({ "request": request })),
-        )
-        .await?
-        .json()
-        .await
-        .map_err(|error| format!("Invalid transfer preview response: {error}"))
+        self.request(reqwest::Method::POST, "/api/transfer/ownership-preview", Some(json!({ "request": request })))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid transfer preview response: {error}"))
     }
 
     async fn start_transfer(
@@ -2331,24 +2324,12 @@ impl DbxBackend for WebBackend {
     }
 
     async fn cancel_transfer(&self, transfer_id: &str) -> Result<(), String> {
-        self.request(
-            reqwest::Method::POST,
-            "/api/transfer/cancel",
-            Some(json!({ "transferId": transfer_id })),
-        )
-        .await?;
+        self.request(reqwest::Method::POST, "/api/transfer/cancel", Some(json!({ "transferId": transfer_id }))).await?;
         Ok(())
     }
 
     async fn transfer_status(&self, transfer_id: &str) -> Result<Option<Value>, String> {
-        match self
-            .request(
-                reqwest::Method::GET,
-                &format!("/api/task-runs/{}", url_encode(transfer_id)),
-                None,
-            )
-            .await
-        {
+        match self.request(reqwest::Method::GET, &format!("/api/task-runs/{}", url_encode(transfer_id)), None).await {
             Ok(response) if response.status().is_success() => {
                 let mut status = response
                     .json::<Value>()

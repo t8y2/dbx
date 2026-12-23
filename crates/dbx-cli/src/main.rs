@@ -327,11 +327,9 @@ async fn run_transfer(backend: &dyn DbxBackend, flags: &Flags) -> Result<String,
         "status" | "cancel" => {
             ensure_arg_count(args, 3, "dbx transfer")?;
             let transfer_id = required(args.get(2), "transfer_id is required.")?;
-            let existing = backend
-                .transfer_status(transfer_id)
-                .await
-                .map_err(command_error)?
-                .ok_or_else(|| CliError::new("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found.")))?;
+            let existing = backend.transfer_status(transfer_id).await.map_err(command_error)?.ok_or_else(|| {
+                CliError::new("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found."))
+            })?;
             if action == "cancel" {
                 backend.cancel_transfer(transfer_id).await.map_err(command_error)?;
                 return format_transfer_value(&json!({ "transfer_id": transfer_id, "cancelled": true }), flags.format);
@@ -339,16 +337,24 @@ async fn run_transfer(backend: &dyn DbxBackend, flags: &Flags) -> Result<String,
             return format_transfer_value(&existing, flags.format);
         }
         "preview" | "start" => {}
-        _ => return Err(CliError::new("INVALID_ARGUMENT", "Transfer action must be preview, start, status, or cancel.")),
+        _ => {
+            return Err(CliError::new("INVALID_ARGUMENT", "Transfer action must be preview, start, status, or cancel."))
+        }
     }
     ensure_arg_count(args, 8, "dbx transfer")?;
     let request = build_transfer_request(backend, flags, action == "start").await?;
     if action == "preview" {
         let preview = backend.preview_transfer(request).await.map_err(command_error)?;
-        return format_transfer_value(&serde_json::to_value(preview).map_err(|error| command_error(error.to_string()))?, flags.format);
+        return format_transfer_value(
+            &serde_json::to_value(preview).map_err(|error| command_error(error.to_string()))?,
+            flags.format,
+        );
     }
     if !flags.transfer_confirm {
-        return Err(CliError::new("TRANSFER_CONFIRMATION_REQUIRED", "Pass --confirm after reviewing dbx transfer preview."));
+        return Err(CliError::new(
+            "TRANSFER_CONFIRMATION_REQUIRED",
+            "Pass --confirm after reviewing dbx transfer preview.",
+        ));
     }
     let operation_timeout_secs = flags.timeout_ms.map(|value| value.div_ceil(1000));
     let started = backend
@@ -361,7 +367,6 @@ async fn run_transfer(backend: &dyn DbxBackend, flags: &Flags) -> Result<String,
         .and_then(Value::as_str)
         .ok_or_else(|| CliError::new("TRANSFER_START_ERROR", "The transfer backend did not return transfer_id."))?
         .to_string();
-    let status_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let mut last_progress = None;
     loop {
         if let Some(value) = backend.transfer_status(&transfer_id).await.map_err(command_error)? {
@@ -375,14 +380,14 @@ async fn run_transfer(backend: &dyn DbxBackend, flags: &Flags) -> Result<String,
             }
             let status = value.pointer("/run/status").and_then(Value::as_str).unwrap_or_default();
             if !status.is_empty() && status != "running" {
+                if matches!(status, "failed" | "partial_failed" | "cancelled" | "incomplete" | "error") {
+                    return Err(CliError::new(
+                        "TRANSFER_FAILED",
+                        format!("Transfer {transfer_id} finished with status {status}."),
+                    ));
+                }
                 return format_transfer_value(&value, flags.format);
             }
-        }
-        if std::time::Instant::now() >= status_deadline {
-            return Err(CliError::new(
-                "TRANSFER_STATUS_UNAVAILABLE",
-                format!("Transfer {transfer_id} started, but its status was unavailable for 30 seconds."),
-            ));
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
@@ -416,7 +421,10 @@ async fn build_transfer_request(
         value => return Err(CliError::new("INVALID_OPTION", format!("Unsupported --mode value: {value}"))),
     };
     if flags.tables.is_empty() {
-        return Err(CliError::new("TRANSFER_NO_TABLES", "Pass --tables table_a,table_b for the source tables to transfer."));
+        return Err(CliError::new(
+            "TRANSFER_NO_TABLES",
+            "Pass --tables table_a,table_b for the source tables to transfer.",
+        ));
     }
     let source_database = required(args.get(3), "Source database is required.")?.trim().to_string();
     let source_schema = required(args.get(4), "Source schema is required.")?.trim().to_string();
@@ -1002,7 +1010,8 @@ fn parse_flags(argv: &[String]) -> Result<Flags, CliError> {
             "--content" => flags.transfer_content = Some(option_value(argv, &mut index, "--content")?),
             "--mode" => flags.transfer_mode = Some(option_value(argv, &mut index, "--mode")?),
             "--batch-size" => {
-                flags.transfer_batch_size = Some(positive_usize(&option_value(argv, &mut index, "--batch-size")?, "--batch-size")?)
+                flags.transfer_batch_size =
+                    Some(positive_usize(&option_value(argv, &mut index, "--batch-size")?, "--batch-size")?)
             }
             "--create-table" => flags.transfer_create_table = true,
             "--confirm" => flags.transfer_confirm = true,

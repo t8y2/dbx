@@ -1425,7 +1425,11 @@ impl DbxMcpServer {
         let source_schema = request.source.schema.trim().to_string();
         let target_database = request.target.database.trim().to_string();
         let target_schema = request.target.schema.trim().to_string();
-        if source_database.is_empty() || source_schema.is_empty() || target_database.is_empty() || target_schema.is_empty() {
+        if source_database.is_empty()
+            || source_schema.is_empty()
+            || target_database.is_empty()
+            || target_schema.is_empty()
+        {
             return Err(tool_error(
                 "INVALID_TRANSFER_TARGET",
                 "source.database, source.schema, target.database, and target.schema are required.",
@@ -1493,14 +1497,16 @@ impl DbxMcpServer {
             .load_mcp_access_policy()
             .await
             .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
-        let source_scope = access.resolve(&source.group_ids, &source.connection.id, Some(("database", source_database)));
+        let source_scope =
+            access.resolve(&source.group_ids, &source.connection.id, Some(("database", source_database)));
         let source_level = access
             .toolset_ceiling(&source.connection.id, "data.transfer")
             .map_or(source_scope.level, |ceiling| source_scope.level.min(ceiling));
         if !source_scope.visible || source_level < dbx_core::mcp_access::McpAccessLevel::Read {
             return Err(tool_error("SCOPE_OUT_OF_POLICY", "The source database is outside the MCP transfer scope."));
         }
-        let target_scope = access.resolve(&target.group_ids, &target.connection.id, Some(("database", target_database)));
+        let target_scope =
+            access.resolve(&target.group_ids, &target.connection.id, Some(("database", target_database)));
         let target_level = access
             .toolset_ceiling(&target.connection.id, "data.transfer")
             .map_or(target_scope.level, |ceiling| target_scope.level.min(ceiling));
@@ -1515,43 +1521,73 @@ impl DbxMcpServer {
                 return Err(tool_error("CONNECTION_READ_ONLY", "The target connection is read-only."));
             }
             if is_production_database(&target.connection, target_database) {
-                return Err(tool_error("PRODUCTION_WRITE_BLOCKED", "MCP transfer into a production database is blocked."));
+                return Err(tool_error(
+                    "PRODUCTION_WRITE_BLOCKED",
+                    "MCP transfer into a production database is blocked.",
+                ));
             }
         }
         Ok(())
     }
 
-    async fn ensure_transfer_detail_visible(&self, value: &serde_json::Value) -> Result<(), CallToolResult> {
-        let run = value.get("run").and_then(serde_json::Value::as_object).ok_or_else(|| {
-            tool_error("TRANSFER_STATUS_ERROR", "The transfer status has an invalid shape.")
-        })?;
+    async fn ensure_transfer_detail_visible(
+        &self,
+        value: &serde_json::Value,
+        target_required_level: dbx_core::mcp_access::McpAccessLevel,
+    ) -> Result<(), CallToolResult> {
+        let run = value
+            .get("run")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| tool_error("TRANSFER_STATUS_ERROR", "The transfer status has an invalid shape."))?;
         let access = self
             .backend
             .load_mcp_access_policy()
             .await
             .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
         for endpoint in ["source", "target"] {
-            let details = run.get(endpoint).and_then(serde_json::Value::as_object).ok_or_else(|| {
-                tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing an endpoint.")
+            let details = run
+                .get(endpoint)
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing an endpoint."))?;
+            let connection_id = details.get("connectionId").and_then(serde_json::Value::as_str).ok_or_else(|| {
+                tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing a connection id.")
             })?;
-            let connection_id = details
-                .get("connectionId")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing a connection id."))?;
             let database = details
                 .get("database")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| tool_error("TRANSFER_STATUS_ERROR", "The transfer status is missing a database."))?;
             let resolved = self
-                .resolve_connection(&ConnectionSelector { connection_id: Some(connection_id.to_string()), connection_name: None })
+                .resolve_connection(&ConnectionSelector {
+                    connection_id: Some(connection_id.to_string()),
+                    connection_name: None,
+                })
                 .await?;
             self.resolve_database(Some(database.to_string()), &resolved)?;
             let scope = access.resolve(&resolved.group_ids, &resolved.connection.id, Some(("database", database)));
             let level = access
                 .toolset_ceiling(&resolved.connection.id, "data.transfer")
                 .map_or(scope.level, |ceiling| scope.level.min(ceiling));
-            if !scope.visible || level < dbx_core::mcp_access::McpAccessLevel::Read {
-                return Err(tool_error("SCOPE_OUT_OF_POLICY", "The transfer endpoint is outside the MCP transfer scope."));
+            let required_level =
+                if endpoint == "target" { target_required_level } else { dbx_core::mcp_access::McpAccessLevel::Read };
+            if !scope.visible {
+                return Err(tool_error(
+                    "SCOPE_OUT_OF_POLICY",
+                    "The transfer endpoint is outside the MCP transfer scope.",
+                ));
+            }
+            if level < required_level {
+                return Err(tool_error(
+                    if endpoint == "target" && target_required_level > dbx_core::mcp_access::McpAccessLevel::Read {
+                        "MCP_READ_ONLY"
+                    } else {
+                        "SCOPE_OUT_OF_POLICY"
+                    },
+                    if endpoint == "target" && target_required_level > dbx_core::mcp_access::McpAccessLevel::Read {
+                        "The target database does not have sufficient MCP Write access."
+                    } else {
+                        "The transfer endpoint is outside the MCP transfer scope."
+                    },
+                ));
             }
         }
         Ok(())
@@ -2253,19 +2289,15 @@ impl DbxMcpServer {
         if let Err(error) = self.ensure_tool_allowed("dbx_transfer_status").await {
             return error;
         }
-        if let Err(error) = self
-            .ensure_global_mcp_access(dbx_core::mcp_access::McpAccessLevel::Read, "dbx_transfer_status")
-            .await
-        {
-            return error;
-        }
         let transfer_id = request.transfer_id.trim();
         if transfer_id.is_empty() {
             return tool_error("INVALID_TRANSFER_ID", "transfer_id is required.");
         }
         match self.backend.transfer_status(transfer_id).await {
             Ok(Some(value)) => {
-                if let Err(error) = self.ensure_transfer_detail_visible(&value).await {
+                if let Err(error) =
+                    self.ensure_transfer_detail_visible(&value, dbx_core::mcp_access::McpAccessLevel::Read).await
+                {
                     return error;
                 }
                 structured_text(value, format!("Transfer status for {transfer_id}."))
@@ -2284,12 +2316,6 @@ impl DbxMcpServer {
         if let Err(error) = self.ensure_tool_allowed("dbx_cancel_transfer").await {
             return error;
         }
-        if let Err(error) = self
-            .ensure_global_mcp_access(dbx_core::mcp_access::McpAccessLevel::Write, "dbx_cancel_transfer")
-            .await
-        {
-            return error;
-        }
         let transfer_id = request.transfer_id.trim();
         if transfer_id.is_empty() {
             return tool_error("INVALID_TRANSFER_ID", "transfer_id is required.");
@@ -2299,11 +2325,16 @@ impl DbxMcpServer {
             Ok(None) => return tool_error("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found.")),
             Err(error) => return backend_tool_error("TRANSFER_STATUS_ERROR", error),
         };
-        if let Err(error) = self.ensure_transfer_detail_visible(&detail).await {
+        if let Err(error) =
+            self.ensure_transfer_detail_visible(&detail, dbx_core::mcp_access::McpAccessLevel::Write).await
+        {
             return error;
         }
         match self.backend.cancel_transfer(transfer_id).await {
-            Ok(()) => structured_text(json!({ "transfer_id": transfer_id, "cancelled": true }), "Transfer cancellation requested."),
+            Ok(()) => structured_text(
+                json!({ "transfer_id": transfer_id, "cancelled": true }),
+                "Transfer cancellation requested.",
+            ),
             Err(error) => backend_tool_error("TRANSFER_CANCEL_ERROR", error),
         }
     }

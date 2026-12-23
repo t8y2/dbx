@@ -77,6 +77,10 @@ export const MCP_TOOL_OPTIONS = [
   { name: "dbx_plugin_list", labelKey: "settings.mcpToolPluginList" },
   { name: "dbx_plugin_tools", labelKey: "settings.mcpToolPluginTools" },
   { name: "dbx_plugin_call", labelKey: "settings.mcpToolPluginCall" },
+  { name: "dbx_prepare_transfer", labelKey: "settings.mcpToolPrepareTransfer" },
+  { name: "dbx_start_transfer", labelKey: "settings.mcpToolStartTransfer" },
+  { name: "dbx_transfer_status", labelKey: "settings.mcpToolTransferStatus" },
+  { name: "dbx_cancel_transfer", labelKey: "settings.mcpToolCancelTransfer" },
 ] as const;
 
 export interface McpExecutionPolicyFields {

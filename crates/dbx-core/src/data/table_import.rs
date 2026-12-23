@@ -42,6 +42,8 @@ use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
+// Soft limit on decoded CSV/TSV batches. SQL packet limits still apply after escaping.
+const DELIMITED_BATCH_TARGET_BYTES: usize = 8 * 1024 * 1024;
 pub const CREATE_TABLE_INFERENCE_ROWS: usize = 100;
 /// 分隔文本、`.sql` 脚本与 JSON 都已改为流式解析，不再受体积上限约束；
 /// `.xlsx`/`.xlsm` 的预览与导入同样按增量方式读取工作表；
@@ -405,6 +407,7 @@ pub struct TableImportRequest {
     pub mode: TableImportMode,
     #[serde(default)]
     pub create_table: bool,
+    #[serde(default)]
     pub batch_size: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_time_format: Option<String>,
@@ -5489,6 +5492,22 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
     requested.max(1).min(max_rows)
 }
 
+fn default_import_batch_size(db_type: &DatabaseType, profile: Option<&str>) -> usize {
+    // Other products (e.g. TiDB and Doris) also use the native MySQL driver.
+    let profile = profile.unwrap_or_default().trim();
+    match db_type {
+        DatabaseType::Mysql
+            if ["", "mysql", "mariadb", "oceanbase"].iter().any(|name| profile.eq_ignore_ascii_case(name)) =>
+        {
+            10_000
+        }
+        DatabaseType::SapHana => 10_000,
+        // COPY accumulates across source batches using its own byte and row limits.
+        DatabaseType::Postgres => 5_000,
+        _ => DEFAULT_BATCH_SIZE,
+    }
+}
+
 fn normalize_import_temporal_value_cow<'a>(
     value: &'a serde_json::Value,
     data_type: Option<&str>,
@@ -7644,6 +7663,7 @@ fn stream_delimited_rows_to_channel(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     batch_size: usize,
+    target_batch_bytes: usize,
     sender: tokio::sync::mpsc::Sender<Result<DelimitedStreamMessage, String>>,
 ) -> Result<(), String> {
     // Keep CSV parsing off the async executor while the bounded channel prevents unbounded
@@ -7656,6 +7676,9 @@ fn stream_delimited_rows_to_channel(
 
     let batch_size = batch_size.max(1);
     let mut pending_rows = Vec::with_capacity(batch_size);
+    let mut pending_bytes = 0usize;
+    let row_overhead = std::mem::size_of::<Vec<serde_json::Value>>()
+        .saturating_add(columns.len().saturating_mul(std::mem::size_of::<serde_json::Value>()));
     let mut next_record = first_record;
     let mut source_row_number = config.row_range.data_start_row.saturating_sub(1);
     loop {
@@ -7672,8 +7695,10 @@ fn stream_delimited_rows_to_channel(
         if config.row_range.last_data_row.is_some_and(|last| source_row_number > last) {
             break;
         }
+        // Include empty cells and decoded text. A single large row must still make progress.
+        pending_bytes = pending_bytes.saturating_add(row_overhead).saturating_add(record.as_slice().len());
         pending_rows.push(delimited_record_to_row(&record, columns.len(), &config));
-        if pending_rows.len() >= batch_size {
+        if pending_rows.len() >= batch_size || pending_bytes >= target_batch_bytes {
             sender
                 .blocking_send(Ok(DelimitedStreamMessage::Rows {
                     rows: std::mem::take(&mut pending_rows),
@@ -7681,6 +7706,7 @@ fn stream_delimited_rows_to_channel(
                 }))
                 .map_err(|_| "Delimited import consumer closed before the stream finished".to_string())?;
             pending_rows = Vec::with_capacity(batch_size);
+            pending_bytes = 0;
         }
     }
     if !pending_rows.is_empty() {
@@ -8380,7 +8406,13 @@ where
     let started_at = Instant::now();
     let mut db_write_ms = 0u128;
     let mut statement_count = 0usize;
-    let batch_size = if request.batch_size == 0 { DEFAULT_BATCH_SIZE } else { request.batch_size };
+    let (default_batch_size, identifier_quote) = {
+        let configs = state.configs.read().await;
+        let config = configs.get(&request.connection_id);
+        let profile = config.and_then(|config| config.driver_profile.as_deref());
+        (default_import_batch_size(db_type, profile), config.and_then(jdbc_import_identifier_quote))
+    };
+    let batch_size = if request.batch_size == 0 { default_batch_size } else { request.batch_size };
     // Mark the import's pool busy for the whole run. A session-scoped pool keeps a single
     // connection, and the transactional batch path holds it for an entire chunk, so the
     // keepalive probe cannot check out a connection on time. Without this registration the
@@ -8392,7 +8424,6 @@ where
     state.touch_pool_activity(pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key);
     let kingbase_oracle_mode = kingbase_oracle_compatibility_mode(state, pool_key, db_type).await;
-    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
     let conflict_policy = request.effective_conflict_policy();
     if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
@@ -8633,8 +8664,18 @@ where
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<Result<DelimitedStreamMessage, String>>(2);
         let path = request.file_path.clone();
         let producer_options = streaming_options.clone();
+        // Limit buffered data for the larger defaults without changing other targets' batch boundaries.
+        let target_batch_bytes =
+            if default_batch_size > DEFAULT_BATCH_SIZE { DELIMITED_BATCH_TARGET_BYTES } else { usize::MAX };
         let producer = tokio::task::spawn_blocking(move || {
-            stream_delimited_rows_to_channel(&path, source_format, &producer_options, effective_batch_size, sender)
+            stream_delimited_rows_to_channel(
+                &path,
+                source_format,
+                &producer_options,
+                effective_batch_size,
+                target_batch_bytes,
+                sender,
+            )
         });
         let columns = match receiver.recv().await {
             Some(Ok(DelimitedStreamMessage::Header(columns))) => columns,
@@ -11837,8 +11878,15 @@ second</t></si>
         };
         let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
 
-        stream_delimited_rows_to_channel(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 2, sender)
-            .unwrap();
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            2,
+            DELIMITED_BATCH_TARGET_BYTES,
+            sender,
+        )
+        .unwrap();
 
         let messages =
             std::iter::from_fn(|| receiver.blocking_recv()).map(|message| message.unwrap()).collect::<Vec<_>>();
@@ -11875,6 +11923,39 @@ second</t></si>
     }
 
     #[test]
+    fn wide_csv_batches_flush_early_and_keep_row_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.csv");
+        let wide = "宽".repeat(1024);
+        std::fs::write(&path, format!("id,name\n1,{wide}\n2,Ada\n3,Grace\n")).unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(8);
+        stream_delimited_rows_to_channel(
+            path.to_str().unwrap(),
+            TableImportSourceFormat::Csv,
+            &TableImportParseOptions::default(),
+            10_000,
+            2048,
+            sender,
+        )
+        .unwrap();
+        let batches = std::iter::from_fn(|| receiver.blocking_recv())
+            .filter_map(|message| match message.unwrap() {
+                DelimitedStreamMessage::Rows { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0], vec![vec![serde_json::json!("1"), serde_json::json!(wide)]]);
+        assert_eq!(
+            batches[1],
+            vec![
+                vec![serde_json::json!("2"), serde_json::json!("Ada")],
+                vec![serde_json::json!("3"), serde_json::json!("Grace")]
+            ]
+        );
+    }
+
+    #[test]
     fn streaming_csv_uses_the_same_unique_duplicate_headers_as_preview() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-duplicate-stream-{}.csv", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"name,name\nAda,Lovelace\n").unwrap();
@@ -11882,8 +11963,15 @@ second</t></si>
         let preview = parse_csv_bytes(b"name,name\nAda,Lovelace\n", 10).unwrap();
         let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
 
-        stream_delimited_rows_to_channel(&path.to_string_lossy(), TableImportSourceFormat::Csv, &options, 500, sender)
-            .unwrap();
+        stream_delimited_rows_to_channel(
+            &path.to_string_lossy(),
+            TableImportSourceFormat::Csv,
+            &options,
+            500,
+            DELIMITED_BATCH_TARGET_BYTES,
+            sender,
+        )
+        .unwrap();
 
         let messages =
             std::iter::from_fn(|| receiver.blocking_recv()).map(|message| message.unwrap()).collect::<Vec<_>>();
@@ -11955,6 +12043,7 @@ second</t></si>
             TableImportSourceFormat::Delimited,
             &options,
             2,
+            DELIMITED_BATCH_TARGET_BYTES,
             sender,
         )
         .unwrap();
@@ -15271,6 +15360,22 @@ second</t></si>
         assert_eq!(batches.len(), 1);
         assert_eq!(batches[0].sql, "INSERT INTO \"SQLUSER\".\"items\" (\"id\") VALUES\n(1)");
         assert_eq!(batches[0].row_count, 1);
+    }
+
+    #[test]
+    fn import_defaults_follow_target_database_and_native_mysql_profile() {
+        for profile in [None, Some(""), Some("mysql"), Some(" MariaDB "), Some("oceanbase")] {
+            assert_eq!(default_import_batch_size(&DatabaseType::Mysql, profile), 10_000);
+        }
+        for profile in ["tidb", "doris", "starrocks", "custom_mysql"] {
+            assert_eq!(default_import_batch_size(&DatabaseType::Mysql, Some(profile)), 500);
+        }
+        assert_eq!(default_import_batch_size(&DatabaseType::Postgres, None), 5_000);
+        assert_eq!(default_import_batch_size(&DatabaseType::SapHana, None), 10_000);
+        assert_eq!(default_import_batch_size(&DatabaseType::Sqlite, None), 500);
+        assert_eq!(default_import_batch_size(&DatabaseType::OceanbaseOracle, Some("oceanbase")), 500);
+        assert_eq!(default_import_batch_size(&DatabaseType::Jdbc, Some("mysql")), 500);
+        assert_eq!(effective_import_batch_size(&DatabaseType::Mysql, 500), 500);
     }
 
     #[test]

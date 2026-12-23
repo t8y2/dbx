@@ -158,7 +158,7 @@ const loadingExistingTables = ref(false);
 const loadingTarget = ref(false);
 const loadingPreview = ref(false);
 const importMode = ref<api.TableImportMode>("append");
-const batchSize = ref(500);
+const batchSizeOverride = ref<number | string>();
 const running = ref(false);
 const cancelling = ref(false);
 const importId = ref("");
@@ -230,6 +230,14 @@ const wizardSteps: Array<{ value: TableImportWizardStep; labelKey: string }> = [
 
 const selectedConnection = computed(() => (props.prefillConnectionId ? store.getConfig(props.prefillConnectionId) : undefined));
 const structureDatabaseType = computed(() => tableStructureDatabaseTypeForConnection(selectedConnection.value));
+const defaultImportBatchSize = computed(() => {
+  const connection = selectedConnection.value;
+  if (connection?.db_type === "saphana") return 10_000;
+  if (connection?.db_type === "postgres") return 5_000;
+  const profile = connection?.driver_profile?.trim().toLowerCase() ?? "";
+  return connection?.db_type === "mysql" && ["", "mysql", "mariadb", "oceanbase"].includes(profile) ? 10_000 : 500;
+});
+const importBatchSize = computed(() => Math.max(1, Number(batchSizeOverride.value) || defaultImportBatchSize.value));
 const supportsDuckDbParquetImport = computed(() => structureDatabaseType.value === "duckdb");
 const availableFormatOptions = computed(() => formatOptions.filter((format) => format.value !== "parquet" || supportsDuckDbParquetImport.value));
 // A Navicat `.nb3` archive restores a whole database, so it is only offered from the
@@ -616,7 +624,7 @@ function resetState() {
   generatedColumns.value = [];
   columnDataTypes.value = {};
   importMode.value = "append";
-  batchSize.value = 500;
+  batchSizeOverride.value = undefined;
   loadingPreview.value = false;
   loadingExistingTables.value = false;
   loadingTarget.value = false;
@@ -1810,7 +1818,7 @@ async function startImport() {
         mappings: mappedColumns.value,
         mode: targetMode.value === "create" ? "append" : importMode.value,
         createTable: targetMode.value === "create",
-        batchSize: Math.max(1, Number(batchSize.value) || 500),
+        batchSize: importBatchSize.value,
         conflictPolicy: conflictPolicy.value,
         skipDuplicateRows: conflictPolicy.value === "skip",
         continueOnError: continueOnError.value,
@@ -1925,7 +1933,7 @@ async function startBatchImport() {
           mappings,
           mode: "append",
           createTable: true,
-          batchSize: Math.max(1, Number(batchSize.value) || 500),
+          batchSize: importBatchSize.value,
           conflictPolicy: conflictPolicy.value,
           skipDuplicateRows: conflictPolicy.value === "skip",
           continueOnError: continueOnError.value,
@@ -2885,7 +2893,7 @@ watch(rawProgressPercent, (percent) => {
             </div>
             <div class="space-y-1.5">
               <Label class="text-xs">{{ t("transfer.batchSize") }}</Label>
-              <Input v-model.number="batchSize" type="number" min="1" class="h-8 text-xs" />
+              <Input :model-value="batchSizeOverride ?? defaultImportBatchSize" @update:model-value="batchSizeOverride = $event" type="number" min="1" class="h-8 text-xs" />
             </div>
           </div>
           <div v-if="targetMode === 'create' && createColumnSummaries.length" class="rounded-md border">

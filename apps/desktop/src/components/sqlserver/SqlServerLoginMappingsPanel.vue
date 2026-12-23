@@ -48,30 +48,30 @@ onBeforeUnmount(() => {
     <p v-if="result?.limited" role="status" class="text-xs text-muted-foreground">{{ t("sqlServerSecurity.notices.limited") }}</p>
     <div class="max-h-52 overflow-auto rounded-md border">
       <table class="w-full text-left text-xs" data-table="mappings">
-        <thead class="sticky top-0 bg-muted">
+        <thead class="sticky top-0 bg-muted text-muted-foreground">
           <tr>
-            <th class="whitespace-nowrap px-2 py-1.5 text-center font-medium">{{ t("sqlServerSecurity.mappings.mapped") }}</th>
-            <th class="whitespace-nowrap px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.mappings.database") }}</th>
-            <th class="whitespace-nowrap px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.create.objects.user") }}</th>
-            <th class="whitespace-nowrap px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.properties.default_schema") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 text-center font-medium">{{ t("sqlServerSecurity.mappings.mapped") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 font-medium">{{ t("sqlServerSecurity.mappings.database") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 font-medium">{{ t("sqlServerSecurity.create.objects.user") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 font-medium">{{ t("sqlServerSecurity.properties.default_schema") }}</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="item in visible" :key="item.database" class="cursor-pointer border-t hover:bg-accent" :class="{ 'bg-accent text-accent-foreground': item === selected }" :data-status="item.status" @click="selectedDatabase = item.database">
-            <td class="px-2 py-1.5"><Check v-if="item.status === 'mapped'" class="mx-auto h-3.5 w-3.5" role="img" :aria-label="t('sqlServerSecurity.yes')" /></td>
-            <td class="break-all px-2 py-1.5">
+          <tr v-for="item in visible" :key="item.database" class="cursor-pointer border-t hover:bg-muted/50" :class="{ 'bg-primary/10 text-primary hover:bg-primary/10': item === selected }" :data-status="item.status" @click="selectedDatabase = item.database">
+            <td class="px-3 py-2"><Check v-if="item.status === 'mapped'" class="mx-auto h-3.5 w-3.5" role="img" :aria-label="t('sqlServerSecurity.yes')" /></td>
+            <td class="break-all px-3 py-2">
               <button type="button" class="text-left" :aria-pressed="item === selected">{{ item.database }}</button>
             </td>
             <template v-if="item.status === 'mapped' || item.status === 'unmapped'">
-              <td class="break-all px-2 py-1.5">{{ item.user }}</td>
-              <td class="break-all px-2 py-1.5">{{ item.default_schema }}</td>
+              <td class="break-all px-3 py-2">{{ item.user }}</td>
+              <td class="break-all px-3 py-2">{{ item.default_schema }}</td>
             </template>
-            <td v-else colspan="2" class="break-words px-2 py-1.5 text-muted-foreground">
+            <td v-else colspan="2" class="break-words px-3 py-2 text-muted-foreground">
               {{ t(`sqlServerSecurity.mappings.status.${item.status}`) }}<template v-if="item.error">: {{ item.error }}</template>
             </td>
           </tr>
           <tr v-if="!visible.length">
-            <td colspan="4" class="border-t px-2 py-1.5 text-muted-foreground">{{ t("sqlServerSecurity.create.noNames") }}</td>
+            <td colspan="4" class="border-t px-3 py-2 text-muted-foreground">{{ t("sqlServerSecurity.create.noNames") }}</td>
           </tr>
         </tbody>
       </table>

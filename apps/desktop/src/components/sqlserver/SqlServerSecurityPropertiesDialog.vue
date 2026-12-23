@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { Key, ShieldCheck, UsersRound } from "@lucide/vue";
 import SqlServerCreateDialog from "./SqlServerCreateDialog.vue";
-import SqlServerFormRow from "./SqlServerFormRow.vue";
 import SqlServerLoginMappingsPanel from "./SqlServerLoginMappingsPanel.vue";
 import SqlServerNameList from "./SqlServerNameList.vue";
+import SqlServerPropertyList, { type SqlServerProperty } from "./SqlServerPropertyList.vue";
 import SqlServerSecurablesPanel from "./SqlServerSecurablesPanel.vue";
 import { getSqlServerSecurityDetail } from "@/lib/backend/api";
 import { sqlServerSecurityGeneralProperties, sqlServerSecurityObjectOfKind, sqlServerSecurityPropertiesPages, sqlServerSecurityPropertiesScript, type SqlServerSecurityPropertiesPage } from "@/lib/sqlserver/sqlServerSecurityProperties";
@@ -27,9 +28,20 @@ const kind = computed(() => props.node.sqlServerSecurityKind);
 const pageIds = computed(() => (kind.value ? sqlServerSecurityPropertiesPages(kind.value) : []));
 const pages = computed(() => pageIds.value.map((id) => ({ id, label: pageLabel(id) })));
 const title = computed(() => (kind.value ? t("sqlServerSecurity.propertiesTitle", { type: t(`sqlServerSecurity.create.objects.${sqlServerSecurityObjectOfKind(kind.value)}`), name: props.node.label }) : props.node.label));
+const icon = computed(() => (kind.value === "logins" || kind.value === "users" ? UsersRound : kind.value === "credentials" ? Key : ShieldCheck));
 const canScript = computed(() => !!detail.value && (!pageIds.value.includes("securables") || permissions.value !== undefined));
-const general = computed(() => (detail.value ? sqlServerSecurityGeneralProperties(detail.value) : []));
 const nameLabel = computed(() => t(kind.value === "logins" ? "sqlServerSecurity.properties.login" : kind.value === "users" ? "sqlServerSecurity.create.userName" : "sqlServerSecurity.create.name"));
+const general = computed<SqlServerProperty[]>(() => {
+  if (!detail.value) return [];
+  const properties = sqlServerSecurityGeneralProperties(detail.value).map(({ key, value }) => ({ key, label: t(`sqlServerSecurity.properties.${key}`), value: displayValue(value) }));
+  return [{ key: "name", label: nameLabel.value, value: detail.value.name }, ...properties];
+});
+const status = computed<SqlServerProperty[]>(() => {
+  const denied = flag("connect_denied");
+  const login = { key: "disabled", label: t("sqlServerSecurity.properties.login"), value: t(flag("disabled") ? "sqlServerSecurity.properties.disabled" : "sqlServerSecurity.create.enabled") };
+  if (denied === undefined) return [login];
+  return [{ key: "connect_denied", label: t("sqlServerSecurity.properties.connect_denied"), value: t(denied ? "sqlServerSecurity.securables.deny" : "sqlServerSecurity.securables.grant") }, login];
+});
 // Everyone belongs to public, but the catalog lists no member rows for it.
 const membersEmptyText = computed(() => (detail.value?.name === "public" ? t("sqlServerSecurity.publicMembers") : undefined));
 
@@ -88,16 +100,9 @@ defineExpose({ show });
 </script>
 
 <template>
-  <SqlServerCreateDialog :open="open" :title="title" :pages="pages" :can-submit="canScript" :loading="loading" :error="error" read-only @update:open="updateOpen" @script="openScript">
+  <SqlServerCreateDialog :open="open" :title="title" :icon="icon" :icon-class="kind === 'credentials' ? 'text-amber-500' : 'text-teal-500'" :pages="pages" :can-submit="canScript" :loading="loading" :error="error" read-only @update:open="updateOpen" @script="openScript">
     <template #general>
-      <template v-if="detail">
-        <SqlServerFormRow :label="nameLabel" top>
-          <p class="min-h-8 break-all py-1.5 text-sm leading-5" data-property="name">{{ detail.name }}</p>
-        </SqlServerFormRow>
-        <SqlServerFormRow v-for="property in general" :key="property.key" :label="t(`sqlServerSecurity.properties.${property.key}`)" top>
-          <p class="min-h-8 break-words py-1.5 text-sm leading-5" :data-property="property.key">{{ displayValue(property.value) }}</p>
-        </SqlServerFormRow>
-      </template>
+      <SqlServerPropertyList v-if="detail" :items="general" />
     </template>
 
     <template #ownedSchemas>
@@ -122,14 +127,7 @@ defineExpose({ show });
     </template>
 
     <template #status>
-      <template v-if="detail">
-        <SqlServerFormRow v-if="flag('connect_denied') !== undefined" :label="t('sqlServerSecurity.properties.connect_denied')" top>
-          <p class="min-h-8 py-1.5 text-sm leading-5" data-property="connect_denied">{{ t(flag("connect_denied") ? "sqlServerSecurity.securables.deny" : "sqlServerSecurity.securables.grant") }}</p>
-        </SqlServerFormRow>
-        <SqlServerFormRow :label="t('sqlServerSecurity.properties.login')" top>
-          <p class="min-h-8 py-1.5 text-sm leading-5" data-property="disabled">{{ t(flag("disabled") ? "sqlServerSecurity.properties.disabled" : "sqlServerSecurity.create.enabled") }}</p>
-        </SqlServerFormRow>
-      </template>
+      <SqlServerPropertyList v-if="detail" :items="status" />
     </template>
   </SqlServerCreateDialog>
 </template>

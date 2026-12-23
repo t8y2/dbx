@@ -150,12 +150,7 @@ onBeforeUnmount(() => {
 
 defineExpose({ show });
 
-const selectText = computed(() => ({
-  searchPlaceholder: t("sqlServerSecurity.create.filter"),
-  emptyText: t("sqlServerSecurity.create.noNames"),
-  allowCustom: true,
-  triggerClass: "h-8 w-full justify-between font-normal",
-}));
+const selectText = computed(() => ({ searchPlaceholder: t("sqlServerSecurity.create.filter"), emptyText: t("sqlServerSecurity.create.noNames"), allowCustom: true, triggerClass: "h-8 w-full justify-between text-xs font-normal", itemClass: "text-xs" }));
 </script>
 
 <template>

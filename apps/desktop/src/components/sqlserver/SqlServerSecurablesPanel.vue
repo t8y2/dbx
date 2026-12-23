@@ -94,23 +94,23 @@ onBeforeUnmount(() => {
 
     <div class="max-h-44 overflow-auto rounded-md border">
       <table class="w-full text-left text-xs" data-table="securables">
-        <thead class="sticky top-0 bg-muted">
+        <thead class="sticky top-0 bg-muted text-muted-foreground">
           <tr>
-            <th class="whitespace-nowrap px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.create.objects.schema") }}</th>
-            <th class="whitespace-nowrap px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.create.name") }}</th>
-            <th class="whitespace-nowrap px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.properties.type") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 font-medium">{{ t("sqlServerSecurity.create.objects.schema") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 font-medium">{{ t("sqlServerSecurity.create.name") }}</th>
+            <th class="whitespace-nowrap px-3 py-2 font-medium">{{ t("sqlServerSecurity.properties.type") }}</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="item in items" :key="keyOf(item)" class="cursor-pointer border-t hover:bg-accent" :class="{ 'bg-accent text-accent-foreground': item === selected }" @click="selectedKey = keyOf(item)">
-            <td class="break-all px-2 py-1.5">{{ item.schema }}</td>
-            <td class="break-all px-2 py-1.5">
+          <tr v-for="item in items" :key="keyOf(item)" class="cursor-pointer border-t hover:bg-muted/50" :class="{ 'bg-primary/10 text-primary hover:bg-primary/10': item === selected }" @click="selectedKey = keyOf(item)">
+            <td class="break-all px-3 py-2">{{ item.schema }}</td>
+            <td class="break-all px-3 py-2">
               <button type="button" class="text-left" :aria-pressed="item === selected">{{ nameOf(item) }}</button>
             </td>
-            <td class="px-2 py-1.5">{{ typeOf(item) }}</td>
+            <td class="px-3 py-2">{{ typeOf(item) }}</td>
           </tr>
           <tr v-if="!items.length && !loading && !error && !result?.unavailable">
-            <td colspan="3" class="border-t px-2 py-1.5 text-muted-foreground">{{ t(search.trim() ? "sqlServerSecurity.create.noNames" : "sqlServerSecurity.securables.empty") }}</td>
+            <td colspan="3" class="border-t px-3 py-2 text-muted-foreground">{{ t(search.trim() ? "sqlServerSecurity.create.noNames" : "sqlServerSecurity.securables.empty") }}</td>
           </tr>
         </tbody>
       </table>
@@ -120,22 +120,22 @@ onBeforeUnmount(() => {
       <p class="break-all pt-1 font-medium">{{ t("sqlServerSecurity.securables.permissionsOf", { name: nameOf(selected) }) }}</p>
       <div class="max-h-44 overflow-auto rounded-md border">
         <table class="w-full text-left text-xs" data-table="permissions">
-          <thead class="sticky top-0 bg-muted">
+          <thead class="sticky top-0 bg-muted text-muted-foreground">
             <tr>
-              <th class="px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.securables.permission") }}</th>
-              <th v-if="showsColumns" class="px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.securables.column") }}</th>
-              <th class="px-2 py-1.5 font-medium">{{ t("sqlServerSecurity.securables.grantor") }}</th>
-              <th v-for="key in ['grant', 'withGrant', 'deny']" :key="key" class="px-2 py-1.5 text-center font-medium">{{ t(`sqlServerSecurity.securables.${key}`) }}</th>
+              <th class="px-3 py-2 font-medium">{{ t("sqlServerSecurity.securables.permission") }}</th>
+              <th v-if="showsColumns" class="px-3 py-2 font-medium">{{ t("sqlServerSecurity.securables.column") }}</th>
+              <th class="px-3 py-2 font-medium">{{ t("sqlServerSecurity.securables.grantor") }}</th>
+              <th v-for="key in ['grant', 'withGrant', 'deny']" :key="key" class="px-3 py-2 text-center font-medium">{{ t(`sqlServerSecurity.securables.${key}`) }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(permission, index) in selected.permissions" :key="index" class="border-t">
-              <td class="px-2 py-1.5" :title="permission.permission">{{ sqlServerPermissionLabel(permission.permission, locale) }}</td>
-              <td v-if="showsColumns" class="break-all px-2 py-1.5">{{ permission.column }}</td>
-              <td class="break-all px-2 py-1.5">{{ permission.grantor }}</td>
-              <td v-if="permission.state === 'revoke'" colspan="3" class="px-2 py-1.5 text-center text-muted-foreground">{{ t("sqlServerSecurity.securables.revoked") }}</td>
+              <td class="px-3 py-2" :title="permission.permission">{{ sqlServerPermissionLabel(permission.permission, locale) }}</td>
+              <td v-if="showsColumns" class="break-all px-3 py-2">{{ permission.column }}</td>
+              <td class="break-all px-3 py-2">{{ permission.grantor }}</td>
+              <td v-if="permission.state === 'revoke'" colspan="3" class="px-3 py-2 text-center text-muted-foreground">{{ t("sqlServerSecurity.securables.revoked") }}</td>
               <template v-else>
-                <td v-for="state in states(permission)" :key="state.key" class="px-2 py-1.5 text-center" :data-state="state.key" :data-set="state.set">
+                <td v-for="state in states(permission)" :key="state.key" class="px-3 py-2 text-center" :data-state="state.key" :data-set="state.set">
                   <Check v-if="state.set" class="mx-auto h-3.5 w-3.5" role="img" :aria-label="t('sqlServerSecurity.yes')" />
                 </td>
               </template>

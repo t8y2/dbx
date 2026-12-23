@@ -294,11 +294,11 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "datafile":
       return { icon: FileCode, colorClass: "text-slate-500" };
     case "sqlserver-security":
-      return { icon: ShieldCheck, colorClass: "text-primary" };
+      return { icon: ShieldCheck, colorClass: "text-teal-500" };
     case "sqlserver-security-group":
-      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-primary" };
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-teal-500" };
     case "sqlserver-security-item":
-      return { icon: node.sqlServerSecurityKind === "users" || node.sqlServerSecurityKind === "logins" ? UsersRound : node.sqlServerSecurityKind === "credentials" ? Key : ShieldCheck, colorClass: "text-muted-foreground" };
+      return { icon: node.sqlServerSecurityKind === "users" || node.sqlServerSecurityKind === "logins" ? UsersRound : node.sqlServerSecurityKind === "credentials" ? Key : ShieldCheck, colorClass: node.sqlServerSecurityKind === "credentials" ? "text-amber-500" : "text-teal-400" };
     case "sqlserver-security-notice":
       return { icon: Info, colorClass: "text-muted-foreground" };
     case "linked-server-root":

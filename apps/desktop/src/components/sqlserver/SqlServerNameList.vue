@@ -7,15 +7,17 @@ const props = defineProps<{ names: string[]; label: string; emptyText?: string; 
 
 const { t } = useI18n();
 const filter = ref("");
+/** A handful of names needs no search. */
+const searchable = computed(() => !props.compact && props.names.length > 8);
 const visible = computed(() => props.names.filter((name) => name.toLowerCase().includes(filter.value.trim().toLowerCase())));
 </script>
 
 <template>
   <div class="space-y-2">
-    <Input v-if="!compact && names.length" v-model="filter" class="w-full" :placeholder="t('sqlServerSecurity.search')" :aria-label="t('sqlServerSecurity.search')" />
-    <ul class="overflow-y-auto rounded-md border p-1 text-sm" :class="compact ? 'max-h-32' : 'max-h-[23rem]'" :aria-label="label">
-      <li v-for="name in visible" :key="name" class="truncate px-2 py-1" :title="name">{{ name }}</li>
-      <li v-if="!visible.length" class="px-2 py-1 text-muted-foreground">{{ names.length ? t("sqlServerSecurity.create.noNames") : (emptyText ?? t("sqlServerSecurity.none")) }}</li>
+    <Input v-if="searchable" v-model="filter" class="w-full" :placeholder="t('sqlServerSecurity.search')" :aria-label="t('sqlServerSecurity.search')" />
+    <ul class="overflow-y-auto rounded-md border text-xs" :class="compact ? 'max-h-32' : 'max-h-[20rem]'" :aria-label="label">
+      <li v-for="name in visible" :key="name" class="truncate border-b px-3 py-2 last:border-b-0" :title="name">{{ name }}</li>
+      <li v-if="!visible.length" class="px-3 py-2 text-muted-foreground">{{ names.length ? t("sqlServerSecurity.create.noNames") : (emptyText ?? t("sqlServerSecurity.none")) }}</li>
     </ul>
   </div>
 </template>

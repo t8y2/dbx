@@ -35,6 +35,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import * as api from "@/lib/backend/api";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import type { TransferColumnNameCase, TransferContent, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/api";
 import { crossFamilyTransferableKinds, isSameTransferFamily, isTransferPairSupported, transferObjectFamily, transferObjectKindsForDatabase, transferSchemasForDatabase } from "@/lib/database/transferObjectKinds";
 import ObjectSelectionTree from "@/components/transfer/ObjectSelectionTree.vue";
@@ -82,6 +83,10 @@ const { toast } = useToast();
 const taskStore = useTransferTaskStore();
 const productionSafetyStore = useProductionSafetyStore();
 const open = defineModel<boolean>("open", { default: false });
+
+const AUTO_CLOSE_STORAGE_KEY = "dbx-transfer-auto-close-on-start";
+const autoCloseOnStart = ref(safeLocalStorageGet(AUTO_CLOSE_STORAGE_KEY) !== "false");
+watch(autoCloseOnStart, (enabled) => safeLocalStorageSet(AUTO_CLOSE_STORAGE_KEY, String(enabled)));
 
 const props = defineProps<{
   prefillConnectionId?: string;
@@ -280,6 +285,7 @@ const targetTableNameCase = ref<TransferTableNameCase>("preserve");
 const targetColumnNameCase = ref<TransferColumnNameCase>("preserve");
 const quoteTargetColumnNames = ref(true);
 const stripNotNull = ref(false);
+const transactionPerTable = ref(false);
 const skipTargetForeignKeyChecks = ref(false);
 const batchSize = ref<number | "">("");
 const requestedBatchSize = computed(() => Math.max(0, Math.trunc(Number(batchSize.value) || 0)));
@@ -451,8 +457,13 @@ function requestedTableFilters(): Record<string, string> | undefined {
 
 const sourceTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)));
 const targetTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(targetConnectionId.value)));
+const supportsTableTransaction = computed(() => {
+  const config = store.getConfig(targetConnectionId.value);
+  return config?.db_type === "mysql" && !config.init_script?.trim() && supportsTransferTargetForeignKeyChecks(config) && targetTableStrategy.value === "append" && transferContent.value !== "structureOnly" && selectedTables.value.size > 0;
+});
+const invalidTransaction = computed(() => transactionPerTable.value && !supportsTableTransaction.value);
 const showTargetForeignKeyChecks = computed(() => {
-  return supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild" && targetTableStrategy.value !== "skipDuplicates";
+  return !transactionPerTable.value && supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild" && targetTableStrategy.value !== "skipDuplicates";
 });
 const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
 
@@ -564,6 +575,7 @@ const canStart = computed(() => {
     (sourceCatalogs.value.length <= 1 || !!sourceCatalog.value) &&
     (targetCatalogs.value.length <= 1 || !!targetCatalog.value) &&
     (selectedTables.value.size > 0 || Object.values(selectedObjects.value).some((names) => names.size > 0)) &&
+    !invalidTransaction.value &&
     (targetTableStrategy.value !== "rebuild" || !rebuildDisabledReason.value) &&
     (targetTableStrategy.value !== "skipDuplicates" || skipDuplicatesSupported.value) &&
     (transferContent.value === "structureOnly" || targetTableStrategy.value !== "upsert" || upsertSupported.value) &&
@@ -1063,6 +1075,7 @@ function resetState(cancelTaskLoad = true) {
   targetTableNameCase.value = "preserve";
   targetColumnNameCase.value = "preserve";
   quoteTargetColumnNames.value = true;
+  transactionPerTable.value = false;
   stripNotNull.value = false;
   skipTargetForeignKeyChecks.value = false;
   batchSize.value = "";
@@ -1195,6 +1208,7 @@ async function requestStartTransfer() {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
+    ...(transactionPerTable.value ? { transactionPerTable: true } : {}),
     stripNotNull: showStripNotNullOption.value && stripNotNull.value,
     ownershipPolicy: "preserve",
     batchSize: requestedBatchSize.value,
@@ -1235,10 +1249,9 @@ function needsPostgresSnapshotWarning(request: api.TransferRequest): boolean {
 }
 
 function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: boolean) {
-  isSubmitting.value = true;
   rememberTransferPackageDrafts();
   const deployment = packageDeployment.value;
-  startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
+  const task = startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
     sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
     onRemove: deployment
@@ -1259,6 +1272,11 @@ function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: bool
   // The background task now owns the same retained approvals and editable
   // results; closing this form must not release them before the server claims.
   packageDeployment.value = null;
+  if (task.status === "Error") {
+    toast(task.errorMessage || t("transfer.failed"), 5000);
+    return;
+  }
+  if (!autoCloseOnStart.value) return;
   open.value = false;
   resetState();
 }
@@ -1313,6 +1331,7 @@ function currentConfig(includePackageDrafts = true): TransferTaskConfig {
     targetTableNameCase: targetTableNameCase.value,
     targetColumnNameCase: targetColumnNameCase.value,
     quoteTargetColumnNames: quoteTargetColumnNames.value,
+    ...(transactionPerTable.value ? { transactionPerTable: true } : {}),
     stripNotNull: stripNotNullPairSupported.value && stripNotNull.value,
     batchSize: requestedBatchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" && operationTimeoutValid.value ? operationTimeoutSecs.value : undefined,
@@ -1346,7 +1365,7 @@ function configSnapshot(config: TransferTaskConfig) {
 const formHasContent = computed(() => !!sourceConnectionId.value || !!targetConnectionId.value);
 const isConfigDirty = computed(() => !!activeTaskId.value && configSnapshot(currentConfig()) !== savedConfigSnapshot.value);
 const needsDiscardConfirm = computed(() => isConfigDirty.value || (!activeTaskId.value && formHasContent.value));
-const canSaveConfig = computed(() => !restoringTaskScopes.value && !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
+const canSaveConfig = computed(() => !invalidTransaction.value && !restoringTaskScopes.value && !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
 
 // Invalidate before asynchronous callbacks can publish a preview for an old form,
 // including a task switch whose new values happen to equal the previous task.
@@ -1359,6 +1378,7 @@ watch(
   { flush: "sync" },
 );
 watch(activeTaskId, cancelPendingTransfer, { flush: "sync" });
+watch(transactionPerTable, cancelPendingTransfer, { flush: "sync" });
 watch(skipTargetForeignKeyChecks, cancelPendingTransfer, { flush: "sync" });
 watch(
   open,
@@ -1404,6 +1424,7 @@ function transferConfigFromRequest(request: api.TransferRequest): TransferTaskCo
     targetTableNameCase: request.targetTableNameCase,
     targetColumnNameCase: request.targetColumnNameCase ?? "preserve",
     quoteTargetColumnNames: request.quoteTargetColumnNames,
+    transactionPerTable: request.transactionPerTable === true,
     stripNotNull: request.stripNotNull === true,
     batchSize: request.batchSize,
     operationTimeoutSecs: request.operationTimeoutSecs,
@@ -1423,6 +1444,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   targetTableNameCase.value = config.targetTableNameCase;
   targetColumnNameCase.value = config.targetColumnNameCase ?? "preserve";
   quoteTargetColumnNames.value = config.quoteTargetColumnNames;
+  transactionPerTable.value = config.transactionPerTable === true;
   stripNotNull.value = config.stripNotNull === true;
   batchSize.value = config.batchSize || "";
   operationTimeoutMode.value = config.operationTimeoutSecs === undefined ? "inherit" : "custom";
@@ -1588,7 +1610,8 @@ const confirmationSummary = computed(() => {
   const source = formatTransferEndpointLabel(getConnectionName(request.sourceConnectionId), request.sourceDatabase, request.sourceSchema, request.sourceCatalog);
   const target = formatTransferEndpointLabel(getConnectionName(request.targetConnectionId), request.targetDatabase, request.targetSchema, request.targetCatalog);
   const count = countTransferObjects(request);
-  return t("transfer.startConfirmMessage", { source, target, count });
+  const message = t("transfer.startConfirmMessage", { source, target, count });
+  return request.transactionPerTable ? message + " " + t("transfer.transactionPerTableHint") : message;
 });
 
 const confirmationSourceSnapshotWarning = computed(() => confirmationRequest.value && needsPostgresSnapshotWarning(confirmationRequest.value));
@@ -2204,6 +2227,13 @@ watch(
               <p v-if="targetTableStrategy === 'skipDuplicates'" class="text-xs text-muted-foreground">{{ t("transfer.skipDuplicatesHint") }}</p>
               <p v-if="rebuildDisabledHint" class="text-xs text-muted-foreground">{{ rebuildDisabledHint }}</p>
               <p v-if="xuguTransferHint" class="text-xs text-amber-600">{{ xuguTransferHint }}</p>
+              <div v-if="supportsTableTransaction || transactionPerTable" class="space-y-1">
+                <div class="flex items-center gap-3">
+                  <Label for="transfer-transaction-per-table" class="text-xs">{{ t("transfer.transactionPerTable") }}</Label>
+                  <Switch id="transfer-transaction-per-table" v-model="transactionPerTable" :disabled="skipTargetForeignKeyChecks" size="sm" />
+                </div>
+                <p class="text-xs" :class="invalidTransaction ? 'text-destructive' : 'text-muted-foreground'">{{ t("transfer.transactionPerTableHint") }}</p>
+              </div>
               <div v-if="showTargetForeignKeyChecks" class="space-y-1">
                 <div class="flex items-center gap-3">
                   <Label for="transfer-skip-target-foreign-key-checks" class="text-xs">{{ t("transfer.skipTargetForeignKeyChecks") }}</Label>
@@ -2281,7 +2311,10 @@ watch(
       </div>
 
       <DialogFooter class="shrink-0">
-        <p v-if="canStart && !pendingDatabase && !isPreparingReview" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
+        <div class="mr-auto flex items-center gap-2">
+          <Switch id="transfer-auto-close-on-start" v-model="autoCloseOnStart" size="sm" />
+          <Label for="transfer-auto-close-on-start" class="cursor-pointer text-xs">{{ t("transfer.autoCloseOnStart") }}</Label>
+        </div>
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <Button variant="outline" size="sm" @click="open = false">
           {{ t("transfer.cancel") }}
@@ -2289,7 +2322,7 @@ watch(
         <Button variant="outline" size="sm" :disabled="!canSaveConfig || isSubmitting" @click="saveConfigTask">
           {{ activeTaskId ? t("transfer.saveConfig") : t("transfer.saveAsNewTask") }}
         </Button>
-        <Button size="sm" :disabled="!canStart || isSubmitting" @click="requestStartTransfer">
+        <Button size="sm" :disabled="!canStart || isSubmitting" :title="canStart && !pendingDatabase && !isSubmitting ? t('transfer.reviewBeforeStart') : undefined" @click="requestStartTransfer">
           <Loader2 v-if="isSubmitting" class="w-3.5 h-3.5 mr-1.5 animate-spin" />
           <ArrowRightLeft v-else class="w-3.5 h-3.5 mr-1.5" />
           {{ t("transfer.start") }}

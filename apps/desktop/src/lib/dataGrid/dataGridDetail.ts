@@ -3,6 +3,7 @@ import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
 import { clipboardCellValue, displayCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
 import { CELL_DETAIL_JSON_FORMAT_MAX_LENGTH, formatJsonText, looksLikeJsonContainerText } from "@/lib/dataGrid/cellDetailPresentation";
 import { isJsonTreeContainer } from "@/lib/common/jsonTree";
+import { isDecodedPostgresArray } from "@/lib/dataGrid/dataGridCellCoercion";
 import { cqlLiteralToJsonText } from "@/lib/dataGrid/cqlLiteralJson";
 import { mongoDocumentGridJson, mongoExtendedJsonValueType } from "@/lib/mongo/mongoDocumentValues";
 import type { DatabaseType } from "@/types/database";
@@ -113,10 +114,17 @@ export function buildDataGridCellDetail(options: BuildDataGridCellDetailOptions)
   const rawValue = options.rawValue?.(value, options.columnIndex) ?? displayCellValue(value);
   const isNull = options.isNullValue?.(value) ?? value === null;
   const displayValue = options.displayValue(value, options.columnIndex);
-  const formattedJson = options.pendingDecodePlaceholder === undefined && typeof value === "string" ? detailFormattedJson(value, options.databaseType) : "";
   const rawValuePreview = options.pendingDecodePlaceholder ?? previewText(rawValue);
   const displayValuePreview = options.pendingDecodePlaceholder ?? previewText(displayValue);
   const type = detailColumnType(options.typeByColumn, options.resultColumnTypes, column, options.columnIndex);
+  let formattedJson = "";
+  if (options.pendingDecodePlaceholder === undefined) {
+    if (typeof value === "string") {
+      formattedJson = detailFormattedJson(value, options.databaseType);
+    } else if (!options.isValuePreviewTruncated && rawValue.length <= CELL_DETAIL_JSON_FORMAT_MAX_LENGTH && isDecodedPostgresArray(value, options.databaseType, type)) {
+      formattedJson = JSON.stringify(value, null, 2);
+    }
+  }
 
   return {
     rowNumber: options.rowIndex + 1,

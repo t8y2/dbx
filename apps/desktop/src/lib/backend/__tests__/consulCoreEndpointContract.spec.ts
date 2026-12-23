@@ -138,14 +138,16 @@ describe("Consul Core endpoint contract", () => {
     expect(new Set(identities).size).toBe(identities.length);
   });
 
-  it.each(contracts)("$domain $method $path uses $scope scope", ({ file, method, path, needle, methodNeedle, scopeNeedle, scope }) => {
-    const code = source(file);
-    const evidence = needle ?? path;
-    expect(code, `${file} path evidence for ${path}`).toContain(evidence);
-    expect(code, `${file} method evidence for ${method} ${path}`).toContain(methodNeedle ?? `Method::${method}`);
-    if (scopeNeedle) expect(code, `${file} scope delegation for ${path}`).toContain(scopeNeedle);
-    else if (scope === "read") expect(code).toMatch(/append_scope\(&mut url, true\)|request_json\([\s\S]*?true|send_json\([\s\S]*?true|read_list\(/);
-    else if (scope === "write") expect(code).toMatch(/append_scope\(&mut url, false\)|request_json\([\s\S]*?false|send_json\([\s\S]*?false|ensure_writable/);
+  it("$domain $method $path uses $scope scope", () => {
+    for (const { file, method, path, needle, methodNeedle, scopeNeedle, scope } of contracts) {
+      const code = source(file);
+      const evidence = needle ?? path;
+      expect(code, `${file} path evidence for ${path}`).toContain(evidence);
+      expect(code, `${file} method evidence for ${method} ${path}`).toContain(methodNeedle ?? `Method::${method}`);
+      if (scopeNeedle) expect(code, `${file} scope delegation for ${path}`).toContain(scopeNeedle);
+      else if (scope === "read") expect(code).toMatch(/append_scope\(&mut url, true\)|request_json\([\s\S]*?true|send_json\([\s\S]*?true|read_list\(/);
+      else if (scope === "write") expect(code).toMatch(/append_scope\(&mut url, false\)|request_json\([\s\S]*?false|send_json\([\s\S]*?false|ensure_writable/);
+    }
   });
 
   it("centralizes scoped requests and ACL token headers", () => {
@@ -177,16 +179,18 @@ describe("Consul Core endpoint contract", () => {
     expect(operator).toMatch(/matches!\(kind, ConsulOperatorReadKind::Audit\)[\s\S]*?request_json\(\s*Method::POST/);
   });
 
-  it.each(Object.entries(methodScopeSnapshot))("keeps %s method/scope call counts stable", (file, expected) => {
-    const code = source(file).split("#[cfg(test)]")[0];
-    const count = (pattern: RegExp) => code.match(pattern)?.length ?? 0;
-    expect([
-      count(/Method::GET/g),
-      count(/Method::PUT/g),
-      count(/Method::POST/g),
-      count(/Method::DELETE/g),
-      count(/(?:request_json|send_json)\([^;]*?true/g) + count(/append_scope\(&mut url, true/g) + count(/read_list\(/g),
-      count(/(?:request_json|send_json)\([^;]*?false/g) + count(/append_scope\(&mut url, false/g) + count(/request_json_unscoped\(/g),
-    ]).toEqual(expected);
+  it("keeps %s method/scope call counts stable", () => {
+    for (const [file, expected] of Object.entries(methodScopeSnapshot)) {
+      const code = source(file).split("#[cfg(test)]")[0];
+      const count = (pattern: RegExp) => code.match(pattern)?.length ?? 0;
+      expect([
+        count(/Method::GET/g),
+        count(/Method::PUT/g),
+        count(/Method::POST/g),
+        count(/Method::DELETE/g),
+        count(/(?:request_json|send_json)\([^;]*?true/g) + count(/append_scope\(&mut url, true/g) + count(/read_list\(/g),
+        count(/(?:request_json|send_json)\([^;]*?false/g) + count(/append_scope\(&mut url, false/g) + count(/request_json_unscoped\(/g),
+      ]).toEqual(expected);
+    }
   });
 });

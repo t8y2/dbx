@@ -12,6 +12,7 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -142,6 +143,65 @@ class Gbase8cAgentMetadataTest {
         );
 
         Assertions.assertEquals("SET search_path TO \"dbx_smoke\"", agent.setSchemaSQL("dbx_smoke"));
+    }
+
+    @Test
+    void getTableDdlEmitsTableAndColumnCommentsWithEscaping() {
+        DatabaseMetaData meta = proxy(DatabaseMetaData.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getColumns" -> rows(
+                new String[] {"COLUMN_NAME", "TYPE_NAME", "NULLABLE", "COLUMN_DEF", "REMARKS", "COLUMN_SIZE", "DECIMAL_DIGITS"},
+                new Object[][] {
+                    {"id", "int4", DatabaseMetaData.columnNoNulls, null, "owner's 主键", 10, 0},
+                    {"name\"col", "varchar", DatabaseMetaData.columnNullable, null, "客户名称\n第二行", 50, null},
+                    {"blank_note", "text", DatabaseMetaData.columnNullable, null, "   ", null, null}
+                }
+            );
+            case "getPrimaryKeys" -> rows(new String[] {"COLUMN_NAME"}, new Object[][] {{"id"}});
+            case "getIndexInfo", "getImportedKeys" -> emptyRows();
+            case "getTableTypes" -> rows(new String[] {"TABLE_TYPE"}, toRows(VENDOR_TABLE_TYPES));
+            case "getTables" -> rows(
+                new String[] {"TABLE_NAME", "TABLE_TYPE", "REMARKS"},
+                new Object[][] {{"orders", "TABLE", "table's 订单表"}}
+            );
+            default -> defaultValue(method.getReturnType());
+        });
+        Gbase8cAgent agent = new Gbase8cAgent();
+        TestSupport.setPrivateConnection(agent, connection(new ArrayList<>(), meta, emptyRows(), "dbx_pg", "public"));
+
+        String ddl = agent.getTableDdl("public", "orders");
+
+        Assertions.assertEquals(
+            "CREATE TABLE \"public\".\"orders\" (\n"
+                + "  \"id\" int4 NOT NULL,\n"
+                + "  \"name\"\"col\" varchar(50),\n"
+                + "  \"blank_note\" text,\n"
+                + "  PRIMARY KEY (\"id\")\n"
+                + ");\n"
+                + "\nCOMMENT ON TABLE \"public\".\"orders\" IS 'table''s 订单表';"
+                + "\nCOMMENT ON COLUMN \"public\".\"orders\".\"id\" IS 'owner''s 主键';"
+                + "\nCOMMENT ON COLUMN \"public\".\"orders\".\"name\"\"col\" IS '客户名称\n第二行';",
+            ddl
+        );
+    }
+
+    @Test
+    void getTableDdlKeepsColumnCommentsWhenTableCommentLookupFails() {
+        DatabaseMetaData meta = proxy(DatabaseMetaData.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getColumns" -> rows(
+                new String[] {"COLUMN_NAME", "TYPE_NAME", "NULLABLE", "COLUMN_DEF", "REMARKS", "COLUMN_SIZE", "DECIMAL_DIGITS"},
+                new Object[][] {{"id", "int4", DatabaseMetaData.columnNoNulls, null, "主键", 10, 0}}
+            );
+            case "getPrimaryKeys", "getIndexInfo", "getImportedKeys" -> emptyRows();
+            case "getTables" -> throw new SQLException("permission denied for table remarks");
+            default -> defaultValue(method.getReturnType());
+        });
+        Gbase8cAgent agent = new Gbase8cAgent();
+        TestSupport.setPrivateConnection(agent, connection(new ArrayList<>(), meta, emptyRows(), "dbx_pg", "public"));
+
+        String ddl = agent.getTableDdl("public", "orders");
+
+        Assertions.assertFalse(ddl.contains("COMMENT ON TABLE"), ddl);
+        Assertions.assertTrue(ddl.contains("COMMENT ON COLUMN \"public\".\"orders\".\"id\" IS '主键';"), ddl);
     }
 
     @Test
@@ -324,6 +384,12 @@ class Gbase8cAgentMetadataTest {
                 case "getString": {
                     Object cell = cell(data[index[0]], columns, args[0]);
                     return cell == null ? null : cell.toString();
+                }
+                case "getObject":
+                    return cell(data[index[0]], columns, args[0]);
+                case "getInt": {
+                    Object cell = cell(data[index[0]], columns, args[0]);
+                    return cell instanceof Number ? ((Number) cell).intValue() : 0;
                 }
                 case "wasNull":
                     return false;

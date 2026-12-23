@@ -12,6 +12,7 @@ import { isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCap
 import { supportsConnectionScopedQueryExecution } from "@/lib/database/databaseFeatureSupport";
 import { supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import * as api from "@/lib/backend/api";
+import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { supportsConnectionLevelSqlExecution } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import { classifySqlActivityKind } from "@/lib/history/historyActivityKind";
@@ -196,6 +197,34 @@ function resultExecutionTimeMs(tab: Pick<QueryTab, "result" | "results">, fallba
   const results = tab.results?.length ? tab.results : tab.result ? [tab.result] : [];
   if (!results.length || results.some((result) => !Number.isFinite(result.execution_time_ms) || result.execution_time_ms < 0)) return fallbackMs;
   return results.reduce((total, result) => total + result.execution_time_ms, 0);
+}
+
+const SLOW_QUERY_MS = 10_000;
+
+// Only a generic, localized status may appear outside the window. Query text,
+// tab titles and connection details can all contain sensitive information.
+async function requestQueryAttention(message: string) {
+  if (isTauriRuntime()) {
+    try {
+      const { getCurrentWindow, UserAttentionType } = await import("@tauri-apps/api/window");
+      if (!document.hasFocus()) await getCurrentWindow().requestUserAttention(UserAttentionType.Informational);
+    } catch {
+      // The in-app message remains available if the desktop shell declines.
+    }
+    return;
+  }
+
+  const title = document.title;
+  const reminder = `${message} · DBX`;
+  if (title === reminder) return;
+  document.title = reminder;
+  window.addEventListener(
+    "focus",
+    () => {
+      if (document.title === reminder) document.title = title;
+    },
+    { once: true },
+  );
 }
 
 export function useSqlExecution(deps: {
@@ -780,12 +809,18 @@ export function useSqlExecution(deps: {
     const elapsed = Date.now() - start;
     const failure = firstQueryExecutionError(currentTab);
     const success = !failure;
+    const executionTimeMs = resultExecutionTimeMs(currentTab, elapsed);
+    if (settingsStore.editorSettings.notifySlowQueryCompletion && success && producedResult && currentTab.mode === "query" && executionTimeMs >= SLOW_QUERY_MS && !document.hasFocus()) {
+      const message = t("grid.querySuccess");
+      toast(message, { persistent: true });
+      void requestQueryAttention(message);
+    }
     historyStore.add({
       connection_id: currentTab.connectionId,
       connection_name: connName,
       database: currentTab.database,
       sql,
-      execution_time_ms: resultExecutionTimeMs(currentTab, elapsed),
+      execution_time_ms: executionTimeMs,
       success,
       error: failure ? (failure.error ? translateBackendError(t, failure.error, failure.rows?.[0]?.[0]) : String(failure.rows?.[0]?.[0] ?? "")) : undefined,
       activity_kind: classifySqlActivityKind(sql),

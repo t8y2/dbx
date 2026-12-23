@@ -129,6 +129,7 @@ function normalizeTask(raw: unknown): TransferTask | null {
       targetTableNameCase: config.targetTableNameCase ?? "preserve",
       targetColumnNameCase: config.targetColumnNameCase ?? "preserve",
       quoteTargetColumnNames: config.quoteTargetColumnNames ?? true,
+      ...(config.transactionPerTable === true ? { transactionPerTable: true } : {}),
       stripNotNull: config.stripNotNull === true,
       batchSize: typeof config.batchSize === "number" && Number.isSafeInteger(config.batchSize) && config.batchSize >= 0 ? config.batchSize : 1000,
       operationTimeoutSecs: normalizeTransferOperationTimeoutSecs(config.operationTimeoutSecs),

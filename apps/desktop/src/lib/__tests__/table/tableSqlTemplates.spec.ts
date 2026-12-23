@@ -15,6 +15,19 @@ describe("buildTableSelectTemplate", () => {
     ).toBe("SELECT *\nFROM public.dbx_smoke;");
   });
 
+  it("unquotes uppercase names in Kingbase Oracle compatibility mode when identifier quoting is off (#17260)", () => {
+    const base = {
+      databaseType: "kingbase" as const,
+      tableName: "T_USER",
+      columns: [{ name: "ID" }, { name: "T_NAME" }, { name: "t_lower" }],
+      quoteIdentifiers: false,
+    };
+    expect(buildTableSelectTemplate(base)).toBe('SELECT "ID", "T_NAME", t_lower\nFROM "T_USER";');
+    expect(buildTableSelectTemplate({ ...base, quoteFoldingDatabaseType: "oracle" })).toBe('SELECT ID, T_NAME, "t_lower"\nFROM T_USER;');
+    // PostgreSQL folding keeps quotes on names that would change case.
+    expect(buildTableSelectTemplate({ ...base, quoteFoldingDatabaseType: "postgres" })).toBe('SELECT "ID", "T_NAME", t_lower\nFROM "T_USER";');
+  });
+
   it("honors lower keywordCase for a new-query table reference (#12933)", () => {
     expect(
       buildTableSelectTemplate({
@@ -176,6 +189,11 @@ describe("buildTableInsertTemplate rowCount", () => {
     const columns = [column({ name: "ts", data_type: "timestamp" }), column({ name: "current", data_type: "float" }), column({ name: "location", data_type: "varchar", comment: "TAG" })];
     const sql = buildTableInsertTemplate({ databaseType: "tdengine", tableName: "meters", columns, tableType: "STABLE", rowCount: 2 });
     expect(sql).toBe(["INSERT INTO /* child_table_name */ USING meters", "TAGS ('location_value')", "VALUES (NOW, 1);", "", "INSERT INTO /* child_table_name */ USING meters", "TAGS ('location_value')", "VALUES (NOW, 2);"].join("\n"));
+  });
+
+  it("qualifies both the child placeholder and the stable without stripping backticks", () => {
+    const sql = buildTableInsertTemplate({ databaseType: "tdengine", database: "a`b", tableName: "meter`s", tableType: "STABLE", includeDatabaseName: false });
+    expect(sql).toContain("INSERT INTO `a``b`./* child_table_name */ USING `a``b`.`meter``s`");
   });
 
   it("clamps oversized rowCount to the max", () => {

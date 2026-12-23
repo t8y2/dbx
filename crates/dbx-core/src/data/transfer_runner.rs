@@ -531,6 +531,9 @@ where
         };
 
         for (i, table) in sorted_tables.iter().enumerate() {
+            // A table may finish, fail or be cancelled before its first batch.
+            last_rows_transferred = 0;
+            last_total_rows = None;
             if super::transfer::is_cancelled(&transfer_id).await {
                 emit_terminal_progress(
                     &app,
@@ -581,9 +584,12 @@ where
                 |progress| {
                     last_rows_transferred = progress.rows_transferred;
                     last_total_rows = progress.total_rows;
-                    moved_row_count = Some(progress.rows_transferred);
-                    if let Some(journal) = history_for_progress {
-                        journal.observe_table_progress(history_item_index, progress.rows_transferred);
+                    // A batch is progress, not a durable write, until COMMIT is acknowledged.
+                    if !request.transaction_per_table {
+                        moved_row_count = Some(progress.rows_transferred);
+                        if let Some(journal) = history_for_progress {
+                            journal.observe_table_progress(history_item_index, progress.rows_transferred);
+                        }
                     }
                     emit_progress(&app, progress);
                 },
@@ -597,6 +603,8 @@ where
             .await;
             match result {
                 Ok(result) => {
+                    last_rows_transferred = result.moved_rows;
+                    last_total_rows = result.source_row_count.or(last_total_rows);
                     if let Some(journal) = history.as_ref() {
                         journal
                             .finish_table(
@@ -626,6 +634,12 @@ where
                     );
                 }
                 Err(e) => {
+                    if request.transaction_per_table {
+                        last_rows_transferred = 0;
+                        if e == "Cancelled" {
+                            moved_row_count = Some(0);
+                        }
+                    }
                     if e == "Cancelled" {
                         let (rows_transferred, total_rows) =
                             cancelled_table_counts(&source_db_type, &target_db_type, moved_row_count, source_row_count);

@@ -340,7 +340,10 @@ pub(super) async fn prepare_table_ddl(
     let mut deferred_fk_alters = Vec::new();
     let mut deferred_fk_names = Vec::new();
     if supports_deferred_mysql_foreign_keys(target_db_type) && !foreign_keys.is_empty() {
-        ddl = strip_inline_foreign_key_constraint_lines(&ddl);
+        // Reused SHOW CREATE text follows the source's literal syntax, while
+        // a locally generated definition already uses the target's dialect.
+        let ddl_dialect = if reused_source_ddl { source_db_type } else { target_db_type };
+        ddl = strip_inline_foreign_key_constraint_lines(&ddl, ddl_dialect);
         deferred_fk_names = group_foreign_keys_by_constraint_name(&foreign_keys)
             .into_iter()
             .map(|(name, _)| name.to_string())

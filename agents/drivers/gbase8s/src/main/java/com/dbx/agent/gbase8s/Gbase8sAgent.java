@@ -878,6 +878,11 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     }
 
     @Override
+    protected boolean includeColumnCommentsInTableDdl() {
+        return true;
+    }
+
+    @Override
     public String getTableDdl(String schema, String table) {
         if ("VIEW".equals(tableType(schema, table))) {
             return viewSource(schema, table);
@@ -1493,6 +1498,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             || normalized.startsWith("drop ")
             || normalized.startsWith("alter ")
             || normalized.startsWith("rename ")
-            || normalized.startsWith("truncate ");
+            || normalized.startsWith("truncate ")
+            || normalized.startsWith("comment ");
     }
 }

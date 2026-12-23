@@ -21,7 +21,7 @@ function select(next: unknown) {
       <SelectValue class="truncate">{{ options[position]?.label }}</SelectValue>
     </SelectTrigger>
     <SelectContent>
-      <SelectItem v-for="(option, index) in options" :key="option.value" :value="String(index)">{{ option.label }}</SelectItem>
+      <SelectItem v-for="(option, index) in options" :key="option.value" :value="String(index)" class="text-xs">{{ option.label }}</SelectItem>
     </SelectContent>
   </Select>
 </template>

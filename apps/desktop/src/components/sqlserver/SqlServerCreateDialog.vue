@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { FileCode, Loader2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -13,6 +13,9 @@ export interface SqlServerCreateDialogPage {
 const props = defineProps<{
   open: boolean;
   title: string;
+  icon?: Component;
+  /** The color the icon has in the tree. */
+  iconClass?: string;
   pages: SqlServerCreateDialogPage[];
   canSubmit: boolean;
   submitting?: boolean;
@@ -52,18 +55,21 @@ function submit() {
 
 <template>
   <Dialog :open="open" @update:open="updateOpen">
-    <DialogContent :class="showNavigation ? 'sm:max-w-3xl' : 'sm:max-w-xl'" @interact-outside.prevent>
+    <DialogContent class="text-xs [&_[data-slot=button]]:text-xs [&_[data-slot=input]]:text-xs [&_[data-slot=label]]:text-xs [&_[data-slot=select-trigger]]:text-xs" :class="showNavigation ? 'sm:max-w-3xl' : 'sm:max-w-xl'" @interact-outside.prevent>
       <DialogHeader>
-        <DialogTitle>{{ title }}</DialogTitle>
+        <DialogTitle class="flex min-w-0 items-center gap-2 pr-8 text-sm">
+          <component :is="icon" v-if="icon" class="h-4 w-4 shrink-0" :class="iconClass ?? 'text-primary'" />
+          <span class="truncate" :title="title">{{ title }}</span>
+        </DialogTitle>
       </DialogHeader>
-      <form class="flex max-h-[65vh] min-h-0 gap-4" :class="{ 'h-[28rem]': showNavigation }" @submit.prevent="submit">
+      <form class="flex max-h-[65vh] min-h-0 gap-4" :class="showNavigation && (readOnly ? 'h-[22rem]' : 'h-[27rem]')" @submit.prevent="submit">
         <nav v-if="showNavigation" class="w-36 shrink-0 space-y-1 overflow-y-auto border-r pr-3" :aria-label="title">
           <button
             v-for="page in pages"
             :key="page.id"
             type="button"
-            class="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
-            :class="page.id === activePage ? 'bg-accent font-medium text-accent-foreground' : 'text-muted-foreground'"
+            class="w-full rounded-md px-3 py-1.5 text-left text-xs transition-colors"
+            :class="page.id === activePage ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted hover:text-foreground'"
             :aria-current="page.id === activePage ? 'page' : undefined"
             :data-page="page.id"
             @click="activePage = page.id"
@@ -85,7 +91,7 @@ function submit() {
       <DialogFooter>
         <div class="flex min-w-0 flex-1 items-center gap-2">
           <Button type="button" variant="outline" :disabled="!canSubmit || submitting" data-action="script" @click="emit('script')">
-            <FileCode class="h-4 w-4" />
+            <FileCode class="h-3.5 w-3.5" />
             {{ t("sqlServerCreate.script") }}
           </Button>
           <span v-if="hint" class="min-w-0 truncate text-xs text-muted-foreground" :title="hint" data-hint>{{ hint }}</span>

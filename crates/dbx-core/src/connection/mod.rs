@@ -599,6 +599,8 @@ pub struct SalesforceCurrentUser {
     pub org_name: String,
 }
 
+type OpenGaussPoolQuoteCache = Arc<RwLock<HashMap<String, (Arc<()>, String)>>>;
+
 pub struct AppState {
     connections: Arc<RwLock<ConnectionPoolRegistry>>,
     task_supervisor: TaskSupervisor,
@@ -636,6 +638,10 @@ pub struct AppState {
     /// Probed Greenplum server capabilities, keyed by pool_key and cleared
     /// alongside the pool so reconnects always re-discover the target server.
     greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
+    /// Probed openGauss compatibility identifier quote (`"` or `` ` ``), bound
+    /// to each pool publication identity so transfer steps reuse one lookup per
+    /// live pool while reconnects or replacements automatically re-probe.
+    opengauss_pool_quotes: OpenGaussPoolQuoteCache,
     /// Pool keys whose tab-scoped MySQL connection holds a transaction the user
     /// opened explicitly and DBX deliberately kept open
     /// (`preserve_explicit_transaction`). Keeping it here — not on the driver
@@ -1156,6 +1162,7 @@ struct PoolRoutingControl {
     pool_activity: Arc<RwLock<HashMap<String, PoolActivity>>>,
     postgres_cancel_contexts: Arc<RwLock<HashMap<String, db::postgres::PostgresCancelContext>>>,
     greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
+    opengauss_pool_quotes: OpenGaussPoolQuoteCache,
     /// The same set as [`AppState::mysql_preserved_transactions`]. Every detach
     /// path (including `ClientSessionPoolCleanupGuard`'s `Drop`, which never
     /// reaches `AppState`) has to clear the marker together with the pool:
@@ -1327,11 +1334,13 @@ impl PoolRoutingControl {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
             let mut greenplum_caps = self.greenplum_capabilities.write().await;
+            let mut opengauss_quotes = self.opengauss_pool_quotes.write().await;
             let mut preserved = self.mysql_preserved_transactions.write().await;
             for (key, _) in &removed {
                 activity.remove(key);
                 cancel_contexts.remove(key);
                 greenplum_caps.remove(key);
+                opengauss_quotes.remove(key);
                 preserved.remove(key);
             }
         }
@@ -2043,6 +2052,44 @@ impl AppState {
         self.connections.read().await.snapshot(pool_key)
     }
 
+    pub(crate) async fn postgres_pool_with_identity(
+        &self,
+        pool_key: &str,
+    ) -> Option<(deadpool_postgres::Pool, Arc<()>)> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await?;
+        match snapshot.pool {
+            PoolKind::Postgres(pool) => Some((pool, snapshot.publication.pool_identity)),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn cached_opengauss_pool_quote(&self, pool_key: &str) -> Option<String> {
+        let snapshot = self.pool_publication_snapshot(pool_key).await?;
+        let cache = self.opengauss_pool_quotes.read().await;
+        cache
+            .get(pool_key)
+            .filter(|(identity, _)| Arc::ptr_eq(identity, &snapshot.publication.pool_identity))
+            .map(|(_, quote)| quote.clone())
+    }
+
+    pub(crate) async fn cache_opengauss_pool_quote(
+        &self,
+        pool_key: &str,
+        expected_identity: &Arc<()>,
+        quote: String,
+    ) -> bool {
+        if let Some(snapshot) = self.pool_publication_snapshot(pool_key).await {
+            if Arc::ptr_eq(&snapshot.publication.pool_identity, expected_identity) {
+                self.opengauss_pool_quotes
+                    .write()
+                    .await
+                    .insert(pool_key.to_string(), (snapshot.publication.pool_identity, quote));
+                return true;
+            }
+        }
+        false
+    }
+
     async fn connection_pool_publication_snapshots(&self) -> Vec<(String, PoolPublicationSnapshot)> {
         let connections = self.connections.read().await;
         connections
@@ -2199,6 +2246,7 @@ impl AppState {
             pool_activity: self.pool_activity.clone(),
             postgres_cancel_contexts: self.postgres_cancel_contexts.clone(),
             greenplum_capabilities: self.greenplum_capabilities.clone(),
+            opengauss_pool_quotes: self.opengauss_pool_quotes.clone(),
             mysql_preserved_transactions: self.mysql_preserved_transactions.clone(),
             task_supervisor: self.task_supervisor.clone(),
         }
@@ -2394,6 +2442,7 @@ impl AppState {
             honor_fixed_ssh_local_ports: AtomicBool::new(false),
             postgres_cancel_contexts: Arc::new(RwLock::new(HashMap::new())),
             greenplum_capabilities: Arc::new(RwLock::new(HashMap::new())),
+            opengauss_pool_quotes: Arc::new(RwLock::new(HashMap::new())),
             mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -7071,6 +7120,7 @@ impl AppState {
         self.pool_activity.write().await.remove(pool_key);
         self.postgres_cancel_contexts.write().await.remove(pool_key);
         self.greenplum_capabilities.write().await.remove(pool_key);
+        self.opengauss_pool_quotes.write().await.remove(pool_key);
         self.mysql_preserved_transactions.write().await.remove(pool_key);
         let removed = self.connections.write().await.remove(pool_key);
         if let Some(pool) = removed {

@@ -1480,5 +1480,7 @@ export function requiresDatabaseSelection(tab: QueryTab, connection: ConnectionC
   // MySQL-compatible servers decide per statement whether a default database is required.
   // Keep interactive execution connection-scoped instead of rejecting valid qualified or constant queries.
   if (supportsConnectionLevelSqlExecution(connection)) return false;
+  // TDengine does the same, and CREATE DATABASE has to run before there is anything to select.
+  if (databaseType === "tdengine") return false;
   return !supportsConnectionScopedQueryExecution(databaseType);
 }

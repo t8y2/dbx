@@ -28,7 +28,16 @@ describe("connection submit normalization", () => {
     expect(value.production_badge_scope).toBe("database");
   });
 
-  it.each([[undefined, 0], [0, 0], [1, 1], [3, 3], [10, 10], [4.8, 4], [-2, 0], [101, 100]] as const)("normalizes MySQL pool limit %s", (limit, expected) => {
+  it.each([
+    [undefined, 0],
+    [0, 0],
+    [1, 1],
+    [3, 3],
+    [10, 10],
+    [4.8, 4],
+    [-2, 0],
+    [101, 100],
+  ] as const)("normalizes MySQL pool limit %s", (limit, expected) => {
     const value = config({ db_type: "mysql", mysql_connection_limit: limit });
     normalizeConnectionTimeouts(value, 10, 30);
     expect(value.mysql_connection_limit).toBe(expected);

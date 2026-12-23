@@ -879,10 +879,8 @@ fn build_export_query_pagination_plan(
         pagination: QueryPagination { limit: limit.max(1), offset, session_id },
         use_agent_cursor,
         first_page_uses_actual_sql: true,
-        force_agent_cursor: matches!(
-            request.database_type,
-            DatabaseType::Oracle | DatabaseType::OceanbaseOracle
-        ) && use_agent_cursor,
+        force_agent_cursor: matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+            && use_agent_cursor,
         execution_hint: None,
         server_version: None,
         server_comment: None,
@@ -1429,13 +1427,8 @@ async fn export_query_result_core_inner(
             // LIMIT/OFFSET rewrite and no cursor session are needed.
             (request.sql.clone(), bound, false, true)
         } else {
-            let plan = build_export_query_pagination_plan(
-                request,
-                this_page,
-                offset,
-                session_id.clone(),
-                use_agent_cursor,
-            );
+            let plan =
+                build_export_query_pagination_plan(request, this_page, offset, session_id.clone(), use_agent_cursor);
             if let Some(error) = plan.pagination_error {
                 return Err(error);
             }
@@ -1525,6 +1518,10 @@ async fn export_query_result_core_inner(
             }
         };
 
+        // Retain rotated cursors even if cancellation or a writer error stops this page.
+        if result.session_id.is_some() {
+            *session_id = result.session_id.clone();
+        }
         if cancel_token.as_ref().is_some_and(|token| token.is_cancelled())
             || is_export_cancelled(&request.export_id).await
         {
@@ -1638,9 +1635,6 @@ async fn export_query_result_core_inner(
         rows_exported += row_count as u64;
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
 
-        if result.session_id.is_some() {
-            *session_id = result.session_id.clone();
-        }
         if use_agent_result_session && result.has_more && session_id.is_none() {
             return Err(AGENT_SESSION_MISSING_ERROR.to_string());
         }
@@ -3889,10 +3883,7 @@ mod tests {
     #[test]
     fn forced_oracle_export_cursor_preserves_one_result_session() {
         for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
-            for sql in [
-                "SELECT id, grp FROM export71 ORDER BY grp",
-                "SELECT id, grp FROM export71",
-            ] {
+            for sql in ["SELECT id, grp FROM export71 ORDER BY grp", "SELECT id, grp FROM export71"] {
                 let request = query_request(database_type, sql);
                 let first = build_export_query_pagination_plan(&request, 500, 0, None, true);
                 assert_eq!(first.sql_to_execute, sql);

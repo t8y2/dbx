@@ -15660,6 +15660,47 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn oracle_query_result_export_closes_cursor_on_first_page_writer_failure() {
+        let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
+        // XLSX opens its destination only after the first page supplies the columns.
+        let path = dir.join("missing").join("events.xlsx");
+        let mut request =
+            manual_transaction_export_request(&txn_id, &path, "SELECT val FROM APP.EVENTS ORDER BY val", 2);
+        request.format = "xlsx".into();
+        let error = crate::data::query_result_export::export_query_result_core(&state, &request, None, |_| {})
+            .await
+            .unwrap_err();
+        assert!(error.contains("Failed to create XLSX file"), "{error}");
+        assert!(state.transaction_sessions.read().await.contains_key(&txn_id));
+        assert!(!close_manual_transaction_query_session(&state, "agent-conn", &txn_id, "cursor-1").await.unwrap());
+        rollback_manual_transaction(&state, &txn_id).await.unwrap();
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn oracle_query_result_export_closes_cursor_on_cancellation() {
+        let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
+        let path = dir.join("cancel.csv");
+        let request = manual_transaction_export_request(&txn_id, &path, "SELECT val FROM APP.EVENTS", 2);
+        let token = CancellationToken::new();
+        crate::data::query_result_export::export_query_result_core(&state, &request, Some(token.clone()), |update| {
+            if update.rows_exported == 2 {
+                token.cancel();
+            }
+        })
+        .await
+        .unwrap();
+        assert!(token.is_cancelled());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("page-row-3"));
+        assert!(state.transaction_sessions.read().await.contains_key(&txn_id));
+        assert!(!close_manual_transaction_query_session(&state, "agent-conn", &txn_id, "cursor-1").await.unwrap());
+        rollback_manual_transaction(&state, &txn_id).await.unwrap();
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn oracle_rownum_bounded_export_runs_once_inside_the_manual_transaction() {
         let (state, txn_id, dir) = manual_transaction_test_state(DatabaseType::Oracle).await;
         let csv_path = dir.join("bounded-export.csv");

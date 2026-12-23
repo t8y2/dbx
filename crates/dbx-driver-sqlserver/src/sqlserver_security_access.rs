@@ -55,6 +55,9 @@ pub struct SqlServerSecurable {
     pub name: Option<String>,
     /// Object or principal type; other classes are described by `class_desc`.
     pub type_desc: Option<String>,
+    /// How GRANT names it, such as `OBJECT::[dbo].[t]`. Empty for the database
+    /// itself, None when it cannot be named.
+    pub target: Option<String>,
     pub permissions: Vec<SqlServerPermission>,
 }
 
@@ -89,6 +92,11 @@ pub struct SqlServerLoginMapping {
     pub user: Option<String>,
     pub default_schema: Option<String>,
     pub roles: Vec<String>,
+    /// The current login may create, change and drop the user.
+    #[serde(default)]
+    pub user_editable: bool,
+    #[serde(default)]
+    pub roles_editable: bool,
     pub error: Option<String>,
 }
 
@@ -208,6 +216,7 @@ fn group_permissions(mut rows: Vec<PermissionRow>) -> (Vec<SqlServerSecurable>, 
                 schema: row.schema,
                 name: row.name,
                 type_desc: row.type_desc,
+                target: None,
                 permissions: Vec::new(),
             });
         }
@@ -228,8 +237,8 @@ fn group_permissions(mut rows: Vec<PermissionRow>) -> (Vec<SqlServerSecurable>, 
     (items, truncated)
 }
 
-/// The `ON ...` part of GRANT, or None when the securable cannot be named.
-fn securable_clause(item: &SqlServerSecurable) -> Option<String> {
+/// The securable as GRANT names it, or None when it cannot be named.
+fn securable_target(item: &SqlServerSecurable) -> Option<String> {
     if item.class == 0 {
         return Some(String::new());
     }
@@ -250,14 +259,14 @@ fn securable_clause(item: &SqlServerSecurable) -> Option<String> {
         (_, Some(schema)) => format!("{}.", quote_name(schema)),
         _ => String::new(),
     };
-    Some(format!(" ON {keyword}::{schema}{name}"))
+    Some(format!("{keyword}::{schema}{name}"))
 }
 
 fn permissions_ddl(principal: &str, items: &[SqlServerSecurable], truncated: bool) -> String {
     let principal = quote_name(principal);
     let mut lines = Vec::new();
     for item in items {
-        let Some(clause) = securable_clause(item) else {
+        let Some(target) = securable_target(item) else {
             // Names stay out of comments: a line break in one would end the comment.
             lines.push(format!(
                 "-- The permissions on securable {} of class {} cannot be scripted.",
@@ -265,6 +274,7 @@ fn permissions_ddl(principal: &str, items: &[SqlServerSecurable], truncated: boo
             ));
             continue;
         };
+        let clause = if target.is_empty() { target } else { format!(" ON {target}") };
         for permission in &item.permissions {
             let column =
                 permission.column.as_deref().map(|name| format!(" ({})", quote_name(name))).unwrap_or_default();
@@ -339,6 +349,10 @@ pub async fn list_security_permissions(
         }
     }
 
+    for item in &mut items {
+        item.target = securable_target(item);
+    }
+
     let visibility = fetch_optional(client, PERMISSION_VISIBILITY_SQL, None).await?;
     let limited = visibility.first().and_then(|row| int(row, 0)) == Some(1);
     let ddl = permissions_ddl(name, &items, truncated);
@@ -357,9 +371,15 @@ fn mapping_sql(database: &str) -> String {
     let inner = format!(
         "SET LOCK_TIMEOUT {MAPPING_LOCK_TIMEOUT_MS}; \
          SELECT CAST(p.name AS nvarchar(256)), CAST(p.default_schema_name AS nvarchar(256)), \
-         CAST(r.name AS nvarchar(256)), v.limited \
+         CAST(r.name AS nvarchar(256)), v.limited, v.can_alter_users, v.can_alter_roles \
          FROM (SELECT CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 0 \
-         AND ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER ANY USER'), 0) = 0 THEN 1 ELSE 0 END AS limited) v \
+         AND ISNULL(HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER ANY USER'), 0) = 0 THEN 1 ELSE 0 END AS limited, \
+         CASE WHEN w.writable = 1 THEN HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'ALTER ANY USER') END \
+         AS can_alter_users, \
+         CASE WHEN w.writable = 1 THEN HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'ALTER ANY ROLE') END \
+         AS can_alter_roles \
+         FROM (SELECT CASE WHEN CAST(DATABASEPROPERTYEX(DB_NAME(), 'Updateability') AS nvarchar(60)) = N'READ_WRITE' \
+         THEN 1 ELSE 0 END AS writable) w) v \
          LEFT JOIN sys.database_principals p ON p.sid = @sid AND p.type NOT IN ('R', 'A') \
          LEFT JOIN sys.database_role_members m ON m.member_principal_id = p.principal_id \
          LEFT JOIN sys.database_principals r ON r.principal_id = m.role_principal_id ORDER BY r.name"
@@ -374,6 +394,8 @@ fn mapping(database: &str, status: SqlServerLoginMappingStatus) -> SqlServerLogi
         user: None,
         default_schema: None,
         roles: Vec::new(),
+        user_editable: false,
+        roles_editable: false,
         error: None,
     }
 }
@@ -397,20 +419,34 @@ fn mapping_error_status(code: u32) -> SqlServerLoginMappingStatus {
     }
 }
 
-/// Rows of `mapping_sql`: user, default schema, role, limited.
-type MappingRow = (Option<String>, Option<String>, Option<String>, bool);
+/// One row of `mapping_sql`.
+#[derive(Clone, Default)]
+struct MappingRow {
+    user: Option<String>,
+    default_schema: Option<String>,
+    role: Option<String>,
+    limited: bool,
+    can_alter_users: bool,
+    can_alter_roles: bool,
+}
 
 fn mapping_from_rows(database: &str, rows: Vec<MappingRow>) -> SqlServerLoginMapping {
-    let limited = rows.first().is_none_or(|row| row.3);
-    let Some((Some(user), default_schema, ..)) = rows.first().cloned() else {
-        let status = if limited { SqlServerLoginMappingStatus::Hidden } else { SqlServerLoginMappingStatus::Unmapped };
-        return mapping(database, status);
+    let first = rows.first().cloned().unwrap_or(MappingRow { limited: true, ..Default::default() });
+    // The owner of a database is always its dbo, whatever the user list says.
+    let fixed = first.user.as_deref() == Some("dbo");
+    let status = match (&first.user, first.limited) {
+        (Some(_), _) => SqlServerLoginMappingStatus::Mapped,
+        (None, true) => SqlServerLoginMappingStatus::Hidden,
+        (None, false) => SqlServerLoginMappingStatus::Unmapped,
     };
+    let known = status != SqlServerLoginMappingStatus::Hidden;
     SqlServerLoginMapping {
-        user: Some(user),
-        default_schema,
-        roles: rows.into_iter().filter_map(|row| row.2).collect(),
-        ..mapping(database, SqlServerLoginMappingStatus::Mapped)
+        user: first.user,
+        default_schema: first.default_schema,
+        roles: rows.into_iter().filter_map(|row| row.role).collect(),
+        user_editable: known && !fixed && first.can_alter_users,
+        roles_editable: known && !fixed && first.can_alter_roles,
+        ..mapping(database, status)
     }
 }
 
@@ -478,7 +514,14 @@ impl SqlServerLoginMappingScan {
         let read = async { client.query(sql, &[sid]).await?.into_first_result().await };
         match timeout(MAPPING_DATABASE_TIMEOUT, read).await {
             Ok(Ok(rows)) => {
-                let rows = rows.iter().map(|row| (text(row, 0), text(row, 1), text(row, 2), int(row, 3) == Some(1)));
+                let rows = rows.iter().map(|row| MappingRow {
+                    user: text(row, 0),
+                    default_schema: text(row, 1),
+                    role: text(row, 2),
+                    limited: int(row, 3) == Some(1),
+                    can_alter_users: int(row, 4) == Some(1),
+                    can_alter_roles: int(row, 5) == Some(1),
+                });
                 Ok(mapping_from_rows(database, rows.collect()))
             }
             Ok(Err(tiberius::error::Error::Server(error))) => {
@@ -611,19 +654,28 @@ mod tests {
     #[test]
     fn mapping_rows_become_one_user_with_its_roles() {
         let name = |value: &str| Some(value.to_string());
-        let mapped = mapping_from_rows(
-            "app",
-            vec![
-                (name("alice"), name("sales"), name("db_datareader"), true),
-                (name("alice"), name("sales"), name("db_owner"), true),
-            ],
-        );
+        let row = |user: &str, role: &str| MappingRow {
+            user: name(user),
+            default_schema: name("sales"),
+            role: name(role),
+            limited: true,
+            can_alter_users: true,
+            can_alter_roles: false,
+        };
+        let mapped = mapping_from_rows("app", vec![row("alice", "db_datareader"), row("alice", "db_owner")]);
         assert_eq!(mapped.status, SqlServerLoginMappingStatus::Mapped);
+        assert!(mapped.user_editable && !mapped.roles_editable);
         assert_eq!((mapped.user, mapped.default_schema), (name("alice"), name("sales")));
         assert_eq!(mapped.roles, ["db_datareader", "db_owner"]);
-        let empty = |limited| mapping_from_rows("app", vec![(None, None, None, limited)]).status;
-        assert_eq!(empty(false), SqlServerLoginMappingStatus::Unmapped);
-        assert_eq!(empty(true), SqlServerLoginMappingStatus::Hidden);
+        assert!(!mapping_from_rows("app", vec![row("dbo", "db_owner")]).user_editable);
+        let empty = |limited| {
+            let row = MappingRow { limited, can_alter_users: true, ..Default::default() };
+            let mapping = mapping_from_rows("app", vec![row]);
+            (mapping.status, mapping.user_editable)
+        };
+        assert_eq!(empty(false), (SqlServerLoginMappingStatus::Unmapped, true));
+        // Creating a user where one may already exist unseen would be a guess.
+        assert_eq!(empty(true), (SqlServerLoginMappingStatus::Hidden, false));
     }
 
     #[test]
@@ -638,7 +690,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(mappings).unwrap(),
-            serde_json::json!({ "items": [{ "database": "app", "status": "not_checked", "user": null, "default_schema": null, "roles": [], "error": null }], "limited": false })
+            serde_json::json!({ "items": [{ "database": "app", "status": "not_checked", "user": null, "default_schema": null, "roles": [], "user_editable": false, "roles_editable": false, "error": null }], "limited": false })
         );
     }
 }

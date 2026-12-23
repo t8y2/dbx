@@ -50,6 +50,9 @@ pub struct SqlServerSecurityItem {
     /// Credential identity or schema owner.
     pub detail: Option<String>,
     pub disabled: bool,
+    /// Ships with the server or database and cannot be dropped.
+    #[serde(default)]
+    pub built_in: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,31 +94,60 @@ pub struct SqlServerSecurityDetail {
     pub member_of: Option<Vec<String>>,
     /// Present for database principals only.
     pub owned_schemas: Option<Vec<String>>,
+    /// What the current login may change. Empty for built-in objects.
+    #[serde(default)]
+    pub editable: Vec<SqlServerSecurityEdit>,
+    /// The principal is the one this connection runs as.
+    #[serde(default)]
+    pub current: bool,
     pub ddl: String,
 }
 
-// Columns: name, type_desc, detail, disabled. Everything is cast so one row
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlServerSecurityEdit {
+    Password,
+    DefaultDatabase,
+    DefaultLanguage,
+    DefaultSchema,
+    Disabled,
+    Connect,
+    Login,
+    Owner,
+    Members,
+    MemberOf,
+    OwnedSchemas,
+    Mappings,
+    Permissions,
+}
+
+// Columns: name, type_desc, detail, disabled, built-in. Everything is cast so one row
 // reader fits every engine edition.
 const LOGINS_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
-     CAST(NULL AS nvarchar(4000)), CAST(is_disabled AS int) \
+     CAST(NULL AS nvarchar(4000)), CAST(is_disabled AS int), \
+     CASE WHEN principal_id = 1 OR name LIKE '##%##' THEN 1 ELSE 0 END \
      FROM sys.server_principals WHERE type <> 'R' ORDER BY name";
 const SERVER_ROLES_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
-     CAST(NULL AS nvarchar(4000)), 0 \
+     CAST(NULL AS nvarchar(4000)), 0, \
+     CASE WHEN principal_id <= 10 OR name LIKE '##%##' THEN 1 ELSE 0 END \
      FROM sys.server_principals WHERE type = 'R' ORDER BY name";
 const CREDENTIALS_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(NULL AS nvarchar(128)), \
-     CAST(credential_identity AS nvarchar(4000)), 0 \
+     CAST(credential_identity AS nvarchar(4000)), 0, 0 \
      FROM sys.credentials ORDER BY name";
 const USERS_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
-     CAST(NULL AS nvarchar(4000)), 0 \
+     CAST(NULL AS nvarchar(4000)), 0, \
+     CASE WHEN principal_id <= 4 OR name LIKE '##%##' THEN 1 ELSE 0 END \
      FROM sys.database_principals WHERE type NOT IN ('R', 'A') ORDER BY name";
 const DATABASE_ROLES_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
-     CAST(NULL AS nvarchar(4000)), 0 \
+     CAST(NULL AS nvarchar(4000)), 0, \
+     CASE WHEN principal_id = 0 OR is_fixed_role = 1 THEN 1 ELSE 0 END \
      FROM sys.database_principals WHERE type = 'R' ORDER BY name";
 const APPLICATION_ROLES_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
-     CAST(NULL AS nvarchar(4000)), 0 \
+     CAST(NULL AS nvarchar(4000)), 0, 0 \
      FROM sys.database_principals WHERE type = 'A' ORDER BY name";
 const SCHEMAS_SQL: &str = "SELECT CAST(s.name AS nvarchar(256)), CAST(NULL AS nvarchar(128)), \
-     CAST(p.name AS nvarchar(4000)), 0 \
+     CAST(p.name AS nvarchar(4000)), 0, \
+     CASE WHEN s.schema_id <= 4 OR s.schema_id BETWEEN 16384 AND 16399 THEN 1 ELSE 0 END \
      FROM sys.schemas s LEFT JOIN sys.database_principals p ON p.principal_id = s.principal_id ORDER BY s.name";
 
 fn listing_sql(kind: SqlServerSecurityKind) -> &'static str {
@@ -228,6 +260,7 @@ pub async fn list_security_items(
                 type_desc: text(row, 1),
                 detail: text(row, 2),
                 disabled: int(row, 3) == Some(1),
+                built_in: int(row, 4) == Some(1),
             })
         })
         .collect();
@@ -297,6 +330,28 @@ const OWNED_SCHEMAS_SQL: &str = "SELECT CAST(s.name AS nvarchar(256)) FROM sys.s
      JOIN sys.database_principals p ON p.principal_id = s.principal_id WHERE p.name = @P1 ORDER BY s.name";
 const SCHEMA_DETAIL_SQL: &str = "SELECT s.schema_id, CAST(p.name AS nvarchar(256)) FROM sys.schemas s \
      LEFT JOIN sys.database_principals p ON p.principal_id = s.principal_id WHERE s.name = @P1";
+
+// The answers are 1, 0, or NULL when this version does not know the permission.
+/// ALTER on the login, server role membership, CONNECT SQL, own login.
+const LOGIN_ACCESS_SQL: &str = "SELECT HAS_PERMS_BY_NAME(QUOTENAME(@P1), 'LOGIN', 'ALTER'), \
+     HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY SERVER ROLE'), \
+     CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'CONTROL SERVER') = 1 OR IS_SRVROLEMEMBER('securityadmin') = 1 \
+     THEN 1 ELSE 0 END, CASE WHEN SUSER_SNAME() = @P1 THEN 1 ELSE 0 END, IS_SRVROLEMEMBER('sysadmin')";
+/// ALTER on the role, its ownership, membership in other roles.
+const SERVER_ROLE_ACCESS_SQL: &str = "SELECT HAS_PERMS_BY_NAME(QUOTENAME(@P1), 'SERVER ROLE', 'ALTER'), \
+     HAS_PERMS_BY_NAME(QUOTENAME(@P1), 'SERVER ROLE', 'TAKE OWNERSHIP'), \
+     HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY SERVER ROLE')";
+/// ALTER on the user, ALTER and TAKE OWNERSHIP on the role, role membership,
+/// CONTROL of the database, granting of permissions, own user.
+const DATABASE_PRINCIPAL_ACCESS_SQL: &str = "SELECT HAS_PERMS_BY_NAME(QUOTENAME(@P1), 'USER', 'ALTER'), \
+     HAS_PERMS_BY_NAME(QUOTENAME(@P1), 'ROLE', 'ALTER'), \
+     HAS_PERMS_BY_NAME(QUOTENAME(@P1), 'ROLE', 'TAKE OWNERSHIP'), \
+     HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'ALTER ANY ROLE'), \
+     HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'CONTROL'), \
+     CASE WHEN HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), 'DATABASE', 'CONTROL') = 1 \
+     OR IS_MEMBER('db_securityadmin') = 1 OR EXISTS (SELECT 1 FROM sys.schemas \
+     WHERE HAS_PERMS_BY_NAME(QUOTENAME(name), 'SCHEMA', 'CONTROL') = 1) THEN 1 ELSE 0 END, \
+     CASE WHEN USER_NAME() = @P1 THEN 1 ELSE 0 END";
 
 const BUILT_IN_NOTE: &str = "-- Built-in object: it exists on every server or database and cannot be created.";
 
@@ -527,6 +582,93 @@ fn is_built_in_server_role(principal_id: i32, is_fixed_role: Option<i32>) -> boo
     principal_id <= 10 || is_fixed_role == Some(1)
 }
 
+/// Collects the changes whose condition holds.
+fn allowed(rules: &[(SqlServerSecurityEdit, bool)]) -> Vec<SqlServerSecurityEdit> {
+    rules.iter().filter(|(_, allowed)| *allowed).map(|(edit, _)| *edit).collect()
+}
+
+#[derive(Clone, Copy, Default)]
+struct LoginAccess {
+    alter: bool,
+    roles: bool,
+    connect: bool,
+    current: bool,
+}
+
+/// `sa` and the certificate logins the server creates for itself stay as they are.
+fn is_built_in_login(principal_id: i32, name: &str) -> bool {
+    principal_id == 1 || (name.starts_with("##") && name.ends_with("##"))
+}
+
+fn login_edits(type_code: &str, access: LoginAccess) -> Vec<SqlServerSecurityEdit> {
+    use SqlServerSecurityEdit::*;
+    let from_key = matches!(type_code, "C" | "K");
+    allowed(&[
+        (Password, access.alter && type_code == "S"),
+        (DefaultDatabase, access.alter && !from_key),
+        (DefaultLanguage, access.alter && !from_key),
+        // Locking out the login of this connection would end the session. Windows groups cannot be disabled.
+        (Disabled, access.alter && !access.current && type_code != "G"),
+        (Connect, access.connect && !access.current),
+        (MemberOf, access.roles),
+        // Every database answers for itself.
+        (Mappings, !from_key),
+    ])
+}
+
+#[derive(Clone, Copy, Default)]
+struct DatabasePrincipalAccess {
+    alter_user: bool,
+    alter_role: bool,
+    own_role: bool,
+    roles: bool,
+    control: bool,
+    permissions: bool,
+    current: bool,
+}
+
+/// `with_login`: the user is one that ALTER USER can map to another SQL login.
+fn user_edits(type_code: &str, with_login: bool, access: DatabasePrincipalAccess) -> Vec<SqlServerSecurityEdit> {
+    use SqlServerSecurityEdit::*;
+    allowed(&[
+        (DefaultSchema, access.alter_user && !matches!(type_code, "C" | "K")),
+        // Mapping a Windows user to another login would also rename it.
+        (Login, access.control && type_code == "S" && with_login),
+        (MemberOf, access.roles),
+        (OwnedSchemas, access.control),
+        // Nobody can grant or deny permissions to themselves.
+        (Permissions, access.permissions && !access.current),
+    ])
+}
+
+fn database_role_edits(access: DatabasePrincipalAccess) -> Vec<SqlServerSecurityEdit> {
+    use SqlServerSecurityEdit::*;
+    allowed(&[
+        (Owner, access.own_role),
+        (Members, access.alter_role),
+        (MemberOf, access.roles),
+        (OwnedSchemas, access.control),
+        (Permissions, access.permissions),
+    ])
+}
+
+async fn database_principal_access(
+    client: &mut SqlServerClient,
+    name: &str,
+) -> Result<DatabasePrincipalAccess, String> {
+    let rows = fetch_optional(client, DATABASE_PRINCIPAL_ACCESS_SQL, Some(name)).await?;
+    let yes = |index| rows.first().and_then(|row| int(row, index)) == Some(1);
+    Ok(DatabasePrincipalAccess {
+        alter_user: yes(0),
+        alter_role: yes(1),
+        own_role: yes(2),
+        roles: yes(3),
+        control: yes(4),
+        permissions: yes(5),
+        current: yes(6),
+    })
+}
+
 #[derive(Default)]
 struct Properties(Vec<SqlServerSecurityProperty>);
 
@@ -570,6 +712,8 @@ pub async fn get_security_detail(
     let mut properties = Properties::default();
     let mut members = None;
     let mut member_of = None;
+    let mut editable = Vec::new();
+    let mut current = false;
     let ddl = match kind {
         SqlServerSecurityKind::Logins => {
             let row = first_row(client, LOGIN_DETAIL_SQL, name).await?;
@@ -592,6 +736,14 @@ pub async fn get_security_detail(
             let connect = optional_text(client, LOGIN_CONNECT_SQL, name).await?;
             let connect_denied = connect.as_deref().map(|state| state.trim() == "D");
             let major = product_major(client).await?;
+            let built_in = is_built_in_login(int(&row, 7).unwrap_or_default(), name);
+            let access = fetch_optional(client, LOGIN_ACCESS_SQL, Some(name)).await?;
+            let yes = |index| access.first().and_then(|row| int(row, index)) == Some(1);
+            let access = LoginAccess { alter: yes(0), roles: yes(1) || yes(4), connect: yes(2), current: yes(3) };
+            current = access.current;
+            if !built_in {
+                editable = login_edits(&type_code, access);
+            }
             properties.text("type", text(&row, 1));
             properties.bool("disabled", Some(disabled));
             properties.bool("connect_denied", connect_denied);
@@ -641,6 +793,15 @@ pub async fn get_security_detail(
                 member_of: &parents,
                 major,
             });
+            if !built_in {
+                let access = fetch_optional(client, SERVER_ROLE_ACCESS_SQL, Some(name)).await?;
+                let yes = |index| access.first().and_then(|row| int(row, index)) == Some(1);
+                editable = allowed(&[
+                    (SqlServerSecurityEdit::Owner, yes(1)),
+                    (SqlServerSecurityEdit::Members, yes(0)),
+                    (SqlServerSecurityEdit::MemberOf, yes(2)),
+                ]);
+            }
             members = Some(role_members);
             member_of = Some(parents);
             ddl
@@ -680,6 +841,11 @@ pub async fn get_security_detail(
             script.login = login.as_deref();
             script.roles = &roles;
             script.major = product_major(client).await?;
+            let access = database_principal_access(client, name).await?;
+            current = access.current;
+            if !script.built_in {
+                editable = user_edits(&type_code, has_login, access);
+            }
             properties.text("type", text(&row, 1));
             properties.text("login", login.clone());
             properties.text("default_schema", default_schema.clone());
@@ -712,6 +878,9 @@ pub async fn get_security_detail(
                 member_of: &parents,
                 major,
             });
+            if !built_in {
+                editable = database_role_edits(database_principal_access(client, name).await?);
+            }
             members = Some(role_members);
             member_of = Some(parents);
             ddl
@@ -723,6 +892,8 @@ pub async fn get_security_detail(
             properties.text("default_schema", default_schema.clone());
             properties.text("created", text(&row, 2));
             properties.text("modified", text(&row, 3));
+            let access = database_principal_access(client, name).await?;
+            editable = allowed(&[(SqlServerSecurityEdit::Permissions, access.permissions)]);
             application_role_ddl(name, default_schema.as_deref())
         }
         SqlServerSecurityKind::Schemas => {
@@ -738,7 +909,17 @@ pub async fn get_security_detail(
         None
     };
     let name = name.to_string();
-    Ok(SqlServerSecurityDetail { kind, name, properties: properties.0, members, member_of, owned_schemas, ddl })
+    Ok(SqlServerSecurityDetail {
+        kind,
+        name,
+        properties: properties.0,
+        members,
+        member_of,
+        owned_schemas,
+        editable,
+        current,
+        ddl,
+    })
 }
 
 #[cfg(test)]
@@ -772,6 +953,7 @@ mod tests {
             USER_LOGIN_SQL,
             LOGIN_CONNECT_SQL,
             APPLICATION_ROLE_DETAIL_SQL,
+            LOGIN_ACCESS_SQL,
         ];
         for sql in ALL_KINDS.map(listing_sql).iter().chain(detail_queries.iter()) {
             let sql = sql.to_ascii_lowercase();
@@ -875,6 +1057,41 @@ mod tests {
         // Before SQL Server 2012 only the SID length tells the two apart.
         assert_eq!(user(None, Some(28), None), "CREATE USER [app] WITHOUT LOGIN WITH DEFAULT_SCHEMA = [dbo];");
         assert!(user(None, Some(16), None).starts_with("-- The login of this user could not be resolved"));
+    }
+
+    #[test]
+    fn edits_depend_on_the_type_and_the_permissions() {
+        use SqlServerSecurityEdit::*;
+        let all = LoginAccess { alter: true, roles: true, connect: true, current: false };
+        assert_eq!(
+            login_edits("S", all),
+            [Password, DefaultDatabase, DefaultLanguage, Disabled, Connect, MemberOf, Mappings]
+        );
+        assert_eq!(login_edits("G", all), [DefaultDatabase, DefaultLanguage, Connect, MemberOf, Mappings]);
+        assert_eq!(login_edits("C", all), [Disabled, Connect, MemberOf]);
+        // The connection must not lock itself out.
+        let own = login_edits("S", LoginAccess { current: true, ..all });
+        assert!(own.contains(&Password) && !own.contains(&Disabled) && !own.contains(&Connect));
+        assert_eq!(login_edits("S", LoginAccess::default()), [Mappings]);
+        assert!(is_built_in_login(1, "renamed_sa") && is_built_in_login(256, "##MS_PolicySigningCertificate##"));
+        assert!(!is_built_in_login(300, "app"));
+
+        let all = DatabasePrincipalAccess {
+            alter_user: true,
+            alter_role: true,
+            own_role: true,
+            roles: true,
+            control: true,
+            permissions: true,
+            current: false,
+        };
+        assert_eq!(user_edits("S", true, all), [DefaultSchema, Login, MemberOf, OwnedSchemas, Permissions]);
+        assert_eq!(user_edits("U", true, all), [DefaultSchema, MemberOf, OwnedSchemas, Permissions]);
+        assert_eq!(user_edits("C", false, all), [MemberOf, OwnedSchemas, Permissions]);
+        assert!(!user_edits("S", true, DatabasePrincipalAccess { current: true, ..all }).contains(&Permissions));
+        assert_eq!(database_role_edits(all), [Owner, Members, MemberOf, OwnedSchemas, Permissions]);
+        assert!(user_edits("S", true, DatabasePrincipalAccess::default()).is_empty());
+        assert!(database_role_edits(DatabasePrincipalAccess::default()).is_empty());
     }
 
     #[test]

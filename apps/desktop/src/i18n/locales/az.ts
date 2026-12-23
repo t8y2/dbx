@@ -3110,6 +3110,10 @@ export default withEnglishFallback({
     legacy: "Server tərəfi xəta qaytardı.",
     unknown: "Server tərəfində gözlənilməz xəta baş verdi.",
   },
+  sqlServerCreate: {
+    script: "Skript",
+    secretsOmitted: "Parollar skriptə daxil edilmir",
+  },
   common: {
     fileNotFound: "Fayl mövcud deyil: {path}",
     loading: "Yüklənir...",

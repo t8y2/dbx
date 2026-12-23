@@ -4236,6 +4236,10 @@ export default withEnglishFallback({
     legacy: "Бэкенд вернул ошибку.",
     unknown: "Произошла непредвиденная ошибка бэкенда.",
   },
+  sqlServerCreate: {
+    script: "Скрипт",
+    secretsOmitted: "Пароли не включаются в скрипт",
+  },
   common: {
     fileNotFound: "Файл не существует: {path}",
     loading: "Загрузка...",

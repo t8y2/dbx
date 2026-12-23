@@ -3431,6 +3431,10 @@ export default withEnglishFallback({
     loading: "Memulai DBX…",
     loadFailed: "Tidak dapat memuat DBX. Silakan coba lagi.",
   },
+  sqlServerCreate: {
+    script: "Skrip",
+    secretsOmitted: "Kata sandi tidak disertakan dalam skrip",
+  },
   common: {
     fileNotFound: "File tidak ada: {path}",
     loading: "Memuat...",

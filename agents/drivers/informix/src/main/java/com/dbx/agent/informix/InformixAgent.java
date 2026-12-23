@@ -691,6 +691,11 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected boolean moneyTakesPrecision() {
+        return true;
+    }
+
+    @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         return unchecked(() -> {
             Connection conn = requireConnected();

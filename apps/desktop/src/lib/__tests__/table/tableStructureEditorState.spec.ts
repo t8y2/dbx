@@ -122,6 +122,7 @@ describe("tableStructureEditorState", () => {
     ].map((column, index) => ({ name: `value_${index}`, is_nullable: true, column_default: null, is_primary_key: false, ...column }));
     expect(createColumnDrafts(columns, "informix").map((column) => column.dataType)).toEqual(["CHAR(8)", "LVARCHAR(2048)", "DECIMAL(12,2)", "DECIMAL(16)", "MONEY(16,2)", "INTEGER"]);
     const money = { name: "price", data_type: "MONEY", is_nullable: true, column_default: null, is_primary_key: false, numeric_precision: 19, numeric_scale: 4 };
+    expect(createColumnDrafts([money], "gbase8s")[0]?.dataType).toBe("MONEY(19,4)");
     expect(createColumnDrafts([money], "sqlserver")[0]?.dataType).toBe("MONEY");
   });
 

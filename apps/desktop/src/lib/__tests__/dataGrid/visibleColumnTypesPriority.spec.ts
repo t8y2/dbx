@@ -172,6 +172,11 @@ describe("shortHeaderTypeName", () => {
     expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "postgres" })).toBe("varchar(50)");
     expect(formatMetadataColumnTypeLabel({ dataType: "bigint", databaseType: "postgres" })).toBe("int8");
     expect(formatMetadataColumnTypeLabel({ dataType: "varchar", characterMaximumLength: 50, databaseType: "postgres" })).toBe("varchar(50)");
+    expect(formatMetadataColumnTypeLabel({ dataType: "LVARCHAR", characterMaximumLength: 2048, databaseType: "informix" })).toBe("LVARCHAR(2048)");
+    for (const databaseType of ["informix", "gbase8s"]) {
+      expect(formatMetadataColumnTypeLabel({ dataType: "MONEY", numericPrecision: 16, numericScale: 2, databaseType })).toBe("MONEY(16,2)");
+    }
+    expect(formatMetadataColumnTypeLabel({ dataType: "money", numericPrecision: 19, numericScale: 4, databaseType: "sqlserver" })).toBe("money");
     expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "mysql" })).toBe("character varying(50)");
   });
 });

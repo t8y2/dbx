@@ -24,6 +24,11 @@ import org.junit.jupiter.api.Test;
 
 class InformixAgentTest {
     @Test
+    void tableDdlKeepsThePrecisionOfMoney() {
+        Assertions.assertTrue(new InformixAgent().moneyTakesPrecision());
+    }
+
+    @Test
     void buildsJdbcUrlWithExplicitInformixServerAndLocaleParameters() {
         String url = InformixAgent.jdbcUrl(
             new ConnectParams(

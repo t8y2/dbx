@@ -1151,8 +1151,8 @@ function columnDataTypeForEditor(column: ColumnInfo, databaseType?: DatabaseType
   if (databaseType === "dameng" && (normalized === "timestamp" || normalized === "time") && Number.isInteger(column.numeric_scale)) {
     return combineDataTypeForDatabase(databaseType, baseType, String(column.numeric_scale));
   }
-  // MONEY takes a precision and scale only in Informix.
-  const hasPrecision = NUMERIC_PRECISION_METADATA_TYPES.has(normalized) || (databaseType === "informix" && normalized === "money");
+  // MONEY takes a precision and scale only in Informix and GBase 8s.
+  const hasPrecision = NUMERIC_PRECISION_METADATA_TYPES.has(normalized) || ((databaseType === "informix" || databaseType === "gbase8s") && normalized === "money");
   if (hasPrecision && Number.isInteger(column.numeric_precision) && Number(column.numeric_precision) > 0) {
     const scale = Number.isInteger(column.numeric_scale) && Number(column.numeric_scale) >= 0 ? `,${column.numeric_scale}` : "";
     return combineDataTypeForDatabase(databaseType, baseType, `${column.numeric_precision}${scale}`);

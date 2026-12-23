@@ -31,7 +31,7 @@ use crate::query::{
 };
 use crate::query_result_sql::{
     build_query_pagination_execution_plan, has_top_level_top, top_level_rownum_row_count, top_level_top_row_count,
-    QueryPagination, QueryPaginationExecutionPlanOptions,
+    QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions,
 };
 use crate::table_export::TableExportProgress;
 use crate::transfer::keyset_pagination_sql_with_identifier_quote;
@@ -829,6 +829,7 @@ fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page
         pagination: QueryPagination { limit: page_size, offset: 0, session_id: None },
         use_agent_cursor: false,
         first_page_uses_actual_sql: true,
+        force_agent_cursor: false,
         execution_hint: None,
         server_version: None,
         server_comment: None,
@@ -840,6 +841,7 @@ fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page
         pagination: QueryPagination { limit: page_size, offset: page_size, session_id: None },
         use_agent_cursor: false,
         first_page_uses_actual_sql: true,
+        force_agent_cursor: false,
         execution_hint: None,
         server_version: None,
         server_comment: None,
@@ -862,6 +864,28 @@ fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page
 /// policy stays unit-testable without an AppState.
 fn export_can_use_agent_cursor(request: &QueryResultExportRequest, txn_supports_agent_cursor: Option<bool>) -> bool {
     request.use_agent_cursor && txn_supports_agent_cursor.unwrap_or(true)
+}
+
+fn build_export_query_pagination_plan(
+    request: &QueryResultExportRequest,
+    limit: usize,
+    offset: usize,
+    session_id: Option<String>,
+    use_agent_cursor: bool,
+) -> QueryPaginationExecutionPlan {
+    build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+        sql: request.sql.clone(),
+        query_base_sql: request.query_base_sql.clone(),
+        database_type: Some(request.database_type),
+        pagination: QueryPagination { limit: limit.max(1), offset, session_id },
+        use_agent_cursor,
+        first_page_uses_actual_sql: true,
+        force_agent_cursor: matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+            && use_agent_cursor,
+        execution_hint: None,
+        server_version: None,
+        server_comment: None,
+    })
 }
 
 /// Execution options for one export page read through the open manual
@@ -1411,17 +1435,8 @@ async fn export_query_result_core_inner(
             // LIMIT/OFFSET rewrite and no cursor session are needed.
             (request.sql.clone(), bound, false, true)
         } else {
-            let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
-                sql: request.sql.clone(),
-                query_base_sql: request.query_base_sql.clone(),
-                database_type: Some(request.database_type),
-                pagination: QueryPagination { limit: this_page, offset, session_id: session_id.clone() },
-                use_agent_cursor,
-                first_page_uses_actual_sql: true,
-                execution_hint: None,
-                server_version: None,
-                server_comment: None,
-            });
+            let plan =
+                build_export_query_pagination_plan(request, this_page, offset, session_id.clone(), use_agent_cursor);
             if let Some(error) = plan.pagination_error {
                 return Err(error);
             }
@@ -1511,6 +1526,10 @@ async fn export_query_result_core_inner(
             }
         };
 
+        // Retain rotated cursors even if cancellation or a writer error stops this page.
+        if result.session_id.is_some() {
+            *session_id = result.session_id.clone();
+        }
         if cancel_token.as_ref().is_some_and(|token| token.is_cancelled())
             || is_export_cancelled(&request.export_id).await
         {
@@ -1624,9 +1643,6 @@ async fn export_query_result_core_inner(
         rows_exported += row_count as u64;
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
 
-        if result.session_id.is_some() {
-            *session_id = result.session_id.clone();
-        }
         if use_agent_result_session && result.has_more && session_id.is_none() {
             return Err(AGENT_SESSION_MISSING_ERROR.to_string());
         }
@@ -3175,6 +3191,14 @@ mod tests {
         }
     }
 
+    fn query_request(database_type: DatabaseType, sql: &str) -> QueryResultExportRequest {
+        let mut request = request("csv", None, None);
+        request.database_type = database_type;
+        request.sql = sql.to_string();
+        request.query_base_sql = sql.to_string();
+        request
+    }
+
     #[test]
     fn oracle_sql_insert_uses_export_schema_not_query_execution_schema() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -3830,6 +3854,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -3846,6 +3871,7 @@ mod tests {
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -3864,6 +3890,60 @@ mod tests {
         req.query_base_sql = req.sql.clone();
         assert!(supports_streaming_offset_pagination(&req, 100));
         assert_eq!(streaming_pagination_preflight_error(&req, 100, false, false, false), None);
+    }
+
+    #[test]
+    fn forced_oracle_export_cursor_preserves_one_result_session() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            for sql in ["SELECT id, grp FROM export71 ORDER BY grp", "SELECT id, grp FROM export71"] {
+                let request = query_request(database_type, sql);
+                let first = build_export_query_pagination_plan(&request, 500, 0, None, true);
+                assert_eq!(first.sql_to_execute, sql);
+                assert!(first.page_sql.is_none());
+                assert_eq!(first.page_limit, Some(500));
+                assert_eq!(first.page_offset, Some(0));
+                assert!(first.use_agent_result_session);
+                assert!(!first.sql_to_execute.to_ascii_uppercase().contains("ROWNUM"));
+
+                let next = build_export_query_pagination_plan(
+                    &request,
+                    500,
+                    500,
+                    Some("oracle-export-session".to_string()),
+                    true,
+                );
+                assert_eq!(next.sql_to_execute, sql);
+                assert!(next.page_sql.is_none());
+                assert_eq!(next.page_limit, Some(500));
+                assert_eq!(next.page_offset, Some(500));
+                assert!(next.use_agent_result_session);
+                assert!(!next.sql_to_execute.to_ascii_uppercase().contains("ROWNUM"));
+            }
+        }
+    }
+
+    #[test]
+    fn force_agent_cursor_never_bypasses_highgo_server_policy() {
+        let sql = "SELECT id, grp FROM export71 ORDER BY grp";
+        let request = query_request(DatabaseType::Highgo, sql);
+        let export_plan = build_export_query_pagination_plan(&request, 500, 0, None, true);
+        assert!(!export_plan.use_agent_result_session);
+        assert!(export_plan.page_sql.is_some());
+
+        let forced = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::Highgo),
+            pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
+            use_agent_cursor: true,
+            first_page_uses_actual_sql: true,
+            force_agent_cursor: true,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+        assert!(!forced.use_agent_result_session);
+        assert!(forced.page_sql.is_some());
     }
 
     #[test]

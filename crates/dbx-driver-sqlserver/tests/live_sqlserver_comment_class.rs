@@ -31,7 +31,7 @@ async fn live_sqlserver_index_comments_do_not_leak_into_column_or_table_comments
     let columns = native::get_columns(&mut client, "dbo", &table).await;
     let table_comment = native::get_table_comment(&mut client, "dbo", &table).await;
     let tables = native::list_tables(&mut client, "dbo", Some(&table), None, None).await;
-    let objects = native::list_objects(&mut client, "dbo").await;
+    let objects = native::list_objects(&mut client, "dbo", false).await;
 
     native::execute_simple_batch_with_max_rows(&mut client, &format!("DROP TABLE dbo.[{table}]"), Some(1))
         .await

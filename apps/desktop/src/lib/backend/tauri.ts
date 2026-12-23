@@ -1,4 +1,4 @@
-import type { SqlServerLinkedServerProperties, SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
+import type { SqlServerLinkedServerProperties, SqlServerLinkedServerTest, SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
@@ -2053,6 +2053,10 @@ export async function getSqlServerServerTriggerDefinition(connectionId: string, 
 
 export async function getSqlServerLinkedServerProperties(connectionId: string, name: string): Promise<SqlServerLinkedServerProperties | null> {
   return invoke("get_sqlserver_linked_server_properties", { connectionId, name });
+}
+
+export async function testSqlServerLinkedServer(connectionId: string, name: string): Promise<SqlServerLinkedServerTest> {
+  return invoke("test_sqlserver_linked_server", { connectionId, name });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

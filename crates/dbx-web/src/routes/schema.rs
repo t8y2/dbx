@@ -195,6 +195,16 @@ pub async fn get_sqlserver_linked_server_properties(
     Ok(Json(result))
 }
 
+pub async fn test_sqlserver_linked_server(
+    State(state): State<Arc<WebState>>,
+    Json(q): Json<SqlServerServerObjectQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerLinkedServerTest>, AppError> {
+    let result = dbx_core::schema::test_sqlserver_linked_server_core(&state.app, &q.connection_id, &q.name)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
 pub async fn list_sqlserver_linked_server_catalogs(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,

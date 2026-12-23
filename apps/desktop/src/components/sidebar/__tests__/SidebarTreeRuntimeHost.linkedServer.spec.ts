@@ -14,8 +14,10 @@ async function menuFor(type: TreeNodeType, driverProfile?: string) {
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
   const onCreateLinkedServer = vi.fn();
   const onOpenLinkedServerProperties = vi.fn();
+  const onTestLinkedServer = vi.fn();
+  const onDropLinkedServer = vi.fn();
   const connection: TreeNode = { id: "c", type: "connection", connectionId: "c", label: "SQL" };
-  const app = createApp({ render: () => h(SidebarTreeRuntimeHost, { ref: host, node: connection, depth: 0, onCreateLinkedServer, onOpenLinkedServerProperties }) })
+  const app = createApp({ render: () => h(SidebarTreeRuntimeHost, { ref: host, node: connection, depth: 0, onCreateLinkedServer, onOpenLinkedServerProperties, onTestLinkedServer, onDropLinkedServer }) })
     .use(pinia)
     .use(i18n);
   useConnectionStore(pinia).connections = [{ id: "c", name: "SQL", db_type: "sqlserver", driver_profile: driverProfile, host: "localhost", port: 1433, username: "", password: "" }];
@@ -24,7 +26,7 @@ async function menuFor(type: TreeNodeType, driverProfile?: string) {
   await nextTick();
   const node: TreeNode = { id: "n", type, connectionId: "c", database: "master", label: "tree.linkedServers", linkedServer: type === "linked-server" ? "SRV" : undefined };
   const menu = (await host.value!.buildContextMenu(node)).filter((item) => !item.separator);
-  return { menu, labels: menu.map((item) => item.label), onCreateLinkedServer, onOpenLinkedServerProperties };
+  return { menu, labels: menu.map((item) => item.label), onCreateLinkedServer, onOpenLinkedServerProperties, onTestLinkedServer, onDropLinkedServer };
 }
 
 it("creates a linked server from its folder", async () => {
@@ -50,15 +52,15 @@ it.each([
   expect(labels).toEqual([t("contextMenu.refreshChildren")]);
 });
 
-it("opens the properties of a linked server", async () => {
-  const { menu, onOpenLinkedServerProperties } = await menuFor("linked-server");
-  const item = menu.at(-1)!;
-  expect(item.label).toBe(t("tree.linkedServer.properties"));
-  item.action!();
-  expect(onOpenLinkedServerProperties).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: "c", linkedServer: "SRV" }));
+it("tests, opens and deletes a linked server", async () => {
+  const { menu, onTestLinkedServer, onOpenLinkedServerProperties, onDropLinkedServer } = await menuFor("linked-server");
+  const items = menu.slice(-3);
+  expect(items.map((item) => item.label)).toEqual([t("tree.linkedServer.test"), t("tree.linkedServer.properties"), t("common.delete")]);
+  for (const item of items) item.action!();
+  for (const handler of [onTestLinkedServer, onOpenLinkedServerProperties, onDropLinkedServer]) expect(handler).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ connectionId: "c", linkedServer: "SRV" }));
 });
 
-it("offers no properties with the legacy driver, which cannot read them", async () => {
+it("offers none of them with the legacy driver", async () => {
   const { labels } = await menuFor("linked-server", "sqlserver-legacy");
-  expect(labels).not.toContain(t("tree.linkedServer.properties"));
+  for (const key of ["tree.linkedServer.test", "tree.linkedServer.properties", "common.delete"]) expect(labels).not.toContain(t(key));
 });

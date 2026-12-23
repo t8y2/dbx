@@ -22,8 +22,8 @@ export function canCreateSqlServerLinkedServer(node: Pick<TreeNode, "type">, con
   return (node.type === "linked-server-root" || node.type === "sqlserver-server-objects") && config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config);
 }
 
-/** Reading the properties needs the native driver, like creating a server. */
-export function canViewSqlServerLinkedServerProperties(node: Pick<TreeNode, "type">, config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
+/** Properties, connection test and deletion need the native driver, like creating a server. */
+export function canManageSqlServerLinkedServer(node: Pick<TreeNode, "type">, config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
   return node.type === "linked-server" && config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config);
 }
 

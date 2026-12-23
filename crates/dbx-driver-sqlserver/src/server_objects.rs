@@ -1,10 +1,11 @@
 //! Instance-level objects shown under the "Server Objects" folder.
 //!
-//! Only read access lives here. Listing and browsing linked servers predates
-//! this module and stays in `sqlserver.rs`; this file adds the capability
-//! probe, server triggers and the properties of one linked server.
+//! Nothing here changes the server. Listing and browsing linked servers
+//! predates this module and stays in `sqlserver.rs`; this file adds the
+//! capability probe, server triggers, and the properties and connection test
+//! of one linked server.
 
-use crate::sqlserver::SqlServerClient;
+use crate::sqlserver::{capture_sqlserver_messages, SqlServerClient};
 use serde::{Deserialize, Serialize};
 
 const SERVER_OBJECT_SUPPORT_SQL: &str = "SELECT CONVERT(int, SERVERPROPERTY(N'EngineEdition')) AS engine_edition";
@@ -60,6 +61,8 @@ const LINKED_SERVER_LOGINS_SQL: &str = "\
     LEFT JOIN sys.server_principals p ON p.principal_id = l.local_principal_id \
     WHERE l.server_id = @P1 \
     ORDER BY p.name, l.local_principal_id";
+
+const TEST_LINKED_SERVER_SQL: &str = "EXEC master.dbo.sp_testlinkedserver @P1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlServerServerObjectSupport {
@@ -139,6 +142,17 @@ pub struct SqlServerLinkedServerProperties {
     pub default_login: Option<SqlServerLinkedServerLogin>,
     /// False when mappings, including the default one, may exist but not be visible.
     pub can_view_all_logins: bool,
+    /// ALTER ANY LINKED SERVER, which the server options need.
+    pub can_alter_server: bool,
+    /// ALTER ANY LOGIN, which the login mappings need.
+    pub can_alter_logins: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqlServerLinkedServerTest {
+    Connected,
+    TimedOut,
 }
 
 fn can_view_all_linked_logins(
@@ -348,7 +362,24 @@ pub async fn get_linked_server_properties(
         logins,
         default_login,
         can_view_all_logins,
+        can_alter_server: flag(17),
+        can_alter_logins: flag(18),
     }))
+}
+
+/// Providers send the cause ("Login timeout expired") as messages beside a
+/// rather general error, so both are kept.
+fn linked_server_test_error(error: String, messages: Vec<String>) -> String {
+    std::iter::once(error)
+        .chain(messages.into_iter().filter(|message| !message.trim().is_empty()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Opens a connection to the linked server and changes nothing.
+pub async fn test_linked_server(client: &mut SqlServerClient, name: &str) -> Result<(), String> {
+    let (result, messages) = capture_sqlserver_messages(client.execute(TEST_LINKED_SERVER_SQL, &[&name])).await;
+    result.map(|_| ()).map_err(|error| linked_server_test_error(error.to_string(), messages))
 }
 
 #[cfg(test)]
@@ -363,6 +394,13 @@ mod tests {
         assert!(!can_view_all_linked_logins(Some(0), Some(0), None));
         assert!(!can_view_all_linked_logins(None, None, Some(1)));
         assert!(!can_view_all_linked_logins(Some(1), Some(1), Some(0)));
+    }
+
+    #[test]
+    fn a_failed_test_keeps_the_cause_the_provider_reports() {
+        let messages = vec!["Login timeout expired".to_string(), " ".to_string()];
+        assert_eq!(linked_server_test_error("error 53".to_string(), messages), "error 53\nLogin timeout expired");
+        assert_eq!(serde_json::to_value(SqlServerLinkedServerTest::TimedOut).unwrap(), "timed_out");
     }
 
     #[test]

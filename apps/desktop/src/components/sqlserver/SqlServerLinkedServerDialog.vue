@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Plus, Trash2 } from "@lucide/vue";
-import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import PasswordInput from "@/components/ui/PasswordInput.vue";
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import * as api from "@/lib/backend/api";
 import { executeSqlServerCreate } from "@/lib/sqlserver/executeSqlServerCreate";
 import { formatSqlServerCreateScript } from "@/lib/sqlserver/sqlServerCreateScript";
-import { buildLinkedServerBatch, buildLinkedServerScript, emptyLinkedServerForm, linkedServerFormProblem, linkedServerSecrets, type LinkedServerOtherLogins } from "@/lib/sqlserver/sqlServerLinkedServerScript";
+import { buildLinkedServerBatch, buildLinkedServerScript, emptyLinkedServerForm, linkedServerFormProblem, linkedServerSecrets } from "@/lib/sqlserver/sqlServerLinkedServerScript";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import SqlServerCreateDialog from "./SqlServerCreateDialog.vue";
 import SqlServerFormRow from "./SqlServerFormRow.vue";
+import SqlServerLinkedServerMappings from "./SqlServerLinkedServerMappings.vue";
+import SqlServerLinkedServerOptions from "./SqlServerLinkedServerOptions.vue";
+import SqlServerLinkedServerOtherLogins from "./SqlServerLinkedServerOtherLogins.vue";
 
 const props = defineProps<{ connectionId: string }>();
 const open = defineModel<boolean>("open", { required: true });
@@ -40,13 +40,6 @@ const secrets = computed(() => linkedServerSecrets(form.value));
 const pages = computed(() => (["general", "security", "options"] as const).map((id) => ({ id, label: t(`tree.linkedServer.${id}`) })));
 
 const generalFields = ["productName", "dataSource", "providerString", "location", "catalog"] as const;
-const otherLoginChoices: LinkedServerOtherLogins[] = ["not_made", "no_context", "current_login", "specified"];
-const optionFlags = ["dataAccess", "rpc", "rpcOut", "promoteRpcTransactions", "collationCompatible", "useRemoteCollation"] as const;
-const optionFields = [
-  ["collationName", "text"],
-  ["connectTimeout", "number"],
-  ["queryTimeout", "number"],
-] as const;
 
 watch(
   open,
@@ -84,10 +77,6 @@ async function loadProviders(current: number) {
     0,
   );
   providers.value = [...new Set(result.rows.map((row) => String(row[column] ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-}
-
-function addMapping() {
-  form.value.mappings.push({ localLogin: "", impersonate: false, remoteUser: "", remotePassword: "" });
 }
 
 function openScript() {
@@ -150,62 +139,13 @@ async function submit() {
     </template>
 
     <template #security>
-      <div class="flex items-center justify-between gap-2">
-        <p class="min-w-0 font-medium">{{ t("tree.linkedServer.mappings") }}</p>
-        <Button type="button" variant="outline" size="sm" data-action="add-mapping" @click="addMapping"><Plus />{{ t("tree.linkedServer.addMapping") }}</Button>
-      </div>
-      <table v-if="form.mappings.length" class="w-full table-fixed text-xs">
-        <thead class="text-left text-xs text-muted-foreground">
-          <tr>
-            <th class="pb-1 font-normal">{{ t("tree.linkedServer.localLogin") }}</th>
-            <th class="w-20 pb-1 text-center font-normal">{{ t("tree.linkedServer.impersonate") }}</th>
-            <th class="pb-1 font-normal">{{ t("tree.linkedServer.remoteUser") }}</th>
-            <th class="pb-1 font-normal">{{ t("tree.linkedServer.remotePassword") }}</th>
-            <th class="w-9" />
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(mapping, index) in form.mappings" :key="index" data-mapping>
-            <td class="py-0.5 pr-1"><Input v-model="mapping.localLogin" class="w-full" :aria-label="t('tree.linkedServer.localLogin')" /></td>
-            <td class="text-center"><input v-model="mapping.impersonate" type="checkbox" class="h-3.5 w-3.5 accent-primary" :aria-label="t('tree.linkedServer.impersonate')" /></td>
-            <td class="pr-1"><Input v-model="mapping.remoteUser" class="w-full" :disabled="mapping.impersonate" :aria-label="t('tree.linkedServer.remoteUser')" /></td>
-            <td class="pr-1"><PasswordInput v-model="mapping.remotePassword" input-class="w-full" autocomplete="new-password" :disabled="mapping.impersonate" :aria-label="t('tree.linkedServer.remotePassword')" /></td>
-            <td>
-              <Button type="button" variant="ghost" size="icon-sm" :aria-label="t('common.delete')" :title="t('common.delete')" @click="form.mappings.splice(index, 1)"><Trash2 /></Button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <SqlServerLinkedServerMappings v-model="form.mappings" />
       <p v-if="problem === 'mappingIncomplete' || problem === 'mappingDuplicate'" class="text-xs text-destructive">{{ t(`tree.linkedServer.${problem}`) }}</p>
-
-      <div class="space-y-2 border-t pt-3" role="radiogroup" :aria-label="t('tree.linkedServer.otherLogins')">
-        <p class="font-medium">{{ t("tree.linkedServer.otherLogins") }}</p>
-        <label v-for="choice in otherLoginChoices" :key="choice" class="flex items-center gap-2">
-          <input v-model="form.otherLogins" type="radio" name="linked-server-other-logins" :value="choice" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-          {{ t(`tree.linkedServer.other.${choice}`) }}
-        </label>
-      </div>
-      <SqlServerFormRow :label="t('tree.linkedServer.remoteLogin')" for="linked-server-remote-login">
-        <Input id="linked-server-remote-login" v-model="form.remoteLogin" class="w-full" data-field="remoteLogin" :disabled="form.otherLogins !== 'specified'" />
-      </SqlServerFormRow>
-      <SqlServerFormRow :label="t('tree.linkedServer.withPassword')" for="linked-server-remote-password">
-        <PasswordInput id="linked-server-remote-password" v-model="form.remotePassword" input-class="w-full" data-field="remotePassword" autocomplete="new-password" :disabled="form.otherLogins !== 'specified'" />
-      </SqlServerFormRow>
+      <SqlServerLinkedServerOtherLogins v-model="form" />
     </template>
 
     <template #options>
-      <div class="space-y-2.5">
-        <label v-for="field in optionFlags" :key="field" class="flex items-center gap-2"><input v-model="form[field]" type="checkbox" :data-field="field" class="h-3.5 w-3.5 shrink-0 accent-primary" />{{ t(`tree.linkedServer.${field}`) }}</label>
-      </div>
-      <div class="space-y-3 border-t pt-3">
-        <SqlServerFormRow v-for="[field, type] in optionFields" :key="field" :label="t(`tree.linkedServer.${field}`)" :for="`linked-server-${field}`">
-          <Input :id="`linked-server-${field}`" v-model="form[field]" class="w-full" :type="type" :min="type === 'number' ? 0 : undefined" :disabled="field === 'collationName' && form.collationCompatible" :data-field="field" />
-        </SqlServerFormRow>
-        <SqlServerFormRow>
-          <p v-if="problem === 'invalidTimeout'" class="text-xs text-destructive">{{ t("tree.linkedServer.invalidTimeout") }}</p>
-          <p v-else class="text-xs text-muted-foreground">{{ t("tree.linkedServer.timeoutHint") }}</p>
-        </SqlServerFormRow>
-      </div>
+      <SqlServerLinkedServerOptions v-model="form" :invalid-timeout="problem === 'invalidTimeout'" />
     </template>
   </SqlServerCreateDialog>
 </template>

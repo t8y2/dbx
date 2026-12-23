@@ -148,6 +148,8 @@ describe("properties of an existing server", () => {
     logins: [],
     default_login: { uses_self_credential: true },
     can_view_all_logins: true,
+    can_alter_server: true,
+    can_alter_logins: true,
   };
   const statements = (overrides: object) => buildLinkedServerScript(linkedServerPropertiesForm({ ...existing, ...overrides }).form, true).statements;
 

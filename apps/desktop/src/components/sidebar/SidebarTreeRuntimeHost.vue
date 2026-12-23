@@ -318,7 +318,7 @@ import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/s
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
-import { canCreateSqlServerLinkedServer, canViewSqlServerLinkedServerProperties } from "@/lib/database/sqlServerServerObjects";
+import { canCreateSqlServerLinkedServer, canManageSqlServerLinkedServer } from "@/lib/database/sqlServerServerObjects";
 import { flattenTree } from "@/composables/useFlatTree";
 import {
   createDatabaseCollationOptionsForCharset,
@@ -643,6 +643,8 @@ const emit = defineEmits<{
   "open-server-trigger-details": [node: TreeNode];
   "create-linked-server": [node: TreeNode];
   "open-linked-server-properties": [node: TreeNode];
+  "test-linked-server": [node: TreeNode];
+  "drop-linked-server": [node: TreeNode];
 }>();
 
 const { requestEmptyDatabaseTables, requestDropDatabaseTables } = useDatabaseTableEmpty((request) => emit("open-danger-dialog", request));
@@ -9042,9 +9044,12 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;
   }
-  if (canViewSqlServerLinkedServerProperties(node, connectionStore.getConfig(node.connectionId || ""))) {
+  if (canManageSqlServerLinkedServer(node, connectionStore.getConfig(node.connectionId || ""))) {
     if (items.length) items.push({ label: "", separator: true });
+    items.push({ label: t("tree.linkedServer.test"), action: () => emit("test-linked-server", node), icon: PlugZap });
     items.push({ label: t("tree.linkedServer.properties"), action: () => emit("open-linked-server-properties", node), icon: Info });
+    items.push({ label: "", separator: true });
+    items.push({ label: t("common.delete"), action: () => emit("drop-linked-server", node), icon: Trash2, variant: "destructive" as const });
     return true;
   }
   if (node.type === "sqlserver-server-trigger") {

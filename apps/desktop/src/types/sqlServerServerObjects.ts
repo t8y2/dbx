@@ -56,4 +56,10 @@ export interface SqlServerLinkedServerProperties {
   default_login?: SqlServerLinkedServerLogin | null;
   /** False when mappings, including the default one, may exist but not be visible. */
   can_view_all_logins: boolean;
+  /** ALTER ANY LINKED SERVER, which the server options need. */
+  can_alter_server: boolean;
+  /** ALTER ANY LOGIN, which the login mappings need. */
+  can_alter_logins: boolean;
 }
+
+export type SqlServerLinkedServerTest = "connected" | "timed_out";

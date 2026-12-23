@@ -2,6 +2,8 @@
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { dropLinkedServerStatement } from "@/lib/sqlserver/sqlServerLinkedServerScript";
+import { testLinkedServer } from "@/lib/sqlserver/testLinkedServer";
 import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -110,6 +112,7 @@ import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsD
 import SqlServerServerTriggerDialog from "@/components/objects/SqlServerServerTriggerDialog.vue";
 import SqlServerLinkedServerDialog from "@/components/sqlserver/SqlServerLinkedServerDialog.vue";
 import SqlServerLinkedServerPropertiesDialog from "@/components/sqlserver/SqlServerLinkedServerPropertiesDialog.vue";
+import SqlServerServerObjectDropDialog from "@/components/sqlserver/SqlServerServerObjectDropDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -218,6 +221,8 @@ const sidebarServerTriggerOpen = ref(false);
 const sidebarLinkedServerConnectionId = ref("");
 const sidebarLinkedServerName = ref<string>();
 const sidebarLinkedServerOpen = ref(false);
+const sidebarServerObjectDrop = ref<Omit<InstanceType<typeof SqlServerServerObjectDropDialog>["$props"], "open" | "onUpdate:open"> | null>(null);
+const sidebarServerObjectDropOpen = ref(false);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
 const sidebarTreeRuntime = createSidebarTreeRuntime();
@@ -2683,6 +2688,48 @@ function openSidebarLinkedServer(node: TreeNode, server?: string) {
   sidebarLinkedServerOpen.value = true;
 }
 
+/** Another login or option can show other catalogs; a server that was never expanded has nothing to refresh. */
+async function refreshSidebarLinkedServer(connectionId: string, server: string) {
+  const find = (nodes: readonly TreeNode[]): TreeNode | undefined => {
+    for (const node of nodes) {
+      if (node.connectionId && node.connectionId !== connectionId) continue;
+      if (node.type === "linked-server" && node.linkedServer === server) return node;
+      const child = node.children && find(node.children);
+      if (child) return child;
+    }
+  };
+  const node = find(store.treeNodes);
+  if (!node?.children?.length) return;
+  const { isExpanded } = node;
+  try {
+    await store.loadSqlServerLinkedServerCatalogs(node, { force: true });
+    // Loading opens the node, which only the user should do here.
+    node.isExpanded = isExpanded;
+  } catch (error) {
+    toast(translateBackendError(t, error), 5000);
+  }
+}
+
+async function testSidebarLinkedServer({ connectionId, linkedServer }: TreeNode) {
+  if (!connectionId || !linkedServer) return;
+  toast(t("tree.linkedServer.testing", { name: linkedServer }), 3000);
+  const { ok, message } = await testLinkedServer(t, connectionId, linkedServer);
+  toast(message, ok ? 3000 : 10000);
+}
+
+function openSidebarLinkedServerDrop({ connectionId, linkedServer: name }: TreeNode) {
+  if (!connectionId || !name) return;
+  sidebarServerObjectDrop.value = {
+    connectionId,
+    title: t("tree.linkedServer.dropTitle"),
+    message: t("tree.linkedServer.dropMessage", { name }),
+    statement: dropLinkedServerStatement(name),
+    done: t("tree.linkedServer.dropped", { name }),
+    refresh: () => store.loadSqlServerLinkedServers(connectionId, { force: true }),
+  };
+  sidebarServerObjectDropOpen.value = true;
+}
+
 async function openSidebarEventTriggerDetails(node: TreeNode) {
   sidebarEventTriggerDetailsTarget.value = createSidebarActionTarget(node);
   await nextTick();
@@ -3556,6 +3603,8 @@ defineExpose({
       @open-server-trigger-details="openSidebarServerTrigger"
       @create-linked-server="openSidebarLinkedServer($event)"
       @open-linked-server-properties="openSidebarLinkedServer($event, $event.linkedServer)"
+      @test-linked-server="testSidebarLinkedServer"
+      @drop-linked-server="openSidebarLinkedServerDrop"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
       <div class="relative flex items-center gap-1">
@@ -3947,8 +3996,15 @@ defineExpose({
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
     <SqlServerServerTriggerDialog v-if="sidebarServerTriggerTarget" v-model:open="sidebarServerTriggerOpen" :node="sidebarServerTriggerTarget" />
-    <SqlServerLinkedServerPropertiesDialog v-if="sidebarLinkedServerConnectionId && sidebarLinkedServerName" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" :server="sidebarLinkedServerName" />
+    <SqlServerLinkedServerPropertiesDialog
+      v-if="sidebarLinkedServerConnectionId && sidebarLinkedServerName"
+      v-model:open="sidebarLinkedServerOpen"
+      :connection-id="sidebarLinkedServerConnectionId"
+      :server="sidebarLinkedServerName"
+      @changed="refreshSidebarLinkedServer(sidebarLinkedServerConnectionId, sidebarLinkedServerName)"
+    />
     <SqlServerLinkedServerDialog v-else-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" />
+    <SqlServerServerObjectDropDialog v-if="sidebarServerObjectDrop" v-model:open="sidebarServerObjectDropOpen" v-bind="sidebarServerObjectDrop" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>

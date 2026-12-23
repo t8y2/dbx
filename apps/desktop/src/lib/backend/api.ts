@@ -232,6 +232,7 @@ export const getSqlServerServerObjectSupport = forward("getSqlServerServerObject
 export const listSqlServerServerTriggers = forward("listSqlServerServerTriggers");
 export const getSqlServerServerTriggerDefinition = forward("getSqlServerServerTriggerDefinition");
 export const getSqlServerLinkedServerProperties = forward("getSqlServerLinkedServerProperties");
+export const testSqlServerLinkedServer = forward("testSqlServerLinkedServer");
 export const listSqlServerLinkedServers = forward("listSqlServerLinkedServers");
 export const listSqlServerLinkedServerCatalogs = forward("listSqlServerLinkedServerCatalogs");
 export const listSqlServerLinkedServerSchemas = forward("listSqlServerLinkedServerSchemas");

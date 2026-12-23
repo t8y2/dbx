@@ -9,6 +9,8 @@ export interface LinkedServerLoginMapping {
   impersonate: boolean;
   remoteUser: string;
   remotePassword: string;
+  /** Already on the server, where a mapping cannot be renamed. */
+  existing?: boolean;
 }
 
 export interface LinkedServerForm {
@@ -67,7 +69,7 @@ export function emptyLinkedServerForm(): LinkedServerForm {
 
 export type LinkedServerFormProblem = "required" | "mappingIncomplete" | "mappingDuplicate" | "invalidTimeout";
 
-function isTimeout(value: string | number): boolean {
+export function isTimeout(value: string | number): boolean {
   return /^\d*$/.test(String(value).trim()) && Number(value) <= 2_147_483_647;
 }
 
@@ -115,6 +117,9 @@ export interface LinkedServerProperties {
   form: LinkedServerForm;
   /** What the login may not see. A script would silently leave these out. */
   unreadable: { providerString: boolean; mappings: boolean; otherLogins: boolean };
+  /** What the login may change. Settings it cannot read completely are left alone. */
+  editable: { mappings: boolean; otherLogins: boolean; options: boolean };
+  canAlterLogins: boolean;
 }
 
 /** Fills the form from an existing server. Passwords are placeholders, so its scripts must be masked. */
@@ -122,7 +127,20 @@ export function linkedServerPropertiesForm(properties: SqlServerLinkedServerProp
   const type = properties.product?.trim().toLowerCase() === "sql server" ? "sql_server" : "other";
   const defaultUser = properties.default_login?.uses_self_credential ? "" : (properties.default_login?.remote_user ?? "");
   const dataSource = properties.data_source ?? "";
+  const unreadable = {
+    providerString: type === "other" && !properties.can_view_provider_string,
+    mappings: !properties.can_view_all_logins || properties.logins.some((login) => !login.local_login),
+    // A visible default mapping is conclusive; a missing one only when nothing can be hidden.
+    otherLogins: !properties.default_login && !properties.can_view_all_logins,
+  };
   return {
+    unreadable,
+    editable: {
+      mappings: properties.can_alter_logins && !unreadable.mappings,
+      otherLogins: properties.can_alter_logins && !unreadable.otherLogins,
+      options: properties.can_alter_server,
+    },
+    canAlterLogins: properties.can_alter_logins,
     form: {
       name: properties.name,
       type,
@@ -150,20 +168,14 @@ export function linkedServerPropertiesForm(properties: SqlServerLinkedServerProp
       promoteRpcTransactions: properties.promote_rpc_transactions,
       networkName: type === "sql_server" && dataSource && dataSource.toLowerCase() !== properties.name.toLowerCase() ? dataSource : undefined,
     },
-    unreadable: {
-      providerString: type === "other" && !properties.can_view_provider_string,
-      mappings: !properties.can_view_all_logins || properties.logins.some((login) => !login.local_login),
-      // A visible default mapping is conclusive; a missing one only when nothing can be hidden.
-      otherLogins: !properties.default_login && !properties.can_view_all_logins,
-    },
   };
 }
 
-function execute(procedure: string, args: Array<[name: string, literal: string]>): string {
+export function execute(procedure: string, args: Array<[name: string, literal: string]>): string {
   return `EXEC master.dbo.${procedure} ${args.map(([name, literal]) => `@${name} = ${literal}`).join(", ")};`;
 }
 
-function loginMapping(server: string, localLogin: string | null, remote: { user: string; password: string } | "self" | null, mask: boolean): string {
+export function loginMapping(server: string, localLogin: string | null, remote: { user: string; password: string } | "self" | null, mask: boolean): string {
   return execute("sp_addlinkedsrvlogin", [
     ["rmtsrvname", server],
     ["useself", sqlServerStringLiteral(remote === "self" ? "True" : "False")],
@@ -177,7 +189,7 @@ function loginMapping(server: string, localLogin: string | null, remote: { user:
   ]);
 }
 
-function otherLoginsStatement(form: LinkedServerForm, server: string, mask: boolean): string {
+export function otherLoginsStatement(form: LinkedServerForm, server: string, mask: boolean): string {
   switch (form.otherLogins) {
     case "not_made":
       // sp_addlinkedserver maps every login to itself; without that mapping nothing connects.
@@ -194,27 +206,38 @@ function otherLoginsStatement(form: LinkedServerForm, server: string, mask: bool
   }
 }
 
+/** Options of sp_serveroption and the fields that hold them. */
+export const LINKED_SERVER_FLAGS = [
+  ["collation compatible", "collationCompatible"],
+  ["data access", "dataAccess"],
+  ["rpc", "rpc"],
+  ["rpc out", "rpcOut"],
+  ["use remote collation", "useRemoteCollation"],
+  ["remote proc transaction promotion", "promoteRpcTransactions"],
+] as const;
+
+export const LINKED_SERVER_TIMEOUTS = [
+  ["connect timeout", "connectTimeout"],
+  ["query timeout", "queryTimeout"],
+] as const;
+
 function serverOptions(form: LinkedServerForm): Array<[name: string, value: string]> {
   const defaults = emptyLinkedServerForm();
-  const booleans = [
-    ["collation compatible", "collationCompatible"],
-    ["data access", "dataAccess"],
-    ["rpc", "rpc"],
-    ["rpc out", "rpcOut"],
-    ["use remote collation", "useRemoteCollation"],
-    ["remote proc transaction promotion", "promoteRpcTransactions"],
-  ] as const;
-  const timeouts = [
-    ["connect timeout", "connectTimeout"],
-    ["query timeout", "queryTimeout"],
-  ] as const;
   // The server resets whichever of these two was set first.
   const collation = form.collationCompatible ? "" : form.collationName.trim();
   return [
-    ...booleans.filter(([, key]) => form[key] !== defaults[key]).map(([name, key]): [string, string] => [name, String(form[key])]),
+    ...LINKED_SERVER_FLAGS.filter(([, key]) => form[key] !== defaults[key]).map(([name, key]): [string, string] => [name, String(form[key])]),
     ...(collation ? [["collation name", collation] as [string, string]] : []),
-    ...timeouts.filter(([, key]) => Number(form[key]) !== defaults[key]).map(([name, key]): [string, string] => [name, String(Number(form[key]))]),
+    ...LINKED_SERVER_TIMEOUTS.filter(([, key]) => Number(form[key]) !== defaults[key]).map(([name, key]): [string, string] => [name, String(Number(form[key]))]),
   ];
+}
+
+/** Without `droplogins` the server refuses to go while it has login mappings. */
+export function dropLinkedServerStatement(name: string): string {
+  return execute("sp_dropserver", [
+    ["server", sqlServerStringLiteral(name)],
+    ["droplogins", sqlServerStringLiteral("droplogins")],
+  ]);
 }
 
 /** The readable script, one statement per batch as SSMS writes it. */
@@ -268,10 +291,7 @@ export function buildLinkedServerScript(form: LinkedServerForm, mask: boolean): 
  */
 export function buildLinkedServerBatch(form: LinkedServerForm, mask: boolean): SqlServerCreateScript {
   const [add, ...rest] = buildLinkedServerScript(form, mask).statements;
-  const drop = execute("sp_dropserver", [
-    ["server", sqlServerStringLiteral(form.name.trim())],
-    ["droplogins", sqlServerStringLiteral("droplogins")],
-  ]);
+  const drop = dropLinkedServerStatement(form.name.trim());
   return {
     transactional: false,
     statements: [

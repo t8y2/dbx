@@ -1656,6 +1656,40 @@ mod tests {
     }
 
     #[test]
+    fn grid_font_applies_to_header_and_body_in_both_workbook_writers() {
+        let sheet = XlsxWorksheetData {
+            sheet_name: Some("Data".to_string()),
+            columns: vec!["name".to_string()],
+            column_types: vec![],
+            column_comments: vec![],
+            rows: vec![vec![json!("Ada")]],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
+        };
+        for (font, expected) in [(None, "Calibri"), (Some("  "), "Calibri"), (Some(" 宋体 & Co "), "宋体 &amp; Co")]
+        {
+            let memory = super::build_xlsx_workbook_multi_with_font_family(
+                std::slice::from_ref(&sheet),
+                true,
+                None,
+                false,
+                font,
+            )
+            .unwrap();
+            let mut stream = start_streaming_xlsx_workbook(Cursor::new(Vec::new()), Some("Data"), &sheet.columns, &[])
+                .unwrap()
+                .with_font_family(font);
+            stream.write_row(&sheet.rows[0]).unwrap();
+            for bytes in [memory, stream.finish().unwrap().into_inner()] {
+                let styles = read_zip_entry(&bytes, "xl/styles.xml");
+                let name = format!(r#"<name val="{}"/>"#, expected);
+                assert_eq!(styles.matches(&name).count(), 2, "{styles}");
+            }
+        }
+    }
+
+    #[test]
     fn builds_xlsx_zip_with_sheet_data() {
         let workbook = build_xlsx_workbook(&XlsxWorksheetData {
             sheet_name: Some("Users".to_string()),

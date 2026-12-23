@@ -570,7 +570,19 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 				"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
 				"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED",
 			},
-			rows: [][]driver.Value{{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"}},
+			rows: [][]driver.Value{
+				{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"},
+				{"Code", "VARCHAR2", "Y", nil, int64(0), nil, nil, nil, nil, int64(20), "C"},
+			},
+		},
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+			rows: [][]driver.Value{
+				{"SYS_C0012345", "P", "ENABLED", "FlowId"},
+				{"UK_FLOW_CODE", "U", "DISABLED", "Code"},
+			},
 		},
 	})
 	s := newServer()
@@ -582,7 +594,9 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 	}
 	want := `CREATE TABLE "ZTZS_ERP2"."ZGJ_FlowSealTemplate" (
   "FlowId" VARCHAR2(50 CHAR) NOT NULL,
-  PRIMARY KEY ("FlowId")
+  "Code" VARCHAR2(20 CHAR),
+  CONSTRAINT "SYS_C0012345" PRIMARY KEY ("FlowId"),
+  CONSTRAINT "UK_FLOW_CODE" UNIQUE ("Code") DISABLE
 )`
 	if got != want {
 		t.Fatalf("getTableDDL() = %q, want %q", got, want)

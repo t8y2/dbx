@@ -4579,6 +4579,62 @@ func (s *server) getViewSource(schema, name string) (string, error) {
 	return "", fmt.Errorf("view source not found: %s.%s", schema, viewName)
 }
 
+const oracleTableSupportingConstraintsSQL = `
+SELECT ac.CONSTRAINT_NAME, ac.CONSTRAINT_TYPE, ac.STATUS, acc.COLUMN_NAME
+FROM ALL_CONSTRAINTS ac
+JOIN ALL_CONS_COLUMNS acc ON acc.OWNER = ac.OWNER AND acc.CONSTRAINT_NAME = ac.CONSTRAINT_NAME
+WHERE ac.OWNER = :1 AND ac.TABLE_NAME = :2 AND ac.CONSTRAINT_TYPE IN ('P', 'U')
+ORDER BY CASE ac.CONSTRAINT_TYPE WHEN 'P' THEN 0 ELSE 1 END, ac.CONSTRAINT_NAME, acc.POSITION`
+
+type oracleTableSupportingConstraint struct {
+	name           string
+	constraintType string
+	disabled       bool
+	columns        []string
+}
+
+func (s *server) oracleTableSupportingConstraints(schema, table string) []oracleTableSupportingConstraint {
+	rows, err := s.queryRows(oracleTableSupportingConstraintsSQL, []any{schema, table})
+	if err != nil {
+		return nil
+	}
+	defer s.closeRows(rows)
+	byName := map[string]*oracleTableSupportingConstraint{}
+	order := make([]string, 0)
+	for rows.Next() {
+		var name, kind, status, column sql.NullString
+		if err := rows.Scan(&name, &kind, &status, &column); err != nil {
+			return nil
+		}
+		if !name.Valid || !kind.Valid {
+			continue
+		}
+		item := byName[name.String]
+		if item == nil {
+			item = &oracleTableSupportingConstraint{
+				name:           name.String,
+				constraintType: strings.ToUpper(strings.TrimSpace(kind.String)),
+				disabled:       status.Valid && strings.EqualFold(strings.TrimSpace(status.String), "DISABLED"),
+			}
+			byName[name.String] = item
+			order = append(order, name.String)
+		}
+		if column.Valid && strings.TrimSpace(column.String) != "" {
+			item.columns = append(item.columns, column.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	result := make([]oracleTableSupportingConstraint, 0, len(order))
+	for _, name := range order {
+		if len(byName[name].columns) > 0 {
+			result = append(result, *byName[name])
+		}
+	}
+	return result
+}
+
 func (s *server) buildTableDDL(schema, table string) (string, error) {
 	columns, err := s.getColumns(schema, table)
 	if err != nil {
@@ -4609,16 +4665,42 @@ func (s *server) buildTableDDL(schema, table string) (string, error) {
 			builder.WriteString(" NOT NULL")
 		}
 	}
-	primary := make([]string, 0)
-	for _, column := range columns {
-		if column.IsPrimaryKey {
-			primary = append(primary, quoteIdentifier(column.Name))
+	// Keep the real constraint names: system-generated names such as
+	// SYS_C... are what ALL_CONSTRAINTS reports, and independent-index
+	// separation matches the DDL's constraints against that dictionary.
+	constraints := s.oracleTableSupportingConstraints(schema, table)
+	for _, constraint := range constraints {
+		kind := "UNIQUE"
+		if constraint.constraintType == "P" {
+			kind = "PRIMARY KEY"
+		}
+		quoted := make([]string, len(constraint.columns))
+		for i, column := range constraint.columns {
+			quoted[i] = quoteIdentifier(column)
+		}
+		builder.WriteString(",\n  CONSTRAINT ")
+		builder.WriteString(quoteIdentifier(constraint.name))
+		builder.WriteByte(' ')
+		builder.WriteString(kind)
+		builder.WriteString(" (")
+		builder.WriteString(strings.Join(quoted, ", "))
+		builder.WriteByte(')')
+		if constraint.disabled {
+			builder.WriteString(" DISABLE")
 		}
 	}
-	if len(primary) > 0 {
-		builder.WriteString(",\n  PRIMARY KEY (")
-		builder.WriteString(strings.Join(primary, ", "))
-		builder.WriteByte(')')
+	if len(constraints) == 0 {
+		primary := make([]string, 0)
+		for _, column := range columns {
+			if column.IsPrimaryKey {
+				primary = append(primary, quoteIdentifier(column.Name))
+			}
+		}
+		if len(primary) > 0 {
+			builder.WriteString(",\n  PRIMARY KEY (")
+			builder.WriteString(strings.Join(primary, ", "))
+			builder.WriteByte(')')
+		}
 	}
 	builder.WriteString("\n)")
 	return builder.String(), nil

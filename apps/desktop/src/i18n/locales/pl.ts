@@ -1904,6 +1904,8 @@ export default withEnglishFallback({
       "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
     disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
+    elasticsearchSkipVerify: "Pomiń weryfikację certyfikatu",
+    elasticsearchSkipVerifyHint: "Po włączeniu weryfikacja certyfikatu TLS jest pomijana — dla adresów z certyfikatami samopodpisanymi lub prywatnym CA (np. gdy wejście http jest przekierowywane kodem 30x na https). Włączaj tylko w zaufanej sieci.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",

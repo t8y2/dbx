@@ -2345,6 +2345,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent 시작에 실패한 것은 보안 소프트웨어가 DBX의 Agent 파일을 검사하거나 차단하고 있기 때문일 수 있습니다. 아래 디렉터리를 보안 소프트웨어의 신뢰 영역(화이트리스트)에 추가한 후 다시 시도하세요: {dir}",
     disconnectSelectedPartialFailures: "연결 {succeeded}개를 해제했고 {failed}개가 실패했습니다: {failures}",
     disconnectAllFailed: "연결 해제 실패: {failures}",
+    elasticsearchSkipVerify: "인증서 검증 건너뛰기",
+    elasticsearchSkipVerifyHint: "활성화하면 TLS 인증서를 검증하지 않습니다. 자체 서명 인증서나 프라이빗 CA를 사용하는 주소(예: http 진입점이 30x로 https에 리디렉션되는 경우)에 사용합니다. 신뢰할 수 있는 네트워크에서만 활성화하세요.",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",

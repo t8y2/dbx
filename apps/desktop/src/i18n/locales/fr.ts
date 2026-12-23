@@ -2376,6 +2376,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "L'échec du démarrage de l'Agent peut être dû à un logiciel de sécurité qui analyse ou bloque les fichiers Agent de DBX. Veuillez ajouter le répertoire suivant à la zone de confiance (liste blanche) de votre logiciel de sécurité, puis réessayez : {dir}",
     disconnectSelectedPartialFailures: "Déconnecté {succeeded} connexions, {failed} échecs : {failures}",
     disconnectAllFailed: "Échec de la déconnexion : {failures}",
+    elasticsearchSkipVerify: "Ignorer la vérification du certificat",
+    elasticsearchSkipVerifyHint: "Une fois cette option activée, les certificats TLS ne sont pas vérifiés — à utiliser pour les adresses avec certificats auto-signés ou CA privée (par exemple, une entrée http redirigée en 30x vers https). À n'activer que sur un réseau de confiance.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",

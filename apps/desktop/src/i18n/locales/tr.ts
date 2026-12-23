@@ -1610,6 +1610,8 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent başlatma hatası, güvenlik yazılımının DBX Agent dosyalarını tarıyor veya engelliyor olmasından kaynaklanabilir. Lütfen aşağıdaki dizini güvenlik yazılımınızın güvenilen bölgelerine (beyaz listesine) ekleyin ve ardından yeniden deneyin: {dir}",
     disconnectSelectedPartialFailures: "{succeeded} bağlantı kesildi, {failed} başarısız oldu: {failures}",
     disconnectAllFailed: "Bağlantı kesilemedi: {failures}",
+    elasticsearchSkipVerify: "Sertifika doğrulamayı atla",
+    elasticsearchSkipVerifyHint: "Etkinleştirildiğinde TLS sertifikası doğrulanmaz — kendinden imzalı sertifikalar veya özel CA kullanan adresler için (ör. http girişi 30x ile https'ye yönlendirildiğinde). Yalnızca güvenilir ağlarda etkinleştirin.",
   },
   editor: {
     duckdbDraining: "Önceki DuckDB sorgusu hâlâ durduruluyor. Lütfen birazdan tekrar deneyin.",

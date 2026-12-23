@@ -7469,7 +7469,12 @@ impl AppState {
                 Some(PoolKind::Postgres(pool)) if config.db_type == DatabaseType::Gaussdb => {
                     Some(IdentifierQuoteSource::NativeGaussdb(pool.clone()))
                 }
-                Some(PoolKind::Postgres(pool)) if config.db_type == DatabaseType::OpenGauss => {
+                Some(PoolKind::Postgres(pool))
+                    if crate::transfer::is_opengauss_quote_config(
+                        &config.db_type,
+                        config.driver_profile.as_deref(),
+                    ) =>
+                {
                     Some(IdentifierQuoteSource::NativeOpenGauss(pool.clone()))
                 }
                 Some(PoolKind::Agent(client)) if database_capabilities::is_agent_type(&config.db_type) => {

@@ -9,7 +9,8 @@ import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { findCteColumnResolution, resolveCteColumnOrigins, type CteColumnOrigin } from "@/lib/sql/semantic/cteNavigation";
 import type { SqlSemanticModel, SqlSemanticRowSource } from "@/lib/sql/semantic/types";
 import { resolveSqlSemanticNavigationTarget } from "@/lib/sql/semantic/references";
-import { extractQualifiedIdentifierAt, isSqlKeyword, splitQualifiedIdentifier, sqlObjectHoverDetail, sqlObjectNavigationSourceKind, type SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { extractQualifiedIdentifierAt, isSqlKeyword, splitQualifiedIdentifier, sqlObjectHoverDetail, sqlObjectNavigationSourceKind } from "@/lib/sql/sqlNavigation";
+import type { QueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
 import { buildHoverTableSql, ddlForHoverPreview, hoverTableMatchesScope, quoteIdentifier, quoteQualifiedName, reformatHoverDdl, scopeHoverTables, type HoverTableScope } from "@/lib/editor/hoverTableSql";
 import { matchHoverTableCandidates, resolveHoverTableLookupTarget } from "@/lib/editor/hoverTableLookup";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
@@ -32,7 +33,7 @@ interface QueryEditorHoverOptions {
   connectionStore: ReturnType<typeof useConnectionStore>;
   metadata: ReturnType<typeof useQueryEditorCompletionMetadata>;
   createHoverDom: ReturnType<typeof createQueryEditorHoverContent>["createHoverDom"];
-  pinTablePreview?: (target: SqlObjectNavigationTarget, preview: { ddl: string; catalog?: string }) => void;
+  pinTablePreview?: (target: QueryContextObjectTarget, preview: { ddl: string; catalog?: string }) => void;
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
 }
@@ -324,7 +325,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             const ddl = sqlContent;
             const pin = options.pinTablePreview;
             if (!pin || !ddl) return createHoverDom(table.name, detail, ddl, rows);
-            return createHoverDom(table.name, detail, ddl, rows, () => pin({ ...table, database: hoverDatabase, schema: hoverSchema }, { ddl, catalog: hoverScope.catalog }));
+            return createHoverDom(table.name, detail, ddl, rows, () => pin({ ...table, database: hoverDatabase, schema: hoverSchema, comment: tableComment }, { ddl, catalog: hoverScope.catalog }));
           },
         };
       }

@@ -23,11 +23,15 @@ export interface QueryTableCandidateAtPositionInput {
   position: number;
 }
 
+export interface QueryContextObjectTarget extends SqlObjectNavigationTarget {
+  comment?: string;
+}
+
 export type QueryContextObjectAction = "view-data" | "peek-table-structure" | "edit-table-structure" | "import-data" | "edit-view" | "view-source" | "view-ddl";
 
 export type QueryContextObjectRoute =
   | { event: "viewTableData"; payload: [target: SqlObjectNavigationTarget] }
-  | { event: "peekTableStructure"; payload: [target: SqlObjectNavigationTarget] }
+  | { event: "peekTableStructure"; payload: [target: QueryContextObjectTarget] }
   | { event: "editTableStructure"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "importTableData"; payload: [target: SqlObjectNavigationTarget] }
   | { event: "openObjectSource"; payload: [target: SqlObjectNavigationTarget, initialEditing: boolean] }
@@ -108,7 +112,7 @@ export function resolveQueryContextCandidateDatabase(candidate: QueryCursorTable
   return database && database !== candidate.database ? { ...candidate, database } : candidate;
 }
 
-export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandidate, tables: readonly SqlCompletionTable[], preferredSchema?: string): SqlObjectNavigationTarget {
+export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandidate, tables: readonly SqlCompletionTable[], preferredSchema?: string): QueryContextObjectTarget {
   const nameMatches = tables.filter((table) => sameIdentifier(table.name, candidate.tableName));
   // An unqualified name is ambiguous across schemas. When the SQL did not name a
   // schema, prefer the query tab's schema (or the connection default) instead of
@@ -124,12 +128,13 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
   // they resolve to; otherwise a synonym of a view would offer table actions and
   // "edit view" would query the synonym as if it were a view (#15752).
   const resolvedTarget = match?.target;
-  return sqlObjectNavigationTarget({
+  const target = sqlObjectNavigationTarget({
     name: resolvedTarget?.name ?? match?.name ?? candidate.tableName,
     database: candidate.database,
     schema: resolvedTarget?.schema ?? match?.schema ?? candidate.schema,
     type: resolvedTarget?.type ?? match?.type,
   });
+  return match?.comment && !resolvedTarget ? { ...target, comment: match.comment } : target;
 }
 
 export function queryContextObjectActions(type?: SqlObjectNavigationType, options?: QueryContextObjectActionsOptions): QueryContextObjectAction[] {
@@ -143,12 +148,12 @@ export function queryContextObjectActions(type?: SqlObjectNavigationType, option
   return ["view-data", "peek-table-structure", "edit-table-structure", ...(canOfferImport ? (["import-data"] as const) : []), "view-ddl"];
 }
 
-export function queryContextObjectRoute(action: QueryContextObjectAction, target: SqlObjectNavigationTarget): QueryContextObjectRoute {
+export function queryContextObjectRoute(action: QueryContextObjectAction, context: QueryContextObjectTarget): QueryContextObjectRoute {
+  if (action === "peek-table-structure") return { event: "peekTableStructure", payload: [context] };
+  const { comment: _comment, ...target } = context;
   switch (action) {
     case "view-data":
       return { event: "viewTableData", payload: [target] };
-    case "peek-table-structure":
-      return { event: "peekTableStructure", payload: [target] };
     case "edit-table-structure":
       return { event: "editTableStructure", payload: [target] };
     case "import-data":

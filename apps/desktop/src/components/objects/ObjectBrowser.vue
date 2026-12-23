@@ -3734,7 +3734,7 @@ function openViewData(row: ObjectBrowserRow) {
 
 function peekTableStructure(row: ObjectBrowserRow) {
   const { connectionId, database, schema, tableName, catalog } = tableMetadataRequest(row);
-  void openStructurePeek({ id: row.id, type: "table", label: tableName, connectionId, database, schema, catalog });
+  void openStructurePeek({ id: row.id, type: "table", label: tableName, comment: row.comment, connectionId, database, schema, catalog });
 }
 
 function openStructureEditor(row: ObjectBrowserRow) {
@@ -9020,6 +9020,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     v-if="structurePeekTarget"
     :key="structurePeekTarget.id"
     :table-name="structurePeekTarget.label"
+    :table-comment="structurePeekTarget.comment"
     :schema="structurePeekTarget.schema"
     :columns="structurePeekColumns"
     :loading="structurePeekLoading"

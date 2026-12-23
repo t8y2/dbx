@@ -108,6 +108,7 @@ import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
 import SqlServerServerTriggerDialog from "@/components/objects/SqlServerServerTriggerDialog.vue";
+import SqlServerLinkedServerDialog from "@/components/sqlserver/SqlServerLinkedServerDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -213,6 +214,8 @@ const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetail
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
 const sidebarServerTriggerTarget = ref<TreeNode | null>(null);
 const sidebarServerTriggerOpen = ref(false);
+const sidebarLinkedServerConnectionId = ref("");
+const sidebarLinkedServerOpen = ref(false);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
 const sidebarTreeRuntime = createSidebarTreeRuntime();
@@ -2670,6 +2673,12 @@ function openSidebarServerTrigger(node: TreeNode) {
   sidebarServerTriggerOpen.value = true;
 }
 
+function openSidebarLinkedServerCreate(node: TreeNode) {
+  if (!node.connectionId) return;
+  sidebarLinkedServerConnectionId.value = node.connectionId;
+  sidebarLinkedServerOpen.value = true;
+}
+
 async function openSidebarEventTriggerDetails(node: TreeNode) {
   sidebarEventTriggerDetailsTarget.value = createSidebarActionTarget(node);
   await nextTick();
@@ -3541,6 +3550,7 @@ defineExpose({
       @open-extension-details="openSidebarExtensionDetails"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
       @open-server-trigger-details="openSidebarServerTrigger"
+      @create-linked-server="openSidebarLinkedServerCreate"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
       <div class="relative flex items-center gap-1">
@@ -3932,6 +3942,7 @@ defineExpose({
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
     <SqlServerServerTriggerDialog v-if="sidebarServerTriggerTarget" v-model:open="sidebarServerTriggerOpen" :node="sidebarServerTriggerTarget" />
+    <SqlServerLinkedServerDialog v-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>

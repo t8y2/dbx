@@ -318,6 +318,7 @@ import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/s
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
+import { canCreateSqlServerLinkedServer } from "@/lib/database/sqlServerServerObjects";
 import { flattenTree } from "@/composables/useFlatTree";
 import {
   createDatabaseCollationOptionsForCharset,
@@ -640,6 +641,7 @@ const emit = defineEmits<{
   "open-extension-details": [node: TreeNode];
   "open-event-trigger-details": [node: TreeNode];
   "open-server-trigger-details": [node: TreeNode];
+  "create-linked-server": [node: TreeNode];
 }>();
 
 const { requestEmptyDatabaseTables, requestDropDatabaseTables } = useDatabaseTableEmpty((request) => emit("open-danger-dialog", request));
@@ -9028,6 +9030,15 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("extension.viewDetails"), action: () => emit("open-extension-details", node), icon: Info });
     items.push({ label: "", separator: true });
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    return true;
+  }
+  if (node.type === "linked-server-root" || node.type === "sqlserver-server-objects") {
+    if (canCreateSqlServerLinkedServer(node, connectionStore.getConfig(node.connectionId || ""))) {
+      const create = () => emit("create-linked-server", node);
+      items.push(node.type === "linked-server-root" ? { label: t("tree.linkedServer.new"), action: create, icon: Plus } : { label: t("tree.linkedServer.newMenu"), icon: Plus, children: [{ label: t("tree.linkedServer.newMenuItem"), action: create, icon: Network }] });
+      items.push({ label: "", separator: true });
+    }
+    items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;
   }
   if (node.type === "sqlserver-server-trigger") {

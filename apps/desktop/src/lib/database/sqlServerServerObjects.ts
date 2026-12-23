@@ -13,6 +13,15 @@ export function sqlServerServerTriggersNodeId(connectionId: string): string {
   return `${connectionId}:__server_triggers`;
 }
 
+/**
+ * Nodes that offer "New Linked Server". Both only exist where the server
+ * supports linked servers, except in simple mode, where the dialog checks. The
+ * creation script needs the native driver.
+ */
+export function canCreateSqlServerLinkedServer(node: Pick<TreeNode, "type">, config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
+  return (node.type === "linked-server-root" || node.type === "sqlserver-server-objects") && config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config);
+}
+
 /** The legacy driver and simple mode keep linked servers directly below the connection. */
 export function usesSqlServerServerObjectsFolder(config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined, sidebarObjectDisplay: string): boolean {
   return config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && sidebarObjectDisplay !== "simple";

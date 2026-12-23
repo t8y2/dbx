@@ -2699,6 +2699,22 @@ mod table_reference_qualifier_tests {
     }
 
     #[test]
+    fn sqlserver_if_analyzes_conditions_and_join_sources_without_variables() {
+        let sql = "IF EXISTS (SELECT missing FROM a JOIN b ON a.id = b.id WHERE a.id = @id) BEGIN SELECT @id, @@ROWCOUNT, payload FROM c END ELSE SELECT other FROM d";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        let scope = table(&analysis, "a").scope_id;
+        assert_eq!(table(&analysis, "b").scope_id, scope);
+        assert_eq!(analysis.scopes[scope].direct_table_sources_only, Some(true));
+        assert!(analysis.columns.iter().any(|c| c.name == "missing" && c.scope_id == scope));
+        for (name, source) in [("payload", "c"), ("other", "d")] {
+            let branch = table(&analysis, source).scope_id;
+            assert_ne!(branch, scope);
+            assert!(analysis.columns.iter().any(|c| c.name == name && c.scope_id == branch));
+        }
+        assert!(!analysis.columns.iter().any(|c| c.name.starts_with('@')));
+    }
+
+    #[test]
     fn sqlserver_three_part_name_keeps_the_database_qualifier() {
         // #13947 / #13959: dropping `mk_passport_api` made the editor look the table
         // up in the current database and flag a valid cross-database query as unknown.

@@ -30,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       agent_tag: ${{ steps.agents.outputs.tag }}
+      agent_sha: ${{ steps.agents.outputs.sha }}
     steps:
       - name: Validate requested agent release source
         if: inputs.release_agents && (github.repository != 't8y2/dbx' || github.ref_type != 'tag' || github.ref_name != inputs.release_tag || !contains(inputs.release_tag, '-beta.'))
@@ -1204,22 +1205,24 @@ jobs:
     steps:
       # Let the two builds run in parallel. A versioned GitHub release exists
       # before asset upload and registry promotion, so check the workflow result.
-      - name: Wait for the matching Agents Release ${{ needs.release-ready.outputs.agent_tag }}
-        if: needs.release-ready.outputs.agent_tag != ''
+      - name: Wait for the matching Agents Release ${{ needs.release-ready.outputs.agent_tag }} at ${{ needs.release-ready.outputs.agent_sha }}
+        if: inputs.release_agents
         timeout-minutes: 60
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_TAG: ${{ needs.release-ready.outputs.agent_tag }}
+          AGENT_SHA: ${{ needs.release-ready.outputs.agent_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/agents-release.yml/runs?head_sha=$GITHUB_SHA"
+          : "${AGENT_TAG:?Missing agent release tag}" "${AGENT_SHA:?Missing agent release commit}"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/agents-release.yml/runs?head_sha=$AGENT_SHA"
           for attempt in {1..120}; do
-            run="$(gh api "$endpoint" | jq -c --arg tag "$AGENT_TAG" --arg sha "$GITHUB_SHA" \
+            run="$(gh api "$endpoint" | jq -c --arg tag "$AGENT_TAG" --arg sha "$AGENT_SHA" \
               '[.workflow_runs[] | select(.head_branch == $tag and .head_sha == $sha)] |
                (map(select(.event == "push"))[0] // map(select(.conclusion == "success"))[0] // .[0])')"
             if [[ "$run" == null && "$attempt" -ge 5 ]]; then
-              echo "::error::No Agents Release run found for $AGENT_TAG at $GITHUB_SHA. Dispatch agents-release.yml on that tag, then retry publish."
+              echo "::error::No Agents Release run found for $AGENT_TAG at $AGENT_SHA. Check the tag's publication before retrying publish."
               exit 1
             fi
             if [[ "$(jq -r .status <<<"$run")" == completed ]]; then

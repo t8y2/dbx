@@ -118,12 +118,14 @@ if (args[1] === "list" && args[0] === "run") {
     createdAt: new Date(Date.now() - 60000).toISOString(),
   }] : []));
 } else if (args[0] === "api" && args[1].includes("/runs/42/jobs")) {
-  const steps = process.env.AGENT_STATUS ? [{ name: "Wait for the matching Agents Release agents-v0.2.176", conclusion: "failure" }] : [];
+  const name = "Wait for the matching Agents Release agents-v0.2.176" + (process.env.AGENT_SHA ? " at " + process.env.AGENT_SHA : "");
+  const steps = process.env.AGENT_STATUS ? [{ name, conclusion: "failure" }] : [];
   console.log(JSON.stringify({ jobs: [{ steps }] }));
-} else if (args[0] === "api" && args[1].endsWith("agents-release.yml/runs?head_sha=abc")) {
+} else if (args[0] === "api" && args[1].endsWith("agents-release.yml/runs?head_sha=" + (process.env.AGENT_SHA || "abc"))) {
   console.log(JSON.stringify({ workflow_runs: [
     { head_branch: "agents-v0.2.175", head_sha: "abc", conclusion: "success" },
-    { head_branch: "agents-v0.2.176", head_sha: "abc", conclusion: process.env.AGENT_STATUS },
+    { head_branch: "agents-v0.2.176", head_sha: process.env.AGENT_SHA || "abc", event: "push", conclusion: process.env.AGENT_STATUS },
+    { head_branch: "agents-v0.2.176", head_sha: "abc", event: "workflow_dispatch", conclusion: "success" },
   ] }));
 } else if (args[1] === "view") {
   console.log('{"isDraft":true}');
@@ -135,9 +137,9 @@ if (args[1] === "list" && args[0] === "run") {
 `,
     { mode: 0o755 },
   );
-  function run(tag, agentStatus = "") {
+  function run(tag, agentStatus = "", agentSha = "") {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, "beta-retry-watchdog.mjs")], {
-      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/dbx", PUBLISHED_TAG: tag, AGENT_STATUS: agentStatus },
+      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/dbx", PUBLISHED_TAG: tag, AGENT_STATUS: agentStatus, AGENT_SHA: agentSha },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
@@ -146,6 +148,8 @@ if (args[1] === "list" && args[0] === "run") {
   assert.match(run("agents-v0.2.176"), /run rerun 42 --repo example\/dbx --failed/);
   assert.match(run("agents-v0.2.176", "failure"), /Skip: waiting for agents-v0.2.176/);
   assert.match(run("agents-v0.2.176", "success"), /run rerun 42 --repo example\/dbx --failed/);
+  assert.match(run("agents-v0.2.176", "failure", "def"), /Skip: waiting for agents-v0.2.176/);
+  assert.match(run("agents-v0.2.176", "success", "def"), /run rerun 42 --repo example\/dbx --failed/);
   assert.match(run("v1.0.1-beta.20261222.2"), /Skip: v1.0.1-beta/);
   assert.match(run("v1.0.1"), /Skip: v1.0.1 was published/);
 });

@@ -19,7 +19,7 @@ function plan() {
   if (!previous) throw new Error("Cannot determine the previous agents release.");
   const previousSha = git("rev-parse", previous + "^{commit}");
   // Reruns must wait for the original build, even if it failed after tagging.
-  if (previousSha === sha) return { tag: previous, create: false };
+  if (previousSha === sha) return { tag: previous, sha, create: false };
   if (git("merge-base", previous, "HEAD") !== previousSha) {
     throw new Error(`Refusing to publish an older or divergent beta over ${previous}.`);
   }
@@ -36,16 +36,16 @@ function plan() {
   });
   const buildJre = shouldBuildAgentJre(baseline.changedFiles);
   if (!changedModules.length && !buildJre) {
-    console.log(`No driver or JRE changes since ${previous}. Skipping Agents Release.`);
-    return;
+    // agents-latest moves before the registry upload. Even a client-only beta
+    // must wait for the publication at the previous tag's commit to succeed.
+    console.log(`No driver or JRE changes since ${previous}. Verify its publication before releasing the beta.`);
+    return { tag: previous, sha: previousSha, create: false };
   }
   console.log(`Changed agents since ${previous}: ${changedModules.join(", ") || "none"}. Rebuild JRE: ${buildJre}`);
   const tag = previous.replace(/\d+$/, (patch) => String(Number(patch) + 1));
-  return { tag, create: true };
+  return { tag, sha, create: true };
 }
 
-const release = plan();
-if (release) {
-  console.log(`${release.create ? "Create" : "Reuse"} ${release.tag} at ${process.env.GITHUB_SHA}`);
-  appendFileSync(process.env.GITHUB_OUTPUT, `tag=${release.tag}\ncreate=${release.create}\n`);
-}
+const { tag, sha, create } = plan();
+console.log(`${create ? "Create" : "Reuse"} ${tag} at ${sha}`);
+appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\nsha=${sha}\ncreate=${create}\n`);

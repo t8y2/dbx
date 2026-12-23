@@ -42,6 +42,11 @@ function checkout(t) {
   return { git, commit, plan };
 }
 
+function expectedPlan(git, tag, create) {
+  const sha = git("rev-parse", create ? "HEAD" : tag + "^{commit}");
+  return `tag=${tag}\nsha=${sha}\ncreate=${create}\n`;
+}
+
 test("beta uses the last driver tag, skips sync and tests, and reuses a tag on retry", (t) => {
   const { git, commit, plan } = checkout(t);
   commit("agents/versions.json", '{"kingbase":"0.1.78"}', "chore: bump module versions [skip ci]");
@@ -49,20 +54,43 @@ test("beta uses the last driver tag, skips sync and tests, and reuses a tag on r
   commit("apps/desktop/client.ts", "client");
   const skipped = plan();
   assert.equal(skipped.status, 0, skipped.stderr);
-  assert.equal(skipped.output, "");
+  assert.equal(skipped.output, expectedPlan(git, "agents-v0.2.10", false));
   commit("agents/drivers/kingbase-go/third_party/gokb/conn.go", "package gokb");
   git("tag", "v0.6.85-beta.20261221.1");
   commit("apps/desktop/client.ts", "next client");
   const changed = plan();
   assert.equal(changed.status, 0, changed.stderr);
   assert.match(changed.stdout, /kingbase/);
-  assert.equal(changed.output, "tag=agents-v0.2.11\ncreate=true\n");
+  assert.equal(changed.output, expectedPlan(git, "agents-v0.2.11", true));
   git("tag", "agents-v0.2.11");
-  assert.equal(plan().output, "tag=agents-v0.2.11\ncreate=false\n");
+  assert.equal(plan().output, expectedPlan(git, "agents-v0.2.11", false));
   commit("apps/desktop/client.ts", "later client");
   assert.match(plan().stderr, /has not reached agents-latest/);
-  git("tag", "-f", "agents-latest", "agents-v0.2.11");
-  assert.equal(plan().output, "");
+});
+
+test("a client-only beta stays in draft after agents-latest moved but the registry upload failed", (t) => {
+  const { git, commit, plan } = checkout(t);
+  commit("agents/drivers/kingbase-go/main.go", "new");
+  const tag = "agents-v0.2.11";
+  const sha = git("rev-parse", "HEAD");
+  git("tag", tag);
+  git("tag", "-f", "agents-latest", tag);
+  commit("apps/desktop/client.ts", "later client");
+  const beta = git("rev-parse", "HEAD");
+  const result = plan();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output, expectedPlan(git, tag, false));
+
+  const run = { head_branch: tag, head_sha: sha, event: "push", status: "completed", conclusion: "success" };
+  const failed = checkGate([
+    { ...run, head_sha: beta },
+    { ...run, head_branch: "agents-v0.2.10" },
+    { ...run, conclusion: "failure" },
+  ], tag, sha, beta);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stdout, /Recover agents-v0.2.11/);
+  const recovered = checkGate([{ ...run, run_attempt: 2 }], tag, sha, beta);
+  assert.equal(recovered.status, 0, recovered.stderr);
 });
 
 test("older, non-main and non-beta sources cannot replace shared drivers", (t) => {
@@ -83,7 +111,7 @@ test("JRE-only changes use the same numeric predecessor for planning and recover
   commit(".github/workflows/agents-release.yml", "new JRE recipe");
   const changed = plan();
   assert.equal(changed.status, 0, changed.stderr);
-  assert.equal(changed.output, "tag=agents-v0.2.11\ncreate=true\n");
+  assert.equal(changed.output, expectedPlan(git, "agents-v0.2.11", true));
   git("tag", "agents-v0.2.11");
   const agents = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
   const block = agents.slice(agents.indexOf("          PREV_TAG=$(node"), agents.indexOf("          SKIP_BUMP=false"));
@@ -109,6 +137,7 @@ test("JRE-only changes use the same numeric predecessor for planning and recover
 test("only a new plan creates an immutable agent tag at the beta SHA using the bot token", () => {
   const ready = workflow.slice(workflow.indexOf("\n  release-ready:"), workflow.indexOf("\n  kylin-beta:"));
   assert.match(ready, /agent_tag: \$\{\{ steps.agents.outputs.tag \}\}/);
+  assert.match(ready, /agent_sha: \$\{\{ steps.agents.outputs.sha \}\}/);
   assert.match(ready, /inputs.release_agents && \(github.repository != 't8y2\/dbx'.*github.ref_type != 'tag'.*github.ref_name != inputs.release_tag[\s\S]*exit 1[\s\S]*Checkout daily beta/);
   assert.match(ready, /fetch-depth: 0[\s\S]*run: node .github\/scripts\/plan-beta-agents.mjs/);
   const trigger = ready.slice(ready.indexOf("- name: Trigger Agents Release"));
@@ -122,31 +151,43 @@ test("only a new plan creates an immutable agent tag at the beta SHA using the b
   assert.equal(result.stdout.trim(), "api --method POST repos/example/dbx/git/refs -f ref=refs/tags/agents-v1.2.3 -f sha=abc");
 });
 
-test("the publish gate requires a successful Agents Release for both the tag and the commit", () => {
+function checkGate(runs, tag = "agents-v1.2.3", sha = "abc", beta = sha) {
   const publish = workflow.slice(workflow.indexOf("\n  publish:\n"));
   const gate = publish.slice(0, publish.indexOf("- name: Publish draft release"));
   assert.match(gate, /needs: \[release-ready,/);
-  assert.match(gate, /if: needs.release-ready.outputs.agent_tag != ''/);
+  assert.match(gate, /if: inputs.release_agents/);
+  assert.ok(gate.includes("Wait for the matching Agents Release ${{ needs.release-ready.outputs.agent_tag }} at ${{ needs.release-ready.outputs.agent_sha }}"));
+  assert.match(gate, /AGENT_TAG: \$\{\{ needs.release-ready.outputs.agent_tag \}\}/);
+  assert.match(gate, /AGENT_SHA: \$\{\{ needs.release-ready.outputs.agent_sha \}\}/);
   const script = gate.split("run: |\n")[1];
-  function check(runs) {
-    return spawnSync("bash", ["-c", 'gh() { echo "$RUNS"; }\nsleep() { :; }\n' + script], {
-      encoding: "utf8",
-      env: { ...process.env, GITHUB_REPOSITORY: "example/dbx", AGENT_TAG: "agents-v1.2.3", GITHUB_SHA: "abc", RUNS: JSON.stringify({ workflow_runs: runs }) },
-    });
-  }
+  return spawnSync("bash", ["-c", `
+    gh() {
+      [[ "$2" == "repos/example/dbx/actions/workflows/agents-release.yml/runs?head_sha=$AGENT_SHA" ]] || return 1
+      echo "$RUNS"
+    }
+    sleep() { :; }
+  ` + script], {
+    encoding: "utf8",
+    env: { ...process.env, GITHUB_REPOSITORY: "example/dbx", AGENT_TAG: tag, AGENT_SHA: sha, GITHUB_SHA: beta, RUNS: JSON.stringify({ workflow_runs: runs }) },
+  });
+}
+
+test("the publish gate requires a successful Agents Release for both the tag and the commit", () => {
   const run = { head_branch: "agents-v1.2.3", head_sha: "abc", status: "completed", conclusion: "success" };
-  const ok = check([run]);
+  const ok = checkGate([run]);
   assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(check([{ ...run, event: "workflow_dispatch", conclusion: "failure" }, { ...run, event: "push" }]).status, 0);
+  assert.match(checkGate([], "", "abc").stderr, /Missing agent release tag/);
+  assert.match(checkGate([], "agents-v1.2.3", "").stderr, /Missing agent release commit/);
+  assert.equal(checkGate([{ ...run, event: "workflow_dispatch", conclusion: "failure" }, { ...run, event: "push" }]).status, 0);
   assert.match(
-    check([
+    checkGate([
       { ...run, head_sha: "other" },
       { ...run, head_branch: "agents-v1.2.2" },
     ]).stdout,
     /No Agents Release/,
   );
   for (const conclusion of ["cancelled", "failure"]) {
-    const failed = check([{ ...run, conclusion }]);
+    const failed = checkGate([{ ...run, conclusion }]);
     assert.notEqual(failed.status, 0);
     assert.match(failed.stdout, /Recover agents-v1.2.3/);
   }

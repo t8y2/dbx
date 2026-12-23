@@ -68,6 +68,19 @@ const consul = {
 };
 
 export default {
+  sundbSequence: {
+    properties: "Properties",
+    value: "Sequence value",
+    ordered: "Ordered",
+    undo: "Undo changes",
+    cache: "1 disables caching",
+    noValue: "Value unavailable. Check access to the dictionary views.",
+    restart: "Stored value: {from}. Resetting the next value to {to} may cause duplicate keys.",
+    conflict: "The definition, permissions or value to reset changed. Refresh and try again.",
+    invalidIncrement: "The increment must be nonzero and smaller in magnitude than the difference between the bounds.",
+    invalidCacheSize: "Use a positive cache size smaller than the cycle length when cycling.",
+    partial: "Statements apply separately. Some changes may persist if a later statement fails.",
+  },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "Source opened. The error location could not be verified; check the reported line and column.",

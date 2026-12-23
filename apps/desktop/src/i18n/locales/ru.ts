@@ -8,6 +8,19 @@ import { meilisearchManagementRu } from "./meilisearchManagement";
 
 // Russian locale. Entries omitted here fall back to English at runtime.
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Свойства",
+    value: "Значение последовательности",
+    ordered: "По порядку",
+    undo: "Отменить изменения",
+    cache: "1 отключает кэш",
+    noValue: "Значение недоступно. Проверьте доступ к словарю.",
+    restart: "Сохранено {from}. Если задать следующее значение {to}, возможны повторные ключи.",
+    conflict: "Изменились определение, права или значение. Обновите и повторите попытку.",
+    invalidIncrement: "Шаг должен быть ненулевым и по модулю меньше разности границ.",
+    invalidCacheSize: "Размер кэша должен быть положительным и меньше длины цикла при включённом цикле.",
+    partial: "Команды применяются отдельно. При ошибке часть изменений может сохраниться.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "Исходный код открыт. Не удалось проверить позицию ошибки; проверьте указанные строку и столбец.",
     reconcileStructure: "Сверить применённые изменения",

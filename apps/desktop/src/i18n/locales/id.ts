@@ -8,6 +8,19 @@ import { sqlServerTraceMessages as sqlServerTrace } from "./sqlServerTraceMessag
 import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Properti",
+    value: "Nilai sekuens",
+    ordered: "Berurutan",
+    undo: "Urungkan perubahan",
+    cache: "1 menonaktifkan cache",
+    noValue: "Nilai tidak tersedia. Periksa izin akses tampilan kamus.",
+    restart: "Nilai tersimpan {from}. Mengatur ulang nilai berikutnya ke {to} dapat menyebabkan kunci duplikat.",
+    conflict: "Definisi, izin, atau nilai berubah. Segarkan dan coba lagi.",
+    invalidIncrement: "Langkah tidak boleh nol dan nilai absolutnya harus kurang dari selisih batas.",
+    invalidCacheSize: "Ukuran cache harus positif dan lebih kecil dari panjang siklus jika siklus aktif.",
+    partial: "Pernyataan diterapkan satu per satu. Sebagian perubahan mungkin tetap berlaku jika terjadi kesalahan.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Dependensi",

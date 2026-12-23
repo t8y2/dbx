@@ -242,6 +242,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "プロパティ",
+    value: "シーケンス値",
+    ordered: "順序保証",
+    undo: "変更を元に戻す",
+    cache: "1 はキャッシュなし",
+    noValue: "値を読み取れません。辞書ビューの権限を確認してください。",
+    restart: "記録値は {from} です。次の値を {to} にリセットすると、キーが重複する場合があります。",
+    conflict: "定義、権限、または値が変わりました。更新して再試行してください。",
+    invalidIncrement: "増分はゼロ以外で、絶対値が最大値と最小値の差より小さい必要があります。",
+    invalidCacheSize: "キャッシュは正の整数で、循環時は周期より小さくしてください。",
+    partial: "文は個別に適用されるため、失敗時に一部の変更が残ることがあります。",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "ソースを開きました。エラー位置を確認できないため、表示された行と列を確認してください。",
     reconcileStructure: "実行済みの変更を照合",

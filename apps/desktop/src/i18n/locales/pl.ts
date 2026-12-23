@@ -63,6 +63,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Właściwości",
+    value: "Wartość sekwencji",
+    ordered: "Uporządkowana",
+    undo: "Cofnij zmiany",
+    cache: "1 wyłącza bufor",
+    noValue: "Wartość niedostępna. Sprawdź dostęp do widoków słownika.",
+    restart: "Zapisana wartość to {from}. Ustawienie następnej wartości na {to} może powielić klucze.",
+    conflict: "Zmieniła się definicja, uprawnienia lub wartość. Odśwież i spróbuj ponownie.",
+    invalidIncrement: "Krok musi być niezerowy i mieć wartość bezwzględną mniejszą niż różnica granic.",
+    invalidCacheSize: "Rozmiar bufora musi być dodatni, a w trybie cyklicznym mniejszy od długości cyklu.",
+    partial: "Polecenia są wykonywane oddzielnie. Po błędzie część zmian może zostać zachowana.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Zależności",

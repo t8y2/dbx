@@ -66,6 +66,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "속성",
+    value: "시퀀스 값",
+    ordered: "순서 보장",
+    undo: "변경 취소",
+    cache: "1은 캐시 사용 안 함",
+    noValue: "값을 읽을 수 없습니다. 사전 뷰 권한을 확인하세요.",
+    restart: "저장된 값은 {from}입니다. 다음 값을 {to}(으)로 재설정하면 키가 중복될 수 있습니다.",
+    conflict: "정의, 권한 또는 값이 바뀌었습니다. 새로 고친 후 다시 시도하세요.",
+    invalidIncrement: "증가량은 0이 아니어야 하며 절댓값은 최댓값과 최솟값의 차보다 작아야 합니다.",
+    invalidCacheSize: "캐시 크기는 양의 정수이고 순환 시 주기보다 작아야 합니다.",
+    partial: "각 문은 개별 적용되므로 실패 시 일부 변경이 남을 수 있습니다.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "소스를 열었습니다. 오류 위치를 확인할 수 없으므로 표시된 행과 열을 확인하세요.",
     reconcileStructure: "적용된 변경 사항 대조",

@@ -2488,7 +2488,7 @@ export default withEnglishFallback({
       revealRaw: "Mostrar texto original",
       apply: "Aplicar",
     },
-    polarDbPostgresPickerHint: "Se você estiver usando a edição PolarDB PostgreSQL, selecione PostgreSQL.",
+    polarDbPostgresPickerHint: "Escolha MySQL ou PostgreSQL nas configurações de conexão do PolarDB.",
     mysqlPasswordExpiredHint: "A senha desta conta MySQL expirou. Defina uma nova senha na janela pop-up ou redefina a senha no servidor e tente novamente.",
     expiredPasswordTitle: "Senha expirada",
     expiredPasswordMessage: "A senha do banco de dados da conexão “{connection}” expirou. Defina uma nova senha para continuar.",

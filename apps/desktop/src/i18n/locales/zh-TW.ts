@@ -1720,7 +1720,7 @@ export default withEnglishFallback({
     nacosMetricsUrl: "指標位址",
     nacosMetricsUrlInvalid: "請輸入不含認證資訊與片段的 HTTP 或 HTTPS Prometheus 指標絕對位址。",
     searchDatabasePlaceholder: "搜尋資料庫類型",
-    polarDbPostgresPickerHint: "如果使用 PolarDB PostgreSQL 版，請選擇 PostgreSQL。",
+    polarDbPostgresPickerHint: "在 PolarDB 連線設定中選擇 MySQL 或 PostgreSQL 模式。",
     searchResults: "搜尋結果",
     databaseCategories: "分類",
     databaseCategorySql: "關聯式資料庫",

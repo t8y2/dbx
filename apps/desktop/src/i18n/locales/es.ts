@@ -2490,7 +2490,7 @@ export default withEnglishFallback({
       revealRaw: "Mostrar texto original",
       apply: "Aplicar",
     },
-    polarDbPostgresPickerHint: "Si utiliza PolarDB PostgreSQL, seleccione PostgreSQL.",
+    polarDbPostgresPickerHint: "Elige MySQL o PostgreSQL en la configuración de conexión de PolarDB.",
     mysqlPasswordExpiredHint: "La contraseña de esta cuenta de MySQL ha caducado. Establezca una nueva contraseña en el cuadro de diálogo o restablezca la contraseña en el servidor y vuelva a intentarlo.",
     expiredPasswordTitle: "Contraseña caducada",
     expiredPasswordMessage: "La contraseña de la base de datos de la conexión “{connection}” ha caducado. Establezca una nueva contraseña para continuar.",

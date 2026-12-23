@@ -2304,7 +2304,7 @@ export default {
     mqttSubscriptionDelete: "Delete configuration",
     mqttSubscriptionOperationFailed: "Subscription operation failed: {error}. The configuration was kept.",
     searchDatabasePlaceholder: "Search database types",
-    polarDbPostgresPickerHint: "If you use PolarDB for PostgreSQL, select PostgreSQL.",
+    polarDbPostgresPickerHint: "Choose MySQL or PostgreSQL in the PolarDB connection settings.",
     searchResults: "Search results",
     databaseCategories: "Categories",
     databaseCategorySql: "Relational",

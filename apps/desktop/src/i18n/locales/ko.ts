@@ -2328,7 +2328,7 @@ export default withEnglishFallback({
       revealRaw: "원본 텍스트 표시",
       apply: "적용",
     },
-    polarDbPostgresPickerHint: "PolarDB PostgreSQL 버전을 사용하는 경우 PostgreSQL을 선택하세요.",
+    polarDbPostgresPickerHint: "PolarDB 연결 설정에서 MySQL 또는 PostgreSQL을 선택하세요.",
     mysqlPasswordExpiredHint: "해당 MySQL 계정 비밀번호가 만료되었습니다. 팝업에서 새 비밀번호를 설정하거나 서버 측에서 비밀번호를 재설정한 후 다시 시도하세요.",
     expiredPasswordTitle: "비밀번호가 만료되었습니다",
     expiredPasswordMessage: "연결 “{connection}”의 데이터베이스 비밀번호가 만료되었습니다. 새 비밀번호를 설정한 후 계속하세요.",

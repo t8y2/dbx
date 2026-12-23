@@ -2552,7 +2552,7 @@ export default withEnglishFallback({
       revealRaw: "แสดงข้อความดิบ",
       apply: "นำไปใช้",
     },
-    polarDbPostgresPickerHint: "หากใช้ PolarDB PostgreSQL เวอร์ชัน โปรดเลือก PostgreSQL",
+    polarDbPostgresPickerHint: "เลือก MySQL หรือ PostgreSQL ในการตั้งค่าการเชื่อมต่อ PolarDB",
     mysqlPasswordExpiredHint: "รหัสผ่านของบัญชี MySQL นี้หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่ในหน้าต่างป๊อปอัป หรือรีเซ็ตรหัสผ่านบนเซิร์ฟเวอร์แล้วลองอีกครั้ง",
     expiredPasswordTitle: "รหัสผ่านหมดอายุแล้ว",
     expiredPasswordMessage: "รหัสผ่านฐานข้อมูลสำหรับการเชื่อมต่อ “{connection}” หมดอายุแล้ว โปรดตั้งรหัสผ่านใหม่แล้วดำเนินการต่อ",

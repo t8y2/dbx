@@ -2327,7 +2327,7 @@ export default withEnglishFallback({
       title: "Paramètres de connexion",
       value: "Valeur",
     },
-    polarDbPostgresPickerHint: "Si vous utilisez PolarDB for PostgreSQL, sélectionnez PostgreSQL.",
+    polarDbPostgresPickerHint: "Choisissez MySQL ou PostgreSQL dans les paramètres de connexion de PolarDB.",
     queryTimeoutHint: "0 = sans limite. S'applique aux lectures (SELECT/SHOW/EXPLAIN).",
     schemaChangeTimeout: "Modifications de schéma",
     schemaChangeTimeoutHint: "Aucun délai d'attente appliqué. CREATE/ALTER/DROP continuent de s'exécuter jusqu'à leur fin ou jusqu'à ce que vous les annuliez.",

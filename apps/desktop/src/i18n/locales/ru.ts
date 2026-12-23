@@ -2400,7 +2400,7 @@ export default withEnglishFallback({
       revealRaw: "Показать исходный текст",
       apply: "Применить",
     },
-    polarDbPostgresPickerHint: "Если вы используете PolarDB PostgreSQL, выберите PostgreSQL.",
+    polarDbPostgresPickerHint: "В настройках подключения PolarDB выберите MySQL или PostgreSQL.",
     mysqlPasswordExpiredHint: "Срок действия пароля этой учетной записи MySQL истек. Задайте новый пароль в диалоговом окне или сбросьте пароль на сервере, затем повторите попытку.",
     expiredPasswordTitle: "Срок действия пароля истек",
     expiredPasswordMessage: "Срок действия пароля к базе данных для подключения «{connection}» истек. Задайте новый пароль, чтобы продолжить.",

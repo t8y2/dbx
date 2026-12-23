@@ -2400,7 +2400,7 @@ export default withEnglishFallback({
       revealRaw: "Mostra testo non elaborato",
       apply: "Applica",
     },
-    polarDbPostgresPickerHint: "Se utilizzi PolarDB PostgreSQL, seleziona PostgreSQL.",
+    polarDbPostgresPickerHint: "Scegli MySQL o PostgreSQL nelle impostazioni di connessione di PolarDB.",
     mysqlPasswordExpiredHint: "La password di questo account MySQL è scaduta. Imposta una nuova password nella finestra di dialogo oppure reimpostala sul server e riprova.",
     expiredPasswordTitle: "Password scaduta",
     expiredPasswordMessage: "La password del database per la connessione “{connection}” è scaduta. Imposta una nuova password per continuare.",

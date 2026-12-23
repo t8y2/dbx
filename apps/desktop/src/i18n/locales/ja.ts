@@ -2662,7 +2662,7 @@ export default withEnglishFallback({
     tableLoading: "テーブル読み込みポリシー",
     autoLoadAllTables: "すべてのテーブルを自動的に読み込む",
     autoLoadAllTablesHint: "高度なサイドバービューで「テーブル」グループを開くと、この接続のすべてのページが読み込まれ、テーブル名フィルターの対象がすべてのテーブルになります。大規模なスキーマでは時間がかかる場合があります。",
-    polarDbPostgresPickerHint: "PolarDB PostgreSQL 版を使用する場合は、PostgreSQL を選択してください。",
+    polarDbPostgresPickerHint: "PolarDB の接続設定で MySQL または PostgreSQL を選択してください。",
     mysqlPasswordExpiredHint: "この MySQL アカウントのパスワードは期限切れです。ダイアログで新しいパスワードを設定するか、サーバー側でパスワードをリセットしてから再試行してください。",
     expiredPasswordTitle: "パスワードの有効期限が切れています",
     expiredPasswordMessage: "接続「{connection}」のデータベースパスワードの有効期限が切れています。新しいパスワードを設定して続行してください。",

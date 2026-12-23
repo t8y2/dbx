@@ -14,6 +14,11 @@ export interface SqlServerCreateRequest {
   scope: "connection" | "database";
 }
 
+/** Leaves what the server said and its error number, without the driver's text around it. */
+export function sqlServerErrorText(message: string): string {
+  return message.replace(/Token error: '([\s\S]*?)' on server .*? on line \d+ \(code: (\d+), state: \d+, class: \d+\)/g, "$1 ($2)").replace(/\r?\nSQL text omitted from user-facing error[^\n]*/g, "");
+}
+
 /** Returns false when the user declined the read-only or production confirmation. */
 export async function executeSqlServerCreate(request: SqlServerCreateRequest): Promise<boolean> {
   try {
@@ -32,6 +37,6 @@ export async function executeSqlServerCreate(request: SqlServerCreateRequest): P
     return result === true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(redactSqlServerSecrets(message, request.secrets ?? []));
+    throw new Error(redactSqlServerSecrets(sqlServerErrorText(message), request.secrets ?? []));
   }
 }

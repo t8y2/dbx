@@ -24,7 +24,7 @@ function mountDialog(props: Record<string, unknown> = {}) {
   root = document.createElement("div");
   document.body.append(root);
   app = createApp({
-    render: () => h(SqlServerCreateDialog, { open: true, title: "New login", target: "local", pages, canSubmit: true, onSubmit: events.submit, onScript: events.script, "onUpdate:open": events.close, ...props }, { general: () => h("input", { id: "name" }), roles: () => h("input", { id: "role" }) }),
+    render: () => h(SqlServerCreateDialog, { open: true, title: "New login", pages, canSubmit: true, onSubmit: events.submit, onScript: events.script, "onUpdate:open": events.close, ...props }, { general: () => h("input", { id: "name" }), roles: () => h("input", { id: "role" }) }),
   });
   app.mount(root);
   return events;
@@ -72,6 +72,21 @@ describe("SqlServerCreateDialog", () => {
     element('[data-action="cancel"]').click();
     expect(events.submit).not.toHaveBeenCalled();
     expect(events.close).not.toHaveBeenCalled();
+  });
+
+  it("says what is missing instead of the note about passwords", () => {
+    mountDialog({ canSubmit: false, hint: "Enter a name", hasSecrets: true });
+    expect(element("[data-hint]").textContent).toBe("Enter a name");
+    expect(root.textContent).not.toContain("sqlServerCreate.secretsOmitted");
+  });
+
+  it("opens the script but never submits when it only shows properties", () => {
+    const events = mountDialog({ readOnly: true });
+    expect(element('[data-action="submit"]')).toBeNull();
+    pressEnter();
+    expect(events.submit).not.toHaveBeenCalled();
+    element('[data-action="script"]').click();
+    expect(events.script).toHaveBeenCalledOnce();
   });
 
   it("shows the server error", () => {

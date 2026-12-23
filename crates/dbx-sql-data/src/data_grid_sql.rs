@@ -1424,7 +1424,7 @@ pub fn build_data_grid_conditional_update_sql(options: DataGridConditionalUpdate
 }
 
 pub fn build_hive_table_properties_sql(options: HiveTablePropertiesSqlOptions) -> String {
-    if options.database_type == Some(DatabaseType::Transwarp)
+    if matches!(options.database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo))
         && options.property_name.eq_ignore_ascii_case("transactional")
     {
         let database = options.schema.as_deref().unwrap_or("default").replace('\'', "''");
@@ -10225,6 +10225,20 @@ mod tests {
             .rollback_statements
             .iter()
             .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 1, 'before'")));
+    }
+
+    #[test]
+    fn argo_transactional_property_uses_system_table() {
+        let sql = build_hive_table_properties_sql(HiveTablePropertiesSqlOptions {
+            database_type: Some(DatabaseType::Argo),
+            schema: Some("analytics".to_string()),
+            table_name: "events".to_string(),
+            property_name: "transactional".to_string(),
+        });
+        assert_eq!(
+            sql,
+            "SELECT transactional FROM system.tables_v WHERE database_name = 'analytics' AND table_name = 'events'"
+        );
     }
 
     #[test]

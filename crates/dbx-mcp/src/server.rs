@@ -9531,6 +9531,20 @@ mod tests {
     use std::{collections::HashSet, sync::atomic::AtomicUsize, time::Duration};
 
     #[test]
+    fn transfer_text_contains_payload_and_normalizes_transfer_id() {
+        let value = super::normalize_transfer_payload(serde_json::json!({
+            "transferId": "transfer-1",
+            "status": "running",
+        }));
+        let result = super::transfer_structured_text(value, "Transfer started.");
+        assert_eq!(result.structured_content.as_ref().unwrap()["transfer_id"], "transfer-1");
+        let body = result.content.iter().find_map(|content| content.as_text().map(|text| text.text.as_str())).unwrap();
+        assert!(body.contains("Transfer started."));
+        assert!(body.contains("\"transfer_id\": \"transfer-1\""));
+        assert!(body.contains("\"status\": \"running\""));
+    }
+
+    #[test]
     fn schema_context_only_renders_a_table_comment_for_an_applied_local_note() {
         let table = |comment: Option<&str>| dbx_core::db::TableInfo {
             name: "orders".to_string(),

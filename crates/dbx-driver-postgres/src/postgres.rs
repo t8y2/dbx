@@ -4230,6 +4230,14 @@ fn is_postgres_insufficient_privilege_error(error: &PgError) -> bool {
     error.as_db_error().is_some_and(|db_error| db_error.code().code() == "42501")
 }
 
+// The legacy SQL omits current_database(). Retrying other server errors
+// can undo a cancellation and misattribute a physical database to an alias.
+fn is_missing_current_database_function(error: &PgError) -> bool {
+    error.as_db_error().is_some_and(|db_error| {
+        db_error.code().code() == "42883" && db_error.message().to_ascii_lowercase().contains("current_database")
+    })
+}
+
 fn current_database_from_rows(rows: &[Row], col: usize) -> Option<String> {
     rows.first().map(|row| pg_row_try_string(row, col)).filter(|value| !value.trim().is_empty())
 }
@@ -4455,7 +4463,7 @@ async fn list_databases_on_client(
             );
             Ok(vec![DatabaseInfo { name: configured.to_string(), ..Default::default() }])
         }
-        Err(primary_error) if primary_error.as_db_error().is_some() => {
+        Err(primary_error) if is_missing_current_database_function(&primary_error) => {
             let rows = postgres_query_cached(client, list_databases_sql(), &[]).await?;
             let databases =
                 rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect();
@@ -4499,7 +4507,10 @@ pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, 
             }
             return Err(pg_error_to_string(primary_error));
         }
-        Err(primary_error) if primary_error.as_db_error().is_some() => {
+        Err(primary_error)
+            if is_missing_current_database_function(&primary_error)
+                || is_missing_opengauss_column(&primary_error, "datcompatibility") =>
+        {
             let primary_error = pg_error_to_string(primary_error);
             return list_databases_on_client(client, configured_database.as_deref(), PostgresDatabaseAliasMode::Exact)
                 .await
@@ -4553,7 +4564,7 @@ pub async fn list_database_metadata_with_alias_mode(
             );
             Ok(vec![DatabaseInfo { name: configured, ..Default::default() }])
         }
-        Err(primary_error) if primary_error.as_db_error().is_some() => {
+        Err(primary_error) if is_missing_current_database_function(&primary_error) => {
             let fallback_sql = database_metadata_sql(shared_comments);
             let rows = postgres_query_cached(client, &fallback_sql, &[]).await.map_err(pg_error_to_string)?;
             let databases = rows.iter().map(database_metadata_info_from_row).collect();
@@ -4613,7 +4624,7 @@ pub async fn list_database_storage_with_alias_mode(
                 alias_mode,
             ))
         }
-        Err(primary_error) if primary_error.as_db_error().is_some() => {
+        Err(primary_error) if is_missing_current_database_function(&primary_error) => {
             let rows = postgres_query_cached(client, database_storage_sql(), &[&database_names])
                 .await
                 .map_err(pg_error_to_string)?;
@@ -7017,7 +7028,7 @@ pub async fn list_opengauss_constraints(pool: &Pool, schema: &str, table: &str) 
     let client = &EncodingClient::new(&client);
     let rows = match postgres_query_cached(client, opengauss_constraints_sql(true), &[&schema, &table]).await {
         Ok(rows) => rows,
-        Err(error) if is_missing_opengauss_constraint_column(&error, "convalidated") => {
+        Err(error) if is_missing_opengauss_column(&error, "convalidated") => {
             log::debug!(
                 "[opengauss][constraints] convalidated unavailable; defaulting valid=true: {}",
                 pg_error_to_string(error)
@@ -7169,7 +7180,7 @@ fn pg_row_try_optional_text(row: &impl ValueRow, idx: usize) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_missing_opengauss_constraint_column(error: &PgError, column: &str) -> bool {
+fn is_missing_opengauss_column(error: &PgError, column: &str) -> bool {
     error.as_db_error().is_some_and(|db_error| {
         db_error.code().code() == "42703" && db_error.message().to_ascii_lowercase().contains(column)
     })

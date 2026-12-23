@@ -756,6 +756,92 @@ async fn pg_database_permission_denied_falls_back_to_configured_database() {
 }
 
 #[tokio::test]
+async fn canceled_database_queries_never_retry_without_the_alias_mapping() {
+    let queries = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&queries);
+    let config = MockPgServerConfig {
+        allowed_databases: vec!["current".into()],
+        responder: Arc::new(move |sql| {
+            if sql.contains("pg_backend_pid()") {
+                return identity_query_reply();
+            }
+            seen.lock().unwrap().push(sql.to_owned());
+            if sql == database_storage_sql() {
+                // A physical homonym is not the database behind the virtual alias.
+                return MockQueryReply::Rows {
+                    param_oids: vec![1009],
+                    columns: vec![MockColumn { name: "datname", oid: 19 }, MockColumn { name: "size_bytes", oid: 20 }],
+                    rows: vec![vec![MockCell::Text("current".into()), MockCell::Int8(128)]],
+                };
+            }
+            MockQueryReply::Error { sqlstate: "57014", message: "canceling statement due to user request".into() }
+        }),
+    };
+    let (port, _, server) = spawn_mock_pg_server(config).await;
+    let url = format!("postgres://appuser:secret@127.0.0.1:{port}/current?sslmode=disable");
+    let pool = connect_with_max_connections(&url, Duration::from_secs(5), 1).await.unwrap();
+
+    let errors = [
+        list_databases(&pool).await.unwrap_err(),
+        list_database_metadata(&pool, true).await.unwrap_err(),
+        list_opengauss_databases(&pool).await.unwrap_err(),
+        list_database_storage(&pool, &["current".into()]).await.unwrap_err(),
+    ];
+    for error in errors {
+        assert!(error.contains("canceling statement due to user request"), "{error}");
+    }
+    // The mock rejects each statement during Parse, before Describe or Execute.
+    assert_eq!(
+        *queries.lock().unwrap(),
+        vec![
+            list_databases_with_current_sql().to_owned(),
+            database_metadata_with_current_sql(true),
+            list_opengauss_databases_with_current_sql().to_owned(),
+            database_storage_with_current_sql().to_owned(),
+        ]
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn missing_opengauss_datcompatibility_keeps_the_virtual_database_alias() {
+    let config = MockPgServerConfig {
+        allowed_databases: vec!["current".into()],
+        responder: Arc::new(|sql| {
+            if sql.contains("pg_backend_pid()") {
+                return identity_query_reply();
+            }
+            if sql == list_opengauss_databases_with_current_sql() {
+                return MockQueryReply::Error {
+                    sqlstate: "42703",
+                    message: "column datcompatibility does not exist".into(),
+                };
+            }
+            if sql == list_databases_with_current_sql() {
+                return MockQueryReply::Rows {
+                    param_oids: vec![],
+                    columns: vec![
+                        MockColumn { name: "datname", oid: 19 },
+                        MockColumn { name: "current_database", oid: 19 },
+                    ],
+                    rows: vec![vec![MockCell::Text("prod_2026".into()), MockCell::Text("prod_2026".into())]],
+                };
+            }
+            MockQueryReply::Error { sqlstate: "42601", message: format!("unexpected test SQL: {sql}") }
+        }),
+    };
+    let (port, _, server) = spawn_mock_pg_server(config).await;
+    let url = format!("postgres://appuser:secret@127.0.0.1:{port}/current?sslmode=disable");
+    let pool = connect_with_max_connections(&url, Duration::from_secs(5), 1).await.unwrap();
+
+    let databases = list_opengauss_databases(&pool).await.unwrap();
+    assert_eq!(databases.len(), 1);
+    assert_eq!(databases[0].name, "current");
+    assert_eq!(databases[0].compatibility_mode, None);
+    server.abort();
+}
+
+#[tokio::test]
 async fn missing_current_database_function_falls_back_to_legacy_pg_database_query() {
     let config = MockPgServerConfig {
         allowed_databases: vec!["current".into(), "app".into()],

@@ -345,3 +345,15 @@ test("header comment rows are skipped when every comment is empty", () => {
   assert.match(sheet, /<c r="A2"><v>1<\/v><\/c>/);
   assert.doesNotMatch(sheet, /<row r="2"><c r="A2"[^>]*><is><t[^>]*>/);
 });
+
+test("escapes the grid font for both header and data styles", () => {
+  const sheet = { sheetName: "Grid", columns: ["id"], rows: [[1]] };
+  for (const [font, expected] of [
+    [undefined, "Calibri"],
+    ["宋体 & Co", "宋体 &amp; Co"],
+  ] as const) {
+    const workbook = buildXlsxWorkbook(sheet, font);
+    const styles = readStoredZipEntry(workbook, "xl/styles.xml");
+    assert.equal(styles.split('<name val="' + expected + '"/>').length - 1, 2);
+  }
+});

@@ -177,6 +177,7 @@ pub struct QueryResultExportInvocation {
     /// A live MySQL query's session. The export only borrows it and keeps
     /// `request.client_session_id` for any export-owned resources.
     pub source_client_session_id: Option<String>,
+    pub xlsx_font_family: Option<String>,
 }
 
 pub struct StagedExportTarget {
@@ -1108,7 +1109,7 @@ pub async fn export_query_result_core(
     cancel_token: Option<CancellationToken>,
     on_progress: impl Fn(TableExportProgress),
 ) -> Result<(), String> {
-    export_query_result_with_cleanup(state, request, cancel_token, on_progress, false, None).await.result
+    export_query_result_with_cleanup(state, request, cancel_token, on_progress, false, None, None).await.result
 }
 
 /// The caller owns the staged destination and confirms its commit or removal.
@@ -1118,7 +1119,7 @@ pub async fn export_query_result_core_with_completion(
     cancel_token: Option<CancellationToken>,
     on_progress: impl Fn(TableExportProgress),
 ) -> crate::table_export::ExportCompletion {
-    export_query_result_with_cleanup(state, request, cancel_token, on_progress, true, None).await
+    export_query_result_with_cleanup(state, request, cancel_token, on_progress, true, None, None).await
 }
 
 pub async fn export_query_result_with_cleanup(
@@ -1128,6 +1129,7 @@ pub async fn export_query_result_with_cleanup(
     on_progress: impl Fn(TableExportProgress),
     report_completion: bool,
     source_client_session_id: Option<&str>,
+    xlsx_font_family: Option<&str>,
 ) -> crate::table_export::ExportCompletion {
     let policy_check: Result<(), String> = async {
         crate::query::mysql_data_charset_policy::check_export(state, &request.connection_id, &request.format).await?;
@@ -1158,6 +1160,7 @@ pub async fn export_query_result_with_cleanup(
         report_completion,
         &mut duckdb_snapshot,
         source_client_session_id,
+        xlsx_font_family,
     )
     .await;
 
@@ -1222,6 +1225,7 @@ async fn export_query_result_core_inner(
     externally_staged: bool,
     duckdb_snapshot: &mut Option<DuckDbExportSnapshot>,
     source_client_session_id: Option<&str>,
+    xlsx_font_family: Option<&str>,
 ) -> Result<(), String> {
     let format = request.format.to_lowercase();
     if format != "csv" && format != "xlsx" && format != "json" && format != "txt" && format != "sql" {
@@ -1262,6 +1266,7 @@ async fn export_query_result_core_inner(
                 cancel_token.clone(),
                 on_progress,
                 externally_staged,
+                xlsx_font_family,
             )
             .await?
         {
@@ -1275,6 +1280,7 @@ async fn export_query_result_core_inner(
             cancel_token.clone(),
             on_progress,
             externally_staged,
+            xlsx_font_family,
         )
         .await?
         {
@@ -1291,6 +1297,7 @@ async fn export_query_result_core_inner(
             on_progress,
             externally_staged,
             source_client_session_id,
+            xlsx_font_family,
         )
         .await?
         {
@@ -1306,6 +1313,7 @@ async fn export_query_result_core_inner(
             cancel_token.clone(),
             on_progress,
             externally_staged,
+            xlsx_font_family,
         )
         .await?
         {
@@ -1678,14 +1686,14 @@ async fn export_query_result_core_inner(
             writer.finish()?;
         }
     } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     } else {
         let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
         let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &column_types)?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     }
 
@@ -1700,6 +1708,7 @@ async fn try_export_postgres_query_result_stream(
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.use_agent_cursor
         || !crate::sql::starts_with_executable_sql_keyword(
@@ -1873,14 +1882,14 @@ async fn try_export_postgres_query_result_stream(
     } else if let Some(writer) = json_writer.take() {
         writer.finish()?;
     } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     } else if format == "xlsx" {
         let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
         let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     }
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
@@ -1895,6 +1904,7 @@ async fn try_export_mysql_query_result_stream(
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
     source_client_session_id: Option<&str>,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.use_agent_cursor {
         return Ok(false);
@@ -2264,14 +2274,14 @@ async fn try_export_mysql_query_result_stream(
     } else if let Some(writer) = json_writer.take() {
         writer.finish()?;
     } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     } else if format == "xlsx" {
         let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
         let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     }
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
@@ -2285,6 +2295,7 @@ async fn try_export_clickhouse_query_result_stream(
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.database_type != DatabaseType::ClickHouse
         || request.use_agent_cursor
@@ -2473,14 +2484,14 @@ async fn try_export_clickhouse_query_result_stream(
     } else if let Some(writer) = json_writer.take() {
         writer.finish()?;
     } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     } else if format == "xlsx" {
         let xlsx_file = File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
         let writer = start_query_result_xlsx_workbook(BufWriter::new(xlsx_file), request, &columns, &[])?;
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     }
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));
@@ -2494,6 +2505,7 @@ async fn try_export_sqlserver_query_result_stream(
     cancel_token: Option<CancellationToken>,
     on_progress: &impl Fn(TableExportProgress),
     externally_staged: bool,
+    xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     if request.database_type != DatabaseType::SqlServer || request.use_agent_cursor {
         return Ok(false);
@@ -2678,8 +2690,8 @@ async fn try_export_sqlserver_query_result_stream(
     } else if let Some(writer) = json_writer.take() {
         writer.finish()?;
     } else if let Some(writer) = xlsx {
-        let mut buf =
-            finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+        let mut buf = finish_streaming_xlsx_workbook(writer.with_font_family(xlsx_font_family))
+            .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
         buf.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))?;
     }
     on_progress(progress(request, rows_exported, ExportStatus::Done, None));

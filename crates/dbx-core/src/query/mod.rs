@@ -9135,7 +9135,6 @@ pub async fn rollback_manual_transaction(state: &AppState, txn_session_id: &str)
 mod tests {
     use super::*;
     use crate::query_cancel::RunningTaskMetadata;
-    use std::sync::atomic::Ordering;
     use tokio::time::timeout;
 
     #[test]
@@ -9996,15 +9995,6 @@ mod tests {
         // panicked on None. The panic fired before the watchdog disarm/join and
         // before ROLLBACK, leaking the watchdog thread and leaving the BEGIN
         // transaction open on the pooled connection.
-        //
-        // Determinism: the bundled SQLite 3.45.3 clears the interrupt flag at
-        // VDBE step start whenever `nVdbeActive == 0` (sqlite3Step), so a
-        // pre-set interrupt fires only if it lands mid-statement. This was
-        // verified empirically below. So the interrupt is issued from a timer
-        // thread DURING a slow-but-bounded statement whose VDBE loop re-checks
-        // the interrupt flag every iteration (WITH RECURSIVE row generator —
-        // same technique the watchdog test uses; a lock busy-wait would not be
-        // aborted because pager_wait_on_lock does not recheck isInterrupted).
         let pool = db::sqlite::connect_path(":memory:").await.expect("connect in-memory SQLite");
         db::sqlite::execute_query(&pool, "CREATE TABLE t (id INTEGER PRIMARY KEY, val TEXT)")
             .await
@@ -10015,38 +10005,42 @@ mod tests {
         let mut budget = DbOperationBudget::with_defaults();
         budget.query_timeout = None; // external interrupt: no in-process watchdog is armed
 
-        // Arm the timer BEFORE the statement starts and send the go signal first,
-        // so the interrupt can land mid-statement. A single pre-set interrupt
-        // would be cleared (nVdbeActive==0 at step start), so the timer fires in
-        // a short retry loop: as soon as the slow statement is running, the flag
-        // sticks and the VDBE aborts on its next interrupt check. The `done` flag
-        // stops the loop as soon as exec returns so no stray interrupt can hit a
-        // later query, and we join the timer before any further query anyway.
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (timer_tx, timer_rx) = std::sync::mpsc::channel();
-        let timer = {
-            let done = done.clone();
-            std::thread::spawn(move || {
-                timer_rx.recv().expect("go signal");
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                while !done.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
-                    interrupt.interrupt(); // external interrupt mid-statement
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            })
-        };
-        timer_tx.send(()).expect("send go signal");
+        // An interrupt sent before the statement can abort BEGIN instead.
+        // Signal from inside the INSERT and keep its SQLite VM active until
+        // the external thread has sent the interrupt.
+        let (statement_started_tx, statement_started_rx) = std::sync::mpsc::channel();
+        let (interrupt_sent_tx, interrupt_sent_rx) = std::sync::mpsc::channel();
+        pool.with_connection(|conn| {
+            conn.create_scalar_function(
+                "dbx_test_interrupt_point",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| {
+                    statement_started_tx
+                        .send(())
+                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+                    interrupt_sent_rx
+                        .recv_timeout(Duration::from_secs(10))
+                        .map_err(|error| rusqlite::Error::UserFunctionError(Box::new(error)))?;
+                    Ok(1_i64)
+                },
+            )
+            .map_err(|error| error.to_string())
+        })
+        .expect("register SQLite statement interrupt point");
+        let interrupter = std::thread::spawn(move || {
+            statement_started_rx.recv_timeout(Duration::from_secs(10)).expect("SQLite statement started");
+            interrupt.interrupt();
+            interrupt_sent_tx.send(()).expect("SQLite statement received interrupt");
+        });
 
-        // Single slow statement that takes seconds to run, so an interrupt that
-        // lands within milliseconds of its start always hits mid-execution.
-        let slow_sql = "INSERT INTO t (val) SELECT 'slow' FROM (WITH RECURSIVE cnt(x) AS \
-                        (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 10000000) SELECT x FROM cnt)";
-        let error = exec_tx_sqlite_inner(pool.clone(), &[slow_sql.to_string()], std::time::Instant::now(), &budget)
-            .await
-            .expect_err("sqlite transaction must fail with the external interrupt");
-
-        done.store(true, Ordering::Relaxed);
-        timer.join().expect("timer thread joined");
+        let sql = concat!(
+            "INSERT INTO t (val) SELECT 'slow' FROM (WITH RECURSIVE cnt(x) AS ",
+            "(SELECT dbx_test_interrupt_point() UNION ALL SELECT x + 1 FROM cnt WHERE x < 1000) SELECT x FROM cnt)"
+        );
+        let result = exec_tx_sqlite_inner(pool.clone(), &[sql.to_string()], std::time::Instant::now(), &budget).await;
+        interrupter.join().expect("join SQLite interrupt thread");
+        let error = result.expect_err("sqlite transaction must fail with the external interrupt");
 
         // Must NOT panic, must NOT be masked as a timeout (no budget), and must
         // surface as a plain statement error like any other failure.

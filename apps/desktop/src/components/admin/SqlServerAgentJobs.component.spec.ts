@@ -103,6 +103,16 @@ it("lists jobs with their state and opens the requested one", async () => {
   expect(host.querySelector("h2")?.textContent).toBe("job A");
 });
 
+it("reloads the list when a job created since then is opened from the tree", async () => {
+  const { host, open } = await mount();
+  vi.mocked(api.listSqlServerAgentJobs).mockResolvedValue({ info, jobs: [job("A"), job("B"), job("C")] });
+  await open({ jobId: "A" });
+  expect(api.listSqlServerAgentJobs).toHaveBeenCalledOnce();
+  await open({ jobId: "C" });
+  expect(host.querySelector("[data-agent-job][aria-current=true]")?.textContent).toContain("job C");
+  expect(host.querySelector("h2")?.textContent).toBe("job C");
+});
+
 it("shows steps and the per-step history, and loads more rows on request", async () => {
   const { host, openTab } = await mount({ jobId: "A" });
   await openTab("步骤");

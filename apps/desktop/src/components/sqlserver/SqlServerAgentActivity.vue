@@ -5,6 +5,7 @@ import { Loader2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { filterSqlServerAgentJobs, sortSqlServerAgentJobs, type SqlServerAgentJob, type SqlServerAgentJobSort, type SqlServerAgentJobSortKey, type SqlServerAgentResultFilter } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
+import SqlServerAgentEnabledBadge from "./SqlServerAgentEnabledBadge.vue";
 import SqlServerAgentStatusBadge from "./SqlServerAgentStatusBadge.vue";
 import SqlServerSelect from "./SqlServerSelect.vue";
 
@@ -76,10 +77,10 @@ function ariaSort(key: SqlServerAgentJobSortKey) {
             <td class="max-w-80 px-3 py-2">
               <button type="button" class="block max-w-full truncate text-left font-medium hover:underline" :class="{ 'text-muted-foreground': !job.enabled }" :title="job.name">{{ job.name }}</button>
             </td>
-            <td class="px-3 py-2 text-nowrap" :class="{ 'text-muted-foreground': !job.enabled }">{{ t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</td>
+            <td class="px-3 py-2"><SqlServerAgentEnabledBadge :enabled="job.enabled" /></td>
             <td class="px-3 py-2">
               <SqlServerAgentStatusBadge v-if="job.running" status="in_progress" />
-              <Badge v-else variant="outline" class="h-5 px-1.5 text-[10px] font-normal text-muted-foreground">{{ t("sqlServerAgent.activity.idle") }}</Badge>
+              <Badge v-else variant="outline" class="h-5 rounded-full px-1.5 text-[10px] font-normal text-muted-foreground">{{ t("sqlServerAgent.activity.idle") }}</Badge>
             </td>
             <td class="px-3 py-2"><SqlServerAgentStatusBadge :status="job.last_run_status" /></td>
             <td class="px-3 py-2 tabular-nums text-nowrap">{{ job.last_run_at ?? "—" }}</td>

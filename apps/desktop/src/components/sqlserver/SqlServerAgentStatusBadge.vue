@@ -17,5 +17,5 @@ const classes: Partial<Record<SqlServerAgentRunStatus, string>> = {
 </script>
 
 <template>
-  <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="(status && classes[status]) || 'text-muted-foreground'">{{ t(status ? `sqlServerAgent.runStatus.${status}` : "sqlServerAgent.neverRun") }}</Badge>
+  <Badge variant="outline" class="h-5 shrink-0 rounded-full px-1.5 text-[10px] font-normal" :class="(status && classes[status]) || 'text-muted-foreground'">{{ t(status ? `sqlServerAgent.runStatus.${status}` : "sqlServerAgent.neverRun") }}</Badge>
 </template>

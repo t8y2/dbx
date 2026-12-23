@@ -41,7 +41,7 @@ const DEFAULT_CATEGORY = "[Uncategorized (Local)]";
 const SUBSYSTEMS = ["TSQL", "CmdExec", "PowerShell"] as const;
 
 // Same look as the Input component.
-const textareaClass = "block w-full resize-none rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
+const textareaClass = "block w-full resize-none rounded-md border border-input bg-transparent px-2.5 py-1.5 text-xs outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
 const stepColumns = "grid w-full grid-cols-[1.5rem_minmax(0,3fr)_5.5rem_minmax(0,3fr)_minmax(0,3fr)] gap-2 px-2.5 py-1.5 text-left";
 const scheduleColumns = "grid w-full grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2 px-2.5 py-1.5 text-left";
 

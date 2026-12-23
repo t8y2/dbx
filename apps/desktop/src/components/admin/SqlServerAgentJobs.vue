@@ -5,6 +5,8 @@ import { Activity, AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, Chevron
 import SqlServerAgentActivity from "@/components/sqlserver/SqlServerAgentActivity.vue";
 import SqlServerAgentHistory from "@/components/sqlserver/SqlServerAgentHistory.vue";
 import SqlServerAgentRunDetails from "@/components/sqlserver/SqlServerAgentRunDetails.vue";
+import SqlServerAgentEnabledBadge from "@/components/sqlserver/SqlServerAgentEnabledBadge.vue";
+import SqlServerPropertyList from "@/components/sqlserver/SqlServerPropertyList.vue";
 import SqlServerAgentStatusBadge from "@/components/sqlserver/SqlServerAgentStatusBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -79,7 +81,7 @@ const canLoadMoreHistory = computed(() => !!detail.value?.history_truncated && d
 const generalFields = computed(() => {
   const job = detail.value?.job;
   if (!job) return [];
-  return [
+  const fields = [
     ["owner", job.owner],
     ["category", job.category],
     ["enabled", t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled")],
@@ -89,6 +91,7 @@ const generalFields = computed(() => {
     ["lastRun", job.last_run_at ?? t("sqlServerAgent.neverRun")],
     ["nextRun", job.next_run_at],
   ] as const;
+  return fields.map(([field, value]) => ({ key: field, label: t(`sqlServerAgent.fields.${field}`), value }));
 });
 
 function errorText(error: unknown): string {
@@ -182,7 +185,9 @@ watch(
   (target) => {
     if (!target) return;
     applyTarget(target);
-    if (detail.value?.job.job_id !== target.jobId) void loadDetail();
+    // Opened from the tree, which can know a job that was created after this list was loaded.
+    if (info.value && target.jobId && !jobs.value.some((job) => job.job_id === target.jobId)) void loadJobs();
+    else if (detail.value?.job.job_id !== target.jobId) void loadDetail();
   },
 );
 watch(
@@ -232,19 +237,19 @@ onScopeDispose(() => {
 
       <div class="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)]">
         <aside class="flex min-h-0 flex-col border-r bg-muted/10">
-          <nav class="shrink-0 border-b py-1">
+          <nav class="shrink-0 space-y-1 border-b p-2">
             <button
               v-for="view in listViews"
               :key="view.id"
               type="button"
               :data-agent-view="view.id"
-              class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-accent"
-              :class="{ 'bg-primary/10 text-primary': !selectedJobId && listView === view.id }"
+              class="flex h-8 w-full items-center gap-2 rounded border px-2 text-left text-xs transition hover:bg-accent"
+              :class="!selectedJobId && listView === view.id ? 'border-primary bg-primary/10' : 'border-transparent'"
               :aria-current="!selectedJobId && listView === view.id"
               @click="showList(view.id)"
             >
-              <component :is="view.icon" class="h-3.5 w-3.5 shrink-0" />
-              <span class="truncate">{{ view.label }}</span>
+              <component :is="view.icon" class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span class="truncate font-medium">{{ view.label }}</span>
             </button>
           </nav>
           <div class="flex h-12 shrink-0 items-center border-b px-2">
@@ -253,13 +258,24 @@ onScopeDispose(() => {
               <input v-model="search" class="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground" :aria-label="t('sqlServerAgent.searchJobs')" :placeholder="t('sqlServerAgent.searchJobs')" />
             </div>
           </div>
-          <div class="min-h-0 flex-1 overflow-auto">
-            <button v-for="job in filteredJobs" :key="job.job_id" type="button" data-agent-job class="w-full border-b px-3 py-2 text-left text-xs hover:bg-accent" :class="{ 'bg-primary/10': selectedJobId === job.job_id }" :aria-current="selectedJobId === job.job_id" @click="selectJob(job.job_id)">
-              <span class="block truncate font-medium" :class="{ 'text-muted-foreground': !job.enabled }" :title="job.name">{{ job.name }}</span>
-              <span class="mt-1.5 flex items-center gap-1.5">
-                <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="job.enabled ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</Badge>
+          <div class="min-h-0 flex-1 overflow-auto p-2">
+            <button
+              v-for="job in filteredJobs"
+              :key="job.job_id"
+              type="button"
+              data-agent-job
+              class="mb-1 w-full rounded border px-2 py-2 text-left text-xs transition hover:bg-accent"
+              :class="selectedJobId === job.job_id ? 'border-primary bg-primary/10' : 'border-transparent'"
+              :aria-current="selectedJobId === job.job_id"
+              @click="selectJob(job.job_id)"
+            >
+              <span class="flex items-center gap-2">
+                <span class="min-w-0 flex-1 truncate font-medium" :title="job.name">{{ job.name }}</span>
+                <SqlServerAgentEnabledBadge :enabled="job.enabled" />
+              </span>
+              <span class="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                 <SqlServerAgentStatusBadge :status="jobStatus(job)" />
-                <span class="min-w-0 truncate text-[11px] text-muted-foreground">{{ job.last_run_at }}</span>
+                <span class="min-w-0 truncate tabular-nums">{{ job.last_run_at }}</span>
               </span>
             </button>
             <div v-if="!loadingJobs && !listError && filteredJobs.length === 0" class="p-6 text-center text-xs text-muted-foreground">{{ t(jobs.length ? "sqlServerAgent.noMatches" : "sqlServerAgent.emptyJobs") }}</div>
@@ -276,7 +292,7 @@ onScopeDispose(() => {
             <Loader2 v-if="loadingDetail || loadingJobs" class="h-4 w-4 animate-spin" />
           </div>
           <template v-if="detail">
-            <div class="flex shrink-0 items-center gap-2 px-4 pt-3">
+            <div class="flex h-12 shrink-0 items-center gap-2 border-b px-3">
               <Button
                 size="sm"
                 variant="ghost"
@@ -292,24 +308,19 @@ onScopeDispose(() => {
               <Loader2 v-if="loadingDetail" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
               <span class="ml-auto shrink-0 text-[11px] text-muted-foreground">{{ t("sqlServerAgent.serverTime") }}</span>
             </div>
-            <Tabs v-model="detailTab" class="flex min-h-0 flex-1 flex-col">
-              <TabsList variant="line" class="mx-3 mt-1 shrink-0">
-                <TabsTrigger v-for="tab in detailTabs" :key="tab" :value="tab">{{ t(`sqlServerAgent.tabs.${tab}`) }}</TabsTrigger>
+            <Tabs v-model="detailTab" class="flex min-h-0 flex-1 flex-col gap-0">
+              <TabsList class="w-full shrink-0 justify-start gap-1 rounded-none border-b bg-transparent px-3 group-data-horizontal/tabs:h-10">
+                <TabsTrigger v-for="tab in detailTabs" :key="tab" :value="tab" class="h-7 flex-none px-2 text-xs data-active:bg-secondary group-data-[variant=default]/tabs-list:data-active:shadow-none">{{ t(`sqlServerAgent.tabs.${tab}`) }}</TabsTrigger>
               </TabsList>
 
-              <TabsContent value="general" class="min-h-0 flex-1 overflow-auto border-t p-4">
-                <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-2.5 text-xs">
-                  <template v-for="[field, value] in generalFields" :key="field">
-                    <dt class="text-muted-foreground">{{ t(`sqlServerAgent.fields.${field}`) }}</dt>
-                    <dd class="select-text whitespace-pre-wrap break-words">{{ value || "—" }}</dd>
-                  </template>
-                </dl>
+              <TabsContent value="general" class="min-h-0 flex-1 overflow-auto p-3">
+                <SqlServerPropertyList :items="generalFields" />
               </TabsContent>
 
-              <TabsContent value="steps" class="min-h-0 flex-1 space-y-3 overflow-auto border-t p-4">
+              <TabsContent value="steps" class="min-h-0 flex-1 space-y-3 overflow-auto p-3">
                 <p v-if="!detail.steps.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noSteps") }}</p>
-                <section v-for="step in detail.steps" :key="step.step_id" data-agent-step class="rounded border text-xs">
-                  <div class="flex flex-wrap items-center gap-2 border-b px-3 py-2">
+                <section v-for="step in detail.steps" :key="step.step_id" data-agent-step class="overflow-hidden rounded-md border text-xs">
+                  <div class="flex flex-wrap items-center gap-2 border-b bg-muted/20 px-3 py-2">
                     <span class="font-medium">{{ step.step_id }}. {{ step.name }}</span>
                     <Badge v-if="step.step_id === detail.job.start_step_id" variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{ t("sqlServerAgent.startStep") }}</Badge>
                     <SqlServerAgentStatusBadge :status="step.last_run_status" />
@@ -339,12 +350,12 @@ onScopeDispose(() => {
                 </section>
               </TabsContent>
 
-              <TabsContent value="schedules" class="min-h-0 flex-1 space-y-3 overflow-auto border-t p-4">
+              <TabsContent value="schedules" class="min-h-0 flex-1 space-y-3 overflow-auto p-3">
                 <p v-if="!detail.schedules.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noSchedules") }}</p>
                 <section v-for="schedule in detail.schedules" :key="schedule.schedule_id" data-agent-schedule class="rounded border px-3 py-2.5 text-xs">
                   <div class="flex items-center gap-2">
                     <span class="font-medium" :class="{ 'text-muted-foreground': !schedule.enabled }">{{ schedule.name }}</span>
-                    <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal" :class="schedule.enabled ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ t(schedule.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</Badge>
+                    <SqlServerAgentEnabledBadge :enabled="schedule.enabled" />
                   </div>
                   <p class="mt-1.5 select-text">{{ describeSqlServerAgentSchedule(schedule, t, locale) }}</p>
                   <dl class="mt-2 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1 text-muted-foreground">
@@ -358,7 +369,7 @@ onScopeDispose(() => {
                 </section>
               </TabsContent>
 
-              <TabsContent value="history" class="min-h-0 flex-1 overflow-auto border-t p-4">
+              <TabsContent value="history" class="min-h-0 flex-1 overflow-auto p-3">
                 <p v-if="!detail.runs.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noHistory") }}</p>
                 <div v-for="run in detail.runs" :key="run.instance_id" data-agent-run class="mb-2 rounded border text-xs">
                   <button type="button" class="flex w-full items-center gap-2 px-2 py-2 text-left hover:bg-accent" :aria-expanded="expandedRuns.has(run.instance_id)" @click="toggleRun(run.instance_id)">

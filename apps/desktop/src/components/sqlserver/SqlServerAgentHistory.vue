@@ -112,9 +112,11 @@ defineExpose({ reload: () => load() });
 
 <template>
   <section class="flex min-h-0 flex-1 flex-col" data-agent-history>
-    <div class="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
+    <div class="flex h-12 shrink-0 items-center gap-2 border-b px-3">
       <h2 class="mr-auto truncate text-sm font-semibold">{{ t("sqlServerAgent.allHistory.title") }}</h2>
       <span class="text-[11px] text-muted-foreground">{{ t("sqlServerAgent.serverTime") }}</span>
+    </div>
+    <div class="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs">
       <SearchableSelect
         v-model="filter.jobId"
         :options="jobIds"
@@ -124,16 +126,17 @@ defineExpose({ reload: () => load() });
         :empty-text="t('sqlServerAgent.noMatches')"
         clearable
         trigger-class="h-8 w-48 justify-between px-2.5 text-xs font-normal"
+        item-class="text-xs"
       />
       <div class="w-32"><SqlServerSelect v-model="filter.status" :options="resultOptions" class="h-8 text-xs" :aria-label="t('sqlServerAgent.activity.lastResult')" data-field="result" /></div>
       <div class="flex shrink-0 items-center gap-2">
-        <Input v-model="filter.from" type="date" class="h-8 w-36 text-xs" :max="filter.to || undefined" :aria-label="t('sqlServerAgent.fields.startDate')" :title="t('sqlServerAgent.fields.startDate')" data-field="from" />
+        <Input v-model="filter.from" type="date" class="h-8 w-32 px-2.5 text-xs md:text-xs" :max="filter.to || undefined" :aria-label="t('sqlServerAgent.fields.startDate')" :title="t('sqlServerAgent.fields.startDate')" data-field="from" />
         <span class="text-muted-foreground">–</span>
-        <Input v-model="filter.to" type="date" class="h-8 w-36 text-xs" :min="filter.from || undefined" :aria-label="t('sqlServerAgent.fields.endDate')" :title="t('sqlServerAgent.fields.endDate')" data-field="to" />
+        <Input v-model="filter.to" type="date" class="h-8 w-32 px-2.5 text-xs md:text-xs" :min="filter.from || undefined" :aria-label="t('sqlServerAgent.fields.endDate')" :title="t('sqlServerAgent.fields.endDate')" data-field="to" />
       </div>
       <Button size="sm" variant="ghost" class="h-8 px-2 text-xs" :disabled="!filtered" data-agent-clear-filter @click="filter = emptyFilter()">{{ t("sqlServerAgent.allHistory.clearFilters") }}</Button>
     </div>
-    <div class="min-h-0 flex-1 overflow-auto p-4 text-xs">
+    <div class="min-h-0 flex-1 overflow-auto p-3 text-xs">
       <div v-for="run in runs" :key="run.instance_id" data-agent-history-run class="mb-2 rounded border">
         <button type="button" class="flex w-full items-center gap-2 px-2 py-2 text-left hover:bg-accent" :aria-expanded="expanded.has(run.instance_id)" @click="toggle(run)">
           <ChevronDown v-if="expanded.has(run.instance_id)" class="h-3.5 w-3.5 shrink-0" />

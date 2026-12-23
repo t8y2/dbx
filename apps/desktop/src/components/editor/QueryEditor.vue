@@ -494,7 +494,8 @@ async function openTableStructurePeek(target: QueryContextObjectTarget, preview?
   const existing = structurePeekPanels.value.find((item) => item.id === id);
   if (existing) {
     bringStructurePeekToFront(existing.id);
-    existing.target.comment = target.comment;
+    // A later completion lookup may omit the comment already shown by this panel.
+    if (target.comment?.trim()) existing.target.comment = target.comment;
     if (preview) {
       existing.ddl = preview.ddl;
       existing.minimized = false;

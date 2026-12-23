@@ -28,6 +28,7 @@ use crate::transfer::{
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
 use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
+use dbx_types::postgres_sequence::resolve_postgres_sequence_data_type;
 
 static EXPORT_CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashSet::new()));
@@ -3007,11 +3008,13 @@ fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String
     }
 }
 
-fn postgres_sequence_options(sequence: &PostgresExportSequence) -> String {
+fn postgres_sequence_options(sequence: &PostgresExportSequence, as_clause: bool) -> String {
     let cycle = if sequence.cycle { "CYCLE" } else { "NO CYCLE" };
+    // `AS <type>` is PostgreSQL 10 syntax; pre-10 servers and the openGauss family reject it
+    // with `syntax error at or near "AS"` (verified on openGauss 3.0 and 7.0, issue #17006).
+    let data_type = if as_clause { format!("  AS {}\n", sequence.data_type) } else { String::new() };
     format!(
-        "  AS {data_type}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
-        data_type = sequence.data_type,
+        "{data_type}  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
         start_value = sequence.start_value,
         increment = sequence.increment,
         min_value = sequence.min_value,
@@ -3020,15 +3023,19 @@ fn postgres_sequence_options(sequence: &PostgresExportSequence) -> String {
     )
 }
 
-fn generate_postgres_sequence_create_ddl(sequence: &PostgresExportSequence, schema: &str) -> String {
+fn generate_postgres_sequence_create_ddl(sequence: &PostgresExportSequence, schema: &str, as_clause: bool) -> String {
     format!(
         "CREATE SEQUENCE IF NOT EXISTS {}\n{}",
         postgres_sequence_qualified_name(schema, &sequence.name),
-        postgres_sequence_options(sequence),
+        postgres_sequence_options(sequence, as_clause),
     )
 }
 
-fn generate_postgres_sequence_post_table_ddl(sequence: &PostgresExportSequence, schema: &str) -> Option<String> {
+fn generate_postgres_sequence_post_table_ddl(
+    sequence: &PostgresExportSequence,
+    schema: &str,
+    as_clause: bool,
+) -> Option<String> {
     let owner_table = sequence.owner_table.as_deref()?;
     let owner_column = sequence.owner_column.as_deref()?;
     let owner_table = crate::transfer::qualified_table(owner_table, schema, &DatabaseType::Postgres, None);
@@ -3041,7 +3048,7 @@ fn generate_postgres_sequence_post_table_ddl(sequence: &PostgresExportSequence, 
             quote_postgres_string_literal(owner_column),
             quote_postgres_string_literal(&format!(
                 "\n{} RESTART WITH {}",
-                postgres_sequence_options(sequence),
+                postgres_sequence_options(sequence, as_clause),
                 sequence.start_value
             )),
         );
@@ -3416,12 +3423,12 @@ async fn list_postgres_export_sequences(
     include_objects: bool,
     include_all_standalone_sequences: bool,
     fail_on_error: bool,
-) -> Result<Vec<PostgresExportSequence>, String> {
+) -> Result<(Vec<PostgresExportSequence>, bool), String> {
     let pool = {
         let pool_handle = state.pool_handle(pool_key).await;
         match pool_handle.as_ref() {
             Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
-            _ => return Ok(Vec::new()),
+            _ => return Ok((Vec::new(), false)),
         }
     };
     let client = pool.get().await.map_err(|e| e.to_string())?;
@@ -3448,19 +3455,26 @@ async fn list_postgres_export_sequences(
     let excluded: HashSet<&str> = excluded_tables.iter().map(String::as_str).collect();
     let mut sequences = rows
         .iter()
-        .map(|row| PostgresExportSequence {
-            name: row.get::<_, String>(0),
-            data_type: row.get::<_, String>(1),
-            start_value: row.get::<_, String>(2),
-            min_value: row.get::<_, String>(3),
-            max_value: row.get::<_, String>(4),
-            increment: row.get::<_, String>(5),
-            cycle: row.get::<_, bool>(6),
-            cache_value: row.get::<_, String>(7),
-            last_value: None,
-            owner_table: row.get::<_, Option<String>>(8),
-            owner_column: row.get::<_, Option<String>>(9),
-            created_by_table: row.get::<_, bool>(10),
+        .map(|row| {
+            let min_value = row.get::<_, String>(3);
+            let max_value = row.get::<_, String>(4);
+            let data_type = row.get::<_, String>(1);
+            PostgresExportSequence {
+                name: row.get::<_, String>(0),
+                // openGauss reports `int16` for both ordinary and large sequences, so
+                // select the PostgreSQL sequence type from the declared bounds instead.
+                data_type: resolve_postgres_sequence_data_type(&data_type, &min_value, &max_value).unwrap_or(data_type),
+                start_value: row.get::<_, String>(2),
+                min_value,
+                max_value,
+                increment: row.get::<_, String>(5),
+                cycle: row.get::<_, bool>(6),
+                cache_value: row.get::<_, String>(7),
+                last_value: None,
+                owner_table: row.get::<_, Option<String>>(8),
+                owner_column: row.get::<_, Option<String>>(9),
+                created_by_table: row.get::<_, bool>(10),
+            }
         })
         .filter(|sequence| {
             (include_all_standalone_sequences && sequence.owner_table.is_none())
@@ -3477,7 +3491,7 @@ async fn list_postgres_export_sequences(
         .collect::<Vec<_>>();
 
     if sequences.is_empty() {
-        return Ok(sequences);
+        return Ok((sequences, !legacy_parameters));
     }
 
     if legacy_parameters {
@@ -3491,6 +3505,14 @@ async fn list_postgres_export_sequences(
                     sequence.cycle = parameters.cycle;
                     sequence.cache_value = parameters.cache_value;
                     sequence.last_value = parameters.last_value;
+                    // The compat row carries placeholder bounds; resolve the type again
+                    // from the real parameters read from the sequence relation.
+                    sequence.data_type = resolve_postgres_sequence_data_type(
+                        &sequence.data_type,
+                        &sequence.min_value,
+                        &sequence.max_value,
+                    )
+                    .unwrap_or_else(|_| sequence.data_type.clone());
                 }
                 Ok(None) => {}
                 Err(legacy_error) => match postgres_export_sequence_last_value_direct(
@@ -3511,7 +3533,7 @@ async fn list_postgres_export_sequences(
                 },
             }
         }
-        return Ok(sequences);
+        return Ok((sequences, !legacy_parameters));
     }
 
     let last_values = text_client.query(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL, &[&schema]).await;
@@ -3552,7 +3574,7 @@ async fn list_postgres_export_sequences(
         }
     }
 
-    Ok(sequences)
+    Ok((sequences, !legacy_parameters))
 }
 
 pub fn is_export_cancelled_now(export_id: &str) -> bool {
@@ -6058,6 +6080,10 @@ async fn export_database_sql_core_inner_with_phases(
     let lists_standalone_sequences = request.include_objects && exports_whole_schema(request);
     let lists_picked_sequences =
         request.include_objects && selected_sequence_names.as_ref().is_some_and(|names| !names.is_empty());
+    // `CREATE SEQUENCE ... AS <type>` is PostgreSQL 10 syntax. The export script is
+    // replayed on a PostgreSQL-family server, so the clause is emitted only when the
+    // source server has the `pg_sequence` catalog that came with it (issue #17006).
+    let mut postgres_sequence_as_clause = true;
     let postgres_sequences = if matches!(db_type, DatabaseType::Postgres)
         && (lists_table_sequences || lists_standalone_sequences || lists_picked_sequences)
     {
@@ -6078,7 +6104,10 @@ async fn export_database_sql_core_inner_with_phases(
         )
         .await
         {
-            Ok(sequences) => sequences,
+            Ok((sequences, has_pg_sequence)) => {
+                postgres_sequence_as_clause = has_pg_sequence;
+                sequences
+            }
             Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
             Err(e) => {
                 record_export_error(
@@ -6462,7 +6491,7 @@ async fn export_database_sql_core_inner_with_phases(
             false,
         );
 
-        let seq_ddl = generate_postgres_sequence_create_ddl(sequence, &request.schema);
+        let seq_ddl = generate_postgres_sequence_create_ddl(sequence, &request.schema, postgres_sequence_as_clause);
         writeln!(file, "{};\n", crate::transfer::opengauss::quote_postgres_ddl(&seq_ddl, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
@@ -6591,7 +6620,8 @@ async fn export_database_sql_core_inner_with_phases(
                     error_summary: None,
                 });
 
-                let seq_ddl = generate_postgres_sequence_create_ddl(sequence, &request.schema);
+                let seq_ddl =
+                    generate_postgres_sequence_create_ddl(sequence, &request.schema, postgres_sequence_as_clause);
                 writeln!(file, "{};", crate::transfer::opengauss::quote_postgres_ddl(&seq_ddl, identifier_quote))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
                 object_index += 1;
@@ -7227,7 +7257,9 @@ async fn export_database_sql_core_inner_with_phases(
     file.begin_named_sql_part("postamble");
     if request.include_structure {
         for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, &request.schema) {
+            if let Some(sql) =
+                generate_postgres_sequence_post_table_ddl(sequence, &request.schema, postgres_sequence_as_clause)
+            {
                 writeln!(file, "{};\n", crate::transfer::opengauss::quote_postgres_ddl(&sql, identifier_quote))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
@@ -13967,7 +13999,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
 
     #[test]
     fn postgres_sequence_create_ddl_is_importable_before_table_ddl() {
-        let ddl = generate_postgres_sequence_create_ddl(&postgres_sequence("permissions_id_seq"), "public");
+        let ddl = generate_postgres_sequence_create_ddl(&postgres_sequence("permissions_id_seq"), "public", true);
 
         assert_eq!(
             ddl,
@@ -13986,11 +14018,41 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn postgres_sequence_ddl_omits_the_as_clause_without_pg_sequence() {
+        // `AS <type>` is PostgreSQL 10 syntax; a source without the `pg_sequence`
+        // catalog rejects the clause with `syntax error at or near "AS"`
+        // (issue #17006).
+        let ddl = generate_postgres_sequence_create_ddl(&postgres_sequence("permissions_id_seq"), "public", false);
+
+        assert_eq!(
+            ddl,
+            [
+                "CREATE SEQUENCE IF NOT EXISTS \"public\".\"permissions_id_seq\"",
+                "  START WITH 1",
+                "  INCREMENT BY 1",
+                "  MINVALUE 1",
+                "  MAXVALUE 2147483647",
+                "  CACHE 1",
+                "  NO CYCLE",
+            ]
+            .join("\n")
+        );
+        assert!(!ddl.contains("AS "));
+
+        // The table-binding statement drops the clause as well.
+        let mut sequence = postgres_sequence("renamed_identity_sequence");
+        sequence.created_by_table = true;
+        let post_table = generate_postgres_sequence_post_table_ddl(&sequence, "public", false).unwrap();
+        assert!(post_table.contains("ALTER SEQUENCE "), "{post_table}");
+        assert!(!post_table.contains("AS integer"), "{post_table}");
+    }
+
+    #[test]
     fn postgres_sequence_owner_and_setval_sql_are_qualified() {
         let sequence = postgres_sequence("permissions_id_seq");
 
         assert_eq!(
-            generate_postgres_sequence_post_table_ddl(&sequence, "public").as_deref(),
+            generate_postgres_sequence_post_table_ddl(&sequence, "public", true).as_deref(),
             Some("ALTER SEQUENCE \"public\".\"permissions_id_seq\" OWNED BY \"public\".\"permissions\".\"id\"")
         );
         assert_eq!(
@@ -14005,7 +14067,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     fn postgres_table_generated_sequence_restores_the_table_bound_sequence() {
         let mut sequence = postgres_sequence("renamed_identity_sequence");
         sequence.created_by_table = true;
-        let ddl = generate_postgres_sequence_post_table_ddl(&sequence, "public").unwrap();
+        let ddl = generate_postgres_sequence_post_table_ddl(&sequence, "public", true).unwrap();
         assert!(ddl.starts_with("DO "));
         assert!(ddl.contains("ALTER SEQUENCE "));
         assert!(!ddl.contains("OWNED BY"));

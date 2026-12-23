@@ -12473,6 +12473,20 @@ fn opengauss_sequence_last_values_sql() -> &'static str {
      WHERE c.relkind IN ('S','L','z','Z') AND n.nspname = $1"
 }
 
+/// Resolve the display/DDL data type for a sequence row.
+///
+/// openGauss reports `int16` (its 16-byte integer) in
+/// `information_schema.sequences` for both ordinary bigint sequences and
+/// large ones, so the storage-width name cannot be mapped to a fixed type.
+/// Pick the smallest PostgreSQL sequence type that fits the row's declared
+/// bounds; when no type fits, keep the raw name so the transfer/DDL step can
+/// report the range explicitly instead of silently widening or narrowing it
+/// (issue #17006).
+fn normalize_sequence_data_type(data_type: &str, min_value: &str, max_value: &str) -> String {
+    dbx_types::postgres_sequence::resolve_postgres_sequence_data_type(data_type, min_value, max_value)
+        .unwrap_or_else(|_| data_type.trim().to_string())
+}
+
 async fn list_sequences_with_sql(
     pool: &Pool,
     schema: &str,
@@ -12486,15 +12500,19 @@ async fn list_sequences_with_sql(
 
     let mut sequences: Vec<SequenceInfo> = rows
         .iter()
-        .map(|row| SequenceInfo {
-            name: pg_row_try_string(row, 0),
-            data_type: pg_row_try_string(row, 1),
-            start_value: pg_row_try_string(row, 2),
-            min_value: pg_row_try_string(row, 3),
-            max_value: pg_row_try_string(row, 4),
-            increment: pg_row_try_string(row, 5),
-            cycle: pg_row_try_string(row, 6) == "YES",
-            last_value: None,
+        .map(|row| {
+            let min_value = pg_row_try_string(row, 3);
+            let max_value = pg_row_try_string(row, 4);
+            SequenceInfo {
+                name: pg_row_try_string(row, 0),
+                data_type: normalize_sequence_data_type(&pg_row_try_string(row, 1), &min_value, &max_value),
+                start_value: pg_row_try_string(row, 2),
+                min_value,
+                max_value,
+                increment: pg_row_try_string(row, 5),
+                cycle: pg_row_try_string(row, 6) == "YES",
+                last_value: None,
+            }
         })
         .collect();
 
@@ -12536,15 +12554,22 @@ pub async fn list_sequences(pool: &Pool, schema: &str, with_last_values: bool) -
 
     let mut sequences: Vec<SequenceInfo> = rows
         .iter()
-        .map(|row| SequenceInfo {
-            name: pg_row_try_string(row, 0),
-            data_type: pg_row_try_string(row, 1),
-            start_value: pg_row_try_string(row, 2),
-            min_value: pg_row_try_string(row, 3),
-            max_value: pg_row_try_string(row, 4),
-            increment: pg_row_try_string(row, 5),
-            cycle: pg_row_try_string(row, 6) == "YES",
-            last_value: None,
+        .map(|row| {
+            let min_value = pg_row_try_string(row, 3);
+            let max_value = pg_row_try_string(row, 4);
+            SequenceInfo {
+                name: pg_row_try_string(row, 0),
+                // The compat tier reads `information_schema.sequences`, where an
+                // openGauss server reached through the standard path also reports
+                // `int16`-style names; bounds select the PostgreSQL type.
+                data_type: normalize_sequence_data_type(&pg_row_try_string(row, 1), &min_value, &max_value),
+                start_value: pg_row_try_string(row, 2),
+                min_value,
+                max_value,
+                increment: pg_row_try_string(row, 5),
+                cycle: pg_row_try_string(row, 6) == "YES",
+                last_value: None,
+            }
         })
         .collect();
 
@@ -18365,6 +18390,31 @@ cat >&3"#,
         assert!(!sql.contains("pg_sequence"));
         assert!(sql.contains("information_schema.sequences"));
         assert!(sql.contains("sequence_schema = $1"));
+    }
+
+    #[test]
+    fn sequence_data_type_follows_the_declared_bounds_not_the_storage_width() {
+        // openGauss reports `int16` (its 16-byte integer) for every sequence, so the
+        // name says nothing about the width. The declared bounds decide the type,
+        // because a sequence with a bigint range must not be migrated as `smallint`
+        // — PostgreSQL rejects that with "MAXVALUE (...) is out of range for
+        // sequence data type smallint" (issue #17006).
+        assert_eq!(normalize_sequence_data_type("int16", "1", "9223372036854775807"), "bigint");
+        assert_eq!(normalize_sequence_data_type("int16", "1", "32767"), "smallint");
+        assert_eq!(normalize_sequence_data_type("int16", "-2147483648", "2147483647"), "integer");
+        // A PostgreSQL source keeps the type it reported.
+        assert_eq!(normalize_sequence_data_type("bigint", "1", "9223372036854775807"), "bigint");
+        assert_eq!(normalize_sequence_data_type("integer", "1", "100"), "integer");
+        // A range no PostgreSQL sequence type can hold keeps the reported name so
+        // the DDL step can report the range instead of silently narrowing it.
+        assert_eq!(normalize_sequence_data_type("int16", "1", "170141183460469231731687303715884105727"), "int16");
+    }
+
+    #[test]
+    fn sequence_data_type_reports_a_declared_type_that_does_not_fit_its_bounds() {
+        // The source says `smallint` but the range needs more: keeping the type
+        // would produce a MAXVALUE the target rejects.
+        assert_eq!(normalize_sequence_data_type("smallint", "1", "9223372036854775807"), "smallint");
     }
 
     #[tokio::test]

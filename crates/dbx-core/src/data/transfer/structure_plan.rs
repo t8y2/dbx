@@ -837,7 +837,7 @@ mod tests {
             is_called: None,
         };
         let create_sequence_sql =
-            generate_postgres_transfer_sequence_create_ddl(&sequence_definition, "reporting", false, true);
+            generate_postgres_transfer_sequence_create_ddl(&sequence_definition, "reporting", false, true).unwrap();
         let bind_sequence_sql = postgres_owned_sequence_bind_sql(&request, &sequence);
         let create_sequence_operation =
             sequence_operation(TransferStructureOperationKind::CreateSequence, &sequence, "orders");

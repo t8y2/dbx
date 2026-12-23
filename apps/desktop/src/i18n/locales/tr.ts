@@ -62,6 +62,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Özellikler",
+    value: "Dizi değeri",
+    ordered: "Sıralı",
+    undo: "Değişiklikleri geri al",
+    cache: "1 önbelleği kapatır",
+    noValue: "Değer okunamadı. Sözlük görünümlerine erişimi kontrol edin.",
+    restart: "Kayıtlı değer {from}. Sonraki değeri {to} olarak ayarlamak yinelenen anahtarlara yol açabilir.",
+    conflict: "Tanım, izinler veya değer değişti. Yenileyip tekrar deneyin.",
+    invalidIncrement: "Artış sıfır olmamalı ve mutlak değeri sınırların farkından küçük olmalıdır.",
+    invalidCacheSize: "Önbellek boyutu pozitif olmalı ve döngü açıksa döngü uzunluğundan küçük olmalıdır.",
+    partial: "Komutlar ayrı ayrı uygulanır. Hata durumunda bazı değişiklikler kalıcı olabilir.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Bağımlılıklar",

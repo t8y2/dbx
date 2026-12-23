@@ -60,6 +60,7 @@ import {
 } from "@/lib/editor/keyboardShortcuts";
 import { sidebarNodeSupportsDdlView } from "@/lib/sidebar/sidebarTreeDdlShortcut";
 import { DEFAULT_DATABASE_TREE_LABEL, hasTreeNodeDatabaseContext } from "@/lib/sidebar/treeNodeContext";
+import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import { objectSourceTargetForTreeNode, packageMemberFocusForTreeNode } from "@/lib/sidebar/treeNodeClick";
 import { exactOracleTriggerNodeMetadata } from "@/lib/database/oracleTriggerIdentity";
 import { supportsTypeObjectSource } from "@/lib/database/databaseObjectCapabilities";
@@ -131,6 +132,7 @@ import {
   SidebarElasticsearchIndexMetadataDialog,
   SidebarObjectSourceDialog,
   SidebarPostgresSequenceDialog,
+  SidebarSundbSequenceDialog,
   SidebarProcedureExecutionDialog,
   SidebarVisibleDatabasesDialog,
   SidebarVisibleNacosNamespacesDialog,
@@ -225,6 +227,7 @@ const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: Elas
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
 const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean; initialSection?: ObjectDetailsSection; createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding> } | null>(null);
 const sidebarObjectSourceOpen = ref(false);
+const sundbSequence = shallowRef<{ node: TreeNode; ddl: boolean }>();
 const sidebarPostgresSequenceTarget = ref<TreeNode | null>(null);
 const sidebarPostgresSequenceOpen = ref(false);
 const sidebarPostgresSequenceFallback = shallowRef<() => void>();
@@ -2081,6 +2084,7 @@ function sidebarDialogOpen(): boolean {
     sidebarDatabaseDdlOpen.value ||
     sidebarElasticsearchIndexMetadataOpen.value ||
     sidebarObjectSourceOpen.value ||
+    !!sundbSequence.value ||
     sidebarPostgresSequenceOpen.value ||
     sidebarProcedureOpen.value ||
     sidebarVisibleDatabasesOpen.value ||
@@ -2740,6 +2744,7 @@ function beginSidebarAction(): number {
   sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
+  sundbSequence.value = undefined;
   sidebarPostgresSequenceTarget.value = null;
   sidebarProcedureTarget.value = null;
   sidebarVisibleDatabasesTarget.value = null;
@@ -2827,6 +2832,30 @@ function openSidebarObjectSource(node: TreeNode, initialEditing: boolean, initia
   // 界面上没有任何反馈；现在连接与取源都在弹窗自身的加载态之内完成。
   sidebarObjectSourceTarget.value = { node: target, initialEditing, initialSection, createTrigger };
   sidebarObjectSourceOpen.value = true;
+}
+
+function openSundbSequence(node: TreeNode, ddl = false) {
+  if (!node.connectionId || store.getConfig(node.connectionId)?.db_type !== "sundb") return;
+  beginSidebarAction();
+  sundbSequence.value = { node, ddl };
+}
+async function refreshSundbSequence() {
+  const node = sundbSequence.value?.node;
+  if (!node?.connectionId || node.database == null) return;
+  const scope = { connectionId: node.connectionId, database: node.database, schema: node.schema, catalog: node.catalog };
+  invalidateObjectBrowserRowsCache(scope);
+  window.dispatchEvent(new CustomEvent("dbx-refresh-object-browser", { detail: scope }));
+  try {
+    await store.refreshObjectListTreeNode(node.connectionId, node.database, node.schema, node.catalog);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 5000);
+  }
+}
+
+function closeSundbSequence() {
+  const id = sundbSequence.value?.node.id;
+  sundbSequence.value = undefined;
+  restoreSidebarTreeFocusAfterDialog(id);
 }
 
 function openSidebarPostgresSequence(node: TreeNode, fallbackToSource?: () => void) {
@@ -3537,6 +3566,7 @@ onUnmounted(() => {
   sidebarDatabaseDdlTarget.value = null;
   sidebarElasticsearchIndexMetadataTarget.value = null;
   sidebarObjectSourceTarget.value = null;
+  sundbSequence.value = undefined;
   sidebarPostgresSequenceTarget.value = null;
   sidebarProcedureTarget.value = null;
   sidebarVisibleDatabasesTarget.value = null;
@@ -3590,6 +3620,7 @@ defineExpose({
       @peek-structure="openSidebarStructurePeek"
       @open-elasticsearch-index-metadata="openSidebarElasticsearchIndexMetadata"
       @open-object-source="openSidebarObjectSource"
+      @open-sundb-sequence="openSundbSequence"
       @open-postgres-sequence="openSidebarPostgresSequence"
       @open-procedure="openSidebarProcedure"
       @open-settings="openSidebarSettings"
@@ -3909,6 +3940,17 @@ defineExpose({
       @saved="refreshSidebarActionTarget"
     />
 
+    <SidebarSundbSequenceDialog
+      v-if="sundbSequence?.node.connectionId && sundbSequence.node.database != null && sundbSequence.node.schema && sundbSequence.node.objectName"
+      open
+      :connection-id="sundbSequence.node.connectionId"
+      :database="sundbSequence.node.database"
+      :schema="sundbSequence.node.schema"
+      :name="sundbSequence.node.objectName"
+      :initial-ddl="sundbSequence.ddl"
+      @update:open="closeSundbSequence"
+      @saved="refreshSundbSequence"
+    />
     <SidebarPostgresSequenceDialog
       v-if="sidebarPostgresSequenceTarget?.connectionId && sidebarPostgresSequenceTarget.database && sidebarPostgresSequenceTarget.schema"
       v-model:open="sidebarPostgresSequenceOpen"

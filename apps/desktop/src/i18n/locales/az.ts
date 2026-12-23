@@ -62,6 +62,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Xüsusiyyətlər",
+    value: "Ardıcıllığın dəyəri",
+    ordered: "Sıralı",
+    undo: "Dəyişiklikləri geri al",
+    cache: "1 keşi söndürür",
+    noValue: "Dəyər əlçatan deyil. Lüğət görünüşlərinə giriş icazəsini yoxlayın.",
+    restart: "Saxlanmış dəyər {from}. Növbəti dəyərin {to} olaraq təyin edilməsi təkrar açarlara səbəb ola bilər.",
+    conflict: "Tərif, icazələr və ya dəyər dəyişib. Yeniləyib təkrar cəhd edin.",
+    invalidIncrement: "Addım sıfırdan fərqli, modulu isə sərhədlər arasındakı fərqdən kiçik olmalıdır.",
+    invalidCacheSize: "Keş ölçüsü müsbət, dövr aktiv olduqda isə dövrün uzunluğundan kiçik olmalıdır.",
+    partial: "Əmrlər ayrı-ayrılıqda tətbiq olunur. Xəta baş verərsə, bəzi dəyişikliklər saxlanıla bilər.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Asılılıqlar",

@@ -68,6 +68,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Propriedades",
+    value: "Valor da sequência",
+    ordered: "Ordenada",
+    undo: "Desfazer alterações",
+    cache: "1 desativa o cache",
+    noValue: "Valor indisponível. Verifique o acesso ao dicionário.",
+    restart: "Valor armazenado: {from}. Redefinir o próximo valor para {to} pode duplicar chaves.",
+    conflict: "Definição, permissões ou valor alterados. Atualize e tente novamente.",
+    invalidIncrement: "O incremento deve ser diferente de zero e seu módulo menor que a diferença entre os limites.",
+    invalidCacheSize: "Use um cache positivo e menor que a duração do ciclo quando ativo.",
+    partial: "Os comandos são aplicados separadamente. Em caso de falha, pode haver alterações parciais.",
+  },
   oracleTrigger: {
     errorPositionUnavailable: "Código-fonte aberto. Não foi possível verificar a posição do erro; confira a linha e a coluna indicadas.",
     reconcileStructure: "Reconciliar alterações aplicadas",

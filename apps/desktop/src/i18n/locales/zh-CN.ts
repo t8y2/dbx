@@ -14,6 +14,19 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "属性",
+    value: "序列值",
+    ordered: "有序",
+    undo: "撤销修改",
+    cache: "1 表示不缓存",
+    noValue: "无法读取序列值，请检查字典视图权限。",
+    restart: "字典值为 {from}。下次取值将重置为 {to}，可能产生重复键。",
+    conflict: "序列定义、权限或待重置的值已变化，请刷新后重试。",
+    invalidIncrement: "步长不能为零，且绝对值必须小于最大值与最小值之差。",
+    invalidCacheSize: "缓存数量须为正整数。启用循环时，缓存须小于循环长度。",
+    partial: "多条语句分别生效，失败时可能已有部分修改。",
+  },
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "源码已打开，但无法核实错误位置，请按原行列检查。",

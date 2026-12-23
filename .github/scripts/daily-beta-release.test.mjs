@@ -114,9 +114,17 @@ test("agent publication does not supersede a failed daily beta for the retry wat
 const args = process.argv.slice(2);
 if (args[1] === "list" && args[0] === "run") {
   console.log(JSON.stringify(args.includes("failure") ? [{
-    databaseId: 42, headBranch: "v1.0.1-beta.20261222.1", attempt: 1,
+    databaseId: 42, headBranch: "v1.0.1-beta.20261222.1", headSha: "abc", attempt: 1,
     createdAt: new Date(Date.now() - 60000).toISOString(),
   }] : []));
+} else if (args[0] === "api" && args[1].includes("/runs/42/jobs")) {
+  const steps = process.env.AGENT_STATUS ? [{ name: "Wait for the matching Agents Release agents-v0.2.176", conclusion: "failure" }] : [];
+  console.log(JSON.stringify({ jobs: [{ steps }] }));
+} else if (args[0] === "api" && args[1].endsWith("agents-release.yml/runs?head_sha=abc")) {
+  console.log(JSON.stringify({ workflow_runs: [
+    { head_branch: "agents-v0.2.175", head_sha: "abc", conclusion: "success" },
+    { head_branch: "agents-v0.2.176", head_sha: "abc", conclusion: process.env.AGENT_STATUS },
+  ] }));
 } else if (args[1] === "view") {
   console.log('{"isDraft":true}');
 } else if (args[1] === "list") {
@@ -127,15 +135,17 @@ if (args[1] === "list" && args[0] === "run") {
 `,
     { mode: 0o755 },
   );
-  function run(tag) {
+  function run(tag, agentStatus = "") {
     const result = spawnSync(process.execPath, [join(import.meta.dirname, "beta-retry-watchdog.mjs")], {
-      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/dbx", PUBLISHED_TAG: tag },
+      env: { ...process.env, PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: "example/dbx", PUBLISHED_TAG: tag, AGENT_STATUS: agentStatus },
       encoding: "utf8",
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout;
   }
   assert.match(run("agents-v0.2.176"), /run rerun 42 --repo example\/dbx --failed/);
+  assert.match(run("agents-v0.2.176", "failure"), /Skip: waiting for agents-v0.2.176/);
+  assert.match(run("agents-v0.2.176", "success"), /run rerun 42 --repo example\/dbx --failed/);
   assert.match(run("v1.0.1-beta.20261222.2"), /Skip: v1.0.1-beta/);
   assert.match(run("v1.0.1"), /Skip: v1.0.1 was published/);
 });

@@ -2,7 +2,8 @@
 // the same files at the same commit and owns version bumps and asset reuse.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
-import { evaluateAgentVersionBump, parseLegacyStandaloneProjects, resolveAgentReleaseBaseline } from "./bump-agent-versions.mjs";
+import { evaluateAgentVersionBump, parseLegacyStandaloneProjects, resolveAgentReleaseBaseline, shouldBuildAgentJre } from "./bump-agent-versions.mjs";
+import { agentReleaseTags } from "./agent-release-tags.mjs";
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -14,8 +15,7 @@ function plan() {
     throw new Error("Only a beta tag built from main can publish shared agents.");
   }
 
-  const tags = git("tag", "--list", "agents-v*", "--sort=-version:refname").split("\n");
-  const previous = tags.find((tag) => /^agents-v\d+\.\d+\.\d+$/.test(tag));
+  const [previous] = agentReleaseTags();
   if (!previous) throw new Error("Cannot determine the previous agents release.");
   const previousSha = git("rev-parse", previous + "^{commit}");
   // Reruns must wait for the original build, even if it failed after tagging.
@@ -34,11 +34,12 @@ function plan() {
     legacyStandaloneModules: parseLegacyStandaloneProjects(readFileSync("agents/build.gradle", "utf8")),
     changedFiles: baseline.changedFiles,
   });
-  if (!changedModules.length) {
-    console.log(`No driver changes since ${previous}. Skipping Agents Release.`);
+  const buildJre = shouldBuildAgentJre(baseline.changedFiles);
+  if (!changedModules.length && !buildJre) {
+    console.log(`No driver or JRE changes since ${previous}. Skipping Agents Release.`);
     return;
   }
-  console.log(`Changed agents since ${previous}: ${changedModules.join(", ")}`);
+  console.log(`Changed agents since ${previous}: ${changedModules.join(", ") || "none"}. Rebuild JRE: ${buildJre}`);
   const tag = previous.replace(/\d+$/, (patch) => String(Number(patch) + 1));
   return { tag, create: true };
 }

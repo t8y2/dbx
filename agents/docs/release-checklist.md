@@ -142,13 +142,20 @@ Release workflow runs on tags matching `agents-v*`.
 
 Daily Beta Release on upstream `main` automatically creates the next agent patch
 tag at the beta commit when the module version planner detects changes since
-the last agent tag. Both builds run in parallel. The shared `agents-latest`
+the last agent tag or the JRE build recipe changes. Both builds run in parallel. The shared `agents-latest`
 registry serves stable clients too, even if the desktop build later fails.
 
 The beta stays in draft until the matching Agents Release succeeds. If it
 fails, recover that tag's run first, then retry the failed beta jobs. A rerun
 at the same commit reuses the tag. If a previous tag has not reached
 `agents-latest`, check its release before starting a new one.
+
+If the tag exists and its push never started Agents Release, run
+`gh workflow run agents-release.yml --repo t8y2/dbx --ref "$RELEASE_TAG"`
+on the existing tag. Recovery requires the newest numeric agent tag on
+`main`, its predecessor at `agents-latest`, and no push run for the tag
+and commit. Retry a failed push run directly. After recovery, the beta
+watchdog can retry publication within its normal window.
 
 Before tagging manually:
 

@@ -27,7 +27,7 @@ const runs = ghJson([
   "--workflow", "release.yml",
   "--status", "failure",
   "--limit", "30",
-  "--json", "databaseId,headBranch,attempt,createdAt,event",
+  "--json", "databaseId,headBranch,headSha,attempt,createdAt,event",
 ]);
 
 const candidates = runs
@@ -89,6 +89,20 @@ const supersededBy = published.find(
 if (supersededBy) {
   console.log(`Skip: ${supersededBy.tagName} was published after this run started.`);
   process.exit(0);
+}
+
+// A retry of publish cannot repair a separate Agents Release. Preserve the
+// single automatic retry until the exact release that blocked this beta succeeds.
+const { jobs } = ghJson(["api", `repos/${repo}/actions/runs/${run.databaseId}/jobs?per_page=100`]);
+const blockedTag = jobs.flatMap((job) => job.steps ?? [])
+  .find((step) => step.conclusion === "failure" && step.name.startsWith("Wait for the matching Agents Release "))
+  ?.name.split(" ").at(-1);
+if (blockedTag) {
+  const { workflow_runs: builds } = ghJson(["api", `repos/${repo}/actions/workflows/agents-release.yml/runs?head_sha=${run.headSha}`]);
+  if (!builds.some((build) => build.head_branch === blockedTag && build.head_sha === run.headSha && build.conclusion === "success")) {
+    console.log(`Skip: waiting for ${blockedTag} to succeed before retrying publish.`);
+    process.exit(0);
+  }
 }
 
 console.log(`Retrying failed jobs of run ${run.databaseId}.`);

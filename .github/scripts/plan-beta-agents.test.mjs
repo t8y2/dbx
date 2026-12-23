@@ -77,10 +77,39 @@ test("older, non-main and non-beta sources cannot replace shared drivers", (t) =
   assert.match(plan().stderr, /older or divergent/);
 });
 
+test("JRE-only changes use the same numeric predecessor for planning and recovery", (t) => {
+  const { git, commit, plan } = checkout(t);
+  git("tag", "agents-v0.2.99-rc1");
+  commit(".github/workflows/agents-release.yml", "new JRE recipe");
+  const changed = plan();
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.equal(changed.output, "tag=agents-v0.2.11\ncreate=true\n");
+  git("tag", "agents-v0.2.11");
+  const agents = readFileSync(new URL("../workflows/agents-release.yml", import.meta.url), "utf8");
+  const block = agents.slice(agents.indexOf("          PREV_TAG=$(node"), agents.indexOf("          SKIP_BUMP=false"));
+  const cwd = git("rev-parse", "--show-toplevel");
+  mkdirSync(join(cwd, ".github/scripts"));
+  writeFileSync(join(cwd, ".github/scripts/agent-release-tags.mjs"), readFileSync(new URL("./agent-release-tags.mjs", import.meta.url)));
+  const sha = git("rev-parse", "HEAD");
+  function recover(tag, runs = []) {
+    return spawnSync("bash", ["-eo", "pipefail", "-c", 'gh() { echo "$RUNS"; }\n' + block + 'echo "$PREV_TAG"'], {
+      cwd, encoding: "utf8",
+      env: { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF_NAME: tag, GITHUB_SHA: sha, RUNS: JSON.stringify({ workflow_runs: runs }) },
+    });
+  }
+  const ok = recover("agents-v0.2.11");
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(ok.stdout.trim(), "agents-v0.2.10");
+  assert.notEqual(recover("agents-v0.2.10").status, 0);
+  assert.notEqual(recover("agents-v0.2.11", [{ head_branch: "agents-v0.2.11" }]).status, 0);
+  git("tag", "-f", "agents-latest", "HEAD");
+  assert.notEqual(recover("agents-v0.2.11").status, 0);
+});
+
 test("only a new plan creates an immutable agent tag at the beta SHA using the bot token", () => {
   const ready = workflow.slice(workflow.indexOf("\n  release-ready:"), workflow.indexOf("\n  kylin-beta:"));
   assert.match(ready, /agent_tag: \$\{\{ steps.agents.outputs.tag \}\}/);
-  assert.match(ready, /inputs.release_agents && github.repository == 't8y2\/dbx'.*github.ref_name == inputs.release_tag/);
+  assert.match(ready, /inputs.release_agents && \(github.repository != 't8y2\/dbx'.*github.ref_type != 'tag'.*github.ref_name != inputs.release_tag[\s\S]*exit 1[\s\S]*Checkout daily beta/);
   assert.match(ready, /fetch-depth: 0[\s\S]*run: node .github\/scripts\/plan-beta-agents.mjs/);
   const trigger = ready.slice(ready.indexOf("- name: Trigger Agents Release"));
   assert.match(trigger, /if: steps.agents.outputs.create == 'true'/);
@@ -108,6 +137,7 @@ test("the publish gate requires a successful Agents Release for both the tag and
   const run = { head_branch: "agents-v1.2.3", head_sha: "abc", status: "completed", conclusion: "success" };
   const ok = check([run]);
   assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(check([{ ...run, event: "workflow_dispatch", conclusion: "failure" }, { ...run, event: "push" }]).status, 0);
   assert.match(
     check([
       { ...run, head_sha: "other" },

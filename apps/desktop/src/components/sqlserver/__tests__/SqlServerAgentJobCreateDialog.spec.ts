@@ -19,6 +19,20 @@ vi.mock("@/components/ui/dialog", async () => {
   const passthrough = (_props: unknown, { slots }: { slots: { default?: () => unknown } }) => render("div", slots.default?.() as never);
   return { Dialog: passthrough, DialogContent: passthrough, DialogFooter: passthrough, DialogHeader: passthrough, DialogTitle: passthrough };
 });
+// A plain select, so that the tests can read and choose the options without opening a popup.
+vi.mock("../SqlServerSelect.vue", async () => {
+  const { h: render } = await import("vue");
+  return {
+    default: {
+      props: ["modelValue", "options"],
+      emits: ["update:modelValue"],
+      render(this: any) {
+        const options = this.options.map((option: any) => render("option", { value: option.value, selected: option.value === this.modelValue }, option.label));
+        return render("select", { onChange: (event: any) => this.$emit("update:modelValue", event.target.value) }, options);
+      },
+    },
+  };
+});
 
 let sysadmin = 1;
 let cleanup: (() => void) | undefined;
@@ -174,7 +188,7 @@ it("edits steps, follows a jump target and reports it once deleted", async () =>
   await click("remove-step");
   expect(rows().map((row) => row[1])).toEqual(["a", "b"]);
   expect(rows()[0]![3]).toBe("（步骤已删除）");
-  expect(host.querySelector("[data-issues]")?.textContent).toBe("步骤 1：要转到的步骤已不存在");
+  expect(host.querySelector("[data-hint]")?.textContent).toBe("步骤 1：要转到的步骤已不存在");
   expect(find<HTMLButtonElement>("[data-action=submit]").disabled).toBe(true);
 });
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, ArrowDown, ArrowUp, Plus, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,8 @@ import { useQueryStore } from "@/stores/queryStore";
 import type { ConnectionConfig } from "@/types/database";
 import SqlServerAgentScheduleFields from "./SqlServerAgentScheduleFields.vue";
 import SqlServerCreateDialog from "./SqlServerCreateDialog.vue";
+import SqlServerFormRow from "./SqlServerFormRow.vue";
+import SqlServerSelect from "./SqlServerSelect.vue";
 
 const props = defineProps<{ connection: ConnectionConfig }>();
 const emit = defineEmits<{ close: [] }>();
@@ -36,8 +38,12 @@ const emit = defineEmits<{ close: [] }>();
 /** Every login may use master; the script names the msdb procedures in full. */
 const DATABASE = "master";
 const DEFAULT_CATEGORY = "[Uncategorized (Local)]";
-const subsystems = ["TSQL", "CmdExec", "PowerShell"] as const;
-const selectClass = "h-8 w-full min-w-0 rounded-md border bg-background px-2 text-sm disabled:opacity-50";
+const SUBSYSTEMS = ["TSQL", "CmdExec", "PowerShell"] as const;
+
+// Same look as the Input component.
+const textareaClass = "block w-full resize-none rounded-md border border-input bg-transparent px-2.5 py-1.5 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 dark:bg-input/30";
+const stepColumns = "grid w-full grid-cols-[1.5rem_minmax(0,3fr)_5.5rem_minmax(0,3fr)_minmax(0,3fr)] gap-2 px-2.5 py-1.5 text-left";
+const scheduleColumns = "grid w-full grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2 px-2.5 py-1.5 text-left";
 
 const { t, locale } = useI18n();
 const { toast } = useToast();
@@ -63,7 +69,12 @@ const stepIndex = computed(() => draft.steps.findIndex((step) => step.key === se
 const step = computed(() => draft.steps[stepIndex.value]);
 const scheduleIndex = computed(() => draft.schedules.findIndex((schedule) => schedule.key === selectedScheduleKey.value));
 const serviceStopped = computed(() => !!info.value && info.value.service_status !== "running" && info.value.service_status !== "unknown");
-const databaseOptions = computed(() => [...new Set([...databases.value, step.value?.database ?? ""])].filter(Boolean));
+const databaseOptions = computed(() => [...new Set([...databases.value, step.value?.database ?? ""])].filter(Boolean).map((name) => ({ value: name, label: name })));
+const categoryOptions = computed(() => [{ value: "", label: DEFAULT_CATEGORY }, ...categories.value.map((name) => ({ value: name, label: name }))]);
+const subsystemOptions = computed(() => SUBSYSTEMS.map((value) => ({ value, label: label(`subsystems.${value}`) })));
+const startStepOptions = computed(() => draft.steps.map((item, index) => ({ value: item.key, label: `${index + 1}. ${item.name}`.trimEnd() })));
+/** The dialog shows it under every page, because the page with the problem may not be the open one. */
+const hint = computed(() => (issues.value[0] ? issueText(issues.value[0]) : ""));
 const startStepKey = computed({
   get: () => draft.steps[sqlServerAgentStartStepIndex(draft)]?.key ?? "",
   set: (key) => (draft.startStepKey = key),
@@ -84,32 +95,22 @@ function issueText(issue: SqlServerAgentJobIssue): string {
   return label(issue.page === "steps" ? "stepIssue" : "scheduleIssue", { n: issue.position, message });
 }
 
-/** Shown on every page, because the page with the problem may not be the open one. */
-function IssueList() {
-  if (!issues.value.length) return null;
-  return h(
-    "ul",
-    { class: "space-y-0.5 text-xs text-amber-700 dark:text-amber-300", "data-issues": "" },
-    issues.value.map((issue) => h("li", { key: `${issue.page}:${issue.position}:${issue.code}` }, issueText(issue))),
-  );
-}
-
 function stepActionText(index: number, outcome: "onSuccess" | "onFailure"): string {
   const { action, stepId } = encodeSqlServerAgentStepAction(draft.steps, index, outcome);
   return action === 4 && stepId === 0 ? label("missingStep") : describeSqlServerAgentStepAction(action, stepId, t);
 }
 
-function stepActionOptions(outcome: "onSuccess" | "onFailure"): { value: SqlServerAgentStepAction; text: string }[] {
-  const options: { value: SqlServerAgentStepAction; text: string }[] = [
-    { value: "next", text: t("sqlServerAgent.actions.nextStep") },
-    { value: "quitSuccess", text: t("sqlServerAgent.actions.quitSuccess") },
-    { value: "quitFailure", text: t("sqlServerAgent.actions.quitFailure") },
+function stepActionOptions(outcome: "onSuccess" | "onFailure"): { value: SqlServerAgentStepAction; label: string }[] {
+  const options: { value: SqlServerAgentStepAction; label: string }[] = [
+    { value: "next", label: t("sqlServerAgent.actions.nextStep") },
+    { value: "quitSuccess", label: t("sqlServerAgent.actions.quitSuccess") },
+    { value: "quitFailure", label: t("sqlServerAgent.actions.quitFailure") },
   ];
   draft.steps.forEach((target, index) => {
-    if (index !== stepIndex.value) options.push({ value: `goto:${target.key}`, text: `${t("sqlServerAgent.actions.goToStep", { step: index + 1 })} ${target.name}`.trimEnd() });
+    if (index !== stepIndex.value) options.push({ value: `goto:${target.key}`, label: `${t("sqlServerAgent.actions.goToStep", { step: index + 1 })} ${target.name}`.trimEnd() });
   });
   const current = step.value?.[outcome];
-  if (current && !options.some((option) => option.value === current)) options.push({ value: current, text: label("missingStep") });
+  if (current && !options.some((option) => option.value === current)) options.push({ value: current, label: label("missingStep") });
   return options;
 }
 
@@ -211,53 +212,48 @@ onMounted(() => void loadChoices());
 </script>
 
 <template>
-  <SqlServerCreateDialog open :title="label('title')" :target="connection.name" :pages="pages" :can-submit="!issues.length" :submitting="submitting" :error="error" @update:open="(open) => !open && emit('close')" @submit="submit" @script="openScript">
+  <SqlServerCreateDialog open :title="label('title')" :pages="pages" :can-submit="!issues.length" :submitting="submitting" :error="error" :hint="hint" @update:open="(open) => !open && emit('close')" @submit="submit" @script="openScript">
     <template #general>
       <p v-if="serviceStopped" role="status" data-agent-notice="service" class="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
         <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
         {{ t("sqlServerAgent.serviceNotRunning", { status: t(`sqlServerAgent.serviceStatus.${info?.service_status}`) }) }}
       </p>
-      <div class="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-x-3 gap-y-3 text-sm">
-        <label for="agent-job-name">{{ label("name") }}</label>
-        <Input id="agent-job-name" v-model="draft.name" maxlength="128" />
-        <label for="agent-job-owner">{{ t("sqlServerAgent.fields.owner") }}</label>
-        <div>
-          <Input id="agent-job-owner" v-model="draft.owner" maxlength="128" :disabled="!isSysadmin" />
-          <p v-if="currentLogin && !isSysadmin" class="mt-1 text-xs text-muted-foreground">{{ label("ownerFixed") }}</p>
-        </div>
-        <label for="agent-job-category">{{ t("sqlServerAgent.fields.category") }}</label>
-        <select id="agent-job-category" v-model="draft.category" :class="selectClass">
-          <option value="">{{ DEFAULT_CATEGORY }}</option>
-          <option v-for="category in categories" :key="category" :value="category">{{ category }}</option>
-        </select>
-        <label for="agent-job-description" class="self-start pt-1.5">{{ t("sqlServerAgent.fields.description") }}</label>
-        <textarea id="agent-job-description" v-model="draft.description" maxlength="512" rows="5" class="w-full rounded-md border bg-background px-2.5 py-1.5 text-sm" />
-        <span />
-        <label class="flex items-center gap-1.5"><input v-model="draft.enabled" type="checkbox" class="accent-primary" />{{ t("sqlServerAgent.enabled") }}</label>
-      </div>
-      <IssueList />
+      <SqlServerFormRow :label="label('name')" for="agent-job-name">
+        <Input id="agent-job-name" v-model="draft.name" class="w-full" maxlength="128" />
+      </SqlServerFormRow>
+      <SqlServerFormRow :label="t('sqlServerAgent.fields.owner')" for="agent-job-owner" top>
+        <Input id="agent-job-owner" v-model="draft.owner" class="w-full" maxlength="128" :disabled="!isSysadmin" />
+        <p v-if="currentLogin && !isSysadmin" class="mt-1 text-xs text-muted-foreground">{{ label("ownerFixed") }}</p>
+      </SqlServerFormRow>
+      <SqlServerFormRow :label="t('sqlServerAgent.fields.category')" for="agent-job-category">
+        <SqlServerSelect id="agent-job-category" v-model="draft.category" :options="categoryOptions" />
+      </SqlServerFormRow>
+      <SqlServerFormRow :label="t('sqlServerAgent.fields.description')" for="agent-job-description" top>
+        <textarea id="agent-job-description" v-model="draft.description" maxlength="512" rows="5" :class="textareaClass" />
+      </SqlServerFormRow>
+      <SqlServerFormRow>
+        <label class="flex items-center gap-2"><input v-model="draft.enabled" type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" />{{ t("sqlServerAgent.enabled") }}</label>
+      </SqlServerFormRow>
     </template>
 
     <template #steps>
       <div class="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" data-action="add-step" @click="addStep"><Plus class="h-3.5 w-3.5" />{{ label("new") }}</Button>
-        <Button type="button" size="sm" variant="outline" data-action="remove-step" :disabled="!step" @click="removeStep"><Trash2 class="h-3.5 w-3.5" />{{ t("common.delete") }}</Button>
-        <Button type="button" size="sm" variant="outline" data-action="step-up" :disabled="stepIndex < 1" @click="moveStep(-1)"><ArrowUp class="h-3.5 w-3.5" />{{ label("moveUp") }}</Button>
-        <Button type="button" size="sm" variant="outline" data-action="step-down" :disabled="!step || stepIndex === draft.steps.length - 1" @click="moveStep(1)"><ArrowDown class="h-3.5 w-3.5" />{{ label("moveDown") }}</Button>
+        <Button type="button" size="sm" variant="outline" data-action="add-step" @click="addStep"><Plus />{{ label("new") }}</Button>
+        <Button type="button" size="sm" variant="outline" data-action="remove-step" :disabled="!step" @click="removeStep"><Trash2 />{{ t("common.delete") }}</Button>
+        <Button type="button" size="sm" variant="outline" data-action="step-up" :disabled="stepIndex < 1" @click="moveStep(-1)"><ArrowUp />{{ label("moveUp") }}</Button>
+        <Button type="button" size="sm" variant="outline" data-action="step-down" :disabled="!step || stepIndex === draft.steps.length - 1" @click="moveStep(1)"><ArrowDown />{{ label("moveDown") }}</Button>
       </div>
       <p v-if="!draft.steps.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noSteps") }}</p>
       <template v-else>
         <div class="max-h-36 overflow-y-auto rounded-md border text-xs">
-          <button
-            v-for="(item, index) in draft.steps"
-            :key="item.key"
-            type="button"
-            data-step-row
-            class="grid w-full grid-cols-[1.5rem_minmax(0,2fr)_5rem_minmax(0,2fr)_minmax(0,2fr)] gap-2 border-b px-2 py-1.5 text-left last:border-b-0 hover:bg-accent"
-            :class="{ 'bg-accent': item.key === selectedStepKey }"
-            :aria-pressed="item.key === selectedStepKey"
-            @click="selectedStepKey = item.key"
-          >
+          <div class="sticky top-0 border-b bg-muted text-muted-foreground" :class="stepColumns">
+            <span />
+            <span class="truncate">{{ label("stepName") }}</span>
+            <span class="truncate">{{ t("sqlServerAgent.fields.subsystem") }}</span>
+            <span class="truncate">{{ t("sqlServerAgent.fields.onSuccess") }}</span>
+            <span class="truncate">{{ t("sqlServerAgent.fields.onFailure") }}</span>
+          </div>
+          <button v-for="(item, index) in draft.steps" :key="item.key" type="button" data-step-row class="border-b last:border-b-0 hover:bg-accent" :class="[stepColumns, { 'bg-accent': item.key === selectedStepKey }]" :aria-pressed="item.key === selectedStepKey" @click="selectedStepKey = item.key">
             <span>{{ index + 1 }}</span>
             <span class="truncate" :title="item.name">{{ item.name || "—" }}</span>
             <span class="truncate">{{ item.subsystem }}</span>
@@ -265,58 +261,54 @@ onMounted(() => void loadChoices());
             <span class="truncate" :title="stepActionText(index, 'onFailure')">{{ stepActionText(index, "onFailure") }}</span>
           </button>
         </div>
-        <label class="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-3 text-sm">
-          {{ t("sqlServerAgent.startStep") }}
-          <select v-model="startStepKey" :class="selectClass" data-field="start-step">
-            <option v-for="(item, index) in draft.steps" :key="item.key" :value="item.key">{{ index + 1 }}. {{ item.name }}</option>
-          </select>
-        </label>
-        <p v-if="lastStepContinues" class="text-xs text-muted-foreground" data-last-step-note>{{ label("lastStepNote") }}</p>
+        <SqlServerFormRow :label="t('sqlServerAgent.startStep')" for="agent-start-step" top>
+          <SqlServerSelect id="agent-start-step" v-model="startStepKey" :options="startStepOptions" data-field="start-step" />
+          <p v-if="lastStepContinues" class="mt-1 text-xs text-muted-foreground" data-last-step-note>{{ label("lastStepNote") }}</p>
+        </SqlServerFormRow>
       </template>
-      <IssueList />
-      <div v-if="step" :key="step.key" class="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-3 gap-y-2 border-t pt-3 text-sm">
-        <label for="agent-step-name">{{ label("stepName") }}</label>
-        <Input id="agent-step-name" v-model="step.name" maxlength="128" />
-        <label for="agent-step-type">{{ t("sqlServerAgent.fields.subsystem") }}</label>
-        <select id="agent-step-type" v-model="step.subsystem" :class="selectClass">
-          <option v-for="subsystem in subsystems" :key="subsystem" :value="subsystem">{{ label(`subsystems.${subsystem}`) }}</option>
-        </select>
-        <template v-if="step.subsystem === 'TSQL'">
-          <label for="agent-step-database">{{ t("sqlServerAgent.fields.database") }}</label>
-          <select id="agent-step-database" v-model="step.database" :class="selectClass">
-            <option v-for="database in databaseOptions" :key="database" :value="database">{{ database }}</option>
-          </select>
-        </template>
-        <label for="agent-step-command" class="self-start pt-1.5">{{ t("sqlServerAgent.fields.command") }}</label>
-        <textarea id="agent-step-command" v-model="step.command" rows="6" spellcheck="false" class="w-full rounded-md border bg-background px-2.5 py-1.5 font-mono text-xs" />
-        <template v-for="outcome in ['onSuccess', 'onFailure'] as const" :key="outcome">
-          <label :for="`agent-step-${outcome}`">{{ t(`sqlServerAgent.fields.${outcome}`) }}</label>
-          <select :id="`agent-step-${outcome}`" v-model="step[outcome]" :class="selectClass">
-            <option v-for="option in stepActionOptions(outcome)" :key="option.value" :value="option.value">{{ option.text }}</option>
-          </select>
-        </template>
-        <label for="agent-step-retries">{{ t("sqlServerAgent.fields.retries") }}</label>
-        <div class="flex items-center gap-3">
-          <Input id="agent-step-retries" v-model="step.retryAttempts" type="number" min="0" class="w-24" />
-          <label class="flex items-center gap-2">{{ label("retryInterval") }}<Input v-model="step.retryInterval" type="number" min="0" class="w-24" data-field="retry-interval" /></label>
-        </div>
+      <div v-if="step" :key="step.key" class="space-y-3 border-t pt-3">
+        <SqlServerFormRow :label="label('stepName')" for="agent-step-name">
+          <Input id="agent-step-name" v-model="step.name" class="w-full" maxlength="128" />
+        </SqlServerFormRow>
+        <SqlServerFormRow :label="t('sqlServerAgent.fields.subsystem')" for="agent-step-type">
+          <SqlServerSelect id="agent-step-type" v-model="step.subsystem" :options="subsystemOptions" />
+        </SqlServerFormRow>
+        <SqlServerFormRow v-if="step.subsystem === 'TSQL'" :label="t('sqlServerAgent.fields.database')" for="agent-step-database">
+          <SqlServerSelect id="agent-step-database" v-model="step.database" :options="databaseOptions" />
+        </SqlServerFormRow>
+        <SqlServerFormRow :label="t('sqlServerAgent.fields.command')" for="agent-step-command" top>
+          <textarea id="agent-step-command" v-model="step.command" rows="6" spellcheck="false" class="font-mono" :class="textareaClass" />
+        </SqlServerFormRow>
+        <SqlServerFormRow v-for="outcome in ['onSuccess', 'onFailure'] as const" :key="outcome" :label="t(`sqlServerAgent.fields.${outcome}`)" :for="`agent-step-${outcome}`">
+          <SqlServerSelect :id="`agent-step-${outcome}`" v-model="step[outcome]" :options="stepActionOptions(outcome)" />
+        </SqlServerFormRow>
+        <SqlServerFormRow :label="t('sqlServerAgent.fields.retries')" for="agent-step-retries">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <Input id="agent-step-retries" v-model="step.retryAttempts" type="number" min="0" class="w-20" />
+            <label class="flex items-center gap-2">{{ label("retryInterval") }}<Input v-model="step.retryInterval" type="number" min="0" class="w-20" data-field="retry-interval" /></label>
+          </div>
+        </SqlServerFormRow>
       </div>
     </template>
 
     <template #schedules>
       <div class="flex gap-2">
-        <Button type="button" size="sm" variant="outline" data-action="add-schedule" @click="addSchedule"><Plus class="h-3.5 w-3.5" />{{ label("new") }}</Button>
-        <Button type="button" size="sm" variant="outline" data-action="remove-schedule" :disabled="scheduleIndex < 0" @click="removeSchedule"><Trash2 class="h-3.5 w-3.5" />{{ t("common.delete") }}</Button>
+        <Button type="button" size="sm" variant="outline" data-action="add-schedule" @click="addSchedule"><Plus />{{ label("new") }}</Button>
+        <Button type="button" size="sm" variant="outline" data-action="remove-schedule" :disabled="scheduleIndex < 0" @click="removeSchedule"><Trash2 />{{ t("common.delete") }}</Button>
       </div>
       <p v-if="!draft.schedules.length" class="text-xs text-muted-foreground">{{ t("sqlServerAgent.noSchedules") }}</p>
       <div v-else class="max-h-36 overflow-y-auto rounded-md border text-xs">
+        <div class="sticky top-0 border-b bg-muted text-muted-foreground" :class="scheduleColumns">
+          <span class="truncate">{{ label("name") }}</span>
+          <span class="truncate">{{ label("summary") }}</span>
+        </div>
         <button
           v-for="item in draft.schedules"
           :key="item.key"
           type="button"
           data-schedule-row
-          class="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-2 border-b px-2 py-1.5 text-left last:border-b-0 hover:bg-accent"
-          :class="{ 'bg-accent': item.key === selectedScheduleKey, 'text-muted-foreground': !item.enabled }"
+          class="border-b last:border-b-0 hover:bg-accent"
+          :class="[scheduleColumns, { 'bg-accent': item.key === selectedScheduleKey, 'text-muted-foreground': !item.enabled }]"
           :aria-pressed="item.key === selectedScheduleKey"
           @click="selectedScheduleKey = item.key"
         >
@@ -324,7 +316,6 @@ onMounted(() => void loadChoices());
           <span class="truncate" :title="scheduleSummary(item)">{{ scheduleSummary(item) }}</span>
         </button>
       </div>
-      <IssueList />
       <SqlServerAgentScheduleFields v-if="draft.schedules[scheduleIndex]" :key="selectedScheduleKey" v-model="draft.schedules[scheduleIndex]!" class="border-t pt-3" />
     </template>
   </SqlServerCreateDialog>

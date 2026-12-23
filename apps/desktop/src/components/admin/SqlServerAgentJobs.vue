@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Info, Loader2, Plus, RefreshCcw } from "@lucide/vue";
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Info, Loader2, Plus, RefreshCcw, Search } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { translateBackendError } from "@/i18n/backend-errors";
 import * as api from "@/lib/backend/api";
@@ -41,6 +40,7 @@ const expandedRuns = ref(new Set<number>());
 const loadingJobs = ref(false);
 const loadingDetail = ref(false);
 const creatingJob = ref(false);
+const canCreateJob = computed(() => !!info.value?.supported && info.value.access !== "none");
 const listError = ref("");
 const detailError = ref("");
 let listRequest = 0;
@@ -176,17 +176,20 @@ onScopeDispose(() => {
 
 <template>
   <div class="flex h-full min-h-0 flex-col bg-background">
-    <div class="flex h-12 shrink-0 items-center gap-2 border-b px-3">
-      <CalendarClock class="h-4 w-4 text-primary" />
-      <div class="min-w-0 flex-1">
-        <div class="truncate text-sm font-semibold">{{ t("sqlServerAgent.pageTitle") }}</div>
-        <div class="truncate text-[11px] text-muted-foreground">{{ connection.name }}</div>
+    <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
+      <CalendarClock class="h-4 w-4 shrink-0 text-primary" />
+      <div class="min-w-0 truncate text-sm font-semibold">{{ t("sqlServerAgent.pageTitle") }}</div>
+      <div class="ml-auto flex shrink-0 items-center gap-1.5">
+        <Button size="sm" variant="outline" class="h-7 gap-1.5 px-2 text-xs" :disabled="loadingJobs" @click="loadJobs">
+          <Loader2 v-if="loadingJobs" class="h-3.5 w-3.5 animate-spin" />
+          <RefreshCcw v-else class="h-3.5 w-3.5" />
+          {{ t("contextMenu.refreshChildren") }}
+        </Button>
+        <Button v-if="canCreateJob" size="sm" class="h-7 gap-1.5 px-2 text-xs" data-agent-create @click="creatingJob = true">
+          <Plus class="h-3.5 w-3.5" />
+          {{ t("sqlServerAgent.create.title") }}
+        </Button>
       </div>
-      <Button size="sm" variant="outline" class="h-8 gap-1.5" :disabled="loadingJobs" @click="loadJobs">
-        <Loader2 v-if="loadingJobs" class="h-3.5 w-3.5 animate-spin" />
-        <RefreshCcw v-else class="h-3.5 w-3.5" />
-        {{ t("contextMenu.refreshChildren") }}
-      </Button>
     </div>
 
     <div v-if="listError" role="alert" class="flex shrink-0 items-start gap-2 border-b border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
@@ -205,26 +208,16 @@ onScopeDispose(() => {
         {{ t("sqlServerAgent.limitedAccess") }}
       </div>
 
-      <div class="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)]">
-        <aside class="flex min-h-0 flex-col border-r">
-          <div class="space-y-2 border-b p-2">
-            <Button size="sm" variant="outline" class="h-8 w-full gap-1.5" :disabled="!info" data-agent-create @click="creatingJob = true">
-              <Plus class="h-3.5 w-3.5" />
-              {{ t("sqlServerAgent.create.title") }}
-            </Button>
-            <Input v-model="search" class="h-8 text-xs" :aria-label="t('sqlServerAgent.searchJobs')" :placeholder="t('sqlServerAgent.searchJobs')" />
+      <div class="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)]">
+        <aside class="flex min-h-0 flex-col border-r bg-muted/10">
+          <div class="flex h-12 shrink-0 items-center border-b px-2">
+            <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2">
+              <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <input v-model="search" class="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground" :aria-label="t('sqlServerAgent.searchJobs')" :placeholder="t('sqlServerAgent.searchJobs')" />
+            </div>
           </div>
-          <div class="min-h-0 flex-1 overflow-auto p-2">
-            <button
-              v-for="job in filteredJobs"
-              :key="job.job_id"
-              type="button"
-              data-agent-job
-              class="mb-1 w-full rounded border px-2 py-2 text-left text-xs transition hover:bg-accent"
-              :class="selectedJobId === job.job_id ? 'border-primary bg-primary/10' : 'border-transparent'"
-              :aria-current="selectedJobId === job.job_id"
-              @click="selectJob(job.job_id)"
-            >
+          <div class="min-h-0 flex-1 overflow-auto">
+            <button v-for="job in filteredJobs" :key="job.job_id" type="button" data-agent-job class="w-full border-b px-3 py-2 text-left text-xs hover:bg-accent" :class="{ 'bg-primary/10': selectedJobId === job.job_id }" :aria-current="selectedJobId === job.job_id" @click="selectJob(job.job_id)">
               <span class="block truncate font-medium" :class="{ 'text-muted-foreground': !job.enabled }" :title="job.name">{{ job.name }}</span>
               <span class="mt-1.5 flex items-center gap-1.5">
                 <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="job.enabled ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</Badge>

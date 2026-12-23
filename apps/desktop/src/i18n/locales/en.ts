@@ -4584,6 +4584,10 @@ export default {
     loading: "Starting DBX…",
     loadFailed: "Unable to load DBX. Please try again.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Passwords are not included in the script",
+  },
   common: {
     x11ClipboardTextTooLarge: "The text exceeds the X11 clipboard size limit. Export the data to a file instead.",
     fileNotFound: "File does not exist: {path}",

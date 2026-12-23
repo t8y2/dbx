@@ -4089,6 +4089,10 @@ export default withEnglishFallback({
     legacy: "백엔드에서 오류를 반환했습니다.",
     unknown: "예상하지 못한 백엔드 오류가 발생했습니다.",
   },
+  sqlServerCreate: {
+    script: "스크립트",
+    secretsOmitted: "스크립트에 암호가 포함되지 않습니다",
+  },
   common: {
     fileNotFound: "파일이 존재하지 않습니다: {path}",
     loading: "불러오는 중...",

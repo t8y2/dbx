@@ -8680,6 +8680,17 @@ export default withEnglishFallback({
     summaryLease: "租约",
     summarySize: "大小",
   },
+  influxdb: {
+    openWindowFallback: "没能确定 {table} 最新数据的时间，只查询了最近 1 小时。需要更早的数据，可以在 WHERE 里修改时间范围。",
+    olderSegment: "更早",
+    newerSegment: "更近",
+    olderSegmentHint: "跳到上一个有数据的时间段，没有数据的时间会自动跳过",
+    newerSegmentHint: "跳到下一个有数据的时间段，没有数据的时间会自动跳过",
+    segmentHint: "按 InfluxDB 分片逐段读取数据。可以在这个时间段内翻页，也可以切换到更早或更近的时间段。",
+    noOlderSegment: "没有更早的数据了。",
+    noNewerSegment: "没有更近的数据了。",
+    segmentFailed: "没能找到下一个时间段：{message}",
+  },
   redis: {
     runCollectionInNewQuery: "在新查询中执行",
     monitorStop: "停止监听",

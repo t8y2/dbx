@@ -406,6 +406,8 @@ import {
 import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualRowIdentifierScope, type VirtualRowIdentifierScope } from "@/lib/table/virtualRowIdentifier";
 
 import { useToast } from "@/composables/useToast";
+import { needsInfluxDbOpenWindow, resolveInfluxDbAdjacentSegment } from "@/lib/influxdb/influxDbOpenWhere";
+import { parseInfluxDbSegmentWhere } from "@/lib/influxdb/influxDbOpenWindow";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
@@ -9328,6 +9330,54 @@ async function applyWhereFilter() {
     queryControlError.value = String(e?.message || e);
   } finally {
     isApplyingWhere.value = false;
+  }
+}
+
+// InfluxQL table data is read one shard group at a time (see lib/influxdb).
+// While the WHERE box holds such a time range, step to the neighbouring
+// groups that hold data instead of reading the whole measurement.
+const influxSegment = computed(() => {
+  if (props.context !== "table-data" || !needsInfluxDbOpenWindow(resolvedDatabaseType.value)) return undefined;
+  const where = currentWhereInput();
+  const range = parseInfluxDbSegmentWhere(where);
+  return range && where ? { ...range, where } : undefined;
+});
+const influxSegmentBusy = ref<"older" | "newer">();
+const influxSegmentExhausted = ref<{ direction: "older" | "newer"; where: string }>();
+const influxSegmentLabel = computed(() => {
+  const segment = influxSegment.value;
+  if (!segment) return "";
+  const wholeDays = segment.start.getUTCHours() === 0 && segment.start.getUTCMinutes() === 0 && segment.end.getUTCHours() === 0 && segment.end.getUTCMinutes() === 0;
+  const format = (date: Date) => (wholeDays ? date.toISOString().slice(0, 10) : date.toISOString().slice(0, 16).replace("T", " "));
+  return `${format(segment.start)} ~ ${format(segment.end)} UTC`;
+});
+
+function influxSegmentDisabled(direction: "older" | "newer"): boolean {
+  const exhausted = influxSegmentExhausted.value;
+  return !!influxSegmentBusy.value || isApplyingWhere.value || (exhausted?.direction === direction && exhausted.where === influxSegment.value?.where);
+}
+
+async function stepInfluxSegment(direction: "older" | "newer") {
+  const segment = influxSegment.value;
+  const meta = props.tableMeta;
+  const database = meta?.database ?? props.database;
+  if (!segment || !meta || !props.connectionId || !database || influxSegmentDisabled(direction)) return;
+  influxSegmentBusy.value = direction;
+  try {
+    const next = await resolveInfluxDbAdjacentSegment({ connectionId: props.connectionId, database, tableName: meta.tableName }, segment, direction);
+    if (influxSegment.value?.where !== segment.where) return;
+    if (!next) {
+      influxSegmentExhausted.value = { direction, where: segment.where };
+      toast(t(direction === "older" ? "influxdb.noOlderSegment" : "influxdb.noNewerSegment"), 3000);
+      return;
+    }
+    // The condition is the whole segment (any other filter would not parse as one), so replace it.
+    whereFilterInput.value = next.where;
+    await applyWhereFilter();
+  } catch (error) {
+    toast(t("influxdb.segmentFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    influxSegmentBusy.value = undefined;
   }
 }
 
@@ -19524,6 +19574,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </button>
         </span>
         <span v-if="hasData" data-grid-column-count class="shrink-0">{{ t("grid.columnsCount", { count: result.columns.length }) }}</span>
+        <span v-if="influxSegment" data-influx-segment class="flex shrink-0 items-center gap-1">
+          <Button variant="ghost" size="sm" class="h-5 gap-0.5 px-1 text-xs" :disabled="influxSegmentDisabled('older')" :aria-busy="influxSegmentBusy === 'older' ? 'true' : undefined" :title="t('influxdb.olderSegmentHint')" @click="stepInfluxSegment('older')">
+            <Loader2 v-if="influxSegmentBusy === 'older'" class="h-3 w-3 animate-spin" />
+            <ChevronLeft v-else class="h-3 w-3" />{{ t("influxdb.olderSegment") }}
+          </Button>
+          <span class="text-foreground/80" :title="t('influxdb.segmentHint')">{{ influxSegmentLabel }}</span>
+          <Button variant="ghost" size="sm" class="h-5 gap-0.5 px-1 text-xs" :disabled="influxSegmentDisabled('newer')" :aria-busy="influxSegmentBusy === 'newer' ? 'true' : undefined" :title="t('influxdb.newerSegmentHint')" @click="stepInfluxSegment('newer')">
+            {{ t("influxdb.newerSegment") }}<Loader2 v-if="influxSegmentBusy === 'newer'" class="h-3 w-3 animate-spin" />
+            <ChevronRight v-else class="h-3 w-3" />
+          </Button>
+        </span>
         <span v-if="showTruncationWarning" class="shrink-0 text-amber-500 text-xs">(truncated)</span>
         <span v-if="!hasData" class="shrink-0">{{ t("grid.rowsAffected", { count: result.affected_rows }) }}</span>
         <QueryTimingDetails v-if="isResultsContext" :result="result" :render-ms="resultViewUpdateMs" />

@@ -17,6 +17,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { ColumnInfo, TableInfoTab } from "@/types/database";
+import { influxDbOpenWhere, needsInfluxDbOpenWindow } from "@/lib/influxdb/influxDbOpenWhere";
 
 export type NavigationTarget = {
   connectionId: string;
@@ -81,7 +82,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
   const tableSchema = connectionObjectTreeNodeSchema(config, target.database, target.schema);
   const savedQuery = target.whereInput === undefined ? loadTableDataQueryDefaults({ ...target, schema: tableSchema }) : undefined;
   const savedOrderBy = settingsStore.editorSettings.dataGridOrderByVisible === false ? undefined : savedQuery?.orderBy;
-  const whereInput = target.whereInput ?? savedQuery?.whereInput;
+  let whereInput = target.whereInput ?? savedQuery?.whereInput;
   const pageLimit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize, { connectionId: target.connectionId, database: target.database, catalog: target.catalog, schema: tableSchema, tableName: target.tableName });
   const tabTitle = target.catalog ? `${target.catalog}.${tableSchema || target.database}.${target.tableName}` : tableSchema ? `${tableSchema}.${target.tableName}` : target.tableName;
   if (config?.db_type === "qdrant" || config?.db_type === "milvus" || config?.db_type === "weaviate" || config?.db_type === "chromadb") {
@@ -158,6 +159,15 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     const metadataGenerationAtStart = connectionStore.metadataGenerationFor(target.connectionId, target.database);
     const isCurrentGeneration = () => connectionStore.metadataGenerationFor(target.connectionId, target.database) === metadataGenerationAtStart;
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
+    // An InfluxQL measurement opened without a time range scans every shard; open
+    // the range holding its newest data instead, as a visible WHERE the user can edit.
+    const resolveInfluxOpenWhere = () => influxDbOpenWhere({ connectionId: target.connectionId, database: target.database, tableName: target.tableName });
+    let influxOpenWhere = whereInput === undefined && needsInfluxDbOpenWindow(effectiveDbType) ? await resolveInfluxOpenWhere() : undefined;
+    if (!isPreparationCurrent()) return;
+    if (influxOpenWhere) {
+      whereInput = influxOpenWhere;
+      if (targetTab) targetTab.whereInput = influxOpenWhere;
+    }
     const identifierQuote = connectionStore.connectionIdentifierQuote?.(target.connectionId);
     const querySchema = metadataSchemaForConnection(config, target.database, tableSchema);
     const targetTableType = target.tableType ?? "TABLE";
@@ -337,11 +347,13 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     // 用户主动停止不重试（与上方行定位器降级同一取消判定）。
     if (!cancelRequestedDuringExecute && tabAfterFirstExecute?.isCancelling !== true && shouldRetryWithoutTableDataQueryDefaults(savedQuery, firstResult)) {
       removeTableDataQueryDefaults({ ...target, schema: tableSchema });
-      const plainSql = await buildTableSelectSql({ ...tableSelectSqlOptions, whereInput: undefined, orderBy: defaultSort.orderBy });
+      // The saved WHERE is gone; never fall back to an unbounded InfluxQL read.
+      if (influxOpenWhere === undefined && needsInfluxDbOpenWindow(effectiveDbType)) influxOpenWhere = await resolveInfluxOpenWhere();
+      const plainSql = await buildTableSelectSql({ ...tableSelectSqlOptions, whereInput: influxOpenWhere, orderBy: defaultSort.orderBy });
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
       queryStore.updateSql(tabId, plainSql);
       if (targetTab) {
-        targetTab.whereInput = undefined;
+        targetTab.whereInput = influxOpenWhere;
         targetTab.orderByInput = defaultSort.orderBy;
       }
       await queryStore.executeTabSql(tabId, plainSql, { pagination: { limit: pageLimit, offset: 0 } });

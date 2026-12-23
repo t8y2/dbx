@@ -9092,9 +9092,12 @@ export default withEnglishFallback({
     },
     mcpToolset: {
       coreDiscovery: {
-      dataTransfer: { title: "Migracja bazy danych", description: "Podgląd, wykonywanie, monitorowanie i anulowanie migracji baz danych zgodnych z MySQL." },
         title: "Wykrywanie i kontekst",
         description: "Wyświetl połączenia i bazy oraz pobierz kontekst schematu dla modelu.",
+      },
+      dataTransfer: {
+        title: "Migracja bazy danych",
+        description: "Podgląd, wykonywanie, monitorowanie i anulowanie migracji baz danych zgodnych z MySQL.",
       },
       sqlQuery: {
         title: "Zapytania SQL",
@@ -9147,10 +9150,6 @@ export default withEnglishFallback({
       consulService: {
         title: "Wykrywanie usług i stan",
         description: "Katalog usług i węzłów, stan usług oraz tryb konserwacji.",
-      },
-      dataTransfer: {
-        title: "Migracja bazy danych",
-        description: "Podglądaj, wykonuj, monitoruj i anuluj migracje baz danych zgodnych z MySQL.",
       },
     },
     mcpToolNacosListNamespaces: "Lista przestrzeni nazw Nacos",

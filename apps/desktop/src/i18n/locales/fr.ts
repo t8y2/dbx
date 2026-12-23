@@ -12109,9 +12109,12 @@ export default withEnglishFallback({
         title: "Découverte et santé des services",
       },
       coreDiscovery: {
-      dataTransfer: { title: "Migration de base de données", description: "Prévisualisez, exécutez, surveillez et annulez les migrations de bases de données compatibles MySQL." },
         description: "Lister les connexions et les bases de données, et récupérer le contexte de schéma pour le modèle.",
         title: "Découverte et contexte",
+      },
+      dataTransfer: {
+        title: "Migration de base de données",
+        description: "Prévisualisez, exécutez, surveillez et annulez les migrations de bases de données compatibles MySQL.",
       },
       mq: {
         description: "Consulter et envoyer des messages Kafka, RocketMQ et RabbitMQ.",
@@ -12152,10 +12155,6 @@ export default withEnglishFallback({
       workbench: {
         description: "Ouvrir des tables et afficher les résultats de requête dans DBX.",
         title: "Banc d'essai",
-      },
-      dataTransfer: {
-        title: "Migration de base de données",
-        description: "Prévisualisez, exécutez, surveillez et annulez les migrations de bases de données compatibles MySQL.",
       },
     },
     mcpToolsetApplied: "Configuration actuelle appliquée",

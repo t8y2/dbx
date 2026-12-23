@@ -219,6 +219,10 @@ async fn check_temporary_job(name: String, password: String) -> Result<(), Strin
     println!("procedures: {:#?}", by_procedure.job);
     // sp_help_job does not return the duration of the last run.
     by_procedure.job.last_run_duration_seconds = detail.job.last_run_duration_seconds;
+    // The job belongs to the sysadmin, and the reader role may only change its own.
+    assert!(detail.job.can_edit && detail.job.can_operate && !detail.job.from_master_server);
+    assert!(!by_procedure.job.can_edit && !by_procedure.job.can_operate);
+    (by_procedure.job.can_edit, by_procedure.job.can_operate) = (true, true);
     assert_eq!(by_procedure.job, detail.job);
     assert_eq!(by_procedure.steps, detail.steps);
     assert_eq!(by_procedure.schedules, detail.schedules);

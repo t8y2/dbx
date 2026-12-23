@@ -8,6 +8,7 @@ import SqlServerSelect from "./SqlServerSelect.vue";
 import { describeSqlServerAgentSchedule, sqlServerAgentWeekdayName } from "@/lib/sqlserver/sqlServerAgentJobs";
 
 const schedule = defineModel<SqlServerAgentScheduleDraft>({ required: true });
+defineProps<{ disabled?: boolean }>();
 const { t, locale } = useI18n();
 
 const label = (key: string) => t(`sqlServerAgent.create.${key}`);
@@ -31,7 +32,7 @@ function setRepeats(repeats: boolean) {
 </script>
 
 <template>
-  <div class="space-y-3">
+  <fieldset class="min-w-0 space-y-3" :disabled="disabled">
     <SqlServerFormRow :label="label('name')" :for="`schedule-name-${schedule.key}`">
       <div class="flex items-center gap-4">
         <Input :id="`schedule-name-${schedule.key}`" v-model="schedule.name" class="min-w-0 flex-1" maxlength="128" data-field="schedule-name" />
@@ -40,7 +41,7 @@ function setRepeats(repeats: boolean) {
     </SqlServerFormRow>
 
     <SqlServerFormRow :label="label('scheduleType')" :for="`schedule-type-${schedule.key}`">
-      <SqlServerSelect :id="`schedule-type-${schedule.key}`" v-model="schedule.type" :options="typeOptions" data-field="schedule-type" />
+      <SqlServerSelect :disabled="disabled" :id="`schedule-type-${schedule.key}`" v-model="schedule.type" :options="typeOptions" data-field="schedule-type" />
     </SqlServerFormRow>
 
     <SqlServerFormRow v-if="schedule.type === 'once'" :label="label('dateTime')">
@@ -52,7 +53,7 @@ function setRepeats(repeats: boolean) {
 
     <template v-else-if="schedule.type === 'recurring'">
       <SqlServerFormRow :label="label('frequency')" :for="`schedule-frequency-${schedule.key}`">
-        <SqlServerSelect :id="`schedule-frequency-${schedule.key}`" v-model="schedule.frequency" :options="frequencyOptions" data-field="frequency" />
+        <SqlServerSelect :disabled="disabled" :id="`schedule-frequency-${schedule.key}`" v-model="schedule.frequency" :options="frequencyOptions" data-field="frequency" />
       </SqlServerFormRow>
 
       <SqlServerFormRow :label="label('interval')" :for="`schedule-interval-${schedule.key}`">
@@ -76,8 +77,8 @@ function setRepeats(repeats: boolean) {
           </div>
           <div class="flex items-center gap-2">
             <label class="flex shrink-0 items-center gap-2"><input v-model="schedule.monthlyMode" type="radio" value="relative" class="h-3.5 w-3.5 shrink-0 accent-primary" data-field="relative" />{{ label("relativeDay") }}</label>
-            <SqlServerSelect v-model="schedule.relativeWeek" :options="weekOptions" :disabled="schedule.monthlyMode !== 'relative'" :aria-label="label('relativeDay')" />
-            <SqlServerSelect v-model="schedule.relativeDay" :options="dayOptions" :disabled="schedule.monthlyMode !== 'relative'" :aria-label="label('weekdays')" />
+            <SqlServerSelect v-model="schedule.relativeWeek" :options="weekOptions" :disabled="disabled || schedule.monthlyMode !== 'relative'" :aria-label="label('relativeDay')" />
+            <SqlServerSelect v-model="schedule.relativeDay" :options="dayOptions" :disabled="disabled || schedule.monthlyMode !== 'relative'" :aria-label="label('weekdays')" />
           </div>
         </div>
       </SqlServerFormRow>
@@ -92,7 +93,7 @@ function setRepeats(repeats: boolean) {
             <label class="flex shrink-0 items-center gap-2"><input type="radio" class="h-3.5 w-3.5 shrink-0 accent-primary" :checked="schedule.subday !== 'once'" data-field="repeats" @change="setRepeats(true)" />{{ label("interval") }}</label>
             <template v-if="schedule.subday !== 'once'">
               <Input v-model="schedule.subdayInterval" type="number" :min="schedule.subday === 'seconds' ? 10 : 1" class="w-20 shrink-0" :aria-label="label('interval')" data-field="subday-interval" />
-              <div class="w-32"><SqlServerSelect v-model="schedule.subday" :options="subdayOptions" :aria-label="label('dailyFrequency')" data-field="subday" /></div>
+              <div class="w-32"><SqlServerSelect :disabled="disabled" v-model="schedule.subday" :options="subdayOptions" :aria-label="label('dailyFrequency')" data-field="subday" /></div>
             </template>
           </div>
         </div>
@@ -120,5 +121,5 @@ function setRepeats(repeats: boolean) {
     <SqlServerFormRow :label="label('summary')" top>
       <p class="min-h-8 select-text rounded-md bg-muted/40 px-2.5 py-1.5" data-schedule-summary>{{ summary }}</p>
     </SqlServerFormRow>
-  </div>
+  </fieldset>
 </template>

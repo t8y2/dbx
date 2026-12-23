@@ -2488,6 +2488,9 @@ export interface TreeNode {
     enabled?: boolean;
     running?: boolean;
     lastRunStatus?: import("@/lib/sqlserver/sqlServerAgentJobs").SqlServerAgentRunStatus | null;
+    canEdit?: boolean;
+    canOperate?: boolean;
+    fromMasterServer?: boolean;
   };
   mqTenant?: string;
   mqInitialTab?: "topics";

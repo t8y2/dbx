@@ -14,13 +14,14 @@ const connection: TreeNode = { id: "c", type: "connection", connectionId: "c", l
 const info: SqlServerAgentInfo = { supported: true, engine_edition: 3, service_status: "stopped", access: "procedures" };
 const t = (key: string) => i18n.global.t(key);
 
-async function menuFor(node: TreeNode) {
+async function menuFor(node: TreeNode, serviceStatus: SqlServerAgentInfo["service_status"] = "running") {
   const pinia = createPinia();
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
   const app = createApp({ render: () => h(SidebarTreeRuntimeHost, { ref: host, node: connection, depth: 0 }) })
     .use(pinia)
     .use(i18n);
   useConnectionStore(pinia).connections = [{ id: "c", name: "c", db_type: "sqlserver", host: "localhost", port: 1433, username: "test", password: "" }];
+  useConnectionStore(pinia).treeNodes = [{ ...connection, children: [buildSqlServerAgentRootNode("c", { ...info, service_status: serviceStatus })] }];
   app.mount(document.createElement("div"));
   onTestFinished(() => app.unmount());
   await nextTick();
@@ -39,9 +40,23 @@ it.each([
   expect(labels.map((item) => item.label)).toContain(t("contextMenu.refreshChildren"));
 });
 
-it("does not offer a new job on a job", async () => {
-  const menu = await menuFor({ id: "j", type: "sqlserver-agent-job", label: "nightly", connectionId: "c", database: "", sqlServerAgent: { jobId: "A" } });
-  expect(menu.map((item) => item.label)).toEqual([t("sqlServerAgent.open"), t("sqlServerAgent.allHistory.menu"), t("contextMenu.copyName")]);
+const jobNode = (state: TreeNode["sqlServerAgent"] = {}): TreeNode => ({ id: "j", type: "sqlserver-agent-job", label: "nightly", connectionId: "c", database: "", sqlServerAgent: { jobId: "A", canEdit: true, canOperate: true, ...state } });
+const manage = (key: string, suffix = "...") => t(`sqlServerAgent.manage.${key}`) + suffix;
+
+it("offers the commands of a job", async () => {
+  const labels = async (state?: TreeNode["sqlServerAgent"]) => (await menuFor(jobNode(state))).map((item) => item.label);
+  expect(await labels()).toEqual([t("sqlServerAgent.open"), manage("start"), manage("stop"), manage("disable", ""), manage("delete"), manage("properties"), t("sqlServerAgent.allHistory.menu"), t("contextMenu.copyName")]);
+  expect(await labels({ enabled: false })).toContain(manage("enable", ""));
+});
+
+it("disables what the login or the Agent does not allow and says why", async () => {
+  const blocked = async (state: TreeNode["sqlServerAgent"], service?: SqlServerAgentInfo["service_status"]) => Object.fromEntries((await menuFor(jobNode(state), service)).filter((item) => item.disabled).map((item) => [item.label, item.title]));
+  expect(await blocked({})).toEqual({});
+  expect(await blocked({}, "stopped")).toEqual({ [manage("start")]: manage("agentStopped", "") });
+  expect(await blocked({ canEdit: false })).toEqual({ [manage("delete")]: manage("noPermission", "") });
+  const all = await blocked({ canEdit: false, canOperate: false, fromMasterServer: true });
+  expect(Object.keys(all)).toEqual([manage("start"), manage("stop"), manage("disable", ""), manage("delete")]);
+  expect(new Set(Object.values(all))).toEqual(new Set([manage("fromMaster", "")]));
 });
 
 it.each([

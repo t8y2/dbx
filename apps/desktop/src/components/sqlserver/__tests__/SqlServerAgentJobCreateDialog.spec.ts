@@ -5,15 +5,20 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sqlServerAgentZhCN } from "@/i18n/locales/sqlServerAgentMessages";
 import * as api from "@/lib/backend/api";
 import { executeSqlServerCreate } from "@/lib/sqlserver/executeSqlServerCreate";
+import type { SqlServerAgentJob, SqlServerAgentJobDetail } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { ConnectionConfig } from "@/types/database";
 import SqlServerAgentJobCreateDialog from "../SqlServerAgentJobCreateDialog.vue";
 
 const mocks = vi.hoisted(() => ({ createTab: vi.fn(), refresh: vi.fn(), toast: vi.fn() }));
-vi.mock("@/lib/backend/api", () => ({ getSqlServerAgentInfo: vi.fn(), executeQuery: vi.fn() }));
+vi.mock("@/lib/backend/api", () => ({ getSqlServerAgentInfo: vi.fn(), getSqlServerAgentJob: vi.fn(), executeQuery: vi.fn() }));
 vi.mock("@/lib/sqlserver/executeSqlServerCreate", () => ({ executeSqlServerCreate: vi.fn() }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: vi.fn().mockResolvedValue(undefined), refreshSqlServerAgentJobs: mocks.refresh }) }));
 vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ createTab: mocks.createTab }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("@/components/editor/DangerConfirmDialog.vue", async () => {
+  const { h: render } = await import("vue");
+  return { default: { props: ["open", "message"], emits: ["confirm", "update:open"], render: (self: any) => (self.open ? render("div", { "data-confirm": "", onClick: () => self.$emit("confirm") }, self.message) : null) } };
+});
 vi.mock("@/components/ui/dialog", async () => {
   const { h: render } = await import("vue");
   const passthrough = (_props: unknown, { slots }: { slots: { default?: () => unknown } }) => render("div", slots.default?.() as never);
@@ -24,11 +29,11 @@ vi.mock("../SqlServerSelect.vue", async () => {
   const { h: render } = await import("vue");
   return {
     default: {
-      props: ["modelValue", "options"],
+      props: ["modelValue", "options", "disabled"],
       emits: ["update:modelValue"],
       render(this: any) {
         const options = this.options.map((option: any) => render("option", { value: option.value, selected: option.value === this.modelValue }, option.label));
-        return render("select", { onChange: (event: any) => this.$emit("update:modelValue", event.target.value) }, options);
+        return render("select", { disabled: this.disabled, onChange: (event: any) => this.$emit("update:modelValue", event.target.value) }, options);
       },
     },
   };
@@ -41,11 +46,11 @@ const flush = async () => {
   await nextTick();
 };
 
-async function mount() {
+async function mount(jobId?: string) {
   const host = document.createElement("div");
   document.body.append(host);
   const close = vi.fn();
-  const app = createApp({ render: () => h(SqlServerAgentJobCreateDialog, { connection: { id: "c", name: "prod" } as ConnectionConfig, onClose: close }) });
+  const app = createApp({ render: () => h(SqlServerAgentJobCreateDialog, { connection: { id: "c", name: "prod" } as ConnectionConfig, jobId, onClose: close }) });
   app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": { sqlServerAgent: sqlServerAgentZhCN, sqlServerCreate: { script: "脚本" }, common: { cancel: "取消", confirm: "确定", delete: "删除" } } } }));
   app.mount(host);
   cleanup = () => {
@@ -208,4 +213,129 @@ it("shows the description of a schedule while it is edited", async () => {
   const script = vi.mocked(executeSqlServerCreate).mock.calls[0]![0].buildScript(false).statements[0];
   expect(script).toContain("@freq_type = 4,\n    @freq_interval = 1,\n    @freq_subday_type = 8,\n    @freq_subday_interval = 2");
   expect(script).toContain("@active_start_date = 20261223");
+});
+
+function existing(job: Partial<SqlServerAgentJob> = {}): SqlServerAgentJobDetail {
+  const step = {
+    step_id: 1,
+    name: "a",
+    subsystem: "TSQL",
+    command: "SELECT 1",
+    database_name: "sales",
+    on_success_action: 3,
+    on_success_step_id: 0,
+    on_fail_action: 2,
+    on_fail_step_id: 0,
+    retry_attempts: 0,
+    retry_interval_minutes: 0,
+    cmdexec_success_code: 0,
+    os_run_priority: 0,
+    flags: 0,
+    proxy_id: null,
+  };
+  const schedule = {
+    schedule_id: 11,
+    name: "s",
+    enabled: true,
+    freq_type: 4,
+    freq_interval: 1,
+    freq_subday_type: 1,
+    freq_subday_interval: 0,
+    freq_relative_interval: 0,
+    freq_recurrence_factor: 0,
+    active_start_date: "2026-01-01",
+    active_start_time: "00:00:00",
+    active_end_time: "23:59:59",
+    active_end_date: null,
+    job_count: 3,
+  };
+  return {
+    job: { job_id: "A", name: "nightly", enabled: true, description: null, category: "Report", owner: "app", start_step_id: 1, version: 5, from_master_server: false, can_edit: true, can_operate: true, ...job },
+    steps: [step, { ...step, step_id: 2, name: "b", subsystem: "SSIS", command: "/FILE x", on_success_action: 1, output_file_name: "C:\\\\out.txt", flags: 2, proxy_id: 7 }],
+    schedules: [schedule],
+  } as unknown as SqlServerAgentJobDetail;
+}
+async function mountExisting(job?: Partial<SqlServerAgentJob>) {
+  vi.mocked(api.getSqlServerAgentJob).mockReset().mockResolvedValue(existing(job));
+  return mount("A");
+}
+const savedScript = () => vi.mocked(executeSqlServerCreate).mock.lastCall![0].buildScript(false).statements[0]!;
+
+it("opens an existing job and saves only the change", async () => {
+  const { find, fill, click, close, rows } = await mountExisting();
+  expect(find<HTMLInputElement>("#agent-job-name").value).toBe("nightly");
+  expect(find<HTMLInputElement>("#agent-job-owner").value).toBe("app");
+  expect(rows().map((row) => row[1])).toEqual(["a", "b"]);
+  for (const action of ["submit", "script"]) expect(find<HTMLButtonElement>(`[data-action=${action}]`).disabled).toBe(true);
+  await fill("#agent-job-name", "hourly");
+  await click("submit");
+  expect(savedScript()).toContain("@new_name = N'hourly'");
+  expect(savedScript().match(/EXEC @result/g)).toHaveLength(1);
+  expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith("c");
+  expect(mocks.toast).toHaveBeenCalledWith("作业“hourly”已保存", 3000);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("opens the same differences as a script", async () => {
+  const { fill, click } = await mountExisting();
+  await fill("#agent-job-name", "hourly");
+  await click("script");
+  expect(mocks.createTab.mock.calls[0]![5]).toMatch(/@new_name = N'hourly'[\s\S]*\nGO\n$/);
+  expect(executeSqlServerCreate).not.toHaveBeenCalled();
+});
+
+it("shows what it cannot edit in a step", async () => {
+  const { host, find } = await mountExisting();
+  expect(find<HTMLSelectElement>("#agent-step-type").disabled).toBe(true);
+  expect(host.querySelector("[data-kept-settings]")).toBeNull();
+  host.querySelectorAll<HTMLElement>("[data-step-row]")[1]!.click();
+  await flush();
+  expect(find<HTMLTextAreaElement>("#agent-step-command").readOnly).toBe(true);
+  expect(find("[data-command-fixed]")).not.toBeNull();
+  const kept = find("[data-kept-settings]").textContent;
+  for (const text of ["out.txt", "#7", "追加到输出文件"]) expect(kept).toContain(text);
+});
+
+it.each([
+  [{ can_edit: false }, sqlServerAgentZhCN.manage.noPermission],
+  [{ can_edit: false, from_master_server: true }, sqlServerAgentZhCN.manage.fromMaster],
+])("is read-only for %o", async (job, reason) => {
+  const { host, find } = await mountExisting(job);
+  expect(find("[data-hint]").textContent).toBe(reason);
+  expect(host.querySelector("[data-action=submit]")).toBeNull();
+  expect(host.querySelector("[data-action=add-step]")).toBeNull();
+  const editable = [...host.querySelectorAll<HTMLInputElement>("input, textarea, select")].filter((field) => !field.disabled && !field.readOnly && !field.closest("fieldset:disabled, fieldset[disabled]"));
+  expect(editable.map((field) => field.id || field.outerHTML)).toEqual([]);
+});
+
+it("warns before a schedule of other jobs is changed", async () => {
+  const { host, find, fill, click } = await mountExisting();
+  expect(find("[data-shared-note]").textContent).toContain("还有 2 个其他作业");
+  await fill("[data-field=interval]", "2");
+  await click("submit");
+  expect(executeSqlServerCreate).not.toHaveBeenCalled();
+  expect(find("[data-confirm]").textContent).toContain("s");
+  find("[data-confirm]").click();
+  await flush();
+  expect(savedScript()).toContain("sp_update_schedule");
+  expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+it("keeps the input when somebody else changed the job", async () => {
+  const { fill, click, find, close } = await mountExisting();
+  await fill("#agent-job-name", "hourly");
+  vi.mocked(executeSqlServerCreate).mockImplementation(async (request) => {
+    throw new Error(/RAISERROR\(N'([^']+)'/.exec(request.buildScript(false).statements[0]!)![1]);
+  });
+  await click("submit");
+  expect(find("[role=alert]").textContent).toBe(sqlServerAgentZhCN.edit.changedElsewhere);
+  expect(find<HTMLInputElement>("#agent-job-name").value).toBe("hourly");
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("can only be closed when the job cannot be read", async () => {
+  vi.mocked(api.getSqlServerAgentJob).mockReset().mockRejectedValue(new Error("The SQL Server Agent job no longer exists or is not visible to this login"));
+  const { host, find } = await mount("A");
+  expect(find("[role=alert]").textContent).toBe(sqlServerAgentZhCN.jobMissing);
+  expect(host.querySelector("[data-action=submit]")).toBeNull();
 });

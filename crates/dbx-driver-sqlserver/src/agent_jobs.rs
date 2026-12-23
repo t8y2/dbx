@@ -1,4 +1,4 @@
-//! Read-only access to SQL Server Agent jobs in `msdb`.
+//! Reads SQL Server Agent jobs in `msdb`. The frontend writes them with scripts it can show first.
 //!
 //! `db_datareader` in msdb and `sysadmin` can read the job tables directly. Members of the
 //! `SQLAgent*Role` roles usually cannot, but may execute the `sp_help_job*` procedures, which also
@@ -41,12 +41,19 @@ const OBJECT_ACCESS_SQL: &str = "EXEC msdb.sys.sp_executesql N'\
      AND HAS_PERMS_BY_NAME(N''dbo.sp_help_jobhistory'', N''OBJECT'', N''EXECUTE'') = 1 \
      THEN 1 ELSE 0 END AS procedure_access'";
 
+/// Decides which changes the UI offers; the procedures in msdb check the permissions again.
+const WRITER_SQL: &str = "EXEC msdb.sys.sp_executesql N'\
+     SELECT IS_SRVROLEMEMBER(N''sysadmin'') AS is_sysadmin, IS_MEMBER(N''SQLAgentUserRole'') AS is_agent_user, \
+     IS_MEMBER(N''SQLAgentOperatorRole'') AS is_agent_operator, SUSER_SNAME() AS login_name, \
+     CAST(SERVERPROPERTY(N''ServerName'') AS nvarchar(128)) AS server_name'";
+
 /// `servicename` is localized (for example `SQL Server 代理`), so the executable identifies the service.
 const SERVICE_SQL: &str = "SELECT TOP 1 CAST(status AS int) AS status FROM sys.dm_server_services \
      WHERE UPPER(filename) LIKE N'%SQLAGENT%' OR servicename LIKE N'SQL Server Agent%'";
 
 const JOB_SELECT_SQL: &str = "SELECT j.job_id, j.name, j.enabled, j.description, j.start_step_id, \
      c.name AS category, SUSER_SNAME(j.owner_sid) AS owner, j.date_created, j.date_modified, \
+     j.version_number, j.originating_server_id, CASE WHEN j.owner_sid = SUSER_SID() THEN 1 ELSE 0 END AS is_owner, \
      s.last_run_outcome, s.last_run_date, s.last_run_time, s.last_run_duration, \
      a.next_scheduled_run_date, \
      CASE WHEN a.start_execution_date IS NOT NULL AND a.stop_execution_date IS NULL THEN 1 ELSE 0 END AS is_running \
@@ -61,13 +68,16 @@ const JOB_SELECT_SQL: &str = "SELECT j.job_id, j.name, j.enabled, j.description,
 
 const STEPS_SQL: &str = "SELECT step_id, step_name, subsystem, command, database_name, database_user_name, \
      on_success_action, on_success_step_id, on_fail_action, on_fail_step_id, retry_attempts, retry_interval, \
-     last_run_outcome, last_run_duration, last_run_date, last_run_time \
+     last_run_outcome, last_run_duration, last_run_date, last_run_time, \
+     CAST(additional_parameters AS nvarchar(max)) AS additional_parameters, cmdexec_success_code, server, \
+     os_run_priority, output_file_name, flags, proxy_id \
      FROM msdb.dbo.sysjobsteps WHERE job_id = @P1 ORDER BY step_id";
 
 const SCHEDULES_SQL: &str = "SELECT s.schedule_id, s.name AS schedule_name, s.enabled, s.freq_type, s.freq_interval, \
      s.freq_subday_type, s.freq_subday_interval, s.freq_relative_interval, s.freq_recurrence_factor, \
      s.active_start_date, s.active_end_date, s.active_start_time, s.active_end_time, \
-     js.next_run_date, js.next_run_time \
+     js.next_run_date, js.next_run_time, \
+     (SELECT COUNT(*) FROM msdb.dbo.sysjobschedules o WHERE o.schedule_id = js.schedule_id) AS job_count \
      FROM msdb.dbo.sysjobschedules js \
      JOIN msdb.dbo.sysschedules s ON s.schedule_id = js.schedule_id \
      WHERE js.job_id = @P1 ORDER BY s.name, s.schedule_id";
@@ -142,6 +152,14 @@ pub struct SqlServerAgentJob {
     pub last_run_at: Option<String>,
     pub last_run_duration_seconds: Option<i64>,
     pub next_run_at: Option<String>,
+    /// Goes up with every change of the job or its steps, so that a save can detect a newer change.
+    pub version: Option<i64>,
+    /// Copied from a master server, which is the only place where it can be changed.
+    pub from_master_server: bool,
+    /// Change and delete the job.
+    pub can_edit: bool,
+    /// Start, stop, enable and disable the job.
+    pub can_operate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +186,14 @@ pub struct SqlServerAgentJobStep {
     pub last_run_status: Option<SqlServerAgentRunStatus>,
     pub last_run_at: Option<String>,
     pub last_run_duration_seconds: Option<i64>,
+    /// The rest is not edited, but needed to write the step again at another position.
+    pub additional_parameters: Option<String>,
+    pub cmdexec_success_code: i64,
+    pub server: Option<String>,
+    pub os_run_priority: i64,
+    pub output_file_name: Option<String>,
+    pub flags: i64,
+    pub proxy_id: Option<i64>,
 }
 
 /// The `freq_*` values are passed through so the UI can describe the schedule in its own language.
@@ -190,6 +216,8 @@ pub struct SqlServerAgentJobSchedule {
     pub active_start_time: Option<String>,
     pub active_end_time: Option<String>,
     pub next_run_at: Option<String>,
+    /// Number of jobs that use the schedule, including this one.
+    pub job_count: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -473,7 +501,70 @@ fn job_from_row(row: &AgentRow, service: SqlServerAgentServiceStatus) -> Option<
         next_run_at: row
             .date_time("next_scheduled_run_date")
             .or_else(|| row.agent_date_time("next_run_date", "next_run_time")),
+        version: row.int("version_number"),
+        from_master_server: false,
+        can_edit: false,
+        can_operate: false,
     })
+}
+
+/// What the current login may do with jobs, see "SQL Server Agent Fixed Database Roles".
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct AgentWriter {
+    sysadmin: bool,
+    agent_user: bool,
+    agent_operator: bool,
+    login: Option<String>,
+    server: Option<String>,
+}
+
+impl AgentWriter {
+    fn from_row(row: &AgentRow) -> Self {
+        Self {
+            sysadmin: row.int("is_sysadmin") == Some(1),
+            agent_user: row.int("is_agent_user") == Some(1),
+            agent_operator: row.int("is_agent_operator") == Some(1),
+            login: row.text("login_name"),
+            server: row.text("server_name"),
+        }
+    }
+
+    /// The table query returns `is_owner` and `originating_server_id`, sp_help_job only the names.
+    fn apply(&self, job: &mut SqlServerAgentJob, row: &AgentRow) {
+        job.from_master_server = match (row.int("originating_server_id"), row.text("originating_server"), &self.server)
+        {
+            (Some(id), _, _) => id != 0,
+            (None, Some(origin), Some(server)) => origin.to_lowercase() != server.to_lowercase(),
+            _ => false,
+        };
+        let owned = match row.int("is_owner") {
+            Some(value) => value != 0,
+            None => job.owner.is_some() && job.owner == self.login,
+        };
+        job.can_edit = !job.from_master_server && (self.sysadmin || (self.agent_user && owned));
+        job.can_operate = job.can_edit || (!job.from_master_server && self.agent_operator);
+    }
+}
+
+/// Jobs stay readable when this fails; they are then shown without the actions.
+async fn agent_writer(client: &mut SqlServerClient) -> AgentWriter {
+    match agent_rows(client, WRITER_SQL, &[]).await {
+        Ok(rows) => rows.first().map(AgentWriter::from_row).unwrap_or_default(),
+        Err(error) => {
+            log::debug!("SQL Server Agent permissions are not available: {error}");
+            AgentWriter::default()
+        }
+    }
+}
+
+fn writable_job_from_row(
+    row: &AgentRow,
+    service: SqlServerAgentServiceStatus,
+    writer: &AgentWriter,
+) -> Option<SqlServerAgentJob> {
+    let mut job = job_from_row(row, service)?;
+    writer.apply(&mut job, row);
+    Some(job)
 }
 
 fn step_from_row(row: &AgentRow) -> Option<SqlServerAgentJobStep> {
@@ -485,9 +576,9 @@ fn step_from_row(row: &AgentRow) -> Option<SqlServerAgentJobStep> {
         command: row.text("command"),
         database_name: row.text("database_name"),
         database_user_name: row.text("database_user_name"),
-        on_success_action: step_action(row, "on_success_action"),
+        on_success_action: step_code(row, "on_success_action"),
         on_success_step_id: row.int("on_success_step_id"),
-        on_fail_action: step_action(row, "on_fail_action"),
+        on_fail_action: step_code(row, "on_fail_action"),
         on_fail_step_id: row.int("on_fail_step_id"),
         retry_attempts: row.int("retry_attempts").unwrap_or(0),
         retry_interval_minutes: row.int("retry_interval").unwrap_or(0),
@@ -496,11 +587,18 @@ fn step_from_row(row: &AgentRow) -> Option<SqlServerAgentJobStep> {
             .and_then(|_| row.int("last_run_duration"))
             .and_then(agent_duration_seconds),
         last_run_status,
+        additional_parameters: row.text("additional_parameters"),
+        cmdexec_success_code: row.int("cmdexec_success_code").unwrap_or(0),
+        server: row.text("server"),
+        os_run_priority: step_code(row, "os_run_priority").unwrap_or(0),
+        output_file_name: row.text("output_file_name"),
+        flags: step_code(row, "flags").unwrap_or(0),
+        proxy_id: row.int("proxy_id"),
     })
 }
 
-/// sp_help_jobstep can return the action as `3 (go to next step)` instead of a number.
-fn step_action(row: &AgentRow, name: &str) -> Option<i64> {
+/// sp_help_jobstep can return a code as `3 (go to next step)` instead of a number.
+fn step_code(row: &AgentRow, name: &str) -> Option<i64> {
     row.int(name).or_else(|| row.text(name)?.split_whitespace().next()?.parse().ok())
 }
 
@@ -521,6 +619,7 @@ fn schedule_from_row(row: &AgentRow) -> Option<SqlServerAgentJobSchedule> {
         active_start_time: row.int("active_start_time").and_then(agent_time),
         active_end_time: row.int("active_end_time").and_then(agent_time),
         next_run_at: row.agent_date_time("next_run_date", "next_run_time"),
+        job_count: row.int("job_count").unwrap_or(1),
     })
 }
 
@@ -861,8 +960,10 @@ pub async fn list_sqlserver_agent_jobs(client: &mut SqlServerClient) -> Result<S
     if info.access == SqlServerAgentAccess::None {
         return Ok(SqlServerAgentJobList { info, jobs: Vec::new() });
     }
+    let writer = agent_writer(client).await;
     let rows = agent_rows(client, &jobs_sql(info.access, false), &[]).await?;
-    let mut jobs: Vec<_> = rows.iter().filter_map(|row| job_from_row(row, info.service_status)).collect();
+    let mut jobs: Vec<_> =
+        rows.iter().filter_map(|row| writable_job_from_row(row, info.service_status, &writer)).collect();
     jobs.sort_by_cached_key(|job| job.name.to_lowercase());
     Ok(SqlServerAgentJobList { info, jobs })
 }
@@ -909,10 +1010,11 @@ pub async fn get_sqlserver_agent_job(
 ) -> Result<SqlServerAgentJobDetail, String> {
     let job_id = parse_job_id(job_id)?;
     let info = accessible_agent_info(client).await?;
+    let writer = agent_writer(client).await;
     let job = agent_rows(client, &jobs_sql(info.access, true), &[&job_id])
         .await?
         .iter()
-        .find_map(|row| job_from_row(row, info.service_status))
+        .find_map(|row| writable_job_from_row(row, info.service_status, &writer))
         .ok_or_else(|| "The SQL Server Agent job no longer exists or is not visible to this login".to_string())?;
     let mut steps: Vec<_> =
         agent_rows(client, &steps_sql(info.access), &[&job_id]).await?.iter().filter_map(step_from_row).collect();
@@ -1074,6 +1176,49 @@ mod tests {
         assert!(!job_from_row(&table, SqlServerAgentServiceStatus::Stopped).unwrap().running);
     }
 
+    fn permissions(writer: &AgentWriter, cells: &[(&str, AgentCell)]) -> (bool, bool, bool) {
+        let mut job = vec![("job_id", text("A")), ("name", text("nightly")), ("owner", text("app"))];
+        job.extend(cells.iter().cloned());
+        let job = writable_job_from_row(&row(&job), SqlServerAgentServiceStatus::Running, writer).unwrap();
+        (job.can_edit, job.can_operate, job.from_master_server)
+    }
+
+    #[test]
+    fn only_owners_and_sysadmins_edit_and_operators_operate_all_jobs() {
+        let writer = |sysadmin, agent_user, agent_operator, login: &str| AgentWriter {
+            sysadmin,
+            agent_user,
+            agent_operator,
+            login: Some(login.to_string()),
+            server: Some("SRV\\A".to_string()),
+        };
+        let other = writer(false, true, false, "other");
+        for (writer, expected) in [
+            (writer(true, false, false, "sa"), (true, true, false)),
+            (writer(false, true, false, "app"), (true, true, false)),
+            (other.clone(), (false, false, false)),
+            (writer(false, true, true, "other"), (false, true, false)),
+            // Owns the job, but may not execute the procedures.
+            (writer(false, false, false, "app"), (false, false, false)),
+            (AgentWriter::default(), (false, false, false)),
+        ] {
+            assert_eq!(permissions(&writer, &[("originating_server", text("srv\\a"))]), expected, "{writer:?}");
+        }
+        // The table query compares the owner on the server.
+        assert_eq!(
+            permissions(&other, &[("is_owner", int(1)), ("originating_server_id", int(0))]),
+            (true, true, false)
+        );
+    }
+
+    #[test]
+    fn jobs_from_a_master_server_are_read_only_for_everyone() {
+        let sysadmin = AgentWriter { sysadmin: true, server: Some("SRV".to_string()), ..Default::default() };
+        for origin in [("originating_server_id", int(3)), ("originating_server", text("MASTER"))] {
+            assert_eq!(permissions(&sysadmin, &[origin]), (false, false, true));
+        }
+    }
+
     #[test]
     fn schedule_without_end_date_is_open_ended() {
         let schedule = schedule_from_row(&row(&[
@@ -1093,7 +1238,7 @@ mod tests {
         assert_eq!(schedule.active_start_date.as_deref(), Some("2020-01-31"));
         assert_eq!(schedule.active_end_date, None);
         assert_eq!(schedule.active_start_time.as_deref(), Some("00:30:00"));
-        assert_eq!(schedule.next_run_at, None);
+        assert_eq!((schedule.next_run_at, schedule.job_count), (None, 1));
     }
 
     #[test]
@@ -1102,9 +1247,14 @@ mod tests {
             ("step_id", int(1)),
             ("on_success_action", int(3)),
             ("on_fail_action", text("2 (quit with failure)")),
+            ("flags", text("4 (write results to history)")),
+            ("proxy_id", int(7)),
+            ("output_file_name", text("C:\\log.txt")),
         ]))
         .unwrap();
         assert_eq!((step.on_success_action, step.on_fail_action), (Some(3), Some(2)));
+        assert_eq!((step.flags, step.proxy_id), (4, Some(7)));
+        assert_eq!(step.output_file_name.as_deref(), Some("C:\\log.txt"));
     }
 
     #[test]

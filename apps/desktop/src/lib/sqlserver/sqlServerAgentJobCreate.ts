@@ -1,15 +1,20 @@
 import type { SqlServerAgentJobSchedule } from "./sqlServerAgentJobs";
-import { buildSqlServerCreateBatch, sqlServerStringLiteral, type SqlServerCreateScript } from "./sqlServerCreateScript";
+import { createSqlServerAgentBatch, sqlServerAgentScheduleTiming } from "./sqlServerAgentBatch";
+import { buildSqlServerCreateBatch, type SqlServerCreateScript } from "./sqlServerCreateScript";
 
-export type SqlServerAgentStepSubsystem = "TSQL" | "CmdExec" | "PowerShell";
+export const SQLSERVER_AGENT_DEFAULT_CATEGORY = "[Uncategorized (Local)]";
+
 /** Jumps refer to the key of a step, so they survive reordering. */
 export type SqlServerAgentStepAction = "next" | "quitSuccess" | "quitFailure" | `goto:${string}`;
 
 /** Numeric fields hold whatever the input contains; `validateSqlServerAgentJob` checks them. */
 export interface SqlServerAgentStepDraft {
   key: string;
+  /** Position of an existing step on the server. */
+  stepId?: number;
   name: string;
-  subsystem: SqlServerAgentStepSubsystem;
+  /** New steps are TSQL, CmdExec or PowerShell; existing ones can have any type. */
+  subsystem: string;
   /** Only used by T-SQL steps. */
   database: string;
   command: string;
@@ -21,6 +26,8 @@ export interface SqlServerAgentStepDraft {
 
 export interface SqlServerAgentScheduleDraft {
   key: string;
+  /** Only for existing schedules. */
+  scheduleId?: number;
   name: string;
   enabled: boolean;
   type: "recurring" | "once" | "agentStart" | "cpuIdle";
@@ -61,7 +68,7 @@ export interface SqlServerAgentJobDraft {
 export interface SqlServerAgentJobIssue {
   page: "general" | "steps" | "schedules";
   /** Below `sqlServerAgent.create.issues`. */
-  code: "nameRequired" | "commandRequired" | "targetMissing" | "duplicateName" | "invalidNumber" | "invalidDate" | "endBeforeStart" | "sameTimes" | "noWeekday";
+  code: "nameRequired" | "ownerRequired" | "commandRequired" | "targetMissing" | "duplicateName" | "invalidNumber" | "invalidDate" | "endBeforeStart" | "sameTimes" | "noWeekday";
   /** 1-based number of the step or schedule. */
   position?: number;
 }
@@ -176,6 +183,7 @@ export function encodeSqlServerAgentSchedule(draft: SqlServerAgentScheduleDraft)
     active_start_time: null,
     active_end_time: null,
     next_run_at: null,
+    job_count: 1,
   };
   if (draft.type === "agentStart") return schedule;
   if (draft.type === "cpuIdle") return { ...schedule, freq_type: 128 };
@@ -246,30 +254,12 @@ export function validateSqlServerAgentJob(draft: SqlServerAgentJobDraft): SqlSer
   return issues;
 }
 
-const agentDate = (value: string) => Number(value.replaceAll("-", ""));
-const agentTime = (value: string) => Number(value.replaceAll(":", ""));
-
 /**
  * One self-contained batch with its own transaction: `@job_id` must reach every call, and neither a
  * separate statement nor the GO in the readable script would keep the variable.
  */
 export function buildSqlServerAgentJobScript(draft: SqlServerAgentJobDraft, currentLogin: string): SqlServerCreateScript {
-  const statements = ["DECLARE @job_id uniqueidentifier, @result int;"];
-  let variables = 0;
-
-  /** T-SQL drops a backslash together with the line break after it, so such text is put together in a variable. */
-  const text = (value: string): string => {
-    const literal = sqlServerStringLiteral(value);
-    if (!/\\\r?\n/.test(value)) return literal;
-    const variable = `@text${++variables}`;
-    statements.push(`DECLARE ${variable} nvarchar(max) = CAST(N'' AS nvarchar(max)) + ${literal.replace(/\\(?=\r?\n)/g, "\\' + N'")};`);
-    return variable;
-  };
-  const call = (procedure: string, parameters: Record<string, string | number | undefined>) => {
-    const list = Object.entries(parameters).flatMap(([name, value]) => (value === undefined ? [] : [`@${name} = ${value}`]));
-    statements.push(`EXEC @result = msdb.dbo.${procedure}\n    ${list.join(",\n    ")};`, `IF @result <> 0 RAISERROR(N'msdb.dbo.${procedure} returned %d.', 16, 1, @result);`);
-  };
-
+  const { statements, text, call } = createSqlServerAgentBatch();
   const owner = draft.owner.trim();
   call("sp_add_job", {
     job_name: text(draft.name.trim()),
@@ -305,16 +295,7 @@ export function buildSqlServerAgentJobScript(draft: SqlServerAgentJobDraft, curr
       job_id: "@job_id",
       name: text(schedule.name),
       enabled: schedule.enabled ? 1 : 0,
-      freq_type: schedule.freq_type,
-      freq_interval: schedule.freq_interval,
-      freq_subday_type: schedule.freq_subday_type,
-      freq_subday_interval: schedule.freq_subday_interval,
-      freq_relative_interval: schedule.freq_relative_interval,
-      freq_recurrence_factor: schedule.freq_recurrence_factor,
-      active_start_date: schedule.active_start_date ? agentDate(schedule.active_start_date) : undefined,
-      active_end_date: schedule.active_end_date ? agentDate(schedule.active_end_date) : undefined,
-      active_start_time: schedule.active_start_time ? agentTime(schedule.active_start_time) : undefined,
-      active_end_time: schedule.active_end_time ? agentTime(schedule.active_end_time) : undefined,
+      ...sqlServerAgentScheduleTiming(schedule),
     });
   }
   call("sp_add_jobserver", { job_id: "@job_id", server_name: "N'(local)'" });

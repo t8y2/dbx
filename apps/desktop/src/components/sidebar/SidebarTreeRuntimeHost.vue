@@ -44,6 +44,8 @@ import {
   ListTree,
   Pencil,
   Play,
+  Square,
+  Power,
   Plug,
   Unplug,
   Pin,
@@ -319,7 +321,8 @@ import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/s
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
-import { canCreateSqlServerAgentJob, sqlServerAgentTargetForNode } from "@/lib/sqlserver/sqlServerAgentJobs";
+import { canCreateSqlServerAgentJob, sqlServerAgentRootId, sqlServerAgentTargetForNode } from "@/lib/sqlserver/sqlServerAgentJobs";
+import { sqlServerAgentJobActionBlocker, sqlServerAgentNodeJobState, type SqlServerAgentJobAction, type SqlServerAgentJobCommand } from "@/lib/sqlserver/sqlServerAgentJobActions";
 import { flattenTree } from "@/composables/useFlatTree";
 import {
   createDatabaseCollationOptionsForCharset,
@@ -546,6 +549,8 @@ const props = defineProps<{
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const SqlServerAgentJobCreateDialog = defineAsyncComponent(() => import("@/components/sqlserver/SqlServerAgentJobCreateDialog.vue"));
+const SqlServerAgentJobCommands = defineAsyncComponent(() => import("@/components/sqlserver/SqlServerAgentJobCommands.vue"));
+const sqlServerAgentJobCommand = shallowRef<SqlServerAgentJobCommand & { connection: ConnectionConfig }>();
 const sqlServerAgentJobCreateConnection = shallowRef<ConnectionConfig | null>(null);
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
@@ -2571,6 +2576,34 @@ async function createSqlServerAgentJob() {
   } catch (error) {
     toastConnectFailed(connectionId, error);
   }
+}
+
+function sqlServerAgentJobMenuItems(node: TreeNode): ContextMenuItem[] {
+  const state = sqlServerAgentNodeJobState(node);
+  const service = node.connectionId ? findTreeNodeById(connectionStore.treeNodes, sqlServerAgentRootId(node.connectionId))?.sqlServerAgent?.serviceStatus : undefined;
+  const item = (id: SqlServerAgentJobAction, icon: ContextMenuItem["icon"], suffix = ""): ContextMenuItem => {
+    const blocker = sqlServerAgentJobActionBlocker(state, id, service);
+    return { label: t(`sqlServerAgent.manage.${id}`) + suffix, action: () => runSqlServerAgentJobCommand(node, id), icon, disabled: !!blocker, title: blocker && t(blocker) };
+  };
+  return [
+    item("start", Play, "..."),
+    item("stop", Square, "..."),
+    item(state.enabled ? "disable" : "enable", Power),
+    { ...item("delete", Trash2, "..."), variant: "destructive" },
+    { label: `${t("sqlServerAgent.manage.properties")}...`, action: () => runSqlServerAgentJobCommand(node, "properties"), icon: Pencil },
+  ];
+}
+
+function runSqlServerAgentJobCommand(node: TreeNode, command: SqlServerAgentJobCommand["command"]) {
+  const connection = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+  const id = node.sqlServerAgent?.jobId;
+  if (connection && id) sqlServerAgentJobCommand.value = { connection, job: { id, name: node.label }, command };
+}
+
+/** The job page follows the run until it ends. */
+function showStartedSqlServerAgentJob(connectionId: string, jobId: string) {
+  connectionStore.activeConnectionId = connectionId;
+  queryStore.openSqlServerAgentJobs(connectionId, { jobId });
 }
 
 async function openDatabaseJobAdmin() {
@@ -8891,7 +8924,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     const disabled = !canCreateSqlServerAgentJob(node);
     if (node.type === "sqlserver-agent-jobs") items.push({ label: t("sqlServerAgent.create.menu"), action: createSqlServerAgentJob, icon: Plus, disabled });
     if (node.type === "sqlserver-agent") items.push({ label: t("sqlServerAgent.create.new"), icon: Plus, children: [{ label: t("sqlServerAgent.create.job"), action: createSqlServerAgentJob, icon: CalendarClock, disabled }] });
-    if (node.type === "sqlserver-agent-job") items.push({ label: t("sqlServerAgent.open"), action: () => openSqlServerAgentJobs(), icon: CalendarClock });
+    if (node.type === "sqlserver-agent-job") items.push({ label: t("sqlServerAgent.open"), action: () => openSqlServerAgentJobs(), icon: CalendarClock }, ...sqlServerAgentJobMenuItems(node));
     else items.push({ label: t("sqlServerAgent.activity.title"), action: () => openSqlServerAgentJobs(), icon: Activity });
     if (node.type !== "sqlserver-agent") items.push({ label: t("sqlServerAgent.allHistory.menu"), action: () => openSqlServerAgentJobs("history"), icon: History });
     if (node.type === "sqlserver-agent-job") items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
@@ -10257,6 +10290,7 @@ defineExpose({
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <SqlServerAgentJobCreateDialog v-if="sqlServerAgentJobCreateConnection" :connection="sqlServerAgentJobCreateConnection" @close="sqlServerAgentJobCreateConnection = null" />
+  <SqlServerAgentJobCommands v-if="sqlServerAgentJobCommand" :request="sqlServerAgentJobCommand" @started="showStartedSqlServerAgentJob" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog
     :open="!!pluginDialog"

@@ -5,16 +5,27 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sqlServerAgentZhCN } from "@/i18n/locales/sqlServerAgentMessages";
 import * as api from "@/lib/backend/api";
 import type { SqlServerAgentHistoryRun, SqlServerAgentInfo, SqlServerAgentJob, SqlServerAgentJobDetail, SqlServerAgentPageTarget } from "@/lib/sqlserver/sqlServerAgentJobs";
-import { sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
+import { executeSqlServerCreate } from "@/lib/sqlserver/executeSqlServerCreate";
+import { noteSqlServerAgentJobStarted, sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
 import { provideTabUiState } from "@/lib/tabs/tabUiState";
 import type { ConnectionConfig, TabPageUiState } from "@/types/database";
 import SqlServerAgentJobs from "./SqlServerAgentJobs.vue";
 
 vi.mock("@/lib/backend/api", () => ({ listSqlServerAgentJobs: vi.fn(), getSqlServerAgentJob: vi.fn(), listSqlServerAgentHistory: vi.fn(), getSqlServerAgentRunSteps: vi.fn() }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: vi.fn().mockResolvedValue(undefined) }) }));
+const mocks = vi.hoisted(() => ({ refresh: vi.fn(), toast: vi.fn(), createTab: vi.fn() }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: vi.fn().mockResolvedValue(undefined), refreshSqlServerAgentJobs: mocks.refresh }) }));
+vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ createTab: mocks.createTab }) }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
+vi.mock("@/lib/sqlserver/executeSqlServerCreate", () => ({ executeSqlServerCreate: vi.fn() }));
+vi.mock("@/components/ui/dialog", async () => {
+  const { h: render } = await import("vue");
+  const passthrough = (_props: unknown, { slots }: { slots: { default?: () => unknown } }) => render("div", { "data-dialog": "" }, slots.default?.() as never);
+  return { Dialog: passthrough, DialogContent: passthrough, DialogFooter: passthrough, DialogHeader: passthrough, DialogTitle: passthrough };
+});
 
 const info: SqlServerAgentInfo = { supported: true, engine_edition: 3, service_status: "running", access: "tables" };
-const job = (id: string, patch: Partial<SqlServerAgentJob> = {}) => ({ job_id: id, name: `job ${id}`, enabled: true, running: false, last_run_status: "succeeded", last_run_at: "2026-12-21 23:00:00", ...patch }) as SqlServerAgentJob;
+const job = (id: string, patch: Partial<SqlServerAgentJob> = {}) =>
+  ({ job_id: id, name: `job ${id}`, enabled: true, running: false, last_run_status: "succeeded", last_run_at: "2026-12-21 23:00:00", start_step_id: 1, can_edit: true, can_operate: true, from_master_server: false, ...patch }) as SqlServerAgentJob;
 const detail = (id: string, patch: Partial<SqlServerAgentJobDetail> = {}): SqlServerAgentJobDetail => ({
   info,
   job: job(id),
@@ -56,7 +67,7 @@ async function mount(target?: SqlServerAgentPageTarget, snapshot: TabPageUiState
       return () => h(SqlServerAgentJobs, { connection: { id: "c", name: "prod" } as ConnectionConfig, target: state.target });
     },
   });
-  app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": { sqlServerAgent: sqlServerAgentZhCN, contextMenu: { refreshChildren: "刷新" } } } }));
+  app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": { sqlServerAgent: sqlServerAgentZhCN, contextMenu: { refreshChildren: "刷新" }, common: { cancel: "取消", confirm: "确定", loading: "加载中" }, sqlServerCreate: { script: "脚本" } } } }));
   app.mount(host);
   cleanup = () => {
     app.unmount();
@@ -77,6 +88,10 @@ async function mount(target?: SqlServerAgentPageTarget, snapshot: TabPageUiState
 }
 
 beforeEach(() => {
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  // Like the store: an open page reloads after every change.
+  mocks.refresh.mockImplementation(async (id: string) => void (sqlServerAgentJobsRevision[id] = (sqlServerAgentJobsRevision[id] ?? 0) + 1));
+  vi.mocked(executeSqlServerCreate).mockReset().mockResolvedValue(true);
   vi.mocked(api.listSqlServerAgentJobs)
     .mockReset()
     .mockResolvedValue({ info, jobs: [job("A"), job("B", { enabled: false, last_run_status: "failed" })] });
@@ -90,7 +105,12 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ steps: detail("A").runs[0]!.steps, truncated: false });
 });
-afterEach(() => cleanup?.());
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup?.();
+});
+const actionButton = (host: Element, id: string) => host.querySelector<HTMLButtonElement>(`[data-agent-action=${id}]`)!;
+const executed = () => vi.mocked(executeSqlServerCreate).mock.calls.map(([request]) => request.buildScript(false).statements[0]);
 
 it("lists jobs with their state and opens the requested one", async () => {
   const { host, open } = await mount({ jobId: "B" });
@@ -154,7 +174,7 @@ it("ignores a slow response for a job that is no longer selected", async () => {
   expect(host.querySelector("h2")?.textContent).toBe("job B");
 });
 
-it("can only add a job, not change one", async () => {
+it("offers no changes in the overview except a new job", async () => {
   const { host } = await mount();
   expect([...host.querySelectorAll("button:not([data-agent-job]):not([data-sort]):not([role=combobox])")].filter((button) => !button.closest("[data-agent-activity-row]")).map((button) => button.textContent?.trim())).toEqual(["刷新", "新建作业", "作业活动监视器", "作业历史记录"]);
 });
@@ -263,4 +283,124 @@ it("prefers a new request over the restored state, and the restored state over a
   cleanup?.();
   const third = await mount({ jobId: "A" }, second.snapshot);
   expect(third.host.querySelector("h2")?.textContent).toBe("job A");
+});
+
+it("offers the commands that fit the state of the job", async () => {
+  const states = (host: Element) => Object.fromEntries([...host.querySelectorAll<HTMLButtonElement>("[data-agent-action]")].map((button) => [button.dataset.agentAction, !button.disabled]));
+  const { host, open } = await mount({ jobId: "A" });
+  expect(states(host)).toEqual({ properties: true, start: true, stop: false, disable: true, delete: true });
+
+  vi.mocked(api.getSqlServerAgentJob).mockImplementation(async (_connection, id) => detail(id, { job: job(id, { enabled: false, can_edit: false, can_operate: false }) }));
+  await open({ jobId: "B" });
+  expect(states(host)).toEqual({ properties: true, start: false, stop: false, enable: false, delete: false });
+  expect(host.querySelector("[data-agent-notice=read-only]")?.textContent).toBe(sqlServerAgentZhCN.manage.noPermission);
+});
+
+it("cannot start a job while the Agent is stopped", async () => {
+  vi.mocked(api.listSqlServerAgentJobs).mockResolvedValue({ info: { ...info, service_status: "stopped" }, jobs: [job("A")] });
+  const { host } = await mount({ jobId: "A" });
+  expect(actionButton(host, "start").disabled).toBe(true);
+  expect(actionButton(host, "start").parentElement!.title).toBe(sqlServerAgentZhCN.manage.agentStopped);
+  expect(actionButton(host, "disable").disabled).toBe(false);
+});
+
+it("disables a job at once and reloads, but not after the confirmation was declined", async () => {
+  const { host } = await mount({ jobId: "A" });
+  vi.mocked(executeSqlServerCreate).mockResolvedValueOnce(false);
+  actionButton(host, "disable").click();
+  await flush();
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  actionButton(host, "disable").click();
+  await flush();
+  expect(executed()[1]).toBe("EXEC msdb.dbo.sp_update_job @job_id = N'A', @enabled = 0;");
+  expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith("c");
+  vi.mocked(executeSqlServerCreate).mockRejectedValueOnce(new Error("denied by server"));
+  actionButton(host, "disable").click();
+  await flush();
+  expect(mocks.toast).toHaveBeenLastCalledWith("denied by server", 5000);
+});
+
+it("returns to the overview after the job was deleted", async () => {
+  const { host } = await mount({ jobId: "A" });
+  actionButton(host, "delete").click();
+  await flush();
+  expect(executeSqlServerCreate).not.toHaveBeenCalled();
+  expect(host.querySelector("[data-dialog]")!.textContent).toContain("历史记录");
+  vi.mocked(api.listSqlServerAgentJobs).mockResolvedValue({ info, jobs: [job("B")] });
+  host.querySelector<HTMLElement>("[data-dialog] [data-action=submit]")!.click();
+  await flush();
+  expect(executed()).toEqual(["EXEC msdb.dbo.sp_delete_job @job_id = N'A', @delete_history = 1, @delete_unused_schedule = 1;"]);
+  expect(host.querySelector("[data-dialog]")).toBeNull();
+  expect(host.querySelector("h2")?.textContent).toBe(sqlServerAgentZhCN.activity.title);
+  expect(host.querySelector("[role=alert]")).toBeNull();
+});
+
+/** Mounts with real timers, then takes over the clock. */
+async function followed(states: Partial<SqlServerAgentJob>[]) {
+  noteSqlServerAgentJobStarted("c", "A", "2026-12-21 23:00:00");
+  vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const page = await mount({ jobId: "A" });
+  let index = 0;
+  vi.mocked(api.getSqlServerAgentJob)
+    .mockClear()
+    .mockImplementation(async (_connection, id) => detail(id, { job: job(id, states[Math.min(index++, states.length - 1)]) }));
+  const tick = async (ms = 2_000) => {
+    await vi.advanceTimersByTimeAsync(ms);
+    await nextTick();
+  };
+  const polls = () => vi.mocked(api.getSqlServerAgentJob).mock.calls.filter((call) => call[2] === 1).length;
+  return { ...page, tick, polls };
+}
+
+it("follows a started job until it ends", async () => {
+  // The Agent needs a moment before it reports the job as running.
+  const { host, tick, polls } = await followed([{}, { running: true }, { running: true }, { last_run_status: "failed", last_run_at: "2026-12-23 10:00:00" }]);
+  await tick();
+  expect(polls()).toBe(1);
+  await tick();
+  expect(host.querySelector("h2")!.parentElement!.textContent).toContain("正在运行");
+  expect(actionButton(host, "stop").disabled).toBe(false);
+  await tick();
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  await tick();
+  expect(mocks.refresh).toHaveBeenCalledExactlyOnceWith("c");
+  const before = polls();
+  await tick(60_000);
+  expect(polls()).toBe(before);
+});
+
+it("notices a run that was over before the first look", async () => {
+  const { tick, polls } = await followed([{ last_run_at: "2026-12-23 10:00:00" }]);
+  await tick();
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(polls()).toBe(1);
+});
+
+it("gives up on a job that never starts running", async () => {
+  const { tick, polls } = await followed([{}]);
+  await tick(60_000);
+  expect(polls()).toBeLessThan(15);
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+});
+
+it("stops reading the state when the page is closed", async () => {
+  const { tick, polls } = await followed([{ running: true }]);
+  await tick();
+  expect(polls()).toBe(1);
+  cleanup?.();
+  cleanup = undefined;
+  await tick(60_000);
+  expect(polls()).toBe(1);
+});
+
+it("survives a short interruption, but reports a lasting one", async () => {
+  const { host, tick, polls } = await followed([{ running: true }]);
+  vi.mocked(api.getSqlServerAgentJob).mockRejectedValueOnce(new Error("connection lost"));
+  await tick();
+  await tick();
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  vi.mocked(api.getSqlServerAgentJob).mockRejectedValue(new Error("connection lost"));
+  await tick(60_000);
+  expect(host.querySelector("[role=alert]")?.textContent).toBe("connection lost");
+  expect(polls()).toBe(5);
 });

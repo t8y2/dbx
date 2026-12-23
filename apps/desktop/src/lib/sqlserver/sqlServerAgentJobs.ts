@@ -28,6 +28,13 @@ export interface SqlServerAgentJob {
   last_run_at: string | null;
   last_run_duration_seconds: number | null;
   next_run_at: string | null;
+  /** Goes up with every change of the job or its steps. */
+  version: number | null;
+  /** Copied from a master server, which is the only place where it can be changed. */
+  from_master_server: boolean;
+  can_edit: boolean;
+  /** Start, stop, enable and disable. */
+  can_operate: boolean;
 }
 
 export interface SqlServerAgentJobList {
@@ -51,6 +58,13 @@ export interface SqlServerAgentJobStep {
   last_run_status: SqlServerAgentRunStatus | null;
   last_run_at: string | null;
   last_run_duration_seconds: number | null;
+  additional_parameters: string | null;
+  cmdexec_success_code: number;
+  server: string | null;
+  os_run_priority: number;
+  output_file_name: string | null;
+  flags: number;
+  proxy_id: number | null;
 }
 
 export interface SqlServerAgentJobSchedule {
@@ -68,6 +82,8 @@ export interface SqlServerAgentJobSchedule {
   active_start_time: string | null;
   active_end_time: string | null;
   next_run_at: string | null;
+  /** Number of jobs that use the schedule, including this one. */
+  job_count: number;
 }
 
 export interface SqlServerAgentStepRun {
@@ -210,7 +226,7 @@ export function buildSqlServerAgentJobNodes(connectionId: string, jobs: readonly
     connectionId,
     database: "",
     isExpanded: false,
-    sqlServerAgent: { jobId: job.job_id, enabled: job.enabled, running: job.running, lastRunStatus: job.last_run_status },
+    sqlServerAgent: { jobId: job.job_id, enabled: job.enabled, running: job.running, lastRunStatus: job.last_run_status, canEdit: job.can_edit, canOperate: job.can_operate, fromMasterServer: job.from_master_server },
   }));
 }
 

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronRight, History, Info, Loader2, Plus, RefreshCcw, Search } from "@lucide/vue";
+import { Activity, AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronRight, History, Info, Loader2, Pencil, Play, Plus, Power, RefreshCcw, Search, Square, Trash2 } from "@lucide/vue";
 import SqlServerAgentActivity from "@/components/sqlserver/SqlServerAgentActivity.vue";
 import SqlServerAgentHistory from "@/components/sqlserver/SqlServerAgentHistory.vue";
+import SqlServerAgentJobCommands from "@/components/sqlserver/SqlServerAgentJobCommands.vue";
 import SqlServerAgentRunDetails from "@/components/sqlserver/SqlServerAgentRunDetails.vue";
 import SqlServerAgentEnabledBadge from "@/components/sqlserver/SqlServerAgentEnabledBadge.vue";
 import SqlServerPropertyList from "@/components/sqlserver/SqlServerPropertyList.vue";
@@ -12,7 +13,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { useSqlServerAgentRunFollow } from "@/composables/useSqlServerAgentRunFollow";
 import * as api from "@/lib/backend/api";
+import { sqlServerAgentJobActionBlocker, type SqlServerAgentJobCommand, type SqlServerAgentJobAction } from "@/lib/sqlserver/sqlServerAgentJobActions";
 import {
   describeSqlServerAgentSchedule,
   describeSqlServerAgentStepAction,
@@ -27,7 +30,7 @@ import {
   type SqlServerAgentRunStatus,
 } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
-import { sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
+import { sqlServerAgentJobsRevision, takeSqlServerAgentJobStarted } from "@/stores/connection/sqlServerAgent";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 
@@ -53,6 +56,7 @@ const loadingJobs = ref(false);
 const loadingDetail = ref(false);
 const creatingJob = ref(false);
 const canCreateJob = computed(() => !!info.value?.supported && info.value.access !== "none");
+const command = shallowRef<SqlServerAgentJobCommand & { connection: ConnectionConfig }>();
 const listError = ref("");
 const detailError = ref("");
 let listRequest = 0;
@@ -94,6 +98,35 @@ const generalFields = computed(() => {
   return fields.map(([field, value]) => ({ key: field, label: t(`sqlServerAgent.fields.${field}`), value }));
 });
 
+const jobActions = computed(() => {
+  const job = detail.value?.job;
+  if (!job) return [];
+  const action = (id: SqlServerAgentJobAction, icon: typeof Play) => {
+    const blocker = sqlServerAgentJobActionBlocker(job, id, info.value?.service_status);
+    return { id, icon, label: t(`sqlServerAgent.manage.${id}`), blocker: blocker && t(blocker) };
+  };
+  return [{ id: "properties" as const, icon: Pencil, label: t("sqlServerAgent.manage.properties"), blocker: undefined }, action("start", Play), action("stop", Square), action(job.enabled ? "disable" : "enable", Power), action("delete", Trash2)];
+});
+/** Why the whole job is read-only; shown as text, because a disabled button cannot explain it to everyone. */
+const readOnlyReason = computed(() => {
+  const job = detail.value?.job;
+  return job && !job.can_operate ? t(`sqlServerAgent.manage.${job.from_master_server ? "fromMaster" : "noPermission"}`) : "";
+});
+const { follow } = useSqlServerAgentRunFollow({
+  connectionId: () => props.connection.id,
+  onJob: (job) => {
+    jobs.value = jobs.value.map((item) => (item.job_id === job.job_id ? job : item));
+    if (detail.value?.job.job_id === job.job_id) detail.value = { ...detail.value, job };
+  },
+  onFinished: () => void connectionStore.refreshSqlServerAgentJobs(props.connection.id),
+  onError: (error) => (detailError.value = errorText(error)),
+});
+
+function runCommand(id: SqlServerAgentJobCommand["command"]) {
+  const job = detail.value?.job;
+  if (job) command.value = { connection: props.connection, job: { id: job.job_id, name: job.name }, command: id };
+}
+
 function errorText(error: unknown): string {
   const message = translateBackendError(t, error);
   return message.includes("no longer exists or is not visible") ? t("sqlServerAgent.jobMissing") : message;
@@ -122,6 +155,8 @@ async function loadDetail(historyRows = SQLSERVER_AGENT_HISTORY_ROWS) {
     // Open the newest run the first time, so its steps are visible without a click.
     if (!detail.value && result.runs[0]) expandedRuns.value = new Set([result.runs[0].instance_id]);
     detail.value = result;
+    const started = takeSqlServerAgentJobStarted(props.connection.id, jobId);
+    if (started || result.job.running) follow(jobId, started);
   } catch (error) {
     if (request === detailRequest) detailError.value = errorText(error);
   } finally {
@@ -138,6 +173,9 @@ async function loadJobs() {
     const result = await api.listSqlServerAgentJobs(props.connection.id);
     if (request !== listRequest) return;
     info.value = result.info;
+    const exists = (list: SqlServerAgentJob[]) => list.some((job) => job.job_id === selectedJobId.value);
+    // Deleted since the last time; a job that was never listed gets the message about it instead.
+    if (exists(jobs.value) && !exists(result.jobs)) selectedJobId.value = undefined;
     jobs.value = result.jobs;
     await loadDetail(detail.value?.history_row_limit);
   } catch (error) {
@@ -308,6 +346,16 @@ onScopeDispose(() => {
               <Loader2 v-if="loadingDetail" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
               <span class="ml-auto shrink-0 text-[11px] text-muted-foreground">{{ t("sqlServerAgent.serverTime") }}</span>
             </div>
+            <div class="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
+              <!-- The title sits on a wrapper, because a disabled button shows none. -->
+              <span v-for="action in jobActions" :key="action.id" :title="action.blocker">
+                <Button size="sm" :variant="action.id === 'delete' ? 'destructive' : 'outline'" class="h-7 gap-1.5 px-2 text-xs" :disabled="!!action.blocker" :data-agent-action="action.id" @click="runCommand(action.id)">
+                  <component :is="action.icon" class="h-3.5 w-3.5" />
+                  {{ action.label }}
+                </Button>
+              </span>
+              <p v-if="readOnlyReason" data-agent-notice="read-only" class="w-full text-xs text-muted-foreground">{{ readOnlyReason }}</p>
+            </div>
             <Tabs v-model="detailTab" class="flex min-h-0 flex-1 flex-col gap-0">
               <TabsList class="w-full shrink-0 justify-start gap-1 rounded-none border-b bg-transparent px-3 group-data-horizontal/tabs:h-10">
                 <TabsTrigger v-for="tab in detailTabs" :key="tab" :value="tab" class="h-7 flex-none px-2 text-xs data-active:bg-secondary group-data-[variant=default]/tabs-list:data-active:shadow-none">{{ t(`sqlServerAgent.tabs.${tab}`) }}</TabsTrigger>
@@ -393,5 +441,6 @@ onScopeDispose(() => {
       </div>
     </template>
     <SqlServerAgentJobCreateDialog v-if="creatingJob" :connection="connection" @close="creatingJob = false" />
+    <SqlServerAgentJobCommands :request="command" />
   </div>
 </template>

@@ -7,6 +7,21 @@ import { reactive } from "vue";
 /** Counts the changes made to the jobs of a connection, so that an open job page can reload. */
 export const sqlServerAgentJobsRevision = reactive<Record<string, number>>({});
 
+const STARTED_JOB_MAX_AGE_MS = 60_000;
+const startedJobs = new Map<string, { at: number; lastRunAt: string | null }>();
+
+/** Tells the job page about a start, which the sidebar may have made before the page is open. */
+export function noteSqlServerAgentJobStarted(connectionId: string, jobId: string, lastRunAt: string | null) {
+  startedJobs.set(`${connectionId}:${jobId}`, { at: Date.now(), lastRunAt });
+}
+
+export function takeSqlServerAgentJobStarted(connectionId: string, jobId: string): { lastRunAt: string | null } | undefined {
+  const key = `${connectionId}:${jobId}`;
+  const started = startedJobs.get(key);
+  startedJobs.delete(key);
+  return started && Date.now() - started.at < STARTED_JOB_MAX_AGE_MS ? { lastRunAt: started.lastRunAt } : undefined;
+}
+
 interface SqlServerAgentTreeOptions<Load> {
   getConfig: (connectionId: string) => ConnectionConfig | undefined;
   objectDisplay: () => "grouped" | "simple";
@@ -88,7 +103,7 @@ export function createSqlServerAgentTree<Load>(options: SqlServerAgentTreeOption
     });
   }
 
-  /** After a job was created. Never rejects: the change itself has already succeeded. */
+  /** After a job was changed. Never rejects: the change itself has already succeeded. */
   async function refreshJobs(connectionId: string): Promise<void> {
     sqlServerAgentJobsRevision[connectionId] = (sqlServerAgentJobsRevision[connectionId] ?? 0) + 1;
     const folderId = sqlServerAgentJobsFolderId(connectionId);

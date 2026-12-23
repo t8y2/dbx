@@ -18,7 +18,7 @@ AI agent → DBX MCP → your database → results
 
 On Windows x64 and ARM64, open **Settings → MCP** and choose **Install** or **Upgrade**. The desktop app downloads and verifies the native package directly, without launching PowerShell or CMD. When a version is displayed, the installer requests that same release from each source. It checks the executable with `--version` before and after replacement. Existing npm installations are kept when switching to native.
 
-If an upgrade fails, read the details in MCP settings or the update center. Close clients that may be using the executable and retry. If rollback fails, keep the `.dbx-mcp-pending` folder in the installation directory. DBX retries recovery at startup or on the next installation. Do not manually replace files during recovery.
+If an upgrade fails, read the details in MCP settings or the update center. Close clients that may be using the executable and retry. If rollback fails, keep the `.dbx-mcp-pending` folder in the installation directory. DBX retries recovery at startup or on the next installation. Do not manually replace files during recovery. If you already completed a manual upgrade after an interruption, the next desktop install or uninstall checks the new executable and marker. When both files have changed and their versions agree, DBX preserves the old backups in a separate `.dbx-mcp-recovery.*` directory.
 
 For a manual installation, expand **Manual installation commands**. Copying a command does not execute it. CMD requires x64 and a known stable release. The PowerShell script resolves its own latest version. Use only the options allowed by your organization.
 

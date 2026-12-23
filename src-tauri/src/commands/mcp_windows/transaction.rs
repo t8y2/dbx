@@ -49,6 +49,12 @@ pub(super) fn validate_directory(bin: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn acquire(bin: &Path) -> Result<Lock, String> {
+    acquire_for_action(bin, &|_| None)
+}
+
+// Only a user-initiated operation may run a replacement binary. Startup
+// recovery and immediate rollback never launch unverified files.
+pub(crate) fn acquire_for_action(bin: &Path, probe: &dyn Fn(&Path) -> Option<String>) -> Result<Lock, String> {
     validate_directory(bin)?;
     let path = bin.join(LOCK);
     check_path(&path, false)?;
@@ -75,7 +81,7 @@ pub(crate) fn acquire(bin: &Path) -> Result<Lock, String> {
     #[cfg(not(windows))]
     file.try_lock().map_err(|e| e.to_string())?;
     let lock = Lock { file: Some(file), path };
-    recover(bin).map_err(|e| format!("MCP recovery failed; preserve {PENDING} for repair: {e}"))?;
+    recover(bin, probe).map_err(|e| format!("MCP recovery failed; preserve {PENDING} for repair: {e}"))?;
     check_path(&bin.join(EXE), false)?;
     check_path(&bin.join(MARKER), false)?;
     Ok(lock)
@@ -99,7 +105,7 @@ fn retire(bin: &Path) -> std::io::Result<()> {
 // The journal becomes visible before the first rename. Both backups survive
 // until commit. Recovery can be repeated after interruption, and refuses to
 // overwrite a subsequent manual installation.
-fn recover(bin: &Path) -> Result<(), String> {
+fn recover(bin: &Path, probe: &dyn Fn(&Path) -> Option<String>) -> Result<(), String> {
     let pending = bin.join(PENDING);
     if !check_path(&pending, true)? {
         return Ok(());
@@ -110,9 +116,24 @@ fn recover(bin: &Path) -> Result<(), String> {
     }
     let saved: [(Option<String>, String); 2] =
         serde_json::from_reader(File::open(journal).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let current = [fingerprint(&bin.join(EXE))?, fingerprint(&bin.join(MARKER))?];
+    // A manual installer can complete after a crash. Require two independent
+    // replacements and matching versions. Archive the old journal and backups
+    // intact, never roll the manual installation back to the pre-crash state.
+    if current
+        .iter()
+        .zip(&saved)
+        .all(|(now, (before, after))| now.is_some() && now != before && now.as_ref() != Some(after))
+    {
+        let marker = fs::read_to_string(bin.join(MARKER)).map_err(|e| e.to_string())?;
+        let version = marker.trim();
+        if super::release::version(version).is_ok() && probe(&bin.join(EXE)).as_deref() == Some(version) {
+            let archive = bin.join(format!(".dbx-mcp-recovery.{}", uuid::Uuid::new_v4().simple()));
+            return fs::rename(pending, archive).map_err(|e| format!("Archive superseded MCP recovery files: {e}"));
+        }
+    }
     let mut restore = Vec::new();
-    for (name, (before, after)) in [EXE, MARKER].into_iter().zip(saved) {
-        let current = fingerprint(&bin.join(name))?;
+    for ((name, (before, after)), current) in [EXE, MARKER].into_iter().zip(saved).zip(current) {
         if current == before {
             continue;
         }
@@ -176,7 +197,7 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
         verify(&bin.join(EXE))?;
         retire(bin).map_err(|e| format!("Finalize installation: {e}"))
     };
-    commit().map_err(|e| match recover(bin) {
+    commit().map_err(|e| match recover(bin, &|_| None) {
         Ok(()) => format!("{e} Previous installation state restored."),
         Err(rollback) => {
             format!("{e} Rollback failed: {rollback}. Keep {PENDING} and retry after closing MCP clients.")
@@ -187,6 +208,38 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verified_cmd_upgrade_supersedes_an_interrupted_native_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        let stage = tempfile::tempdir_in(bin).unwrap();
+        for name in [EXE, MARKER] {
+            fs::write(bin.join(name), "0.4.9").unwrap();
+            fs::write(stage.path().join(name), "0.4.10").unwrap();
+        }
+        prepare(bin, stage.path()).unwrap();
+        fs::rename(stage.path().join(EXE), bin.join(EXE)).unwrap();
+        fs::write(bin.join(EXE), "0.4.11").unwrap();
+        fs::write(bin.join(MARKER), "0.4.12\r\n").unwrap();
+        let probe = |path: &Path| fs::read_to_string(path).ok();
+        assert!(acquire_for_action(bin, &probe).is_err());
+        fs::write(bin.join(MARKER), "0.4.11\r\n").unwrap();
+        assert!(acquire(bin).is_err());
+        drop(acquire_for_action(bin, &probe).unwrap());
+        assert!(acquire(bin).is_ok());
+        assert_eq!(fs::read(bin.join(EXE)).unwrap(), b"0.4.11");
+        assert_eq!(fs::read(bin.join(MARKER)).unwrap(), b"0.4.11\r\n");
+        assert!(!bin.join(PENDING).exists());
+        let archive = fs::read_dir(bin)
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with(".dbx-mcp-recovery."))
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(archive.join(EXE)).unwrap(), b"0.4.9");
+        assert!(archive.join("journal.json").is_file());
+    }
+
     #[cfg(unix)]
     #[test]
     fn refuses_redirected_paths_before_touching_the_target() {

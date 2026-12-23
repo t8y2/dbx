@@ -288,7 +288,7 @@ impl NativeInstallation {
             return Err(format!("Refusing to remove unexpected native MCP path: {}", self.binary.display()));
         }
         #[cfg(windows)]
-        let _lock = windows::acquire(expected.parent().ok_or("Missing MCP directory")?)?;
+        let _lock = windows::acquire_for_action(expected.parent().ok_or("Missing MCP directory")?, &binary_version)?;
         std::fs::remove_file(&self.binary)
             .map_err(|error| format!("Failed to remove {}: {error}", self.binary.display()))?;
         let marker = self.binary.with_file_name(".dbx-mcp-version");

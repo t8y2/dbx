@@ -14,7 +14,10 @@ pub(crate) fn recover_if_needed(bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) use transaction::acquire;
+#[cfg(test)]
+use transaction::acquire;
+#[cfg(windows)]
+pub(super) use transaction::acquire_for_action;
 
 #[cfg(windows)]
 pub(crate) fn architecture() -> Result<&'static str, String> {
@@ -109,7 +112,7 @@ fn install_in(
     let target = release::target(requested, get)?;
     transaction::validate_directory(bin)?;
     fs::create_dir_all(bin).map_err(|e| format!("Create MCP directory: {e}"))?;
-    let _lock = acquire(bin)?;
+    let _lock = transaction::acquire_for_action(bin, &probe)?;
     let exe = bin.join(EXE);
     let installed = exe.try_exists().map_err(|e| e.to_string())?;
     if installed {

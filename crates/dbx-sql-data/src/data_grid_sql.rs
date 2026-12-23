@@ -2212,7 +2212,7 @@ fn build_data_grid_save_statements(
         }
         statements.push(data_grid_save_statement(
             options.database_type,
-            if options.database_type == Some(DatabaseType::Transwarp) {
+            if matches!(options.database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo)) {
                 format!("INSERT INTO {table} ({columns}) SELECT {values}")
             } else {
                 format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
@@ -2360,7 +2360,7 @@ fn build_data_grid_rollback_statements(
         } else {
             statements.push(data_grid_statement(
                 options.database_type,
-                if options.database_type == Some(DatabaseType::Transwarp) {
+                if matches!(options.database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo)) {
                     format!("INSERT INTO {table} ({columns}) SELECT {values}")
                 } else {
                     format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
@@ -10196,35 +10196,47 @@ mod tests {
 
     #[test]
     fn transwarp_grid_insert_and_restore_use_select_syntax() {
-        let options = DataGridSaveStatementOptions {
-            database_type: Some(DatabaseType::Transwarp),
-            identifier_quote: None,
-            server_version: None,
-            table_meta: DataGridTableMeta {
-                catalog: None,
-                database: None,
-                schema: Some("default".to_string()),
-                table_name: "events".to_string(),
-                primary_keys: vec![],
-                columns: Some(vec![column("id", "int", true, None), column("name", "string", true, None)]),
-            },
-            columns: vec!["id".to_string(), "name".to_string()],
-            source_columns: None,
-            rows: vec![vec![json!(1), json!("before")]],
-            dirty_rows: vec![],
-            deleted_rows: vec![0],
-            new_rows: vec![vec![json!(2), json!("after")]],
-            include_database_name: false,
-        };
-        let result = prepare_data_grid_save(options);
-        assert!(result
-            .statements
-            .iter()
-            .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 2, 'after'")));
-        assert!(result
-            .rollback_statements
-            .iter()
-            .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 1, 'before'")));
+        // Argo shares the Inceptor SQL lineage: INSERT ... VALUES is not accepted,
+        // grid saves and rollback restores must use INSERT ... SELECT.
+        for database_type in [DatabaseType::Transwarp, DatabaseType::Argo] {
+            let options = DataGridSaveStatementOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("default".to_string()),
+                    table_name: "events".to_string(),
+                    primary_keys: vec![],
+                    columns: Some(vec![column("id", "int", true, None), column("name", "string", true, None)]),
+                },
+                columns: vec!["id".to_string(), "name".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(1), json!("before")]],
+                dirty_rows: vec![],
+                deleted_rows: vec![0],
+                new_rows: vec![vec![json!(2), json!("after")]],
+                include_database_name: false,
+            };
+            let result = prepare_data_grid_save(options);
+            assert!(
+                result
+                    .statements
+                    .iter()
+                    .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 2, 'after'")),
+                "{database_type:?}: {:?}",
+                result.statements
+            );
+            assert!(
+                result
+                    .rollback_statements
+                    .iter()
+                    .any(|sql| sql.contains("INSERT INTO `default`.`events` (`id`, `name`) SELECT 1, 'before'")),
+                "{database_type:?}: {:?}",
+                result.rollback_statements
+            );
+        }
     }
 
     #[test]

@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 71);
+        assert_eq!(COMMANDS.len(), 73);
         assert!(handles("list_databases"));
         assert!(handles("list_doris_partitions"));
         assert!(handles("list_table_children"));

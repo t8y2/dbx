@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { sqlServerSecurityCreateObjects, type SqlServerSecurityObject } from "@/lib/sqlserver/sqlServerSecurityCreate";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
@@ -639,6 +640,7 @@ const emit = defineEmits<{
   "open-install-extension": [node: TreeNode];
   "open-extension-details": [node: TreeNode];
   "open-sqlserver-security-details": [node: TreeNode];
+  "open-sqlserver-security-create": [node: TreeNode, object: SqlServerSecurityObject];
   "open-event-trigger-details": [node: TreeNode];
 }>();
 
@@ -9599,11 +9601,21 @@ function treeTableClipboardMenuItems(node: TreeNode): ContextMenuItem[] {
   return state === "paste" ? [pasteItem] : [copyItem, pasteItem];
 }
 
+function appendSqlServerSecurityCreateItems(node: TreeNode, items: ContextMenuItem[]) {
+  const objects = sqlServerSecurityCreateObjects(node);
+  if (!objects.length) return;
+  const create = (object: SqlServerSecurityObject, label: string): ContextMenuItem => ({ label: `${t(`sqlServerSecurity.create.${label}.${object}`)}...`, action: () => emit("open-sqlserver-security-create", node, object), icon: Plus });
+  if (node.type === "sqlserver-security") items.push({ label: t("sqlServerSecurity.create.menu"), icon: Plus, children: objects.map((object) => create(object, "objects")) });
+  else items.push(...objects.map((object) => create(object, "actions")));
+  items.push({ label: "", separator: true });
+}
+
 function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const { node, items } = context;
   appendTableVGroupContainerItems(node, items);
   // 9. Group Labels (group-columns, group-tables, etc.)
   if (isGroupLabel(node)) {
+    appendSqlServerSecurityCreateItems(node, items);
     const objectFilter = objectBrowserFilterForGroupNode(node.type, node.tableName);
     if (objectFilter && hasTreeNodeDatabaseContext(node) && supportsObjectBrowserTreeNode(rawDatabaseType(), node.schema != null ? "schema" : "database")) {
       items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: () => openObjectBrowser(false, false, false, objectFilter), icon: TableProperties });

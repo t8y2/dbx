@@ -393,7 +393,7 @@ onMounted(() => {
         </SqlServerFormRow>
         <div v-if="keptStepSettings.length" class="space-y-2" data-kept-settings>
           <p class="text-xs text-muted-foreground">{{ t("sqlServerAgent.edit.stepKept") }}</p>
-          <SqlServerPropertyList :items="keptStepSettings" />
+          <SqlServerPropertyList :items="keptStepSettings" plain />
         </div>
       </div>
     </template>

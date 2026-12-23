@@ -2455,11 +2455,7 @@ async fn handle_metadata_changed(app: &AppHandle, body: &str, stream: &mut tokio
     };
     let _ = app.emit(
         "mcp-metadata-changed",
-        &McpMetadataChangedEvent {
-            connection_id: req.connection_id,
-            database: req.database,
-            sql: req.sql,
-        },
+        &McpMetadataChangedEvent { connection_id: req.connection_id, database: req.database, sql: req.sql },
     );
     respond(stream, "200 OK", "ok").await;
 }
@@ -3022,7 +3018,12 @@ async fn handle_redis_execute_command_data(state: &Arc<AppState>, body: &str, st
     }
 }
 
-async fn handle_execute_query_data(app: &AppHandle, state: &Arc<AppState>, body: &str, stream: &mut tokio::net::TcpStream) {
+async fn handle_execute_query_data(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    body: &str,
+    stream: &mut tokio::net::TcpStream,
+) {
     let req: ExecuteQueryRequest = match serde_json::from_str(body) {
         Ok(r) => r,
         Err(_) => {

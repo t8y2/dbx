@@ -56,7 +56,6 @@ async fn ddl_schema_cache_mcp_query_and_automatic_batch_dispatch() {
     server_task.await.unwrap().unwrap().cancel().await.unwrap();
 }
 
-
 #[tokio::test]
 async fn ddl_notifies_desktop_bridge_but_read_only_sql_does_not() {
     use std::sync::Mutex;
@@ -105,7 +104,9 @@ async fn ddl_notifies_desktop_bridge_but_read_only_sql_does_not() {
                             .lines()
                             .find_map(|line| {
                                 let (name, value) = line.split_once(':')?;
-                                name.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().ok())?
+                                name.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())?
                             })
                             .unwrap_or(0);
                         if request.len() >= head_end + 4 + length {
@@ -119,9 +120,7 @@ async fn ddl_notifies_desktop_bridge_but_read_only_sql_does_not() {
                 if let Ok(payload) = serde_json::from_str(body) {
                     received.lock().unwrap().push(payload);
                 }
-                let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
-                    .await;
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await;
             });
         }
     });
@@ -135,14 +134,9 @@ async fn ddl_notifies_desktop_bridge_but_read_only_sql_does_not() {
     let call = |tool: &'static str, sql: &'static str| {
         let peer = client.peer().clone();
         async move {
-            peer.call_tool(
-                CallToolRequestParams::new(tool).with_arguments(
-                    json!({ "connection_id": "notify-mcp", "database": "main", "sql": sql })
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                ),
-            )
+            peer.call_tool(CallToolRequestParams::new(tool).with_arguments(
+                json!({ "connection_id": "notify-mcp", "database": "main", "sql": sql }).as_object().unwrap().clone(),
+            ))
             .await
             .unwrap()
         }

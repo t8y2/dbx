@@ -2552,6 +2552,8 @@ export default withEnglishFallback({
     idleTimeout: "空闲超时（秒）",
     manualTransactionTimeout: "事务空闲超时（秒）",
     manualTransactionTimeoutHint: "手动事务在此时长内没有执行任何语句时将自动回滚，范围 {min}–{max} 秒。",
+    mysqlConnectionLimit: "最大连接数",
+    mysqlConnectionLimitHint: "0 沿用默认策略。1–100 让所有页签和元数据查询共享连接池，1 为单连接，3 为低并发。重连后生效。共享时临时表和会话变量不跨执行保留，请使用手动事务。事务期间会占用一个连接。",
     idleTimeoutHint: "仅 MySQL 系与 MongoDB 生效：回收连接池内的空闲物理连接，不改变连接状态（仍显示为已连接）。",
     idleDisconnect: "空闲自动断开（秒）",
     idleDisconnectHint: "0 表示不启用。连接在此秒数内无任何查询活动时自动关闭其连接池；与上方「空闲超时」不同，后者只回收连接池内的空闲物理连接。",

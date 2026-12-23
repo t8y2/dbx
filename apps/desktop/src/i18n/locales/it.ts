@@ -1960,6 +1960,8 @@ export default withEnglishFallback({
     idleTimeout: "Timeout Inattività (secondi)",
     manualTransactionTimeout: "Timeout inattività transazione (secondi)",
     manualTransactionTimeoutHint: "Una transazione manuale senza istruzioni eseguite per questo periodo viene annullata automaticamente. Intervallo consentito: {min}–{max} secondi.",
+    mysqlConnectionLimit: "Connessioni massime",
+    mysqlConnectionLimitHint: "0 mantiene il comportamento predefinito. Con 1–100, dopo la riconnessione, le schede e le query sui metadati condividono un pool. Imposta 1 per l’esecuzione in serie. Tabelle temporanee e variabili di sessione non persistono tra le esecuzioni. Ogni transazione manuale riserva una connessione.",
     idleTimeoutHint: "Si applica solo alla famiglia MySQL e a MongoDB: recupera le connessioni fisiche inattive nel pool senza cambiare lo stato della connessione (rimane connessa).",
     idleDisconnect: "Disconnessione automatica in caso di inattività (secondi)",
     idleDisconnectHint: "Il pool di connessioni viene chiuso automaticamente dopo questo numero di secondi senza attività di query; a differenza del «Timeout Inattività» sopra, che recupera solo le connessioni fisiche inattive all'interno del pool.",

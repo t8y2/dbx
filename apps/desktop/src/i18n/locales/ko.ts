@@ -2143,6 +2143,8 @@ export default withEnglishFallback({
     idleTimeout: "유휴 제한 시간 (초)",
     manualTransactionTimeout: "트랜잭션 유휴 제한 시간 (초)",
     manualTransactionTimeoutHint: "수동 트랜잭션에서 이 시간 동안 문이 실행되지 않으면 자동으로 롤백됩니다. 허용 범위: {min}~{max}초.",
+    mysqlConnectionLimit: "최대 연결 수",
+    mysqlConnectionLimitHint: "0은 기본 동작을 유지합니다. 1~100으로 설정하면 다시 연결한 후 탭과 메타데이터 쿼리가 연결 풀을 공유합니다. 1은 순차 실행입니다. 임시 테이블과 세션 변수는 다음 실행까지 유지되지 않습니다. 수동 트랜잭션은 연결 하나를 점유합니다.",
     idleTimeoutHint: "MySQL 계열과 MongoDB에만 적용됩니다: 풀 내 유휴 물리 연결을 회수할 뿐 연결 상태는 바뀌지 않습니다(계속 「연결됨」으로 표시).",
     idleDisconnect: "유휴 시 자동 연결 해제 (초)",
     idleDisconnectHint: "이 초 수 동안 쿼리 활동이 없으면 연결 풀을 자동으로 닫습니다. 위의 「유휴 제한 시간」과 달리 후자는 연결 풀 내의 유휴 물리 연결만 회수합니다.",

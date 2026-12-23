@@ -2176,9 +2176,8 @@ fn apply_mysql_client_session_context<'a>(
     database: &'a str,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
-        if pool.is_stateless_http_tunnel() {
-            // COM_INIT_DB updates the bridge's per-client request database;
-            // there is no physical MySQL session to pin or restore here.
+        if pool.shared_across_tabs() || pool.is_stateless_http_tunnel() {
+            // A shared checkout or stateless tunnel has no tab-specific current database.
             if !database.is_empty() {
                 db::mysql::select_session_database(conn, database).await?;
             }
@@ -2318,6 +2317,9 @@ async fn do_execute_typed(
             return Err("DuckDB worker support is not compiled in this build".into());
         }
         PoolKind::Mysql(p, mode) => {
+            if p.shared_across_tabs() && crate::query_execution_sql::mysql_statement_opens_explicit_transaction(sql) {
+                return Err("Use a manual transaction when the MySQL connection limit is enabled. A standalone BEGIN cannot span shared checkouts.".into());
+            }
             let p = p.clone();
             let bare = *mode == crate::connection::MysqlMode::Bare;
             let max_rows = options.max_rows;
@@ -2332,7 +2334,9 @@ async fn do_execute_typed(
             {
                 Ok(conn) => conn,
                 Err(err) if err == QUERY_CANCELED => {
-                    state.remove_pool_by_key(pool_key).await;
+                    if !p.shared_across_tabs() {
+                        state.remove_pool_by_key(pool_key).await;
+                    }
                     return Err(err.into());
                 }
                 Err(err) => return Err(err.into()),
@@ -5738,6 +5742,12 @@ async fn execute_multi_mysql(
     options: QueryExecutionOptions,
     progress: Option<&ExecuteMultiProgressCallback>,
 ) -> Result<Vec<ExecuteMultiResult>, String> {
+    if pool.shared_across_tabs()
+        && statements.len() == 1
+        && crate::query_execution_sql::mysql_statement_opens_explicit_transaction(&statements[0])
+    {
+        return Err("Use a manual transaction when the MySQL connection limit is enabled. A standalone BEGIN cannot span shared checkouts.".into());
+    }
     let trace_id = options.execution_id.as_deref().unwrap_or("none");
     let total_started_at = std::time::Instant::now();
     let (statement_read_secs, statement_write_secs) = {
@@ -5770,7 +5780,7 @@ async fn execute_multi_mysql(
         Ok(conn) => conn,
         Err(err) => {
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
-                || err == QUERY_CANCELED
+                || (err == QUERY_CANCELED && !pool.shared_across_tabs())
             {
                 state.remove_pool_by_key(pool_key).await;
             }
@@ -7107,6 +7117,9 @@ async fn exec_tx_mysql_inner(
 ) -> Result<db::QueryResult, String> {
     let mut conn = db::mysql::get_conn_with_health_check_with_timeout(&pool, budget.checkout_timeout).await?;
     apply_oceanbase_mysql_session_timeout(state, pool_key, &mut conn, budget.query_timeout).await?;
+    if pool.shared_across_tabs() && !database.is_empty() {
+        db::mysql::select_session_database(&mut conn, database).await?;
+    }
     db::mysql::apply_catalog_database_context(&mut conn, catalog_dialect, catalog, database).await?;
     mysql_query_drop_with_timeout(
         &mut conn,
@@ -7761,6 +7774,9 @@ async fn begin_transaction_session(
         }
         TxnPoolHandle::Mysql(mysql_pool) => {
             let mut conn = mysql_pool.get_conn().await.map_err(|e| format!("Failed to get MySQL connection: {e}"))?;
+            if mysql_pool.shared_across_tabs() && !database.is_empty() {
+                db::mysql::select_session_database(&mut conn, database).await?;
+            }
             db::mysql::apply_catalog_database_context(&mut conn, mysql_catalog_dialect, catalog, database).await?;
             if let Some(isolation_sql) = mysql_transaction_isolation_sql(consistent_snapshot, mysql_catalog_dialect) {
                 conn.query_drop(isolation_sql).await.map_err(|e| format!("SET TRANSACTION failed: {e}"))?;
@@ -10834,6 +10850,7 @@ for line in sys.stdin:
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 30,
             ssl: false,
@@ -14430,6 +14447,7 @@ done
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,

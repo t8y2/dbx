@@ -9,8 +9,8 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 use sqlparser::dialect::{
-    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
-    SQLiteDialect, SparkSqlDialect,
+    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect,
+    PostgreSqlDialect, SQLiteDialect, SparkSqlDialect,
 };
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
@@ -256,6 +256,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
         "clickhouse" => Parser::parse_sql(&ClickHouseDialect {}, &parser_sql),
         "duckdb" => Parser::parse_sql(&DuckDbDialect {}, &parser_sql),
         "spark" => parse_spark_sql(&parser_sql),
+        "hive" => Parser::parse_sql(&HiveDialect {}, &parser_sql),
         _ => Parser::parse_sql(&GenericDialect {}, &parser_sql),
     };
     let statements = match parsed_statements {
@@ -1563,6 +1564,10 @@ pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
         "clickhouse" => NormalizedDialect::scoped("clickhouse"),
         "duckdb" => NormalizedDialect::scoped("duckdb"),
         "spark" | "sparksql" => NormalizedDialect::scoped("spark"),
+        // Hive-family engines (Hive, Transwarp Inceptor, ArgoDB) need the Hive grammar for
+        // `COMMENT ... PARTITIONED BY` DDL and `INSERT ... PARTITION (...) (columns)`.
+        // Qualifiers stay opaque, as with the generic dialect they used before.
+        "hive" => NormalizedDialect::opaque("hive"),
         _ => NormalizedDialect::opaque("generic"),
     }
 }

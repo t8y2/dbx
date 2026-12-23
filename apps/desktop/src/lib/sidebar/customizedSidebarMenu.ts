@@ -24,7 +24,7 @@ export function buildCustomizedSidebarMenu(items: ContextMenuItem[], type: Sideb
       // Filter before the legacy renderer folds commands into submenu leaves.
       const hidden = new Set(profile.hidden);
       let placed = hidden.size ? render(available.filter((item) => !hidden.has(classify(item).action ?? ""))) : original;
-      for (const [domain, order] of Object.entries(profile.order)) {
+      for (const order of Object.values(profile.order)) {
         if (!order?.length) continue;
         const rank = new Map(order.map((id, index) => [id, index]));
         const reorder = (entries: ContextMenuItem[]) => {
@@ -34,9 +34,8 @@ export function buildCustomizedSidebarMenu(items: ContextMenuItem[], type: Sideb
           return slots.map((slot) => (slot.rank === undefined ? slot.item : ordered[index++]!.item));
         };
         placed = reorder(placed);
-        if (domain === "organize") {
-          placed = placed.map((item) => (item.sidebarActionId === "group.organize" && item.menuOrigin !== "plugin" && item.children ? { ...item, children: reorder(item.children) } : item));
-        }
+        // One preference can span several legacy groups. Keep each command in its original group.
+        placed = placed.map((item) => (item.sidebarActionId?.startsWith("group.") && item.menuOrigin !== "plugin" && item.children ? { ...item, children: reorder(item.children) } : item));
       }
       return placed;
     }

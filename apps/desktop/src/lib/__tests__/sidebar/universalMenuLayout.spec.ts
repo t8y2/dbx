@@ -7,6 +7,30 @@ import { buildCustomizedSidebarMenu } from "@/lib/sidebar/customizedSidebarMenu"
 
 const t = (key: string) => key;
 describe("universal navigation layout", () => {
+  it("applies one saved order separately within imported structure and copy groups", () => {
+    const command = (id: string) => ({ sidebarActionId: id, label: id, action: vi.fn() });
+    const query = command("contextMenu.newQuery");
+    const edit = command("contextMenu.editObject");
+    const source = command("contextMenu.viewSource");
+    const rename = command("contextMenu.renameObject");
+    const copyName = command("contextMenu.copyName");
+    const copyTable = command("contextMenu.copyTable");
+    const plugin = { label: "Plugin", menuOrigin: "plugin" as const, children: [edit, rename] };
+    const items = [query, edit, source, rename, copyName, copyTable, plugin];
+    const legacy = { table: { pinned: ["contextMenu.newQuery"], order: ["group.copy", "group.structure"], hidden: [] } };
+    const order = { edit: ["copyObject", "rename", "copyInfo", "edit"] };
+    const result = buildCustomizedSidebarMenu(items, "table", t, { legacy, order, hidden: [] });
+    expect(result[0]).toBe(query);
+    const groups = result.filter((item) => item.sidebarActionId?.startsWith("group."));
+    expect(groups.map((item) => item.sidebarActionId)).toEqual(["group.copy", "group.structure"]);
+    expect(groups[0]?.children).toEqual([copyTable, copyName]);
+    expect(groups[1]?.children).toEqual([rename, source, edit]);
+    expect(result.find((item) => item.menuOrigin === "plugin")?.children).toEqual([edit, rename]);
+    const filtered = buildCustomizedSidebarMenu(items, "table", t, { legacy, order, hidden: ["edit", "copyInfo"] });
+    expect(filtered.find((item) => item.sidebarActionId === "group.copy")?.children).toEqual([copyTable]);
+    expect(filtered.find((item) => item.sidebarActionId === "group.structure")?.children).toEqual([source, rename]);
+  });
+
   it("allows ordering and hiding aliases independently of the default database and schema", () => {
     const alias = { sidebarActionId: "contextMenu.setSidebarAlias", label: "Alias", action: vi.fn() };
     const setDefault = { sidebarActionId: "contextMenu.setDefaultSchema", label: "Default", action: vi.fn() };

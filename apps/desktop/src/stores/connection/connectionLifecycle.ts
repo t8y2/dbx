@@ -16,8 +16,7 @@ import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } fr
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { cancelObjectDdlLoadsForConnection } from "@/lib/metadata/objectDdlCache";
-import { cancelObjectMetadataLoadsForConnection } from "@/lib/metadata/objectMetadataCache";
+import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { clearMetadataRuntimeCacheForConnection } from "@/lib/metadata/metadataRuntimeCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
 import i18n, { currentLocale } from "@/i18n";
@@ -766,8 +765,7 @@ export function createConnectionLifecycle({
     clearConnectionPoolState(connectionId);
     if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
     invalidateCompletionCache(connectionId);
-    cancelObjectDdlLoadsForConnection(connectionId);
-    cancelObjectMetadataLoadsForConnection(connectionId);
+    await invalidateObjectDdlCache({ connectionId });
     await disconnectRequest;
     return true;
   }
@@ -971,8 +969,11 @@ export function createConnectionLifecycle({
       node.children = [];
     }
     clearConnectionRootMetadataLoad(connectionId);
-    cancelObjectDdlLoadsForConnection(connectionId);
-    cancelObjectMetadataLoadsForConnection(connectionId);
+    // A reconnect is a metadata freshness boundary: drop the persisted DDL /
+    // object-metadata snapshots too, otherwise another session's DDL survives
+    // until their 24h TTL. The tree snapshot below is kept only for rendering
+    // names before the remote refresh.
+    await invalidateObjectDdlCache({ connectionId });
     clearMetadataRuntimeCacheForConnection(connectionId);
     // Disconnecting only tears down the live session. Keep the schema snapshot so
     // reconnecting can render databases and table names before the remote refresh.
@@ -1082,8 +1083,7 @@ export function createConnectionLifecycle({
         markConnectionHealthChecked(connectionId);
       } else {
         clearConnectionNodeLoading(connectionId);
-        cancelObjectDdlLoadsForConnection(connectionId);
-        cancelObjectMetadataLoadsForConnection(connectionId);
+        await invalidateObjectDdlCache({ connectionId });
         clearMetadataRuntimeCacheForConnection(connectionId);
         connectedIds.value.delete(connectionId);
         clearEtcdAccessCapabilities(connectionId);

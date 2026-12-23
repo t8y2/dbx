@@ -203,6 +203,17 @@ class BlobBoundExecutorTest {
         assertEquals(1, jdbc.rollbacks); assertEquals(2, jdbc.closedStatements);
     }
 
+    @Test void repeatedSqlStillValidatesEachRowAndRescansChangedSql() {
+        String insert = "INSERT INTO t (b) VALUES (?)";
+        BlobBoundStatement single = new BlobBoundStatement(PREVIEW, insert, List.of("01"));
+        List<String> previews = List.of(PREVIEW, PREVIEW, PREVIEW);
+        BlobBoundStatement.validate(previews, List.of(bound(), bound(), single));
+        assertThrows(IllegalArgumentException.class, () -> BlobBoundStatement.validate(
+            previews, List.of(bound(), bound(), new BlobBoundStatement(PREVIEW, insert, List.of("01", "02")))));
+        assertThrows(IllegalArgumentException.class, () -> BlobBoundStatement.validate(
+            List.of(PREVIEW, "edited", PREVIEW), List.of(bound(), bound(), single)));
+    }
+
     @Test void invalidLaterParameterCountFailsBeforeAnyWriteAndIgnoresQuotedMarkers() {
         Fake jdbc=new Fake();
         assertThrows(IllegalArgumentException.class,()->run(jdbc,Arrays.asList(bound(),new BlobBoundStatement(PREVIEW,SQL,Arrays.asList("cafe"))),true));

@@ -13,14 +13,7 @@ export interface SqlMetadataRefreshStore {
  * change a schema. Shared by in-app execution and external (MCP) execution so
  * both surfaces invalidate the same cache namespaces and tree state.
  */
-export async function refreshMetadataAfterSqlExecution(
-  store: SqlMetadataRefreshStore,
-  connectionId: string,
-  database: string,
-  sql: string,
-  schema?: string,
-  options?: { refreshTree?: boolean },
-): Promise<void> {
+export async function refreshMetadataAfterSqlExecution(store: SqlMetadataRefreshStore, connectionId: string, database: string, sql: string, schema?: string, options?: { refreshTree?: boolean }): Promise<void> {
   const target = sqlMetadataRefreshTarget(sql, schema);
   if (target.scope === "none") return;
   const refreshTree = options?.refreshTree !== false;

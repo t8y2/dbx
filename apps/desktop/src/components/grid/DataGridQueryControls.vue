@@ -30,6 +30,7 @@ const props = withDefaults(
     columns: readonly string[];
     quickBuilderColumns?: readonly string[];
     commentByColumn?: ReadonlyMap<string, string>;
+    dateTimeColumns?: ReadonlySet<string>;
     conditionColumns: readonly DataGridConditionColumnOption[];
     identifierQuote?: string;
     databaseType?: DatabaseType;
@@ -114,6 +115,7 @@ const quickFilteredColumns = computed(() => {
 const { t } = useI18n();
 const containerRef = ref<HTMLDivElement>();
 const whereEditorRef = ref<InstanceType<typeof DataGridConditionEditor>>();
+const orderByEditorRef = ref<InstanceType<typeof DataGridConditionEditor>>();
 
 function focusWhere(): boolean {
   if (!props.canUseWhereSearch || !whereEditorRef.value) return false;
@@ -121,7 +123,12 @@ function focusWhere(): boolean {
   return true;
 }
 
-defineExpose({ focusWhere });
+function conditionEditorAt(clientX: number, clientY: number) {
+  const target = document.elementFromPoint(clientX, clientY);
+  return [whereEditorRef.value, orderByEditorRef.value].find((editor) => editor?.isColumnDropTarget(target));
+}
+
+defineExpose({ focusWhere, conditionEditorAt });
 const filterBuilderRef = ref<InstanceType<typeof DataGridFilterBuilder>>();
 let pendingQuickFilterFocus = false;
 const whereWidth = ref<number | null>(null);
@@ -263,6 +270,7 @@ onUnmounted(onResizeEnd);
               :apply-only-busy="applyOnlyBusy"
               :columns="[...(quickBuilderColumns ?? columns)]"
               :filtered-columns="quickFilteredColumns"
+              :date-time-columns="dateTimeColumns"
               :comment-by-column="commentByColumn"
               :mode-options="modeOptions"
               :column-search="columnSearch"
@@ -380,6 +388,7 @@ onUnmounted(onResizeEnd);
         <span v-if="sortButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">{{ sortButtonCount }}</span>
       </button>
       <DataGridConditionEditor
+        ref="orderByEditorRef"
         :model-value="orderByInput"
         kind="orderBy"
         :columns="conditionColumns"

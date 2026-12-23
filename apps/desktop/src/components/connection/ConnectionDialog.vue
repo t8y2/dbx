@@ -156,7 +156,7 @@ import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysq
 import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
 import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
-import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
+import { mysqlTlsServerName, savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
 import { copyDialogPasswordFieldValue, preventDialogDocumentSelectAll } from "@/lib/connection/dialogTextSelection";
 import { postgresLegacyTlsEnabled, postgresTlsModeForForm, setPostgresLegacyTlsEnabled } from "@/lib/connection/postgresTlsMode";
 import { buildMqKafkaConnectionExtra, mqKafkaConnectionTarget, resolveMqKafkaConnectionSource, type MqKafkaConnectionSource } from "@/lib/connection/mqKafkaConnection";
@@ -167,7 +167,7 @@ import { loadConnectionPickerFavorites, saveConnectionPickerFavorites, toggleCon
 import { buildRocketMqConfig, hydrateRocketMqConfig, isRocketMqConfigValid, rocketMqConnectionTarget } from "@/lib/connection/rocketmqConfig";
 import { normalizeRabbitmqAddresses, parseRabbitmqAddress } from "@/lib/connection/rabbitmqAddresses";
 import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pluginFieldIsVisible } from "@/lib/plugins/pluginFieldConditions";
-import { detectMqUiAuthKind, isMqAuthKindAllowedForSystem, type MqUiAuthKind } from "@/lib/connection/mqAuth";
+import { buildRabbitMqManagementAuth, detectMqUiAuthKind, isMqAuthKindAllowedForSystem, rabbitMqTestResults, type MqUiAuthKind } from "@/lib/connection/mqAuth";
 import { driverInstallProgressChannel, driverInstallProgressPercent, isDriverInstallProgressForOperation, requestAgentInstallCancellation, resolveAgentInstallOutcome, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
 import { requiresSqlServerLegacyCompatibilityComponent, setSqlServerLegacyCompatibilityConfig, sqlServerUsesLegacyCompatibility, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import {
@@ -303,7 +303,7 @@ type DbCategory = { key: DbCategoryKey; title: string; options: DbOption[] };
 type DbPickerCategoryKey = DbCategoryKey | "favorites";
 type DbPickerCategory = Omit<DbCategory, "key"> & { key: DbPickerCategoryKey };
 type DialogStep = "select" | "config";
-export type ConfigTab = "connection" | "advanced" | "tls" | "transport";
+export type ConfigTab = "connection" | "advanced" | "tls" | "transport" | "parameters";
 type ProductionScope = "connection" | "databases";
 type MqTokenSigningMode = "none" | "hs256" | "rs256";
 type NacosAuthKind = NacosAuthConfig["kind"];
@@ -340,13 +340,11 @@ const IGNITE_CONNECTION_PROFILES: ReadonlyArray<{ value: IgniteConnectionProfile
   { value: "ignite3", title: "Ignite 3.x" },
 ];
 
-// The picker merges the Ignite 2.x/3.x cards into a single "Apache Ignite"
-// entry; the version is picked inside the connection form instead.
-const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite" };
+// These products expose one picker entry and select the profile inside the form.
+const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite", "polardb-postgres": "polardb" };
 const PICKER_SEARCH_ALIASES: Record<string, string[]> = {
   ignite: ["ignite3", "ignite 3"],
-  polardb: ["polar db"],
-  postgres: ["polardb for postgresql", "polardb postgresql", "polardb pg", "polar db"],
+  polardb: ["polar db", "polardb mysql", "polardb for mysql", "polardb for postgresql", "polardb postgresql", "polardb pg"],
 };
 
 type LegacyTransportFields = {
@@ -369,7 +367,7 @@ type LegacyTransportFields = {
 };
 type LegacyConnectionConfig = ConnectionConfig & LegacyTransportFields;
 type ConnectionForm = Omit<ConnectionConfig, "id">;
-type ConnectionTestState = ConnectionTestResult & { ok: boolean; scope?: "connection" | "ssh" };
+type ConnectionTestState = ConnectionTestResult & { ok: boolean; scope?: "connection" | "ssh"; rabbitmqEndpoints?: ReturnType<typeof rabbitMqTestResults> };
 type PluginActionStatus = { ok: boolean; message: string };
 type SaveConnectionOptions = { connectAfterSave?: boolean; closeOnSuccess?: boolean };
 
@@ -494,7 +492,7 @@ let testRunId = 0;
 let unlistenAgentInstallProgress: (() => void) | null = null;
 
 function initialConfigTab(): ConfigTab {
-  return props.initialTab ?? "connection";
+  return props.initialTab === "parameters" ? "connection" : (props.initialTab ?? "connection");
 }
 
 const defaultForm = (): ConnectionForm => ({
@@ -1122,6 +1120,9 @@ const rocketMqFormFields = () => ({
 });
 const mqRabbitmqAddresses = ref("127.0.0.1:5672");
 const mqRabbitmqVirtualHost = ref("/");
+const mqRabbitmqSeparateManagement = ref(false);
+const mqRabbitmqManagementUsername = ref("");
+const mqRabbitmqManagementPassword = ref("");
 const mqKafkaBootstrapServers = ref("127.0.0.1:9092");
 const mqKafkaUseBootstrapForBrokers = ref(false);
 const mqKafkaZooKeeperServers = ref("");
@@ -1531,6 +1532,10 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqRocketmqManagementEnabled.value = rocketmq.managementEnabled;
   mqRabbitmqAddresses.value = mqExtraString(extra, "addresses") || "127.0.0.1:5672";
   mqRabbitmqVirtualHost.value = mqExtraString(extra, "virtualHost") || "/";
+  const managementAuth = systemKind === "rabbitmq" ? config?.managementAuth : undefined;
+  mqRabbitmqSeparateManagement.value = !!managementAuth;
+  mqRabbitmqManagementUsername.value = managementAuth?.username ?? "";
+  mqRabbitmqManagementPassword.value = managementAuth?.password ?? "";
   mqKafkaSecurityProtocol.value = mqExtraString(extra, "securityProtocol") || MQ_KAFKA_SECURITY_PROTOCOL_AUTO;
   mqKafkaSaslMechanism.value = mqExtraString(extra, "saslMechanism") || "PLAIN";
   mqKafkaKerberosPrincipal.value = parseJaasStringProperty(jaasConfig, "principal");
@@ -2357,6 +2362,7 @@ function buildMqAdminConfig(): MqAdminConfig {
       systemKind: "rabbitmq",
       adminUrl: mqAdminUrl.value.trim(),
       auth: buildMqAuth(),
+      managementAuth: buildRabbitMqManagementAuth(mqRabbitmqSeparateManagement.value, mqRabbitmqManagementUsername.value, mqRabbitmqManagementPassword.value, t("connection.mqRabbitmqManagementRequired")),
       tlsSkipVerify: mqTlsSkipVerify.value || undefined,
       extra,
     };
@@ -2790,7 +2796,7 @@ function applySavedDatabaseInfo(config: ConnectionConfig) {
 }
 
 function applySuccessfulConnectionTest(result: ConnectionTestResult, config: ConnectionConfig, sourceName: string) {
-  testResult.value = { ok: true, ...result };
+  testResult.value = { ok: true, ...result, rabbitmqEndpoints: rabbitMqTestResults(config.external_config as MqAdminConfig | undefined) };
   testedConfigFingerprint.value = connectionConfigFingerprint(config, sourceName);
   testedConfigId.value = config.id;
   testedGeneratedName.value = config.name;
@@ -3330,6 +3336,23 @@ function switchOceanbaseMode(mode: "mysql" | "oracle") {
   resetTestState();
 }
 
+function switchPolarDbProfile(profile: "polardb" | "polardb-postgres") {
+  if (selectedType.value === profile) return;
+  const previous = selectedProfile();
+  const next = driverProfiles[profile];
+  // Keep custom endpoints and credentials, but don't pass driver-specific options to the other protocol.
+  applyProfile(profile, true);
+  if (form.value.port === previous.port) form.value.port = next.port;
+  if (form.value.username === previous.user) form.value.username = next.user;
+  form.value.url_params = next.urlParams || "";
+  form.value.connection_string = undefined;
+  form.value.default_schema = undefined;
+  connectionUrlInput.value = "";
+  appliedConnectionUrlInput.value = "";
+  resetTestState();
+  resetVisibleSchemasState();
+}
+
 const gbaseFormProfile = computed(() => gbaseProfileFromConfig(form.value));
 
 function switchGbaseProfile(profile: GbaseProfile) {
@@ -3557,6 +3580,7 @@ watch(
       customDriverName.value = isCustomCompatibleProfile() ? config.driver_label || "" : "";
       dialogStep.value = "config";
       configTab.value = initialConfigTab();
+      parameterEditorOpen.value = isOpen && props.initialTab === "parameters";
       if (connectionUpdate) {
         finishApplyingConnectionUpdate();
         if (connectionUpdate.source !== "plugin") submitUpdateIfAutoConfirmed(connectionUpdate);
@@ -3732,6 +3756,16 @@ function selectDbTypeFromPicker(value: string) {
 }
 
 function onDbTypeChange(val: string) {
+  if (val === "polardb") {
+    // An edition-specific search opens that mode directly. Returning to the same card keeps any edits.
+    const query = dbSearchQuery.value;
+    const profile = /\b(?:pg|postgres(?:ql)?)\b/i.test(query) ? "polardb-postgres" : "polardb";
+    if (isPickerOptionSelected("polardb")) {
+      if (profile === "polardb-postgres" || /\bmysql\b/i.test(query)) switchPolarDbProfile(profile);
+      return;
+    }
+    val = profile;
+  }
   if (!editingId.value && val === selectedType.value) return;
   if (!editingId.value) {
     resetForm({ preservePickerState: true });
@@ -4105,11 +4139,10 @@ function isPickerOptionSelected(optionValue: string): boolean {
 }
 
 const selectedDbOptionIsVisible = computed(() => visibleDbCategories.value.some((category) => category.options.some((option) => isPickerOptionSelected(option.value))));
-const selectedDatabaseTypeLabel = computed(() => (selectedType.value === "polardb" ? (dbOptions.find((option) => option.value === "polardb")?.label ?? selectedProfile().label) : selectedProfile().label));
+const selectedDatabaseTypeLabel = computed(() => (isPickerOptionSelected("polardb") ? driverProfiles.polardb.label : selectedProfile().label));
 const showPolarDbPickerHint = computed(() => {
-  if (selectedType.value === "polardb" && selectedDbOptionIsVisible.value) return true;
-  if (!/\bpolar/i.test(dbSearchQuery.value)) return false;
-  return visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb" || option.value === "postgres"));
+  if (isPickerOptionSelected("polardb") && selectedDbOptionIsVisible.value) return true;
+  return /\bpolar/i.test(dbSearchQuery.value) && visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb"));
 });
 
 function selectDbCategory(category: DbPickerCategoryKey) {
@@ -4306,8 +4339,9 @@ const damengSslProtocol = computed({
     form.value.url_params = applyDamengSslUrlParams(form.value.url_params, true, current.sslFilesPath, current.sslKeystorePassword, value);
   },
 });
+const mysqlServerName = computed(() => mysqlTlsServerName(form.value.url_params));
 const mysqlTlsMode = computed({
-  get: () => mysqlTlsModeFromParams(form.value.url_params, form.value.ssl),
+  get: () => (mysqlServerName.value ? "verify_identity" : mysqlTlsModeFromParams(form.value.url_params, form.value.ssl)),
   set: (value: string) => {
     form.value.ssl = value !== "preferred" && value !== "disabled";
     form.value.url_params = applyMysqlTlsMode(form.value.url_params, value);
@@ -5048,7 +5082,7 @@ async function testConnection() {
       configTab.value = "advanced";
     }
     clearTestedConnectionInfo();
-    testResult.value = { ok: false, message };
+    testResult.value = { ok: false, message, rabbitmqEndpoints: rabbitMqTestResults(config?.external_config as MqAdminConfig | undefined, initialRawMessage) };
     showConnectionError(message);
   } finally {
     if (runId === testRunId) {
@@ -8307,6 +8341,14 @@ function openExternalUrl(url: string) {
                   </div>
                 </div>
 
+                <div v-if="isPickerOptionSelected('polardb')" class="grid grid-cols-4 items-center gap-4">
+                  <Label :class="connectionLabelSmallClass">{{ t("connection.mode") }}</Label>
+                  <div class="col-span-3 flex flex-wrap gap-2" role="group" :aria-label="t('connection.mode')">
+                    <Button size="sm" :variant="selectedType === 'polardb' ? 'default' : 'outline'" :aria-pressed="selectedType === 'polardb'" @click="switchPolarDbProfile('polardb')">MySQL</Button>
+                    <Button size="sm" :variant="selectedType === 'polardb-postgres' ? 'default' : 'outline'" :aria-pressed="selectedType === 'polardb-postgres'" @click="switchPolarDbProfile('polardb-postgres')">PostgreSQL</Button>
+                  </div>
+                </div>
+
                 <div v-if="selectedType === 'gbase'" class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelSmallClass">{{ t("connection.version") }}</Label>
                   <div class="col-span-3 flex gap-2">
@@ -8323,8 +8365,8 @@ function openExternalUrl(url: string) {
 
                 <div class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelClass">{{ t("connection.color") }}</Label>
-                  <div class="col-span-3 flex min-w-0 items-center">
-                    <div class="flex shrink-0 items-center gap-1.5">
+                  <div class="col-span-3 flex min-w-0 flex-wrap items-center gap-y-2">
+                    <div class="flex max-w-full flex-wrap items-center gap-1.5">
                       <button
                         v-for="color in colorOptions"
                         :key="color.value || 'none'"
@@ -8812,8 +8854,22 @@ function openExternalUrl(url: string) {
                           <p class="text-xs text-muted-foreground">
                             {{ t("connection.mqRabbitmqAdminUrlHint") }}
                           </p>
+                          <label class="flex items-center gap-2 pt-1 text-sm">
+                            <input v-model="mqRabbitmqSeparateManagement" type="checkbox" />
+                            {{ t("connection.mqRabbitmqSeparateManagement") }}
+                          </label>
                         </div>
                       </div>
+                      <template v-if="mqRabbitmqSeparateManagement">
+                        <div class="grid grid-cols-4 items-center gap-4">
+                          <Label for="rabbitmq-management-username" :class="connectionLabelClass">{{ t("connection.mqRabbitmqManagementUsername") }}</Label>
+                          <Input id="rabbitmq-management-username" v-model="mqRabbitmqManagementUsername" class="col-span-3" autocomplete="off" />
+                        </div>
+                        <div class="grid grid-cols-4 items-center gap-4">
+                          <Label for="rabbitmq-management-password" :class="connectionLabelClass">{{ t("connection.mqRabbitmqManagementPassword") }}</Label>
+                          <PasswordInput id="rabbitmq-management-password" v-model="mqRabbitmqManagementPassword" class="col-span-3" />
+                        </div>
+                      </template>
                     </template>
                     <template v-else>
                       <div class="grid grid-cols-4 items-center gap-4">
@@ -8822,7 +8878,7 @@ function openExternalUrl(url: string) {
                       </div>
                     </template>
                     <div class="grid grid-cols-4 items-center gap-4">
-                      <Label :class="connectionLabelClass">{{ t("connection.mqAuth") }}</Label>
+                      <Label :class="connectionLabelClass">{{ mqSystemKind === "rabbitmq" && mqRabbitmqSeparateManagement ? "AMQP " : "" }}{{ t("connection.mqAuth") }}</Label>
                       <div class="col-span-3 flex flex-wrap gap-2">
                         <Button size="sm" :variant="mqAuthKind === 'none' ? 'default' : 'outline'" @click="mqAuthKind = 'none'">{{ t("connection.mqAuthNone") }}</Button>
                         <Button v-if="mqSystemKind === 'pulsar'" size="sm" :variant="mqAuthKind === 'token' ? 'default' : 'outline'" @click="mqAuthKind = 'token'">{{ t("connection.mqAuthToken") }}</Button>
@@ -10199,7 +10255,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelClass">{{ t("connection.host") }}</Label>
                       <Input v-model="meilisearchHostInput" class="col-span-3" :placeholder="connectionUrlPlaceholder" @input="resetTestState" />
                     </div>
-                    <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="grid grid-cols-4 items-center gap-4">
+                    <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="connection-host-row grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "elasticsearch" && elasticsearchConnectionMode === "kibana" ? t("connection.elasticsearchKibanaHost") : t("connection.host") }}</Label>
                       <Input v-model="form.host" class="col-span-2" @blur="handleHostBlur" @paste="handleHostPaste" />
                       <Input v-model.number="form.port" type="number" class="col-span-1" @input="markSqlServerPortExplicit" />
@@ -10990,7 +11046,7 @@ function openExternalUrl(url: string) {
 
                   <div class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.mysqlTlsMode") }}</Label>
-                    <Select v-model="mysqlTlsMode">
+                    <Select v-model="mysqlTlsMode" :disabled="!!mysqlServerName">
                       <SelectTrigger class="col-span-3 h-9">
                         <SelectValue />
                       </SelectTrigger>
@@ -11002,6 +11058,7 @@ function openExternalUrl(url: string) {
                         <SelectItem value="verify_identity">{{ t("connection.mysqlTlsModeVerifyIdentity") }}</SelectItem>
                       </SelectContent>
                     </Select>
+                    <p v-if="mysqlServerName" class="col-span-3 col-start-2 break-all font-mono text-xs text-muted-foreground">tlsServerName={{ mysqlServerName }}</p>
                   </div>
 
                   <div class="grid grid-cols-4 items-start gap-4">
@@ -12077,7 +12134,10 @@ function openExternalUrl(url: string) {
               </span>
             </template>
             <template v-else-if="testResult">
-              <span class="block min-w-0 flex-1 basis-0 truncate text-xs" :class="testResult.ok ? 'text-green-600' : 'text-red-600'" :title="testResultMessage" role="status" aria-live="polite">
+              <div v-if="testResult.rabbitmqEndpoints" class="grid min-w-0 text-xs" role="status" aria-live="polite" :title="testResultMessage">
+                <span v-for="endpoint in testResult.rabbitmqEndpoints" :key="endpoint.name" class="truncate" :class="endpoint.ok ? 'text-green-600' : 'text-red-600'"> {{ endpoint.name }} · {{ t(endpoint.ok ? "connection.testSuccess" : "connection.connectFailedTitle") }} </span>
+              </div>
+              <span v-else class="block min-w-0 flex-1 basis-0 truncate text-xs" :class="testResult.ok ? 'text-green-600' : 'text-red-600'" :title="testResultMessage" role="status" aria-live="polite">
                 {{ testResultMessage }}
               </span>
               <Button v-if="!testResult.ok" variant="ghost" size="icon-xs" class="h-5 w-5 shrink-0" :title="testResultCopied ? t('grid.copied') : t('connection.copyTestResult')" :aria-label="testResultCopied ? t('grid.copied') : t('connection.copyTestResult')" @click="copyTestResult">
@@ -12164,7 +12224,17 @@ function openExternalUrl(url: string) {
     </DialogContent>
   </Dialog>
 
-  <ConnectionParametersDialog v-if="open" v-model:open="parameterEditorOpen" :model-value="form.url_params" :context="form" :definitions="parameterDriverDefinitions" :loading="parameterMetadataLoading" :metadata-error="parameterMetadataError" @apply="applyConnectionParameters" />
+  <ConnectionParametersDialog
+    v-if="open"
+    v-model:open="parameterEditorOpen"
+    :initial-parameter="initialTab === 'parameters' ? 'charset' : undefined"
+    :model-value="form.url_params"
+    :context="form"
+    :definitions="parameterDriverDefinitions"
+    :loading="parameterMetadataLoading"
+    :metadata-error="parameterMetadataError"
+    @apply="applyConnectionParameters"
+  />
 
   <DangerConfirmDialog
     v-if="open && showConnectionUrlCopyConfirm"
@@ -12607,6 +12677,11 @@ html.dbx-legacy-webview.dark .connection-transport-layer-option--selected:hover 
 
 .connection-dialog-content--config .grid.grid-cols-4 {
   grid-template-columns: minmax(5.5rem, 0.7fr) repeat(3, minmax(0, 1fr));
+}
+
+/* Keep all five port digits visible alongside the number input controls. */
+.connection-dialog-content--config .grid.grid-cols-4.connection-host-row {
+  grid-template-columns: minmax(5.5rem, 0.7fr) repeat(2, minmax(0, 1fr)) minmax(5.5rem, 1fr);
 }
 
 /* Group padding reduces the label space; keep short labels on one line. */

@@ -2,6 +2,13 @@ import type { ConnectionConfig, DatabaseType } from "@/types/database";
 
 const unsupportedBareMysqlTlsProfiles = new Set(["selectdb", "oceanbase"]);
 
+export function mysqlTlsServerName(params: string | undefined): string {
+  for (const [key, value] of new URLSearchParams(params?.trim())) {
+    if (key.toLowerCase() === "tlsservername") return value.trim();
+  }
+  return "";
+}
+
 export function supportsMysqlTlsOptions(dbType: DatabaseType, selectedType: string): boolean {
   return dbType === "doris" || dbType === "starrocks" || (dbType === "mysql" && !unsupportedBareMysqlTlsProfiles.has(selectedType));
 }

@@ -107,6 +107,7 @@ import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
 import SqlServerSecurityCreateDialog from "@/components/sqlserver/SqlServerSecurityCreateDialog.vue";
+import SqlServerSecurityDropDialog from "@/components/sqlserver/SqlServerSecurityDropDialog.vue";
 import SqlServerSecurityPropertiesDialog from "@/components/sqlserver/SqlServerSecurityPropertiesDialog.vue";
 import { sqlServerSecurityFolderFor, type SqlServerSecurityObject } from "@/lib/sqlserver/sqlServerSecurityCreate";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
@@ -212,8 +213,10 @@ const sidebarInstallExtensionTarget = ref<TreeNode | null>(null);
 const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensionDialog> | null>(null);
 const sidebarExtensionDetailsTarget = ref<TreeNode | null>(null);
 const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetailsDialog> | null>(null);
-const sidebarSqlServerSecurityTarget = ref<TreeNode | null>(null);
+const sidebarSqlServerSecurityTarget = ref<{ node: TreeNode; connection: ConnectionConfig } | null>(null);
 const sidebarSqlServerSecurityDialogRef = ref<InstanceType<typeof SqlServerSecurityPropertiesDialog> | null>(null);
+const sidebarSqlServerSecurityDrop = ref<{ node: TreeNode; connection: ConnectionConfig } | null>(null);
+const sidebarSqlServerSecurityDropRef = ref<InstanceType<typeof SqlServerSecurityDropDialog> | null>(null);
 const sidebarSqlServerSecurityCreate = ref<{ node: TreeNode; object: SqlServerSecurityObject; connection: ConnectionConfig } | null>(null);
 const sidebarSqlServerSecurityCreateRef = ref<InstanceType<typeof SqlServerSecurityCreateDialog> | null>(null);
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
@@ -2670,15 +2673,50 @@ async function openSidebarExtensionDetails(node: TreeNode) {
 }
 
 async function openSidebarSqlServerSecurityDetails(node: TreeNode) {
-  sidebarSqlServerSecurityTarget.value = createSidebarActionTarget(node);
+  const connection = node.connectionId ? store.getConfig(node.connectionId) : undefined;
+  if (!connection) return;
+  sidebarSqlServerSecurityTarget.value = { node: createSidebarActionTarget(node), connection };
   await nextTick();
   void sidebarSqlServerSecurityDialogRef.value?.show();
 }
 
 function openSqlServerSecurityPropertiesScript(sql: string, title: string) {
   const target = sidebarSqlServerSecurityTarget.value;
-  if (!target?.connectionId) return;
-  queryStore.createTab(target.connectionId, target.database ?? "master", title, "query", undefined, sql, undefined, { forceNew: true });
+  if (!target) return;
+  queryStore.createTab(target.connection.id, target.node.database ?? "master", title, "query", undefined, sql, undefined, { forceNew: true });
+}
+
+/** Folders that were never opened load fresh rows anyway. */
+async function refreshSqlServerSecurityFolders(ids: string[]) {
+  for (const id of new Set(ids)) {
+    const folder = findNodePathById(store.treeNodes, id)?.slice(-1)[0];
+    if (!folder || !(folder.isExpanded || folder.children?.length)) continue;
+    try {
+      await store.refreshTreeNode(folder);
+    } catch (error: any) {
+      toast(error?.message || String(error), 5000);
+    }
+  }
+}
+
+/** Without a name only a part of the changes was applied, which the dialog explains. */
+async function handleSqlServerSecuritySaved(name: string, folders: string[]) {
+  if (name) toast(t("sqlServerSecurity.edit.saved", { name }), 3000);
+  await refreshSqlServerSecurityFolders(folders);
+}
+
+async function openSidebarSqlServerSecurityDrop(node: TreeNode) {
+  const connection = node.connectionId ? store.getConfig(node.connectionId) : undefined;
+  if (!connection) return;
+  sidebarSqlServerSecurityDrop.value = { node: createSidebarActionTarget(node), connection };
+  await nextTick();
+  void sidebarSqlServerSecurityDropRef.value?.show();
+}
+
+async function handleSqlServerSecurityDropped(name: string) {
+  const node = sidebarSqlServerSecurityDrop.value?.node;
+  toast(t("sqlServerSecurity.drop.dropped", { name }), 3000);
+  if (node) await refreshSqlServerSecurityFolders([node.id.slice(0, node.id.lastIndexOf(":item:"))]);
 }
 
 async function openSidebarSqlServerSecurityCreate(node: TreeNode, object: SqlServerSecurityObject) {
@@ -3580,6 +3618,7 @@ defineExpose({
       @open-extension-details="openSidebarExtensionDetails"
       @open-sqlserver-security-details="openSidebarSqlServerSecurityDetails"
       @open-sqlserver-security-create="openSidebarSqlServerSecurityCreate"
+      @open-sqlserver-security-drop="openSidebarSqlServerSecurityDrop"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
@@ -3969,7 +4008,15 @@ defineExpose({
     <SidebarTreeItemDialogs v-if="sidebarTreeItemDialogController" :key="sidebarTreeItemDialogController.node?.id" :controller="sidebarTreeItemDialogController" @closed="sidebarTreeItemDialogController = null" />
     <SidebarTableVGroupDialog @created="focusCreatedTableVGroup" />
     <InstallExtensionDialog v-if="sidebarInstallExtensionTarget" ref="sidebarInstallExtensionDialogRef" :node="sidebarInstallExtensionTarget" @close="refreshSidebarActionTarget" @changed="refreshSidebarActionTarget" />
-    <SqlServerSecurityPropertiesDialog v-if="sidebarSqlServerSecurityTarget" ref="sidebarSqlServerSecurityDialogRef" :node="sidebarSqlServerSecurityTarget" @script="openSqlServerSecurityPropertiesScript" />
+    <SqlServerSecurityPropertiesDialog
+      v-if="sidebarSqlServerSecurityTarget"
+      ref="sidebarSqlServerSecurityDialogRef"
+      :node="sidebarSqlServerSecurityTarget.node"
+      :connection="sidebarSqlServerSecurityTarget.connection"
+      @script="openSqlServerSecurityPropertiesScript"
+      @saved="handleSqlServerSecuritySaved"
+    />
+    <SqlServerSecurityDropDialog v-if="sidebarSqlServerSecurityDrop" ref="sidebarSqlServerSecurityDropRef" :node="sidebarSqlServerSecurityDrop.node" :connection="sidebarSqlServerSecurityDrop.connection" @dropped="handleSqlServerSecurityDropped" />
     <SqlServerSecurityCreateDialog
       v-if="sidebarSqlServerSecurityCreate"
       ref="sidebarSqlServerSecurityCreateRef"

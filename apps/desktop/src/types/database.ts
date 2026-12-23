@@ -2481,6 +2481,7 @@ export interface TreeNode {
   linkedCatalog?: string;
   linkedSchema?: string;
   sqlServerSecurityKind?: import("./sqlServerSecurity").SqlServerSecurityKind;
+  sqlServerSecurityBuiltIn?: boolean;
   mqTenant?: string;
   mqInitialTab?: "topics";
   nacosNamespace?: string;

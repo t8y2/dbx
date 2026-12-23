@@ -8,6 +8,7 @@ export interface SqlServerSecurityCandidates {
   languages: string[];
   logins: string[];
   windowsLogins: string[];
+  sqlLogins: string[];
   serverRoles: string[];
   users: string[];
   databaseRoles: string[];
@@ -36,6 +37,7 @@ export function emptySqlServerSecurityCandidates(): SqlServerSecurityCandidates 
     languages: [],
     logins: [],
     windowsLogins: [],
+    sqlLogins: [],
     serverRoles: [],
     users: [],
     databaseRoles: [],
@@ -106,6 +108,7 @@ export async function loadSqlServerSecurityCandidates(connectionId: string, obje
   result.languages = firstColumn(languages);
   result.logins = names(usableLogins);
   result.windowsLogins = names(usableLogins.filter((item) => item.type_desc?.startsWith("WINDOWS")));
+  result.sqlLogins = names(usableLogins.filter((item) => item.type_desc === "SQL_LOGIN"));
   result.serverRoles = names(serverRoles).filter((name) => name !== "public");
   result.users = names(users).filter((name) => !SYSTEM_USERS.has(name));
   result.databaseRoles = names(databaseRoles).filter((name) => name !== "public");

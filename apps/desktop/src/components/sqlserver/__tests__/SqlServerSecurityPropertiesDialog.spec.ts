@@ -35,7 +35,7 @@ async function open(node: Partial<TreeNode>) {
   document.body.append(root);
   const dialog = ref();
   const target = { id: "n", type: "sqlserver-security-item", connectionId: "c", label: "x", ...node } as TreeNode;
-  app = createApp({ render: () => h(SqlServerSecurityPropertiesDialog, { ref: dialog, node: target, onScript }) });
+  app = createApp({ render: () => h(SqlServerSecurityPropertiesDialog, { ref: dialog, node: target, connection: { id: "c", name: "local" } as never, onScript }) });
   app.mount(root);
   await dialog.value.show();
   await flush();

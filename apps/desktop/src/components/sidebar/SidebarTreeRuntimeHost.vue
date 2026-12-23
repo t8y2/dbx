@@ -641,6 +641,7 @@ const emit = defineEmits<{
   "open-extension-details": [node: TreeNode];
   "open-sqlserver-security-details": [node: TreeNode];
   "open-sqlserver-security-create": [node: TreeNode, object: SqlServerSecurityObject];
+  "open-sqlserver-security-drop": [node: TreeNode];
   "open-event-trigger-details": [node: TreeNode];
 }>();
 
@@ -9031,6 +9032,10 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("sqlServerSecurity.viewProperties"), action: () => emit("open-sqlserver-security-details", node), icon: Info });
     items.push({ label: "", separator: true });
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    if (!node.sqlServerSecurityBuiltIn) {
+      items.push({ label: "", separator: true });
+      items.push({ label: `${t("common.delete")}...`, action: () => emit("open-sqlserver-security-drop", node), icon: Trash2, variant: "destructive" as const });
+    }
     return true;
   }
   if (node.type === "event-trigger") {

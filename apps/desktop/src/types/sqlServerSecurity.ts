@@ -9,6 +9,8 @@ export interface SqlServerSecurityItem {
   /** Credential identity or schema owner. */
   detail?: string | null;
   disabled: boolean;
+  /** Ships with the server or database and cannot be dropped. */
+  built_in?: boolean;
 }
 
 export interface SqlServerSecurityListing {
@@ -17,6 +19,9 @@ export interface SqlServerSecurityListing {
   /** The login may only see part of the list. */
   limited: boolean;
 }
+
+/** What the current login may change. */
+export type SqlServerSecurityEdit = "password" | "default_database" | "default_language" | "default_schema" | "disabled" | "connect" | "login" | "owner" | "members" | "member_of" | "owned_schemas" | "mappings" | "permissions";
 
 export interface SqlServerSecurityDetail {
   kind: SqlServerSecurityKind;
@@ -27,8 +32,14 @@ export interface SqlServerSecurityDetail {
   member_of?: string[] | null;
   /** Present for database principals only. */
   owned_schemas?: string[] | null;
+  /** Empty for built-in objects. */
+  editable?: SqlServerSecurityEdit[];
+  /** The principal is the one this connection runs as. */
+  current?: boolean;
   ddl: string;
 }
+
+export type SqlServerPermissionState = "grant" | "grant_with_grant_option" | "deny" | "revoke";
 
 export interface SqlServerPermission {
   permission: string;
@@ -36,7 +47,7 @@ export interface SqlServerPermission {
   column?: string | null;
   grantor?: string | null;
   /** "revoke" excludes one column from a permission granted on its table. */
-  state: "grant" | "grant_with_grant_option" | "deny" | "revoke";
+  state: SqlServerPermissionState;
 }
 
 export interface SqlServerSecurable {
@@ -47,6 +58,8 @@ export interface SqlServerSecurable {
   /** Missing when the login may not see the object. */
   name?: string | null;
   type_desc?: string | null;
+  /** How GRANT names it, such as `OBJECT::[dbo].[t]`. Empty for the database, missing when it cannot be named. */
+  target?: string | null;
   permissions: SqlServerPermission[];
 }
 
@@ -65,6 +78,9 @@ export interface SqlServerLoginMapping {
   user?: string | null;
   default_schema?: string | null;
   roles: string[];
+  /** The current login may create, change and drop the user. */
+  user_editable?: boolean;
+  roles_editable?: boolean;
   error?: string | null;
 }
 

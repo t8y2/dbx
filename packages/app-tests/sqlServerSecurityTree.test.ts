@@ -176,3 +176,19 @@ test("every locale names the whole security area", async () => {
   const expected = keys(messages[1]);
   messages.forEach((message, index) => assert.deepEqual(keys(message), expected, locales[index]));
 });
+
+test("built-in objects are marked, so that the menu offers no delete for them", async () => {
+  const logins = listing("sa", "alice");
+  Object.assign(logins.items[0]!, { built_in: true });
+  listings = { logins };
+  const store = setup();
+  await store.loadDatabases(ID);
+  await store.loadTreeNodeChildren(find(store.treeNodes, `${SERVER}:logins`)!);
+  assert.deepEqual(
+    find(store.treeNodes, `${SERVER}:logins`)!.children!.map((node) => [node.label, !!node.sqlServerSecurityBuiltIn]),
+    [
+      ["sa", true],
+      ["alice", false],
+    ],
+  );
+});

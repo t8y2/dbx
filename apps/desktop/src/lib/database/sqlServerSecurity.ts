@@ -86,6 +86,7 @@ export function buildSqlServerSecurityItems(group: TreeNode, listing: SqlServerS
       label: item.name,
       type: "sqlserver-security-item" as const,
       comment: itemComment(item),
+      ...(item.built_in ? { sqlServerSecurityBuiltIn: true } : {}),
     })),
   ];
 }

@@ -116,8 +116,15 @@ function isCloudDatabase(platform: SqlServerPlatform): boolean {
 }
 
 /** Before 2012 there is no ALTER ROLE ... ADD MEMBER, no THROW and no user-defined server role. */
-function isBeforeSqlServer2012(platform: SqlServerPlatform): boolean {
+export function isBeforeSqlServer2012(platform: SqlServerPlatform): boolean {
   return platform.majorVersion !== null && platform.majorVersion < 11;
+}
+
+export function sqlServerRoleMemberStatement(scope: "server" | "database", action: "add" | "drop", role: string, member: string, legacy: boolean): string {
+  if (!legacy) return `ALTER ${scope === "server" ? "SERVER ROLE" : "ROLE"} ${quoteSqlServerIdentifier(role)} ${action.toUpperCase()} MEMBER ${quoteSqlServerIdentifier(member)};`;
+  // The two procedures take their arguments in opposite order.
+  const [procedure, names] = scope === "server" ? ["srvrolemember", [member, role]] : ["rolemember", [role, member]];
+  return `EXEC sys.sp_${action}${procedure} ${names.map(sqlServerStringLiteral).join(", ")};`;
 }
 
 /** Objects offered on a security folder. A folder already reported as unsupported offers nothing. */
@@ -135,7 +142,7 @@ export function sqlServerSecurityFolderFor(node: TreeNode, object: SqlServerSecu
 }
 
 /** SSMS dependency chain: expiration needs the policy, and a forced change needs both. */
-export function applySqlServerPasswordPolicy(form: SqlServerSecurityCreateForm): void {
+export function applySqlServerPasswordPolicy(form: Pick<SqlServerSecurityCreateForm, "enforcePolicy" | "enforceExpiration" | "mustChange">): void {
   if (!form.enforcePolicy) form.enforceExpiration = false;
   if (!form.enforceExpiration) form.mustChange = false;
 }
@@ -166,8 +173,8 @@ export function buildSqlServerSecurityScript(object: SqlServerSecurityObject, fo
   const name = form.name.trim();
   const quoted = quoteSqlServerIdentifier(name);
   const secret = () => sqlServerSecretLiteral(form.password, maskSecrets);
-  const addServerRole = (role: string, member: string) => (legacy ? `EXEC sys.sp_addsrvrolemember ${sqlServerStringLiteral(member)}, ${sqlServerStringLiteral(role)};` : `ALTER SERVER ROLE ${quoteSqlServerIdentifier(role)} ADD MEMBER ${quoteSqlServerIdentifier(member)};`);
-  const addRole = (role: string, member: string) => (legacy ? `EXEC sys.sp_addrolemember ${sqlServerStringLiteral(role)}, ${sqlServerStringLiteral(member)};` : `ALTER ROLE ${quoteSqlServerIdentifier(role)} ADD MEMBER ${quoteSqlServerIdentifier(member)};`);
+  const addServerRole = (role: string, member: string) => sqlServerRoleMemberStatement("server", "add", role, member, legacy);
+  const addRole = (role: string, member: string) => sqlServerRoleMemberStatement("database", "add", role, member, legacy);
   const authorization = form.owner ? ` AUTHORIZATION ${quoteSqlServerIdentifier(form.owner)}` : "";
   const ownSchemas = () => form.ownedSchemas.map((schema) => `ALTER AUTHORIZATION ON SCHEMA::${quoteSqlServerIdentifier(schema)} TO ${quoted};`);
   const withOptions = (options: (string | false)[]) => {

@@ -9,7 +9,7 @@
 //   - only runs that failed within the last 2 days
 //   - only the newest qualifying run (older stranded drafts are superseded)
 //   - the tag's GitHub release must still be a draft (published betas are done)
-//   - no release may have been published after the run started (already superseded)
+//   - no app release may have been published after the run started (already superseded)
 //   - run_attempt must be 1 (retry once; a second failure stays for a human)
 
 import { execFileSync } from "node:child_process";
@@ -84,7 +84,7 @@ const published = ghJson([
   "--json", "tagName,publishedAt",
 ]);
 const supersededBy = published.find(
-  (rel) => rel.tagName !== tag && Date.parse(rel.publishedAt) > Date.parse(run.createdAt),
+  (rel) => /^v\d+\.\d+\.\d+(-beta\.\d{8}\.\d+)?$/.test(rel.tagName) && rel.tagName !== tag && Date.parse(rel.publishedAt) > Date.parse(run.createdAt),
 );
 if (supersededBy) {
   console.log(`Skip: ${supersededBy.tagName} was published after this run started.`);

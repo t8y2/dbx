@@ -140,7 +140,17 @@ Do not tag a release while CI is failing on `main`.
 
 Release workflow runs on tags matching `agents-v*`.
 
-Before tagging:
+Daily Beta Release on upstream `main` automatically creates the next agent patch
+tag at the beta commit when the module version planner detects changes since
+the last agent tag. Both builds run in parallel. The shared `agents-latest`
+registry serves stable clients too, even if the desktop build later fails.
+
+The beta stays in draft until the matching Agents Release succeeds. If it
+fails, recover that tag's run first, then retry the failed beta jobs. A rerun
+at the same commit reuses the tag. If a previous tag has not reached
+`agents-latest`, check its release before starting a new one.
+
+Before tagging manually:
 
 ```bash
 git status --short

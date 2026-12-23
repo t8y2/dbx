@@ -14,6 +14,7 @@ import { buildLinkedServerBatch, buildLinkedServerScript, emptyLinkedServerForm,
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import SqlServerCreateDialog from "./SqlServerCreateDialog.vue";
+import SqlServerFormRow from "./SqlServerFormRow.vue";
 
 const props = defineProps<{ connectionId: string }>();
 const open = defineModel<boolean>("open", { required: true });
@@ -40,16 +41,11 @@ const pages = computed(() => (["general", "security", "options"] as const).map((
 
 const generalFields = ["productName", "dataSource", "providerString", "location", "catalog"] as const;
 const otherLoginChoices: LinkedServerOtherLogins[] = ["not_made", "no_context", "current_login", "specified"];
+const optionFlags = ["dataAccess", "rpc", "rpcOut", "promoteRpcTransactions", "collationCompatible", "useRemoteCollation"] as const;
 const optionFields = [
-  ["collationCompatible", "checkbox"],
-  ["dataAccess", "checkbox"],
-  ["rpc", "checkbox"],
-  ["rpcOut", "checkbox"],
-  ["useRemoteCollation", "checkbox"],
   ["collationName", "text"],
   ["connectTimeout", "number"],
   ["queryTimeout", "number"],
-  ["promoteRpcTransactions", "checkbox"],
 ] as const;
 
 watch(
@@ -133,45 +129,30 @@ async function submit() {
 </script>
 
 <template>
-  <SqlServerCreateDialog
-    v-model:open="open"
-    :title="t('tree.linkedServer.title')"
-    :target="connection?.name ?? ''"
-    :pages="pages"
-    :can-submit="!problem && !unsupported"
-    :submitting="submitting"
-    :error="unsupported ? t('tree.linkedServer.unsupported') : error"
-    :has-secrets="secrets.length > 0"
-    @submit="submit"
-    @script="openScript"
-  >
+  <SqlServerCreateDialog v-model:open="open" :title="t('tree.linkedServer.title')" :pages="pages" :can-submit="!problem && !unsupported" :submitting="submitting" :error="unsupported ? t('tree.linkedServer.unsupported') : error" :has-secrets="secrets.length > 0" @submit="submit" @script="openScript">
     <template #general>
-      <label class="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-2 text-sm">
-        {{ t("tree.linkedServer.name") }}
-        <Input v-model="form.name" data-field="name" maxlength="128" />
-      </label>
-      <div class="grid grid-cols-[9rem_minmax(0,1fr)] gap-2 text-sm" role="radiogroup" :aria-label="t('tree.linkedServer.serverType')">
-        <span>{{ t("tree.linkedServer.serverType") }}</span>
-        <div class="flex flex-wrap gap-4">
-          <label class="flex items-center gap-2"><input v-model="form.type" type="radio" name="linked-server-type" value="sql_server" class="h-3.5 w-3.5 accent-primary" />SQL Server</label>
-          <label class="flex items-center gap-2"><input v-model="form.type" type="radio" name="linked-server-type" value="other" class="h-3.5 w-3.5 accent-primary" />{{ t("tree.linkedServer.otherDataSource") }}</label>
+      <SqlServerFormRow :label="t('tree.linkedServer.name')" for="linked-server-name">
+        <Input id="linked-server-name" v-model="form.name" class="w-full" data-field="name" maxlength="128" />
+      </SqlServerFormRow>
+      <SqlServerFormRow :label="t('tree.linkedServer.serverType')">
+        <div class="flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1" role="radiogroup" :aria-label="t('tree.linkedServer.serverType')">
+          <label class="flex items-center gap-2"><input v-model="form.type" type="radio" name="linked-server-type" value="sql_server" class="h-3.5 w-3.5 shrink-0 accent-primary" />SQL Server</label>
+          <label class="flex items-center gap-2"><input v-model="form.type" type="radio" name="linked-server-type" value="other" class="h-3.5 w-3.5 shrink-0 accent-primary" />{{ t("tree.linkedServer.otherDataSource") }}</label>
         </div>
-      </div>
-      <label class="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-2 text-sm">
-        {{ t("tree.linkedServer.provider") }}
-        <Input v-model="form.provider" data-field="provider" list="linked-server-providers" :disabled="form.type !== 'other'" />
+      </SqlServerFormRow>
+      <SqlServerFormRow :label="t('tree.linkedServer.provider')" for="linked-server-provider">
+        <Input id="linked-server-provider" v-model="form.provider" class="w-full" data-field="provider" list="linked-server-providers" :disabled="form.type !== 'other'" />
         <datalist id="linked-server-providers"><option v-for="provider in providers" :key="provider" :value="provider" /></datalist>
-      </label>
-      <label v-for="field in generalFields" :key="field" class="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-2 text-sm">
-        {{ t(`tree.linkedServer.${field}`) }}
-        <Input v-model="form[field]" :data-field="field" :disabled="form.type !== 'other'" />
-      </label>
+      </SqlServerFormRow>
+      <SqlServerFormRow v-for="field in generalFields" :key="field" :label="t(`tree.linkedServer.${field}`)" :for="`linked-server-${field}`">
+        <Input :id="`linked-server-${field}`" v-model="form[field]" class="w-full" :data-field="field" :disabled="form.type !== 'other'" />
+      </SqlServerFormRow>
     </template>
 
     <template #security>
       <div class="flex items-center justify-between gap-2">
-        <p class="text-sm">{{ t("tree.linkedServer.mappings") }}</p>
-        <Button type="button" variant="outline" size="sm" data-action="add-mapping" @click="addMapping"><Plus class="h-4 w-4" />{{ t("tree.linkedServer.addMapping") }}</Button>
+        <p class="min-w-0 font-medium">{{ t("tree.linkedServer.mappings") }}</p>
+        <Button type="button" variant="outline" size="sm" data-action="add-mapping" @click="addMapping"><Plus />{{ t("tree.linkedServer.addMapping") }}</Button>
       </div>
       <table v-if="form.mappings.length" class="w-full table-fixed text-sm">
         <thead class="text-left text-xs text-muted-foreground">
@@ -185,41 +166,46 @@ async function submit() {
         </thead>
         <tbody>
           <tr v-for="(mapping, index) in form.mappings" :key="index" data-mapping>
-            <td class="py-0.5 pr-1"><Input v-model="mapping.localLogin" :aria-label="t('tree.linkedServer.localLogin')" /></td>
+            <td class="py-0.5 pr-1"><Input v-model="mapping.localLogin" class="w-full" :aria-label="t('tree.linkedServer.localLogin')" /></td>
             <td class="text-center"><input v-model="mapping.impersonate" type="checkbox" class="h-3.5 w-3.5 accent-primary" :aria-label="t('tree.linkedServer.impersonate')" /></td>
-            <td class="pr-1"><Input v-model="mapping.remoteUser" :disabled="mapping.impersonate" :aria-label="t('tree.linkedServer.remoteUser')" /></td>
-            <td class="pr-1"><PasswordInput v-model="mapping.remotePassword" autocomplete="new-password" :disabled="mapping.impersonate" :aria-label="t('tree.linkedServer.remotePassword')" /></td>
+            <td class="pr-1"><Input v-model="mapping.remoteUser" class="w-full" :disabled="mapping.impersonate" :aria-label="t('tree.linkedServer.remoteUser')" /></td>
+            <td class="pr-1"><PasswordInput v-model="mapping.remotePassword" input-class="w-full" autocomplete="new-password" :disabled="mapping.impersonate" :aria-label="t('tree.linkedServer.remotePassword')" /></td>
             <td>
-              <Button type="button" variant="ghost" size="icon-sm" :aria-label="t('common.delete')" :title="t('common.delete')" @click="form.mappings.splice(index, 1)"><Trash2 class="h-4 w-4" /></Button>
+              <Button type="button" variant="ghost" size="icon-sm" :aria-label="t('common.delete')" :title="t('common.delete')" @click="form.mappings.splice(index, 1)"><Trash2 /></Button>
             </td>
           </tr>
         </tbody>
       </table>
       <p v-if="problem === 'mappingIncomplete' || problem === 'mappingDuplicate'" class="text-xs text-destructive">{{ t(`tree.linkedServer.${problem}`) }}</p>
 
-      <div class="space-y-2 border-t pt-3 text-sm" role="radiogroup" :aria-label="t('tree.linkedServer.otherLogins')">
-        <p>{{ t("tree.linkedServer.otherLogins") }}</p>
+      <div class="space-y-2 border-t pt-3" role="radiogroup" :aria-label="t('tree.linkedServer.otherLogins')">
+        <p class="font-medium">{{ t("tree.linkedServer.otherLogins") }}</p>
         <label v-for="choice in otherLoginChoices" :key="choice" class="flex items-center gap-2">
           <input v-model="form.otherLogins" type="radio" name="linked-server-other-logins" :value="choice" class="h-3.5 w-3.5 shrink-0 accent-primary" />
           {{ t(`tree.linkedServer.other.${choice}`) }}
         </label>
-        <div class="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2 pl-6">
-          <span>{{ t("tree.linkedServer.remoteLogin") }}</span>
-          <Input v-model="form.remoteLogin" data-field="remoteLogin" :disabled="form.otherLogins !== 'specified'" :aria-label="t('tree.linkedServer.remoteLogin')" />
-          <span>{{ t("tree.linkedServer.withPassword") }}</span>
-          <PasswordInput v-model="form.remotePassword" data-field="remotePassword" autocomplete="new-password" :disabled="form.otherLogins !== 'specified'" :aria-label="t('tree.linkedServer.withPassword')" />
-        </div>
       </div>
+      <SqlServerFormRow :label="t('tree.linkedServer.remoteLogin')" for="linked-server-remote-login">
+        <Input id="linked-server-remote-login" v-model="form.remoteLogin" class="w-full" data-field="remoteLogin" :disabled="form.otherLogins !== 'specified'" />
+      </SqlServerFormRow>
+      <SqlServerFormRow :label="t('tree.linkedServer.withPassword')" for="linked-server-remote-password">
+        <PasswordInput id="linked-server-remote-password" v-model="form.remotePassword" input-class="w-full" data-field="remotePassword" autocomplete="new-password" :disabled="form.otherLogins !== 'specified'" />
+      </SqlServerFormRow>
     </template>
 
     <template #options>
-      <label v-for="[field, type] in optionFields" :key="field" class="grid min-h-8 grid-cols-[minmax(0,1fr)_14rem] items-center gap-2 text-sm">
-        {{ t(`tree.linkedServer.${field}`) }}
-        <input v-if="type === 'checkbox'" v-model="form[field]" type="checkbox" :data-field="field" class="h-3.5 w-3.5 accent-primary" />
-        <Input v-else v-model="form[field]" :type="type" :min="type === 'number' ? 0 : undefined" :disabled="field === 'collationName' && form.collationCompatible" :data-field="field" />
-      </label>
-      <p class="text-xs text-muted-foreground">{{ t("tree.linkedServer.timeoutHint") }}</p>
-      <p v-if="problem === 'invalidTimeout'" class="text-xs text-destructive">{{ t("tree.linkedServer.invalidTimeout") }}</p>
+      <div class="space-y-2.5">
+        <label v-for="field in optionFlags" :key="field" class="flex items-center gap-2"><input v-model="form[field]" type="checkbox" :data-field="field" class="h-3.5 w-3.5 shrink-0 accent-primary" />{{ t(`tree.linkedServer.${field}`) }}</label>
+      </div>
+      <div class="space-y-3 border-t pt-3">
+        <SqlServerFormRow v-for="[field, type] in optionFields" :key="field" :label="t(`tree.linkedServer.${field}`)" :for="`linked-server-${field}`">
+          <Input :id="`linked-server-${field}`" v-model="form[field]" class="w-full" :type="type" :min="type === 'number' ? 0 : undefined" :disabled="field === 'collationName' && form.collationCompatible" :data-field="field" />
+        </SqlServerFormRow>
+        <SqlServerFormRow>
+          <p v-if="problem === 'invalidTimeout'" class="text-xs text-destructive">{{ t("tree.linkedServer.invalidTimeout") }}</p>
+          <p v-else class="text-xs text-muted-foreground">{{ t("tree.linkedServer.timeoutHint") }}</p>
+        </SqlServerFormRow>
+      </div>
     </template>
   </SqlServerCreateDialog>
 </template>

@@ -9102,12 +9102,13 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
     catalog: Option<&str>,
     limits: SqlBatchLimits,
     pk_columns: &[String],
+    identifier_quote: Option<&str>,
 ) -> Result<Vec<(String, usize)>, String> {
     if !supports_primary_key_upsert(db_type) {
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
     }
 
-    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, true, None)?;
+    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, true, identifier_quote)?;
     let clause_bytes = sql_text_bytes(&clause, db_type);
     let adjusted_limits = SqlBatchLimits {
         max_rows: limits.max_rows,
@@ -9124,7 +9125,7 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
         adjusted_limits,
         false,
         true,
-        None,
+        identifier_quote,
     )?;
 
     batches

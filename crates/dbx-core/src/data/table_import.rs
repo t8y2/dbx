@@ -5300,6 +5300,7 @@ fn build_import_insert_batches_with_plan_and_identifier_quote(
                 None,
                 limits,
                 primary_key_columns,
+                identifier_quote,
             )?
         }
     };
@@ -5755,7 +5756,18 @@ fn build_import_insert_batches_with_format(
 }
 
 pub fn truncate_sql(table: &str, schema: &str, db_type: &DatabaseType) -> String {
-    let full_table = qualified_table(table, schema, db_type, None);
+    import_truncate_sql(table, schema, db_type, None)
+}
+
+fn import_truncate_sql(table: &str, schema: &str, db_type: &DatabaseType, identifier_quote: Option<&str>) -> String {
+    // Only native openGauss (or Postgres profiled as openGauss) uses a database-specific
+    // quote here. Keep the JDBC standalone truncate guard documented in jdbc_import_identifier_quote.
+    let full_table =
+        if matches!(db_type, DatabaseType::OpenGauss | DatabaseType::Postgres) && identifier_quote.is_some() {
+            crate::transfer::qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote)
+        } else {
+            qualified_table(table, schema, db_type, None)
+        };
     match db_type {
         DatabaseType::Sqlite | DatabaseType::CloudflareD1 => format!("DELETE FROM {full_table}"),
         // Db2 requires IMMEDIATE for row-organized tables (the default); the bare form is a
@@ -6170,8 +6182,22 @@ fn jdbc_import_identifier_quote(config: &ConnectionConfig) -> Option<&'static st
     (haystack.contains("mysql") || haystack.contains("mariadb")).then_some("`")
 }
 
-async fn import_target_identifier_quote(state: &AppState, connection_id: &str) -> Option<&'static str> {
-    state.configs.read().await.get(connection_id).and_then(jdbc_import_identifier_quote)
+async fn import_target_identifier_quote(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+) -> Result<Option<String>, String> {
+    if *db_type == DatabaseType::Jdbc {
+        return Ok(state
+            .configs
+            .read()
+            .await
+            .get(connection_id)
+            .and_then(jdbc_import_identifier_quote)
+            .map(str::to_owned));
+    }
+    crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
 }
 
 pub async fn preview_table_import_create_sql(
@@ -6179,7 +6205,18 @@ pub async fn preview_table_import_create_sql(
     request: TableImportCreateTablePreviewRequest,
 ) -> Result<String, String> {
     let db_type = crate::transfer::get_db_type(state, &request.connection_id).await?;
-    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
+    let default_database = state
+        .configs
+        .read()
+        .await
+        .get(&request.connection_id)
+        .and_then(|config| config.database.clone())
+        .filter(|db| !db.trim().is_empty());
+    let pool_key = default_database
+        .as_deref()
+        .map(|db| format!("{}:{db}", request.connection_id))
+        .unwrap_or_else(|| request.connection_id.clone());
+    let identifier_quote = import_target_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?;
 
     // The wizard requires explicit target types before review. No source rows
     // are needed to generate the same DDL the import will execute.
@@ -6196,7 +6233,7 @@ pub async fn preview_table_import_create_sql(
         &request.table,
         &request.schema,
         &db_type,
-        identifier_quote,
+        identifier_quote.as_deref(),
     )
     .map(|plan| plan.sql)
 }
@@ -6619,7 +6656,7 @@ fn build_postgres_copy_text_batch(
         let row_sequence = (row_idx + 1) as u64;
         data.extend_from_slice(&build_postgres_copy_text_row(row, plan, date_time_format, row_sequence)?);
     }
-    Ok((postgres_copy_sql(plan, table, schema), data))
+    Ok((postgres_copy_sql(plan, table, schema, None), data))
 }
 
 fn build_postgres_copy_text_row(
@@ -6641,12 +6678,20 @@ fn build_postgres_copy_text_row(
     Ok(data)
 }
 
-fn postgres_copy_sql(plan: &CompiledImportPlan, table: &str, schema: &str) -> String {
-    let table = qualified_table(table, schema, &DatabaseType::Postgres, None);
+fn postgres_copy_sql(plan: &CompiledImportPlan, table: &str, schema: &str, identifier_quote: Option<&str>) -> String {
+    let table = crate::transfer::qualified_table_with_explicit_quote(
+        table,
+        schema,
+        &DatabaseType::Postgres,
+        None,
+        identifier_quote,
+    );
     let columns = plan
         .target_columns
         .iter()
-        .map(|column| quote_identifier(column, &DatabaseType::Postgres))
+        .map(|column| {
+            crate::transfer::quote_identifier_with_explicit_quote(column, &DatabaseType::Postgres, identifier_quote)
+        })
         .collect::<Vec<_>>()
         .join(", ");
     format!("COPY {table} ({columns}) FROM STDIN WITH (FORMAT text)")
@@ -6679,11 +6724,12 @@ fn postgres_copy_accumulator_for_plan(
     plan: Option<&CompiledImportPlan>,
     table: &str,
     schema: &str,
+    identifier_quote: Option<&str>,
 ) -> Option<PostgresCopyAccumulator> {
     let plan = plan.filter(|plan| {
         allowed && plan.column_types.iter().all(|data_type| postgres_copy_compatible_column_type(data_type.as_deref()))
     })?;
-    Some(PostgresCopyAccumulator::new(postgres_copy_sql(plan, table, schema)))
+    Some(PostgresCopyAccumulator::new(postgres_copy_sql(plan, table, schema, identifier_quote)))
 }
 
 async fn flush_postgres_copy_accumulator(
@@ -7261,7 +7307,7 @@ async fn execute_import_rows_batch(
             ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
             let mut statements = Vec::with_capacity(batches.len() + usize::from(execution_policy.include_truncate));
             if execution_policy.include_truncate {
-                statements.push(truncate_sql(table, schema, db_type));
+                statements.push(import_truncate_sql(table, schema, db_type, identifier_quote));
             }
             statements.extend(batches.into_iter().map(|batch| batch.sql));
             let result = execute_import_transaction(
@@ -8427,7 +8473,15 @@ where
     state.touch_pool_activity(pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key);
     let kingbase_oracle_mode = kingbase_oracle_compatibility_mode(state, pool_key, db_type).await;
-    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
+    let target_is_opengauss = crate::transfer::is_opengauss_quote_target(state, &request.connection_id, db_type).await;
+    let identifier_quote = match import_target_identifier_quote(state, &request.connection_id, pool_key, db_type).await
+    {
+        Ok(quote) => quote,
+        Err(error) => {
+            return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
+        }
+    };
+    let identifier_quote = identifier_quote.as_deref();
     let conflict_policy = request.effective_conflict_policy();
     if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
@@ -8737,12 +8791,14 @@ where
         )
         .await;
         let allow_postgres_copy = *db_type == DatabaseType::Postgres
+            && !target_is_opengauss
             && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
         let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
             allow_postgres_copy,
             compiled_plan.as_ref(),
             &request.table,
             &request.schema,
+            identifier_quote,
         );
         let mut sqlite_append_transaction =
             sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
@@ -8753,7 +8809,7 @@ where
             && !request.continue_on_error;
         let mut table_truncated = false;
         if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
-            let sql = truncate_sql(&request.table, &request.schema, db_type);
+            let sql = import_truncate_sql(&request.table, &request.schema, db_type, identifier_quote);
             if let Err(error) =
                 execute_import_statement(state, pool_key, &sql, &mut db_write_ms, &mut statement_count).await
             {
@@ -9236,12 +9292,14 @@ where
         )
         .await;
         let allow_postgres_copy = *db_type == DatabaseType::Postgres
+            && !target_is_opengauss
             && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
         let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
             allow_postgres_copy,
             compiled_plan.as_ref(),
             &request.table,
             &request.schema,
+            identifier_quote,
         );
         let mut sqlite_append_transaction =
             sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
@@ -9252,7 +9310,7 @@ where
             && !request.continue_on_error;
         let mut table_truncated = false;
         if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
-            let sql = truncate_sql(&request.table, &request.schema, db_type);
+            let sql = import_truncate_sql(&request.table, &request.schema, db_type, identifier_quote);
             if let Err(error) =
                 execute_import_statement(state, pool_key, &sql, &mut db_write_ms, &mut statement_count).await
             {
@@ -9643,12 +9701,14 @@ where
     )
     .await;
     let allow_postgres_copy = *db_type == DatabaseType::Postgres
+        && !target_is_opengauss
         && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
     let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
         allow_postgres_copy,
         compiled_plan.as_ref(),
         &request.table,
         &request.schema,
+        identifier_quote,
     );
     let mut sqlite_append_transaction =
         sqlite_append_transaction_for_import(&request.mode, db_type, request.continue_on_error);
@@ -9660,7 +9720,7 @@ where
         && !request.continue_on_error;
     let mut table_truncated = false;
     if matches!(request.mode, TableImportMode::Truncate) && !pending_truncate {
-        let sql = truncate_sql(&request.table, &request.schema, db_type);
+        let sql = import_truncate_sql(&request.table, &request.schema, db_type, identifier_quote);
         if let Err(error) =
             execute_import_statement(state, pool_key, &sql, &mut db_write_ms, &mut statement_count).await
         {
@@ -15120,6 +15180,303 @@ second</t></si>
             import_value_rows_sql(&rows, &plan, &DatabaseType::StarRocks, false, None, 0),
             vec![r#"(CAST(PARSE_JSON('[{"lvl1_org_code":"50001963","nested":{"enabled":true}}]') AS ARRAY<JSON>))"#]
         );
+    }
+
+    #[test]
+    fn opengauss_b_import_uses_target_quote_for_insert_and_upsert() {
+        assert_eq!(
+            import_truncate_sql("order.items", "My Schema", &DatabaseType::OpenGauss, Some("`")),
+            "TRUNCATE TABLE `My Schema`.`order.items`"
+        );
+        assert_eq!(
+            import_truncate_sql("order.items", "My Schema", &DatabaseType::Jdbc, Some("`")),
+            truncate_sql("order.items", "My Schema", &DatabaseType::Jdbc)
+        );
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["Key".into(), "a`b".into()],
+            vec![Some("integer".into()), Some("text".into())],
+        );
+        let rows = vec![vec![serde_json::json!(1), serde_json::json!(r#""public""#)]];
+        let build = |policy| {
+            build_import_insert_batches_with_plan_and_identifier_quote(
+                &rows,
+                &plan,
+                "order.items",
+                "My Schema",
+                &DatabaseType::OpenGauss,
+                false,
+                Some("`"),
+                policy,
+                &["Key".into()],
+                None,
+                None,
+                0,
+            )
+            .unwrap()
+            .remove(0)
+            .sql
+        };
+        let insert = "INSERT INTO `My Schema`.`order.items` (`Key`, `a``b`) VALUES\n(1, '\"public\"')";
+        assert_eq!(build(TableImportConflictPolicy::Error), insert);
+        assert_eq!(
+            build(TableImportConflictPolicy::UpdateExisting),
+            format!("{insert}\nON DUPLICATE KEY UPDATE `a``b` = VALUES(`a``b`)")
+        );
+        assert_eq!(build(TableImportConflictPolicy::Skip), format!("{insert}\nON DUPLICATE KEY UPDATE `Key` = `Key`"));
+        // Even if called directly with DatabaseType::Postgres + backtick quote (openGauss B profile),
+        // conflict clauses must route to ON DUPLICATE KEY UPDATE rather than ON CONFLICT.
+        for (policy, expected_suffix) in [
+            (TableImportConflictPolicy::UpdateExisting, "ON DUPLICATE KEY UPDATE `a``b` = VALUES(`a``b`)"),
+            (TableImportConflictPolicy::Skip, "ON DUPLICATE KEY UPDATE `Key` = `Key`"),
+        ] {
+            let sql = build_import_insert_batches_with_plan_and_identifier_quote(
+                &rows,
+                &plan,
+                "order.items",
+                "My Schema",
+                &DatabaseType::Postgres,
+                false,
+                Some("`"),
+                policy,
+                &["Key".into()],
+                None,
+                None,
+                0,
+            )
+            .unwrap()
+            .remove(0)
+            .sql;
+            assert_eq!(sql, format!("{insert}\n{expected_suffix}"));
+            assert!(!sql.contains("ON CONFLICT"), "{sql}");
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_opengauss_profile_b_mode_truncate_two_batch_import_avoids_copy_and_uses_backticks() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            let trimmed = sql.trim();
+            if trimmed.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if trimmed.starts_with("COPY ") {
+                Err(("42601", "COPY fast path must not run on openGauss B profile"))
+            } else if trimmed.contains("information_schema.columns") || trimmed.contains("pg_catalog.pg_attribute") {
+                Ok(vec![])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-import-og-profile-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("orders.csv");
+        std::fs::write(&csv_path, "Id,Name\n1,Alice\n2,Bob\n").unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-og-import",
+            "name": "PG openGauss profile",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "pg-og-import:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let request: TableImportRequest = serde_json::from_value(serde_json::json!({
+            "importId": "import-og-two-batch",
+            "connectionId": "pg-og-import",
+            "database": "b_db",
+            "schema": "public",
+            "table": "Order.Items",
+            "filePath": csv_path.to_string_lossy(),
+            "sourceFormat": "csv",
+            "delimiter": ",",
+            "hasHeader": true,
+            "encoding": "UTF-8",
+            "mode": "truncate",
+            "batchSize": 1,
+            "mappings": [
+                { "sourceColumn": "Id", "targetColumn": "Id", "targetType": "integer" },
+                { "sourceColumn": "Name", "targetColumn": "Name", "targetType": "text" }
+            ]
+        }))
+        .unwrap();
+
+        let summary = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Postgres,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.rows_imported, 2);
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(!queries.iter().any(|sql| sql.trim_start().starts_with("COPY ")), "{queries:?}");
+        assert!(queries.iter().any(|sql| sql.contains("TRUNCATE TABLE `public`.`Order.Items`")), "{queries:?}");
+        let inserts: Vec<&String> =
+            queries.iter().filter(|sql| sql.contains("INSERT INTO `public`.`Order.Items` (`Id`, `Name`)")).collect();
+        assert_eq!(inserts.len(), 2, "expected two backtick-quoted INSERT batches: {queries:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn postgres_opengauss_profile_b_mode_truncate_rolls_back_on_first_batch_failure() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            let trimmed = sql.trim();
+            if trimmed.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if trimmed.starts_with("COPY ") {
+                Err(("42601", "COPY fast path must not run on openGauss B profile"))
+            } else if trimmed.contains("INSERT INTO `public`.`Order.Items`") {
+                Err(("22P02", "invalid input syntax for type integer"))
+            } else {
+                Ok(vec![])
+            }
+        })
+        .await;
+
+        let dir = std::env::temp_dir().join(format!("dbx-import-og-rollback-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv_path = dir.join("bad_first_row.csv");
+        std::fs::write(&csv_path, "Id,Name\nnot-a-number,Alice\n2,Bob\n").unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-og-rollback",
+            "name": "PG openGauss rollback",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "pg-og-rollback:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let request: TableImportRequest = serde_json::from_value(serde_json::json!({
+            "importId": "import-og-rollback",
+            "connectionId": "pg-og-rollback",
+            "database": "b_db",
+            "schema": "public",
+            "table": "Order.Items",
+            "filePath": csv_path.to_string_lossy(),
+            "sourceFormat": "csv",
+            "delimiter": ",",
+            "hasHeader": true,
+            "encoding": "UTF-8",
+            "mode": "truncate",
+            "batchSize": 1,
+            "mappings": [
+                { "sourceColumn": "Id", "targetColumn": "Id", "targetType": "text" },
+                { "sourceColumn": "Name", "targetColumn": "Name", "targetType": "text" }
+            ]
+        }))
+        .unwrap();
+
+        let err = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Postgres,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .expect_err("first batch failure should abort truncate import");
+        assert!(err.contains("failed after 0 imported rows"), "{err}");
+
+        drop(state);
+        let queries = server.await.unwrap();
+        let begin_pos = queries.iter().position(|sql| {
+            let trimmed = sql.trim();
+            trimmed.eq_ignore_ascii_case("BEGIN") || trimmed.eq_ignore_ascii_case("START TRANSACTION")
+        });
+        let truncate_pos = queries.iter().position(|sql| sql.contains("TRUNCATE TABLE `public`.`Order.Items`"));
+        let insert_pos = queries.iter().position(|sql| sql.contains("INSERT INTO `public`.`Order.Items`"));
+        let rollback_pos = queries.iter().position(|sql| sql.trim().eq_ignore_ascii_case("ROLLBACK"));
+        assert!(
+            matches!((begin_pos, truncate_pos, insert_pos, rollback_pos), (Some(b), Some(t), Some(i), Some(r)) if b < t && t < i && i < r),
+            "expected BEGIN -> TRUNCATE -> failing INSERT -> ROLLBACK transactional truncation: {queries:?}"
+        );
+        assert!(
+            !queries.iter().any(|sql| sql.trim().eq_ignore_ascii_case("COMMIT")),
+            "failed first batch must never commit truncation: {queries:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opengauss_and_profiled_postgres_import_encodes_bytea_hex_with_decode() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1],
+            vec!["Id".into(), "Payload".into()],
+            vec![Some("integer".into()), Some("bytea".into())],
+        );
+        let rows = vec![vec![serde_json::json!(1), serde_json::json!("0x0102")]];
+        for (db_type, quote, expected_table, expected_cols) in [
+            (DatabaseType::Postgres, Some("`"), "`public`.`BinTable`", "`Id`, `Payload`"),
+            (DatabaseType::Postgres, Some("\""), "\"public\".\"BinTable\"", "\"Id\", \"Payload\""),
+            (DatabaseType::OpenGauss, Some("`"), "`public`.`BinTable`", "`Id`, `Payload`"),
+        ] {
+            let batches = build_import_insert_batches_with_plan_and_identifier_quote(
+                &rows,
+                &plan,
+                "BinTable",
+                "public",
+                &db_type,
+                false,
+                quote,
+                TableImportConflictPolicy::Error,
+                &[],
+                None,
+                None,
+                0,
+            )
+            .unwrap();
+            assert_eq!(
+                batches[0].sql,
+                format!("INSERT INTO {expected_table} ({expected_cols}) VALUES\n(1, decode('0102', 'hex'))")
+            );
+        }
     }
 
     #[test]

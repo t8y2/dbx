@@ -2615,6 +2615,13 @@ fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
     is_postgres_generated_column_extra(column.extra.as_deref())
 }
 
+/// KingbaseES / PostgreSQL computed-column predicate for the export path.
+/// Same rule as [`is_postgres_generated_column_extra`], which also accepts the
+/// `AS(expr)` spelling the older `starts_with` form missed.
+pub(crate) fn is_postgres_computed_column_extra(extra: Option<&str>) -> bool {
+    is_postgres_generated_column_extra(extra)
+}
+
 /// Target columns computed by the database itself (PostgreSQL and KingbaseES
 /// `GENERATED ALWAYS AS (...)`), which an INSERT must not address.
 fn target_generated_columns(target_db_type: &DatabaseType, target_columns: &[db::ColumnInfo]) -> Vec<String> {
@@ -5318,12 +5325,13 @@ END"#,
 /// columns (see `postgres_identity_target`).
 #[cfg(test)]
 fn generate_postgres_sequence_sync_sql(columns: &[db::ColumnInfo], table: &str, schema: &str) -> Vec<String> {
-    generate_postgres_sequence_sync_sql_for(&DatabaseType::Postgres, columns, table, schema)
+    generate_postgres_sequence_sync_sql_for(&DatabaseType::Postgres, columns, None, table, schema)
 }
 
 fn generate_postgres_sequence_sync_sql_for(
     target_db_type: &DatabaseType,
     columns: &[db::ColumnInfo],
+    written_names: Option<&[String]>,
     table: &str,
     schema: &str,
 ) -> Vec<String> {
@@ -5340,6 +5348,7 @@ fn generate_postgres_sequence_sync_sql_for(
                 || is_postgres_identity_extra(column.extra.as_deref())
                 || (column.is_primary_key && column_is_auto_increment(column))
         })
+        .filter(|column| written_names.is_none_or(|names| names.contains(&column.name)))
         .map(|column| sequence_statement(&full_table, &column.name))
         .collect()
 }
@@ -7669,12 +7678,14 @@ fn generate_insert_ignore_duplicates_from_value_rows(
 
     let use_mysql_style_conflict =
         uses_mysql_style_upsert(db_type) || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
-    let overriding =
-        if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres | DatabaseType::Kingbase) && !use_mysql_style_conflict {
-            " OVERRIDING SYSTEM VALUE"
-        } else {
-            ""
-        };
+    let overriding = if overrides_postgres_system_values
+        && matches!(db_type, DatabaseType::Postgres | DatabaseType::Kingbase)
+        && !use_mysql_style_conflict
+    {
+        " OVERRIDING SYSTEM VALUE"
+    } else {
+        ""
+    };
 
     let mut sql = format!("INSERT INTO {full_table} ({col_list}){overriding} VALUES\n{}", value_rows.join(",\n"));
 
@@ -17727,10 +17738,19 @@ where
     let syncs_postgres_identity = !pg_compat_transfer
         && postgres_identity_target(source_db_type, target_db_type)
         && columns.iter().any(|column| column.is_primary_key && column_is_auto_increment(column));
-    if pg_compat_transfer || syncs_postgres_identity {
+    let kingbase_target = *target_db_type == DatabaseType::Kingbase;
+    if kingbase_target || pg_compat_transfer || syncs_postgres_identity {
+        // An existing Kingbase identity may receive an ordinary integer source column.
+        // Only the resolved, written target columns describe which sequences need advancing.
+        let (sequence_columns, written_names) = if kingbase_target {
+            (&target_columns, Some(write_col_names.as_slice()))
+        } else {
+            (&target_ddl_columns, None)
+        };
         for statement in generate_postgres_sequence_sync_sql_for(
             target_db_type,
-            &target_ddl_columns,
+            sequence_columns,
+            written_names,
             &target_table,
             &request.target_schema,
         ) {
@@ -29087,6 +29107,7 @@ $body$"#;
                     ..test_column("legacy_id", "bigint")
                 },
             ],
+            Some(&["id".into(), "ticket".into(), "legacy_id".into()]),
             "users",
             "public",
         );
@@ -29110,6 +29131,27 @@ $body$"#;
         assert!(
             sql.iter().all(|statement| !statement.contains("ticket")),
             "primary-key-only auto_increment gate must stay unchanged: {sql:?}"
+        );
+    }
+
+    #[test]
+    fn kingbase_sync_uses_existing_target_identity_for_plain_source_id() {
+        let target_columns = ["ID", "other_id"].map(|name| db::ColumnInfo {
+            extra: Some("GENERATED ALWAYS AS IDENTITY".into()),
+            ..test_column(name, "bigint")
+        });
+        let source = test_column("id", "integer");
+        let source_names = vec![source.name];
+        let written = resolve_transfer_target_column_names_or(&source_names, &target_columns, &source_names);
+        assert_eq!(
+            generate_postgres_sequence_sync_sql_for(
+                &DatabaseType::Kingbase,
+                &target_columns,
+                Some(&written),
+                "users",
+                "public",
+            ),
+            vec![kingbase_sequence_sync_statement(r#""public"."users""#, "ID")]
         );
     }
 

@@ -1322,6 +1322,7 @@ export const mqttUnsubscribe = forward("mqttUnsubscribe");
 export const mqttPublish = forward("mqttPublish");
 export const mqttListTopics = forward("mqttListTopics");
 export const mqttListSavedTopicConfigs = forward("mqttListSavedTopicConfigs");
+export const mqttListSubscriptionStatuses = forward("mqttListSubscriptionStatuses");
 export const mqttGetTopicTree = forward("mqttGetTopicTree");
 export const mqttGetMessages = forward("mqttGetMessages");
 export const mqttMessageRetentionMinutes = forward("mqttMessageRetentionMinutes");

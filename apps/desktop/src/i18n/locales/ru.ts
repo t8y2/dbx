@@ -1927,6 +1927,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "Подписан",
     mqttSubscriptionStatusPending: "Ожидание",
     mqttSubscriptionStatusDisabled: "Отключено",
+    mqttSubscriptionStatusRejected: "Отклонено",
+    mqttSubscriptionStatusDisconnected: "Соединение разорвано",
     mqttSubscriptionDisable: "Отключить подписку",
     mqttSubscriptionEnable: "Включить подписку",
     mqttSubscriptionEdit: "Изменить настройку",

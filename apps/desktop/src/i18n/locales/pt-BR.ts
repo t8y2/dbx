@@ -2372,6 +2372,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "Inscrito",
     mqttSubscriptionStatusPending: "Inscrevendo",
     mqttSubscriptionStatusDisabled: "Desativado",
+    mqttSubscriptionStatusRejected: "Rejeitado",
+    mqttSubscriptionStatusDisconnected: "Desconectado",
     mqttSubscriptionDisable: "Desativar inscrição",
     mqttSubscriptionEnable: "Ativar inscrição",
     mqttSubscriptionEdit: "Editar configuração",

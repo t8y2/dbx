@@ -27,7 +27,8 @@ use tokio::task::JoinHandle;
 
 use super::types::{
     MqttAuth, MqttBrokerInfo, MqttConnectionConfig, MqttMessage, MqttMessageDirection, MqttPublishRequest, MqttQoS,
-    MqttSavedTopic, MqttTlsVerificationMode, MqttTopicNode, MqttTransport,
+    MqttSavedTopic, MqttSubscriptionState, MqttSubscriptionStatus, MqttTlsVerificationMode, MqttTopicNode,
+    MqttTransport,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,11 @@ struct MqttConnectPlan {
 
 const MQTT_RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const RETAINED_DEDUP_CAPACITY: usize = 512;
+/// A reconnect restore pass that loses the connection while one SUBSCRIBE is unconfirmed is
+/// retried once on the next reconnect; a second loss for the same topic disables it so a
+/// broker that drops the session on denied topics (e.g. EMQX `deny_action = disconnect`)
+/// cannot drive an endless reconnect loop. One retry tolerates a transient network reset.
+const RESTORE_INTERRUPTION_LIMIT: u32 = 2;
 
 type SubscriptionCompletion = oneshot::Sender<Result<(), String>>;
 type PublishCompletion = oneshot::Sender<Result<(), String>>;
@@ -60,6 +66,10 @@ struct PendingSubscribe {
     qos: MqttQoS,
     no_local: bool,
     add_to_desired: bool,
+    /// Per-topic intent generation captured when this SUBSCRIBE was queued. Any later
+    /// subscribe/unsubscribe/save-disabled/delete bumps the generation and makes this request
+    /// stale, so a late SUBACK or connection-loss attribution can never resurrect the topic.
+    intent_generation: u64,
     completion: Option<SubscriptionCompletion>,
 }
 
@@ -291,12 +301,96 @@ impl SubscriptionRequestTracker {
         pending
     }
 
-    fn has_pending_topic(&self, topic: &str) -> bool {
-        self.queued_subscribes.iter().any(|pending| pending.topic == topic)
-            || self.queued_unsubscribes.iter().any(|pending| pending.topic == topic)
+    fn pending_kind(&self, topic: &str) -> Option<PendingSubscriptionKind> {
+        if self.queued_subscribes.iter().any(|pending| pending.topic == topic)
             || self.inflight_subscribes.values().any(|pending| pending.topic == topic)
+        {
+            Some(PendingSubscriptionKind::Subscribe)
+        } else if self.queued_unsubscribes.iter().any(|pending| pending.topic == topic)
             || self.inflight_unsubscribes.values().any(|pending| pending.topic == topic)
+        {
+            Some(PendingSubscriptionKind::Unsubscribe)
+        } else {
+            None
+        }
     }
+
+    fn pending_topics(&self) -> HashSet<String> {
+        self.queued_subscribes
+            .iter()
+            .map(|pending| pending.topic.clone())
+            .chain(self.inflight_subscribes.values().map(|pending| pending.topic.clone()))
+            .chain(self.queued_unsubscribes.iter().map(|pending| pending.topic.clone()))
+            .chain(self.inflight_unsubscribes.values().map(|pending| pending.topic.clone()))
+            .collect()
+    }
+
+    fn has_pending_topic(&self, topic: &str) -> bool {
+        self.pending_kind(topic).is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingSubscriptionKind {
+    Subscribe,
+    Unsubscribe,
+}
+
+struct DeferredSubscriptionAction {
+    topic: String,
+    /// The stale SUBACK succeeded, so the broker may now hold a subscription that must be removed
+    /// if the topic is no longer intended.
+    cleanup_needed: bool,
+}
+
+enum SubscribeRequirement {
+    Manual,
+    RestoreDesired(MqttQoS),
+    /// Re-read the latest enabled intent while holding the intent lock and only enqueue if one
+    /// still exists (deferred worker resubscribe).
+    LatestIntent,
+}
+
+fn advance_subscription_intent(intents: &mut HashMap<String, u64>, topic: &str) -> u64 {
+    let generation = intents.entry(topic.to_string()).or_insert(0);
+    *generation = generation.saturating_add(1);
+    *generation
+}
+
+fn current_subscription_intent(intents: &HashMap<String, u64>, topic: &str) -> u64 {
+    *intents.get(topic).unwrap_or(&0)
+}
+
+/// MQTT 5 allows the broker to answer a denied SUBSCRIBE with
+/// DISCONNECT(NotAuthorized/TopicFilterInvalid) instead of a negative SUBACK (e.g. EMQX with
+/// `authorization.deny_action = disconnect`). rumqttc surfaces that packet as a `ServerDisconnect`
+/// error from `poll()` rather than `Incoming::Disconnect`, so classify both paths here.
+fn v5_broker_rejection_reason(
+    reason_code: rumqttc::v5::mqttbytes::v5::DisconnectReasonCode,
+    reason_string: Option<&str>,
+) -> Option<String> {
+    use rumqttc::v5::mqttbytes::v5::DisconnectReasonCode;
+    match reason_code {
+        DisconnectReasonCode::NotAuthorized | DisconnectReasonCode::TopicFilterInvalid => {
+            let detail = reason_string
+                .filter(|message| !message.is_empty())
+                .map(|message| format!("，broker 提示：{message}"))
+                .unwrap_or_default();
+            Some(format!("broker 主动断开了连接（{reason_code:?}{detail}）"))
+        }
+        _ => None,
+    }
+}
+
+fn v5_server_disconnect_rejection(error: &rumqttc::v5::ConnectionError) -> Option<String> {
+    let rumqttc::v5::ConnectionError::MqttState(rumqttc::v5::StateError::ServerDisconnect {
+        reason_code,
+        reason_string,
+    }) = error
+    else {
+        return None;
+    };
+    v5_broker_rejection_reason(*reason_code, reason_string.as_deref())
 }
 
 /// 持久化的 MQTT 异步客户端
@@ -311,8 +405,22 @@ pub struct MqttClient {
     granted_subscriptions: RwLock<Vec<(String, MqttQoS)>>,
     /// 需要在无会话重连后恢复的 topic 集合
     desired_subscriptions: RwLock<Vec<(String, MqttQoS)>>,
+    /// 最近一次订阅被 broker 拒绝的错误，按 topic 记录，直到重试、成功或禁用
+    rejected_subscriptions: RwLock<HashMap<String, String>>,
+    /// 自动恢复过程中尚未收到 SUBACK 就断线的次数（按 topic）
+    restore_interruptions: RwLock<HashMap<String, u32>>,
+    /// 每个 topic 的订阅意图代次：订阅/取消/禁用/删除都会递增，用于让迟到的 SUBACK 失效
+    subscription_intents: Mutex<HashMap<String, u64>>,
+    /// 失效 SUBACK 的后续处理队列（重新订阅仍有意图的主题，或清理已禁用主题的 broker 端订阅），
+    /// 由独立 worker 异步处理，避免在事件循环中等待 rumqttc 有界请求通道
+    deferred_subscription_actions: tokio::sync::mpsc::UnboundedSender<DeferredSubscriptionAction>,
+    /// 串行化自动恢复，避免重连时多个恢复任务交叉发送 SUBSCRIBE
+    restore_lock: Mutex<()>,
     /// All persisted subscription configurations, including disabled entries.
     saved_topic_configs: RwLock<Vec<MqttSavedTopic>>,
+    /// Set when saved configs changed inside the client (e.g. rejection auto-disable) so the
+    /// command layer can persist them on its next read/write instead of losing the change.
+    saved_configs_dirty: AtomicBool,
     no_local_topics: RwLock<HashSet<String>>,
     /// 当前连接是否已收到有效 CONNACK
     connected: AtomicBool,
@@ -407,13 +515,21 @@ impl MqttClient {
             .filter(|saved| saved.enabled && saved.no_local)
             .map(|saved| saved.topic.clone())
             .collect();
-        Arc::new(Self {
+        let (deferred_subscription_actions, mut deferred_subscription_actions_rx) =
+            tokio::sync::mpsc::unbounded_channel::<DeferredSubscriptionAction>();
+        let instance = Arc::new(Self {
             backend,
             config,
             subscriptions: RwLock::new(Vec::new()),
             granted_subscriptions: RwLock::new(Vec::new()),
             desired_subscriptions: RwLock::new(desired_subscriptions),
+            rejected_subscriptions: RwLock::new(HashMap::new()),
+            restore_interruptions: RwLock::new(HashMap::new()),
+            subscription_intents: Mutex::new(HashMap::new()),
+            deferred_subscription_actions,
+            restore_lock: Mutex::new(()),
             saved_topic_configs: RwLock::new(saved_topic_configs),
+            saved_configs_dirty: AtomicBool::new(false),
             no_local_topics: RwLock::new(no_local_topics),
             connected: AtomicBool::new(false),
             subscription_requests: Mutex::new(SubscriptionRequestTracker::default()),
@@ -426,7 +542,76 @@ impl MqttClient {
             seen_retained: RwLock::new(RetainedDedup::new(RETAINED_DEDUP_CAPACITY)),
             event_loop_handle: RwLock::new(None),
             shutdown_notify,
-        })
+        });
+        // Stale-SUBACK follow-up work must not run on the event loop: queueing a request awaits
+        // rumqttc's bounded request channel, which the event loop itself drains.
+        let weak = Arc::downgrade(&instance);
+        tokio::spawn(async move {
+            while let Some(action) = deferred_subscription_actions_rx.recv().await {
+                let Some(client) = weak.upgrade() else {
+                    break;
+                };
+                match client.resubscribe_if_intended(&action.topic).await {
+                    // The user re-enabled the topic while the old SUBSCRIBE was in flight: realize
+                    // the latest intent instead of stranding an enabled config without a request.
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        log::warn!("MQTT 重新启用后恢复订阅 {} 失败: {error}", action.topic);
+                        continue;
+                    }
+                }
+                if !action.cleanup_needed {
+                    continue;
+                }
+                if let Err(error) = client.queue_unsubscribe_request(action.topic.clone(), None).await {
+                    log::warn!("MQTT 禁用后取消订阅 {} 失败: {error}", action.topic);
+                }
+            }
+        });
+        instance
+    }
+
+    async fn resubscribe_if_intended(&self, topic: &str) -> Result<bool, String> {
+        let (completion, result) = oneshot::channel();
+        let queued = self
+            .queue_subscribe_request(
+                topic.to_string(),
+                MqttQoS::AtMostOnce,
+                false,
+                true,
+                SubscribeRequirement::LatestIntent,
+                Some(completion),
+            )
+            .await?;
+        if !queued {
+            return Ok(false);
+        }
+        match result.await {
+            Ok(outcome) => outcome.map(|_| true),
+            Err(_) => Err("订阅确认通道已关闭，请检查 MQTT 连接状态".to_string()),
+        }
+    }
+
+    /// Latest enabled subscription intent for a topic: an explicitly disabled saved config wins
+    /// over any desired entry; without a saved config, a desired entry stands on its own.
+    async fn latest_subscription_intent(&self, topic: &str) -> Option<(MqttQoS, bool)> {
+        let saved = self.saved_topic_configs.read().await.iter().find(|config| config.topic == topic).cloned();
+        if let Some(config) = saved {
+            if config.enabled {
+                return Some((config.qos, config.no_local));
+            }
+            return None;
+        }
+        let qos = self
+            .desired_subscriptions
+            .read()
+            .await
+            .iter()
+            .find(|(current, _)| current == topic)
+            .map(|(_, qos)| *qos)?;
+        let no_local = self.no_local_topics.read().await.contains(topic);
+        Some((qos, no_local))
     }
 
     fn spawn_v4_event_loop(
@@ -630,7 +815,16 @@ impl MqttClient {
                             }
                             Ok(EventV5::Incoming(IncomingV5::Disconnect(disconnect))) => {
                                 let Some(instance) = instance.upgrade() else { break };
-                                instance.handle_connection_lost("broker 主动断开连接").await;
+                                let broker_rejection = v5_broker_rejection_reason(
+                                    disconnect.reason_code,
+                                    disconnect
+                                        .properties
+                                        .as_ref()
+                                        .and_then(|properties| properties.reason_string.as_deref()),
+                                );
+                                instance
+                                    .handle_connection_lost_with_rejection("broker 主动断开连接", broker_rejection)
+                                    .await;
                                 if let Some(tx) = connack_tx.take() {
                                     let _ = tx.send(Err("MQTT broker 在 CONNACK 之前断开了连接".to_string()));
                                     break;
@@ -657,6 +851,7 @@ impl MqttClient {
                             }
                             Ok(_) => {}
                             Err(e) => {
+                                let broker_rejection = v5_server_disconnect_rejection(&e);
                                 if let Some(instance) = instance.upgrade() {
                                     if matches!(
                                         &e,
@@ -666,7 +861,9 @@ impl MqttClient {
                                     ) {
                                         instance.fail_next_queued_publish(&format!("发布消息失败：{e}")).await;
                                     }
-                                    instance.handle_connection_lost(&e.to_string()).await;
+                                    instance
+                                        .handle_connection_lost_with_rejection(&e.to_string(), broker_rejection)
+                                        .await;
                                 }
                                 if let Some(tx) = connack_tx.take() {
                                     let _ = tx.send(Err(format!("MQTT 连接失败（未收到 CONNACK）: {e}")));
@@ -775,32 +972,237 @@ impl MqttClient {
     }
 
     async fn handle_connection_lost(&self, reason: &str) {
+        self.handle_connection_lost_with_rejection(reason, None).await;
+    }
+
+    async fn handle_connection_lost_with_rejection(&self, reason: &str, broker_rejection: Option<String>) {
         if self.connected.swap(false, Ordering::AcqRel) {
             log::warn!("MQTT 连接已断开: {reason}");
         }
+        let intents = self.subscription_intents.lock().await;
         self.subscriptions.write().await.clear();
 
         let pending = self.subscription_requests.lock().await.take_inflight();
+        // A broker that denies a SUBSCRIBE with DISCONNECT (MQTT 5) or a plain socket close
+        // gives no SUBACK to correlate. Count every physical in-flight SUBSCRIBE (including
+        // locally stale ones, which may still be what the broker denied): attribute only when
+        // exactly one is in flight and it is still the current intent. Otherwise preserve the
+        // intents and let the reconnect restore sort out the real denial.
+        let inflight_subscribes = pending
+            .iter()
+            .filter_map(|request| match request {
+                PendingSubscriptionAction::Subscribe(pending) => {
+                    Some((pending.sequence, pending.topic.as_str(), pending.intent_generation))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let rejected_sequence = broker_rejection.as_ref().and_then(|_| match inflight_subscribes.as_slice() {
+            [(sequence, topic, intent_generation)]
+                if current_subscription_intent(&intents, topic) == *intent_generation =>
+            {
+                Some(*sequence)
+            }
+            _ => None,
+        });
         for request in pending {
-            request.fail("MQTT 连接在收到 broker 确认前中断，请重新执行该操作");
+            let mut rejection = None;
+            let mut preserve_intent = None;
+            if let PendingSubscriptionAction::Subscribe(pending) = &request {
+                if rejected_sequence == Some(pending.sequence) {
+                    if let Some(detail) = &broker_rejection {
+                        rejection = Some((
+                            pending.topic.clone(),
+                            Some(pending.qos),
+                            pending.no_local,
+                            pending.add_to_desired,
+                            format!("订阅主题“{}”失败：{detail}", pending.topic),
+                        ));
+                    }
+                } else {
+                    let is_current = current_subscription_intent(&intents, &pending.topic) == pending.intent_generation;
+                    if pending.add_to_desired && is_current {
+                        // A manual SUBSCRIBE interrupted by a generic connection loss (including an
+                        // unattributable multi-candidate broker DISCONNECT) keeps its enabled intent
+                        // so the next reconnect restores it instead of disabling a healthy topic.
+                        preserve_intent = Some((pending.topic.clone(), pending.qos, pending.no_local));
+                    } else if !is_current {
+                        // The request went stale (e.g. the user disabled and re-enabled the topic
+                        // while it waited for SUBACK); reconcile against the latest enabled intent
+                        // instead of dropping it, so reconnect restore does not leave Pending forever.
+                        if let Some((qos, no_local)) = self.latest_subscription_intent(&pending.topic).await {
+                            preserve_intent = Some((pending.topic.clone(), qos, no_local));
+                        }
+                    }
+                }
+            }
+            if let Some((topic, qos, no_local, add_to_desired, error)) = rejection {
+                self.disable_after_subscribe_failure(&topic, qos, no_local, add_to_desired, error.clone()).await;
+                request.fail(&error);
+            } else {
+                if let Some((topic, qos, no_local)) = preserve_intent {
+                    self.preserve_manual_subscribe_intent(&topic, qos, no_local).await;
+                }
+                request.fail("MQTT 连接在收到 broker 确认前中断，请重新执行该操作");
+            }
         }
+        drop(intents);
         let mut pending_publishes = self.publish_requests.lock().await.take_for_connection_loss();
         for publish in &mut pending_publishes {
             publish.fail(&format!("发布消息未完成：MQTT 协议处理或连接失败（{reason}），请确认 broker 状态后重试"));
         }
     }
 
+    /// Keeps a manual subscription's intent alive across a generic connection interruption so
+    /// reconnect restore retries it (and still lets a real broker denial reject it later).
+    async fn preserve_manual_subscribe_intent(&self, topic: &str, qos: MqttQoS, no_local: bool) {
+        if no_local {
+            self.no_local_topics.write().await.insert(topic.to_string());
+        } else {
+            self.no_local_topics.write().await.remove(topic);
+        }
+        upsert_subscription(&self.desired_subscriptions, topic, qos).await;
+        let mut saved = self.saved_topic_configs.write().await;
+        if let Some(config) = saved.iter_mut().find(|config| config.topic == topic) {
+            config.qos = qos;
+            config.no_local = no_local;
+            config.enabled = true;
+        } else {
+            saved.push(MqttSavedTopic { topic: topic.to_string(), alias: String::new(), qos, no_local, enabled: true });
+        }
+        drop(saved);
+        self.saved_configs_dirty.store(true, Ordering::Release);
+    }
+
+    /// Records a failed subscribe attempt. When no working subscription exists, the saved config
+    /// is auto-disabled and the topic is dropped from desired subscriptions so reconnects do not
+    /// keep retrying it; the broker error stays available to the console.
+    async fn disable_after_subscribe_failure(
+        &self,
+        topic: &str,
+        qos: Option<MqttQoS>,
+        no_local: bool,
+        add_to_desired: bool,
+        error: String,
+    ) {
+        let active = self.subscriptions.read().await.iter().any(|(current, _)| current == topic);
+        if active {
+            // e.g. an edit to a working subscription was rejected: the old grant still applies.
+            return;
+        }
+        remove_subscription(&self.desired_subscriptions, topic).await;
+        self.no_local_topics.write().await.remove(topic);
+        self.restore_interruptions.write().await.remove(topic);
+        let mut saved = self.saved_topic_configs.write().await;
+        let existing = saved.iter_mut().find(|config| config.topic == topic);
+        // A config already disabled by the user means the attempt went stale or the user opted
+        // out; never resurrect it as a red "rejected" row. An explicit manual subscribe
+        // (`add_to_desired`) always records its outcome, even against a previously disabled row.
+        let should_record_rejection = match existing.as_deref() {
+            Some(config) => config.enabled || add_to_desired,
+            None => add_to_desired,
+        };
+        if !should_record_rejection {
+            return;
+        }
+        log::warn!("{error}");
+        self.rejected_subscriptions.write().await.insert(topic.to_string(), error);
+        let mut config_changed = false;
+        if let Some(config) = existing {
+            if config.enabled {
+                config.enabled = false;
+                config_changed = true;
+            }
+        } else if add_to_desired {
+            // Quick-subscribe attempts rejected by the broker still get a visible, retryable row.
+            saved.push(MqttSavedTopic {
+                topic: topic.to_string(),
+                alias: String::new(),
+                qos: qos.unwrap_or_default(),
+                no_local,
+                enabled: false,
+            });
+            config_changed = true;
+        }
+        drop(saved);
+        if config_changed {
+            self.saved_configs_dirty.store(true, Ordering::Release);
+        }
+    }
+
     async fn restore_desired_subscriptions(&self) {
+        let _restore_guard = self.restore_lock.lock().await;
+        if !self.connected.load(Ordering::Acquire) {
+            return;
+        }
         let desired = self.desired_subscriptions.read().await.clone();
         for (topic, qos) in desired {
-            let has_pending = self.subscription_requests.lock().await.has_pending_topic(&topic);
-            if has_pending {
+            if !self.connected.load(Ordering::Acquire) {
+                return;
+            }
+            // Earlier iterations may have changed intent (rejected, user-disabled, subscribed).
+            let still_desired = self
+                .desired_subscriptions
+                .read()
+                .await
+                .iter()
+                .any(|(current, current_qos)| current == &topic && *current_qos == qos);
+            if !still_desired || self.rejected_subscriptions.read().await.contains_key(&topic) {
+                continue;
+            }
+            if self.subscriptions.read().await.iter().any(|(current, _)| current == &topic) {
+                continue;
+            }
+            if self.subscription_requests.lock().await.has_pending_topic(&topic) {
                 continue;
             }
             let no_local = self.no_local_topics.read().await.contains(&topic);
-            if let Err(error) = self.queue_subscribe_request(topic.clone(), qos, no_local, false, None).await {
+            let (completion, result) = oneshot::channel();
+            if let Err(error) = self
+                .queue_subscribe_request(
+                    topic.clone(),
+                    qos,
+                    no_local,
+                    false,
+                    SubscribeRequirement::RestoreDesired(qos),
+                    Some(completion),
+                )
+                .await
+            {
                 log::warn!("MQTT 重连后恢复订阅 {topic} 失败: {error}");
+                if !self.connected.load(Ordering::Acquire) {
+                    return;
+                }
+                continue;
             }
+            let outcome = match result.await {
+                Ok(outcome) => outcome,
+                Err(_) => Err("订阅确认通道已关闭，请检查 MQTT 连接状态".to_string()),
+            };
+            let error = match outcome {
+                Ok(()) => continue,
+                Err(error) => error,
+            };
+            if self.rejected_subscriptions.read().await.contains_key(&topic) {
+                // A negative SUBACK already recorded and auto-disabled this topic.
+                continue;
+            }
+            if !self.connected.load(Ordering::Acquire) {
+                // The connection dropped while this SUBSCRIBE was unconfirmed. Retry once on the
+                // next reconnect; a broker that disconnects on denied topics would otherwise loop.
+                let attempts = {
+                    let mut interruptions = self.restore_interruptions.write().await;
+                    let attempts = interruptions.entry(topic.clone()).or_insert(0);
+                    *attempts += 1;
+                    *attempts
+                };
+                if attempts >= RESTORE_INTERRUPTION_LIMIT {
+                    let message = format!("订阅主题“{topic}”失败：{error}");
+                    self.disable_after_subscribe_failure(&topic, Some(qos), no_local, false, message).await;
+                }
+                return;
+            }
+            log::warn!("MQTT 重连后恢复订阅 {topic} 未完成: {error}");
         }
     }
 
@@ -844,10 +1246,34 @@ impl MqttClient {
     }
 
     async fn complete_subscribe_ack(&self, pkid: u16, result: Result<MqttQoS, String>) {
+        // Hold the intent lock across taking the pending request and committing the ACK so a
+        // concurrent disable (which bumps the generation under the same lock) either happens
+        // before this ACK is taken or after the commit, never in between.
+        let intents = self.subscription_intents.lock().await;
         let Some(pending) = self.subscription_requests.lock().await.take_subscribe(pkid) else {
             log::warn!("收到无法关联的 MQTT SUBACK: pkid={pkid}");
             return;
         };
+
+        if current_subscription_intent(&intents, &pending.topic) != pending.intent_generation {
+            // The user disabled/re-enabled/deleted the topic while this SUBSCRIBE was in flight:
+            // never resurrect it from this ACK. Hand the follow-up to the worker: it either
+            // re-issues a SUBSCRIBE for the latest enabled intent or removes the broker-side
+            // subscription this successful ACK just created.
+            let cleanup_needed = result.is_ok();
+            drop(intents);
+            if cleanup_needed {
+                self.seen_retained.write().await.clear_filter(&pending.topic);
+            }
+            self.schedule_deferred_subscription_action(DeferredSubscriptionAction {
+                topic: pending.topic.clone(),
+                cleanup_needed,
+            });
+            if let Some(completion) = pending.completion {
+                let _ = completion.send(Ok(()));
+            }
+            return;
+        }
 
         let granted_qos = result.map_err(|error| format!("订阅主题“{}”失败：{error}", pending.topic));
         let completion_result = match granted_qos {
@@ -855,6 +1281,8 @@ impl MqttClient {
                 upsert_subscription(&self.subscriptions, &pending.topic, granted_qos).await;
                 upsert_subscription(&self.granted_subscriptions, &pending.topic, granted_qos).await;
                 self.seen_retained.write().await.clear_filter(&pending.topic);
+                self.rejected_subscriptions.write().await.remove(&pending.topic);
+                self.restore_interruptions.write().await.remove(&pending.topic);
                 if pending.add_to_desired {
                     if pending.no_local {
                         self.no_local_topics.write().await.insert(pending.topic.clone());
@@ -876,17 +1304,33 @@ impl MqttClient {
                             enabled: true,
                         });
                     }
+                    drop(saved);
+                    self.saved_configs_dirty.store(true, Ordering::Release);
                 }
                 Ok(())
             }
             Err(error) => {
-                log::warn!("{error}");
+                self.disable_after_subscribe_failure(
+                    &pending.topic,
+                    Some(pending.qos),
+                    pending.no_local,
+                    pending.add_to_desired,
+                    error.clone(),
+                )
+                .await;
                 Err(error)
             }
         };
+        drop(intents);
 
         if let Some(completion) = pending.completion {
             let _ = completion.send(completion_result);
+        }
+    }
+
+    fn schedule_deferred_subscription_action(&self, action: DeferredSubscriptionAction) {
+        if self.deferred_subscription_actions.send(action).is_err() {
+            log::warn!("MQTT 延迟订阅处理 worker 已退出");
         }
     }
 
@@ -902,10 +1346,13 @@ impl MqttClient {
             remove_subscription(&self.granted_subscriptions, &pending.topic).await;
             remove_subscription(&self.desired_subscriptions, &pending.topic).await;
             self.no_local_topics.write().await.remove(&pending.topic);
+            self.rejected_subscriptions.write().await.remove(&pending.topic);
+            self.restore_interruptions.write().await.remove(&pending.topic);
             if let Some(config) =
                 self.saved_topic_configs.write().await.iter_mut().find(|config| config.topic == pending.topic)
             {
                 config.enabled = false;
+                self.saved_configs_dirty.store(true, Ordering::Release);
             }
             self.seen_retained.write().await.clear_filter(&pending.topic);
         } else if let Err(error) = &result {
@@ -920,17 +1367,47 @@ impl MqttClient {
     async fn queue_subscribe_request(
         &self,
         topic: String,
-        qos: MqttQoS,
-        no_local: bool,
-        add_to_desired: bool,
+        mut qos: MqttQoS,
+        mut no_local: bool,
+        mut add_to_desired: bool,
+        requirement: SubscribeRequirement,
         completion: Option<SubscriptionCompletion>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let _send_guard = self.subscription_send_lock.lock().await;
         let sequence = {
+            // Lock order: send_lock -> subscription_intents -> subscription_requests/state.
+            let mut intents = self.subscription_intents.lock().await;
+            match requirement {
+                SubscribeRequirement::Manual => {}
+                SubscribeRequirement::RestoreDesired(expected_qos) => {
+                    // Recheck intent under the same locks that enqueue: a restore task may have
+                    // validated desired before the user disabled the topic and then waited here.
+                    let still_desired = self
+                        .desired_subscriptions
+                        .read()
+                        .await
+                        .iter()
+                        .any(|(current, current_qos)| current == &topic && *current_qos == expected_qos);
+                    if !still_desired || self.rejected_subscriptions.read().await.contains_key(&topic) {
+                        return Err(format!("主题“{topic}”已不再需要恢复订阅"));
+                    }
+                }
+                SubscribeRequirement::LatestIntent => {
+                    // Resolve the latest intent under this lock so a concurrent disable either
+                    // happened before this read (skip) or waits until the request is queued.
+                    let Some((latest_qos, latest_no_local)) = self.latest_subscription_intent(&topic).await else {
+                        return Ok(false);
+                    };
+                    qos = latest_qos;
+                    no_local = latest_no_local;
+                    add_to_desired = true;
+                }
+            }
             let mut requests = self.subscription_requests.lock().await;
             if requests.has_pending_topic(&topic) {
                 return Err(format!("主题“{topic}”的订阅操作正在处理中，请稍后再试"));
             }
+            let intent_generation = advance_subscription_intent(&mut intents, &topic);
             let sequence = requests.next_sequence();
             requests.queued_subscribes.push_back(PendingSubscribe {
                 sequence,
@@ -938,6 +1415,7 @@ impl MqttClient {
                 qos,
                 no_local,
                 add_to_desired,
+                intent_generation,
                 completion,
             });
             sequence
@@ -947,7 +1425,7 @@ impl MqttClient {
             self.subscription_requests.lock().await.queued_subscribes.retain(|pending| pending.sequence != sequence);
             return Err(error);
         }
-        Ok(())
+        Ok(true)
     }
 
     async fn queue_unsubscribe_request(
@@ -1003,27 +1481,78 @@ impl MqttClient {
             .iter()
             .any(|(current, current_qos)| current == topic && *current_qos == qos);
         let no_local_matches = self.no_local_topics.read().await.contains(topic);
-        if has_desired && no_local_matches == no_local {
+        // Only skip when the broker-confirmed subscription already matches: intent alone
+        // (e.g. a desired entry left behind by a rejected restore) must not swallow a retry.
+        let already_active = self.subscriptions.read().await.iter().any(|(current, _)| current == topic);
+        if has_desired && no_local_matches == no_local && already_active {
             return Ok(());
         }
         if self.subscription_requests.lock().await.has_pending_topic(topic) {
             return Err(format!("主题“{topic}”的订阅操作正在处理中，请稍后再试"));
         }
 
+        let previous_rejection = self.rejected_subscriptions.write().await.remove(topic);
         let (completion, result) = oneshot::channel();
-        self.queue_subscribe_request(topic.to_string(), qos, no_local, true, Some(completion)).await?;
-        result.await.map_err(|_| "订阅确认通道已关闭，请检查 MQTT 连接状态".to_string())?
+        if let Err(error) = self
+            .queue_subscribe_request(
+                topic.to_string(),
+                qos,
+                no_local,
+                true,
+                SubscribeRequirement::Manual,
+                Some(completion),
+            )
+            .await
+        {
+            if let Some(previous) = previous_rejection {
+                self.rejected_subscriptions.write().await.insert(topic.to_string(), previous);
+            }
+            return Err(error);
+        }
+        // Explicit broker rejections are recorded by complete_subscribe_ack; connection
+        // interruptions keep the manual intent in desired_subscriptions for reconnect restore.
+        match result.await {
+            Ok(outcome) => outcome,
+            Err(_) => Err("订阅确认通道已关闭，请检查 MQTT 连接状态".to_string()),
+        }
     }
 
     /// 取消订阅 topic
     pub async fn unsubscribe(&self, topic: &str) -> Result<(), String> {
         validate_topic_filter(topic)?;
-        let exists = self.desired_subscriptions.read().await.iter().any(|(current, _)| current == topic);
-        if !exists {
+        // Hold the intent lock while checking state and bumping the generation so an in-flight
+        // SUBACK cannot commit between our inspection and the disable.
+        let mut intents = self.subscription_intents.lock().await;
+        let saved_enabled =
+            self.saved_topic_configs.read().await.iter().any(|config| config.topic == topic && config.enabled);
+        let in_desired = self.desired_subscriptions.read().await.iter().any(|(current, _)| current == topic);
+        let active = self.subscriptions.read().await.iter().any(|(current, _)| current == topic);
+        let pending_kind = self.subscription_requests.lock().await.pending_kind(topic);
+        let rejected = self.rejected_subscriptions.read().await.contains_key(topic);
+        if !saved_enabled && !in_desired && !active && pending_kind.is_none() && !rejected {
             return Ok(());
         }
-        if self.subscription_requests.lock().await.has_pending_topic(topic) {
-            return Err(format!("主题“{topic}”的订阅操作正在处理中，请稍后再试"));
+        advance_subscription_intent(&mut intents, topic);
+
+        // Persist the disabled intent first so neither a rejected UNSUBACK nor a dropped
+        // connection can make a reconnect restore this topic.
+        remove_subscription(&self.desired_subscriptions, topic).await;
+        self.no_local_topics.write().await.remove(topic);
+        self.rejected_subscriptions.write().await.remove(topic);
+        self.restore_interruptions.write().await.remove(topic);
+        if let Some(config) = self.saved_topic_configs.write().await.iter_mut().find(|config| config.topic == topic) {
+            if config.enabled {
+                config.enabled = false;
+                self.saved_configs_dirty.store(true, Ordering::Release);
+            }
+        }
+        drop(intents);
+        if pending_kind == Some(PendingSubscriptionKind::Subscribe) {
+            // Clean up when the in-flight SUBACK arrives instead of racing the broker.
+            return Ok(());
+        }
+        if !active {
+            return Ok(());
         }
 
         let (completion, result) = oneshot::channel();
@@ -1039,12 +1568,25 @@ impl MqttClient {
         if config.no_local && !matches!(self.config.protocol_version, super::types::MqttProtocolVersion::V5) {
             return Err("MQTT 3.x 不支持 No Local 订阅选项".to_string());
         }
+        let mut intents = self.subscription_intents.lock().await;
+        if !config.enabled {
+            // Disabling through the edit dialog must also stop restores/retries, not just flip
+            // the stored flag (the dialog only sends UNSUBSCRIBE for an active topic).
+            advance_subscription_intent(&mut intents, &config.topic);
+            remove_subscription(&self.desired_subscriptions, &config.topic).await;
+            self.no_local_topics.write().await.remove(&config.topic);
+            self.rejected_subscriptions.write().await.remove(&config.topic);
+            self.restore_interruptions.write().await.remove(&config.topic);
+        }
         let mut saved = self.saved_topic_configs.write().await;
         if let Some(existing) = saved.iter_mut().find(|current| current.topic == config.topic) {
             *existing = config;
         } else {
             saved.push(config);
         }
+        drop(saved);
+        drop(intents);
+        self.saved_configs_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1052,7 +1594,15 @@ impl MqttClient {
     /// when the configuration is currently active.
     pub async fn delete_topic_config(&self, topic: &str) -> Result<(), String> {
         validate_topic_filter(topic)?;
+        let mut intents = self.subscription_intents.lock().await;
+        advance_subscription_intent(&mut intents, topic);
         self.saved_topic_configs.write().await.retain(|saved| saved.topic != topic);
+        remove_subscription(&self.desired_subscriptions, topic).await;
+        self.no_local_topics.write().await.remove(topic);
+        self.rejected_subscriptions.write().await.remove(topic);
+        self.restore_interruptions.write().await.remove(topic);
+        drop(intents);
+        self.saved_configs_dirty.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -1120,6 +1670,63 @@ impl MqttClient {
     pub async fn desired_topic_configs(&self) -> Vec<MqttSavedTopic> {
         self.saved_topic_configs.read().await.clone()
     }
+
+    /// Runtime state per saved/active topic: combines the persisted `enabled` intent with the
+    /// broker-confirmed subscription, in-flight requests, and last rejection error.
+    pub async fn list_subscription_statuses(&self) -> Vec<MqttSubscriptionStatus> {
+        let connected = self.connected.load(Ordering::Acquire);
+        let saved = self.saved_topic_configs.read().await.clone();
+        let subscriptions = self.subscriptions.read().await.clone();
+        let rejected = self.rejected_subscriptions.read().await.clone();
+        let pending_topics = self.subscription_requests.lock().await.pending_topics();
+        let active_topics = subscriptions.iter().map(|(topic, _)| topic.as_str()).collect::<HashSet<_>>();
+        let saved_by_topic =
+            saved.iter().map(|config| (config.topic.as_str(), config.enabled)).collect::<HashMap<_, _>>();
+        let mut topics = Vec::with_capacity(saved.len() + subscriptions.len() + rejected.len());
+        let mut seen = HashSet::new();
+        for topic in saved
+            .iter()
+            .map(|config| &config.topic)
+            .chain(subscriptions.iter().map(|(topic, _)| topic))
+            .chain(rejected.keys())
+        {
+            if seen.insert(topic.as_str()) {
+                topics.push(topic.clone());
+            }
+        }
+        topics
+            .into_iter()
+            .map(|topic| {
+                let active = active_topics.contains(topic.as_str());
+                let enabled = saved_by_topic.get(topic.as_str()).copied().unwrap_or(true);
+                let (status, error) = if pending_topics.contains(&topic) {
+                    (MqttSubscriptionState::Pending, None)
+                } else if let Some(error) = rejected.get(&topic) {
+                    (MqttSubscriptionState::Rejected, Some(error.clone()))
+                } else if active {
+                    (MqttSubscriptionState::Subscribed, None)
+                } else if !enabled {
+                    (MqttSubscriptionState::Disabled, None)
+                } else if connected {
+                    (MqttSubscriptionState::Pending, None)
+                } else {
+                    (MqttSubscriptionState::Disconnected, None)
+                };
+                MqttSubscriptionStatus { topic, status, error }
+            })
+            .collect()
+    }
+
+    /// Takes the dirty flag set when saved configs changed inside the client (e.g. rejection
+    /// auto-disable during reconnect restore); the caller persists via the storage layer.
+    pub fn take_saved_configs_dirty(&self) -> bool {
+        self.saved_configs_dirty.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn mark_saved_configs_dirty(&self) {
+        self.saved_configs_dirty.store(true, Ordering::Release);
+    }
+
     /// 获取消息缓冲区中的消息
     pub async fn get_messages(&self, topic_filter: Option<&str>, limit: usize) -> Vec<MqttMessage> {
         let buffer = self.message_buffer.read().await;
@@ -2322,6 +2929,449 @@ mod tests {
         await_broker(broker).await;
     }
 
+    #[tokio::test]
+    async fn rejected_restore_disables_saved_topic_and_manual_retry_resends_subscribe() {
+        let (port, broker) = spawn_v4_reject_then_accept_subscription_broker().await;
+        let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4);
+        config.saved_topics = vec![saved_topic("device/denied/#", MqttQoS::AtMostOnce)];
+        let client = MqttClient::connect(config).await.unwrap();
+
+        wait_for_subscription_state(&client, "device/denied/#", MqttSubscriptionState::Rejected).await;
+        let status = client.list_subscription_statuses().await;
+        assert_eq!(status.len(), 1);
+        assert!(status[0].error.as_deref().is_some_and(|error| error.contains("失败")));
+        let saved = client.desired_topic_configs().await;
+        assert!(!saved[0].enabled, "rejected saved topic must be auto-disabled");
+        assert!(client.take_saved_configs_dirty(), "auto-disable must be queued for persistence");
+        assert!(client.desired_topics().await.is_empty());
+
+        // The old code returned Ok early because the topic stayed in desired_subscriptions.
+        client.subscribe("device/denied/#", MqttQoS::AtMostOnce, false).await.unwrap();
+        assert_eq!(client.list_topics().await, vec![("device/denied/#".to_string(), MqttQoS::AtMostOnce)]);
+        wait_for_subscription_state(&client, "device/denied/#", MqttSubscriptionState::Subscribed).await;
+        assert!(client.desired_topic_configs().await[0].enabled);
+
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_clears_rejected_topic_without_broker_request() {
+        let (port, broker) = spawn_v4_rejecting_subscription_broker().await;
+        let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4);
+        config.saved_topics = vec![saved_topic("device/rejected/#", MqttQoS::AtMostOnce)];
+        let client = MqttClient::connect(config).await.unwrap();
+
+        wait_for_subscription_state(&client, "device/rejected/#", MqttSubscriptionState::Rejected).await;
+        client.unsubscribe("device/rejected/#").await.unwrap();
+        let status = client.list_subscription_statuses().await;
+        assert_eq!(status[0].status, MqttSubscriptionState::Disabled);
+        assert!(status[0].error.is_none());
+
+        // The mock broker expects DISCONNECT as the next frame; an unnecessary UNSUBSCRIBE fails it.
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_during_inflight_subscribe_keeps_topic_disabled() {
+        let (port, subscribe_seen, allow_suback, unsubscribe_seen, broker) = spawn_v4_delayed_cleanup_broker().await;
+        let config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4);
+        let client = MqttClient::connect(config).await.unwrap();
+        // The dialog flow saves the enabled config before sending SUBSCRIBE.
+        client.save_topic_config(saved_topic("device/inflight/#", MqttQoS::AtMostOnce)).await.unwrap();
+
+        let subscribing_client = Arc::clone(&client);
+        let subscribe =
+            tokio::spawn(
+                async move { subscribing_client.subscribe("device/inflight/#", MqttQoS::AtMostOnce, false).await },
+            );
+        subscribe_seen.await.unwrap();
+        client.unsubscribe("device/inflight/#").await.unwrap();
+        // Inline toggle re-enable does not pre-save; with the old SUBSCRIBE still pending this
+        // request is refused and the stale ACK must settle the row as Disabled, never Pending.
+        let error = client.subscribe("device/inflight/#", MqttQoS::AtMostOnce, false).await.unwrap_err();
+        assert!(error.contains("处理中"), "unexpected error: {error}");
+        allow_suback.send(()).unwrap();
+        subscribe.await.unwrap().unwrap();
+        unsubscribe_seen.await.unwrap();
+        wait_for_subscription_state(&client, "device/inflight/#", MqttSubscriptionState::Disabled).await;
+        assert!(client.list_topics().await.is_empty());
+        assert!(!client.desired_topic_configs().await[0].enabled);
+
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn restore_disables_topic_after_repeated_broker_disconnect_and_keeps_connection() {
+        let (port, broker) = spawn_v4_disconnect_on_denied_broker().await;
+        let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4);
+        config.saved_topics = vec![
+            saved_topic("device/denied/#", MqttQoS::AtMostOnce),
+            saved_topic("device/allowed/#", MqttQoS::AtMostOnce),
+        ];
+        let client = MqttClient::connect(config).await.unwrap();
+
+        wait_for_subscription_state(&client, "device/denied/#", MqttSubscriptionState::Rejected).await;
+        wait_for_subscription_state(&client, "device/allowed/#", MqttSubscriptionState::Subscribed).await;
+        assert!(client.broker_info().await.connected, "connection must recover after disabling the denied topic");
+        assert_eq!(client.list_topics().await, vec![("device/allowed/#".to_string(), MqttQoS::AtMostOnce)]);
+        let saved = client.desired_topic_configs().await;
+        assert!(!saved[0].enabled);
+        assert!(saved[1].enabled);
+        assert!(client.take_saved_configs_dirty());
+
+        client.disconnect().await;
+        tokio::time::timeout(Duration::from_secs(10), broker).await.expect("mock broker timed out").unwrap();
+    }
+
+    #[tokio::test]
+    async fn broker_disconnect_denial_disables_the_inflight_subscribe_topic() {
+        let client = MqttClient::test_client_with_messages(Vec::new()).await;
+        client.save_topic_config(saved_topic("device/denied/#", MqttQoS::AtLeastOnce)).await.unwrap();
+        assert!(client.take_saved_configs_dirty());
+        let (completion, result) = oneshot::channel();
+        let intent_generation = {
+            let mut intents = client.subscription_intents.lock().await;
+            advance_subscription_intent(&mut intents, "device/denied/#")
+        };
+        {
+            let mut requests = client.subscription_requests.lock().await;
+            let sequence = requests.next_sequence();
+            requests.queued_subscribes.push_back(PendingSubscribe {
+                sequence,
+                topic: "device/denied/#".to_string(),
+                qos: MqttQoS::AtLeastOnce,
+                no_local: false,
+                add_to_desired: false,
+                intent_generation,
+                completion: Some(completion),
+            });
+            requests.mark_subscribe_outgoing(9);
+        }
+
+        client
+            .handle_connection_lost_with_rejection(
+                "broker 主动断开连接",
+                Some("broker 主动断开了连接（NotAuthorized）".to_string()),
+            )
+            .await;
+
+        let error = result.await.unwrap().unwrap_err();
+        assert!(error.contains("NotAuthorized"), "unexpected error: {error}");
+        let status = client.list_subscription_statuses().await;
+        assert_eq!(status[0].status, MqttSubscriptionState::Rejected);
+        assert!(status[0].error.as_deref().is_some_and(|error| error.contains("NotAuthorized")));
+        assert!(!client.desired_topic_configs().await[0].enabled);
+        assert!(client.take_saved_configs_dirty());
+    }
+
+    #[tokio::test]
+    async fn v5_denial_disconnect_disables_topic_on_first_rejection_and_restores_others() {
+        let (port, broker) = spawn_v5_denied_then_allowed_broker().await;
+        let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+        config.saved_topics = vec![
+            saved_topic("device/denied/#", MqttQoS::AtMostOnce),
+            saved_topic("device/allowed/#", MqttQoS::AtMostOnce),
+        ];
+        let client = MqttClient::connect(config).await.unwrap();
+
+        wait_for_subscription_state(&client, "device/denied/#", MqttSubscriptionState::Rejected).await;
+        wait_for_subscription_state(&client, "device/allowed/#", MqttSubscriptionState::Subscribed).await;
+        assert!(client.broker_info().await.connected, "v5 rejection must not loop reconnects");
+        let status = client.list_subscription_statuses().await;
+        let denied = status.iter().find(|entry| entry.topic == "device/denied/#").unwrap();
+        let error = denied.error.as_deref().expect("rejection reason must be preserved");
+        assert!(error.contains("NotAuthorized"), "unexpected error: {error}");
+        assert!(error.contains("subscribe denied"), "unexpected error: {error}");
+        let saved = client.desired_topic_configs().await;
+        assert!(!saved[0].enabled);
+        assert!(saved[1].enabled);
+
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn stale_suback_after_disable_does_not_resurrect_topic() {
+        let client = MqttClient::test_client_with_messages(Vec::new()).await;
+        client.save_topic_config(saved_topic("device/late/#", MqttQoS::AtMostOnce)).await.unwrap();
+        let (completion, result) = oneshot::channel();
+        let intent_generation = {
+            let mut intents = client.subscription_intents.lock().await;
+            advance_subscription_intent(&mut intents, "device/late/#")
+        };
+        {
+            let mut requests = client.subscription_requests.lock().await;
+            let sequence = requests.next_sequence();
+            requests.queued_subscribes.push_back(PendingSubscribe {
+                sequence,
+                topic: "device/late/#".to_string(),
+                qos: MqttQoS::AtMostOnce,
+                no_local: false,
+                add_to_desired: true,
+                intent_generation,
+                completion: Some(completion),
+            });
+            requests.mark_subscribe_outgoing(5);
+        }
+
+        // Disabling bumps the intent generation; a SUBACK that was already dequeued must go stale.
+        client.unsubscribe("device/late/#").await.unwrap();
+        client.complete_subscribe_ack(5, Ok(MqttQoS::AtMostOnce)).await;
+        result.await.unwrap().unwrap();
+
+        assert!(client.list_topics().await.is_empty());
+        assert!(client.desired_topics().await.is_empty());
+        assert!(!client.desired_topic_configs().await[0].enabled);
+        wait_for_subscription_state(&client, "device/late/#", MqttSubscriptionState::Disabled).await;
+        let status = client.list_subscription_statuses().await;
+        assert!(status[0].error.is_none());
+    }
+
+    #[tokio::test]
+    async fn restore_rechecks_desired_intent_under_send_lock_before_enqueueing() {
+        let (port, broker) = spawn_v4_mock_broker(Protocol::V4, 1).await;
+        let client = MqttClient::connect(mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4)).await.unwrap();
+        client.save_topic_config(saved_topic("device/restore-race/#", MqttQoS::AtMostOnce)).await.unwrap();
+        client.take_saved_configs_dirty();
+        client.desired_subscriptions.write().await.push(("device/restore-race/#".to_string(), MqttQoS::AtMostOnce));
+
+        // Hold the send lock so restore finishes its preliminary checks and blocks before queueing.
+        let send_guard = client.subscription_send_lock.lock().await;
+        let restoring_client = Arc::clone(&client);
+        let restoring = tokio::spawn(async move {
+            restoring_client.restore_desired_subscriptions().await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.unsubscribe("device/restore-race/#").await.unwrap();
+        drop(send_guard);
+        restoring.await.unwrap();
+
+        assert!(client.list_topics().await.is_empty());
+        assert!(client.desired_topics().await.is_empty());
+        assert!(!client.desired_topic_configs().await[0].enabled);
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn reenabling_during_inflight_subscribe_resubscribes_after_stale_suback() {
+        for old_reason in
+            [rumqttc::SubscribeReasonCode::Success(QoSV4::AtMostOnce), rumqttc::SubscribeReasonCode::Failure]
+        {
+            let (port, subscribe_seen, allow_suback, broker) = spawn_v4_reenable_delayed_broker(old_reason).await;
+            let client =
+                MqttClient::connect(mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4)).await.unwrap();
+            client.save_topic_config(saved_topic("device/reenable/#", MqttQoS::AtMostOnce)).await.unwrap();
+
+            let subscribing_client = Arc::clone(&client);
+            let pending = tokio::spawn(async move {
+                subscribing_client.subscribe("device/reenable/#", MqttQoS::AtMostOnce, false).await
+            });
+            subscribe_seen.await.unwrap();
+            client.unsubscribe("device/reenable/#").await.unwrap();
+            // Re-enable while the first SUBSCRIBE is still unconfirmed; the second call is refused
+            // as pending, so the stale ACK must issue a fresh SUBSCRIBE for the enabled intent.
+            client.save_topic_config(saved_topic("device/reenable/#", MqttQoS::AtMostOnce)).await.unwrap();
+            let error = client.subscribe("device/reenable/#", MqttQoS::AtMostOnce, false).await.unwrap_err();
+            assert!(error.contains("处理中"), "unexpected error: {error}");
+
+            allow_suback.send(()).unwrap();
+            pending.await.unwrap().unwrap();
+            wait_for_subscription_state(&client, "device/reenable/#", MqttSubscriptionState::Subscribed).await;
+            assert_eq!(client.list_topics().await, vec![("device/reenable/#".to_string(), MqttQoS::AtMostOnce)]);
+            assert!(client.desired_topic_configs().await[0].enabled);
+
+            client.disconnect().await;
+            await_broker(broker).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_manual_subscribe_disconnect_does_not_disable_healthy_topic_and_restores_it() {
+        let (port, broker) = spawn_v5_multi_manual_disconnect_broker().await;
+        let client = MqttClient::connect(mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5)).await.unwrap();
+        let normal_client = Arc::clone(&client);
+        let normal =
+            tokio::spawn(async move { normal_client.subscribe("device/normal/#", MqttQoS::AtMostOnce, false).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let denied_client = Arc::clone(&client);
+        let denied =
+            tokio::spawn(async move { denied_client.subscribe("device/denied/#", MqttQoS::AtMostOnce, false).await });
+
+        assert!(normal.await.unwrap().is_err());
+        assert!(denied.await.unwrap().is_err());
+        // An unattributable broker DISCONNECT must not reject either candidate; both keep their
+        // enabled intent for the reconnect restore to sort out.
+        assert!(client.rejected_subscriptions.read().await.is_empty());
+        let saved = client.desired_topic_configs().await;
+        assert_eq!(saved.len(), 2);
+        assert!(saved.iter().all(|config| config.enabled));
+
+        wait_for_subscription_state(&client, "device/denied/#", MqttSubscriptionState::Rejected).await;
+        wait_for_connection_state(&client, true).await;
+        wait_for_subscription_state(&client, "device/normal/#", MqttSubscriptionState::Subscribed).await;
+        assert!(client.broker_info().await.connected);
+        let saved = client.desired_topic_configs().await;
+        let normal_config = saved.iter().find(|config| config.topic == "device/normal/#").unwrap();
+        let denied_config = saved.iter().find(|config| config.topic == "device/denied/#").unwrap();
+        assert!(normal_config.enabled);
+        assert!(!denied_config.enabled);
+
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn disconnect_with_stale_and_current_subscribe_does_not_disable_healthy_topic() {
+        let (port, both_seen, allow_disconnect, broker) = spawn_v5_stale_and_current_disconnect_broker().await;
+        let client = MqttClient::connect(mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5)).await.unwrap();
+        client.save_topic_config(saved_topic("device/denied/#", MqttQoS::AtMostOnce)).await.unwrap();
+        client.save_topic_config(saved_topic("device/normal/#", MqttQoS::AtMostOnce)).await.unwrap();
+
+        let denied_client = Arc::clone(&client);
+        let denied =
+            tokio::spawn(async move { denied_client.subscribe("device/denied/#", MqttQoS::AtMostOnce, false).await });
+        let normal_client = Arc::clone(&client);
+        let normal =
+            tokio::spawn(async move { normal_client.subscribe("device/normal/#", MqttQoS::AtMostOnce, false).await });
+        both_seen.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let both_pending = {
+                    let requests = client.subscription_requests.lock().await;
+                    requests.pending_kind("device/denied/#") == Some(PendingSubscriptionKind::Subscribe)
+                        && requests.pending_kind("device/normal/#") == Some(PendingSubscriptionKind::Subscribe)
+                };
+                if both_pending {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // Make the denied request stale while the healthy request stays current, then let the
+        // broker answer the denied topic with DISCONNECT(NotAuthorized).
+        client.unsubscribe("device/denied/#").await.unwrap();
+        allow_disconnect.send(()).unwrap();
+
+        assert!(denied.await.unwrap().is_err());
+        assert!(normal.await.unwrap().is_err());
+        assert!(client.rejected_subscriptions.read().await.is_empty());
+        let saved = client.desired_topic_configs().await;
+        assert!(!saved.iter().find(|config| config.topic == "device/denied/#").unwrap().enabled);
+        assert!(saved.iter().find(|config| config.topic == "device/normal/#").unwrap().enabled);
+
+        wait_for_subscription_state(&client, "device/denied/#", MqttSubscriptionState::Disabled).await;
+        wait_for_subscription_state(&client, "device/normal/#", MqttSubscriptionState::Subscribed).await;
+        assert!(client.broker_info().await.connected);
+
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn stale_subscribe_interrupted_by_disconnect_restores_latest_enabled_intent() {
+        let (port, subscribe_seen, allow_disconnect, broker) = spawn_v4_reenable_disconnect_broker().await;
+        let client = MqttClient::connect(mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4)).await.unwrap();
+        client.save_topic_config(saved_topic("device/reenable-drop/#", MqttQoS::AtMostOnce)).await.unwrap();
+
+        let subscribing_client = Arc::clone(&client);
+        let pending = tokio::spawn(async move {
+            subscribing_client.subscribe("device/reenable-drop/#", MqttQoS::AtMostOnce, false).await
+        });
+        subscribe_seen.await.unwrap();
+        client.unsubscribe("device/reenable-drop/#").await.unwrap();
+        client.save_topic_config(saved_topic("device/reenable-drop/#", MqttQoS::AtMostOnce)).await.unwrap();
+        let error = client.subscribe("device/reenable-drop/#", MqttQoS::AtMostOnce, false).await.unwrap_err();
+        assert!(error.contains("处理中"), "unexpected error: {error}");
+
+        // Drop the connection before the stale SUBSCRIBE gets a SUBACK: the latest enabled
+        // config must still be restored on reconnect instead of staying Pending forever.
+        allow_disconnect.send(()).unwrap();
+        assert!(pending.await.unwrap().is_err());
+        wait_for_subscription_state(&client, "device/reenable-drop/#", MqttSubscriptionState::Subscribed).await;
+        assert_eq!(client.list_topics().await, vec![("device/reenable-drop/#".to_string(), MqttQoS::AtMostOnce)]);
+        assert!(client.desired_topic_configs().await[0].enabled);
+
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn deferred_resubscribe_respects_disable_before_send_lock_acquired() {
+        let (port, broker) = spawn_v4_mock_broker(Protocol::V4, 1).await;
+        let client = MqttClient::connect(mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V4)).await.unwrap();
+        client.save_topic_config(saved_topic("device/worker-race/#", MqttQoS::AtMostOnce)).await.unwrap();
+        client.take_saved_configs_dirty();
+
+        // Hold the send lock so the worker waits after being scheduled; the user disables the
+        // topic before the worker can acquire the lock. The worker must observe the latest
+        // disabled intent and send no SUBSCRIBE (the mock broker only accepts DISCONNECT next).
+        let send_guard = client.subscription_send_lock.lock().await;
+        client.schedule_deferred_subscription_action(DeferredSubscriptionAction {
+            topic: "device/worker-race/#".to_string(),
+            cleanup_needed: false,
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.unsubscribe("device/worker-race/#").await.unwrap();
+        drop(send_guard);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        assert!(client.list_topics().await.is_empty());
+        assert!(client.desired_topics().await.is_empty());
+        assert!(!client.desired_topic_configs().await[0].enabled);
+        assert!(client.rejected_subscriptions.read().await.is_empty());
+        client.disconnect().await;
+        await_broker(broker).await;
+    }
+
+    #[tokio::test]
+    async fn subscribe_failure_does_not_mark_user_disabled_topic_rejected() {
+        let client = MqttClient::test_client_with_messages(Vec::new()).await;
+        let mut config = saved_topic("device/paused/#", MqttQoS::AtMostOnce);
+        config.enabled = false;
+        client.save_topic_config(config).await.unwrap();
+        client.take_saved_configs_dirty();
+
+        client
+            .disable_after_subscribe_failure(
+                "device/paused/#",
+                Some(MqttQoS::AtMostOnce),
+                false,
+                false,
+                "订阅主题“device/paused/#”失败：interrupted".to_string(),
+            )
+            .await;
+
+        let status = client.list_subscription_statuses().await;
+        assert_eq!(status[0].status, MqttSubscriptionState::Disabled);
+        assert!(status[0].error.is_none());
+        assert!(client.rejected_subscriptions.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saving_disabled_config_clears_desired_and_rejected_state() {
+        let client = MqttClient::test_client_with_messages(Vec::new()).await;
+        let mut config = saved_topic("device/paused/#", MqttQoS::AtMostOnce);
+        config.enabled = false;
+        client.desired_subscriptions.write().await.push(("device/paused/#".to_string(), MqttQoS::AtMostOnce));
+        client.no_local_topics.write().await.insert("device/paused/#".to_string());
+        client.rejected_subscriptions.write().await.insert("device/paused/#".to_string(), "boom".to_string());
+
+        client.save_topic_config(config).await.unwrap();
+
+        assert!(client.desired_subscriptions.read().await.is_empty());
+        assert!(client.no_local_topics.read().await.is_empty());
+        assert!(client.rejected_subscriptions.read().await.is_empty());
+        let status = client.list_subscription_statuses().await;
+        assert_eq!(status[0].status, MqttSubscriptionState::Disabled);
+        assert!(status[0].error.is_none());
+    }
+
     async fn assert_v4_connect_protocol(protocol_version: crate::mqtt::types::MqttProtocolVersion, expected: Protocol) {
         let (port, broker) = spawn_v4_mock_broker(expected, 1).await;
         let config = mqtt_config(port, protocol_version);
@@ -2347,6 +3397,10 @@ mod tests {
             connect_timeout_secs: 5,
             ..Default::default()
         }
+    }
+
+    fn saved_topic(topic: &str, qos: MqttQoS) -> MqttSavedTopic {
+        MqttSavedTopic { topic: topic.to_string(), alias: String::new(), qos, no_local: false, enabled: true }
     }
 
     async fn spawn_v4_mock_broker(
@@ -2646,6 +3700,343 @@ mod tests {
         (port, handle)
     }
 
+    async fn spawn_v4_reject_then_accept_subscription_broker() -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut stream).await.unwrap();
+            stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+            acknowledge_v4_subscribe(&mut stream, rumqttc::SubscribeReasonCode::Failure).await;
+            acknowledge_v4_subscribe(&mut stream, rumqttc::SubscribeReasonCode::Success(QoSV4::AtMostOnce)).await;
+            assert_eq!(read_mqtt_frame(&mut stream).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, handle)
+    }
+
+    async fn spawn_v4_delayed_cleanup_broker(
+    ) -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>, oneshot::Receiver<()>, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (subscribe_seen_tx, subscribe_seen_rx) = oneshot::channel();
+        let (allow_suback_tx, allow_suback_rx) = oneshot::channel();
+        let (unsubscribe_seen_tx, unsubscribe_seen_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut stream).await.unwrap();
+            stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+
+            let subscribe_pkid = read_v4_subscribe_pkid(&mut stream).await;
+            subscribe_seen_tx.send(()).unwrap();
+            allow_suback_rx.await.unwrap();
+            write_v4_suback(&mut stream, subscribe_pkid, rumqttc::SubscribeReasonCode::Success(QoSV4::AtMostOnce))
+                .await;
+
+            // The disabled topic's SUBACK success must be followed by a cleanup UNSUBSCRIBE.
+            let frame = read_mqtt_frame(&mut stream).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            let unsubscribe_pkid = match rumqttc::mqttbytes::v4::read(&mut bytes, 1024 * 1024).unwrap() {
+                rumqttc::mqttbytes::v4::Packet::Unsubscribe(unsubscribe) => unsubscribe.pkid,
+                other => panic!("unexpected packet: {other:?}"),
+            };
+            unsubscribe_seen_tx.send(()).unwrap();
+            let mut ack = BytesMut::new();
+            rumqttc::UnsubAck::new(unsubscribe_pkid).write(&mut ack).unwrap();
+            stream.write_all(&ack).await.unwrap();
+
+            assert_eq!(read_mqtt_frame(&mut stream).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, subscribe_seen_rx, allow_suback_tx, unsubscribe_seen_rx, handle)
+    }
+
+    async fn spawn_v4_disconnect_on_denied_broker() -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            // Two restore attempts are answered by dropping the session, like EMQX with
+            // authorization.deny_action=disconnect; the third connection only restores allowed topics.
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                read_mqtt_frame(&mut stream).await.unwrap();
+                stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+                let frame = read_mqtt_frame(&mut stream).await.unwrap();
+                assert_eq!(frame[0] >> 4, 8, "expected the denied topic's SUBSCRIBE");
+                drop(stream);
+            }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut stream).await.unwrap();
+            stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+            acknowledge_v4_subscribe(&mut stream, rumqttc::SubscribeReasonCode::Success(QoSV4::AtMostOnce)).await;
+            assert_eq!(read_mqtt_frame(&mut stream).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, handle)
+    }
+
+    async fn spawn_v5_denied_then_allowed_broker() -> (u16, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use rumqttc::v5::mqttbytes::v5::{ConnAck, ConnectReturnCode, Packet, SubAck, SubscribeReasonCode};
+        use rumqttc::v5::mqttbytes::QoS as QoSV5;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        async fn write_v5_connack(stream: &mut tokio::net::TcpStream) {
+            let connack = ConnAck { session_present: false, code: ConnectReturnCode::Success, properties: None };
+            let mut bytes = BytesMut::new();
+            connack.write(&mut bytes).unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            // First connection: answer the denied topic's SUBSCRIBE with a negative MQTT 5
+            // DISCONNECT (EMQX authorization.deny_action=disconnect) and drop the session.
+            let (mut first, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut first).await.unwrap();
+            write_v5_connack(&mut first).await;
+            let frame = read_mqtt_frame(&mut first).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            match Packet::read(&mut bytes, Some(1024 * 1024)).unwrap() {
+                Packet::Subscribe(subscribe) => {
+                    assert_eq!(subscribe.filters.len(), 1);
+                    assert_eq!(subscribe.filters[0].path, "device/denied/#");
+                }
+                other => panic!("unexpected packet: {other:?}"),
+            }
+            // DISCONNECT: type 0xE0, remaining length 21, reason code 0x87 (NotAuthorized),
+            // property length 19, Reason String (0x1F) "subscribe denied".
+            let mut disconnect = vec![0xE0, 0x15, 0x87, 0x13, 0x1F, 0x00, 0x10];
+            disconnect.extend_from_slice(b"subscribe denied");
+            first.write_all(&disconnect).await.unwrap();
+            drop(first);
+
+            // Second connection: only the allowed topic is restored and acknowledged.
+            let (mut second, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut second).await.unwrap();
+            write_v5_connack(&mut second).await;
+            let frame = read_mqtt_frame(&mut second).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            let (pkid, path) = match Packet::read(&mut bytes, Some(1024 * 1024)).unwrap() {
+                Packet::Subscribe(subscribe) => {
+                    assert_eq!(subscribe.filters.len(), 1);
+                    (subscribe.pkid, subscribe.filters[0].path.clone())
+                }
+                other => panic!("unexpected packet: {other:?}"),
+            };
+            assert_eq!(path, "device/allowed/#");
+            let suback =
+                SubAck { pkid, return_codes: vec![SubscribeReasonCode::Success(QoSV5::AtMostOnce)], properties: None };
+            let mut ack = BytesMut::new();
+            suback.write(&mut ack).unwrap();
+            second.write_all(&ack).await.unwrap();
+            assert_eq!(read_mqtt_frame(&mut second).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, handle)
+    }
+
+    async fn spawn_v4_reenable_delayed_broker(
+        old_reason: rumqttc::SubscribeReasonCode,
+    ) -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (subscribe_seen_tx, subscribe_seen_rx) = oneshot::channel();
+        let (allow_suback_tx, allow_suback_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut stream).await.unwrap();
+            stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+
+            let pkid = read_v4_subscribe_pkid(&mut stream).await;
+            subscribe_seen_tx.send(()).unwrap();
+            allow_suback_rx.await.unwrap();
+            write_v4_suback(&mut stream, pkid, old_reason).await;
+
+            // The stale ACK must be followed by a fresh SUBSCRIBE for the re-enabled intent.
+            let pkid = read_v4_subscribe_pkid(&mut stream).await;
+            write_v4_suback(&mut stream, pkid, rumqttc::SubscribeReasonCode::Success(QoSV4::AtMostOnce)).await;
+            assert_eq!(read_mqtt_frame(&mut stream).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, subscribe_seen_rx, allow_suback_tx, handle)
+    }
+
+    async fn spawn_v4_reenable_disconnect_broker(
+    ) -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (subscribe_seen_tx, subscribe_seen_rx) = oneshot::channel();
+        let (allow_disconnect_tx, allow_disconnect_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut first).await.unwrap();
+            first.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+            let _ = read_v4_subscribe_pkid(&mut first).await;
+            subscribe_seen_tx.send(()).unwrap();
+            allow_disconnect_rx.await.unwrap();
+            drop(first);
+
+            // Reconnect restore must resend the latest enabled intent for the stale topic.
+            let (mut second, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut second).await.unwrap();
+            second.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+            acknowledge_v4_subscribe(&mut second, rumqttc::SubscribeReasonCode::Success(QoSV4::AtMostOnce)).await;
+            assert_eq!(read_mqtt_frame(&mut second).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, subscribe_seen_rx, allow_disconnect_tx, handle)
+    }
+
+    async fn spawn_v5_stale_and_current_disconnect_broker(
+    ) -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use rumqttc::v5::mqttbytes::v5::{ConnAck, ConnectReturnCode, Packet, SubAck, SubscribeReasonCode};
+        use rumqttc::v5::mqttbytes::QoS as QoSV5;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        async fn write_connack(stream: &mut tokio::net::TcpStream) {
+            let connack = ConnAck { session_present: false, code: ConnectReturnCode::Success, properties: None };
+            let mut bytes = BytesMut::new();
+            connack.write(&mut bytes).unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        }
+        async fn read_subscribe(stream: &mut tokio::net::TcpStream) -> (u16, String) {
+            let frame = read_mqtt_frame(stream).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            match Packet::read(&mut bytes, Some(1024 * 1024)).unwrap() {
+                Packet::Subscribe(subscribe) => {
+                    assert_eq!(subscribe.filters.len(), 1);
+                    (subscribe.pkid, subscribe.filters[0].path.clone())
+                }
+                other => panic!("unexpected packet: {other:?}"),
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (both_seen_tx, both_seen_rx) = oneshot::channel();
+        let (allow_disconnect_tx, allow_disconnect_rx) = oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut first).await.unwrap();
+            write_connack(&mut first).await;
+            let (_, first_topic) = read_subscribe(&mut first).await;
+            let (_, second_topic) = read_subscribe(&mut first).await;
+            let mut topics = vec![first_topic, second_topic];
+            topics.sort();
+            assert_eq!(topics, vec!["device/denied/#".to_string(), "device/normal/#".to_string()]);
+            both_seen_tx.send(()).unwrap();
+            allow_disconnect_rx.await.unwrap();
+            // DISCONNECT: reason code 0x87, empty property length.
+            first.write_all(&[0xE0, 0x02, 0x87, 0x00]).await.unwrap();
+            drop(first);
+
+            // Only the still-enabled healthy topic is restored after reconnect.
+            let (mut second, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut second).await.unwrap();
+            write_connack(&mut second).await;
+            let (pkid, topic) = read_subscribe(&mut second).await;
+            assert_eq!(topic, "device/normal/#");
+            let suback =
+                SubAck { pkid, return_codes: vec![SubscribeReasonCode::Success(QoSV5::AtMostOnce)], properties: None };
+            let mut ack = BytesMut::new();
+            suback.write(&mut ack).unwrap();
+            second.write_all(&ack).await.unwrap();
+            assert_eq!(read_mqtt_frame(&mut second).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, both_seen_rx, allow_disconnect_tx, handle)
+    }
+
+    async fn spawn_v5_multi_manual_disconnect_broker() -> (u16, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use rumqttc::v5::mqttbytes::v5::{ConnAck, ConnectReturnCode, Packet, SubAck, SubscribeReasonCode};
+        use rumqttc::v5::mqttbytes::QoS as QoSV5;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        async fn write_connack(stream: &mut tokio::net::TcpStream) {
+            let connack = ConnAck { session_present: false, code: ConnectReturnCode::Success, properties: None };
+            let mut bytes = BytesMut::new();
+            connack.write(&mut bytes).unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        }
+        async fn read_subscribe(stream: &mut tokio::net::TcpStream) -> (u16, String) {
+            let frame = read_mqtt_frame(stream).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            match Packet::read(&mut bytes, Some(1024 * 1024)).unwrap() {
+                Packet::Subscribe(subscribe) => {
+                    assert_eq!(subscribe.filters.len(), 1);
+                    (subscribe.pkid, subscribe.filters[0].path.clone())
+                }
+                other => panic!("unexpected packet: {other:?}"),
+            }
+        }
+        async fn write_suback(stream: &mut tokio::net::TcpStream, pkid: u16) {
+            let suback =
+                SubAck { pkid, return_codes: vec![SubscribeReasonCode::Success(QoSV5::AtMostOnce)], properties: None };
+            let mut bytes = BytesMut::new();
+            suback.write(&mut bytes).unwrap();
+            stream.write_all(&bytes).await.unwrap();
+        }
+        async fn write_not_authorized_disconnect(stream: &mut tokio::net::TcpStream) {
+            // DISCONNECT: reason code 0x87, empty property length.
+            stream.write_all(&[0xE0, 0x02, 0x87, 0x00]).await.unwrap();
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            // Connection 1: two manual SUBSCRIBEs are in flight, then a denial DISCONNECT arrives
+            // with no way to attribute it to either topic.
+            let (mut first, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut first).await.unwrap();
+            write_connack(&mut first).await;
+            let (_, first_topic) = read_subscribe(&mut first).await;
+            let (_, second_topic) = read_subscribe(&mut first).await;
+            let mut topics = vec![first_topic, second_topic];
+            topics.sort();
+            assert_eq!(topics, vec!["device/denied/#".to_string(), "device/normal/#".to_string()]);
+            write_not_authorized_disconnect(&mut first).await;
+            drop(first);
+
+            // Connection 2: restore grants the healthy topic, then the denied one disconnects.
+            let (mut second, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut second).await.unwrap();
+            write_connack(&mut second).await;
+            let (pkid, topic) = read_subscribe(&mut second).await;
+            assert_eq!(topic, "device/normal/#");
+            write_suback(&mut second, pkid).await;
+            let (_, topic) = read_subscribe(&mut second).await;
+            assert_eq!(topic, "device/denied/#");
+            write_not_authorized_disconnect(&mut second).await;
+            drop(second);
+
+            // Connection 3: only the healthy topic remains desired.
+            let (mut third, _) = listener.accept().await.unwrap();
+            read_mqtt_frame(&mut third).await.unwrap();
+            write_connack(&mut third).await;
+            let (pkid, topic) = read_subscribe(&mut third).await;
+            assert_eq!(topic, "device/normal/#");
+            write_suback(&mut third, pkid).await;
+            assert_eq!(read_mqtt_frame(&mut third).await.unwrap(), vec![0xe0, 0x00]);
+        });
+        (port, handle)
+    }
+
     async fn acknowledge_v4_subscribe(stream: &mut tokio::net::TcpStream, reason: rumqttc::SubscribeReasonCode) {
         let pkid = read_v4_subscribe_pkid(stream).await;
         write_v4_suback(stream, pkid, reason).await;
@@ -2708,6 +4099,24 @@ mod tests {
         })
         .await
         .unwrap_or_else(|_| panic!("MQTT topic count did not become {expected}"));
+    }
+
+    async fn wait_for_subscription_state(client: &MqttClient, topic: &str, expected: MqttSubscriptionState) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if client
+                    .list_subscription_statuses()
+                    .await
+                    .iter()
+                    .any(|entry| entry.topic == topic && entry.status == expected)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("MQTT subscription state for {topic} did not become {expected:?}"));
     }
 
     async fn spawn_v5_mock_broker(expected_connections: usize) -> (u16, tokio::task::JoinHandle<()>) {

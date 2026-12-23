@@ -2230,6 +2230,8 @@ export default withEnglishFallback({
     mqttSubscriptionStatusActive: "已订阅",
     mqttSubscriptionStatusPending: "订阅中",
     mqttSubscriptionStatusDisabled: "未启用",
+    mqttSubscriptionStatusRejected: "订阅失败",
+    mqttSubscriptionStatusDisconnected: "已断开",
     mqttSubscriptionDisable: "停用订阅",
     mqttSubscriptionEnable: "启用订阅",
     mqttSubscriptionEdit: "编辑配置",

@@ -1,7 +1,7 @@
 use serde_json::json;
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use tauri::State;
 
 use crate::commands::connection::AppState;
@@ -77,17 +77,55 @@ async fn get_mqtt_client(
     }
 }
 
+/// Per-connection persist serialization: clears dirty + snapshots + writes storage + updates the
+/// in-memory connection config as one critical section so concurrent flushes cannot write an
+/// older snapshot last. Weak entries are pruned once no persist call holds the lock.
+static MQTT_PERSIST_LOCKS: LazyLock<Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn mqtt_persist_lock(connection_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = MQTT_PERSIST_LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(connection_id).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    locks.insert(connection_id.to_string(), Arc::downgrade(&lock));
+    lock
+}
+
 async fn persist_mqtt_topics(
     state: &AppState,
     connection_id: &str,
     client: &dbx_core::mqtt::client::MqttClient,
 ) -> Result<(), String> {
+    let persist_lock = mqtt_persist_lock(connection_id);
+    let _persist_guard = persist_lock.lock().await;
+    persist_mqtt_topics_locked(state, connection_id, client).await
+}
+
+async fn persist_mqtt_topics_locked(
+    state: &AppState,
+    connection_id: &str,
+    client: &dbx_core::mqtt::client::MqttClient,
+) -> Result<(), String> {
+    // Clear before snapshotting; restore the flag if the write fails so a later read retries.
+    client.take_saved_configs_dirty();
     let saved_topics = client.desired_topic_configs().await;
     if !state.configs.read().await.contains_key(connection_id) {
         return Ok(());
     }
-    let saved_topics = serde_json::to_value(saved_topics).map_err(|e| e.to_string())?;
-    state.storage.save_connection_mqtt_saved_topics(connection_id, saved_topics.clone()).await?;
+    let saved_topics = match serde_json::to_value(saved_topics) {
+        Ok(value) => value,
+        Err(error) => {
+            client.mark_saved_configs_dirty();
+            return Err(error.to_string());
+        }
+    };
+    if let Err(error) = state.storage.save_connection_mqtt_saved_topics(connection_id, saved_topics.clone()).await {
+        client.mark_saved_configs_dirty();
+        return Err(error);
+    }
     if let Some(config) = state.configs.write().await.get_mut(connection_id) {
         let mut external_config = config.external_config.take().unwrap_or_else(|| json!({}));
         let Some(external_object) = external_config.as_object_mut() else {
@@ -98,6 +136,20 @@ async fn persist_mqtt_topics(
     }
     Ok(())
 }
+
+/// Flush config changes made inside the client (e.g. rejection auto-disable during reconnect
+/// restore) so reads reflect the durable state without waiting for the next mutating command.
+async fn persist_dirty_mqtt_topics(state: &AppState, connection_id: &str, client: &dbx_core::mqtt::client::MqttClient) {
+    let persist_lock = mqtt_persist_lock(connection_id);
+    let _persist_guard = persist_lock.lock().await;
+    if !client.take_saved_configs_dirty() {
+        return;
+    }
+    client.mark_saved_configs_dirty();
+    if let Err(error) = persist_mqtt_topics_locked(state, connection_id, client).await {
+        log::warn!("保存 MQTT 订阅配置失败: {error}");
+    }
+}
 /// 获取 broker 基本信息
 #[tauri::command]
 pub async fn mqtt_get_broker_info(
@@ -105,6 +157,7 @@ pub async fn mqtt_get_broker_info(
     connection_id: String,
 ) -> Result<MqttBrokerInfo, String> {
     let client = get_mqtt_client(&state, &connection_id).await?;
+    persist_dirty_mqtt_topics(state.inner(), &connection_id, &client).await;
     service::get_broker_info(&client).await
 }
 
@@ -118,8 +171,11 @@ pub async fn mqtt_subscribe(
     no_local: Option<bool>,
 ) -> Result<(), String> {
     let client = get_mqtt_client(&state, &connection_id).await?;
-    service::subscribe(&client, &topic, qos.unwrap_or_default(), no_local.unwrap_or(false)).await?;
-    persist_mqtt_topics(state.inner(), &connection_id, &client).await
+    let result = service::subscribe(&client, &topic, qos.unwrap_or_default(), no_local.unwrap_or(false)).await;
+    // Persist even on failure: a broker rejection auto-disables the saved config in the client.
+    let persisted = persist_mqtt_topics(state.inner(), &connection_id, &client).await;
+    result?;
+    persisted
 }
 
 /// 保存订阅配置，不向 broker 发送 SUBSCRIBE。
@@ -142,8 +198,11 @@ pub async fn mqtt_unsubscribe(
     topic: String,
 ) -> Result<(), String> {
     let client = get_mqtt_client(&state, &connection_id).await?;
-    service::unsubscribe(&client, &topic).await?;
-    persist_mqtt_topics(state.inner(), &connection_id, &client).await
+    let result = service::unsubscribe(&client, &topic).await;
+    // Persist even on failure: disabling intent is applied to the config before the UNSUBSCRIBE.
+    let persisted = persist_mqtt_topics(state.inner(), &connection_id, &client).await;
+    result?;
+    persisted
 }
 
 /// 删除已保存的订阅配置；当前订阅由调用方先取消。
@@ -182,7 +241,19 @@ pub async fn mqtt_list_topics(
     connection_id: String,
 ) -> Result<Vec<(String, MqttQoS)>, String> {
     let client = get_mqtt_client(&state, &connection_id).await?;
+    persist_dirty_mqtt_topics(state.inner(), &connection_id, &client).await;
     service::list_topics(&client).await
+}
+
+/// 获取订阅的运行时状态（含失败原因），与持久化配置分离。
+#[tauri::command]
+pub async fn mqtt_list_subscription_statuses(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+) -> Result<Vec<MqttSubscriptionStatus>, String> {
+    let client = get_mqtt_client(&state, &connection_id).await?;
+    persist_dirty_mqtt_topics(state.inner(), &connection_id, &client).await;
+    service::list_subscription_statuses(&client).await
 }
 
 /// 获取全部已保存的订阅配置（包含未启用配置）。
@@ -192,6 +263,7 @@ pub async fn mqtt_list_saved_topic_configs(
     connection_id: String,
 ) -> Result<Vec<MqttSavedTopic>, String> {
     let client = get_mqtt_client(&state, &connection_id).await?;
+    persist_dirty_mqtt_topics(state.inner(), &connection_id, &client).await;
     Ok(client.desired_topic_configs().await)
 }
 
@@ -393,5 +465,29 @@ mod tests {
 
         assert!(client.get_messages(None, MQTT_LIVE_MESSAGE_LIMIT).await.is_empty());
         assert!(state.storage.load_mqtt_message_history("mqtt-race").await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn persist_lock_serializes_same_connection_writes_only() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let lock = mqtt_persist_lock("mqtt-persist-serial");
+        let guard = lock.lock().await;
+        let completed = Arc::new(AtomicBool::new(false));
+        let waiter_completed = Arc::clone(&completed);
+        let waiter = tokio::spawn(async move {
+            // Look up the lock independently to prove the factory returns the same mutex.
+            let waiter_lock = mqtt_persist_lock("mqtt-persist-serial");
+            let _guard = waiter_lock.lock().await;
+            waiter_completed.store(true, Ordering::SeqCst);
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!completed.load(Ordering::SeqCst), "same-connection persist must wait for its lock");
+        // A different connection has an independent lock and is not blocked.
+        let other_lock = mqtt_persist_lock("mqtt-persist-other");
+        assert!(other_lock.try_lock().is_ok());
+        drop(guard);
+        waiter.await.unwrap();
+        assert!(completed.load(Ordering::SeqCst));
     }
 }

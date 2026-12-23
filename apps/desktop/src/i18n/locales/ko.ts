@@ -2233,6 +2233,8 @@ export default withEnglishFallback({
     mqttCopyPayload: "Payload 복사",
     mqttCopyTopic: "Topic 복사",
     mqttDeleteMessage: "로컬 메시지 삭제",
+    mqttSubscriptionStatusRejected: "거부됨",
+    mqttSubscriptionStatusDisconnected: "연결 끊김",
     databaseCategoryPlugins: "플러그인",
     pluginProviderUnavailable: "이 플러그인 연결 제공자를 사용할 수 없습니다. 플러그인을 다시 설치하거나 활성화한 후 다시 시도하세요.",
     pluginRequiredField: "{field}을(를) 입력하세요.",

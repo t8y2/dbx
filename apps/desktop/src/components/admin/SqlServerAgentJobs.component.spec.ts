@@ -9,6 +9,8 @@ import { executeSqlServerCreate } from "@/lib/sqlserver/executeSqlServerCreate";
 import { noteSqlServerAgentJobStarted, sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
 import { provideTabUiState } from "@/lib/tabs/tabUiState";
 import type { ConnectionConfig, TabPageUiState } from "@/types/database";
+// Loaded on demand by the page; imported here so the first use does not have to wait for it.
+import "@/components/sqlserver/SqlServerAgentJobActionDialog.vue";
 import SqlServerAgentJobs from "./SqlServerAgentJobs.vue";
 
 vi.mock("@/lib/backend/api", () => ({ listSqlServerAgentJobs: vi.fn(), getSqlServerAgentJob: vi.fn(), listSqlServerAgentHistory: vi.fn(), getSqlServerAgentRunSteps: vi.fn() }));

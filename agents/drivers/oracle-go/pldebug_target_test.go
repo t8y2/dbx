@@ -319,6 +319,64 @@ func TestPLDebugNativeTargetPreviewRPCPreservesExactDictionaryIdentity(t *testin
 	}
 }
 
+func TestPLDebugTargetPreviewWithoutDefaulted(t *testing.T) {
+	c := plDebugTargetFixture()
+	for _, rows := range c.arguments {
+		for _, row := range rows {
+			row[9] = nil
+		}
+	}
+	attempts := 0
+	c.queryHook = func(n int) error {
+		query := c.queries[n-1]
+		if !strings.Contains(query, "FROM SYS.ALL_ARGUMENTS") {
+			return nil
+		}
+		attempts++
+		if strings.Contains(query, "TYPE_SUBNAME, DEFAULTED FROM") {
+			return errors.New(`ORA-00904: "DEFAULTED": invalid identifier error occur at position: 110`)
+		}
+		if !strings.Contains(query, "NULL AS DEFAULTED") {
+			return errors.New("unexpected legacy argument projection")
+		}
+		if attempts == 2 && !reflect.DeepEqual(c.bindings[n-2], c.bindings[n-1]) {
+			return errors.New("changed argument query bindings on retry")
+		}
+		return nil
+	}
+	r := plDebugOpenTargetFixture(t, c)
+	value := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_resolve_target", plDebugTargetRequest()))
+	previews := value["candidates"].([]map[string]interface{})
+	if len(previews) != 2 || attempts != 3 || c.base.execs != 0 {
+		t.Fatalf("expected one retry for two overloads and no execution: %#v, attempts=%d", value, attempts)
+	}
+	for _, preview := range previews {
+		candidate := preview["signature"].(plDebugNativeCandidate)
+		if len(candidate.parameters()) != 2 || candidate.parameters()[0].Defaulted != nil || candidate.returns() == nil {
+			t.Fatalf("lost signature or assumed a default: %#v", candidate)
+		}
+	}
+}
+
+func TestPLDebugTargetDoesNotRetryOtherDictionaryErrors(t *testing.T) {
+	for _, message := range []string{`ORA-00904: "SUBPROGRAM_ID": invalid identifier`, `ORA-00904: "DEFAULTED_FLAG": invalid identifier`, "ORA-01031: insufficient privileges"} {
+		c := plDebugTargetFixture()
+		attempts := 0
+		c.queryHook = func(n int) error {
+			if strings.Contains(c.queries[n-1], "FROM SYS.ALL_ARGUMENTS") {
+				attempts++
+				return errors.New(message)
+			}
+			return nil
+		}
+		r := plDebugOpenTargetFixture(t, c)
+		resp := plDebugManagerRPC(t, r, "pl_debug_resolve_target", plDebugTargetRequest())
+		if resp.Error == nil || attempts != 1 {
+			t.Fatalf("suppressed or retried %q, attempts=%d", message, attempts)
+		}
+	}
+}
+
 func TestPLDebugMetadataTargetPreviewRPCUsesOnlyItsBorrowedConnection(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		c := plDebugTargetFixture()

@@ -1,4 +1,4 @@
-import { layer, RectangleMarker, type EditorView } from "@codemirror/view";
+import { layer, RectangleMarker, type EditorView, type ViewUpdate } from "@codemirror/view";
 
 const FALLBACK_EMPTY_SELECTION_WIDTH = 8;
 const END_OF_LINE_PADDING = 3;
@@ -60,11 +60,11 @@ function layerBase(view: EditorView) {
   };
 }
 
-function markerForLineRange(view: EditorView, from: number, to: number, lineFrom: number, lineTo: number, includesLineBreak: boolean, base: { left: number; top: number }): TrimmedSelectionRect | null {
-  const start = view.coordsAtPos(from, 1);
-  const end = from < to ? view.coordsAtPos(to, -1) : start;
-  const lineStart = view.coordsAtPos(lineFrom, 1) ?? start;
-  const lineEnd = view.coordsAtPos(lineTo, -1) ?? end;
+function markerForLineRange(view: EditorView, from: number, to: number, lineFrom: number, lineTo: number, includesLineBreak: boolean, base: { left: number; top: number }, start: NonNullable<PositionRect>, end: PositionRect): TrimmedSelectionRect | null {
+  // Non-empty selections use their own start. Only a selected line break
+  // needs the logical line edge, which usually coincides with an endpoint.
+  const lineStart = from < to || from === lineFrom ? start : (view.coordsAtPos(lineFrom, 1) ?? start);
+  const lineEnd = !includesLineBreak || (from < to && to === lineTo) ? end : (view.coordsAtPos(lineTo, -1) ?? end);
   if (!start || !end || !lineStart || !lineEnd) return null;
 
   const { left, right } = trimmedSelectionHorizontalBounds({
@@ -122,17 +122,17 @@ function markerRectsForLineRange(view: EditorView, from: number, to: number, lin
   const end = from < to ? view.coordsAtPos(to, -1) : start;
   if (!start || !end) return [];
   if (from >= to || sameVisualLine(start, end)) {
-    const rect = markerForLineRange(view, from, to, lineFrom, lineTo, includesLineBreak, base);
+    const rect = markerForLineRange(view, from, to, lineFrom, lineTo, includesLineBreak, base, start, end);
     return rect ? [rect] : [];
   }
 
   const rects: TrimmedSelectionRect[] = [];
   let segmentFrom = from;
   while (segmentFrom < to) {
-    const segmentStart = view.coordsAtPos(segmentFrom, 1);
+    const segmentStart = segmentFrom === from ? start : view.coordsAtPos(segmentFrom, 1);
     if (!segmentStart) break;
     const segmentTo = lastPositionOnVisualLine(view, segmentFrom, to, segmentStart);
-    const rect = markerForLineRange(view, segmentFrom, segmentTo, lineFrom, lineTo, includesLineBreak && segmentTo >= to, base);
+    const rect = markerForLineRange(view, segmentFrom, segmentTo, lineFrom, lineTo, includesLineBreak && segmentTo >= to, base, segmentStart, segmentTo === to ? end : view.coordsAtPos(segmentTo, -1));
     if (rect) rects.push(rect);
     if (segmentTo <= segmentFrom) break;
     segmentFrom = segmentTo;
@@ -190,7 +190,7 @@ const CACHED_BLOCK_TOLERANCE = 0.5;
  */
 const MAX_CACHED_SELECTION_LINES = 20_000;
 
-export function trimmedSelectionLayer() {
+export function trimmedSelectionLayer(inlineGeometryChanged?: (update: ViewUpdate) => boolean) {
   // Rectangles are produced in layer coordinates, which are measured from the
   // scroll container's content origin, so they do not move while the viewport
   // scrolls — only the layer's own offset does. A line that is wholly selected
@@ -217,6 +217,7 @@ export function trimmedSelectionLayer() {
     class: "cm-trimmedSelectionLayer",
     markers(view) {
       const markers: InstanceType<typeof RectangleMarker>[] = [];
+      if (view.state.selection.ranges.every((range) => range.empty)) return markers;
       const base = layerBase(view);
       const signature = currentGeometrySignature(view, base);
       if (signature !== geometrySignature) {
@@ -289,8 +290,11 @@ export function trimmedSelectionLayer() {
       // can move a line's own rectangle — an edit (which also re-keys lines), a
       // re-measure after a font, theme or width change — is caught either here
       // or by the block and geometry checks in `markers` above.
-      if (update.docChanged) wholeLineRects.clear();
-      return update.docChanged || update.selectionSet || update.viewportChanged || update.geometryChanged;
+      // Inline widgets can also change the width of a single line without
+      // changing its block dimensions or the editor's overall content width.
+      const invalidateLineRects = update.docChanged || (inlineGeometryChanged?.(update) ?? false);
+      if (invalidateLineRects) wholeLineRects.clear();
+      return invalidateLineRects || update.selectionSet || update.viewportChanged || update.geometryChanged;
     },
   });
 }

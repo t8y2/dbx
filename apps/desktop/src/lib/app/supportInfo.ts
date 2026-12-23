@@ -101,6 +101,12 @@ export function formatAppSupportInfoForClipboard(info: AppSupportInfo, labels: A
     return `${row.label}: ${showsBuild ? `${row.value} (${buildVersion})` : row.value}`;
   });
   const extraRows: Array<[string, string | null | undefined]> = [];
+  if (info.kylin) {
+    const { glibc, gtk, webkit, packages } = info.kylin;
+    const debArch = info.arch === "x86_64" ? "amd64" : info.arch === "aarch64" ? "arm64" : info.arch;
+    extraRows.push(["DEB", `dbx-kylin (${debArch})`], ["glibc", glibc], ["GTK", gtk], ["WebKitGTK 4.0", webkit]);
+    if (packages?.length) extraRows.push(["APT", packages.join("; ")]);
+  }
   if (info.userAgent?.trim()) extraRows.push([labels.userAgent, info.userAgent]);
   if (info.databaseTypes?.length) extraRows.push([labels.databaseTypes, info.databaseTypes.join(", ")]);
   if (info.localDriverVersions?.length) {

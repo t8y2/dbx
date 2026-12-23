@@ -3,6 +3,7 @@
 import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { reactive, shallowRef } from "vue";
+import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "../queryEditorTypes";
@@ -24,6 +25,8 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const props = reactive<QueryEditorProps>({ modelValue: "SELECT id FROM users", databaseType: "postgres", dialect: "postgres", connectionId: "connection", database: "demo", schema: "public", ...overrides });
   const store = {
     getConfig: vi.fn(() => undefined),
+    completionCacheRevision: vi.fn(() => 0),
+    acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
     listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),
     lookupLocalCompletionTables: vi.fn((): SqlCompletionTable[] => []),
@@ -77,15 +80,15 @@ describe("QueryEditor completion persistence", () => {
     const snapshot: SqlCompletionColumn[] = [{ name: "id", table: "users", dataType: "bigint" }];
     store.listCompletionColumns.mockResolvedValue(snapshot);
 
-    expect(await metadata.ensureColumnsForTable({ name: "users" })).toBe(true);
-    expect(metadata.cachedColumnsByTable.get("public.users")).toBe(snapshot);
+    expect(await metadata.ensureColumnsForTable({ name: "users" })).toBe(snapshot);
+    expect(metadata.cachedColumnsByTable.get(metadata.completionCacheKey({ name: "users" }))).toBe(snapshot);
 
     // Background revalidation mutates the array held by the store index and
     // therefore by this editor tab; no cache revision is needed.
     snapshot.push({ name: "created_at", table: "users", dataType: "timestamp" });
 
     expect(metadata.getCachedColumnsForTable({ name: "users" })?.map((column) => column.name)).toEqual(expect.arrayContaining(["id", "created_at"]));
-    expect(await metadata.ensureColumnsForTable({ name: "users" })).toBe(true);
-    expect(metadata.cachedColumnsByTable.get("public.users")?.map((column) => column.name)).toContain("created_at");
+    expect(await metadata.ensureColumnsForTable({ name: "users" })).toBe(snapshot);
+    expect(metadata.cachedColumnsByTable.get(metadata.completionCacheKey({ name: "users" }))?.map((column) => column.name)).toContain("created_at");
   });
 });

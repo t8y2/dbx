@@ -25,6 +25,15 @@ export const EDITOR_TOOLBAR_MAX_TIER = 3;
 
 /** Slack (px) required before giving a tier back — absorbs rendering jitter. */
 export const EDITOR_TOOLBAR_STEP_DOWN_SLACK_PX = 48;
+/**
+ * Sub-pixel tolerance for the overflow check (px). Under fractional UI zoom
+ * (105% / 110% …) a flex pane has a fractional CSS width while `clientWidth`
+ * floors and `scrollWidth` ceils it, so a row with plenty of slack still
+ * reports `scrollWidth = clientWidth + 1` and would condense every tier and
+ * stay stuck (#17338). Match the 1px overflow tolerance used elsewhere
+ * (useTabTitleTruncation, useTableInfoHeaderLayout).
+ */
+export const EDITOR_TOOLBAR_OVERFLOW_TOLERANCE_PX = 1;
 /** How much wider the pane must grow (px) vs the last condensation before stepping down. */
 export const EDITOR_TOOLBAR_STEP_DOWN_MIN_GROWTH_PX = 64;
 
@@ -52,7 +61,7 @@ export function resolveNextEditorToolbarTier(input: EditorToolbarTierInput): Edi
     // Unmeasured (first paint, hosts without ResizeObserver) keeps the current tier.
     return tier;
   }
-  if (contentWidth > availableWidth && tier < EDITOR_TOOLBAR_MAX_TIER) {
+  if (contentWidth > availableWidth + EDITOR_TOOLBAR_OVERFLOW_TOLERANCE_PX && tier < EDITOR_TOOLBAR_MAX_TIER) {
     return (tier + 1) as EditorToolbarTier;
   }
   if (tier > 0 && expandedTierRequiredWidths) {

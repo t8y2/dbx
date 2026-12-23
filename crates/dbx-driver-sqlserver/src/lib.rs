@@ -10,6 +10,8 @@ mod entra;
 mod entra_interactive;
 mod sqlserver;
 mod sqlserver_security;
+mod sqlserver_security_access;
 
 pub use sqlserver::*;
 pub use sqlserver_security::*;
+pub use sqlserver_security_access::*;

@@ -106,8 +106,8 @@ import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
 import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
-import SqlServerSecurityDetailsDialog from "@/components/objects/SqlServerSecurityDetailsDialog.vue";
 import SqlServerSecurityCreateDialog from "@/components/sqlserver/SqlServerSecurityCreateDialog.vue";
+import SqlServerSecurityPropertiesDialog from "@/components/sqlserver/SqlServerSecurityPropertiesDialog.vue";
 import { sqlServerSecurityFolderFor, type SqlServerSecurityObject } from "@/lib/sqlserver/sqlServerSecurityCreate";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
 import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
@@ -213,7 +213,7 @@ const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensio
 const sidebarExtensionDetailsTarget = ref<TreeNode | null>(null);
 const sidebarExtensionDetailsDialogRef = ref<InstanceType<typeof ExtensionDetailsDialog> | null>(null);
 const sidebarSqlServerSecurityTarget = ref<TreeNode | null>(null);
-const sidebarSqlServerSecurityDialogRef = ref<InstanceType<typeof SqlServerSecurityDetailsDialog> | null>(null);
+const sidebarSqlServerSecurityDialogRef = ref<InstanceType<typeof SqlServerSecurityPropertiesDialog> | null>(null);
 const sidebarSqlServerSecurityCreate = ref<{ node: TreeNode; object: SqlServerSecurityObject; connection: ConnectionConfig } | null>(null);
 const sidebarSqlServerSecurityCreateRef = ref<InstanceType<typeof SqlServerSecurityCreateDialog> | null>(null);
 const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
@@ -2675,6 +2675,12 @@ async function openSidebarSqlServerSecurityDetails(node: TreeNode) {
   void sidebarSqlServerSecurityDialogRef.value?.show();
 }
 
+function openSqlServerSecurityPropertiesScript(sql: string, title: string) {
+  const target = sidebarSqlServerSecurityTarget.value;
+  if (!target?.connectionId) return;
+  queryStore.createTab(target.connectionId, target.database ?? "master", title, "query", undefined, sql, undefined, { forceNew: true });
+}
+
 async function openSidebarSqlServerSecurityCreate(node: TreeNode, object: SqlServerSecurityObject) {
   const connection = node.connectionId ? store.getConfig(node.connectionId) : undefined;
   if (!connection) return;
@@ -2694,7 +2700,7 @@ async function handleSqlServerSecurityCreated(name: string) {
   if (!target) return;
   toast(t("sqlServerSecurity.create.created", { name }), 3000);
   const folder = sqlServerSecurityFolderFor(target.node, target.object);
-  const node = folder && findNodePathById(store.treeNodes, folder.id)?.slice(-1)[0];
+  const node = findNodePathById(store.treeNodes, folder.id)?.slice(-1)[0];
   if (!node) return;
   try {
     await store.refreshTreeNode(node);
@@ -3963,7 +3969,7 @@ defineExpose({
     <SidebarTreeItemDialogs v-if="sidebarTreeItemDialogController" :key="sidebarTreeItemDialogController.node?.id" :controller="sidebarTreeItemDialogController" @closed="sidebarTreeItemDialogController = null" />
     <SidebarTableVGroupDialog @created="focusCreatedTableVGroup" />
     <InstallExtensionDialog v-if="sidebarInstallExtensionTarget" ref="sidebarInstallExtensionDialogRef" :node="sidebarInstallExtensionTarget" @close="refreshSidebarActionTarget" @changed="refreshSidebarActionTarget" />
-    <SqlServerSecurityDetailsDialog v-if="sidebarSqlServerSecurityTarget" ref="sidebarSqlServerSecurityDialogRef" :node="sidebarSqlServerSecurityTarget" />
+    <SqlServerSecurityPropertiesDialog v-if="sidebarSqlServerSecurityTarget" ref="sidebarSqlServerSecurityDialogRef" :node="sidebarSqlServerSecurityTarget" @script="openSqlServerSecurityPropertiesScript" />
     <SqlServerSecurityCreateDialog
       v-if="sidebarSqlServerSecurityCreate"
       ref="sidebarSqlServerSecurityCreateRef"

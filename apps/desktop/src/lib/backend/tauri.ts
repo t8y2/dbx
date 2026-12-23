@@ -113,7 +113,7 @@ import { ExternalSqlFileTooLargeError } from "@/lib/sql/sqlFileOpen";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { decodeMeilisearchDocumentPage, decodeMeilisearchSearchResult, type MeilisearchDocumentPage, type MeilisearchDocumentPageWire, type MeilisearchSearchResult, type MeilisearchSearchWireResult } from "@/lib/backend/meilisearchTransport";
 import type { XuguTablespaceInfo } from "@/types/database";
-import type { SqlServerSecurityDetail, SqlServerSecurityKind, SqlServerSecurityListing } from "@/types/sqlServerSecurity";
+import type { SqlServerLoginMappings, SqlServerSecurables, SqlServerSecurityDetail, SqlServerSecurityKind, SqlServerSecurityListing } from "@/types/sqlServerSecurity";
 import type { CreatedKey, EnqueuedTaskSummary, KeyCreateInput, KeyListItem, KeyPage, KeyUpdateInput, MeilisearchCreateIndexInput, MeilisearchSystemOverview, MeilisearchTask, TaskListInput, TaskPage, TaskSelector } from "@/types/meilisearchManagement";
 import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { SqlExportColumnSelection, SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
@@ -2045,6 +2045,14 @@ export async function listSqlServerSecurityItems(connectionId: string, kind: Sql
 
 export async function getSqlServerSecurityDetail(connectionId: string, kind: SqlServerSecurityKind, name: string, database?: string): Promise<SqlServerSecurityDetail> {
   return invoke("get_sqlserver_security_detail", { connectionId, database, kind, name });
+}
+
+export async function listSqlServerSecurityPermissions(connectionId: string, kind: SqlServerSecurityKind, name: string, database?: string, search?: string): Promise<SqlServerSecurables> {
+  return invoke("list_sqlserver_security_permissions", { connectionId, database, kind, name, search });
+}
+
+export async function listSqlServerLoginMappings(connectionId: string, login: string): Promise<SqlServerLoginMappings> {
+  return invoke("list_sqlserver_login_mappings", { connectionId, login });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

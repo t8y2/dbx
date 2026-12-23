@@ -135,6 +135,7 @@ describe("menu objects", () => {
   it("offers the matching object on a folder and all of them on the security folder", () => {
     expect(sqlServerSecurityCreateObjects(group("logins"))).toEqual(["login"]);
     expect(sqlServerSecurityCreateObjects(group("schemas", false, "app"))).toEqual(["schema"]);
+    expect(sqlServerSecurityCreateObjects(group("application_roles", false, "app"))).toEqual(["application_role"]);
     expect(sqlServerSecurityCreateObjects({ id: "f", type: "sqlserver-security", label: "", children: [] })).toEqual(["login", "server_role", "credential"]);
     expect(sqlServerSecurityCreateObjects({ id: "f", type: "sqlserver-security", label: "", database: "app", children: [] })).toEqual(["user", "database_role", "application_role", "schema"]);
     expect(sqlServerSecurityCreateObjects({ id: "t", type: "table", label: "", database: "app" })).toEqual([]);
@@ -147,8 +148,8 @@ describe("menu objects", () => {
 
   it("finds the folder to refresh", () => {
     const folder: TreeNode = { id: "f", type: "sqlserver-security", label: "", database: "app" };
-    expect(sqlServerSecurityFolderFor(folder, "user")?.id).toBe("f:users");
-    expect(sqlServerSecurityFolderFor(folder, "application_role")).toBeNull();
-    expect(sqlServerSecurityFolderFor(group("logins"), "login")?.id).toBe("f:logins");
+    expect(sqlServerSecurityFolderFor(folder, "user").id).toBe("f:users");
+    expect(sqlServerSecurityFolderFor(folder, "application_role").id).toBe("f:application_roles");
+    expect(sqlServerSecurityFolderFor(group("logins"), "login").id).toBe("f:logins");
   });
 });

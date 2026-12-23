@@ -3,7 +3,7 @@ import type { SqlServerSecurityItem, SqlServerSecurityKind, SqlServerSecurityLis
 import { sqlServerUsesLegacyCompatibility } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 const SERVER_KINDS: readonly SqlServerSecurityKind[] = ["logins", "server_roles", "credentials"];
-const DATABASE_KINDS: readonly SqlServerSecurityKind[] = ["users", "database_roles", "schemas"];
+const DATABASE_KINDS: readonly SqlServerSecurityKind[] = ["users", "database_roles", "application_roles", "schemas"];
 
 export function sqlServerSecurityKindLabel(kind: SqlServerSecurityKind): string {
   return `sqlServerSecurity.kinds.${kind}`;

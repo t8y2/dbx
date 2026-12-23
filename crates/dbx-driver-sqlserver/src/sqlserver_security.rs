@@ -1,5 +1,5 @@
 //! Read-only security metadata (logins, server roles, credentials, users,
-//! database roles, schemas).
+//! database roles, application roles, schemas).
 //!
 //! Password hashes and secrets are never selected here. Generated scripts carry
 //! an unquoted `<password>` / `<secret>` placeholder, which is deliberately not
@@ -18,6 +18,7 @@ pub enum SqlServerSecurityKind {
     Credentials,
     Users,
     DatabaseRoles,
+    ApplicationRoles,
     Schemas,
 }
 
@@ -25,6 +26,11 @@ impl SqlServerSecurityKind {
     /// Server-level kinds read the instance; the others read the current database.
     pub fn is_server_level(self) -> bool {
         matches!(self, Self::Logins | Self::ServerRoles | Self::Credentials)
+    }
+
+    /// Kinds that permissions can be granted to inside a database.
+    pub fn is_database_principal(self) -> bool {
+        matches!(self, Self::Users | Self::DatabaseRoles | Self::ApplicationRoles)
     }
 }
 
@@ -83,6 +89,8 @@ pub struct SqlServerSecurityDetail {
     pub members: Option<Vec<String>>,
     /// Roles the principal belongs to; present for logins, users and roles.
     pub member_of: Option<Vec<String>>,
+    /// Present for database principals only.
+    pub owned_schemas: Option<Vec<String>>,
     pub ddl: String,
 }
 
@@ -103,6 +111,9 @@ const USERS_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS n
 const DATABASE_ROLES_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
      CAST(NULL AS nvarchar(4000)), 0 \
      FROM sys.database_principals WHERE type = 'R' ORDER BY name";
+const APPLICATION_ROLES_SQL: &str = "SELECT CAST(name AS nvarchar(256)), CAST(type_desc AS nvarchar(128)), \
+     CAST(NULL AS nvarchar(4000)), 0 \
+     FROM sys.database_principals WHERE type = 'A' ORDER BY name";
 const SCHEMAS_SQL: &str = "SELECT CAST(s.name AS nvarchar(256)), CAST(NULL AS nvarchar(128)), \
      CAST(p.name AS nvarchar(4000)), 0 \
      FROM sys.schemas s LEFT JOIN sys.database_principals p ON p.principal_id = s.principal_id ORDER BY s.name";
@@ -114,6 +125,7 @@ fn listing_sql(kind: SqlServerSecurityKind) -> &'static str {
         SqlServerSecurityKind::Credentials => CREDENTIALS_SQL,
         SqlServerSecurityKind::Users => USERS_SQL,
         SqlServerSecurityKind::DatabaseRoles => DATABASE_ROLES_SQL,
+        SqlServerSecurityKind::ApplicationRoles => APPLICATION_ROLES_SQL,
         SqlServerSecurityKind::Schemas => SCHEMAS_SQL,
     }
 }
@@ -128,6 +140,7 @@ fn visibility_sql(kind: SqlServerSecurityKind) -> String {
         SqlServerSecurityKind::Credentials => "ALTER ANY CREDENTIAL",
         SqlServerSecurityKind::Users => "ALTER ANY USER",
         SqlServerSecurityKind::DatabaseRoles => "ALTER ANY ROLE",
+        SqlServerSecurityKind::ApplicationRoles => "ALTER ANY APPLICATION ROLE",
         SqlServerSecurityKind::Schemas => "ALTER ANY SCHEMA",
     };
     let (securable, view) = if kind.is_server_level() {
@@ -152,14 +165,14 @@ fn classify_server_error(code: u32, message: &str) -> Option<SqlServerSecurityUn
     }
 }
 
-fn unavailable_reason(error: &tiberius::error::Error) -> Option<SqlServerSecurityUnavailable> {
+pub(crate) fn unavailable_reason(error: &tiberius::error::Error) -> Option<SqlServerSecurityUnavailable> {
     match error {
         tiberius::error::Error::Server(token) => classify_server_error(token.code(), token.message()),
         _ => None,
     }
 }
 
-async fn fetch(client: &mut SqlServerClient, sql: &str, name: Option<&str>) -> tiberius::Result<Vec<Row>> {
+pub(crate) async fn fetch(client: &mut SqlServerClient, sql: &str, name: Option<&str>) -> tiberius::Result<Vec<Row>> {
     match name {
         Some(name) => client.query(sql, &[&name]).await?.into_first_result().await,
         None => client.query(sql, &[]).await?.into_first_result().await,
@@ -168,7 +181,11 @@ async fn fetch(client: &mut SqlServerClient, sql: &str, name: Option<&str>) -> t
 
 /// For enrichment only: a server-side rejection means "unknown", while
 /// transport failures still surface.
-async fn fetch_optional(client: &mut SqlServerClient, sql: &str, name: Option<&str>) -> Result<Vec<Row>, String> {
+pub(crate) async fn fetch_optional(
+    client: &mut SqlServerClient,
+    sql: &str,
+    name: Option<&str>,
+) -> Result<Vec<Row>, String> {
     match fetch(client, sql, name).await {
         Ok(rows) => Ok(rows),
         Err(tiberius::error::Error::Server(error)) => {
@@ -179,11 +196,11 @@ async fn fetch_optional(client: &mut SqlServerClient, sql: &str, name: Option<&s
     }
 }
 
-fn text(row: &Row, index: usize) -> Option<String> {
+pub(crate) fn text(row: &Row, index: usize) -> Option<String> {
     row.try_get::<&str, _>(index).ok().flatten().filter(|value| !value.is_empty()).map(str::to_string)
 }
 
-fn int(row: &Row, index: usize) -> Option<i32> {
+pub(crate) fn int(row: &Row, index: usize) -> Option<i32> {
     row.try_get::<i32, _>(index).ok().flatten()
 }
 
@@ -232,6 +249,9 @@ const LOGIN_CERTIFICATE_SQL: &str = "SELECT CAST(c.name AS nvarchar(256)) FROM m
      JOIN sys.server_principals p ON p.sid = c.sid WHERE p.name = @P1";
 const LOGIN_ASYMMETRIC_KEY_SQL: &str = "SELECT CAST(k.name AS nvarchar(256)) FROM master.sys.asymmetric_keys k \
      JOIN sys.server_principals p ON p.sid = k.sid WHERE p.name = @P1";
+const LOGIN_CONNECT_SQL: &str = "SELECT CAST(g.state AS nvarchar(2)) FROM sys.server_permissions g \
+     JOIN sys.server_principals p ON p.principal_id = g.grantee_principal_id \
+     WHERE g.class = 100 AND g.permission_name = 'CONNECT SQL' AND p.type <> 'R' AND p.name = @P1";
 const SERVER_ROLE_DETAIL_SQL: &str = "SELECT CAST(type_desc AS nvarchar(128)), \
      CONVERT(nvarchar(30), create_date, 120), CONVERT(nvarchar(30), modify_date, 120), principal_id \
      FROM sys.server_principals WHERE type = 'R' AND name = @P1";
@@ -270,16 +290,21 @@ const DATABASE_MEMBERS_SQL: &str = "SELECT CAST(m.name AS nvarchar(256)) FROM sy
 const DATABASE_MEMBER_OF_SQL: &str = "SELECT CAST(r.name AS nvarchar(256)) FROM sys.database_role_members rm \
      JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id \
      JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id WHERE m.name = @P1 ORDER BY r.name";
+const APPLICATION_ROLE_DETAIL_SQL: &str = "SELECT CAST(type_desc AS nvarchar(128)), \
+     CAST(default_schema_name AS nvarchar(256)), CONVERT(nvarchar(30), create_date, 120), \
+     CONVERT(nvarchar(30), modify_date, 120) FROM sys.database_principals WHERE type = 'A' AND name = @P1";
+const OWNED_SCHEMAS_SQL: &str = "SELECT CAST(s.name AS nvarchar(256)) FROM sys.schemas s \
+     JOIN sys.database_principals p ON p.principal_id = s.principal_id WHERE p.name = @P1 ORDER BY s.name";
 const SCHEMA_DETAIL_SQL: &str = "SELECT s.schema_id, CAST(p.name AS nvarchar(256)) FROM sys.schemas s \
      LEFT JOIN sys.database_principals p ON p.principal_id = s.principal_id WHERE s.name = @P1";
 
 const BUILT_IN_NOTE: &str = "-- Built-in object: it exists on every server or database and cannot be created.";
 
-fn quote_name(name: &str) -> String {
+pub(crate) fn quote_name(name: &str) -> String {
     format!("[{}]", name.replace(']', "]]"))
 }
 
-fn quote_text(value: &str) -> String {
+pub(crate) fn quote_text(value: &str) -> String {
     format!("N'{}'", value.replace('\'', "''"))
 }
 
@@ -316,6 +341,7 @@ struct LoginScript<'a> {
     type_code: &'a str,
     built_in: bool,
     disabled: bool,
+    connect_denied: bool,
     default_database: Option<&'a str>,
     default_language: Option<&'a str>,
     /// (CHECK_POLICY, CHECK_EXPIRATION)
@@ -360,6 +386,9 @@ fn login_ddl(login: &LoginScript) -> String {
     }
     if login.disabled {
         lines.push(format!("ALTER LOGIN {name} DISABLE;"));
+    }
+    if login.connect_denied {
+        lines.push(format!("DENY CONNECT SQL TO {name};"));
     }
     lines.extend(login.roles.iter().map(|role| add_member_sql(RoleScope::Server, login.major, role, login.name)));
     lines.join("\n")
@@ -466,6 +495,15 @@ fn authorization(owner: Option<&str>) -> String {
     owner.map(|owner| format!(" AUTHORIZATION {}", quote_name(owner))).unwrap_or_default()
 }
 
+fn application_role_ddl(name: &str, default_schema: Option<&str>) -> String {
+    let schema = default_schema.map(|schema| format!(", DEFAULT_SCHEMA = {}", quote_name(schema))).unwrap_or_default();
+    format!(
+        "-- Replace <password> with a quoted literal. DBX never reads the stored hash.\n\
+         CREATE APPLICATION ROLE {} WITH PASSWORD = <password>{schema};",
+        quote_name(name)
+    )
+}
+
 fn credential_ddl(name: &str, identity: &str) -> String {
     format!(
         "-- Replace <secret> with a quoted literal, or drop SECRET when the credential has none.\n\
@@ -506,7 +544,7 @@ impl Properties {
     }
 }
 
-async fn first_row(client: &mut SqlServerClient, sql: &str, name: &str) -> Result<Row, String> {
+pub(crate) async fn first_row(client: &mut SqlServerClient, sql: &str, name: &str) -> Result<Row, String> {
     fetch(client, sql, Some(name))
         .await
         .map_err(|error| error.to_string())?
@@ -551,9 +589,12 @@ pub async fn get_security_detail(
                 _ => None,
             };
             let roles = names(&fetch_optional(client, SERVER_MEMBER_OF_SQL, Some(name)).await?);
+            let connect = optional_text(client, LOGIN_CONNECT_SQL, name).await?;
+            let connect_denied = connect.as_deref().map(|state| state.trim() == "D");
             let major = product_major(client).await?;
             properties.text("type", text(&row, 1));
             properties.bool("disabled", Some(disabled));
+            properties.bool("connect_denied", connect_denied);
             properties.text("default_database", default_database.clone());
             properties.text("default_language", default_language.clone());
             properties.bool("password_policy", policy.map(|policy| policy.0));
@@ -566,6 +607,7 @@ pub async fn get_security_detail(
                 type_code: &type_code,
                 built_in: int(&row, 7) == Some(1),
                 disabled,
+                connect_denied: connect_denied == Some(true),
                 default_database: default_database.as_deref(),
                 default_language: default_language.as_deref(),
                 policy,
@@ -674,6 +716,15 @@ pub async fn get_security_detail(
             member_of = Some(parents);
             ddl
         }
+        SqlServerSecurityKind::ApplicationRoles => {
+            let row = first_row(client, APPLICATION_ROLE_DETAIL_SQL, name).await?;
+            let default_schema = text(&row, 1);
+            properties.text("type", text(&row, 0));
+            properties.text("default_schema", default_schema.clone());
+            properties.text("created", text(&row, 2));
+            properties.text("modified", text(&row, 3));
+            application_role_ddl(name, default_schema.as_deref())
+        }
         SqlServerSecurityKind::Schemas => {
             let row = first_row(client, SCHEMA_DETAIL_SQL, name).await?;
             let owner = text(&row, 1);
@@ -681,19 +732,26 @@ pub async fn get_security_detail(
             schema_ddl(name, int(&row, 0).unwrap_or_default(), owner.as_deref())
         }
     };
-    Ok(SqlServerSecurityDetail { kind, name: name.to_string(), properties: properties.0, members, member_of, ddl })
+    let owned_schemas = if kind.is_database_principal() {
+        Some(names(&fetch_optional(client, OWNED_SCHEMAS_SQL, Some(name)).await?))
+    } else {
+        None
+    };
+    let name = name.to_string();
+    Ok(SqlServerSecurityDetail { kind, name, properties: properties.0, members, member_of, owned_schemas, ddl })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ALL_KINDS: [SqlServerSecurityKind; 6] = [
+    const ALL_KINDS: [SqlServerSecurityKind; 7] = [
         SqlServerSecurityKind::Logins,
         SqlServerSecurityKind::ServerRoles,
         SqlServerSecurityKind::Credentials,
         SqlServerSecurityKind::Users,
         SqlServerSecurityKind::DatabaseRoles,
+        SqlServerSecurityKind::ApplicationRoles,
         SqlServerSecurityKind::Schemas,
     ];
 
@@ -712,6 +770,8 @@ mod tests {
             USER_DETAIL_SQL,
             USER_AUTHENTICATION_SQL,
             USER_LOGIN_SQL,
+            LOGIN_CONNECT_SQL,
+            APPLICATION_ROLE_DETAIL_SQL,
         ];
         for sql in ALL_KINDS.map(listing_sql).iter().chain(detail_queries.iter()) {
             let sql = sql.to_ascii_lowercase();
@@ -751,6 +811,7 @@ mod tests {
             name: "app]user",
             type_code: "S",
             disabled: true,
+            connect_denied: true,
             default_database: Some("master"),
             default_language: Some("us_english"),
             policy: Some((true, false)),
@@ -764,6 +825,7 @@ mod tests {
              CREATE LOGIN [app]]user] WITH PASSWORD = <password>, DEFAULT_DATABASE = [master], \
              DEFAULT_LANGUAGE = [us_english], CHECK_EXPIRATION = OFF, CHECK_POLICY = ON;\n\
              ALTER LOGIN [app]]user] DISABLE;\n\
+             DENY CONNECT SQL TO [app]]user];\n\
              ALTER SERVER ROLE [sysadmin] ADD MEMBER [app]]user];"
         );
         assert!(!ddl.contains("0x") && !ddl.contains("HASHED"));
@@ -847,6 +909,8 @@ mod tests {
         assert_eq!(schema_ddl("sales", 7, Some("app")), "CREATE SCHEMA [sales] AUTHORIZATION [app];");
         assert_eq!(schema_ddl("dbo", 1, Some("dbo")), BUILT_IN_NOTE);
         assert_eq!(schema_ddl("db_owner", 16384, Some("db_owner")), BUILT_IN_NOTE);
+        assert!(application_role_ddl("a]b", Some("sales"))
+            .ends_with("\nCREATE APPLICATION ROLE [a]]b] WITH PASSWORD = <password>, DEFAULT_SCHEMA = [sales];"));
         assert!(credential_ddl("c", "DOM\\o'neil")
             .ends_with("CREATE CREDENTIAL [c] WITH IDENTITY = N'DOM\\o''neil', SECRET = <secret>;"));
     }

@@ -9028,7 +9028,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
   if (node.type === "sqlserver-security-item") {
-    items.push({ label: t("sqlServerSecurity.viewDetails"), action: () => emit("open-sqlserver-security-details", node), icon: Info });
+    items.push({ label: t("sqlServerSecurity.viewProperties"), action: () => emit("open-sqlserver-security-details", node), icon: Info });
     items.push({ label: "", separator: true });
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     return true;

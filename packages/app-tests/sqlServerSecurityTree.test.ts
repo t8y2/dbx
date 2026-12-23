@@ -86,7 +86,7 @@ test("adds one security folder per connection and one per database", async () =>
   );
   assert.deepEqual(
     find(store.treeNodes, DATABASE)!.children!.map((node) => node.sqlServerSecurityKind),
-    ["users", "database_roles", "schemas"],
+    ["users", "database_roles", "application_roles", "schemas"],
   );
   assert.equal(requests.length, 0, "building the folders must not query the server");
 });

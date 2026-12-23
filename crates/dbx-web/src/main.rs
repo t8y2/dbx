@@ -860,6 +860,8 @@ async fn serve() -> Result<(), String> {
         .route("/schema/doris/catalog-databases", get(routes::schema::list_doris_catalog_databases))
         .route("/schema/sqlserver/security-items", get(routes::schema::list_sqlserver_security_items))
         .route("/schema/sqlserver/security-detail", get(routes::schema::get_sqlserver_security_detail))
+        .route("/schema/sqlserver/security-permissions", get(routes::schema::list_sqlserver_security_permissions))
+        .route("/schema/sqlserver/login-mappings", get(routes::schema::list_sqlserver_login_mappings))
         .route("/schema/sqlserver/linked-servers", get(routes::schema::list_sqlserver_linked_servers))
         .route("/schema/sqlserver/linked-server-catalogs", get(routes::schema::list_sqlserver_linked_server_catalogs))
         .route("/schema/sqlserver/linked-server-schemas", get(routes::schema::list_sqlserver_linked_server_schemas))

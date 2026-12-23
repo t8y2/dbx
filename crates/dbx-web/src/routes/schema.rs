@@ -175,6 +175,49 @@ pub async fn get_sqlserver_security_detail(
         .map_err(AppError::from)
 }
 
+#[derive(Deserialize)]
+pub struct SqlServerSecurityPermissionsQuery {
+    pub connection_id: String,
+    pub database: Option<String>,
+    pub kind: dbx_core::db::sqlserver::SqlServerSecurityKind,
+    pub name: String,
+    pub search: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SqlServerLoginMappingsQuery {
+    pub connection_id: String,
+    pub login: String,
+}
+
+pub async fn list_sqlserver_security_permissions(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SqlServerSecurityPermissionsQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerSecurables>, AppError> {
+    let (database, search) = (q.database.as_deref(), q.search.as_deref());
+    dbx_core::schema::list_sqlserver_security_permissions_core(
+        &state.app,
+        &q.connection_id,
+        database,
+        q.kind,
+        &q.name,
+        search,
+    )
+    .await
+    .map(Json)
+    .map_err(AppError::from)
+}
+
+pub async fn list_sqlserver_login_mappings(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SqlServerLoginMappingsQuery>,
+) -> Result<Json<dbx_core::db::sqlserver::SqlServerLoginMappings>, AppError> {
+    dbx_core::schema::list_sqlserver_login_mappings_core(&state.app, &q.connection_id, &q.login)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
 pub async fn list_sqlserver_linked_servers(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
@@ -1415,6 +1458,19 @@ mod tests {
         .unwrap()
         .0;
         assert_eq!((detail.name.as_str(), detail.database.as_deref()), ("DOM\\a&b", Some("app")));
+
+        let permissions = Query::<SqlServerSecurityPermissionsQuery>::try_from_uri(
+            &"/x?connection_id=c&kind=application_roles&name=app&search=a%25%20b&database=app".parse().unwrap(),
+        )
+        .unwrap()
+        .0;
+        assert_eq!(
+            (permissions.kind, permissions.search.as_deref()),
+            (SqlServerSecurityKind::ApplicationRoles, Some("a% b"))
+        );
+        let mappings =
+            Query::<SqlServerLoginMappingsQuery>::try_from_uri(&"/x?connection_id=c&login=DOM%5Ca".parse().unwrap());
+        assert_eq!(mappings.unwrap().0.login, "DOM\\a");
     }
 
     #[test]

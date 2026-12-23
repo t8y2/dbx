@@ -1,6 +1,7 @@
 use crate::connection::{AppState, PoolKind};
 use crate::db::sqlserver::{
-    self, SqlServerSecurityDetail, SqlServerSecurityKind, SqlServerSecurityListing, SqlServerSecurityUnavailable,
+    self, SqlServerLoginMappingScan, SqlServerLoginMappings, SqlServerSecurables, SqlServerSecurityDetail,
+    SqlServerSecurityKind, SqlServerSecurityListing, SqlServerSecurityUnavailable,
 };
 
 use super::{lock_sqlserver_metadata_client, retry_metadata_connection};
@@ -55,6 +56,64 @@ pub async fn get_sqlserver_security_detail_core(
         sqlserver::get_security_detail(&mut client, kind, name).await
     })
     .await
+}
+
+pub async fn list_sqlserver_security_permissions_core(
+    state: &AppState,
+    connection_id: &str,
+    database: Option<&str>,
+    kind: SqlServerSecurityKind,
+    name: &str,
+    search: Option<&str>,
+) -> Result<SqlServerSecurables, String> {
+    let database = scoped_database(kind, database)?;
+    retry_metadata_connection(state, connection_id, database, || async move {
+        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, database, None).await?;
+        let pool_handle = state.pool_handle(&pool_key).await;
+        let Some(PoolKind::SqlServer(client)) = pool_handle.as_ref() else {
+            return Err("SQL Server permissions require the native SQL Server driver".to_string());
+        };
+        let mut client = lock_sqlserver_metadata_client(client).await?;
+        sqlserver::list_security_permissions(&mut client, kind, name, search).await
+    })
+    .await
+}
+
+/// Reads the databases in short slices, each with its own turn on the shared
+/// metadata connection, so the tree stays usable on servers with many databases.
+pub async fn list_sqlserver_login_mappings_core(
+    state: &AppState,
+    connection_id: &str,
+    login: &str,
+) -> Result<SqlServerLoginMappings, String> {
+    let scan = tokio::sync::Mutex::new(None::<SqlServerLoginMappingScan>);
+    let scan = &scan;
+    loop {
+        let done = retry_metadata_connection(state, connection_id, None, || async move {
+            let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, None, None).await?;
+            let pool_handle = state.pool_handle(&pool_key).await;
+            let Some(PoolKind::SqlServer(client)) = pool_handle.as_ref() else {
+                return Err("SQL Server user mappings require the native SQL Server driver".to_string());
+            };
+            let mut client = lock_sqlserver_metadata_client(client).await?;
+            let mut scan = scan.lock().await;
+            let scan = match scan.as_mut() {
+                Some(scan) => scan,
+                None => scan.insert(SqlServerLoginMappingScan::start(&mut client, login).await?),
+            };
+            let done = scan.advance(&mut client).await?;
+            drop(client);
+            if scan.take_stalled() {
+                // An unanswered query is still on the wire, so the next reader needs a new connection.
+                state.remove_pool_by_key(&pool_key).await;
+            }
+            Ok(done)
+        })
+        .await?;
+        if done {
+            return Ok(scan.lock().await.take().map(SqlServerLoginMappingScan::finish).unwrap_or_default());
+        }
+    }
 }
 
 #[cfg(test)]

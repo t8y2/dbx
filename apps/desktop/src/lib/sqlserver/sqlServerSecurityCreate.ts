@@ -8,14 +8,13 @@ export type SqlServerUserType = "login" | "without_login" | "windows" | "passwor
 const SERVER_OBJECTS: readonly SqlServerSecurityObject[] = ["login", "server_role", "credential"];
 const DATABASE_OBJECTS: readonly SqlServerSecurityObject[] = ["user", "database_role", "application_role", "schema"];
 
-/** Application roles have no folder of their own. */
-const FOLDER_KINDS: Record<SqlServerSecurityObject, SqlServerSecurityKind | null> = {
+const FOLDER_KINDS: Record<SqlServerSecurityObject, SqlServerSecurityKind> = {
   login: "logins",
   server_role: "server_roles",
   credential: "credentials",
   user: "users",
   database_role: "database_roles",
-  application_role: null,
+  application_role: "application_roles",
   schema: "schemas",
 };
 
@@ -127,14 +126,12 @@ export function sqlServerSecurityCreateObjects(node: TreeNode): SqlServerSecurit
   const objects = node.database === undefined ? SERVER_OBJECTS : DATABASE_OBJECTS;
   if (node.type === "sqlserver-security-group") return unsupported(node) ? [] : objects.filter((object) => FOLDER_KINDS[object] === node.sqlServerSecurityKind);
   if (node.type !== "sqlserver-security") return [];
-  return objects.filter((object) => !unsupported(node.children?.find((group) => group.sqlServerSecurityKind && group.sqlServerSecurityKind === FOLDER_KINDS[object])));
+  return objects.filter((object) => !unsupported(node.children?.find((group) => group.sqlServerSecurityKind === FOLDER_KINDS[object])));
 }
 
-/** The folder that lists the new object, or null when none does. */
-export function sqlServerSecurityFolderFor(node: TreeNode, object: SqlServerSecurityObject): Pick<TreeNode, "id"> | null {
-  const kind = FOLDER_KINDS[object];
-  if (!kind) return null;
-  return node.type === "sqlserver-security-group" ? node : { id: `${node.id}:${kind}` };
+/** The folder that lists the new object. */
+export function sqlServerSecurityFolderFor(node: TreeNode, object: SqlServerSecurityObject): Pick<TreeNode, "id"> {
+  return node.type === "sqlserver-security-group" ? node : { id: `${node.id}:${FOLDER_KINDS[object]}` };
 }
 
 /** SSMS dependency chain: expiration needs the policy, and a forced change needs both. */

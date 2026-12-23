@@ -177,6 +177,7 @@ import { importClipboardApiKeyAfterConfirmation, type AiConfigDeepLinkDraft } fr
 import { clearDebugLogs as clearStoredDebugLogs, downloadDebugLogs, getDebugLogBundleText } from "@/lib/backend/debugLog";
 import {
   aiTestConnection,
+  aiListModels,
   loadCcSwitchAiConfigs,
   loadMagpieAiConfigs,
   checkMcpServerStatus,
@@ -937,6 +938,7 @@ const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
 const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
 const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlacement);
+const editQueryResultsOnRight = ref(settingsStore.editorSettings.queryResultsOnRight);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
@@ -944,6 +946,7 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
   dmabuf_disabled: "settings.linuxFloatingFrameUnavailableDmabuf",
@@ -1529,6 +1532,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabWrapMaxRows: editTabWrapMaxRows.value,
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
     tabPlacement: editTabPlacement.value,
+    queryResultsOnRight: editQueryResultsOnRight.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
     tabGroupMode: editTabGroupMode.value,
@@ -1536,6 +1540,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
     showColumnTypesInHeader: editShowColumnTypesInHeader.value,
@@ -2412,6 +2417,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabWrapMaxRows.value = settingsStore.editorSettings.tabWrapMaxRows;
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
   editTabPlacement.value = settingsStore.editorSettings.tabPlacement;
+  editQueryResultsOnRight.value = settingsStore.editorSettings.queryResultsOnRight;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
@@ -2419,6 +2425,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
   editShowColumnTypesInHeader.value = settingsStore.editorSettings.showColumnTypesInHeader;
@@ -2631,6 +2638,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabWrapMaxRows: editTabWrapMaxRows,
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
   tabPlacement: editTabPlacement,
+  queryResultsOnRight: editQueryResultsOnRight,
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
   tabGroupMode: editTabGroupMode,
@@ -2638,6 +2646,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
   showColumnTypesInHeader: editShowColumnTypesInHeader,
@@ -3358,6 +3367,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
+    editQueryResultsOnRight.value = DEFAULT_EDITOR_SETTINGS.queryResultsOnRight;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
@@ -3365,6 +3375,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
     editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -7741,6 +7752,9 @@ const aiEditApiKey = ref("");
 const aiEditAuthMethod = ref<AiAuthMethod>("api-key");
 const aiEditEndpoint = ref("");
 const aiEditModel = ref("");
+const aiEditModelOptions = ref<string[]>([]);
+const aiEditModelCatalogStatus = ref<"idle" | "loading" | "ready" | "error">("idle");
+let aiEditModelRequestId = 0;
 const aiEditLegacyModels = ref<AiConfiguredModel[]>([]);
 const aiEditApiStyle = ref<AiApiStyle>("completions");
 const aiEditCustomHeaderRows = ref<AiHeaderRow[]>([]);
@@ -8043,6 +8057,28 @@ function currentAiEditConfig() {
     qoderCliPath: aiEditQoderCliPath.value.trim() || undefined,
     qoderCliEnv: aiIsQoderCli.value ? cliEnvFromRows(aiEditQoderCliEnvRows.value) : {},
   };
+}
+
+watch([settingsVisible, activeSettingsTab, aiConfigListMode, aiEditConfigId, () => JSON.stringify({ ...currentAiEditConfig(), model: "" })], () => {
+  aiEditModelRequestId += 1;
+  aiEditModelOptions.value = [];
+  aiEditModelCatalogStatus.value = "idle";
+});
+
+async function aiOpenDefaultModelPicker(open: boolean) {
+  if (!open || aiEditModelCatalogStatus.value === "loading" || aiEditModelCatalogStatus.value === "ready") return;
+  if (!aiEditEndpoint.value.trim() || isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value) || aiHeadersValidationError.value) return;
+
+  const requestId = ++aiEditModelRequestId;
+  aiEditModelCatalogStatus.value = "loading";
+  try {
+    const models = await aiListModels(currentAiEditConfig());
+    if (requestId !== aiEditModelRequestId) return;
+    aiEditModelOptions.value = [...new Set(models.map((model) => model.id.trim()).filter(Boolean))];
+    aiEditModelCatalogStatus.value = "ready";
+  } catch {
+    if (requestId === aiEditModelRequestId) aiEditModelCatalogStatus.value = "error";
+  }
 }
 
 function syncAiEditState() {
@@ -9038,7 +9074,7 @@ onUnmounted(() => {
                     :model-value="editFontFamily"
                     :options="systemFontOptions"
                     :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
+                    :search-placeholder="t('settings.searchFontStack')"
                     :empty-text="t('settings.noFontsFound')"
                     :loading-text="t('settings.loadingFonts')"
                     allow-custom
@@ -10112,7 +10148,7 @@ onUnmounted(() => {
                     :model-value="editUiFontFamily"
                     :options="uiFontOptions"
                     :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
+                    :search-placeholder="t('settings.searchFontStack')"
                     :empty-text="t('settings.noFontsFound')"
                     :loading-text="t('settings.loadingFonts')"
                     allow-custom
@@ -10159,7 +10195,7 @@ onUnmounted(() => {
                     :model-value="editTableFontFamily"
                     :options="tableFontOptions"
                     :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
+                    :search-placeholder="t('settings.searchFontStack')"
                     :empty-text="t('settings.noFontsFound')"
                     :loading-text="t('settings.loadingFonts')"
                     allow-custom
@@ -10343,7 +10379,14 @@ onUnmounted(() => {
               </div>
 
               <div class="settings-appearance-group">
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="flex min-w-0 items-start justify-between gap-4">
+                  <div class="min-w-0 space-y-1">
+                    <Label for="query-results-on-right">{{ t("settings.queryResultsOnRight") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.queryResultsOnRightDescription") }}</p>
+                  </div>
+                  <Switch id="query-results-on-right" v-model="editQueryResultsOnRight" class="mt-0.5" />
+                </div>
+                <div class="grid grid-cols-1 gap-4 border-t pt-4 sm:grid-cols-2 xl:grid-cols-3">
                   <div class="space-y-2">
                     <Label>{{ t("settings.tabPlacement") }}</Label>
                     <Select :model-value="editTabPlacement" @update:model-value="setTabPlacement($event as TabPlacement)">
@@ -10415,6 +10458,10 @@ onUnmounted(() => {
                       </SelectContent>
                     </Select>
                   </div>
+                </div>
+                <div v-if="editTabGroupRows === 'two-row' && (editTabGroupMode === 'connection' || editTabGroupMode === 'sidebar') && (editTabPlacement === 'top' || editTabPlacement === 'bottom')" class="settings-item flex items-center justify-between gap-4">
+                  <Label for="tab-group-follows-sidebar">{{ t("settings.tabGroupFollowsSidebar") }}</Label>
+                  <Switch id="tab-group-follows-sidebar" v-model="editTabGroupFollowsSidebar" />
                 </div>
               </div>
 
@@ -14293,8 +14340,25 @@ LIMIT 100;</pre>
 
                 <!-- Default Model -->
                 <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                  <Label class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
-                  <Input v-model="aiEditModel" autocomplete="off" class="col-span-2 h-8 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
+                  <Label for="ai-default-model" class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
+                  <div class="col-span-2 flex min-w-0 gap-2">
+                    <Input id="ai-default-model" v-model="aiEditModel" autocomplete="off" class="h-8 min-w-0 flex-1 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
+                    <SearchableSelect
+                      v-model="aiEditModel"
+                      :options="aiEditModelOptions"
+                      :placeholder="t('ai.selectModel')"
+                      :search-placeholder="t('ai.searchModels')"
+                      :empty-text="aiEditModelCatalogStatus === 'error' ? t('ai.modelLoadFailed') : t(aiEditModelOptions.length ? 'ai.noModelMatch' : 'ai.noModels')"
+                      :loading="aiEditModelCatalogStatus === 'loading'"
+                      :loading-text="t('ai.loadingModels')"
+                      :disabled="!aiEditEndpoint.trim() || isAiConfigMissingRequiredApiKey(aiEditApiKey, aiRequiresApiKey) || !!aiHeadersValidationError"
+                      trigger-class="h-8 w-auto shrink-0 text-xs"
+                      list-class="w-72 max-w-[calc(100vw-2rem)]"
+                      @update:open="aiOpenDefaultModelPicker"
+                    >
+                      <template #trigger-label>{{ t("ai.selectModel") }}</template>
+                    </SearchableSelect>
+                  </div>
                 </div>
 
                 <!-- Context Window -->

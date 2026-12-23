@@ -580,8 +580,12 @@ export default withEnglishFallback({
     locateTargetNotFound: "Element yan paneldə mövcud deyil. O, silinmiş və ya gizlədilmiş ola bilər.",
     locateSqlFile: "SQL fayl siyahısında tap",
     locateActiveTab: "Yan paneldə tap",
+    searchSelectedDatabaseOnly: "Yalnız seçilmiş verilənlər bazasında axtar",
+    searchInSelectedDatabase: "Axtar: {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "MySQL əvəzləmə skripti",
+    mysqlReplacementInvalidSource: "Cari MySQL rutini üçün yalnız bir CREATE tərifi daxil edin.",
     openDefaultQuery: "Standart sorğunu aç",
     saveToLibrary: "SQL kitabxanasında yadda saxla",
     saveToFile: "Yerli yaddaşda saxla",
@@ -687,6 +691,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Dərc tarixçəsi (son 50)",
+    mqttDeletePublishHistory: "Dərc tarixçəsindən sil: {topic}",
     defaultSqlSaveDirectory: "SQL faylları üçün standart qovluq",
     chooseSqlSaveDirectory: "SQL faylları üçün qovluq seçin",
     clearSqlSaveDirectory: "SQL faylları üçün qovluğu təmizləyin",
@@ -1155,6 +1161,9 @@ export default withEnglishFallback({
     mqttDisconnected: "Əlaqə kəsilib",
     mqttRefresh: "Yenilə",
     mqttRefreshInterval: "Yeniləmə intervalı",
+    mqttMessageRetention: "Mesajların saxlanma müddəti",
+    mqttMessageRetentionMinutes: "Müddət (dəqiqə)",
+    mqttMessageRetentionHint: "Bu bağlantı üçün 1–10 080 dəqiqə təyin edin. Vaxt məhdudiyyəti olmaması üçün 0 yazın. 1 000 mesaj və ya 8 MiB həddinə çatdıqda köhnə mesajlar daha tez silinə bilər. Müddəti qısaltdıqda vaxtı keçmiş mesajlar silinir.",
     mqttClearMessages: "Mesajları təmizlə",
     mqttCopyPayload: "Payload-i kopyala",
     mqttCopyTopic: "Topic-i kopyala",
@@ -1601,6 +1610,8 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "Parol yenilənir...",
     agentStartupTrustDirHint:
       "Agent başlatma uğursuzluğu təhlükəsizlik proqramının DBX-in Agent fayllarını skan etməsi və ya bloklaması səbəbindən baş verə bilər. Zəhmət olmasa aşağıdakı qovluğu təhlükəsizlik proqramının etibarlı zonalarına (ağ siyahıya) əlavə edin və sonra yenidən cəhd edin: {dir}",
+    disconnectSelectedPartialFailures: "{succeeded} bağlantı ayrıldı, {failed} uğursuz oldu: {failures}",
+    disconnectAllFailed: "Bağlantıların ayrılması uğursuz oldu: {failures}",
   },
   editor: {
     duckdbDraining: "Əvvəlki DuckDB sorğusu hələ dayandırılır. Bir az sonra yenidən cəhd edin.",
@@ -1612,6 +1623,10 @@ export default withEnglishFallback({
     pressToSaveSql: "SQL-i yadda saxlamaq üçün {mod}+S düymələrini basın",
     queryTimeoutError: "Sorğunun vaxt limiti bitdi ({seconds}s). Verilənlər bazası əlaqəsinin işlək olub-olmadığını yoxlayın.",
     writeTimeoutDetached: "Still running after {seconds}s. The statement continues on the server and its result is unknown — check the data before retrying. Nothing was cancelled.",
+    mysqlCollationConflict: "Müqayisə qaydaları ziddiyyət təşkil edir",
+    mysqlCollationHint: "Sütun və ya ifadələrin müqayisə qaydaları uyğun deyil. Bağlantının simvol dəstini və sütunların müqayisə qaydalarını yoxlayın və ya SQL-də COLLATE ilə uyğun qayda göstərin.",
+    viewSessionCollation: "Cari simvol dəstini və müqayisə qaydasını göstər",
+    editConnectionParameters: "Bağlantı parametrlərini redaktə et",
     changeConnectionTimeout: "Əlaqənin vaxt limitini dəyiş",
     changeQueryTimeout: "Sorğunun vaxt limitini dəyiş",
     locateError: "Xətanı tap ({line}. sətir, {column}. sütun)",
@@ -1944,6 +1959,7 @@ export default withEnglishFallback({
     suffixDuplicateBack: "Şəkilçini dəyiş",
     suffixDuplicateUseAnyway: "Yenə də istifadə et",
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
+    recentTabsTitle: "Son tablar",
   },
   databaseBrowser: {
     search: "Verilənlər bazalarını axtar...",
@@ -2965,6 +2981,7 @@ export default withEnglishFallback({
     truncatedHint: "{count} sətir yükləndikdən sonra nəticələr kəsildi. Yüklənmiş məlumatlara baxmaq üçün aşağıdakı səhifələmədən istifadə edin; tam nəticənin ixracı verilənlər bazası sorğusunu yenidən işlədir.",
     victoriaMetricsTruncatedHint: "Nəticələr yükləmə limitini aşdığı üçün yalnız ilk {count} sətir yükləndi. Səhifə üzrə sətir sayı yalnız yüklənmiş məlumatları səhifələyir; tam nəticəni əldə etmək üçün vaxt aralığını qısaldın və ya süzgəclər əlavə edin.",
     cut: "Kəs",
+    appendNextPage: "Növbəti səhifəni əlavə et",
   },
   exportProgress: {
     connectionChanged: "İxrac bağlantısı dəyişdi. Yeni ixrac başlayın.",
@@ -3454,6 +3471,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Seçilmiş qrupların və onların alt qruplarının daxilindəki bütün əlaqələri də sil",
     selectGroup: "Qrup seç",
     deselectGroup: "Qrupun seçimini ləğv et",
+    connectionCount: "Bağlı: {connected} / Cəmi: {total}",
   },
   databaseSearch: {
     title: "Verilənlər bazasında axtar",
@@ -3541,6 +3559,9 @@ export default withEnglishFallback({
     apinebulaSponsored: "Balans artımında 10% endirim",
     apinebulaDescription:
       "APINebula, Galaxy Recording Bureau-nun korporativ AI birləşdirmə platformasıdır: Claude, GPT, Gemini və digər tam gücdə modellərə tək API ilə sabit və sərfəli qiymətə (siyahı qiymətinin 60%-dən başlayaraq) çıxış verir; yüksək paralellik, rəsmi müqavilə, korporativ ödəniş və qaimə-faktura dəstəklənir.\n🎁 Bu keçidlə qeydiyyatdan keçin və balansı artırarkən DBX promo kodunu daxil edib 10% endirim qazanın.",
+    modelgoSponsored: "DeepSeek 50% endirim",
+    modelgoDescription:
+      "ModelGo bir API açarı ilə Claude, GPT, Gemini, DeepSeek və ən yeni şəkil, nitq və video modellərinə çıxış verir. OpenAI və Anthropic API-lərini dəstəkləyir, Claude Code, Codex və Cursor ilə işləyir. Xidmət 99,99% əlçatanlıq və gecə-gündüz texniki dəstək təklif edir. Paneldə hər sorğunun xərcini izləyin, büdcə və xərc limitləri təyin edin. 🎁 Qeydiyyatdan keçərək DeepSeek V4.1 Flash 1214 üçün 50% endirim və balansı ilk dəfə artıranda 25 ABŞ dollarınadək bonus qazanın.",
     x6aiSponsored: "20% endirim kuponu",
     x6aiDescription:
       'x6.ai bir açar ilə Claude, GPT, Gemini, Grok və Çinin aparıcı modelləri də daxil olmaqla 100-dən çox modelə qoşulur; keş isabet dərəcəsi ən azı 91% zəmanətlidir. Müştəri bir kliklə endirilib daxil olur, konfiqurasiya tələb olunmur; üzvlük ayda $5-dən başlayır, Alipay, Visa və Mastercard dəstəklənir.\n🎁 Bu linklə qeydiyyatdan keçin, 20% və 10% endirim kuponu qazanın. Müştəri xidmətinə şəxsi mesajla "dbx" yazın və 1 $ əldə edin.',
@@ -4241,6 +4262,9 @@ export default withEnglishFallback({
     mysqlAutoIncrementValue: "Tələb olunan növbəti dəyər",
     duplicateStructure: "Yeni cədvəl kimi klonla",
     renameObject: "Adını dəyiş",
+    setSidebarAlias: "Yan paneldə ləqəb təyin et",
+    sidebarAliasHint: "Ləqəb yan paneldə göstərmək və axtarmaq üçün yalnız bu cihazda saxlanılır. Onu silmək üçün sahəni boş saxlayıb yadda saxlayın.",
+    sidebarAliasSaveFailed: "Ləqəb saxlanılmadı. Yerli yaddaşın əlçatan olduğunu yoxlayın.",
     renameSchema: "Sxemin adını dəyiş",
     renameSchemaCloseTabs: "Sxemin adını dəyişməzdən əvvəl onun açıq vərəqlərini bağlayın.",
     renameSchemaInvalidName: "Ən çox 63 bayt istifadə edin. Sxem adı pg_ ilə başlaya və ya sıfır simvolu ehtiva edə bilməz.",
@@ -4496,6 +4520,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Məlumatlara təxəllüslə bax",
     elasticsearchViewMapping: "Sahə uyğunlaşdırmasına bax",
     elasticsearchViewSettings: "İndeks parametrlərinə bax",
+    elasticsearchNewFieldHint: "Hərf və ya rəqəmlə başlayın. Sonra _ və - də istifadə oluna bilər. Sorğunu redaktorda yoxlayın və icra edin.",
+    elasticsearchFieldExists: "Bu sahə artıq mövcuddur. Başqa ad seçin.",
     elasticsearchViewStats: "İndeks statistikasına bax",
     elasticsearchClearIndex: "İndeks məlumatlarını təmizlə",
     elasticsearchClearIndexMessage: "Bu, {index} indeksindəki bütün sənədləri silir. Sahə uyğunlaşdırması, parametrlər və ləqəblər saxlanılır. Davam edilsin?",
@@ -4555,6 +4581,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Mövcud bağlantıları məcburi bağladıqdan sonra sil",
     dropDatabaseCloseConnectionsHint:
       "SQL Server digər sessiyalar tərəfindən istifadə olunan verilənlər bazasının silinməsinə icazə vermir. Silməzdən əvvəl bu sessiyalar məcburi şəkildə ayrılır (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), onların icra etdiyi sorğular və təsdiqlənməmiş tranzaksiyalar geri qaytarılacaq.",
+    tableNameFilterCopyFrom: "Mövcud filtr qaydalarını kopyala",
   },
   visibleDatabases: {
     title: "Görünən verilənlər bazaları",
@@ -6107,6 +6134,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "db{db} üçün ləqəb təmizləndi",
     selectKey: "Dəyərinə baxmaq üçün açar seçin",
     noKeys: "Açar tapılmadı",
+    filterLoadedKeys: "Yüklənmiş açarları süzgəcdən keçir",
+    noMatchingLoadedKeys: "Yüklənmiş nəticələrdə uyğun açar yoxdur",
     noKeysInScanHint: "Cari skan aralığında açar tapılmadı",
     pattern: "nümunə (məsələn, user:*)",
     fuzzyPattern: "açarda bu mətn var...",
@@ -6993,6 +7022,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Server tərəfi struktur SQL önbaxışını təqdim etmədi. Köçürmə başlamayıb; struktur önbaxışını dəstəkləyən server tərəfi ilə yenidən cəhd edin.",
     previewFailed: "Köçürməni hazırlamaq mümkün olmadı: {message}",
     start: "Köçürməni başlat",
+    autoCloseOnStart: "Köçürmə başlayanda pəncərəni avtomatik bağla",
     startConfirmTitle: "Köçürməni təsdiqlə",
     startConfirmMessage: "Seçilmiş {count} obyekti {source} mənbəyindən {target} hədəfinə köçür. İndi başladılsın?",
     cancel: "Ləğv et",
@@ -7173,6 +7203,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "Bu bağlantı yalnız oxumaq üçündür. Məlumat idxal etməzdən əvvəl yazma icazəsini açın.",
     editorTargetUnsupported: "Bu bağlantı üçün məlumat idxalı dəstəklənmir.",
     editorTargetVerifyFailed: "Hədəf cədvəl təsdiqlənmədi: {message}",
+    previewCreateTableSql: "Cədvəl yaratma SQL-ni önizlə",
+    copyCreateTableSql: "SQL-i kopyala",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",
@@ -7964,6 +7996,8 @@ export default withEnglishFallback({
     exportDiffKind: "Fərq növü",
     exportChangedFields: "Dəyişən sahələr",
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
+    sideBySideDiff: "Yan-yana müqayisə",
+    noRowOnSide: "Qeyd yoxdur",
   },
   settings: {
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",
@@ -8282,6 +8316,7 @@ export default withEnglishFallback({
     tabLayoutScrollDescription: "Vərəqlər sığmadıqda bir sətirdə üfüqi sürüşdürülür.",
     tabLayoutWrap: "Bir neçə sətrə keçirmə",
     tabLayoutWrapDescription: "Bütün vərəqləri eyni anda göstərmək üçün onlar bir neçə sətrə keçirilir.",
+    tabGroupFollowsSidebar: "Yan paneldə bağlantıya kliklədikdə mövcud vərəq qrupuna keç",
     tabPlacement: "Vərəq zolağının mövqeyi",
     tabPlacementTop: "Yuxarı",
     tabPlacementBottom: "Aşağı",
@@ -9929,6 +9964,9 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     sidebarPreloadSqlServerLinkedServersDescription: "Söndürüldükdə, SQL Server bağlantısını genişləndirərkən əlaqəli serverlərin siyahılanması atlanır və onlar yalnız «Əlaqəli serverlər» qrupunu genişləndirdikdə yüklənir.",
+    searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
+    queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
+    queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",
@@ -10364,6 +10402,9 @@ export default withEnglishFallback({
     partitionMinHint: "Bölmələrin sayını yalnız artırmaq olar, azaltmaq olmaz. Minimum: {min}",
     update: "Yenilə",
     readOnly: "Bu əlaqə yalnız oxumaq üçündür və yazma əməliyyatlarını yerinə yetirə bilməz.",
+    kafkaConfigs: "Mövzu konfiqurasiyası (istəyə bağlı)",
+    kafkaConfigsHint: "Hər sətirdə bir key=value cütü daxil edin. Kafka standartlarından istifadə etmək üçün boş saxlayın.",
+    invalidKafkaConfigs: "Hər parametri key=value formatında daxil edin və hər açarı yalnız bir dəfə istifadə edin.",
     topicNameRequired: "Mövzu adı tələb olunur",
     currentPartitionsUnknown: "Cari bölmə sayı naməlumdur, buna görə bölmələri təhlükəsiz tənzimləmək mümkün deyil.",
     partitionMustIncrease: "Yeni bölmə sayı cari bölmə sayından çox olmalıdır.",

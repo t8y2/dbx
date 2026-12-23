@@ -263,7 +263,7 @@ impl SqlBatchLimits {
         let max_rows = requested_max_rows.max(1).min(match db_type {
             DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
             DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-            DatabaseType::Iris | DatabaseType::Oscar => 1,
+            DatabaseType::Iris | DatabaseType::Oscar | DatabaseType::SapHana => 1,
             DatabaseType::Transwarp => 100,
             _ => usize::MAX,
         });

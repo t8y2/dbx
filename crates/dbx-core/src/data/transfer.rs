@@ -10603,7 +10603,7 @@ async fn get_postgres_sequence_names_for_transfer(
         "SELECT c.relname FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.relkind = 'S' AND n.nspname = {} ORDER BY c.relname",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     Ok(execute_on_pool(state, pool_key, &sql)
         .await?
@@ -10673,8 +10673,8 @@ fn postgres_selected_sequences_sql(schema: &str, names: &[String], has_pg_sequen
     if names.is_empty() {
         return None;
     }
-    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
-    let schema_literal = quote_string_literal(schema);
+    let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
+    let schema_literal = quote_postgres_string_literal(schema);
     if has_pg_sequence {
         return Some(format!(
             "SELECT c.relname, \
@@ -10705,7 +10705,7 @@ fn postgres_selected_sequences_sql(schema: &str, names: &[String], has_pg_sequen
                  CASE WHEN is_cycled THEN 'true' ELSE 'false' END AS cycle, cache_value::text, \
                  last_value::text \
                  FROM {qualified}",
-                name_lit = quote_string_literal(name),
+                name_lit = quote_postgres_string_literal(name),
                 qualified = postgres_sequence_qualified_name(schema, name),
             )
         })
@@ -10770,13 +10770,13 @@ async fn get_existing_postgres_sequence_names_for_transfer(
     if names.is_empty() {
         return Ok(HashSet::new());
     }
-    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+    let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "SELECT c.relname \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.relkind = 'S' AND n.nspname = {} AND c.relname IN ({name_list})",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     Ok(execute_on_pool(state, pool_key, &sql)
         .await?
@@ -12003,7 +12003,7 @@ fn postgres_transfer_routines_sql(schema: &str, has_prokind: bool, has_pg_extens
          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
          WHERE n.nspname = {schema} AND {routine_filter}{extension_filter} \
          ORDER BY CASE WHEN {routine_kind} = 'PROCEDURE' THEN 0 ELSE 1 END, p.proname, p.oid",
-        schema = quote_string_literal(schema),
+        schema = quote_postgres_string_literal(schema),
     )
 }
 
@@ -12028,8 +12028,8 @@ fn postgres_transfer_relation_sources_sql(schema: &str, relkind: char, has_pg_ex
          WHERE n.nspname = {} AND c.relkind = {} \
          {extension_filter} \
          ORDER BY c.relname",
-        quote_string_literal(schema),
-        quote_string_literal(&relkind.to_string()),
+        quote_postgres_string_literal(schema),
+        quote_postgres_string_literal(&relkind.to_string()),
     )
 }
 
@@ -12113,7 +12113,7 @@ async fn get_postgres_trigger_sources_for_transfer(
     if tables.is_empty() {
         return Ok(Vec::new());
     }
-    let table_list = tables.iter().map(|table| quote_string_literal(table)).collect::<Vec<_>>().join(", ");
+    let table_list = tables.iter().map(|table| quote_postgres_string_literal(table)).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid, true) \
          FROM pg_catalog.pg_trigger t \
@@ -12121,7 +12121,7 @@ async fn get_postgres_trigger_sources_for_transfer(
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = {} AND NOT t.tgisinternal AND c.relname IN ({table_list}) \
          ORDER BY c.relname, t.tgname",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
     Ok(rows
@@ -12145,8 +12145,8 @@ fn postgres_table_dependency_selection_sql(
     if tables.is_empty() {
         return None;
     }
-    let table_list = tables.iter().map(|table| quote_string_literal(table)).collect::<Vec<_>>().join(", ");
-    let source_schema = quote_string_literal(schema);
+    let table_list = tables.iter().map(|table| quote_postgres_string_literal(table)).collect::<Vec<_>>().join(", ");
+    let source_schema = quote_postgres_string_literal(schema);
     let mut refclasses = vec!["'pg_catalog.pg_type'::regclass", "'pg_catalog.pg_proc'::regclass"];
     if has_pg_extension {
         refclasses.push("'pg_catalog.pg_extension'::regclass");
@@ -12246,7 +12246,7 @@ async fn get_postgres_extension_sources_for_transfer(
         if names.is_empty() {
             return Ok(Vec::new());
         }
-        let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+        let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
         format!("SELECT extname FROM pg_catalog.pg_extension WHERE extname IN ({name_list}) ORDER BY extname")
     } else {
         format!(
@@ -12255,7 +12255,7 @@ async fn get_postgres_extension_sources_for_transfer(
              JOIN pg_namespace n ON n.oid = e.extnamespace \
              WHERE n.nspname = {} \
              ORDER BY e.extname",
-            quote_string_literal(schema)
+            quote_postgres_string_literal(schema)
         )
     };
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
@@ -12280,7 +12280,7 @@ async fn get_postgres_enum_sources_for_transfer(
              WHERE n.nspname = {} AND t.typtype = 'e' \
              GROUP BY t.typname \
              ORDER BY t.typname",
-            quote_string_literal(schema)
+            quote_postgres_string_literal(schema)
         );
         let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
         return Ok(rows
@@ -12304,7 +12304,7 @@ async fn get_postgres_enum_sources_for_transfer(
          LEFT JOIN pg_enum e ON e.enumtypid = t.oid \
          WHERE n.nspname = {} AND t.typtype = 'e' \
          ORDER BY t.typname, {order_column}",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
     Ok(group_postgres_enum_rows(rows))
@@ -12353,7 +12353,7 @@ async fn get_postgres_domain_sources_for_transfer(
              JOIN pg_namespace n ON n.oid = t.typnamespace \
              WHERE n.nspname = {} AND t.typtype = 'd' \
              ORDER BY t.typname",
-            quote_string_literal(schema)
+            quote_postgres_string_literal(schema)
         );
         let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
         return Ok(rows
@@ -12383,7 +12383,7 @@ async fn get_postgres_domain_sources_for_transfer(
          LEFT JOIN pg_constraint c ON c.contypid = t.oid AND c.contype = 'c' \
          WHERE n.nspname = {} AND t.typtype = 'd' \
          ORDER BY t.typname, c.conname",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
     Ok(group_postgres_domain_rows(rows))
@@ -12435,7 +12435,7 @@ async fn get_postgres_policy_statements_for_transfer(
     } else {
         ("true", "''")
     };
-    let table_list = tables.iter().map(|table| quote_string_literal(table)).collect::<Vec<_>>().join(", ");
+    let table_list = tables.iter().map(|table| quote_postgres_string_literal(table)).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "WITH selected_tables AS ( \
              SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity \
@@ -12475,8 +12475,8 @@ async fn get_postgres_policy_statements_for_transfer(
              FROM policy_rows \
          ) statements \
          ORDER BY relname, sort_order, stmt",
-        source_schema = quote_string_literal(source_schema),
-        target_schema = quote_string_literal(target_schema),
+        source_schema = quote_postgres_string_literal(source_schema),
+        target_schema = quote_postgres_string_literal(target_schema),
         policy_permissiveness_select = policy_permissiveness_select,
         policy_permissiveness_clause = policy_permissiveness_clause,
     );
@@ -12487,7 +12487,7 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
     match request.object_selection_mode() {
         TransferObjectSelectionMode::LegacyUnspecified => {
             let names = postgres_transfer_relation_names(request);
-            let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+            let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
             let table_filter =
                 if names.is_empty() { "FALSE".to_string() } else { format!("c.relname IN ({name_list})") };
             format!("(c.relkind IN ('v','m') OR ({table_filter} AND c.relkind IN ('r','p','f','S'))) ")
@@ -12495,7 +12495,12 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
         TransferObjectSelectionMode::Explicit(selections) => {
             let mut filters = Vec::new();
             if !request.tables.is_empty() {
-                let names = request.tables.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                let names = request
+                    .tables
+                    .iter()
+                    .map(|name| quote_postgres_string_literal(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 filters.push(format!("(c.relkind IN ('r','p','f') AND c.relname IN ({names}))"));
             }
             for (kind, relkind) in [
@@ -12505,7 +12510,8 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
             ] {
                 let names = selected_object_names(selections, &kind);
                 if !names.is_empty() {
-                    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                    let name_list =
+                        names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
                     filters.push(format!("(c.relkind = '{relkind}' AND c.relname IN ({name_list}))"));
                 }
             }
@@ -12527,7 +12533,8 @@ fn postgres_transfer_routine_scope_filter(request: &TransferRequest, has_prokind
             let mut filters = Vec::new();
             let functions = selected_object_names(selections, &TransferObjectKind::Function);
             if !functions.is_empty() {
-                let names = functions.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                let names =
+                    functions.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
                 filters.push(if has_prokind {
                     format!("(p.prokind = 'f' AND p.proname IN ({names}))")
                 } else {
@@ -12537,7 +12544,11 @@ fn postgres_transfer_routine_scope_filter(request: &TransferRequest, has_prokind
             if has_prokind {
                 let procedures = selected_object_names(selections, &TransferObjectKind::Procedure);
                 if !procedures.is_empty() {
-                    let names = procedures.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                    let names = procedures
+                        .iter()
+                        .map(|name| quote_postgres_string_literal(name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     filters.push(format!("(p.prokind = 'p' AND p.proname IN ({names}))"));
                 }
             }
@@ -12568,10 +12579,11 @@ fn postgres_transfer_ownership_statements_sql(
     } else if dependency_type_names.is_empty() {
         "FALSE".to_string()
     } else {
-        let names = dependency_type_names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+        let names =
+            dependency_type_names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
         format!("t.typtype IN ('e','d') AND t.typname IN ({names})")
     };
-    let target_schema_literal = quote_string_literal(target_schema);
+    let target_schema_literal = quote_postgres_string_literal(target_schema);
     let relation_prefix_expr = if has_format_function {
         format!(
             "CASE c.relkind \
@@ -12655,7 +12667,7 @@ fn postgres_transfer_ownership_statements_sql(
              UNION ALL SELECT stmt_prefix, owner_name FROM type_owners \
          ) statements \
          WHERE stmt_prefix IS NOT NULL AND owner_name IS NOT NULL",
-        source_schema = quote_string_literal(source_schema),
+        source_schema = quote_postgres_string_literal(source_schema),
         relation_filter = relation_filter,
         routine_filter = routine_filter,
         type_filter = type_filter,
@@ -12710,7 +12722,7 @@ async fn get_existing_postgres_roles(
     if roles.is_empty() {
         return Ok(HashSet::new());
     }
-    let role_list = roles.iter().map(|role| quote_string_literal(role)).collect::<Vec<_>>().join(", ");
+    let role_list = roles.iter().map(|role| quote_postgres_string_literal(role)).collect::<Vec<_>>().join(", ");
     let sql = format!("SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ({role_list})");
     let rows = execute_on_pool(state, target_pool_key, &sql).await?.rows;
     Ok(rows.into_iter().filter_map(|row| json_string_cell(&row, 0)).collect())
@@ -12953,7 +12965,7 @@ fn postgres_transfer_grant_statements_sql(
     let relation_filter = postgres_transfer_relation_scope_filter(request);
     let routine_filter = postgres_transfer_routine_scope_filter(request, has_prokind);
     let schema_scope_filter = if request.object_selection_mode().is_legacy_unspecified() { "TRUE" } else { "FALSE" };
-    let target_schema_literal = quote_string_literal(target_schema);
+    let target_schema_literal = quote_postgres_string_literal(target_schema);
     // WITH GRANT OPTION applies to every privilege in one statement. Keep grantable
     // and non-grantable privileges separate even for the same object and role.
     let schema_grant_expr = if has_format_function {
@@ -13060,7 +13072,7 @@ fn postgres_transfer_grant_statements_sql(
              UNION ALL SELECT stmt FROM routine_grants \
          ) statements \
          WHERE stmt IS NOT NULL",
-        source_schema = quote_string_literal(source_schema),
+        source_schema = quote_postgres_string_literal(source_schema),
         schema_scope_filter = schema_scope_filter,
         relation_filter = relation_filter,
         routine_filter = routine_filter,
@@ -20175,6 +20187,42 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(legacy.contains("start_value"));
             assert!(legacy.contains("increment_by"));
             assert!(legacy.contains("last_value"));
+        }
+
+        #[test]
+        fn postgres_transfer_catalog_queries_preserve_backslashes_in_identifiers() {
+            let source = r"source\legacy";
+            let target = r"target\archive";
+            let sequence = r"sequence\name";
+            let mut request = test_transfer_request(vec![r"table\one"]);
+            request.objects = Some(vec![
+                TransferObjectSelection { object_type: TransferObjectKind::Sequence, names: vec![sequence.into()] },
+                TransferObjectSelection {
+                    object_type: TransferObjectKind::Function,
+                    names: vec![r"function\one".into()],
+                },
+            ]);
+
+            let legacy = postgres_selected_sequences_sql(source, &[sequence.into()], false).unwrap();
+            assert!(legacy.contains(r"SELECT E'sequence\\name' AS relname"));
+            assert!(legacy.contains(r#"FROM "source\legacy"."sequence\name""#));
+
+            let modern = postgres_selected_sequences_sql(source, &[sequence.into()], true).unwrap();
+            assert!(modern.contains(r"n.nspname = E'source\\legacy'"));
+            assert!(modern.contains(r"c.relname IN (E'sequence\\name')"));
+
+            for modern in [false, true] {
+                for sql in [
+                    postgres_transfer_ownership_statements_sql(source, target, &request, modern, modern, &[]),
+                    postgres_transfer_grant_statements_sql(source, target, &request, modern, modern),
+                ] {
+                    assert!(sql.contains(r"n.nspname = E'source\\legacy'"));
+                    assert!(sql.contains(r"E'target\\archive'"));
+                    assert!(sql.contains(r"c.relname IN (E'table\\one')"));
+                    assert!(sql.contains(r"c.relname IN (E'sequence\\name')"));
+                    assert!(sql.contains(r"p.proname IN (E'function\\one')"));
+                }
+            }
         }
 
         #[test]

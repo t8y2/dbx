@@ -5542,6 +5542,8 @@ fn uses_keyless_row_predicate(database_type: Option<DatabaseType>) -> bool {
                 | DatabaseType::Databend
                 | DatabaseType::Hive
                 | DatabaseType::Transwarp
+                | DatabaseType::Argo
+                | DatabaseType::Spanner
                 | DatabaseType::ClickHouse
                 | DatabaseType::Iris
         )
@@ -10229,36 +10231,42 @@ mod tests {
     }
 
     #[test]
-    fn transwarp_keyless_delete_builds_row_predicate() {
-        let options = DataGridSaveStatementOptions {
-            database_type: Some(DatabaseType::Transwarp),
-            identifier_quote: None,
-            server_version: None,
-            table_meta: DataGridTableMeta {
-                catalog: None,
-                database: None,
-                schema: Some("ncreport_wt".to_string()),
-                table_name: "credit_card_wt".to_string(),
-                primary_keys: vec![],
-                columns: Some(vec![
-                    column("id", "int", false, None),
-                    column("manger_name", "string", true, None),
-                    column("user_id", "string", true, None),
-                ]),
-            },
-            columns: vec!["id".to_string(), "manger_name".to_string(), "user_id".to_string()],
-            source_columns: None,
-            rows: vec![vec![json!(88668), json!("贷后机"), Value::Null]],
-            dirty_rows: vec![],
-            deleted_rows: vec![0],
-            new_rows: vec![],
-            include_database_name: false,
-        };
-        let result = prepare_data_grid_save(options);
-        assert_eq!(result.validation_error, None);
-        assert!(result.statements.iter().any(|sql| sql.contains(
-            "DELETE FROM `ncreport_wt`.`credit_card_wt` WHERE `id` = 88668 AND `manger_name` = '贷后机' AND `user_id` IS NULL"
-        )));
+    fn keyless_delete_builds_row_predicate_for_transwarp_argo_and_spanner() {
+        for database_type in [DatabaseType::Transwarp, DatabaseType::Argo, DatabaseType::Spanner] {
+            let options = DataGridSaveStatementOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some("ncreport_wt".to_string()),
+                    table_name: "credit_card_wt".to_string(),
+                    primary_keys: vec![],
+                    columns: Some(vec![
+                        column("id", "int", false, None),
+                        column("manger_name", "string", true, None),
+                        column("user_id", "string", true, None),
+                    ]),
+                },
+                columns: vec!["id".to_string(), "manger_name".to_string(), "user_id".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(88668), json!("贷后机"), Value::Null]],
+                dirty_rows: vec![],
+                deleted_rows: vec![0],
+                new_rows: vec![],
+                include_database_name: false,
+            };
+            let result = prepare_data_grid_save(options);
+            assert_eq!(result.validation_error, None, "{database_type:?}");
+            assert!(
+                result.statements.iter().any(|sql| sql.contains(
+                    "DELETE FROM `ncreport_wt`.`credit_card_wt` WHERE `id` = 88668 AND `manger_name` = '贷后机' AND `user_id` IS NULL"
+                )),
+                "{database_type:?}: {:?}",
+                result.statements
+            );
+        }
     }
 
     #[test]

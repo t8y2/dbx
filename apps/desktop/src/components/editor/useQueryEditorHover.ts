@@ -1,6 +1,8 @@
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
-import { applyDdlDatabaseQualifier, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
+import { applyDdlDatabaseQualifier, ddlQuoteFoldingDialectFor, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
@@ -37,7 +39,7 @@ interface QueryEditorHoverOptions {
 
 export function useQueryEditorHover(options: QueryEditorHoverOptions) {
   const { props, contextMenuOpen, settingsStore, connectionStore, metadata: completionMetadata, createHoverDom } = options;
-  const { ensureColumnsForTable, cachedColumnsByTable, completionCacheKey, getEditorSemanticModel, completionMetadataTarget, mergeCompletionTables, usesLocalOnlyCompletionMetadata, getEditorSqlCompletionContext } = completionMetadata;
+  const { ensureColumnsForTable, getEditorSemanticModel, completionMetadataTarget, mergeCompletionTables, usesLocalOnlyCompletionMetadata, getEditorSqlCompletionContext } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
   function identifierRangeAt(sql: string, pos: number): { from: number; to: number; text: string } | null {
@@ -72,8 +74,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
       const matched = await Promise.all(
         origins.map(async (origin) => {
           const reference = referencedTableLikeFromSemanticSource(origin.source);
-          await ensureColumnsForTable(reference, reference);
-          const columns = cachedColumnsByTable.get(completionCacheKey(reference));
+          const columns = await ensureColumnsForTable(reference, reference);
           return columns?.find((candidate) => candidate.name.toLowerCase() === origin.column.toLowerCase()) ?? null;
         }),
       );
@@ -84,9 +85,10 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
   }
 
   async function resolveSqlHoverTooltip(currentView: EditorViewType, pos: number) {
+    const generation = completionMetadata.generation;
     if (!props.connectionId || props.database == null || contextMenuOpen.value) return null;
 
-    const sql = currentView.state.doc.toString();
+    const sql = sqlDocumentText(currentView.state.doc);
     const range = identifierRangeAt(sql, pos);
     if (!range) return null;
 
@@ -189,6 +191,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
 
       if (!table && !usesLocalOnlyCompletionMetadata() && !lookup.preferGlobalFirst) {
         const remoteHoverTables = await searchRemote(hoverScope.schema, false);
+        if (generation !== completionMetadata.generation) return null;
         hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
         completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
         table = matchHoverTable(hoverTables);
@@ -196,6 +199,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
 
       if (!table && !usesLocalOnlyCompletionMetadata() && lookup.preferGlobalFirst) {
         const remoteHoverTables = await searchRemote(undefined, true);
+        if (generation !== completionMetadata.generation) return null;
         hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
         completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
         table = matchHoverTable(hoverTables);
@@ -208,6 +212,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         table = matchHoverTable(hoverTables);
         if (!table && !usesLocalOnlyCompletionMetadata()) {
           const remoteHoverTables = await searchRemote(undefined, true);
+          if (generation !== completionMetadata.generation) return null;
           hoverTables = mergeCompletionTables(hoverTables, remoteHoverTables);
           completionMetadata.cachedTables = mergeCompletionTables(completionMetadata.cachedTables, remoteHoverTables);
           table = matchHoverTable(hoverTables);
@@ -234,6 +239,14 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         let sqlContent: string | undefined;
         let tableComment = tableCompletionComment(table);
         const formatDialect = props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType);
+        // Kingbase compatibility modes fold identifiers like their mode dialect;
+        // quote stripping must follow that folding (#17260), even when the
+        // caller passed a formatting dialect derived from the physical type.
+        const quoteFoldingDialect = ddlQuoteFoldingDialectFor({
+          connection: props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined,
+          formatDialect: props.formatDialect,
+          databaseType: props.databaseType,
+        });
         let metadataLoadFailed = false;
 
         // The persisted display DDL is canonical across the full-page and hover
@@ -250,7 +263,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             const isViewObject = objectMetadataRequest.objectType === "VIEW" || objectMetadataRequest.objectType === "MATERIALIZED_VIEW";
             const formatted = isViewObject ? await formatSqlForDisplay(rawDdl, formatDialect, settingsStore.editorSettings.sqlFormatter) : reformatHoverDdl(rawDdl, quoteQualifiedName(hoverQualifiedName));
             const unqualified = applyDdlDatabaseQualifier(formatted, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, props.catalog);
-            sqlContent = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, formatDialect);
+            sqlContent = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, quoteFoldingDialect);
           }
         } catch (error) {
           if (separateIndexes) metadataLoadFailed = true;
@@ -264,8 +277,8 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           let fullIndexes: IndexInfo[] = [];
           try {
             const [columnsResult, indexesResult] = await Promise.all([
-              loadObjectMetadataFacet(objectMetadataRequest, "columns", () => api.getColumns(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)),
-              loadObjectMetadataFacet(objectMetadataRequest, "indexes", () => api.listIndexes(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)).catch(() => ({ value: [] as IndexInfo[], cacheStatus: "remote" as const })),
+              loadObjectMetadataFacet(objectMetadataRequest, "columns", () => tableReads.getColumns(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)),
+              loadObjectMetadataFacet(objectMetadataRequest, "indexes", () => tableReads.listIndexes(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)).catch(() => ({ value: [] as IndexInfo[], cacheStatus: "remote" as const })),
             ]);
             fullColumns = columnsResult.value;
             fullIndexes = indexesResult.value;
@@ -284,7 +297,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           if (fullColumns.length > 0) {
             sqlContent = buildHoverTableSql(quoteQualifiedName(hoverQualifiedName), fullColumns, fullIndexes, tableComment);
             sqlContent = applyDdlDatabaseQualifier(sqlContent, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, props.catalog);
-            if (!settingsStore.editorSettings.generateSqlQuoteIdentifiers) sqlContent = omitDdlIdentifierQuotes(sqlContent, formatDialect);
+            if (!settingsStore.editorSettings.generateSqlQuoteIdentifiers) sqlContent = omitDdlIdentifierQuotes(sqlContent, quoteFoldingDialect);
             metadataLoadFailed = false;
           }
         }
@@ -328,8 +341,8 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             ...(refTable.schema ? { schema: refTable.schema } : {}),
           })) ?? [];
         if (columns.length === 0) {
-          await ensureColumnsForTable(refTable);
-          columns.push(...(cachedColumnsByTable.get(completionCacheKey(refTable)) ?? []));
+          columns.push(...(await ensureColumnsForTable(refTable)));
+          if (generation !== completionMetadata.generation) return null;
         }
         const column = columns.find((col) => col.name.toLowerCase() === name.toLowerCase());
         if (!column) continue;

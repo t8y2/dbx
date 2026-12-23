@@ -18,9 +18,9 @@ mod tests;
 mod descriptor_snapshots;
 
 pub use capabilities::{
-    firebird_rows_clause, is_schema_aware, pagination_strategy, table_pagination_strategy, uses_fetch_first,
-    uses_oracle_row_id, uses_postgres_ctid, uses_single_row_insert_statements, uses_synthetic_row_id, uses_xugu_row_id,
-    PaginationContext, TablePaginationStrategy,
+    firebird_rows_clause, is_schema_aware, pagination_strategy, sqlserver_select_top_clause, table_pagination_strategy,
+    uses_fetch_first, uses_oracle_row_id, uses_postgres_ctid, uses_single_row_insert_statements, uses_synthetic_row_id,
+    uses_xugu_row_id, PaginationContext, TablePaginationStrategy,
 };
 pub use ddl_profile::{
     profile_for, AutoIncSyntax, DdlDialectProfile, IndexTypePlacement, QuoteStyle, RenameColumnSyntax, TriggerTemplate,
@@ -37,9 +37,10 @@ pub use descriptor::{
 };
 pub use identifiers::{
     is_postgres_reserved_identifier, is_safe_unquoted_saphana_identifier, is_saphana_reserved_identifier,
-    is_simple_lower_identifier, parse_sqlserver_linked_schema_ref, qualified_saphana_insert_table_name,
-    qualified_transfer_table, quote_gaussdb_jdbc_identifier, quote_iris_identifier, quote_saphana_insert_identifier,
-    quote_transfer_identifier, transfer_column_identifier, unquote_optional_saphana_qualified_name,
+    is_simple_lower_identifier, is_tdengine_jdbc, parse_sqlserver_linked_schema_ref,
+    qualified_saphana_insert_table_name, qualified_transfer_table, quote_gaussdb_jdbc_identifier,
+    quote_iris_identifier, quote_saphana_insert_identifier, quote_transfer_identifier, tdengine_table_database,
+    transfer_column_identifier, unquote_optional_saphana_qualified_name,
 };
 pub use identifiers::{
     normalize_where_input, qualified_table_name, qualified_table_name_with_catalog, quote_table_identifier,

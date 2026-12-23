@@ -72,6 +72,17 @@ pub fn qualified_table_name(database_type: Option<DatabaseType>, schema: Option<
     quote_table_identifier(database_type, table_name)
 }
 
+pub fn is_tdengine_jdbc(database_type: Option<DatabaseType>, driver_profile: Option<&str>) -> bool {
+    database_type == Some(DatabaseType::Jdbc)
+        && driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case("tdengine"))
+}
+
+/// TDengine WebSocket statements may ignore the JDBC catalog. Prefer the database
+/// selected in the sidebar, with schema as a fallback for metadata-only callers.
+pub fn tdengine_table_database<'a>(database: Option<&'a str>, schema: Option<&'a str>) -> Option<&'a str> {
+    [database, schema].into_iter().flatten().map(str::trim).find(|name| !name.is_empty())
+}
+
 /// Like `qualified_table_name`, but also supports 3-part names for SQL Server
 /// (`<database>.<schema>.<table>`), Databricks Unity Catalog
 /// (`<catalog>.<schema>.<table>`), and Doris/StarRocks external catalogs
@@ -88,6 +99,9 @@ pub fn qualified_table_name_with_catalog(
     database: Option<&str>,
     table_name: &str,
 ) -> String {
+    if database_type == Some(DatabaseType::Tdengine) {
+        return qualified_table_name(database_type, tdengine_table_database(database, schema), table_name);
+    }
     let catalog = catalog.map(str::trim).filter(|catalog| !catalog.is_empty());
     if database_type == Some(DatabaseType::Databricks) {
         let catalog = catalog.or_else(|| database.map(str::trim).filter(|database| !database.is_empty()));
@@ -778,8 +792,7 @@ pub fn quote_saphana_insert_identifier(name: &str) -> String {
 pub fn qualified_saphana_insert_table_name(schema: Option<&str>, table_name: &str) -> String {
     let table = quote_saphana_insert_identifier(table_name);
     schema
-        .map(str::trim)
-        .filter(|schema| !schema.is_empty())
+        .filter(|schema| !schema.trim().is_empty())
         .map(|schema| format!("{}.{table}", quote_saphana_insert_identifier(schema)))
         .unwrap_or(table)
 }
@@ -940,6 +953,7 @@ mod tests {
         assert_eq!(qualified_saphana_insert_table_name(Some("MixedSchema"), "USERS"), "\"MixedSchema\".USERS");
         assert_eq!(qualified_saphana_insert_table_name(Some("APP"), "ORDER"), "APP.\"ORDER\"");
         assert_eq!(qualified_saphana_insert_table_name(Some("APP"), "/BIC/FZTEST"), "APP.\"/BIC/FZTEST\"");
+        assert_eq!(qualified_saphana_insert_table_name(Some(" APP"), "USERS"), r#"" APP".USERS"#);
         assert_eq!(qualified_saphana_insert_table_name(None, "USERS"), "USERS");
         assert_eq!(qualified_saphana_insert_table_name(Some("   "), "USERS"), "USERS");
 

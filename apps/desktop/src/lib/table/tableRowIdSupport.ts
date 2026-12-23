@@ -65,7 +65,7 @@ export function isConnectionWidePostgresTupleLocatorRejection(message: string): 
 
 /** Match explicit PostgreSQL-compatible engine errors, excluding transport failures. */
 export function isPostgresTupleLocatorRejection(message: string): boolean {
-  return /\bsystem column ["']?(?:tableoid|ctid|xmin)["']? is not supported\b/i.test(message) || isConnectionWidePostgresTupleLocatorRejection(message);
+  return /\b(?:system column ["']?(?:tableoid|ctid|xmin)["']? is not supported|cannot retrieve a system column in this context)\b/i.test(message) || isConnectionWidePostgresTupleLocatorRejection(message);
 }
 
 /** Extract server error text carried on a failed QueryResult for failure-scope checks. */

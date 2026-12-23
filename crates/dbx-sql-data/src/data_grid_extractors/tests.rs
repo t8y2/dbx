@@ -17,6 +17,7 @@ pub(super) fn request(extractor: DataGridExtractorId) -> DataGridExtractRequest 
     DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::Postgres),
         identifier_quote: None,
         table_meta: None,
@@ -260,7 +261,7 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
                 request.table_meta = Some(DataGridTableMeta {
                     catalog: None,
                     database: None,
-                    schema: Some("APP".to_string()),
+                    schema: Some(" APP".to_string()),
                     table_name: "users".to_string(),
                     primary_keys: vec!["id".to_string()],
                     columns: None,
@@ -271,16 +272,16 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
 
                 let expected = match (extractor, row_count) {
                     (DataGridExtractorId::SqlInserts, 1) => {
-                        "INSERT INTO APP.\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                        "INSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
                     }
                     (DataGridExtractorId::SqlInserts, _) => {
-                        "INSERT INTO APP.\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO APP.\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                        "INSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
                     }
                     (_, 1) => {
-                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO APP.\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                        "DELETE FROM \" APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
                     }
                     _ => {
-                        "DELETE FROM \"APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO APP.\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \"APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO APP.\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                        "DELETE FROM \" APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \" APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
                     }
                 };
                 let result = extract_data_grid_selection(request).expect("HANA SQL extraction");
@@ -292,7 +293,7 @@ fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
 }
 
 #[test]
-fn saphana_sql_insert_extractor_omits_safe_quotes_and_preserves_unsafe_identifiers() {
+fn saphana_sql_insert_extractor_respects_quote_preference_and_preserves_unsafe_identifiers() {
     for quote_identifiers in [true, false] {
         let mut request = request(DataGridExtractorId::SqlInserts);
         request.database_type = Some(DatabaseType::SapHana);
@@ -318,7 +319,11 @@ fn saphana_sql_insert_extractor_omits_safe_quotes_and_preserves_unsafe_identifie
         let result = extract_data_grid_selection(request).expect("HANA SQL insert extraction");
         assert_eq!(
             result.text,
-            "INSERT INTO SAPABAP1.USERS (MANDT, \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');",
+            if quote_identifiers {
+                "INSERT INTO \"SAPABAP1\".\"USERS\" (\"MANDT\", \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');"
+            } else {
+                "INSERT INTO SAPABAP1.USERS (MANDT, \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');"
+            },
             "quote_identifiers={quote_identifiers}"
         );
     }
@@ -1805,6 +1810,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
     let req = DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor: DataGridExtractorId::SqlInserts,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
         table_meta: Some(DataGridTableMeta {
@@ -1879,6 +1885,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
     let req = DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor: DataGridExtractorId::SqlUpdates,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
         table_meta: Some(DataGridTableMeta {
@@ -2763,11 +2770,26 @@ fn rejects_estimated_oversized_sql_before_building_the_statement() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.columns = vec![column("payload", 0)];
     request.selected_column_indexes = vec![0];
-    request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES / 6 + 1))]];
+    request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES / 6 + 1))]];
 
     let error = extract_data_grid_selection(request).expect_err("oversized SQL must fail before allocation");
 
     assert_eq!(error.code, DataGridExtractErrorCode::OutputTooLarge);
+}
+
+#[test]
+fn file_destination_does_not_use_clipboard_output_budget() {
+    for extractor in [DataGridExtractorId::SqlInserts, DataGridExtractorId::Csv, DataGridExtractorId::Json] {
+        let mut request = request(extractor);
+        request.destination = DataGridExtractDestination::File;
+        request.columns = vec![column("payload", 0)];
+        request.selected_column_indexes = vec![0];
+        request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES + 1))]];
+
+        let result = extract_data_grid_selection(request).expect("file output uses the file budget");
+
+        assert!(result.text.len() > DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES);
+    }
 }
 
 #[test]

@@ -305,7 +305,13 @@ describe("InfluxQL text", () => {
 
   it("tells conditions that bound time from below from those that would scan every shard", () => {
     for (const where of ["time >= '2024-05-13T00:00:00Z'", "time > now() - 1h", `host = 'a' AND "time" >= '2024-01-01T00:00:00Z'`, "(time = '2024-05-13T00:00:00Z')"]) expect(hasInfluxDbTimeLowerBound(where), where).toBe(true);
-    for (const where of [undefined, "", "host = 'a'", "time < '2024-05-13T00:00:00Z'", "host = 'a' OR time > now() - 1h", "note = 'time > 1'"]) expect(hasInfluxDbTimeLowerBound(where), String(where)).toBe(false);
+    for (const where of [undefined, "", "host = 'a'", "time < '2024-05-13T00:00:00Z'", "host = 'a' OR time > now() - 1h", "time > now() - 1h OR host = 'a'", "(time > now() - 1h OR host = 'a')", "note = 'time > 1'"]) {
+      expect(hasInfluxDbTimeLowerBound(where), String(where)).toBe(false);
+    }
+    // An OR the range is AND-ed onto is bounded as a whole.
+    const bounded = influxDbFilteredWhere("time > now() - 1h OR host = 'a'", "time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'");
+    expect(bounded).toBe("(time > now() - 1h OR host = 'a') AND time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'");
+    expect(hasInfluxDbTimeLowerBound(bounded)).toBe(true);
   });
 
   it("AND-s a range onto a filter so it can be read back and stepped", () => {

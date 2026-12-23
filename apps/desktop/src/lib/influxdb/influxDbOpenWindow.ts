@@ -135,8 +135,8 @@ function unwrap(text: string): string {
   return current;
 }
 
-/** Splits a condition at its top-level ANDs; a single part when it has a top-level OR or can't be read. */
-function splitAnd(text: string): string[] {
+/** Splits a condition at its top-level ANDs: null when it has a top-level OR, a single part when it can't be read. */
+function splitAnd(text: string): string[] | null {
   const parts: string[] = [];
   let start = 0;
   for (let i = 0; i < text.length;) {
@@ -149,7 +149,7 @@ function splitAnd(text: string): string[] {
     }
     const keyword = /^\s+(and|or)(?=[\s(])\s*/i.exec(text.slice(i));
     if (keyword) {
-      if (keyword[1]!.toLowerCase() === "or") return [text];
+      if (keyword[1]!.toLowerCase() === "or") return null;
       parts.push(text.slice(start, i).trim());
       i += keyword[0].length;
       start = i;
@@ -165,7 +165,7 @@ function splitAnd(text: string): string[] {
 function conjuncts(where: string): string[] {
   const whole = unwrap(where);
   if (!whole) return [];
-  const parts = splitAnd(whole);
+  const parts = splitAnd(whole) ?? [whole];
   if (parts.length === 1) return parts;
   return parts.flatMap((part) => {
     const inner = unwrap(part);
@@ -199,14 +199,15 @@ export function parseInfluxDbSegmentWhere(where: string | undefined): { start: D
 
 /** True when the condition sets a lower time bound, so a read doesn't plan every older shard. */
 export function hasInfluxDbTimeLowerBound(where: string | undefined): boolean {
-  return !!where && conjuncts(where).some((term) => TIME_LOWER_BOUND.test(term));
+  // A term with a top-level OR is bounded only on one side of it: `time > x OR host = 'a'` still reads every shard.
+  return !!where && conjuncts(where).some((term) => TIME_LOWER_BOUND.test(term) && splitAnd(unwrap(term)) !== null);
 }
 
 /** AND-s a time range onto a filter, keeping the filter's own terms at the top level so the range can be stepped. */
 export function influxDbFilteredWhere(filter: string | undefined, range: string): string {
   const trimmed = filter ? unwrap(filter) : "";
   if (!trimmed) return range;
-  return `${splitAnd(trimmed).length > 1 || !/\s+or\s+/i.test(trimmed) ? trimmed : `(${trimmed})`} AND ${range}`;
+  return `${splitAnd(trimmed) === null ? `(${trimmed})` : trimmed} AND ${range}`;
 }
 
 /** Start of the shard group containing `timeMs`, as InfluxDB lays them out (weekly groups begin on Mondays). */

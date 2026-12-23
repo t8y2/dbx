@@ -9366,6 +9366,25 @@ function replaceAppliedWhereInput(where: string) {
  * every shard (see lib/influxdb). A condition without one, such as a cleared
  * box or a tag filter, gets the newest segment AND-ed on, visibly.
  */
+/**
+ * Rewrites the applied WHERE box for a time range. Rules imported from the box
+ * must keep describing it, or editing them would AND them onto the old text:
+ * re-import them from the new condition, or drop them when it can't be.
+ */
+function rewriteInfluxWhereInput(where: string) {
+  const rulesFollowBox = rulesRepresentCurrentWhere();
+  whereFilterInput.value = where;
+  if (!rulesFollowBox) return;
+  if (filterBuilder.importTypedWhere(true)) {
+    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
+  } else {
+    filterBuilder.importedWhereInput.value = undefined;
+    appliedStructuredRules.value = undefined;
+    resetStructuredFilters();
+  }
+  persistStructuredFilterState();
+}
+
 async function boundInfluxWhereInput() {
   if (props.context !== "table-data" || !needsInfluxDbOpenWindow(resolvedDatabaseType.value) || typedWhereDraft.value || structuredWhereDraft.value) return;
   const where = currentWhereInput();
@@ -9374,7 +9393,7 @@ async function boundInfluxWhereInput() {
   try {
     const window = await influxDbOpenWhere(target);
     if (!window || currentWhereInput() !== where || typedWhereDraft.value || structuredWhereDraft.value) return;
-    whereFilterInput.value = influxDbFilteredWhere(whereFilterInput.value, window);
+    rewriteInfluxWhereInput(influxDbFilteredWhere(whereFilterInput.value, window));
   } catch (error) {
     console.warn("[DBX] failed to bound the InfluxDB time range", error);
   }
@@ -9411,7 +9430,7 @@ async function stepInfluxSegment(direction: "older" | "newer") {
     // unapplied edit) the whole applied condition moves into the box, so the
     // query always runs the range the label shows.
     const inBox = !typedWhereDraft.value && !structuredWhereDraft.value ? parseInfluxDbSegmentWhere(whereFilterInput.value) : undefined;
-    if (inBox) whereFilterInput.value = influxDbFilteredWhere(inBox.filter, next.where);
+    if (inBox) rewriteInfluxWhereInput(influxDbFilteredWhere(inBox.filter, next.where));
     else replaceAppliedWhereInput(influxDbFilteredWhere(segment.filter, next.where));
     await applyWhereFilter();
   } catch (error) {

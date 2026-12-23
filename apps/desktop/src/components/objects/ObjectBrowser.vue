@@ -285,7 +285,7 @@ import { customTypeCapabilities, isOracleFamilyTypeSource, sidebarObjectKindsFor
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { schemaIndexIdentity, schemaIndexIsSameOwner } from "@/lib/table/schemaIndexNavigation";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { filterObjectBrowserTableColumns, sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
+import { filterObjectBrowserTableColumns, objectBrowserStructurePeekTarget, sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
 import { visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
 import { createSidePanelRequestGuard } from "@/lib/table/sidePanelRequestGuard";
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
@@ -505,10 +505,8 @@ const eventEditorKey = computed(() =>
 const { tableInfoHeaderRef, tableInfoActionLabelsCompact, observeTableInfoHeader, disconnectTableInfoHeader } = useTableInfoHeaderLayout();
 void tableInfoHeaderRef;
 const tableInfoTab = ref<TableInfoTab>("ddl");
-const tableOverviewStats = ref<ObjectStatistics | null>(null);
-const tableOverviewComment = ref<string | null>(null);
+const tableOverview = shallowRef<{ request: ObjectDdlRequest; stats: ObjectStatistics | null; comment: string | null } | null>(null);
 const tableOverviewLoading = ref(false);
-const tableOverviewLoaded = ref(false);
 const tableColumns = ref<ColumnInfo[]>([]);
 const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
@@ -1988,7 +1986,7 @@ function onTableInfoColumnsKeydown(event: KeyboardEvent) {
   copyTableInfoColumnDetails();
 }
 const tableOverviewRows = computed(() => {
-  const stats = tableOverviewStats.value;
+  const stats = tableOverview.value?.stats;
   const source = sidePanelRow.value;
   const index = source?.type === "INDEX" ? schemaIndexIdentity(source) : null;
   const rows = [
@@ -1997,7 +1995,7 @@ const tableOverviewRows = computed(() => {
     { label: t("common.schema"), value: index?.parentSchema ?? (source?.schema || selectedSchema.value || props.database) },
     { label: t("common.database"), value: props.database },
     ...(sidePanelRow.value?.valid != null ? [{ label: t("objects.validity"), value: t(sidePanelRow.value.valid ? "objects.validStatus" : "objects.invalidStatus") }] : []),
-    { label: t("structureEditor.comment"), value: tableOverviewComment.value ?? "" },
+    { label: t("structureEditor.comment"), value: tableOverview.value?.comment ?? "" },
     { label: t("grid.tableInfoEstimatedRows"), value: formatObjectBrowserCount(stats?.estimated_rows) },
     { label: t("grid.tableInfoTotalSize"), value: formatObjectBrowserBytes(stats?.total_bytes) },
     { label: t("grid.tableInfoDataLength"), value: formatObjectBrowserBytes(stats?.data_length) },
@@ -2124,9 +2122,7 @@ async function openTableInfo(row: ObjectBrowserRow, initialTab?: TableInfoTab, f
   const epoch = sidePanelGuard.start();
   // Reset state
   tableColumns.value = [];
-  tableOverviewStats.value = null;
-  tableOverviewComment.value = null;
-  tableOverviewLoaded.value = false;
+  tableOverview.value = null;
   rawTableDdlContent.value = "";
   tableIndexes.value = [];
   tableIndexesError.value = "";
@@ -2184,7 +2180,7 @@ async function selectTableInfoTab(tab: TableInfoTab) {
 
 async function fetchTableOverview(force = false) {
   const row = sidePanelRow.value;
-  if (!row || (!force && tableOverviewLoaded.value)) return;
+  if (!row || (!force && tableOverview.value)) return;
   const epoch = sidePanelGuard.capture();
   const request = tableMetadataRequest(row);
   const schema = request.schema;
@@ -2199,9 +2195,7 @@ async function fetchTableOverview(force = false) {
       metadataLoadBudgetMs(props.connection.query_timeout_secs),
     );
     if (sidePanelGuard.isStale(epoch)) return;
-    tableOverviewStats.value = findTableStatistics(statistics, request.tableName, schema) ?? null;
-    tableOverviewComment.value = comment;
-    tableOverviewLoaded.value = true;
+    tableOverview.value = { request, stats: findTableStatistics(statistics, request.tableName, schema) ?? null, comment };
   } catch (error) {
     if (sidePanelGuard.isFresh(epoch)) toast(translateBackendError(t, error), 5000);
   } finally {
@@ -2520,9 +2514,7 @@ async function refreshActiveTableInfo() {
   sidePanelGuard.bump();
 
   if (tableInfoTab.value === "info") {
-    tableOverviewStats.value = null;
-    tableOverviewComment.value = null;
-    tableOverviewLoaded.value = false;
+    tableOverview.value = null;
     await fetchTableOverview(true);
   } else if (tableInfoTab.value === "ddl") {
     rawTableDdlContent.value = "";
@@ -3733,8 +3725,8 @@ function openViewData(row: ObjectBrowserRow) {
 }
 
 function peekTableStructure(row: ObjectBrowserRow) {
-  const { connectionId, database, schema, tableName, catalog } = tableMetadataRequest(row);
-  void openStructurePeek({ id: row.id, type: "table", label: tableName, comment: row.comment, connectionId, database, schema, catalog });
+  const overview = sidePanelMode.value === "table-info" ? tableOverview.value : null;
+  void openStructurePeek(objectBrowserStructurePeekTarget(row, tableMetadataRequest(row), overview));
 }
 
 function openStructureEditor(row: ObjectBrowserRow) {

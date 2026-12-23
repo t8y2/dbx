@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
 import zh from "@/i18n/locales/zh-CN";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
+import { objectBrowserStructurePeekTarget } from "@/lib/table/objectBrowserTableInfo";
 import TableStructurePeekDialog from "../TableStructurePeekDialog.vue";
 
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ getConfig: () => undefined }) }));
@@ -35,7 +36,11 @@ it("shows the loaded table comment alongside the name while only requesting colu
       expect(header.textContent).toBe("表结构：sales.orders");
       expect(panel.getAttribute("aria-label")).toBe("表结构：sales.orders");
     }
-    expect(vi.mocked(loadObjectMetadataFacet).mock.calls.map(([, facet]) => facet)).toEqual(["columns", "columns", "columns"]);
+    const request = { connectionId: "c", database: "shop", schema: "sales", tableName: "orders" };
+    await open(objectBrowserStructurePeekTarget({ id: "orders", comment: null }, request, { request, comment: "已加载的订单说明" }));
+    await nextTick();
+    expect(header.textContent).toBe("表结构：sales.orders — 已加载的订单说明");
+    expect(vi.mocked(loadObjectMetadataFacet).mock.calls.map(([, facet]) => facet)).toEqual(["columns", "columns", "columns", "columns"]);
   } finally {
     app.unmount();
     host.remove();

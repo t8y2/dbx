@@ -30,7 +30,9 @@ export function sqlServerDynamicStatement(statement: string, database?: string):
 export function buildSqlServerCreateBatch(script: SqlServerCreateScript): string {
   const body = script.statements.join("\n");
   if (script.transactional === false || script.statements.length < 2) return body;
-  return ["SET XACT_ABORT ON;", "BEGIN TRY", "BEGIN TRANSACTION;", body, "COMMIT TRANSACTION;", "END TRY", "BEGIN CATCH", "IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;", "THROW;", "END CATCH;"].join("\n");
+  // This text runs on the user's own session, where a SET option would outlive the batch.
+  const restore = "IF @dbx_xact_abort = 0 SET XACT_ABORT OFF;";
+  return ["DECLARE @dbx_xact_abort int = @@OPTIONS & 16384;", "SET XACT_ABORT ON;", "BEGIN TRY", "BEGIN TRANSACTION;", body, "COMMIT TRANSACTION;", "END TRY", "BEGIN CATCH", "IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;", restore, "THROW;", "END CATCH;", restore].join("\n");
 }
 
 /** The readable form shown to the user, one batch per statement as SSMS scripts it. */

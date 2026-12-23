@@ -14,7 +14,15 @@ describe("SQL Server create scripts", () => {
 
   it("rolls back a multi-statement script as a whole", () => {
     const batch = buildSqlServerCreateBatch({ statements: ["A;", "B;"] });
-    expect(batch).toMatch(/SET XACT_ABORT ON;[\s\S]*BEGIN TRANSACTION;\nA;\nB;\nCOMMIT TRANSACTION;[\s\S]*ROLLBACK TRANSACTION;\nTHROW;/);
+    expect(batch).toMatch(/SET XACT_ABORT ON;[\s\S]*BEGIN TRANSACTION;\nA;\nB;\nCOMMIT TRANSACTION;[\s\S]*ROLLBACK TRANSACTION;[\s\S]*THROW;/);
+  });
+
+  it("restores XACT_ABORT after success and after failure", () => {
+    const batch = buildSqlServerCreateBatch({ statements: ["A;", "B;"] });
+    const restore = "IF @dbx_xact_abort = 0 SET XACT_ABORT OFF;";
+    expect(batch.indexOf("@@OPTIONS & 16384")).toBeLessThan(batch.indexOf("SET XACT_ABORT ON;"));
+    expect(batch).toContain(`${restore}\nTHROW;`);
+    expect(batch.endsWith(restore)).toBe(true);
   });
 
   it("leaves single and non-transactional scripts unwrapped", () => {

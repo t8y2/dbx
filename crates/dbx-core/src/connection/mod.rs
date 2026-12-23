@@ -664,6 +664,7 @@ pub struct AppState {
     pub write_unlock_windows: crate::write_unlock::WriteUnlockWindows,
     pub native_jobs: crate::schema::native_jobs::NativeJobRegistry,
     metadata_gates: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
+    mysql_open_locks: Arc<Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>>,
     /// The `SCAN COUNT` each Redis server answered at, keyed by connection id.
     ///
     /// Redis treats `COUNT` as a hint and caps nothing, but servers that
@@ -1686,7 +1687,38 @@ pub fn sqlserver_legacy_driver_error(agent_error: &str) -> String {
     }
 }
 
+fn limited_mysql(config: &ConnectionConfig) -> bool {
+    config.mysql_connection_limit > 0
+        && config.db_type == DatabaseType::Mysql
+        && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
+}
+
 pub async fn connect_mysql_metadata_pool(
+    config: &ConnectionConfig,
+    db_config: &ConnectionConfig,
+    host: &str,
+    port: u16,
+    connect_timeout: std::time::Duration,
+    max_connections: usize,
+) -> Result<(db::mysql::MySqlPool, MysqlMode), String> {
+    let shared = limited_mysql(config);
+    let capacity = if shared {
+        match config.mysql_connection_limit {
+            1 => db::mysql::SHARED_SINGLE_CONNECTION,
+            2..=100 => usize::from(config.mysql_connection_limit),
+            _ => return Err("MySQL connection limit must be between 0 and 100".into()),
+        }
+    } else {
+        max_connections
+    };
+    let (mut pool, mode) = open_mysql_metadata_pool(config, db_config, host, port, connect_timeout, capacity).await?;
+    if shared {
+        pool.share_across_tabs()?;
+    }
+    Ok((pool, mode))
+}
+
+async fn open_mysql_metadata_pool(
     config: &ConnectionConfig,
     db_config: &ConnectionConfig,
     host: &str,
@@ -1696,7 +1728,13 @@ pub async fn connect_mysql_metadata_pool(
 ) -> Result<(db::mysql::MySqlPool, MysqlMode), String> {
     let url = connection_url_for_endpoint(db_config, host, port);
     let idle_timeout_secs = Some(db_config.idle_timeout_secs);
-    let extra_setup_queries = mysql_pool_setup_queries(db_config, &url);
+    let mut extra_setup_queries = mysql_pool_setup_queries(db_config, &url);
+    if limited_mysql(config) {
+        // COM_RESET_CONNECTION can retain the last USE. Restore a predictable
+        // database before lending the connection to another tab.
+        let default_db = config.effective_database().unwrap_or("information_schema");
+        extra_setup_queries.push(format!("USE `{}`", default_db.replace('`', "``")));
+    }
     if db_config.needs_bare_mysql() {
         return match connect_bare_mysql_pool_with_setup(
             db_config,
@@ -1709,7 +1747,7 @@ pub async fn connect_mysql_metadata_pool(
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
             Err(err) => {
-                if db::mysql::is_mysql_password_expired_error(&err) {
+                if db::mysql::is_mysql_password_expired_error(&err) || err.contains("1045 (28000)") {
                     return Err(err);
                 }
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
@@ -1763,7 +1801,7 @@ pub async fn connect_mysql_metadata_pool(
             Ok((pool, mode))
         }
         Err(err) => {
-            if db::mysql::is_mysql_password_expired_error(&err) {
+            if db::mysql::is_mysql_password_expired_error(&err) || err.contains("1045 (28000)") {
                 return Err(err);
             }
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
@@ -2451,6 +2489,7 @@ impl AppState {
             write_unlock_windows: crate::write_unlock::WriteUnlockWindows::default(),
             native_jobs: crate::schema::native_jobs::NativeJobRegistry::default(),
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
+            mysql_open_locks: Default::default(),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
             redis_value_scan_jobs: Default::default(),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
@@ -4024,7 +4063,24 @@ impl AppState {
         };
         let observation_started = Instant::now();
         self.validate_connection_runtime_options(&config)?;
-        let validate_existing_pool = should_validate_existing_pool_before_reuse(config.db_type);
+        // Serialize cold opens only within a saved connection. A busy one-slot pool
+        // (e.g. manual transaction) must never be evicted by an eager health probe.
+        let shared = limited_mysql(&config);
+        let _open_guard = if shared {
+            let lock = {
+                let mut locks = self.mysql_open_locks.lock().await;
+                locks.retain(|_, lock| lock.strong_count() > 0);
+                let entry = locks.entry(connection_id.to_owned()).or_default();
+                let lock = entry.upgrade().unwrap_or_default();
+                *entry = Arc::downgrade(&lock);
+                lock
+            };
+            Some(lock.lock_owned().await)
+        } else {
+            None
+        };
+        let database = if shared { None } else { database };
+        let validate_existing_pool = !shared && should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
 
         let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, catalog, false);
@@ -9500,6 +9556,7 @@ pub fn connection_configs_session_credentials_compatible(a: &ConnectionConfig, b
         config.docs_notes_path = None;
         config.connect_timeout_secs = 0;
         config.query_timeout_secs = 0;
+        config.mysql_connection_limit = 0;
         config.idle_timeout_secs = 0;
         config.keepalive_interval_secs = 0;
         config.redis_key_filter = None;
@@ -9541,6 +9598,9 @@ fn pool_key_for_session_role(
     client_session_id: Option<&str>,
     session_role: AgentSessionRole,
 ) -> String {
+    if let Some(config) = config.filter(|config| limited_mysql(config)) {
+        return config.id.clone();
+    }
     if let Some(config) = config.filter(|config| {
         session_role == AgentSessionRole::Workload
             && config.db_type == DatabaseType::Mysql
@@ -9757,6 +9817,10 @@ fn base_pool_key_for_config(
     catalog: Option<&str>,
     include_elasticsearch_single_pool: bool,
 ) -> String {
+    // Session cleanup compares the routed key with the base key before closing it.
+    if config.is_some_and(limited_mysql) {
+        return connection_id.to_owned();
+    }
     if config.is_some_and(is_postgres_jdbc) {
         let key = match database.filter(|database| !database.trim().is_empty()) {
             Some(database) => format!(
@@ -10355,6 +10419,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: crate::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: crate::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: crate::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -14095,6 +14160,80 @@ sleep 30
     }
 
     #[test]
+    fn mysql_connection_limit_shares_workload_and_metadata_only_when_enabled() {
+        let mut config = mysql_config(None);
+        config.mysql_connection_limit = 3;
+        for role in
+            [crate::agent_connection::AgentSessionRole::Metadata, crate::agent_connection::AgentSessionRole::Workload]
+        {
+            for session in [None, Some("tab-1"), Some("tab-2")] {
+                assert_eq!(super::pool_key_for_session_role(Some(&config), "conn:db".into(), session, role), "conn");
+            }
+        }
+        config.driver_profile = Some("doris".into());
+        assert!(!super::limited_mysql(&config));
+        config.driver_profile = None;
+        config.mysql_connection_limit = 0;
+        assert!(!super::limited_mysql(&config));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated local MySQL with root and DBX_LIMIT_TEST_PORT"]
+    async fn live_mysql_connection_limit() {
+        use mysql_async::prelude::Queryable;
+        for limit in [1, 3] {
+            let (state, dir) = test_app_state().await;
+            let mut config = mysql_config(None);
+            config.host = "127.0.0.1".into();
+            config.port = std::env::var("DBX_LIMIT_TEST_PORT").unwrap().parse().unwrap();
+            config.password.clear();
+            config.mysql_connection_limit = limit;
+            state.configs.write().await.insert(config.id.clone(), config);
+            let (a, b, c) = tokio::join!(
+                state.get_or_create_pool_for_session("conn", Some("mysql"), Some("tab-a")),
+                state.get_or_create_pool_for_session("conn", Some("information_schema"), Some("tab-b")),
+                state.get_or_create_metadata_pool_for_session("conn", None, None),
+            );
+            assert_eq!([a.unwrap(), b.unwrap(), c.unwrap()], ["conn", "conn", "conn"]);
+            assert_eq!(state.connection_pools_snapshot().await.len(), 1);
+            let Some(PoolKind::Mysql(pool, _)) = state.pool_handle("conn").await else { panic!() };
+            assert!(!pool.is_client_session_pool());
+            let mut held = Vec::new();
+            for _ in 0..limit {
+                held.push(pool.get_conn().await.unwrap());
+            }
+            assert!(tokio::time::timeout(Duration::from_millis(150), pool.get_conn()).await.is_err());
+            let mut first = held.pop().unwrap();
+            let id = first.id();
+            first.query_drop("SET @dbx_private = 123").await.unwrap();
+            drop(first);
+            let mut next = tokio::time::timeout(Duration::from_secs(3), pool.get_conn()).await.unwrap().unwrap();
+            assert_eq!(next.id(), id);
+            assert_eq!(next.query_first::<u8, _>("SELECT @dbx_private IS NULL").await.unwrap(), Some(1));
+            drop(next);
+            drop(held);
+            assert!(!state.close_client_session_pool("conn", Some("mysql"), "tab-a").await.unwrap());
+            for database in ["mysql", "information_schema"] {
+                let result =
+                    crate::query::execute_sql_statement(&state, "conn", database, "SELECT DATABASE()", None, None)
+                        .await
+                        .unwrap();
+                assert_eq!(result.rows[0][0], database);
+            }
+            let txn = crate::query::begin_manual_transaction(&state, "conn", "mysql", None, None).await.unwrap();
+            let result =
+                crate::query::execute_in_manual_transaction(&state, &txn, "SELECT DATABASE()", "mysql", None, None)
+                    .await
+                    .unwrap();
+            assert_eq!(result[0].rows[0][0], "mysql");
+            crate::query::rollback_manual_transaction(&state, &txn).await.unwrap();
+            pool.disconnect().await.unwrap();
+            drop(state);
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
     fn mysql_pool_size_keeps_session_pools_single_connection() {
         assert_eq!(super::mysql_pool_max_connections_for_session(None), 10);
         assert_eq!(super::mysql_pool_max_connections_for_session(Some("")), 10);
@@ -14642,6 +14781,7 @@ sleep 30
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: interval_secs,
             ssl: false,

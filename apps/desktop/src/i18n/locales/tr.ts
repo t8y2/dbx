@@ -62,6 +62,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Özellikler",
+    value: "Dizi değeri",
+    ordered: "Sıralı",
+    undo: "Değişiklikleri geri al",
+    cache: "1 önbelleği kapatır",
+    noValue: "Değer okunamadı. Sözlük görünümlerine erişimi kontrol edin.",
+    restart: "Kayıtlı değer {from}. Sonraki değeri {to} olarak ayarlamak yinelenen anahtarlara yol açabilir.",
+    conflict: "Tanım, izinler veya değer değişti. Yenileyip tekrar deneyin.",
+    invalidIncrement: "Artış sıfır olmamalı ve mutlak değeri sınırların farkından küçük olmalıdır.",
+    invalidCacheSize: "Önbellek boyutu pozitif olmalı ve döngü açıksa döngü uzunluğundan küçük olmalıdır.",
+    partial: "Komutlar ayrı ayrı uygulanır. Hata durumunda bazı değişiklikler kalıcı olabilir.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Bağımlılıklar",
@@ -1503,6 +1516,10 @@ export default withEnglishFallback({
     idleTimeout: "Boşta Kalma Zaman Aşımı (saniye)",
     manualTransactionTimeout: "İşlem Boşta Kalma Zaman Aşımı (saniye)",
     manualTransactionTimeoutHint: "Bu süre boyunca hiçbir ifade çalıştırılmayan manuel işlem otomatik olarak geri alınır. İzin verilen aralık: {min}–{max} saniye.",
+    mysqlConnectionLimitShort: "Veritabanına erişimde kullanılan yerel bağlantı noktası sayısını azaltır.",
+    mysqlConnectionLimit: "En fazla bağlantı",
+    mysqlConnectionLimitHint:
+      "0 varsayılan davranışı korur. 1–100 arasında bir değer seçildiğinde yeniden bağlandıktan sonra sekmeler ve meta veri sorguları aynı havuzu kullanır. Sıralı yürütme için 1 seçin. Geçici tablolar ve oturum değişkenleri yürütmeler arasında korunmaz. Her manuel işlem bir bağlantı ayırır.",
     idleTimeoutHint: "Yalnızca MySQL ailesi ve MongoDB için geçerlidir: havuzdaki boşta kalan fiziksel bağlantıları geri kazanır, bağlantı durumunu değiştirmez (bağlı olarak kalır).",
     idleDisconnect: "Boşta otomatik bağlantı kesme (saniye)",
     idleDisconnectHint: "Bağlantı havuzu, bu saniye sayısı boyunca sorgu etkinliği olmadan otomatik olarak kapatılır; yukarıdaki «Boşta Kalma Zaman Aşımı»'ndan farklı olarak, o yalnızca havuz içindeki boşta kalan fiziksel bağlantıları geri kazanır.",
@@ -1893,6 +1910,15 @@ export default withEnglishFallback({
     resultRuns: "Sonuç çalıştırmaları",
     resultSets: "Sonuç kümeleri",
     allResults: "Tüm sonuçlar ({count})",
+    batchResultSet: "Sonuç kümesi",
+    batchLoadedRowCount: "Yüklenen satırlar",
+    batchExportScope: "XLSX kapsamı",
+    batchExportLoadedRows: "Yalnızca yüklenenler ({rows})",
+    batchExportAllRows: "Tüm satırlar",
+    batchExportLoadedHint: "Sorgular tekrarlanmadan {count} sonuç kümesinden {rows} satır dışa aktarılacak.",
+    batchExportAllRowsHint: "Seçilen {count} sonuç kümesinin tüm satırları dışa aktarılacak. Tekrarlanacak sorgu sayısı: {queries}.",
+    batchExportEmpty: "Dışa aktarılacak bir sonuç kümesi seçin.",
+    batchExportUnavailable: "“{name}” sonucunun tüm satırları dışa aktarılamadı. Tüm satırları yükleyip tekrar deneyin.",
     searchResults: "Numara, ad veya SQL ile ara",
     noMatchingResults: "Eşleşen sonuç yok",
     removeRun: "{n} numaralı çalıştırmayı kaldır",

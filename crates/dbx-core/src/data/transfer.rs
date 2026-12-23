@@ -3485,7 +3485,7 @@ fn try_rewrite_search_path_clause(
                     return None;
                 }
                 let raw = &input[item_start..end];
-                if rewrite_schema && (raw == effective_source || raw.eq_ignore_ascii_case(effective_source)) {
+                if rewrite_schema && postgres_unquoted_name_matches(raw, effective_source) {
                     changed = true;
                     (quoted_target.to_string(), end)
                 } else {
@@ -3663,6 +3663,12 @@ fn dollar_quote_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
     (bytes.get(index) == Some(&b'$')).then_some(index)
 }
 
+// Fold only the unquoted SQL token. A mixed-case catalog name came from
+// a delimited identifier and must never match a bare reference.
+fn postgres_unquoted_name_matches(token: &str, catalog_name: &str) -> bool {
+    token.bytes().map(|byte| byte.to_ascii_lowercase()).eq(catalog_name.bytes())
+}
+
 fn rewrite_regclass_schema_qualifier(
     inner: &str,
     effective_source: &str,
@@ -3707,8 +3713,7 @@ fn rewrite_regclass_schema_qualifier(
                 end += 1;
             }
             let tok = &unescaped[pos..end];
-            // PostgreSQL folds unquoted identifiers to ASCII lowercase.
-            if tok.to_ascii_lowercase() != effective_source {
+            if !postgres_unquoted_name_matches(tok, effective_source) {
                 return None;
             }
             end
@@ -3820,7 +3825,9 @@ enum AliasScanTok<'a> {
 
 fn alias_token_matches_source(tok: AliasScanTok<'_>, effective_source: &str, source_quote: Option<&str>) -> bool {
     match tok {
-        AliasScanTok::Word(word) => !is_sql_clause_keyword(word) && word.to_ascii_lowercase() == effective_source,
+        AliasScanTok::Word(word) => {
+            !is_sql_clause_keyword(word) && postgres_unquoted_name_matches(word, effective_source)
+        }
         AliasScanTok::Quoted(raw) if raw.starts_with('"') || (raw.starts_with('`') && source_quote == Some("`")) => {
             unquote_postgres_identifier(raw) == effective_source
         }
@@ -4341,8 +4348,8 @@ fn rewrite_postgres_executable_sql(
             }
             let word = &input[i..word_end];
             if rewrite_schema
-                && word == effective_source
                 && bytes.get(word_end) == Some(&b'.')
+                && postgres_unquoted_name_matches(word, effective_source)
                 && !preceded_by_dot(bytes, i)
                 && (!stmt_binds_alias
                     || is_relation_position_before_schema(bytes, i, in_from_list)
@@ -19163,6 +19170,7 @@ for line in sys.stdin:
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
@@ -26467,6 +26475,23 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn opengauss_routine_rewrite_folds_only_unquoted_schema_references() {
+        let routine = r#"CREATE FUNCTION src.refresh() RETURNS void LANGUAGE sql AS $body$
+UPDATE SRC.orders SET id = 1;
+SELECT SRC.id FROM audit.orders AS SRC;
+UPDATE "SRC".orders SET id = 2;
+$body$"#;
+        let moved = rewrite_postgres_routine_schema_with_quotes(routine, "src", "dst", None, Some("`")).unwrap();
+        assert!(moved.contains("UPDATE `dst`.orders SET id = 1"), "{moved}");
+        assert!(moved.contains("SELECT SRC.id FROM audit.orders AS SRC"), "{moved}");
+        assert!(moved.contains("UPDATE `SRC`.orders SET id = 2"), "{moved}");
+
+        let sql = r#"SET search_path = SRC, "Src"; SELECT * FROM Src.orders JOIN "Src".items ON true"#;
+        let moved = rewrite_postgres_schema_qualified_references(sql, "Src", "dst");
+        assert_eq!(moved, r#"SET search_path = SRC, "dst"; SELECT * FROM Src.orders JOIN "dst".items ON true"#);
+    }
+
+    #[test]
     fn opengauss_b_routine_rewrite_preserves_quoted_names_and_body_literals() {
         // Routine literally named `"f"` must never collapse to `f()`.
         let quoted_name_routine = r#"CREATE OR REPLACE FUNCTION `src`.`"f"`() RETURNS text LANGUAGE plpgsql AS $function$ BEGIN INSERT INTO `src`.audit_logs VALUES (1); RETURN 'src.example.com'; -- src.comment
@@ -30933,6 +30958,7 @@ SELECT 1 FROM dual"#
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,

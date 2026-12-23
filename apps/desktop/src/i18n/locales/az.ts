@@ -62,6 +62,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Xüsusiyyətlər",
+    value: "Ardıcıllığın dəyəri",
+    ordered: "Sıralı",
+    undo: "Dəyişiklikləri geri al",
+    cache: "1 keşi söndürür",
+    noValue: "Dəyər əlçatan deyil. Lüğət görünüşlərinə giriş icazəsini yoxlayın.",
+    restart: "Saxlanmış dəyər {from}. Növbəti dəyərin {to} olaraq təyin edilməsi təkrar açarlara səbəb ola bilər.",
+    conflict: "Tərif, icazələr və ya dəyər dəyişib. Yeniləyib təkrar cəhd edin.",
+    invalidIncrement: "Addım sıfırdan fərqli, modulu isə sərhədlər arasındakı fərqdən kiçik olmalıdır.",
+    invalidCacheSize: "Keş ölçüsü müsbət, dövr aktiv olduqda isə dövrün uzunluğundan kiçik olmalıdır.",
+    partial: "Əmrlər ayrı-ayrılıqda tətbiq olunur. Xəta baş verərsə, bəzi dəyişikliklər saxlanıla bilər.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Asılılıqlar",
@@ -1504,6 +1517,10 @@ export default withEnglishFallback({
     idleTimeout: "Boşdayanma vaxt limiti (saniyə)",
     manualTransactionTimeout: "Tranzaksiyanın boşdayanma vaxt limiti (saniyə)",
     manualTransactionTimeoutHint: "Bu müddət ərzində heç bir ifadə icra edilməyən əl ilə idarə olunan tranzaksiya avtomatik geri qaytarılır. İcazə verilən aralıq: {min}–{max} saniyə.",
+    mysqlConnectionLimitShort: "Verilənlər bazasına giriş üçün istifadə olunan yerli portların sayını azaldır.",
+    mysqlConnectionLimit: "Maksimum bağlantı sayı",
+    mysqlConnectionLimitHint:
+      "0 standart davranışı saxlayır. 1–100 seçdikdə yenidən qoşulduqdan sonra vərəqlər və metadata sorğuları eyni hovuzdan istifadə edir. 1 ardıcıl icra üçündür. Müvəqqəti cədvəllər və sessiya dəyişənləri icralar arasında saxlanmır. Əl ilə başladılan tranzaksiya bir bağlantı tutur.",
     idleTimeoutHint: "Yalnız MySQL ailəsi və MongoDB üçün keçərlidir: hovuzdakı boşda qalan fiziki bağlantıları geri qaytarır, bağlantı statusunu dəyişmir (bağlı olaraq qalır).",
     idleDisconnect: "Boşda avtomatik ayırma (saniyə)",
     idleDisconnectHint: "Bu saniyə müddətində heç bir sorğu fəaliyyəti olmadıqda bağlantı hovuzu avtomatik bağlanır; yuxarıdaki «Boşdayanma vaxt limiti» fərqli olaraq, o yalnız hovuz daxilindəki boşda qalan fiziki bağlantıları geri qaytarır.",
@@ -1896,6 +1913,15 @@ export default withEnglishFallback({
     resultRuns: "Nəticə icraları",
     resultSets: "Nəticə dəstləri",
     allResults: "Bütün nəticələr ({count})",
+    batchResultSet: "Nəticə dəsti",
+    batchLoadedRowCount: "Yüklənmiş sətirlər",
+    batchExportScope: "XLSX ixracı",
+    batchExportLoadedRows: "Yalnız yüklənənlər ({rows})",
+    batchExportAllRows: "Bütün sətirlər",
+    batchExportLoadedHint: "Sorğular təkrarlanmadan {count} nəticə dəstindən {rows} sətir ixrac ediləcək.",
+    batchExportAllRowsHint: "Seçilmiş {count} nəticə dəstinin bütün sətirləri ixrac ediləcək. Təkrarlanacaq sorğular: {queries}.",
+    batchExportEmpty: "İxrac üçün nəticə dəsti seçin.",
+    batchExportUnavailable: "“{name}” nəticəsinin bütün sətirlərini ixrac etmək mümkün olmadı. Bütün sətirləri yükləyib yenidən cəhd edin.",
     searchResults: "Nömrə, ad və ya SQL üzrə axtar",
     noMatchingResults: "Uyğun nəticə yoxdur",
     removeRun: "{n} nömrəli icranı çıxar",

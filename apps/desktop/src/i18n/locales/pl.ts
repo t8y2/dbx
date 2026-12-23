@@ -63,6 +63,19 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  sundbSequence: {
+    properties: "Właściwości",
+    value: "Wartość sekwencji",
+    ordered: "Uporządkowana",
+    undo: "Cofnij zmiany",
+    cache: "1 wyłącza bufor",
+    noValue: "Wartość niedostępna. Sprawdź dostęp do widoków słownika.",
+    restart: "Zapisana wartość to {from}. Ustawienie następnej wartości na {to} może powielić klucze.",
+    conflict: "Zmieniła się definicja, uprawnienia lub wartość. Odśwież i spróbuj ponownie.",
+    invalidIncrement: "Krok musi być niezerowy i mieć wartość bezwzględną mniejszą niż różnica granic.",
+    invalidCacheSize: "Rozmiar bufora musi być dodatni, a w trybie cyklicznym mniejszy od długości cyklu.",
+    partial: "Polecenia są wykonywane oddzielnie. Po błędzie część zmian może zostać zachowana.",
+  },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Zależności",
@@ -1799,6 +1812,10 @@ export default withEnglishFallback({
     globalKeepaliveIntervalHint: "Zakres: od 0 do 3600 sekund. Ustaw 0, aby wyłączyć keepalive.",
     useConnectionQueryTimeout: "Połączenie",
     idleTimeout: "Limit czasu bezczynności (sekundy)",
+    mysqlConnectionLimitShort: "Zmniejsza liczbę lokalnych portów używanych do dostępu do bazy danych.",
+    mysqlConnectionLimit: "Maksymalna liczba połączeń",
+    mysqlConnectionLimitHint:
+      "0 zachowuje ustawienia domyślne. Przy wartości 1–100 po ponownym połączeniu karty i zapytania o metadane współdzielą pulę. Wybierz 1 dla pracy sekwencyjnej. Tabele tymczasowe i zmienne sesji nie są zachowywane między wykonaniami. Ręczna transakcja zajmuje jedno połączenie.",
     idleTimeoutHint: "Dotyczy odzyskiwania nieaktywnych połączeń w puli połączeń.",
     keepaliveInterval: "Interwał podtrzymywania połączenia (sekundy)",
     readOnly: "Tylko do odczytu",
@@ -2189,7 +2206,15 @@ export default withEnglishFallback({
     searchResults: "Wyszukaj numer, nazwę lub SQL",
     exportSelectedResultsXlsx: "Eksportuj XLSX",
     batchLoadedRowsOnly: "Korzysta z wczytanych wierszy i pierwotnych wartości; zapytania nie są wykonywane ponownie.",
-    batchIncompleteResult: "Nieukończone",
+    batchResultSet: "Zestaw wyników",
+    batchLoadedRowCount: "Wczytane wiersze",
+    batchExportScope: "Zakres XLSX",
+    batchExportLoadedRows: "Tylko wczytane ({rows})",
+    batchExportAllRows: "Wszystkie wiersze",
+    batchExportLoadedHint: "Wiersze do eksportu: {rows}. Zestawy: {count}. Bez ponawiania zapytań.",
+    batchExportAllRowsHint: "Eksport wszystkich wierszy z wybranych zestawów ({count}). Zapytania do powtórzenia: {queries}.",
+    batchExportEmpty: "Wybierz zestaw wyników do eksportu.",
+    batchExportUnavailable: "Nie można wyeksportować wszystkich wierszy „{name}”. Wczytaj wszystkie wiersze i spróbuj ponownie.",
     batchCopyUnsupportedResult: "{name}: brak bezpiecznego mapowania INSERT dla pojedynczej tabeli lub pełnych wartości komórek. Niczego nie skopiowano.",
     batchResultsChanged: "Wyniki zmieniły się podczas generowania. Niczego nie skopiowano; zaznacz wyniki ponownie.",
     batchResultActions: "Operacje zbiorcze",

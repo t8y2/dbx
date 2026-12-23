@@ -117,6 +117,7 @@ const { follow } = useSqlServerAgentRunFollow({
   onJob: (job) => {
     jobs.value = jobs.value.map((item) => (item.job_id === job.job_id ? job : item));
     if (detail.value?.job.job_id === job.job_id) detail.value = { ...detail.value, job };
+    connectionStore.updateSqlServerAgentJob(props.connection.id, job);
   },
   onFinished: () => void connectionStore.refreshSqlServerAgentJobs(props.connection.id),
   onError: (error) => (detailError.value = errorText(error)),

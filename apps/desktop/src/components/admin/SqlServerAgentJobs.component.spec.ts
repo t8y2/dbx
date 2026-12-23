@@ -14,8 +14,8 @@ import "@/components/sqlserver/SqlServerAgentJobActionDialog.vue";
 import SqlServerAgentJobs from "./SqlServerAgentJobs.vue";
 
 vi.mock("@/lib/backend/api", () => ({ listSqlServerAgentJobs: vi.fn(), getSqlServerAgentJob: vi.fn(), listSqlServerAgentHistory: vi.fn(), getSqlServerAgentRunSteps: vi.fn() }));
-const mocks = vi.hoisted(() => ({ refresh: vi.fn(), toast: vi.fn(), createTab: vi.fn() }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: vi.fn().mockResolvedValue(undefined), refreshSqlServerAgentJobs: mocks.refresh }) }));
+const mocks = vi.hoisted(() => ({ refresh: vi.fn(), update: vi.fn(), toast: vi.fn(), createTab: vi.fn() }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: vi.fn().mockResolvedValue(undefined), refreshSqlServerAgentJobs: mocks.refresh, updateSqlServerAgentJob: mocks.update }) }));
 vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ createTab: mocks.createTab }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("@/lib/sqlserver/executeSqlServerCreate", () => ({ executeSqlServerCreate: vi.fn() }));
@@ -362,6 +362,7 @@ it("follows a started job until it ends", async () => {
   await tick();
   expect(host.querySelector("h2")!.parentElement!.textContent).toContain("正在运行");
   expect(actionButton(host, "stop").disabled).toBe(false);
+  expect(mocks.update).toHaveBeenLastCalledWith("c", expect.objectContaining({ job_id: "A", running: true }));
   await tick();
   expect(mocks.refresh).not.toHaveBeenCalled();
   await tick();

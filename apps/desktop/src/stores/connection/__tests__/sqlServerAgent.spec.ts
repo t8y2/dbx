@@ -131,3 +131,17 @@ it("reloads the jobs after one was created and keeps the folder open or closed",
   vi.mocked(api.listSqlServerAgentJobs).mockRejectedValueOnce(new Error("timeout"));
   await expect(tree.refreshJobs("c")).resolves.toBeUndefined();
 });
+
+it("shows the state of a followed job on its node", async () => {
+  const { tree, folder } = fixture();
+  await tree.probe("c");
+  tree.updateJob("c", { ...job, running: true }); // the list is not loaded yet
+  expect(folder()!.children ?? []).toEqual([]);
+  await tree.refreshJobs("c");
+  const node = folder()!.children![0]!;
+  tree.updateJob("c", { ...job, running: true });
+  expect(folder()!.children![0]).toBe(node);
+  expect(node.sqlServerAgent).toMatchObject({ jobId: "A", running: true });
+  tree.updateJob("c", { ...job, job_id: "B", running: false });
+  expect(node.sqlServerAgent?.running).toBe(true);
+});

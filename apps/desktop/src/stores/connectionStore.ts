@@ -9531,6 +9531,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listOracleDatabaseLinks,
     refreshOracleDatabaseLinks,
     refreshSqlServerAgentJobs: sqlServerAgentTree.refreshJobs,
+    updateSqlServerAgentJob: sqlServerAgentTree.updateJob,
     loadTreeNodeChildren,
     loadColumns,
     loadIndexes,

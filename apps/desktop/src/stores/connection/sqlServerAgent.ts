@@ -1,6 +1,6 @@
 import * as api from "@/lib/backend/api";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { buildSqlServerAgentJobNodes, buildSqlServerAgentRootNode, sqlServerAgentJobsFolderId, sqlServerAgentRootId, sqlServerAgentTreeAvailable, type SqlServerAgentInfo } from "@/lib/sqlserver/sqlServerAgentJobs";
+import { buildSqlServerAgentJobNodes, buildSqlServerAgentRootNode, sqlServerAgentJobsFolderId, sqlServerAgentRootId, sqlServerAgentTreeAvailable, type SqlServerAgentInfo, type SqlServerAgentJob } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 import { reactive } from "vue";
 
@@ -103,6 +103,13 @@ export function createSqlServerAgentTree<Load>(options: SqlServerAgentTreeOption
     });
   }
 
+  /** The open job page follows a run; the node shows the same state without reading the whole list again. */
+  function updateJob(connectionId: string, job: SqlServerAgentJob) {
+    const [next] = buildSqlServerAgentJobNodes(connectionId, [job]);
+    const node = next && options.findNode(next.id);
+    if (node) node.sqlServerAgent = next.sqlServerAgent;
+  }
+
   /** After a job was changed. Never rejects: the change itself has already succeeded. */
   async function refreshJobs(connectionId: string): Promise<void> {
     sqlServerAgentJobsRevision[connectionId] = (sqlServerAgentJobsRevision[connectionId] ?? 0) + 1;
@@ -133,5 +140,5 @@ export function createSqlServerAgentTree<Load>(options: SqlServerAgentTreeOption
     return true;
   }
 
-  return { buildNode, probe, loadChildren, refreshJobs };
+  return { buildNode, probe, loadChildren, updateJob, refreshJobs };
 }

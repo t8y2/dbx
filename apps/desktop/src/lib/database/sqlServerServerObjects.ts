@@ -1,5 +1,6 @@
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 import type { SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerInfo } from "@/types/sqlServerServerObjects";
+import { quoteSqlServerIdentifier } from "@/lib/database/sqlServerLinkedServers";
 import { sqlServerUsesLegacyCompatibility } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 /** Used when the capability probe fails: an instance is far more likely than a cloud database. */
@@ -74,6 +75,10 @@ export function buildSqlServerServerTriggerNodes(parent: Pick<TreeNode, "id" | "
     database: parent.database,
     meta: trigger,
   }));
+}
+
+export function sqlServerServerTriggerStatement(action: "ENABLE" | "DISABLE" | "DROP", name: string): string {
+  return `${action} TRIGGER ${quoteSqlServerIdentifier(name)} ON ALL SERVER;`;
 }
 
 /** Message key explaining why a trigger has no readable definition. */

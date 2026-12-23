@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { arrangeSqlServerServerObjects, buildSqlServerServerTriggerNodes, sqlServerServerTriggerDefinitionMessageKey, usesSqlServerServerObjectsFolder } from "@/lib/database/sqlServerServerObjects";
+import { arrangeSqlServerServerObjects, buildSqlServerServerTriggerNodes, sqlServerServerTriggerDefinitionMessageKey, sqlServerServerTriggerStatement, usesSqlServerServerObjectsFolder } from "@/lib/database/sqlServerServerObjects";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults } from "@/lib/sidebar/sidebarRemoteSearch";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
@@ -134,4 +134,8 @@ describe("linked servers inside the server objects folder", () => {
     expect(merged.filter((node) => node.label === "orders")).toHaveLength(1);
     expect(merged.some((node) => node.type === "sqlserver-server-objects")).toBe(true);
   });
+});
+
+it.each(["ENABLE", "DISABLE", "DROP"] as const)("quotes the name when it runs %s on a server trigger", (action) => {
+  expect(sqlServerServerTriggerStatement(action, "a]b")).toBe(`${action} TRIGGER [a]]b] ON ALL SERVER;`);
 });

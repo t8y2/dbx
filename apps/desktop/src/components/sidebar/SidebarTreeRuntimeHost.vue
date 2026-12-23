@@ -43,6 +43,7 @@ import {
   TableProperties,
   ListTree,
   Pencil,
+  Pause,
   Play,
   Plug,
   Unplug,
@@ -317,6 +318,7 @@ import { buildConnectionUrlCopy, CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS, conn
 import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/savedSqlHistory";
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
+import type { SqlServerServerTriggerInfo } from "@/types/sqlServerServerObjects";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { canCreateSqlServerLinkedServer, canManageSqlServerLinkedServer } from "@/lib/database/sqlServerServerObjects";
 import { flattenTree } from "@/composables/useFlatTree";
@@ -641,6 +643,8 @@ const emit = defineEmits<{
   "open-extension-details": [node: TreeNode];
   "open-event-trigger-details": [node: TreeNode];
   "open-server-trigger-details": [node: TreeNode];
+  "toggle-server-trigger": [node: TreeNode];
+  "drop-server-trigger": [node: TreeNode];
   "create-linked-server": [node: TreeNode];
   "open-linked-server-properties": [node: TreeNode];
   "test-linked-server": [node: TreeNode];
@@ -9053,9 +9057,13 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
   if (node.type === "sqlserver-server-trigger") {
+    const { enabled } = node.meta as SqlServerServerTriggerInfo;
     items.push({ label: t("tree.serverTrigger.viewDefinition"), action: () => emit("open-server-trigger-details", node), icon: FileCode });
+    items.push({ label: t(enabled ? "tree.serverTrigger.disable" : "tree.serverTrigger.enable"), action: () => emit("toggle-server-trigger", node), icon: enabled ? Pause : Play });
     items.push({ label: "", separator: true });
     items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ label: "", separator: true });
+    items.push({ label: t("common.delete"), action: () => emit("drop-server-trigger", node), icon: Trash2, variant: "destructive" as const });
     return true;
   }
   if (node.type === "event-trigger") {

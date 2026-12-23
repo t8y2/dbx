@@ -2,6 +2,9 @@
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { sqlServerServerTriggersNodeId, sqlServerServerTriggerStatement } from "@/lib/database/sqlServerServerObjects";
+import type { SqlServerServerTriggerInfo } from "@/types/sqlServerServerObjects";
+import { executeSqlServerCreate } from "@/lib/sqlserver/executeSqlServerCreate";
 import { dropLinkedServerStatement } from "@/lib/sqlserver/sqlServerLinkedServerScript";
 import { testLinkedServer } from "@/lib/sqlserver/testLinkedServer";
 import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
@@ -2688,6 +2691,47 @@ function openSidebarLinkedServer(node: TreeNode, server?: string) {
   sidebarLinkedServerOpen.value = true;
 }
 
+/** Only this list changes, so nothing else is read again. */
+async function refreshSidebarServerTriggers(connectionId: string) {
+  const id = sqlServerServerTriggersNodeId(connectionId);
+  const find = (nodes: readonly TreeNode[]): TreeNode | undefined => {
+    for (const node of nodes) {
+      const found = node.id === id ? node : node.children && find(node.children);
+      if (found) return found;
+    }
+  };
+  const node = find(store.treeNodes);
+  if (node) await store.loadSqlServerServerTriggers(node, { force: true });
+}
+
+async function toggleSidebarServerTrigger({ connectionId, label: name, meta }: TreeNode) {
+  const connection = connectionId && store.getConfig(connectionId);
+  if (!connection) return;
+  const { enabled } = meta as SqlServerServerTriggerInfo;
+  const statement = sqlServerServerTriggerStatement(enabled ? "DISABLE" : "ENABLE", name);
+  try {
+    const done = await executeSqlServerCreate({ connection, database: "master", buildScript: () => ({ transactional: false, statements: [statement] }), source: t("tree.serverTrigger.title"), scope: "connection" });
+    if (!done) return;
+    toast(t(enabled ? "tree.serverTrigger.disableDone" : "tree.serverTrigger.enableDone", { name }), 3000);
+    await refreshSidebarServerTriggers(connection.id);
+  } catch (error) {
+    toast(translateBackendError(t, error), 5000);
+  }
+}
+
+function openSidebarServerTriggerDrop({ connectionId, label: name }: TreeNode) {
+  if (!connectionId) return;
+  sidebarServerObjectDrop.value = {
+    connectionId,
+    title: t("tree.serverTrigger.dropTitle"),
+    message: t("tree.serverTrigger.dropMessage", { name }),
+    statement: sqlServerServerTriggerStatement("DROP", name),
+    done: t("tree.serverTrigger.dropped", { name }),
+    refresh: () => refreshSidebarServerTriggers(connectionId),
+  };
+  sidebarServerObjectDropOpen.value = true;
+}
+
 /** Another login or option can show other catalogs; a server that was never expanded has nothing to refresh. */
 async function refreshSidebarLinkedServer(connectionId: string, server: string) {
   const find = (nodes: readonly TreeNode[]): TreeNode | undefined => {
@@ -3601,6 +3645,8 @@ defineExpose({
       @open-extension-details="openSidebarExtensionDetails"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
       @open-server-trigger-details="openSidebarServerTrigger"
+      @toggle-server-trigger="toggleSidebarServerTrigger"
+      @drop-server-trigger="openSidebarServerTriggerDrop"
       @create-linked-server="openSidebarLinkedServer($event)"
       @open-linked-server-properties="openSidebarLinkedServer($event, $event.linkedServer)"
       @test-linked-server="testSidebarLinkedServer"

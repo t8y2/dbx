@@ -29,11 +29,10 @@ pub use dbx_drivers::execution::{
 use futures::StreamExt;
 use mysql_async::prelude::Queryable;
 use serde::{Deserialize, Serialize};
-use sqlparser::ast::{
-    visit_relations_mut, Ident, ObjectName, ObjectNamePart, ObjectType, Statement, TableFactor, VisitMut, VisitorMut,
-};
-use sqlparser::dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect};
+use sqlparser::ast::{ObjectName, ObjectNamePart, ObjectType, Statement, TableFactor, Visit, Visitor};
+use sqlparser::dialect::{Dialect, GenericDialect, MsSqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::Location;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1090,136 +1089,111 @@ fn sql_for_execution_context_with_identifier_quote(
     let Some(schema) = schema.map(str::trim).filter(|schema| !schema.is_empty()) else {
         return sql.to_string();
     };
-    match db_type {
-        Some(DatabaseType::Iris) => {
-            qualify_iris_unqualified_dml(sql, schema, identifier_quote).unwrap_or_else(|| sql.to_string())
-        }
+    let (dialect, schema_identifier): (&dyn Dialect, String) = match db_type {
+        // IRIS may have delimited identifiers disabled, so keep ordinary names unquoted.
+        Some(DatabaseType::Iris) => (&GenericDialect {}, quote_iris_identifier(schema, identifier_quote)),
         Some(DatabaseType::SqlServer) => {
-            qualify_sqlserver_unqualified_dml(sql, schema).unwrap_or_else(|| sql.to_string())
+            (&MsSqlDialect {}, crate::sql_dialect::quote_table_identifier(db_type, schema))
         }
         Some(DatabaseType::Kingbase) => {
-            qualify_kingbase_unqualified_relations(sql, schema, identifier_quote).unwrap_or_else(|| sql.to_string())
+            let quote = if identifier_quote.map(str::trim) == Some("`") { '`' } else { '"' };
+            let escaped = schema.replace(quote, &format!("{quote}{quote}"));
+            (&PostgreSqlDialect {}, format!("{quote}{escaped}{quote}"))
         }
-        _ => sql.to_string(),
-    }
-}
+        _ => return sql.to_string(),
+    };
+    let Ok(statements) = Parser::parse_sql(dialect, sql) else {
+        return sql.to_string();
+    };
 
-fn qualify_iris_unqualified_dml(sql: &str, schema: &str, identifier_quote: Option<&str>) -> Option<String> {
-    let dialect = GenericDialect {};
-    let mut statements = Parser::parse_sql(&dialect, sql).ok()?;
-    if statements.is_empty() {
-        return None;
-    }
-
-    // Caché/IRIS installations may run with delimited identifiers disabled. The
-    // JDBC preparser then turns a double-quoted name into a `:%qpar` parameter,
-    // and the statement fails at prepare with "IDENTIFIER expected". Ordinary
-    // schema names are case-insensitive there, so they must stay unquoted.
-    let schema_identifier = Ident::new(quote_iris_identifier(schema, identifier_quote));
-    let mut changed = false;
-    for statement in &mut statements {
+    let mut starts = Vec::new();
+    for statement in &statements {
         if !statement_uses_schema_context(statement) {
             continue;
         }
-        let cte_names = statement_cte_names(statement);
-        let table_aliases = statement_table_aliases(statement);
-        let _ = visit_relations_mut(statement, |name| {
-            if qualify_unqualified_relation_name(name, &schema_identifier, &cte_names, &table_aliases) {
-                changed = true;
-            }
-            ControlFlow::<()>::Continue(())
-        });
-    }
-
-    changed.then(|| statements.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
-}
-
-fn qualify_sqlserver_unqualified_dml(sql: &str, schema: &str) -> Option<String> {
-    let dialect = MsSqlDialect {};
-    let mut statements = Parser::parse_sql(&dialect, sql).ok()?;
-    if statements.is_empty() {
-        return None;
-    }
-
-    let mut changed = false;
-    for statement in &mut statements {
-        if !statement_uses_schema_context(statement) {
-            continue;
-        }
-        let cte_names = statement_cte_names(statement);
-        let table_aliases = statement_table_aliases(statement);
-        let mut qualifier = SchemaRelationQualifier {
-            schema_identifier: Ident::with_quote('[', schema),
-            cte_names: &cte_names,
-            table_aliases: &table_aliases,
+        let mut collector = SchemaRelationCollector {
+            cte_names: statement_cte_names(statement),
+            table_aliases: statement_table_aliases(statement),
+            skip_parameterized_tables: db_type != Some(DatabaseType::Iris),
             parameterized_table_depth: 0,
-            changed: false,
+            starts: &mut starts,
         };
-        let _ = statement.visit(&mut qualifier);
-        changed |= qualifier.changed;
+        let _ = statement.visit(&mut collector);
     }
-
-    changed.then(|| statements.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
+    insert_schema_prefixes(sql, &schema_identifier, starts).unwrap_or_else(|| sql.to_string())
 }
 
-fn qualify_kingbase_unqualified_relations(sql: &str, schema: &str, identifier_quote: Option<&str>) -> Option<String> {
-    let dialect = PostgreSqlDialect {};
-    let mut statements = Parser::parse_sql(&dialect, sql).ok()?;
-    if statements.is_empty() {
-        return None;
-    }
-
-    let mut changed = false;
-    for statement in &mut statements {
-        if !statement_uses_schema_context(statement) {
-            continue;
+// Only use the AST to locate names. Reprinting it can double-decode literals
+// ('a''''b' becomes 'a''b') and strip comments, hints and statement delimiters.
+fn insert_schema_prefixes(sql: &str, schema: &str, mut starts: Vec<Location>) -> Option<String> {
+    starts.sort_unstable();
+    starts.dedup();
+    let mut starts = starts.into_iter();
+    let mut next = starts.next()?;
+    let mut result = String::with_capacity(sql.len() + (schema.len() + 1) * (starts.len() + 1));
+    let mut copied = 0;
+    // sqlparser counts Unicode characters from 1 and starts a new line only at LF.
+    let mut location = Location::new(1, 1);
+    for (offset, ch) in sql.char_indices() {
+        if location == next {
+            result.push_str(&sql[copied..offset]);
+            result.push_str(schema);
+            result.push('.');
+            copied = offset;
+            let Some(start) = starts.next() else {
+                result.push_str(&sql[copied..]);
+                return Some(result);
+            };
+            next = start;
         }
-        let cte_names = statement_cte_names(statement);
-        let table_aliases = statement_table_aliases(statement);
-        let mut qualifier = SchemaRelationQualifier {
-            schema_identifier: Ident::with_quote(identifier_quote_char(identifier_quote), schema),
-            cte_names: &cte_names,
-            table_aliases: &table_aliases,
-            parameterized_table_depth: 0,
-            changed: false,
-        };
-        let _ = statement.visit(&mut qualifier);
-        changed |= qualifier.changed;
+        if ch == '\n' {
+            location.line += 1;
+            location.column = 1;
+        } else {
+            location.column += 1;
+        }
     }
-
-    changed.then(|| statements.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
+    // Missing or invalid source location: never send a partially qualified statement.
+    None
 }
 
-struct SchemaRelationQualifier<'a> {
-    schema_identifier: Ident,
-    cte_names: &'a HashSet<String>,
-    table_aliases: &'a HashSet<String>,
+struct SchemaRelationCollector<'a> {
+    cte_names: HashSet<String>,
+    table_aliases: HashSet<String>,
+    skip_parameterized_tables: bool,
     parameterized_table_depth: usize,
-    changed: bool,
+    starts: &'a mut Vec<Location>,
 }
 
-impl VisitorMut for SchemaRelationQualifier<'_> {
+impl Visitor for SchemaRelationCollector<'_> {
     type Break = ();
 
-    fn pre_visit_table_factor(&mut self, table_factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+    fn pre_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
         if matches!(table_factor, TableFactor::Table { args: Some(_), .. }) {
             self.parameterized_table_depth += 1;
         }
         ControlFlow::Continue(())
     }
 
-    fn post_visit_table_factor(&mut self, table_factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+    fn post_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
         if matches!(table_factor, TableFactor::Table { args: Some(_), .. }) {
             self.parameterized_table_depth = self.parameterized_table_depth.saturating_sub(1);
         }
         ControlFlow::Continue(())
     }
 
-    fn post_visit_relation(&mut self, relation: &mut ObjectName) -> ControlFlow<Self::Break> {
-        if self.parameterized_table_depth == 0
-            && qualify_unqualified_relation_name(relation, &self.schema_identifier, self.cte_names, self.table_aliases)
-        {
-            self.changed = true;
+    fn post_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<Self::Break> {
+        if self.skip_parameterized_tables && self.parameterized_table_depth > 0 {
+            return ControlFlow::Continue(());
+        }
+        if let [ObjectNamePart::Identifier(table)] = relation.0.as_slice() {
+            let upper_name = table.value.to_ascii_uppercase();
+            if !self.cte_names.contains(&upper_name)
+                && !self.table_aliases.contains(&upper_name)
+                && !table.value.starts_with(['@', '#'])
+            {
+                self.starts.push(table.span.start);
+            }
         }
         ControlFlow::Continue(())
     }
@@ -1234,39 +1208,6 @@ fn statement_uses_schema_context(statement: &Statement) -> bool {
             | Statement::Delete(_)
             | Statement::Truncate(_)
     )
-}
-
-/// Qualify a single-part relation with `schema_identifier`, which is already
-/// rendered in the dialect's own spelling (quoted where the dialect needs it,
-/// unquoted where quoting would break parsing).
-fn qualify_unqualified_relation_name(
-    name: &mut ObjectName,
-    schema_identifier: &Ident,
-    cte_names: &HashSet<String>,
-    table_aliases: &HashSet<String>,
-) -> bool {
-    let [ObjectNamePart::Identifier(table)] = name.0.as_slice() else {
-        return false;
-    };
-    let upper_name = table.value.to_ascii_uppercase();
-    if cte_names.contains(&upper_name) || table_aliases.contains(&upper_name) {
-        return false;
-    }
-    if table.value.starts_with('@') || table.value.starts_with('#') {
-        return false;
-    }
-
-    let table = table.clone();
-    name.0 = vec![ObjectNamePart::Identifier(schema_identifier.clone()), ObjectNamePart::Identifier(table)];
-    true
-}
-
-fn identifier_quote_char(identifier_quote: Option<&str>) -> char {
-    match identifier_quote.map(str::trim) {
-        Some("`") => '`',
-        Some("\"") => '"',
-        _ => '"',
-    }
 }
 
 fn statement_cte_names(statement: &Statement) -> HashSet<String> {
@@ -1300,10 +1241,10 @@ struct TableAliasCollector<'a> {
     names: &'a mut HashSet<String>,
 }
 
-impl VisitorMut for TableAliasCollector<'_> {
+impl Visitor for TableAliasCollector<'_> {
     type Break = ();
 
-    fn post_visit_table_factor(&mut self, table_factor: &mut TableFactor) -> ControlFlow<Self::Break> {
+    fn post_visit_table_factor(&mut self, table_factor: &TableFactor) -> ControlFlow<Self::Break> {
         if let TableFactor::Table { alias: Some(alias), .. } = table_factor {
             self.names.insert(alias.name.value.to_ascii_uppercase());
         }
@@ -1313,7 +1254,7 @@ impl VisitorMut for TableAliasCollector<'_> {
 
 /// FROM-clause aliases resolve to their table, so a single-part relation that
 /// matches one must never be schema-qualified (e.g. `UPDATE p ... FROM products p`).
-fn statement_table_aliases(statement: &mut Statement) -> HashSet<String> {
+fn statement_table_aliases(statement: &Statement) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut collector = TableAliasCollector { names: &mut names };
     let _ = statement.visit(&mut collector);
@@ -15088,6 +15029,56 @@ done
         assert_eq!(
             sql_for_execution_context(Some(DatabaseType::Kingbase), "SELECT * FROM", Some("APP")),
             "SELECT * FROM"
+        );
+    }
+
+    #[test]
+    fn kingbase_execution_context_preserves_embedded_quotes_in_inserts() {
+        for value in ["a''''b", "\n        page.ajaxPost(postParams, callback, '''');\n  "] {
+            let sql = format!("insert into scripts(id,body) values('test','{value}');");
+            let run = |sql: &str| {
+                sql_for_execution_context_with_identifier_quote(
+                    Some(DatabaseType::Kingbase),
+                    sql,
+                    Some("app"),
+                    Some("`"),
+                )
+            };
+            assert_eq!(run(&sql), sql.replace("into ", "into `app`."));
+            for table in ["`scripts`", "app.scripts"] {
+                let explicit = sql.replace("scripts", table);
+                assert_eq!(run(&explicit), explicit);
+            }
+            assert_eq!(sql_for_execution_context(Some(DatabaseType::Kingbase), &sql, None), sql);
+        }
+    }
+
+    #[test]
+    fn execution_context_only_inserts_schema_prefixes_in_original_sql() {
+        let sql = "/* 中文 */ update t set v = 'a''''b' where id in (select id from u);\r\n\
+                   -- t and u\r\nselect '中文 🐘' from t; ";
+        for (db, prefix) in
+            [(DatabaseType::Kingbase, "\"app\"."), (DatabaseType::SqlServer, "[app]."), (DatabaseType::Iris, "app.")]
+        {
+            let expected =
+                sql.replace("update t", &format!("update {prefix}t")).replace("from ", &format!("from {prefix}"));
+            assert_eq!(sql_for_execution_context(Some(db), sql, Some("app")), expected);
+        }
+    }
+
+    #[test]
+    fn execution_context_preserves_quoted_names_and_escapes_schema() {
+        assert_eq!(
+            sql_for_execution_context(
+                Some(DatabaseType::Kingbase),
+                r#"select 'a''''b' from "a""b""c";"#,
+                Some("x\"\"y")
+            ),
+            r#"select 'a''''b' from "x""""y"."a""b""c";"#
+        );
+        assert_eq!(
+            sql_for_execution_context(Some(DatabaseType::SqlServer), "select * from [My Table];", Some("x]y")),
+            "select * from [x]]y].[My Table];"
         );
     }
 

@@ -3950,14 +3950,87 @@ pub(crate) fn postgres_sequence_sync_statement(full_table: &str, column: &str) -
     )
 }
 
+/// KingbaseES forward-only sequence sync statement: unlike PostgreSQL's `setval`
+/// form above, it never moves an already-ahead sequence backwards.
+///
+/// Reads the sequence increment and state (`last_value`, `is_called`) through the
+/// PostgreSQL-compatible catalogs, compares the next value with the column's MAX/MIN,
+/// and only restarts on the sequence's increment grid when the table has caught up or
+/// passed it. An empty table (NULL edge) or an unowned column is a no-op. The outer
+/// `DO` block picks a dollar-quote tag that cannot occur in the generated body.
+pub(crate) fn kingbase_sequence_sync_statement(full_table: &str, column: &str) -> String {
+    let quoted_column = quote_identifier(column, &DatabaseType::Kingbase);
+    let body = format!(
+        r#"DECLARE
+  dbx_sequence regclass;
+  dbx_increment bigint;
+  dbx_last numeric;
+  dbx_called boolean;
+  dbx_next numeric;
+  dbx_edge numeric;
+  dbx_restart numeric;
+BEGIN
+  dbx_sequence := pg_catalog.pg_get_serial_sequence({table_literal}, {column_literal})::regclass;
+  IF dbx_sequence IS NULL THEN
+    RETURN;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_sequence') THEN
+    EXECUTE 'SELECT seqincrement FROM pg_catalog.pg_sequence WHERE seqrelid = $1' INTO dbx_increment USING dbx_sequence;
+  ELSE
+    EXECUTE 'SELECT increment_by FROM ' || dbx_sequence::text INTO dbx_increment;
+  END IF;
+  IF dbx_increment IS NULL OR dbx_increment = 0 THEN
+    RETURN;
+  END IF;
+  EXECUTE 'SELECT last_value, is_called FROM ' || dbx_sequence::text INTO dbx_last, dbx_called;
+  IF dbx_increment > 0 THEN
+    SELECT MAX({quoted_column}::numeric) INTO dbx_edge FROM {full_table};
+  ELSE
+    SELECT MIN({quoted_column}::numeric) INTO dbx_edge FROM {full_table};
+  END IF;
+  IF dbx_edge IS NULL THEN
+    RETURN;
+  END IF;
+  dbx_next := dbx_last + CASE WHEN dbx_called THEN dbx_increment ELSE 0 END;
+  IF (dbx_increment > 0 AND dbx_edge >= dbx_next) OR (dbx_increment < 0 AND dbx_edge <= dbx_next) THEN
+    dbx_restart := dbx_next + FLOOR((dbx_edge - dbx_next) / dbx_increment) * dbx_increment;
+    EXECUTE 'ALTER SEQUENCE ' || dbx_sequence::text || ' RESTART WITH ' || dbx_restart::text;
+    PERFORM pg_catalog.nextval(dbx_sequence);
+  END IF;
+END"#,
+        table_literal = quote_string_literal(full_table),
+        column_literal = quote_string_literal(column),
+    );
+    let mut tag = String::from("dbx_seq");
+    while body.contains(&format!("${tag}$")) {
+        tag.push('_');
+    }
+    format!("DO ${tag}$\n{body}\n${tag}$")
+}
+
 /// `setval` statements that move a PostgreSQL sequence or identity column past the
 /// values already in the table.
 ///
 /// Covers serial/`nextval` defaults and PostgreSQL identity extras, plus explicit
 /// cross-engine auto-increment columns that the generated DDL turned into identity
 /// columns (see `postgres_identity_target`).
+#[cfg(test)]
 fn generate_postgres_sequence_sync_sql(columns: &[db::ColumnInfo], table: &str, schema: &str) -> Vec<String> {
-    let full_table = qualified_table(table, schema, &DatabaseType::Postgres, None);
+    generate_postgres_sequence_sync_sql_for(&DatabaseType::Postgres, columns, table, schema)
+}
+
+fn generate_postgres_sequence_sync_sql_for(
+    target_db_type: &DatabaseType,
+    columns: &[db::ColumnInfo],
+    table: &str,
+    schema: &str,
+) -> Vec<String> {
+    let full_table = qualified_table(table, schema, target_db_type, None);
+    let sequence_statement = if *target_db_type == DatabaseType::Kingbase {
+        kingbase_sequence_sync_statement
+    } else {
+        postgres_sequence_sync_statement
+    };
     columns
         .iter()
         .filter(|column| {
@@ -3965,7 +4038,7 @@ fn generate_postgres_sequence_sync_sql(columns: &[db::ColumnInfo], table: &str, 
                 || is_postgres_identity_extra(column.extra.as_deref())
                 || (column.is_primary_key && column_is_auto_increment(column))
         })
-        .map(|column| postgres_sequence_sync_statement(&full_table, &column.name))
+        .map(|column| sequence_statement(&full_table, &column.name))
         .collect()
 }
 
@@ -16010,8 +16083,12 @@ where
         && postgres_identity_target(source_db_type, target_db_type)
         && columns.iter().any(|column| column.is_primary_key && column_is_auto_increment(column));
     if pg_compat_transfer || syncs_postgres_identity {
-        for statement in generate_postgres_sequence_sync_sql(&target_ddl_columns, &target_table, &request.target_schema)
-        {
+        for statement in generate_postgres_sequence_sync_sql_for(
+            target_db_type,
+            &target_ddl_columns,
+            &target_table,
+            &request.target_schema,
+        ) {
             execute_on_pool(state, target_pool_key, &statement)
                 .await
                 .map_err(|e| format!("Failed to sync PostgreSQL sequence for {target_table}: {e}"))?;
@@ -24902,6 +24979,64 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             sql,
             vec!["CREATE INDEX IF NOT EXISTS \"users_name_idx\" ON \"public\".\"users\" (\"name\")".to_string()]
         );
+    }
+
+    #[test]
+    fn kingbase_sequence_sync_uses_forward_only_restart_not_setval() {
+        let sql = generate_postgres_sequence_sync_sql_for(
+            &DatabaseType::Kingbase,
+            &[
+                db::ColumnInfo {
+                    name: "id".to_string(),
+                    data_type: "bigint".to_string(),
+                    is_primary_key: true,
+                    extra: Some("GENERATED ALWAYS AS IDENTITY".to_string()),
+                    ..test_column("id", "bigint")
+                },
+                db::ColumnInfo {
+                    name: "ticket".to_string(),
+                    data_type: "int".to_string(),
+                    extra: Some("auto_increment".to_string()),
+                    ..test_column("ticket", "int")
+                },
+                db::ColumnInfo {
+                    name: "legacy_id".to_string(),
+                    data_type: "bigint".to_string(),
+                    column_default: Some("nextval('legacy_seq'::regclass)".to_string()),
+                    ..test_column("legacy_id", "bigint")
+                },
+            ],
+            "users",
+            "public",
+        );
+
+        assert_eq!(sql.len(), 2, "{sql:?}");
+        assert_eq!(sql[0], kingbase_sequence_sync_statement("\"public\".\"users\"", "id"), "identity column");
+        assert_eq!(
+            sql[1],
+            kingbase_sequence_sync_statement("\"public\".\"users\"", "legacy_id"),
+            "nextval-backed column"
+        );
+        for statement in &sql {
+            assert!(statement.starts_with("DO $dbx_seq$\n"), "{statement}");
+            assert!(statement.contains("pg_catalog.pg_get_serial_sequence('\"public\".\"users\"', "), "{statement}");
+            assert!(statement.contains("ALTER SEQUENCE "), "{statement}");
+            assert!(statement.contains("RESTART WITH "), "{statement}");
+            assert!(statement.contains("PERFORM pg_catalog.nextval(dbx_sequence)"), "{statement}");
+            assert!(!statement.contains("setval("), "{statement}");
+            assert!(statement.ends_with("$dbx_seq$"), "{statement}");
+        }
+        assert!(
+            sql.iter().all(|statement| !statement.contains("ticket")),
+            "primary-key-only auto_increment gate must stay unchanged: {sql:?}"
+        );
+    }
+
+    #[test]
+    fn kingbase_sequence_sync_picks_a_collision_free_dollar_quote_tag() {
+        let statement = kingbase_sequence_sync_statement("\"public\".\"$dbx_seq$\"", "id");
+        assert!(statement.starts_with("DO $dbx_seq_$\n"), "{statement}");
+        assert!(statement.ends_with("\n$dbx_seq_$"), "{statement}");
     }
 
     #[test]

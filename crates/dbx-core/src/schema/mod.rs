@@ -881,7 +881,8 @@ async fn list_databases_once(state: &AppState, connection_id: &str) -> Result<Ve
 fn uses_shared_database_comments(config: &ConnectionConfig) -> bool {
     match config.db_type {
         DatabaseType::Postgres => {
-            matches!(config.driver_profile.as_deref(), None | Some("postgres" | "greenplum" | "opengauss" | "gaussdb"))
+            is_native_postgres_config(config)
+                || matches!(config.driver_profile.as_deref(), Some("greenplum" | "opengauss" | "gaussdb"))
         }
         DatabaseType::OpenGauss | DatabaseType::Gaussdb => true,
         _ => false,
@@ -6350,10 +6351,27 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn native_postgres_ddl_includes_polardb_but_not_other_protocol_variants() {
+        let mut config = test_connection_config(DatabaseType::Postgres);
+        for profile in [None, Some("postgres"), Some("polardb-postgres")] {
+            config.driver_profile = profile.map(str::to_string);
+            assert!(super::is_native_postgres_config(&config), "{profile:?}");
+        }
+        for profile in ["cloudberry", "cockroachdb", "greenplum", "redshift", "polardb", "unknown"] {
+            config.driver_profile = Some(profile.into());
+            assert!(!super::is_native_postgres_config(&config), "{profile}");
+        }
+        config.db_type = DatabaseType::Mysql;
+        config.driver_profile = Some("polardb-postgres".into());
+        assert!(!super::is_native_postgres_config(&config));
+    }
+
+    #[test]
     fn database_metadata_limits_shared_comments_to_verified_postgres_families() {
         for (db_type, profile, expected) in [
             (DatabaseType::Postgres, None, true),
             (DatabaseType::Postgres, Some("postgres"), true),
+            (DatabaseType::Postgres, Some("polardb-postgres"), true),
             (DatabaseType::Postgres, Some("opengauss"), true),
             (DatabaseType::Postgres, Some("gaussdb"), true),
             (DatabaseType::OpenGauss, None, true),
@@ -13245,7 +13263,7 @@ fn is_opengauss_family_config(config: &ConnectionConfig) -> bool {
 }
 
 pub(crate) fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
-    config.db_type == DatabaseType::Postgres && matches!(config.driver_profile.as_deref(), None | Some("postgres"))
+    config.db_type.is_native_postgres_profile(config.driver_profile.as_deref())
 }
 
 fn is_cloudberry_config(config: &ConnectionConfig) -> bool {

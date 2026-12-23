@@ -2,11 +2,35 @@ import { createI18n } from "vue-i18n";
 import { menuCustomizationZhCN } from "@/i18n/locales/menuCustomizationMessages";
 import { describe, expect, it, vi } from "vitest";
 import { buildUniversalNavigationMenu } from "@/lib/sidebar/universalMenuLayout";
-import { emptyMenuCustomization } from "@/lib/sidebar/menuCustomization";
+import { emptyMenuCustomization, normalizeMenuCustomizationProfile } from "@/lib/sidebar/menuCustomization";
 import { buildCustomizedSidebarMenu } from "@/lib/sidebar/customizedSidebarMenu";
 
 const t = (key: string) => key;
 describe("universal navigation layout", () => {
+  it("allows ordering and hiding aliases independently of the default database and schema", () => {
+    const alias = { sidebarActionId: "contextMenu.setSidebarAlias", label: "Alias", action: vi.fn() };
+    const setDefault = { sidebarActionId: "contextMenu.setDefaultSchema", label: "Default", action: vi.fn() };
+    const profile = normalizeMenuCustomizationProfile({ order: { organize: ["setSidebarAlias", "defaultObject"] } }, "navigation");
+    expect(buildCustomizedSidebarMenu([setDefault, alias], "schema", t, profile)).toEqual([alias, setDefault]);
+    const hidden = normalizeMenuCustomizationProfile({ ...profile, hidden: ["setSidebarAlias"] }, "navigation");
+    expect(buildCustomizedSidebarMenu([setDefault, alias], "database", t, hidden)).toEqual([setDefault]);
+    expect(buildCustomizedSidebarMenu([{ ...alias, children: [alias] }], "relational-scope", t, hidden)).toEqual([]);
+  });
+
+  it("reorders alias actions inside imported groups without moving pinned actions", () => {
+    const query = { sidebarActionId: "contextMenu.newQuery", label: "Query", action: vi.fn() };
+    const alias = { sidebarActionId: "contextMenu.setSidebarAlias", label: "Alias", action: vi.fn() };
+    const setDefault = { sidebarActionId: "contextMenu.setDefaultSchema", label: "Default", action: vi.fn() };
+    const legacy = { schema: { pinned: ["contextMenu.newQuery"], order: ["group.organize"], hidden: [] } };
+    const order = { organize: ["defaultObject", "setSidebarAlias"] };
+    const items = [query, alias, setDefault];
+    const result = buildCustomizedSidebarMenu(items, "schema", t, { legacy, order, hidden: [] });
+    expect(result[0]).toBe(query);
+    expect(result.find((item) => item.sidebarActionId === "group.organize")?.children?.map((item) => item.action)).toEqual([setDefault.action, alias.action]);
+    const hidden = buildCustomizedSidebarMenu(items, "schema", t, { legacy, order, hidden: ["setSidebarAlias"] });
+    expect(hidden.find((item) => item.sidebarActionId === "group.organize")?.children?.map((item) => item.action)).toEqual([setDefault.action]);
+  });
+
   it.each([
     ["contextMenu.exportObjectDdl", "transfer"],
     ["oracleSecurity.tableGrants", "view"],

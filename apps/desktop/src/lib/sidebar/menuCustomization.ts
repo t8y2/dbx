@@ -6,7 +6,7 @@ export const MENU_DOMAINS = {
   edit: ["edit", "rename", "delete", "copyObject", "pasteObject", "copyInfo"],
   create: ["create", "clone"],
   transfer: ["transfer"],
-  organize: ["createGroup", "toggleGroups", "moveGroup", "defaultObject"],
+  organize: ["createGroup", "toggleGroups", "moveGroup", "defaultObject", "setSidebarAlias"],
   tools: ["ai", "tools"],
 } as const;
 

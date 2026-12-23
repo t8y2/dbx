@@ -1,3 +1,4 @@
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { isSystemSchemaName } from "@/lib/database/visibleDatabases";
 import { findDatabaseTreeNode } from "@/lib/sidebar/treeRefreshTarget";
@@ -5,7 +6,7 @@ import { matchesSidebarActionTarget, type SidebarActionTarget } from "@/lib/side
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 export function canRenamePostgresSchema(node: TreeNode, config: ConnectionConfig | undefined): boolean {
-  return node.type === "schema" && !!node.connectionId && !!node.database && !!node.schema && config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres") && !connectionIsEffectivelyReadOnly(config) && !isSystemSchemaName("postgres", node.schema);
+  return node.type === "schema" && !!node.connectionId && !!node.database && !!node.schema && isNativePostgresProfile(config?.db_type, config?.driver_profile) && !connectionIsEffectivelyReadOnly(config) && !isSystemSchemaName("postgres", node.schema);
 }
 
 export function resolvePostgresSchemaRenameNode(tree: readonly TreeNode[], target: SidebarActionTarget): TreeNode | undefined {

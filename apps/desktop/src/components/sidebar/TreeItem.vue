@@ -59,7 +59,7 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
@@ -250,7 +250,10 @@ const hasScopeActions = computed(() => {
 });
 
 function setScopeRenameMenuOpen(open: boolean) {
-  if (open) scopeRenameMenu.value = treeRuntime.buildContextMenu(props.node);
+  if (open) {
+    const items = treeRuntime.buildContextMenu(props.node);
+    scopeRenameMenu.value = sidebarTreeContext?.presentMenu?.(items, props.node.type) ?? items;
+  }
   scopeRenameMenuOpen.value = open && scopeRenameMenu.value.length > 0;
 }
 
@@ -1819,8 +1822,9 @@ function onKeydown(event: KeyboardEvent) {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent class="w-auto max-w-64">
-        <template v-for="item in scopeRenameMenu" :key="item.label">
-          <DropdownMenuSub v-if="item.children?.length">
+        <template v-for="(item, index) in scopeRenameMenu" :key="item.sidebarActionId ?? index">
+          <DropdownMenuSeparator v-if="item.separator" />
+          <DropdownMenuSub v-else-if="item.children?.length">
             <DropdownMenuSubTrigger>{{ item.label }}</DropdownMenuSubTrigger>
             <DropdownMenuPortal>
               <DropdownMenuSubContent class="max-h-(--reka-dropdown-menu-content-available-height) max-w-64 overflow-y-auto">

@@ -144,6 +144,7 @@ export const MENU_ACTION_KEYS: Partial<Record<MenuAction, readonly string[]>> = 
   toggleGroups: ["tableVGroup.toggleGroups", "tableVGroup.enableGroups", "tableVGroup.disableGroups", "databaseVGroup.toggleGroups"],
   moveGroup: ["connectionGroup.moveToGroup", "connectionGroup.moveToNewGroup", "tableVGroup.moveToGroup", "databaseVGroup.moveToGroup"],
   defaultObject: ["contextMenu.setDefaultDatabase", "contextMenu.clearDefaultDatabase", "contextMenu.setDefaultSchema", "contextMenu.clearDefaultSchema"],
+  setSidebarAlias: ["contextMenu.setSidebarAlias"],
   ai: ["contextMenu.addToAi"],
   tools: [
     "driver.workspace",

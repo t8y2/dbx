@@ -7732,14 +7732,13 @@ pub fn postgres_schema_rename_client_proof(config: &ConnectionConfig, owner: &st
 fn postgres_schema_rename_digest(config: &ConnectionConfig, owner: &str, purpose: &str) -> Option<String> {
     use sha2::{Digest, Sha256};
     static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
-    if config.db_type != DatabaseType::Postgres
-        || config.driver_profile.as_deref().is_some_and(|profile| profile != "postgres")
-    {
+    if !config.db_type.is_native_postgres_profile(config.driver_profile.as_deref()) {
         return None;
     }
     let sanitized = sanitized_connection_config(config);
     let identity = serde_json::json!({
         "connection": config.id,
+        "driverProfile": config.driver_profile.as_deref().filter(|profile| !profile.is_empty()).unwrap_or("postgres").to_ascii_lowercase(),
         "owner": owner,
         "purpose": purpose,
         "readOnly": config.read_only,
@@ -15182,7 +15181,16 @@ mod tests {
         changed_url.connection_string = Some("jdbc:postgresql://replacement.example:5432/app".into());
         let mut read_only = saved.clone();
         read_only.read_only = true;
-        for changed in [changed_host, changed_url, read_only] {
+        let mut polar = saved.clone();
+        polar.driver_profile = Some("polardb-postgres".into());
+        second.save_connections(std::slice::from_ref(&polar)).await.unwrap();
+        let polar_stamp =
+            first.capture_postgres_schema_rename_target(&polar, "first-window", false).await.unwrap().unwrap();
+        assert_ne!(polar_stamp, stamp);
+        let mut incompatible = saved.clone();
+        incompatible.driver_profile = Some("kingbase".into());
+        assert!(super::postgres_schema_rename_stamp(&incompatible, "first-window").is_none());
+        for changed in [changed_host, changed_url, read_only, polar] {
             second.save_connections(std::slice::from_ref(&changed)).await.unwrap();
             assert!(first
                 .capture_postgres_schema_rename_target(&saved, "first-window", false)

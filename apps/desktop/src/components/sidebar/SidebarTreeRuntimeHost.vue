@@ -10308,8 +10308,8 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
       if (aliases.length === 1) items.push(sidebarAliasMenuItem(aliases[0]));
       if (targets.length === 1) items.push(postgresSchemaRenameMenuItem(targets[0]));
     } else {
-      if (aliases.length) items.push({ label: t("contextMenu.setSidebarAlias"), icon: Pencil, children: aliases.map((range) => ({ ...sidebarAliasMenuItem(range), label: range.label })) });
-      if (targets.length) items.push({ label: t("contextMenu.renameSchema"), icon: Pencil, children: targets.map((schema) => ({ ...postgresSchemaRenameMenuItem(schema), label: schema.label, shortcut: undefined })) });
+      if (aliases.length) items.push({ sidebarActionId: "contextMenu.setSidebarAlias", label: t("contextMenu.setSidebarAlias"), icon: Pencil, children: aliases.map((range) => ({ ...sidebarAliasMenuItem(range), label: range.label })) });
+      if (targets.length) items.push({ sidebarActionId: "contextMenu.renameSchema", label: t("contextMenu.renameSchema"), icon: Pencil, children: targets.map((schema) => ({ ...postgresSchemaRenameMenuItem(schema), label: schema.label, shortcut: undefined })) });
     }
     return items;
   }

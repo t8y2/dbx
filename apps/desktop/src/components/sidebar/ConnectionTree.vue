@@ -89,6 +89,7 @@ import { normalizeLocateCandidate, queryContextTargetFromCandidate, queryCursorT
 import { createFlatTreeIndex, flatTreeRowsChanged, getSidebarTreeRowHeight, SIDEBAR_TREE_PRERENDER_COUNT, SIDEBAR_TREE_SCROLL_BUFFER, SIDEBAR_TREE_VIRTUALIZE_HYSTERESIS, SIDEBAR_TREE_VIRTUALIZE_THRESHOLD, flattenTree, shouldVirtualizeFlatTree, type FlatTreeNode } from "@/composables/useFlatTree";
 import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
+import { findTreeNodeById } from "@/lib/sql/newQueryContext";
 import { createSidebarTreeRuntime, sidebarTreeRuntimeKey, type SidebarTreeRuntimeHostInstance } from "@/lib/sidebar/sidebarTreeRuntime";
 import { createSidebarPasteHandlerRegistry } from "@/lib/sidebar/sidebarPasteHandlerRegistry";
 import { insertSidebarTableSearchControls, isSidebarTableSearchControlNode, parentHasSearchableTableList, resolveLocalTableSearchParent, sidebarSearchableObjectGroupTypes, tableSearchControlId } from "@/lib/sidebar/sidebarTableSearchControl";
@@ -633,10 +634,10 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
 
 const utilityVisibility = computed(() => sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections, settingsStore.editorSettings.sidebarShowTreeTools));
 const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(utilityVisibility.value.nodes), settingsStore.editorSettings.sidebarConnectionSortMode));
+const relationalScopeTree = computed(() => store.projectRelationalNavigationTree(displayedTreeNodes.value, false, false));
 const relationalScopeSelectors = computed(() => {
   const collect = (nodes: readonly TreeNode[]): TreeNode[] => nodes.flatMap((node) => (node.type === "relational-scope" ? [node] : node.isExpanded ? collect(node.children ?? []) : []));
-  // Only the selection watcher can discard source groups. Search and rendering still need them.
-  return collect(store.projectRelationalNavigationTree(displayedTreeNodes.value, false, false));
+  return collect(relationalScopeTree.value);
 });
 watch(
   () => JSON.stringify(relationalScopeSelectors.value.map((node) => [node.id, node.relationalNavigationSelection, !!node.connectionId && store.connectedIds.has(node.connectionId)])),
@@ -1076,6 +1077,14 @@ const flatNodes = computed<FlatTreeNode[]>(() => {
     resolveDisplay: (node) => sidebarNavigationSettings(settingsStore.editorSettings, node.connectionId).sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
   });
+  // Restore only the picker after filtering so other databases cannot contribute hits.
+  if (deferredSearchQuery.value && activeSearchDatabase.value) {
+    return nodes.map((row) => {
+      if (row.node.relationalNavigationContainer?.kind !== "database" || row.node.type !== "relational-scope") return row;
+      const picker = findTreeNodeById(relationalScopeTree.value, row.node.id);
+      return picker ? { ...row, node: picker } : row;
+    });
+  }
   return isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
 });
 
@@ -1942,6 +1951,7 @@ function onSidebarHorizontalScrollbarThumbPointerDown(event: PointerEvent) {
 const pasteHandlerRegistry = createSidebarPasteHandlerRegistry();
 
 provide(sidebarTreeContextKey, {
+  presentMenu,
   getIndexSearchQuery: (parentNodeId) => connectionIndexSearchQueries.value[parentNodeId] ?? "",
   setIndexSearchQuery: (parentNodeId, query) => {
     const focusRestore = captureTableSearchFocus(parentNodeId);

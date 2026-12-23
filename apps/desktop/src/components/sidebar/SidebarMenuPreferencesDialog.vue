@@ -55,6 +55,7 @@ function copyProfile(profile: MenuCustomizationProfile): MenuCustomizationProfil
 }
 
 function actionLabel(id: string) {
+  if (id === "setSidebarAlias") return t("contextMenu.setSidebarAlias");
   if (partition.value === "editor" && id === "importData") return t("contextMenu.importData");
   const editorLabels: Record<string, string> = { execute: "execute", debug: "debugEditor", copyInfo: "copyInfo", transfer: "exportResults" };
   return t(partition.value === "editor" && editorLabels[id] ? "menuCustomization." + editorLabels[id] : "menuCustomization.actions." + id);

@@ -24,13 +24,19 @@ export function buildCustomizedSidebarMenu(items: ContextMenuItem[], type: Sideb
       // Filter before the legacy renderer folds commands into submenu leaves.
       const hidden = new Set(profile.hidden);
       let placed = hidden.size ? render(available.filter((item) => !hidden.has(classify(item).action ?? ""))) : original;
-      for (const order of Object.values(profile.order)) {
+      for (const [domain, order] of Object.entries(profile.order)) {
         if (!order?.length) continue;
         const rank = new Map(order.map((id, index) => [id, index]));
-        const slots = placed.map((item) => ({ item, rank: rank.get(classify(item).action ?? "") }));
-        const ordered = slots.filter((slot) => slot.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
-        let index = 0;
-        placed = slots.map((slot) => (slot.rank === undefined ? slot.item : ordered[index++]!.item));
+        const reorder = (entries: ContextMenuItem[]) => {
+          const slots = entries.map((item) => ({ item, rank: rank.get(classify(item).action ?? "") }));
+          const ordered = slots.filter((slot) => slot.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
+          let index = 0;
+          return slots.map((slot) => (slot.rank === undefined ? slot.item : ordered[index++]!.item));
+        };
+        placed = reorder(placed);
+        if (domain === "organize") {
+          placed = placed.map((item) => (item.sidebarActionId === "group.organize" && item.menuOrigin !== "plugin" && item.children ? { ...item, children: reorder(item.children) } : item));
+        }
       }
       return placed;
     }

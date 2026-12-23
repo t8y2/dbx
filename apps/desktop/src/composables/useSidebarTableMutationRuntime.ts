@@ -24,7 +24,7 @@ import {
 } from "@/lib/database/dbAdminSql";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
+import { isQueryConnectionInterruption } from "@/lib/connection/connectionHealth";
 import { isConnectionTimeoutErrorMessage, isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
@@ -394,7 +394,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     if (isQueryTimeoutErrorMessage(message, backendError)) return true;
     if (backendError?.operationOutcome === "unknown" && INDETERMINATE_WRITE_ERROR_KEYS.has(backendError.messageKey)) return true;
     if (!isConnectionTimeoutErrorMessage(message, backendError) && !PRE_DISPATCH_CONNECTION_ERROR_RE.test(message)) {
-      if (shouldMarkDisconnected(error)) return true;
+      if (isQueryConnectionInterruption(error, backendError)) return true;
       if (error instanceof DOMException && error.name === "AbortError") return true;
       if (message === GENERIC_TRANSPORT_FAILURE_MESSAGE || TRANSPORT_FAILURE_ERROR_RE.test(message)) return true;
     }

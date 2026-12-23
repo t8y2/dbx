@@ -5,7 +5,7 @@ import { createApp, h, nextTick, ref } from "vue";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import * as api from "@/lib/backend/api";
-import { BackendErrorException } from "@/lib/backend/errorUtils";
+import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { openSidebarDangerDialog, findConflictingPendingSidebarEntries, findConflictingPendingSidebarTarget } from "@/lib/sidebar/sidebarDangerDialog";
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
@@ -1341,6 +1341,88 @@ it.each([
   await open("alpha", "dropTable");
   expect(document.querySelector('[data-testid="danger-dialog-timeout-reconcile"]')).not.toBeNull();
   expect(button("contextMenu.dropTable").disabled).toBe(true);
+});
+
+function legacyQueryError(detail: string, overrides: Partial<BackendError> = {}) {
+  return new BackendErrorException({
+    version: 1,
+    code: "DBX-LEGACY-0001",
+    messageKey: "backendErrors.legacy",
+    messageParams: {},
+    source: "legacyBackend",
+    origin: { subsystem: "backend", adapter: "legacy" },
+    operationOutcome: "unknown",
+    detail,
+    ...overrides,
+  });
+}
+
+it.each([
+  { db: "duckdb", action: "dropTable", detail: "DuckDB worker process exited", adapterCode: "duckdb_worker_exited" },
+  { db: "duckdb", action: "emptyTable", detail: "DuckDB worker process was killed", adapterCode: "duckdb_worker_killed" },
+  { db: "duckdb", action: "emptyTable", detail: "DuckDB worker request failed", adapterCode: "duckdb_worker_exited" },
+  { db: "duckdb", action: "dropTable", detail: "DuckDB worker request failed", adapterCode: "duckdb_worker_killed" },
+  { db: "duckdb", action: "emptyTable", detail: "DuckDB worker process exited" },
+  { db: "duckdb", action: "dropTable", detail: "DuckDB worker process was killed" },
+  { db: "mysql", action: "dropTable", detail: "MySQL server has gone away" },
+  { db: "mysql", action: "emptyTable", detail: "Lost connection to MySQL server during query" },
+  { db: "mysql", action: "truncateTable", detail: "MySQL server has gone away" },
+] as const)("requires reconciliation only for the dispatched $action after $detail", async (failure) => {
+  const { open, store, execute, query } = mountSidebar();
+  store.connections[0]!.db_type = failure.db;
+  await open("alpha", failure.action);
+  button(`contextMenu.${failure.action}`).click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  const metadata =
+    "adapterCode" in failure
+      ? {
+          origin: { subsystem: "database", adapter: "native", driver: "duckdb" },
+          diagnostics: { category: "backend", stage: "execute", adapterCode: failure.adapterCode },
+        }
+      : {};
+  query.reject(legacyQueryError(failure.detail, metadata));
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect([...pendingSidebarTableMutations.values()]).toEqual([expect.objectContaining({ phase: "reconcile", target: expect.objectContaining({ label: "alpha" }) })]);
+
+  await open("beta");
+  expect(button("contextMenu.dropTable").disabled).toBe(false);
+  close();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  await open("alpha");
+  const checkbox = dialog()!.querySelector<HTMLInputElement>('[data-testid="danger-dialog-timeout-reconcile"] input[type="checkbox"]')!;
+  expect(checkbox.checked).toBe(false);
+  expect(button("contextMenu.dropTable").disabled).toBe(true);
+  checkbox.click();
+  await nextTick();
+  expect(button("contextMenu.dropTable").disabled).toBe(false);
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { detail: "MySQL server has gone away", operationOutcome: "not_started" },
+  { detail: "Lost connection to MySQL server during query", diagnostics: { category: "sql", stage: "execute" } },
+  { detail: "DuckDB worker request failed", diagnostics: { category: "backend", stage: "execute", adapterCode: "duckdb_worker_error" } },
+  { detail: "Unexpected driver error" },
+] as const)("allows a fresh DROP after a definite or unrelated legacy error ($detail)", async ({ detail, ...metadata }) => {
+  const { open, query, execute } = mountSidebar();
+  await open("alpha");
+  button("contextMenu.dropTable").click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  query.reject(legacyQueryError(detail, metadata));
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(pendingSidebarTableMutations.size).toBe(0);
+  await open("alpha");
+  expect(button("contextMenu.dropTable").disabled).toBe(false);
+});
+
+it("does not guard a DROP if the native connection failed before dispatch", async () => {
+  const { open, store, execute } = mountSidebar();
+  vi.mocked(store.ensureConnected).mockRejectedValueOnce(legacyQueryError("MySQL server has gone away"));
+  await open("alpha");
+  button("contextMenu.dropTable").click();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(execute).not.toHaveBeenCalled();
+  expect(pendingSidebarTableMutations.size).toBe(0);
 });
 
 it("does not retain a guard for pre-dispatch HTTP connection refusal", async () => {

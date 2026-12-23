@@ -8,6 +8,8 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 export interface SqlServerCreateDialogPage {
   id: string;
   label: string;
+  /** The page has the height of the dialog and scrolls its own lists, so that no scroll bar is inside another one. */
+  fill?: boolean;
 }
 
 const props = defineProps<{
@@ -81,7 +83,7 @@ function submit() {
         <div class="-my-1 min-w-0 flex-1 overflow-y-auto px-1 py-1">
           <!-- v-show keeps what was typed when switching pages. -->
           <div v-if="loading" class="flex min-h-40 items-center justify-center" role="status"><Loader2 class="h-5 w-5 animate-spin" :aria-label="t('common.loading')" /></div>
-          <section v-for="page in pages" v-show="!loading && page.id === activePage" :key="page.id" class="space-y-3">
+          <section v-for="page in pages" v-show="!loading && page.id === activePage" :key="page.id" :class="page.fill ? 'h-full min-h-72' : 'space-y-3'">
             <slot :name="page.id" />
           </section>
         </div>

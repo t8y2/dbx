@@ -4099,19 +4099,22 @@ function droppedTableObjectTypeForNode(node: TreeNode): "TABLE" | "VIEW" | "MATE
   return null;
 }
 
-function closeDroppedTableObjectTabsForNode(node: TreeNode) {
+function closeDroppedTableObjectTabsForNode(node: TreeNode, options?: { skipPendingChanges?: boolean }) {
   const objectType = droppedTableObjectTypeForNode(node);
   if (!objectType || !node.connectionId || !node.database) return;
   const config = connectionStore.getConfig(node.connectionId);
   const dataTabSchema = connectionObjectTreeNodeSchema(config, node.database, node.schema);
-  queryStore.closeDroppedTableObjectTabs({
-    connectionId: node.connectionId,
-    database: node.database,
-    schema: dataTabSchema,
-    schemaCandidates: [node.schema, dataTabSchema],
-    name: node.label,
-    objectType,
-  });
+  queryStore.closeDroppedTableObjectTabs(
+    {
+      connectionId: node.connectionId,
+      database: node.database,
+      schema: dataTabSchema,
+      schemaCandidates: [node.schema, dataTabSchema],
+      name: node.label,
+      objectType,
+    },
+    options,
+  );
 }
 
 function tableDataRefreshTargetForNode(node: TreeNode) {
@@ -4128,11 +4131,11 @@ function tableDataRefreshTargetForNode(node: TreeNode) {
   };
 }
 
-async function refreshMutatedTableDataTabsForNode(node: TreeNode) {
+async function refreshMutatedTableDataTabsForNode(node: TreeNode, options?: { skipPendingChanges?: boolean }) {
   const target = tableDataRefreshTargetForNode(node);
   if (!target) return;
   try {
-    await queryStore.refreshDataTabsForTable(target);
+    await queryStore.refreshDataTabsForTable(target, options);
   } catch (error) {
     console.warn("[DBX][table-data-refresh-after-mutation:error]", { target, error });
   }
@@ -7444,6 +7447,7 @@ routeDangerDialog(showEmptyTableConfirm, () =>
 
 routeDangerDialog(showBatchEmptyConfirm, () =>
   dangerRequest({
+    targets: batchEmptyTargets.value.map(createSidebarActionTarget),
     title: batchEmptyConfirmTitle(),
     message: batchEmptyConfirmMessage(),
     get sql() {
@@ -7549,6 +7553,7 @@ routeDangerDialog(showMysqlAutoIncrementConfirm, () =>
 
 routeDangerDialog(showBatchMysqlAutoIncrementConfirm, () =>
   dangerRequest({
+    targets: batchMysqlAutoIncrementTargets.value.map(createSidebarActionTarget),
     title: t("contextMenu.batchMysqlAutoIncrementTitle", { count: batchMysqlAutoIncrementTargets.value.length }),
     message: t("contextMenu.batchMysqlAutoIncrementMessage", { count: batchMysqlAutoIncrementTargets.value.length }),
     detailsText: t("contextMenu.mysqlAutoIncrementNonemptyHint"),
@@ -7598,6 +7603,7 @@ routeDangerDialog(showDropTableChildObjectConfirm, () =>
 
 routeDangerDialog(showBatchDropConfirm, () =>
   dangerRequest({
+    targets: batchDropTargets.value.map(createSidebarActionTarget),
     title: batchDropConfirmTitle(),
     message: batchDropConfirmMessage(),
     get sql() {
@@ -7640,6 +7646,7 @@ routeDangerDialog(showBatchDropConfirm, () =>
 
 routeDangerDialog(showBatchTruncateConfirm, () =>
   dangerRequest({
+    targets: batchTruncateTargets.value.map(createSidebarActionTarget),
     title: batchTruncateConfirmTitle(),
     message: batchTruncateConfirmMessage(),
     get sql() {

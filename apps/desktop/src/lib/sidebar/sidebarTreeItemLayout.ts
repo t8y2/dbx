@@ -13,6 +13,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "synonym",
   "oracle-db-link",
   "sqlserver-agent-job",
+  "sqlserver-agent-activity",
   "package",
   "package-body",
   "type-body",

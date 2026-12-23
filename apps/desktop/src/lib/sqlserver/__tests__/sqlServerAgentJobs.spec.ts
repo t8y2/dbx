@@ -10,6 +10,8 @@ import {
   describeSqlServerAgentSchedule,
   describeSqlServerAgentStepAction,
   formatSqlServerAgentDuration,
+  filterSqlServerAgentJobs,
+  sortSqlServerAgentJobs,
   sqlServerAgentTreeAvailable,
   type SqlServerAgentInfo,
   type SqlServerAgentJob,
@@ -147,4 +149,34 @@ it.each(localeNames)("registers the messages in %s", async (name) => {
   const locale = (await import(`../../../i18n/locales/${name}.ts`)).default as { sqlServerAgent: Record<string, unknown> };
   expect(Object.keys(locale.sqlServerAgent)).toEqual(Object.keys(sqlServerAgentEn));
   if (name !== "en") expect(locale.sqlServerAgent.unsupported).not.toBe(sqlServerAgentEn.unsupported);
+});
+
+describe("job activity", () => {
+  const jobs = [
+    job({ job_id: "1", name: "b10", last_run_status: "failed", last_run_at: "2026-12-20 01:00:00" }),
+    job({ job_id: "2", name: "b9", enabled: false, running: true, last_run_status: "succeeded", last_run_at: "2026-12-21 01:00:00" }),
+    job({ job_id: "3", name: "a", last_run_status: null, last_run_at: null }),
+  ];
+  const names = (list: SqlServerAgentJob[]) => list.map((item) => item.name);
+
+  it("sorts names naturally and keeps jobs without a value at the end", () => {
+    expect(names(sortSqlServerAgentJobs(jobs, { key: "name", descending: false }, t, "en"))).toEqual(["a", "b9", "b10"]);
+    expect(names(sortSqlServerAgentJobs(jobs, { key: "lastRun", descending: false }, t, "en"))).toEqual(["b10", "b9", "a"]);
+    expect(names(sortSqlServerAgentJobs(jobs, { key: "lastRun", descending: true }, t, "en"))).toEqual(["b9", "b10", "a"]);
+    expect(names(sortSqlServerAgentJobs(jobs, { key: "running", descending: false }, t, "en"))).toEqual(["b9", "a", "b10"]);
+  });
+
+  it("filters by state and last outcome", () => {
+    expect(names(filterSqlServerAgentJobs(jobs, { enabled: "disabled", result: "all" }))).toEqual(["b9"]);
+    expect(names(filterSqlServerAgentJobs(jobs, { enabled: "enabled", result: "failed" }))).toEqual(["b10"]);
+    expect(names(filterSqlServerAgentJobs(jobs, { enabled: "all", result: "never" }))).toEqual(["a"]);
+  });
+
+  it("has its own node after the jobs, which opens on click", () => {
+    const root = buildSqlServerAgentRootNode("c", info);
+    expect(root.children!.map((node) => node.type)).toEqual(["sqlserver-agent-jobs", "sqlserver-agent-activity"]);
+    expect(sidebarTreeDisplayLabel(root.children![1]!, translator("zh-CN"))).toBe("作业活动监视器");
+    expect(canTreeNodeExpand("sqlserver-agent-activity")).toBe(false);
+    expect(treeNodeRowAction("sqlserver-agent-activity", false)).toBe("toggle");
+  });
 });

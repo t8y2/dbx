@@ -1,5 +1,5 @@
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
-import type { SqlServerAgentInfo, SqlServerAgentJobDetail, SqlServerAgentJobList } from "@/lib/sqlserver/sqlServerAgentJobs";
+import type { SqlServerAgentHistoryPage, SqlServerAgentHistoryQuery, SqlServerAgentInfo, SqlServerAgentJobDetail, SqlServerAgentJobList, SqlServerAgentRunQuery, SqlServerAgentRunSteps } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -2049,6 +2049,14 @@ export async function listSqlServerAgentJobs(connectionId: string): Promise<SqlS
 
 export async function getSqlServerAgentJob(connectionId: string, jobId: string, historyLimit?: number): Promise<SqlServerAgentJobDetail> {
   return invoke("get_sqlserver_agent_job", { connectionId, jobId, historyLimit });
+}
+
+export async function listSqlServerAgentHistory(connectionId: string, query: SqlServerAgentHistoryQuery): Promise<SqlServerAgentHistoryPage> {
+  return invoke("list_sqlserver_agent_history", { connectionId, query });
+}
+
+export async function getSqlServerAgentRunSteps(connectionId: string, query: SqlServerAgentRunQuery): Promise<SqlServerAgentRunSteps> {
+  return invoke("get_sqlserver_agent_run_steps", { connectionId, query });
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

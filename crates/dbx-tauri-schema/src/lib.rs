@@ -25,6 +25,8 @@ define_registry![
     get_sqlserver_agent_info,
     list_sqlserver_agent_jobs,
     get_sqlserver_agent_job,
+    list_sqlserver_agent_history,
+    get_sqlserver_agent_run_steps,
     list_tables,
     list_table_children,
     get_table_comment,

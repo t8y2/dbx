@@ -31,6 +31,7 @@ import {
   Check,
   UsersRound,
   CalendarClock,
+  Activity,
   Gauge,
   ShieldCheck,
   Archive,
@@ -299,6 +300,8 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
     case "sqlserver-agent-job":
       return { icon: CalendarClock, colorClass: sqlServerAgentJobIconColor(node) };
+    case "sqlserver-agent-activity":
+      return { icon: Activity, colorClass: "text-sky-500" };
     case "linked-server-root":
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":

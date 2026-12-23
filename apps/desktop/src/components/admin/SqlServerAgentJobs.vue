@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Info, Loader2, Plus, RefreshCcw, Search } from "@lucide/vue";
+import { Activity, AlertTriangle, ArrowLeft, CalendarClock, ChevronDown, ChevronRight, History, Info, Loader2, Plus, RefreshCcw, Search } from "@lucide/vue";
+import SqlServerAgentActivity from "@/components/sqlserver/SqlServerAgentActivity.vue";
+import SqlServerAgentHistory from "@/components/sqlserver/SqlServerAgentHistory.vue";
+import SqlServerAgentRunDetails from "@/components/sqlserver/SqlServerAgentRunDetails.vue";
+import SqlServerAgentStatusBadge from "@/components/sqlserver/SqlServerAgentStatusBadge.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -16,6 +20,8 @@ import {
   type SqlServerAgentInfo,
   type SqlServerAgentJob,
   type SqlServerAgentJobDetail,
+  type SqlServerAgentListView,
+  type SqlServerAgentPageTarget,
   type SqlServerAgentRunStatus,
 } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
@@ -24,15 +30,19 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 
 const SqlServerAgentJobCreateDialog = defineAsyncComponent(() => import("@/components/sqlserver/SqlServerAgentJobCreateDialog.vue"));
-const props = defineProps<{ connection: ConnectionConfig; initialSelection?: { jobId: string } }>();
+const props = defineProps<{ connection: ConnectionConfig; target?: SqlServerAgentPageTarget & { id: string } }>();
 const { t, locale } = useI18n();
 const connectionStore = useConnectionStore();
 const detailTabs = ["general", "steps", "schedules", "history"] as const;
-const { initialState, track } = useTabUiState<{ jobId?: string; search?: string; detailTab?: string }>({});
+const { initialState, track } = useTabUiState<{ jobId?: string; listView?: SqlServerAgentListView; search?: string; detailTab?: string; targetId?: string }>({});
 
 const info = ref<SqlServerAgentInfo>();
 const jobs = ref<SqlServerAgentJob[]>([]);
-const selectedJobId = ref(initialState.jobId ?? props.initialSelection?.jobId);
+const selectedJobId = ref(initialState.jobId);
+/** Shown while no job is selected. */
+const listView = ref<SqlServerAgentListView>(initialState.listView ?? "activity");
+const historyOpened = ref(false);
+const historyView = ref<InstanceType<typeof SqlServerAgentHistory>>();
 const search = ref(initialState.search ?? "");
 const detailTab = ref(initialState.detailTab ?? "general");
 const detail = ref<SqlServerAgentJobDetail>();
@@ -45,12 +55,26 @@ const listError = ref("");
 const detailError = ref("");
 let listRequest = 0;
 let detailRequest = 0;
-track(() => ({ jobId: selectedJobId.value, search: search.value, detailTab: detailTab.value }));
+track(() => ({ jobId: selectedJobId.value, listView: listView.value, search: search.value, detailTab: detailTab.value, targetId: props.target?.id }));
+// The page may have been closed when it was asked to show something else, so the restored state can be older.
+if (props.target && props.target.id !== initialState.targetId) applyTarget(props.target);
+watch(
+  () => !selectedJobId.value && listView.value === "history",
+  (shown) => {
+    // Kept afterwards, so that returning from a job does not lose the loaded pages.
+    if (shown) historyOpened.value = true;
+  },
+  { immediate: true },
+);
 
 const filteredJobs = computed(() => {
   const query = search.value.trim().toLowerCase();
   return query ? jobs.value.filter((job) => [job.name, job.category, job.owner].some((value) => value?.toLowerCase().includes(query))) : jobs.value;
 });
+const listViews = computed(() => [
+  { id: "activity" as const, label: t("sqlServerAgent.activity.title"), icon: Activity },
+  { id: "history" as const, label: t("sqlServerAgent.allHistory.title"), icon: History },
+]);
 const canLoadMoreHistory = computed(() => !!detail.value?.history_truncated && detail.value.history_row_limit < SQLSERVER_AGENT_MAX_HISTORY_ROWS);
 const generalFields = computed(() => {
   const job = detail.value?.job;
@@ -70,26 +94,6 @@ const generalFields = computed(() => {
 function errorText(error: unknown): string {
   const message = translateBackendError(t, error);
   return message.includes("no longer exists or is not visible") ? t("sqlServerAgent.jobMissing") : message;
-}
-
-function statusText(status: SqlServerAgentRunStatus | null): string {
-  return status ? t(`sqlServerAgent.runStatus.${status}`) : t("sqlServerAgent.neverRun");
-}
-
-function statusClass(status: SqlServerAgentRunStatus | null): string {
-  switch (status) {
-    case "succeeded":
-      return "border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
-    case "failed":
-      return "border-destructive/35 bg-destructive/10 text-destructive";
-    case "in_progress":
-      return "border-blue-500/35 bg-blue-500/10 text-blue-700 dark:text-blue-300";
-    case "retry":
-    case "canceled":
-      return "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300";
-    default:
-      return "text-muted-foreground";
-  }
 }
 
 function jobStatus(job: SqlServerAgentJob): SqlServerAgentRunStatus | null {
@@ -132,7 +136,6 @@ async function loadJobs() {
     if (request !== listRequest) return;
     info.value = result.info;
     jobs.value = result.jobs;
-    selectedJobId.value ??= result.jobs[0]?.job_id;
     await loadDetail(detail.value?.history_row_limit);
   } catch (error) {
     if (request === listRequest) listError.value = errorText(error);
@@ -147,6 +150,23 @@ function selectJob(jobId: string) {
   void loadDetail();
 }
 
+function showList(view: SqlServerAgentListView) {
+  listView.value = view;
+  selectedJobId.value = undefined;
+  void loadDetail();
+}
+
+function applyTarget(target: SqlServerAgentPageTarget) {
+  selectedJobId.value = target.jobId;
+  if (!target.jobId) listView.value = target.view ?? "activity";
+  else if (target.view === "history") detailTab.value = "history";
+}
+
+function refresh() {
+  void loadJobs();
+  if (!selectedJobId.value && listView.value === "history") void historyView.value?.reload();
+}
+
 function toggleRun(instanceId: number) {
   const next = new Set(expandedRuns.value);
   if (!next.delete(instanceId)) next.add(instanceId);
@@ -158,9 +178,11 @@ function loadMoreHistory() {
 }
 
 watch(
-  () => props.initialSelection,
-  (selection) => {
-    if (selection) selectJob(selection.jobId);
+  () => props.target,
+  (target) => {
+    if (!target) return;
+    applyTarget(target);
+    if (detail.value?.job.job_id !== target.jobId) void loadDetail();
   },
 );
 watch(
@@ -180,7 +202,7 @@ onScopeDispose(() => {
       <CalendarClock class="h-4 w-4 shrink-0 text-primary" />
       <div class="min-w-0 truncate text-sm font-semibold">{{ t("sqlServerAgent.pageTitle") }}</div>
       <div class="ml-auto flex shrink-0 items-center gap-1.5">
-        <Button size="sm" variant="outline" class="h-7 gap-1.5 px-2 text-xs" :disabled="loadingJobs" @click="loadJobs">
+        <Button size="sm" variant="outline" class="h-7 gap-1.5 px-2 text-xs" :disabled="loadingJobs" @click="refresh">
           <Loader2 v-if="loadingJobs" class="h-3.5 w-3.5 animate-spin" />
           <RefreshCcw v-else class="h-3.5 w-3.5" />
           {{ t("contextMenu.refreshChildren") }}
@@ -210,6 +232,21 @@ onScopeDispose(() => {
 
       <div class="grid min-h-0 flex-1 grid-cols-[280px_minmax(0,1fr)]">
         <aside class="flex min-h-0 flex-col border-r bg-muted/10">
+          <nav class="shrink-0 border-b py-1">
+            <button
+              v-for="view in listViews"
+              :key="view.id"
+              type="button"
+              :data-agent-view="view.id"
+              class="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-accent"
+              :class="{ 'bg-primary/10 text-primary': !selectedJobId && listView === view.id }"
+              :aria-current="!selectedJobId && listView === view.id"
+              @click="showList(view.id)"
+            >
+              <component :is="view.icon" class="h-3.5 w-3.5 shrink-0" />
+              <span class="truncate">{{ view.label }}</span>
+            </button>
+          </nav>
           <div class="flex h-12 shrink-0 items-center border-b px-2">
             <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-2">
               <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -221,7 +258,7 @@ onScopeDispose(() => {
               <span class="block truncate font-medium" :class="{ 'text-muted-foreground': !job.enabled }" :title="job.name">{{ job.name }}</span>
               <span class="mt-1.5 flex items-center gap-1.5">
                 <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="job.enabled ? 'border-emerald-500/35 text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'">{{ t(job.enabled ? "sqlServerAgent.enabled" : "sqlServerAgent.disabled") }}</Badge>
-                <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="statusClass(jobStatus(job))">{{ statusText(jobStatus(job)) }}</Badge>
+                <SqlServerAgentStatusBadge :status="jobStatus(job)" />
                 <span class="min-w-0 truncate text-[11px] text-muted-foreground">{{ job.last_run_at }}</span>
               </span>
             </button>
@@ -229,16 +266,29 @@ onScopeDispose(() => {
           </div>
         </aside>
 
-        <main class="flex min-h-0 min-w-0 flex-col">
+        <main v-if="!selectedJobId || historyOpened" v-show="!selectedJobId" class="flex min-h-0 min-w-0 flex-col">
+          <SqlServerAgentActivity v-if="listView === 'activity'" :jobs="filteredJobs" :loading="loadingJobs" :empty-text="t(jobs.length ? 'sqlServerAgent.noMatches' : 'sqlServerAgent.emptyJobs')" @open="selectJob" />
+          <SqlServerAgentHistory v-if="info && historyOpened" v-show="listView === 'history'" ref="historyView" :connection-id="connection.id" :jobs="jobs" @open="selectJob" />
+        </main>
+        <main v-if="selectedJobId" class="flex min-h-0 min-w-0 flex-col">
           <div v-if="detailError" role="alert" class="m-3 select-text break-words rounded border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive">{{ detailError }}</div>
           <div v-if="!detail && !detailError" class="flex flex-1 items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
             <Loader2 v-if="loadingDetail || loadingJobs" class="h-4 w-4 animate-spin" />
-            <template v-else>{{ t("sqlServerAgent.selectJob") }}</template>
           </div>
           <template v-if="detail">
             <div class="flex shrink-0 items-center gap-2 px-4 pt-3">
+              <Button
+                size="sm"
+                variant="ghost"
+                class="h-7 w-7 shrink-0 p-0"
+                :aria-label="t(`sqlServerAgent.${listView === 'history' ? 'allHistory' : 'activity'}.title`)"
+                :title="t(`sqlServerAgent.${listView === 'history' ? 'allHistory' : 'activity'}.title`)"
+                data-agent-back
+                @click="showList(listView)"
+                ><ArrowLeft class="h-3.5 w-3.5"
+              /></Button>
               <h2 class="min-w-0 truncate text-sm font-semibold" :title="detail.job.name">{{ detail.job.name }}</h2>
-              <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="statusClass(jobStatus(detail.job))">{{ statusText(jobStatus(detail.job)) }}</Badge>
+              <SqlServerAgentStatusBadge :status="jobStatus(detail.job)" />
               <Loader2 v-if="loadingDetail" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
               <span class="ml-auto shrink-0 text-[11px] text-muted-foreground">{{ t("sqlServerAgent.serverTime") }}</span>
             </div>
@@ -262,7 +312,7 @@ onScopeDispose(() => {
                   <div class="flex flex-wrap items-center gap-2 border-b px-3 py-2">
                     <span class="font-medium">{{ step.step_id }}. {{ step.name }}</span>
                     <Badge v-if="step.step_id === detail.job.start_step_id" variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{ t("sqlServerAgent.startStep") }}</Badge>
-                    <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal" :class="statusClass(step.last_run_status)">{{ statusText(step.last_run_status) }}</Badge>
+                    <SqlServerAgentStatusBadge :status="step.last_run_status" />
                     <span v-if="step.last_run_at" class="text-muted-foreground">{{ step.last_run_at }} · {{ formatSqlServerAgentDuration(step.last_run_duration_seconds) }}</span>
                   </div>
                   <dl class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-6 gap-y-1.5 px-3 py-2">
@@ -314,23 +364,12 @@ onScopeDispose(() => {
                   <button type="button" class="flex w-full items-center gap-2 px-2 py-2 text-left hover:bg-accent" :aria-expanded="expandedRuns.has(run.instance_id)" @click="toggleRun(run.instance_id)">
                     <ChevronDown v-if="expandedRuns.has(run.instance_id)" class="h-3.5 w-3.5 shrink-0" />
                     <ChevronRight v-else class="h-3.5 w-3.5 shrink-0" />
-                    <Badge variant="outline" class="h-5 shrink-0 px-1.5 text-[10px] font-normal" :class="statusClass(run.status)">{{ statusText(run.status) }}</Badge>
+                    <SqlServerAgentStatusBadge :status="run.status" />
                     <span class="shrink-0 tabular-nums">{{ run.started_at ?? "—" }}</span>
                     <span class="shrink-0 tabular-nums text-muted-foreground">{{ formatSqlServerAgentDuration(run.duration_seconds) }}</span>
                     <span class="min-w-0 truncate text-muted-foreground">{{ run.message }}</span>
                   </button>
-                  <div v-if="expandedRuns.has(run.instance_id)" class="space-y-3 border-t px-3 py-3">
-                    <p v-if="run.message" class="select-text whitespace-pre-wrap break-words">{{ run.message }}</p>
-                    <div v-for="step in run.steps" :key="step.instance_id" data-agent-step-run class="border-l-2 pl-3">
-                      <div class="flex flex-wrap items-center gap-2">
-                        <span class="font-medium">{{ step.step_id }}. {{ step.step_name }}</span>
-                        <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal" :class="statusClass(step.status)">{{ statusText(step.status) }}</Badge>
-                        <span class="tabular-nums text-muted-foreground">{{ step.started_at ?? "—" }} · {{ formatSqlServerAgentDuration(step.duration_seconds) }}</span>
-                        <span v-if="step.retries_attempted > 0" class="text-muted-foreground">{{ t("sqlServerAgent.fields.retries") }}: {{ step.retries_attempted }}</span>
-                      </div>
-                      <p v-if="step.message" class="mt-1 select-text whitespace-pre-wrap break-words text-muted-foreground">{{ step.message }}</p>
-                    </div>
-                  </div>
+                  <SqlServerAgentRunDetails v-if="expandedRuns.has(run.instance_id)" :message="run.message" :steps="run.steps" />
                 </div>
                 <div v-if="detail.history_truncated" class="flex items-center gap-3 py-2 text-xs text-muted-foreground">
                   <span>{{ t("sqlServerAgent.historyLimited", { count: detail.history_row_limit }) }}</span>

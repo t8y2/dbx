@@ -78,6 +78,7 @@ import {
   Activity,
   Gauge,
   CalendarClock,
+  History,
   HardDriveDownload,
   FilePlus,
   SquarePen,
@@ -318,7 +319,7 @@ import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/s
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
-import { canCreateSqlServerAgentJob } from "@/lib/sqlserver/sqlServerAgentJobs";
+import { canCreateSqlServerAgentJob, sqlServerAgentTargetForNode } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { flattenTree } from "@/composables/useFlatTree";
 import {
   createDatabaseCollationOptionsForCharset,
@@ -1405,10 +1406,10 @@ async function toggle(requestId = beginNavigationRequest()) {
       await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
     } else if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs") {
       await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
-    } else if (node.type === "sqlserver-agent-job" && node.connectionId) {
+    } else if ((node.type === "sqlserver-agent-job" || node.type === "sqlserver-agent-activity") && node.connectionId) {
       await connectionStore.ensureConnected(node.connectionId);
       if (!isCurrentNavigationRequest(requestId)) return;
-      queryStore.openSqlServerAgentJobs(node.connectionId, node.sqlServerAgent?.jobId);
+      queryStore.openSqlServerAgentJobs(node.connectionId, sqlServerAgentTargetForNode(node));
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await connectionStore.loadSqlServerLinkedServers(node.connectionId, treeLoadSearchOptions);
     } else if (node.type === "linked-server" && node.connectionId) {
@@ -2549,13 +2550,13 @@ async function openDamengJobAdmin() {
   }
 }
 
-async function openSqlServerAgentJobs() {
+async function openSqlServerAgentJobs(view?: "history") {
   const node = activeNode.value;
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
     connectionStore.activeConnectionId = node.connectionId;
-    queryStore.openSqlServerAgentJobs(node.connectionId, node.sqlServerAgent?.jobId);
+    queryStore.openSqlServerAgentJobs(node.connectionId, sqlServerAgentTargetForNode(node, view));
   } catch (error) {
     toastConnectFailed(node.connectionId, error);
   }
@@ -8882,11 +8883,17 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: t("contextMenu.openDamengJobAdmin"), action: openDamengJobAdmin, icon: CalendarClock });
     return true;
   }
+  if (node.type === "sqlserver-agent-activity") {
+    items.push({ label: t("sqlServerAgent.activity.title"), action: () => openSqlServerAgentJobs(), icon: Activity });
+    return true;
+  }
   if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs" || node.type === "sqlserver-agent-job") {
     const disabled = !canCreateSqlServerAgentJob(node);
     if (node.type === "sqlserver-agent-jobs") items.push({ label: t("sqlServerAgent.create.menu"), action: createSqlServerAgentJob, icon: Plus, disabled });
     if (node.type === "sqlserver-agent") items.push({ label: t("sqlServerAgent.create.new"), icon: Plus, children: [{ label: t("sqlServerAgent.create.job"), action: createSqlServerAgentJob, icon: CalendarClock, disabled }] });
-    items.push({ label: t("sqlServerAgent.open"), action: openSqlServerAgentJobs, icon: CalendarClock });
+    if (node.type === "sqlserver-agent-job") items.push({ label: t("sqlServerAgent.open"), action: () => openSqlServerAgentJobs(), icon: CalendarClock });
+    else items.push({ label: t("sqlServerAgent.activity.title"), action: () => openSqlServerAgentJobs(), icon: Activity });
+    if (node.type !== "sqlserver-agent") items.push({ label: t("sqlServerAgent.allHistory.menu"), action: () => openSqlServerAgentJobs("history"), icon: History });
     if (node.type === "sqlserver-agent-job") items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     else items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;

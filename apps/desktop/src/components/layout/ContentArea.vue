@@ -4499,7 +4499,7 @@ defineExpose({
       <DamengJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
     </template>
     <template v-else-if="activeTab.mode === 'sqlserver-agent-jobs' && activeConnection">
-      <SqlServerAgentJobs :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.sqlServerAgentJob" />
+      <SqlServerAgentJobs :key="activeTab.id" :connection="activeConnection" :target="activeTab.sqlServerAgentTarget" />
     </template>
     <template v-else-if="activeTab.mode === 'database-jobs' && activeConnection">
       <DatabaseJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />

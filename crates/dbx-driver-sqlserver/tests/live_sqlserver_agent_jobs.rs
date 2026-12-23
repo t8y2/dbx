@@ -2,7 +2,10 @@
 //! disabled job, history rows and a login, and removes them again; it does nothing unless
 //! DBX_LIVE_SQLSERVER_ALLOW_TEMP_DATA=1 is set. Use a sysadmin login on a test server for it.
 use dbx_driver_sqlserver as native;
-use native::{SqlServerAgentAccess, SqlServerAgentRunStatus, SqlServerClient};
+use native::{
+    SqlServerAgentAccess, SqlServerAgentHistoryQuery, SqlServerAgentHistoryRun, SqlServerAgentJobDetail,
+    SqlServerAgentRunQuery, SqlServerAgentRunStatus, SqlServerClient,
+};
 use std::time::Duration;
 
 struct Server {
@@ -56,7 +59,77 @@ async fn live_sqlserver_reads_agent_jobs() -> Result<(), String> {
             detail.history_truncated
         );
     }
+    let mut query = SqlServerAgentHistoryQuery { page_size: Some(20), ..Default::default() };
+    for _ in 0..3 {
+        let page = native::list_sqlserver_agent_history(&mut client, &query).await?;
+        println!(
+            "history page: {} runs, next: {:?}, limited: {}",
+            page.runs.len(),
+            page.next_before,
+            page.depth_limited
+        );
+        if let Some(run) = page.runs.first() {
+            println!("newest run: {} steps", run_steps(&mut client, run).await?.steps.len());
+        }
+        query.before = page.next_before.and_then(|next| i32::try_from(next).ok());
+        if query.before.is_none() {
+            break;
+        }
+    }
     assert_rowcount_is_reset(&mut client).await
+}
+
+async fn history_ids(
+    client: &mut SqlServerClient,
+    query: SqlServerAgentHistoryQuery,
+) -> Result<(Vec<i64>, Option<i64>), String> {
+    let page = native::list_sqlserver_agent_history(client, &query).await?;
+    assert!(!page.depth_limited);
+    Ok((page.runs.iter().map(|run| run.instance_id).collect(), page.next_before))
+}
+
+async fn run_steps(
+    client: &mut SqlServerClient,
+    run: &SqlServerAgentHistoryRun,
+) -> Result<native::SqlServerAgentRunSteps, String> {
+    let query = SqlServerAgentRunQuery {
+        job_id: run.job_id.clone(),
+        instance_id: i32::try_from(run.instance_id).map_err(|e| e.to_string())?,
+        started_at: run.started_at.clone(),
+        duration_seconds: run.duration_seconds,
+    };
+    native::get_sqlserver_agent_run_steps(client, &query).await
+}
+
+/// Pages, filters and steps must be the same for a login with table access and one with a role.
+async fn check_history(client: &mut SqlServerClient, detail: &SqlServerAgentJobDetail) -> Result<(), String> {
+    let (newest, oldest) = (&detail.runs[0], &detail.runs[1]);
+    let job = SqlServerAgentHistoryQuery { job_id: Some(detail.job.job_id.clone()), ..Default::default() };
+    let first = SqlServerAgentHistoryQuery { page_size: Some(1), ..job.clone() };
+    assert_eq!(history_ids(client, first.clone()).await?, (vec![newest.instance_id], Some(newest.instance_id)));
+    let before = i32::try_from(newest.instance_id).ok();
+    let second = SqlServerAgentHistoryQuery { before, ..first };
+    assert_eq!(history_ids(client, second).await?, (vec![oldest.instance_id], None));
+    let failed = SqlServerAgentHistoryQuery { status: Some(SqlServerAgentRunStatus::Failed), ..job.clone() };
+    assert_eq!(history_ids(client, failed).await?.0, [newest.instance_id]);
+    let day = |date: &str| Some(date.to_string());
+    let until = SqlServerAgentHistoryQuery { to_date: day("2026-12-01"), ..job.clone() };
+    assert_eq!(history_ids(client, until).await?.0, [oldest.instance_id]);
+    let since = SqlServerAgentHistoryQuery { from_date: day("2026-12-02"), ..job.clone() };
+    assert_eq!(history_ids(client, since).await?.0, [newest.instance_id]);
+
+    let page = native::list_sqlserver_agent_history(client, &job).await?;
+    for (listed, run) in page.runs.iter().zip(&detail.runs) {
+        assert_eq!((&listed.job_name, listed.status, &listed.message), (&detail.job.name, run.status, &run.message));
+        let result = run_steps(client, listed).await?;
+        assert!(!result.truncated);
+        assert_eq!(result.steps, run.steps);
+    }
+    // All jobs, without any filter.
+    let all = native::list_sqlserver_agent_history(client, &SqlServerAgentHistoryQuery::default()).await?;
+    assert!(all.runs.iter().any(|run| run.instance_id == newest.instance_id));
+    assert!(all.runs.windows(2).all(|pair| pair[0].instance_id > pair[1].instance_id));
+    Ok(())
 }
 
 async fn run_sql(client: &mut SqlServerClient, sql: &str) -> Result<(), String> {
@@ -155,6 +228,7 @@ async fn check_temporary_job(name: String, password: String) -> Result<(), Strin
         let limited = native::get_sqlserver_agent_job(client, &detail.job.job_id, Some(3)).await?;
         assert!(limited.history_truncated);
         assert_eq!(limited.runs, detail.runs[..1]);
+        check_history(client, &detail).await?;
         assert_rowcount_is_reset(client).await?;
     }
     Ok(())

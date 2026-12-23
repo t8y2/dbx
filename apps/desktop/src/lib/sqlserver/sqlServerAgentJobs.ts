@@ -100,6 +100,55 @@ export interface SqlServerAgentJobDetail {
   history_truncated: boolean;
 }
 
+export interface SqlServerAgentHistoryQuery {
+  job_id?: string;
+  status?: SqlServerAgentRunStatus;
+  /** First and last day on which the run started, `YYYY-MM-DD`. */
+  from_date?: string;
+  to_date?: string;
+  /** `next_before` of the previous page. */
+  before?: number;
+  page_size?: number;
+}
+
+export interface SqlServerAgentHistoryRun {
+  instance_id: number;
+  job_id: string;
+  job_name: string;
+  status: SqlServerAgentRunStatus;
+  started_at: string | null;
+  duration_seconds: number | null;
+  message: string | null;
+}
+
+export interface SqlServerAgentHistoryPage {
+  info: SqlServerAgentInfo;
+  runs: SqlServerAgentHistoryRun[];
+  next_before: number | null;
+  /** Older matching runs may exist, but this login cannot page to them. */
+  depth_limited: boolean;
+}
+
+export interface SqlServerAgentRunQuery {
+  job_id: string;
+  instance_id: number;
+  started_at?: string;
+  duration_seconds?: number;
+}
+
+export interface SqlServerAgentRunSteps {
+  steps: SqlServerAgentStepRun[];
+  truncated: boolean;
+}
+
+/** What the Agent page shows: one job, or one of the views over all jobs. */
+export type SqlServerAgentListView = "activity" | "history";
+export interface SqlServerAgentPageTarget {
+  jobId?: string;
+  /** Without a job: the view over all jobs. With a job, `history` opens its history tab. */
+  view?: SqlServerAgentListView;
+}
+
 export const SQLSERVER_AGENT_HISTORY_ROWS = 500;
 export const SQLSERVER_AGENT_MAX_HISTORY_ROWS = 5000;
 
@@ -141,6 +190,14 @@ export function buildSqlServerAgentRootNode(connectionId: string, info: SqlServe
         sqlServerAgent: { accessDenied: info.access === "none" },
         children: folder?.children ?? [],
       },
+      {
+        id: `${sqlServerAgentRootId(connectionId)}:activity`,
+        label: "sqlServerAgent.activity.title",
+        type: "sqlserver-agent-activity",
+        connectionId,
+        database: "",
+        isExpanded: false,
+      },
     ],
   };
 }
@@ -163,6 +220,10 @@ export function canCreateSqlServerAgentJob(node: Pick<TreeNode, "type" | "sqlSer
   return folder?.type === "sqlserver-agent-jobs" && !folder.sqlServerAgent?.accessDenied;
 }
 
+export function sqlServerAgentTargetForNode(node: Pick<TreeNode, "type" | "sqlServerAgent">, view: SqlServerAgentListView = "activity"): SqlServerAgentPageTarget {
+  return node.type === "sqlserver-agent-job" ? { jobId: node.sqlServerAgent?.jobId, view } : { view };
+}
+
 /** Muted text behind the sidebar label. */
 export function sqlServerAgentNodeStatus(node: Pick<TreeNode, "type" | "sqlServerAgent">, t: Translate): string | undefined {
   const state = node.sqlServerAgent;
@@ -180,6 +241,44 @@ export function sqlServerAgentJobIconColor(node: Pick<TreeNode, "sqlServerAgent"
   if (state?.running) return "text-blue-500";
   if (state?.lastRunStatus === "failed") return "text-red-500";
   return state?.lastRunStatus === "succeeded" ? "text-emerald-500" : "text-orange-400";
+}
+
+export type SqlServerAgentJobSortKey = "name" | "enabled" | "running" | "lastResult" | "lastRun" | "nextRun" | "category";
+export interface SqlServerAgentJobSort {
+  key: SqlServerAgentJobSortKey;
+  descending: boolean;
+}
+
+const JOB_SORT_VALUES: Record<SqlServerAgentJobSortKey, (job: SqlServerAgentJob, t: Translate) => string | number | null> = {
+  name: (job) => job.name,
+  enabled: (job) => (job.enabled ? 0 : 1),
+  running: (job) => (job.running ? 0 : 1),
+  lastResult: (job, t) => job.last_run_status && t(`sqlServerAgent.runStatus.${job.last_run_status}`),
+  lastRun: (job) => job.last_run_at,
+  nextRun: (job) => job.next_run_at,
+  category: (job) => job.category,
+};
+
+/** Jobs without a value stay at the end in both directions; equal jobs are sorted by name. */
+export function sortSqlServerAgentJobs(jobs: readonly SqlServerAgentJob[], sort: SqlServerAgentJobSort, t: Translate, locale: string): SqlServerAgentJob[] {
+  const collator = new Intl.Collator(locale, { numeric: true, sensitivity: "base" });
+  const value = JOB_SORT_VALUES[sort.key];
+  return [...jobs].sort((left, right) => {
+    const [a, b] = [value(left, t), value(right, t)];
+    let order = 0;
+    if (a == null || b == null) order = Number(a == null) - Number(b == null);
+    else {
+      order = typeof a === "number" && typeof b === "number" ? a - b : collator.compare(String(a), String(b));
+      if (sort.descending) order = -order;
+    }
+    return order || collator.compare(left.name, right.name);
+  });
+}
+
+export type SqlServerAgentResultFilter = "all" | "never" | SqlServerAgentRunStatus;
+
+export function filterSqlServerAgentJobs(jobs: readonly SqlServerAgentJob[], filter: { enabled: "all" | "enabled" | "disabled"; result: SqlServerAgentResultFilter }): SqlServerAgentJob[] {
+  return jobs.filter((job) => (filter.enabled === "all" || job.enabled === (filter.enabled === "enabled")) && (filter.result === "all" || (job.last_run_status ?? "never") === filter.result));
 }
 
 /** `H:MM:SS`, with as many hour digits as needed. */

@@ -2340,6 +2340,7 @@ export type TreeNodeType =
   | "sqlserver-agent"
   | "sqlserver-agent-jobs"
   | "sqlserver-agent-job"
+  | "sqlserver-agent-activity"
   | "schema"
   | "table"
   | "view"
@@ -3041,8 +3042,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   };
   /** Ephemeral navigation intent; it is consumed by HBaseBrowser and is not persisted. */
   hbaseCreateTableOnOpen?: boolean;
-  /** Job shown by the SQL Server Agent page; replaced on every navigation, even to the same job. */
-  sqlServerAgentJob?: { jobId: string };
+  /** What the SQL Server Agent page was last asked to show; `id` is new for every navigation. */
+  sqlServerAgentTarget?: import("@/lib/sqlserver/sqlServerAgentJobs").SqlServerAgentPageTarget & { id: string };
   /** Connection-level native Job selection; bodies and backend context IDs are not persisted. */
   nativeJobAdmin?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string } | { kind: "dameng-native"; jobId: string; name: string };
   mqTenant?: string;

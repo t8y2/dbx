@@ -8,10 +8,12 @@
 use crate::SqlServerClient;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tiberius::{ColumnData, FromSql, Row};
+use tiberius::{ColumnData, FromSql, Row, ToSql};
 
 pub const SQLSERVER_AGENT_DEFAULT_HISTORY_ROWS: usize = 500;
 pub const SQLSERVER_AGENT_MAX_HISTORY_ROWS: usize = 5000;
+pub const SQLSERVER_AGENT_DEFAULT_HISTORY_PAGE: usize = 100;
+pub const SQLSERVER_AGENT_MAX_HISTORY_PAGE: usize = 500;
 
 /// Sent before every msdb read: a history purge holds locks on `sysjobhistory` for a long time, and
 /// this connection is shared with the rest of the sidebar metadata.
@@ -226,6 +228,58 @@ pub struct SqlServerAgentJobDetail {
     pub history_truncated: bool,
 }
 
+/// Selects one page of the runs of all jobs, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SqlServerAgentHistoryQuery {
+    pub job_id: Option<String>,
+    pub status: Option<SqlServerAgentRunStatus>,
+    /// First and last day on which the run started, `YYYY-MM-DD`.
+    pub from_date: Option<String>,
+    pub to_date: Option<String>,
+    /// `next_before` of the previous page.
+    pub before: Option<i32>,
+    pub page_size: Option<usize>,
+}
+
+/// The outcome of one run; `get_sqlserver_agent_run_steps` reads its steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlServerAgentHistoryRun {
+    pub instance_id: i64,
+    pub job_id: String,
+    pub job_name: String,
+    pub status: SqlServerAgentRunStatus,
+    pub started_at: Option<String>,
+    pub duration_seconds: Option<i64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlServerAgentHistoryPage {
+    pub info: SqlServerAgentInfo,
+    pub runs: Vec<SqlServerAgentHistoryRun>,
+    /// Pass as `before` to read the next page; None on the last one.
+    pub next_before: Option<i64>,
+    /// Older matching runs may exist, but `sp_help_jobhistory` cannot page to them.
+    pub depth_limited: bool,
+}
+
+/// `started_at` and `duration_seconds` of the run only narrow what `sp_help_jobhistory` returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlServerAgentRunQuery {
+    pub job_id: String,
+    pub instance_id: i32,
+    pub started_at: Option<String>,
+    pub duration_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlServerAgentRunSteps {
+    pub steps: Vec<SqlServerAgentStepRun>,
+    /// Some steps are missing because the row limit was reached.
+    pub truncated: bool,
+}
+
 /// Editions with an Agent service: 1 Desktop, 2 Standard/Web, 3 Enterprise/Developer,
 /// 8 Azure SQL Managed Instance and 9 Azure SQL Edge.
 pub fn sqlserver_agent_supported(engine_edition: Option<i32>, major_version: Option<u32>) -> bool {
@@ -260,6 +314,38 @@ fn run_status(value: Option<i64>) -> SqlServerAgentRunStatus {
         Some(4) => SqlServerAgentRunStatus::InProgress,
         _ => SqlServerAgentRunStatus::Unknown,
     }
+}
+
+/// `run_status` in msdb. An outcome that is not known cannot be searched for.
+fn run_status_code(status: SqlServerAgentRunStatus) -> Option<i32> {
+    match status {
+        SqlServerAgentRunStatus::Failed => Some(0),
+        SqlServerAgentRunStatus::Succeeded => Some(1),
+        SqlServerAgentRunStatus::Retry => Some(2),
+        SqlServerAgentRunStatus::Canceled => Some(3),
+        SqlServerAgentRunStatus::InProgress => Some(4),
+        SqlServerAgentRunStatus::Unknown => None,
+    }
+}
+
+/// `2026-12-22` -> `20261222`
+fn agent_date_value(date: chrono::NaiveDate) -> Option<i32> {
+    date.format("%Y%m%d").to_string().parse().ok()
+}
+
+fn parse_filter_date(value: Option<&str>) -> Result<Option<i32>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .ok()
+        .and_then(agent_date_value)
+        .map(Some)
+        .ok_or_else(|| "Invalid SQL Server Agent history date".to_string())
+}
+
+fn parse_job_id(value: &str) -> Result<tiberius::Uuid, String> {
+    tiberius::Uuid::parse_str(value.trim()).map_err(|_| "Invalid SQL Server Agent job id".to_string())
 }
 
 /// `20261222` -> `2026-12-22`. Agent stores 0 when there is no date.
@@ -503,6 +589,180 @@ fn group_job_runs(mut rows: Vec<SqlServerAgentStepRun>, job_running: bool) -> Ve
     runs
 }
 
+fn history_run_from_row(row: &AgentRow) -> Option<SqlServerAgentHistoryRun> {
+    Some(SqlServerAgentHistoryRun {
+        instance_id: row.int("instance_id")?,
+        job_id: row.text("job_id")?,
+        job_name: row.text("job_name").unwrap_or_default(),
+        status: run_status(row.int("run_status")),
+        started_at: row.agent_date_time("run_date", "run_time"),
+        duration_seconds: row.int("run_duration").and_then(agent_duration_seconds),
+        message: row.text("message"),
+    })
+}
+
+struct AgentStatement {
+    sql: String,
+    params: Vec<Box<dyn ToSql>>,
+    /// The statement returns at most this many rows.
+    max_rows: usize,
+}
+
+impl AgentStatement {
+    async fn rows(&self, client: &mut SqlServerClient) -> Result<Vec<AgentRow>, String> {
+        let params: Vec<&dyn ToSql> = self.params.iter().map(|param| param.as_ref()).collect();
+        agent_rows(client, &self.sql, &params).await
+    }
+}
+
+/// One row more than the page, which tells whether there is another page.
+fn history_page_statement(
+    access: SqlServerAgentAccess,
+    query: &SqlServerAgentHistoryQuery,
+    page_size: usize,
+) -> Result<AgentStatement, String> {
+    let status = match query.status {
+        Some(status) => {
+            Some(run_status_code(status).ok_or_else(|| "Unsupported SQL Server Agent history result".to_string())?)
+        }
+        None => None,
+    };
+    let job_id = query.job_id.as_deref().filter(|id| !id.trim().is_empty()).map(parse_job_id).transpose()?;
+    let from = parse_filter_date(query.from_date.as_deref())?;
+    let to = parse_filter_date(query.to_date.as_deref())?;
+    let procedure = access == SqlServerAgentAccess::Procedures;
+
+    let mut params: Vec<Box<dyn ToSql>> = Vec::new();
+    let mut filters = String::new();
+    let mut add = |table_filter: &str, argument: &str, value: Option<Box<dyn ToSql>>| {
+        if let Some(value) = value {
+            params.push(value);
+            let position = params.len();
+            filters.push_str(&if procedure {
+                format!(", {argument} = @P{position}")
+            } else {
+                format!(" AND {table_filter} @P{position}")
+            });
+        }
+    };
+    add("h.job_id =", "@job_id", job_id.map(|value| Box::new(value) as Box<dyn ToSql>));
+    add("h.run_status =", "@run_status", status.map(|value| Box::new(value) as Box<dyn ToSql>));
+    add("h.run_date >=", "@start_run_date", from.map(|value| Box::new(value) as Box<dyn ToSql>));
+    add("h.run_date <=", "@end_run_date", to.map(|value| Box::new(value) as Box<dyn ToSql>));
+
+    if procedure {
+        // The procedure has no argument for the position, so later pages read the newest rows again.
+        let max_rows = if query.before.is_some() { SQLSERVER_AGENT_MAX_HISTORY_ROWS } else { page_size } + 1;
+        return Ok(AgentStatement {
+            sql: format!(
+                "{LOCK_TIMEOUT_SQL}SET ROWCOUNT {max_rows}; EXEC msdb.dbo.sp_help_jobhistory \
+                 @mode = N'FULL', @oldest_first = 0, @step_id = 0{filters}; SET ROWCOUNT 0"
+            ),
+            params,
+            max_rows,
+        });
+    }
+    add("h.instance_id <", "", query.before.map(|value| Box::new(value) as Box<dyn ToSql>));
+    let max_rows = page_size + 1;
+    Ok(AgentStatement {
+        sql: format!(
+            "{LOCK_TIMEOUT_SQL}SELECT TOP ({max_rows}) h.instance_id, h.job_id, j.name AS job_name, h.run_status, \
+             h.run_date, h.run_time, h.run_duration, h.message \
+             FROM msdb.dbo.sysjobhistory h JOIN msdb.dbo.sysjobs j ON j.job_id = h.job_id \
+             WHERE h.step_id = 0{filters} ORDER BY h.instance_id DESC"
+        ),
+        params,
+        max_rows,
+    })
+}
+
+/// Cuts one page out of the rows and returns it with `next_before` and `depth_limited`.
+fn history_page(
+    mut runs: Vec<SqlServerAgentHistoryRun>,
+    before: Option<i32>,
+    page_size: usize,
+    max_rows: usize,
+) -> (Vec<SqlServerAgentHistoryRun>, Option<i64>, bool) {
+    let rows_limited = runs.len() >= max_rows;
+    runs.sort_by_key(|run| std::cmp::Reverse(run.instance_id));
+    if let Some(before) = before {
+        runs.retain(|run| run.instance_id < i64::from(before));
+    }
+    let more = runs.len() > page_size;
+    runs.truncate(page_size);
+    let next_before = if more { runs.last().map(|run| run.instance_id) } else { None };
+    (runs, next_before, rows_limited && !more)
+}
+
+fn run_steps_statement(
+    access: SqlServerAgentAccess,
+    job_id: tiberius::Uuid,
+    query: &SqlServerAgentRunQuery,
+) -> AgentStatement {
+    let max_rows = SQLSERVER_AGENT_MAX_HISTORY_ROWS + 1;
+    let mut params: Vec<Box<dyn ToSql>> = vec![Box::new(job_id)];
+    if access != SqlServerAgentAccess::Procedures {
+        params.push(Box::new(query.instance_id));
+        return AgentStatement {
+            sql: format!(
+                "{LOCK_TIMEOUT_SQL}SELECT TOP ({max_rows}) instance_id, step_id, step_name, run_status, run_date, \
+                 run_time, run_duration, retries_attempted, message \
+                 FROM msdb.dbo.sysjobhistory WHERE job_id = @P1 AND instance_id <= @P2 \
+                 AND instance_id > ISNULL((SELECT MAX(p.instance_id) FROM msdb.dbo.sysjobhistory p \
+                 WHERE p.job_id = @P1 AND p.step_id = 0 AND p.instance_id < @P2), 0) \
+                 ORDER BY instance_id DESC"
+            ),
+            params,
+            max_rows,
+        };
+    }
+    // Reads forward from the day of the run, so newer runs cannot push it out of the row limit.
+    // The day after the end leaves room for a clock change.
+    let start = query
+        .started_at
+        .as_deref()
+        .and_then(|value| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").ok());
+    let end = start.and_then(|start| {
+        let duration = chrono::Duration::try_seconds(query.duration_seconds?.max(0))?;
+        start.checked_add_signed(duration)?.date().succ_opt()
+    });
+    let mut dates = String::new();
+    for (argument, date) in [("@start_run_date", start.map(|start| start.date())), ("@end_run_date", end)] {
+        if let Some(value) = date.and_then(agent_date_value) {
+            params.push(Box::new(value));
+            dates.push_str(&format!(", {argument} = @P{}", params.len()));
+        }
+    }
+    AgentStatement {
+        sql: format!(
+            "{LOCK_TIMEOUT_SQL}SET ROWCOUNT {max_rows}; EXEC msdb.dbo.sp_help_jobhistory \
+             @job_id = @P1, @mode = N'FULL', @oldest_first = 1{dates}; SET ROWCOUNT 0"
+        ),
+        params,
+        max_rows,
+    }
+}
+
+/// None when the history no longer contains the run.
+fn run_steps(
+    rows: Vec<SqlServerAgentStepRun>,
+    instance_id: i32,
+    access: SqlServerAgentAccess,
+    max_rows: usize,
+) -> Option<SqlServerAgentRunSteps> {
+    let truncated = rows.len() >= max_rows;
+    let instance_id = i64::from(instance_id);
+    let found = rows.iter().any(|row| row.instance_id == instance_id && row.step_id == 0);
+    if !found {
+        return truncated.then(|| SqlServerAgentRunSteps { steps: Vec::new(), truncated });
+    }
+    let rows: Vec<_> = rows.into_iter().filter(|row| row.instance_id <= instance_id).collect();
+    // The procedure reads forward, so once it reached the outcome it has passed all steps.
+    let truncated = truncated && access != SqlServerAgentAccess::Procedures;
+    let run = group_job_runs(rows, false).into_iter().next()?;
+    Some(SqlServerAgentRunSteps { steps: run.steps, truncated })
+}
+
 fn history_row_limit(limit: Option<usize>) -> usize {
     limit.unwrap_or(SQLSERVER_AGENT_DEFAULT_HISTORY_ROWS).clamp(1, SQLSERVER_AGENT_MAX_HISTORY_ROWS)
 }
@@ -552,37 +812,29 @@ fn history_sql(access: SqlServerAgentAccess, rows: usize) -> String {
     }
 }
 
-async fn agent_rows(
-    client: &mut SqlServerClient,
-    sql: &str,
-    job_id: Option<tiberius::Uuid>,
-) -> Result<Vec<AgentRow>, String> {
-    let stream = match job_id.as_ref() {
-        Some(job_id) => client.query(sql, &[job_id]).await,
-        None => client.query(sql, &[]).await,
-    }
-    .map_err(|e| e.to_string())?;
+async fn agent_rows(client: &mut SqlServerClient, sql: &str, params: &[&dyn ToSql]) -> Result<Vec<AgentRow>, String> {
+    let stream = client.query(sql, params).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows.iter().map(AgentRow::from_tds).collect())
 }
 
 pub async fn get_sqlserver_agent_info(client: &mut SqlServerClient) -> Result<SqlServerAgentInfo, String> {
-    let server = agent_rows(client, SERVER_SQL, None).await?.into_iter().next().unwrap_or_default();
+    let server = agent_rows(client, SERVER_SQL, &[]).await?.into_iter().next().unwrap_or_default();
     let engine_edition = server.int("engine_edition").and_then(|value| i32::try_from(value).ok());
     let version = server.text("product_version").and_then(|value| major_version(&value));
     if !sqlserver_agent_supported(engine_edition, version) {
         return Ok(SqlServerAgentInfo::unsupported(engine_edition));
     }
 
-    let msdb = agent_rows(client, MSDB_ACCESS_SQL, None).await?.into_iter().next().unwrap_or_default();
+    let msdb = agent_rows(client, MSDB_ACCESS_SQL, &[]).await?.into_iter().next().unwrap_or_default();
     let access = if msdb.int("msdb_access") == Some(1) {
-        let objects = agent_rows(client, OBJECT_ACCESS_SQL, None).await?.into_iter().next().unwrap_or_default();
+        let objects = agent_rows(client, OBJECT_ACCESS_SQL, &[]).await?.into_iter().next().unwrap_or_default();
         agent_access(&objects)
     } else {
         SqlServerAgentAccess::None
     };
     // Needs VIEW SERVER STATE, which most logins lack. The jobs are still readable without it.
-    let service_status = match agent_rows(client, SERVICE_SQL, None).await {
+    let service_status = match agent_rows(client, SERVICE_SQL, &[]).await {
         Ok(rows) => service_status(rows.first().and_then(|row| row.int("status"))),
         Err(error) => {
             log::debug!("SQL Server Agent service status is not available: {error}");
@@ -609,10 +861,45 @@ pub async fn list_sqlserver_agent_jobs(client: &mut SqlServerClient) -> Result<S
     if info.access == SqlServerAgentAccess::None {
         return Ok(SqlServerAgentJobList { info, jobs: Vec::new() });
     }
-    let rows = agent_rows(client, &jobs_sql(info.access, false), None).await?;
+    let rows = agent_rows(client, &jobs_sql(info.access, false), &[]).await?;
     let mut jobs: Vec<_> = rows.iter().filter_map(|row| job_from_row(row, info.service_status)).collect();
     jobs.sort_by_cached_key(|job| job.name.to_lowercase());
     Ok(SqlServerAgentJobList { info, jobs })
+}
+
+async fn accessible_agent_info(client: &mut SqlServerClient) -> Result<SqlServerAgentInfo, String> {
+    let info = get_sqlserver_agent_info(client).await?;
+    if info.access == SqlServerAgentAccess::None {
+        return Err("SQL Server Agent jobs in msdb are not accessible with this login".to_string());
+    }
+    Ok(info)
+}
+
+/// One page of the job outcomes of all jobs, newest first.
+pub async fn list_sqlserver_agent_history(
+    client: &mut SqlServerClient,
+    query: &SqlServerAgentHistoryQuery,
+) -> Result<SqlServerAgentHistoryPage, String> {
+    let info = accessible_agent_info(client).await?;
+    let page_size =
+        query.page_size.unwrap_or(SQLSERVER_AGENT_DEFAULT_HISTORY_PAGE).clamp(1, SQLSERVER_AGENT_MAX_HISTORY_PAGE);
+    let statement = history_page_statement(info.access, query, page_size)?;
+    let runs = statement.rows(client).await?.iter().filter_map(history_run_from_row).collect();
+    let (runs, next_before, depth_limited) = history_page(runs, query.before, page_size, statement.max_rows);
+    Ok(SqlServerAgentHistoryPage { info, runs, next_before, depth_limited })
+}
+
+/// The steps of the run whose outcome row is `instance_id`.
+pub async fn get_sqlserver_agent_run_steps(
+    client: &mut SqlServerClient,
+    query: &SqlServerAgentRunQuery,
+) -> Result<SqlServerAgentRunSteps, String> {
+    let job_id = parse_job_id(&query.job_id)?;
+    let info = accessible_agent_info(client).await?;
+    let statement = run_steps_statement(info.access, job_id, query);
+    let rows = statement.rows(client).await?.iter().filter_map(step_run_from_row).collect();
+    run_steps(rows, query.instance_id, info.access, statement.max_rows)
+        .ok_or_else(|| "The SQL Server Agent run is no longer in the history".to_string())
 }
 
 pub async fn get_sqlserver_agent_job(
@@ -620,27 +907,24 @@ pub async fn get_sqlserver_agent_job(
     job_id: &str,
     history_limit: Option<usize>,
 ) -> Result<SqlServerAgentJobDetail, String> {
-    let job_id = tiberius::Uuid::parse_str(job_id.trim()).map_err(|_| "Invalid SQL Server Agent job id".to_string())?;
-    let info = get_sqlserver_agent_info(client).await?;
-    if info.access == SqlServerAgentAccess::None {
-        return Err("SQL Server Agent jobs in msdb are not accessible with this login".to_string());
-    }
-    let job = agent_rows(client, &jobs_sql(info.access, true), Some(job_id))
+    let job_id = parse_job_id(job_id)?;
+    let info = accessible_agent_info(client).await?;
+    let job = agent_rows(client, &jobs_sql(info.access, true), &[&job_id])
         .await?
         .iter()
         .find_map(|row| job_from_row(row, info.service_status))
         .ok_or_else(|| "The SQL Server Agent job no longer exists or is not visible to this login".to_string())?;
     let mut steps: Vec<_> =
-        agent_rows(client, &steps_sql(info.access), Some(job_id)).await?.iter().filter_map(step_from_row).collect();
+        agent_rows(client, &steps_sql(info.access), &[&job_id]).await?.iter().filter_map(step_from_row).collect();
     steps.sort_by_key(|step| step.step_id);
-    let schedules = agent_rows(client, &schedules_sql(info.access), Some(job_id))
+    let schedules = agent_rows(client, &schedules_sql(info.access), &[&job_id])
         .await?
         .iter()
         .filter_map(schedule_from_row)
         .collect();
 
     let history_row_limit = history_row_limit(history_limit);
-    let mut history: Vec<_> = agent_rows(client, &history_sql(info.access, history_row_limit + 1), Some(job_id))
+    let mut history: Vec<_> = agent_rows(client, &history_sql(info.access, history_row_limit + 1), &[&job_id])
         .await?
         .iter()
         .filter_map(step_run_from_row)
@@ -868,6 +1152,175 @@ mod tests {
         assert_eq!(history_row_limit(Some(usize::MAX)), 5000);
         assert!(history_sql(SqlServerAgentAccess::Tables, 501).contains("SELECT TOP (501)"));
         assert!(history_sql(SqlServerAgentAccess::Procedures, 501).contains("SET ROWCOUNT 501; EXEC"));
+    }
+
+    fn outcome(instance_id: i64) -> SqlServerAgentHistoryRun {
+        SqlServerAgentHistoryRun {
+            instance_id,
+            job_id: "A".to_string(),
+            job_name: "nightly".to_string(),
+            status: SqlServerAgentRunStatus::Succeeded,
+            started_at: None,
+            duration_seconds: None,
+            message: None,
+        }
+    }
+
+    const JOB_ID: &str = "0F1E2D3C-0000-0000-0000-000000000001";
+
+    fn full_query() -> SqlServerAgentHistoryQuery {
+        SqlServerAgentHistoryQuery {
+            job_id: Some(JOB_ID.to_string()),
+            status: Some(SqlServerAgentRunStatus::Failed),
+            from_date: Some("2026-12-01".to_string()),
+            to_date: Some("2026-12-23".to_string()),
+            before: Some(900),
+            page_size: None,
+        }
+    }
+
+    #[test]
+    fn history_filters_are_bound_on_both_paths() {
+        let tables = history_page_statement(SqlServerAgentAccess::Tables, &full_query(), 100).unwrap();
+        assert_eq!((tables.params.len(), tables.max_rows), (5, 101));
+        for part in [
+            "TOP (101)",
+            "h.step_id = 0",
+            "h.job_id = @P1",
+            "h.run_status = @P2",
+            "h.run_date >= @P3",
+            "h.run_date <= @P4",
+            "h.instance_id < @P5",
+        ] {
+            assert!(tables.sql.contains(part), "{part}");
+        }
+        let procedure = history_page_statement(SqlServerAgentAccess::Procedures, &full_query(), 100).unwrap();
+        assert_eq!((procedure.params.len(), procedure.max_rows), (4, 5001));
+        for part in [
+            "SET ROWCOUNT 5001",
+            "@step_id = 0",
+            "@job_id = @P1",
+            "@run_status = @P2",
+            "@start_run_date = @P3",
+            "@end_run_date = @P4",
+        ] {
+            assert!(procedure.sql.contains(part), "{part}");
+        }
+        for statement in [tables, procedure] {
+            assert!(statement.sql.starts_with(LOCK_TIMEOUT_SQL));
+            for value in ["0F1E2D3C", "20261201", "2026-12", "900"] {
+                assert!(!statement.sql.contains(value), "{value} must be a parameter");
+            }
+        }
+    }
+
+    #[test]
+    fn unfiltered_first_page_reads_one_page_only() {
+        for access in [SqlServerAgentAccess::Tables, SqlServerAgentAccess::Procedures] {
+            let query = SqlServerAgentHistoryQuery {
+                job_id: Some(String::new()),
+                from_date: Some(" ".to_string()),
+                ..Default::default()
+            };
+            let statement = history_page_statement(access, &query, 100).unwrap();
+            assert_eq!((statement.params.len(), statement.max_rows), (0, 101));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_history_filters() {
+        let error = |query: SqlServerAgentHistoryQuery| {
+            history_page_statement(SqlServerAgentAccess::Tables, &query, 100).err().unwrap()
+        };
+        assert!(error(SqlServerAgentHistoryQuery { job_id: Some("1 OR 1=1".into()), ..Default::default() })
+            .contains("job id"));
+        assert!(error(SqlServerAgentHistoryQuery { from_date: Some("2026-02-30".into()), ..Default::default() })
+            .contains("date"));
+        assert!(error(SqlServerAgentHistoryQuery {
+            status: Some(SqlServerAgentRunStatus::Unknown),
+            ..Default::default()
+        })
+        .contains("result"));
+    }
+
+    #[test]
+    fn history_pages_cover_all_runs_once() {
+        // Both paths: the tables return the rows after the position, the procedure the newest ones again.
+        for procedure in [false, true] {
+            let mut before = None;
+            let mut seen = Vec::new();
+            for _ in 0..10 {
+                let max_rows = if procedure && before.is_some() { 5001 } else { 4 };
+                let rows = (1..=8)
+                    .rev()
+                    .filter(|id| procedure || before.is_none_or(|before| *id < i64::from(before)))
+                    .take(max_rows)
+                    .map(outcome)
+                    .collect();
+                let (runs, next, limited) = history_page(rows, before, 3, max_rows);
+                assert!(!limited);
+                seen.extend(runs.iter().map(|run| run.instance_id));
+                before = next.map(|next| i32::try_from(next).unwrap());
+                if before.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(seen, [8, 7, 6, 5, 4, 3, 2, 1]);
+        }
+    }
+
+    #[test]
+    fn reports_when_the_procedure_cannot_page_further() {
+        // Six rows are the limit here; the last page ends exactly there.
+        let rows: Vec<_> = (11..=16).map(outcome).collect();
+        assert_eq!(history_page(rows.clone(), Some(16), 3, 6).1, Some(13));
+        let (runs, next, limited) = history_page(rows, Some(13), 3, 6);
+        assert_eq!((runs.len(), next, limited), (2, None, true));
+    }
+
+    #[test]
+    fn run_steps_belong_to_one_run() {
+        use SqlServerAgentAccess::{Procedures, Tables};
+        use SqlServerAgentRunStatus::{Failed, Succeeded};
+        let rows = vec![
+            history(1, 1, "2026-12-20 01:00:00", Succeeded),
+            history(2, 0, "2026-12-20 01:00:00", Succeeded),
+            history(3, 1, "2026-12-20 02:00:00", Succeeded), // interrupted run
+            history(4, 1, "2026-12-20 03:00:00", Succeeded),
+            history(5, 2, "2026-12-20 03:00:05", Failed),
+            history(6, 0, "2026-12-20 03:00:00", Failed),
+            history(7, 1, "2026-12-20 04:00:00", Succeeded),
+            history(8, 0, "2026-12-20 04:00:00", Succeeded),
+        ];
+        let result = run_steps(rows.clone(), 6, Procedures, 5001).unwrap();
+        assert_eq!(result.steps.iter().map(|step| step.instance_id).collect::<Vec<_>>(), [4, 5]);
+        assert!(!result.truncated);
+        // The limit was reached, but only after this run.
+        assert!(!run_steps(rows.clone(), 6, Procedures, rows.len()).unwrap().truncated);
+        assert_eq!(run_steps(rows.clone(), 9, Procedures, 5001), None);
+        assert_eq!(
+            run_steps(rows.clone(), 9, Procedures, rows.len()),
+            Some(SqlServerAgentRunSteps { steps: Vec::new(), truncated: true })
+        );
+        // The tables are read newest first, so the limit cuts off the first steps.
+        assert!(run_steps(rows[4..6].to_vec(), 6, Tables, 2).unwrap().truncated);
+    }
+
+    #[test]
+    fn procedure_reads_only_the_days_of_the_run() {
+        let job_id = parse_job_id(JOB_ID).unwrap();
+        let query = SqlServerAgentRunQuery {
+            job_id: JOB_ID.to_string(),
+            instance_id: 6,
+            started_at: Some("2026-12-31 23:00:00".to_string()),
+            duration_seconds: Some(7200),
+        };
+        let statement = run_steps_statement(SqlServerAgentAccess::Procedures, job_id, &query);
+        assert_eq!(statement.params.len(), 3);
+        assert!(statement.sql.contains("@oldest_first = 1, @start_run_date = @P2, @end_run_date = @P3"));
+        let unknown_start = SqlServerAgentRunQuery { started_at: None, ..query.clone() };
+        assert_eq!(run_steps_statement(SqlServerAgentAccess::Procedures, job_id, &unknown_start).params.len(), 1);
+        assert_eq!(run_steps_statement(SqlServerAgentAccess::Tables, job_id, &query).params.len(), 2);
     }
 
     #[test]

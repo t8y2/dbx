@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { createPinia } from "pinia";
 import { createApp, h, nextTick, ref } from "vue";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import i18n from "@/i18n";
 import type { SqlServerAgentInfo } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { buildSqlServerAgentRootNode } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import type { TreeNode } from "@/types/database";
 import SidebarTreeRuntimeHost from "../SidebarTreeRuntimeHost.vue";
 
@@ -40,5 +41,26 @@ it.each([
 
 it("does not offer a new job on a job", async () => {
   const menu = await menuFor({ id: "j", type: "sqlserver-agent-job", label: "nightly", connectionId: "c", database: "", sqlServerAgent: { jobId: "A" } });
-  expect(menu.map((item) => item.label)).toEqual([t("sqlServerAgent.open"), t("contextMenu.copyName")]);
+  expect(menu.map((item) => item.label)).toEqual([t("sqlServerAgent.open"), t("sqlServerAgent.allHistory.menu"), t("contextMenu.copyName")]);
+});
+
+it.each([
+  ["sqlserver-agent-jobs", "sqlServerAgent.allHistory.menu", { view: "history" }],
+  ["sqlserver-agent-jobs", "sqlServerAgent.activity.title", { view: "activity" }],
+  ["sqlserver-agent-activity", "sqlServerAgent.activity.title", { view: "activity" }],
+  ["sqlserver-agent-job", "sqlServerAgent.allHistory.menu", { jobId: "A", view: "history" }],
+] as const)("%s > %s opens %o", async (type, label, target) => {
+  const node: TreeNode = { id: "n", type, label: "n", connectionId: "c", database: "", ...(type === "sqlserver-agent-job" ? { sqlServerAgent: { jobId: "A" } } : {}) };
+  const menu = await menuFor(node);
+  vi.spyOn(useConnectionStore(), "ensureConnected").mockResolvedValue(undefined);
+  const store = useQueryStore();
+  await menu.find((item) => item.label === t(label))!.action!();
+  const tabs = store.tabs.filter((tab) => tab.mode === "sqlserver-agent-jobs");
+  expect(tabs).toHaveLength(1);
+  expect(tabs[0]!.sqlServerAgentTarget).toMatchObject(target);
+  // The same request again must reach the page that is already open.
+  const { id } = tabs[0]!.sqlServerAgentTarget!;
+  await menu.find((item) => item.label === t(label))!.action!();
+  expect(store.tabs.filter((tab) => tab.mode === "sqlserver-agent-jobs")).toHaveLength(1);
+  expect(tabs[0]!.sqlServerAgentTarget!.id).not.toBe(id);
 });

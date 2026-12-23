@@ -4,12 +4,13 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sqlServerAgentZhCN } from "@/i18n/locales/sqlServerAgentMessages";
 import * as api from "@/lib/backend/api";
-import type { SqlServerAgentInfo, SqlServerAgentJob, SqlServerAgentJobDetail } from "@/lib/sqlserver/sqlServerAgentJobs";
+import type { SqlServerAgentHistoryRun, SqlServerAgentInfo, SqlServerAgentJob, SqlServerAgentJobDetail, SqlServerAgentPageTarget } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
-import type { ConnectionConfig } from "@/types/database";
+import { provideTabUiState } from "@/lib/tabs/tabUiState";
+import type { ConnectionConfig, TabPageUiState } from "@/types/database";
 import SqlServerAgentJobs from "./SqlServerAgentJobs.vue";
 
-vi.mock("@/lib/backend/api", () => ({ listSqlServerAgentJobs: vi.fn(), getSqlServerAgentJob: vi.fn() }));
+vi.mock("@/lib/backend/api", () => ({ listSqlServerAgentJobs: vi.fn(), getSqlServerAgentJob: vi.fn(), listSqlServerAgentHistory: vi.fn(), getSqlServerAgentRunSteps: vi.fn() }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ensureConnected: vi.fn().mockResolvedValue(undefined) }) }));
 
 const info: SqlServerAgentInfo = { supported: true, engine_edition: 3, service_status: "running", access: "tables" };
@@ -34,17 +35,27 @@ const detail = (id: string, patch: Partial<SqlServerAgentJobDetail> = {}): SqlSe
   ...patch,
 });
 
+const run = (id: number, patch: Partial<SqlServerAgentHistoryRun> = {}): SqlServerAgentHistoryRun => ({ instance_id: id, job_id: "A", job_name: "job A", status: "failed", started_at: "2026-12-21 23:00:00", duration_seconds: 5, message: `message ${id}`, ...patch });
+const visible = (element: Element | null) => !!element && !element.closest('[style*="display: none"]');
+
 let cleanup: (() => void) | undefined;
 const flush = async () => {
   for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve));
   await nextTick();
 };
 
-async function mount(selection?: { jobId: string }) {
+let navigation = 0;
+async function mount(target?: SqlServerAgentPageTarget, snapshot: TabPageUiState = {}) {
   const host = document.createElement("div");
   document.body.append(host);
-  const state = reactive({ selection });
-  const app = createApp({ render: () => h(SqlServerAgentJobs, { connection: { id: "c", name: "prod" } as ConnectionConfig, initialSelection: state.selection }) });
+  const navigate = (next: SqlServerAgentPageTarget) => ({ ...next, id: String(++navigation) });
+  const state = reactive({ target: target && navigate(target) });
+  const app = createApp({
+    setup() {
+      provideTabUiState(() => ({ snapshot, update: (patch) => Object.assign(snapshot, patch) }));
+      return () => h(SqlServerAgentJobs, { connection: { id: "c", name: "prod" } as ConnectionConfig, target: state.target });
+    },
+  });
   app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": { sqlServerAgent: sqlServerAgentZhCN, contextMenu: { refreshChildren: "刷新" } } } }));
   app.mount(host);
   cleanup = () => {
@@ -58,7 +69,11 @@ async function mount(selection?: { jobId: string }) {
     tab.click();
     await flush();
   };
-  return { host, state, openTab };
+  const open = async (next: SqlServerAgentPageTarget) => {
+    state.target = navigate(next);
+    await flush();
+  };
+  return { host, open, openTab, snapshot };
 }
 
 beforeEach(() => {
@@ -68,23 +83,28 @@ beforeEach(() => {
   vi.mocked(api.getSqlServerAgentJob)
     .mockReset()
     .mockImplementation(async (_connection, id) => detail(id));
+  vi.mocked(api.listSqlServerAgentHistory)
+    .mockReset()
+    .mockResolvedValue({ info, runs: [run(9), run(8, { status: "succeeded" })], next_before: 8, depth_limited: false });
+  vi.mocked(api.getSqlServerAgentRunSteps)
+    .mockReset()
+    .mockResolvedValue({ steps: detail("A").runs[0]!.steps, truncated: false });
 });
 afterEach(() => cleanup?.());
 
 it("lists jobs with their state and opens the requested one", async () => {
-  const { host, state } = await mount({ jobId: "B" });
+  const { host, open } = await mount({ jobId: "B" });
   const rows = [...host.querySelectorAll("[data-agent-job]")].map((row) => row.textContent);
   expect(rows[0]).toContain("已启用");
   expect(rows[1]).toContain("已禁用");
   expect(rows[1]).toContain("失败");
   expect(api.getSqlServerAgentJob).toHaveBeenLastCalledWith("c", "B", 500);
-  state.selection = { jobId: "A" };
-  await flush();
+  await open({ jobId: "A" });
   expect(host.querySelector("h2")?.textContent).toBe("job A");
 });
 
 it("shows steps and the per-step history, and loads more rows on request", async () => {
-  const { host, openTab } = await mount();
+  const { host, openTab } = await mount({ jobId: "A" });
   await openTab("步骤");
   expect(host.querySelector("[data-agent-step]")?.textContent).toContain("EXEC dbo.load");
   await openTab("历史记录");
@@ -116,7 +136,7 @@ it("keeps jobs readable while the service is stopped or access is limited", asyn
 it("ignores a slow response for a job that is no longer selected", async () => {
   let finishFirst!: (value: SqlServerAgentJobDetail) => void;
   vi.mocked(api.getSqlServerAgentJob).mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)));
-  const { host } = await mount();
+  const { host } = await mount({ jobId: "A" });
   host.querySelectorAll<HTMLButtonElement>("[data-agent-job]")[1]!.click();
   await flush();
   finishFirst(detail("A"));
@@ -126,7 +146,7 @@ it("ignores a slow response for a job that is no longer selected", async () => {
 
 it("can only add a job, not change one", async () => {
   const { host } = await mount();
-  expect([...host.querySelectorAll("button:not([data-agent-job]):not([role=tab])")].map((button) => button.textContent?.trim())).toEqual(["刷新", "新建作业"]);
+  expect([...host.querySelectorAll("button:not([data-agent-job]):not([data-sort]):not([role=combobox])")].filter((button) => !button.closest("[data-agent-activity-row]")).map((button) => button.textContent?.trim())).toEqual(["刷新", "新建作业", "作业活动监视器", "作业历史记录"]);
 });
 
 it("reloads after a job was created on the same connection", async () => {
@@ -137,4 +157,100 @@ it("reloads after a job was created on the same connection", async () => {
   sqlServerAgentJobsRevision.c = 1;
   await flush();
   expect(api.listSqlServerAgentJobs).toHaveBeenCalledTimes(2);
+});
+
+it("shows all jobs first, opens one and returns to the table", async () => {
+  const { host } = await mount();
+  const rows = () => [...host.querySelectorAll<HTMLElement>("[data-agent-activity-row]")];
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]!.textContent).toContain("空闲");
+  expect(api.getSqlServerAgentJob).not.toHaveBeenCalled();
+  rows()[1]!.click();
+  await flush();
+  expect(host.querySelector("h2")?.textContent).toBe("job B");
+  expect(rows()).toHaveLength(0);
+  host.querySelector<HTMLElement>("[data-agent-back]")!.click();
+  await flush();
+  expect(rows()).toHaveLength(2);
+  expect(api.listSqlServerAgentJobs).toHaveBeenCalledTimes(1);
+});
+
+it("sorts the table by a column in both directions", async () => {
+  const { host } = await mount();
+  const names = () => [...host.querySelectorAll("[data-agent-activity-row] button")].map((button) => button.textContent);
+  const header = host.querySelector<HTMLElement>("[data-sort=name]")!;
+  expect(names()).toEqual(["job A", "job B"]);
+  header.click();
+  await nextTick();
+  expect(names()).toEqual(["job B", "job A"]);
+  expect(header.closest("th")?.getAttribute("aria-sort")).toBe("descending");
+});
+
+it("reads the history of all jobs page by page and the steps on demand", async () => {
+  const { host } = await mount({ view: "history" });
+  const runs = () => [...host.querySelectorAll<HTMLElement>("[data-agent-history-run]")];
+  expect(runs()).toHaveLength(2);
+  expect(api.getSqlServerAgentRunSteps).not.toHaveBeenCalled();
+  runs()[0]!.querySelector("button")!.click();
+  await flush();
+  expect(api.getSqlServerAgentRunSteps).toHaveBeenCalledWith("c", { job_id: "A", instance_id: 9, started_at: "2026-12-21 23:00:00", duration_seconds: 5 });
+  expect(runs()[0]!.querySelector("[data-agent-step-run]")?.textContent).toContain("Login timeout");
+
+  vi.mocked(api.listSqlServerAgentHistory).mockResolvedValueOnce({ info, runs: [run(5)], next_before: null, depth_limited: true });
+  host.querySelector<HTMLElement>("[data-agent-more]")!.click();
+  await flush();
+  expect(vi.mocked(api.listSqlServerAgentHistory).mock.lastCall?.[1]).toMatchObject({ before: 8 });
+  expect(runs()).toHaveLength(3);
+  expect(host.querySelector("[data-agent-more]")).toBeNull();
+  expect(host.querySelector("[data-agent-notice=depth]")?.textContent).toContain("5000");
+});
+
+it("starts at the newest run again when a filter changes", async () => {
+  const { host } = await mount({ view: "history" });
+  const from = host.querySelector<HTMLInputElement>("[data-field=from]")!;
+  from.value = "2026-12-01";
+  from.dispatchEvent(new Event("input", { bubbles: true }));
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  await flush();
+  expect(vi.mocked(api.listSqlServerAgentHistory).mock.lastCall?.[1]).toEqual({ job_id: undefined, status: undefined, from_date: "2026-12-01", to_date: undefined, before: undefined });
+  expect(host.querySelectorAll("[data-agent-history-run]")).toHaveLength(2);
+});
+
+it("keeps the loaded history while a job is open", async () => {
+  const { host, open } = await mount({ view: "history" });
+  await open({ jobId: "B" });
+  expect(visible(host.querySelector("[data-agent-history]"))).toBe(false);
+  host.querySelector<HTMLElement>("[data-agent-back]")!.click();
+  await flush();
+  expect(visible(host.querySelector("[data-agent-history]"))).toBe(true);
+  expect(api.listSqlServerAgentHistory).toHaveBeenCalledTimes(1);
+});
+
+it("explains that a purged run has no steps", async () => {
+  vi.mocked(api.getSqlServerAgentRunSteps).mockRejectedValue(new Error("The SQL Server Agent run is no longer in the history"));
+  const { host } = await mount({ view: "history" });
+  host.querySelector<HTMLElement>("[data-agent-history-run] button")!.click();
+  await flush();
+  expect(host.querySelector("[data-agent-history-run] [role=alert]")?.textContent).toBe(sqlServerAgentZhCN.allHistory.runMissing);
+});
+
+it("opens the history tab of one job", async () => {
+  const { host } = await mount({ jobId: "B", view: "history" });
+  expect(host.querySelector("[role=tab][aria-selected=true]")?.textContent?.trim()).toBe("历史记录");
+  expect(host.querySelector("[data-agent-run]")).not.toBeNull();
+  expect(api.listSqlServerAgentHistory).not.toHaveBeenCalled();
+});
+
+it("prefers a new request over the restored state, and the restored state over an old request", async () => {
+  const first = await mount({ jobId: "A" });
+  first.host.querySelectorAll<HTMLElement>("[data-agent-job]")[1]!.click();
+  await flush();
+  cleanup?.();
+  // Asked for A before, but B was selected afterwards.
+  navigation--;
+  const second = await mount({ jobId: "A" }, first.snapshot);
+  expect(second.host.querySelector("h2")?.textContent).toBe("job B");
+  cleanup?.();
+  const third = await mount({ jobId: "A" }, second.snapshot);
+  expect(third.host.querySelector("h2")?.textContent).toBe("job A");
 });

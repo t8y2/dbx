@@ -20,9 +20,9 @@ use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
 use crate::sql_dialect::{qualified_table_name, uses_single_row_insert_statements};
 use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
-    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra,
-    is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote, quote_identifier,
-    quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
+    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
+    is_postgres_generated_always_identity_extra, is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote,
+    quote_identifier, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
@@ -2611,6 +2611,7 @@ fn is_export_insert_column(
         && !is_postgres_tsvector_export_column(database_type, column_type)
         && !is_sqlserver_non_insertable_export_column(database_type, column_type, column_extra)
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
+        && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -13142,9 +13143,9 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         // ALWAYS identity columns, so an exported Kingbase INSERT carries it.
         let options = serde_json::from_value(json!({
             "databaseType": "kingbase", "schema": "public", "tableName": "users",
-            "columns": ["id", "name"], "columnTypes": ["bigint", "text"],
-            "columnExtras": ["generated always as identity", null],
-            "rows": [[42, "Ada"]]
+            "columns": ["id", "double_id", "name"], "columnTypes": ["bigint", "bigint", "text"],
+            "columnExtras": ["generated always as identity", "GENERATED ALWAYS AS (id * 2) STORED", null],
+            "rows": [[42, 84, "Ada"]]
         }))
         .unwrap();
         assert_eq!(

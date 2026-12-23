@@ -12953,11 +12953,12 @@ mod tests {
         let tools = server.tool_router.list_all();
         let names = tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the four
-        // runtime-selectable plugin meta tools retained by auto mode.
+        // runtime-selectable plugin meta tools retained by auto mode and the
+        // four transfer tools.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 58);
+        assert_eq!(tools.len(), 62);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 56);
+        assert_eq!(tools.len(), 60);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -13591,9 +13592,9 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 49);
+        assert_eq!(names.len(), 53);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 47);
+        assert_eq!(names.len(), 51);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_update_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));

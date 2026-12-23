@@ -3238,47 +3238,11 @@ fn statement_for_sql_suffix(statement: &str) -> String {
 }
 
 fn sql_suffix_needs_newline(sql: &str) -> bool {
-    let Some(last_line_start) = sql.rfind(['\n', '\r']).map(|index| index + 1) else {
-        return line_has_open_line_comment(sql);
-    };
-    line_has_open_line_comment(&sql[last_line_start..])
-}
-
-fn line_has_open_line_comment(line: &str) -> bool {
-    let mut index = 0;
-    while index < line.len() {
-        let ch = next_char(line, index);
-        let next = next_char_at(line, index + ch.len_utf8());
-        if matches!(ch, '\'' | '"' | '`') {
-            index = skip_sql_quoted(line, index, ch);
-            continue;
-        }
-        if ch == '[' {
-            index = skip_sql_bracket_identifier(line, index);
-            continue;
-        }
-        if ch == '/' && next == Some('*') {
-            index += 2;
-            while index < line.len() {
-                let current = next_char(line, index);
-                let following = next_char_at(line, index + current.len_utf8());
-                index += current.len_utf8();
-                if current == '*' && following == Some('/') {
-                    index += 1;
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch == '-' && next == Some('-') {
-            return true;
-        }
-        if ch == '#' {
-            return true;
-        }
-        index += ch.len_utf8();
-    }
-    false
+    // The last line can start inside a multiline literal (e.g. OPENQUERY).
+    // A closing quote then looks like an opening quote to a line-only scanner.
+    // An extra newline outside the statement is safe even for a quoted marker.
+    let last_line = sql.trim_end().rsplit(['\n', '\r']).next().unwrap_or_default();
+    last_line.contains("--") || last_line.contains('#')
 }
 
 /// For dedup queries (DISTINCT / GROUP BY) without an ORDER BY clause, generate
@@ -5346,6 +5310,33 @@ mod tests {
             result.sql.unwrap(),
             "SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER (ORDER BY [id]) AS [__dbx_row_num] FROM (SELECT TOP (500) [id], [order_no], [store_id], [product_id], [customer_name], [quantity], [amount], [order_status], [created_at] FROM [sales].[orders_10k]) dbx_page_source) dbx_page WHERE [__dbx_row_num] > 100 AND [__dbx_row_num] <= 200 ORDER BY [__dbx_row_num];"
         );
+    }
+
+    #[test]
+    fn sqlserver_openquery_keeps_remote_predicate_and_ends_outer_comment_before_wrappers() {
+        for newline in ["\n", "\r\n"] {
+            let remote = ["SELECT id FROM charges", "WHERE status <> 9 --9为撤销", "AND paid = 1"].join(newline);
+            let source = format!("OPENQUERY(remote_db,{newline}'{remote}') --已收费");
+            let sql = format!("SELECT * FROM {source}");
+            let database_type = Some(DatabaseType::SqlServer);
+            for offset in [0, 100] {
+                let page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                    original_sql: sql.clone(),
+                    database_type,
+                    limit: 100,
+                    offset,
+                })
+                .sql
+                .unwrap();
+                if offset == 0 {
+                    assert_eq!(page, format!("SELECT TOP 100 * FROM {source}"));
+                } else {
+                    assert!(page.contains(&format!("{source}\n) dbx_page_source")), "{page}");
+                }
+            }
+            let count = build_count_query_sql(CountQuerySqlOptions { original_sql: sql, database_type }).sql.unwrap();
+            assert!(count.contains(&format!("{source}\n) [dbx_count]")), "{count}");
+        }
     }
 
     #[test]

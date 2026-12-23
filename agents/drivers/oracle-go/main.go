@@ -3254,12 +3254,20 @@ func (s *server) getColumnsWithIdentity(schema, table string, exactIdentity bool
 	if exactIdentity {
 		return s.getColumnsByName(schema, table)
 	}
+	_, columns, err := s.resolveTableColumns(schema, table)
+	return columns, err
+}
+
+// Return the dictionary name that supplied the columns so dependent DDL
+// cannot accidentally use a different spelling of the same request.
+func (s *server) resolveTableColumns(schema, table string) (string, []columnInfo, error) {
 	exact, uppercase, hasUppercaseFallback := oracleObjectNameCandidates(table)
-	result, err := s.getColumnsByName(schema, exact)
-	if err != nil || len(result) > 0 || !hasUppercaseFallback {
-		return result, err
+	columns, err := s.getColumnsByName(schema, exact)
+	if err != nil || len(columns) > 0 || !hasUppercaseFallback {
+		return exact, columns, err
 	}
-	return s.getColumnsByName(schema, uppercase)
+	columns, err = s.getColumnsByName(schema, uppercase)
+	return uppercase, columns, err
 }
 
 func (s *server) getColumnsByName(schema, table string) ([]columnInfo, error) {
@@ -4187,7 +4195,9 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 				table,
 				schema,
 			).Scan(&ddl)
-			indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, table)
+			if metadataErr == nil && strings.TrimSpace(ddl) != "" {
+				indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, table)
+			}
 			return nil
 		})
 		if err != nil {
@@ -4213,14 +4223,27 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 			}
 			return "", errors.New("exact table DDL is unavailable")
 		}
-		fallback, fallbackErr := s.buildTableDDL(schema, table)
-		if fallbackErr != nil {
-			return "", fallbackErr
+		resolved, columns, err := s.resolveTableColumns(schema, table)
+		if err != nil {
+			return "", err
 		}
+		if len(columns) == 0 {
+			return "", fmt.Errorf("table not found: %s.%s", schema, table)
+		}
+		fallback := s.buildTableDDL(schema, resolved, columns)
 		if portable {
-			return s.appendTableDependentDDLWithIndexes(schema, table, fallback, indexDDLs), nil
+			// Resolve columns outside the pinned session so a single-connection
+			// pool can also load portable indexes for the resolved name.
+			err = withOraclePortableMetadataSession(db, func(conn *sql.Conn) error {
+				indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, resolved)
+				return nil
+			})
+			if err != nil {
+				return "", err
+			}
+			return s.appendTableDependentDDLWithIndexes(schema, resolved, fallback, indexDDLs), nil
 		}
-		return s.appendTableDependentDDL(schema, table, fallback), nil
+		return s.appendTableDependentDDL(schema, resolved, fallback), nil
 	}
 	return "", err
 }
@@ -4635,14 +4658,7 @@ func (s *server) oracleTableSupportingConstraints(schema, table string) []oracle
 	return result
 }
 
-func (s *server) buildTableDDL(schema, table string) (string, error) {
-	columns, err := s.getColumns(schema, table)
-	if err != nil {
-		return "", err
-	}
-	if len(columns) == 0 {
-		return "", fmt.Errorf("table not found: %s.%s", schema, table)
-	}
+func (s *server) buildTableDDL(schema, table string, columns []columnInfo) string {
 	var builder strings.Builder
 	builder.WriteString("CREATE TABLE ")
 	builder.WriteString(quoteIdentifier(schema))
@@ -4703,7 +4719,7 @@ func (s *server) buildTableDDL(schema, table string) (string, error) {
 		}
 	}
 	builder.WriteString("\n)")
-	return builder.String(), nil
+	return builder.String()
 }
 
 func oracleColumnTypeDDL(column columnInfo) string {

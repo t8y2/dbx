@@ -17,7 +17,7 @@ use crate::models::connection::DatabaseType;
 use crate::mysql_ddl_normalize::DdlNormalizeOptions;
 use crate::object_source_sql::build_export_object_source_sql;
 use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
-use crate::sql_dialect::{qualified_table_name, uses_single_row_insert_statements};
+use crate::sql_dialect::{qualified_table_name, row_limit_clause, uses_single_row_insert_statements};
 use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
     is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra,
@@ -4071,7 +4071,7 @@ fn database_export_stream_sql(sql: &str, db_type: &DatabaseType, row_limit: Opti
             .strip_prefix("SELECT ")
             .map(|rest| (format!("SELECT TOP ({limit}) {rest}"), true))
             .unwrap_or_else(|| (sql.to_string(), false)),
-        _ => (format!("{sql} LIMIT {limit}"), true),
+        _ => (format!("{sql} {}", row_limit_clause(Some(*db_type), limit, None)), true),
     }
 }
 

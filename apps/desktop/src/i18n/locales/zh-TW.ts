@@ -1950,6 +1950,7 @@ export default withEnglishFallback({
     idleTimeout: "閒置逾時（秒）",
     manualTransactionTimeout: "交易閒置逾時（秒）",
     manualTransactionTimeoutHint: "手動交易在此時間內未執行任何語句時將自動回滾，範圍 {min}–{max} 秒。",
+    mysqlConnectionLimitShort: "用於減少本機存取資料庫時產生的連線埠數量。",
     mysqlConnectionLimit: "最大連線數",
     mysqlConnectionLimitHint: "0 沿用預設策略。1–100 讓所有分頁與中繼資料查詢共用連線集區，1 為單一連線，3 為低並行。重新連線後生效。共用時暫存表與工作階段變數不跨執行保留，請使用手動交易。交易期間會占用一條連線。",
     idleTimeoutHint: "僅 MySQL 系與 MongoDB 生效：回收連線集區內的閒置實體連線，不改變連線狀態（仍顯示為已連線）。",

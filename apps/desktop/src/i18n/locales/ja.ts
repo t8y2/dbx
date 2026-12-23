@@ -2111,6 +2111,7 @@ export default withEnglishFallback({
     idleTimeout: "アイドルタイムアウト（秒）",
     manualTransactionTimeout: "トランザクションのアイドルタイムアウト（秒）",
     manualTransactionTimeoutHint: "手動トランザクションでこの時間ステートメントが実行されない場合、自動的にロールバックされます。指定可能な範囲: {min}～{max} 秒。",
+    mysqlConnectionLimitShort: "データベースへのアクセスに使用するローカルポート数を減らします。",
     mysqlConnectionLimit: "最大接続数",
     mysqlConnectionLimitHint: "0 は既定の動作です。1～100 に設定すると、再接続後にタブとメタデータクエリが接続プールを共有します。1 では順次実行されます。一時テーブルとセッション変数は次の実行に引き継がれません。手動トランザクションは接続を 1 つ占有します。",
     idleTimeoutHint: "MySQL 系と MongoDB のみ有効: プール内のアイドル状態の物理接続を回収しますが、接続状態は変わりません（「接続済み」のまま）。",

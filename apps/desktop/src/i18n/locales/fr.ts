@@ -2143,6 +2143,7 @@ export default withEnglishFallback({
     idleTimeout: "Délai d'inactivité (secondes)",
     manualTransactionTimeout: "Délai d'inactivité des transactions (secondes)",
     manualTransactionTimeoutHint: "Une transaction manuelle sans instruction exécutée pendant cette durée est annulée automatiquement. Plage autorisée : {min}–{max} secondes.",
+    mysqlConnectionLimitShort: "Réduit le nombre de ports locaux utilisés pour accéder à la base de données.",
     mysqlConnectionLimit: "Connexions maximales",
     mysqlConnectionLimitHint:
       "0 conserve le comportement par défaut. De 1 à 100, après reconnexion, les onglets et les requêtes de métadonnées partagent un pool. Choisissez 1 pour une exécution en série. Les tables temporaires et les variables de session sont perdues entre les exécutions. Chaque transaction manuelle réserve une connexion.",

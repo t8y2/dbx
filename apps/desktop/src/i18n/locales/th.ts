@@ -2385,6 +2385,7 @@ export default withEnglishFallback({
     idleTimeout: "Timeout เมื่อไม่มีการใช้งาน (วินาที)",
     manualTransactionTimeout: "Timeout ของ Transaction เมื่อไม่มีการใช้งาน (วินาที)",
     manualTransactionTimeoutHint: "Transaction แบบ Manual ที่ไม่มีการรันคำสั่งภายในเวลานี้จะถูก Rollback อัตโนมัติ ช่วงที่อนุญาต: {min}–{max} วินาที",
+    mysqlConnectionLimitShort: "ลดจำนวนพอร์ตภายในเครื่องที่ใช้เข้าถึงฐานข้อมูล",
     mysqlConnectionLimit: "จำนวนการเชื่อมต่อสูงสุด",
     mysqlConnectionLimitHint: "0 ใช้ค่าเริ่มต้น เมื่อกำหนด 1–100 แล้วเชื่อมต่อใหม่ แท็บและคิวรีเมทาดาทาจะใช้พูลร่วมกัน เลือก 1 เพื่อทำงานตามลำดับ ตารางชั่วคราวและตัวแปรเซสชันจะไม่คงอยู่ระหว่างการเรียกใช้ ธุรกรรมแบบกำหนดเองจะใช้หนึ่งการเชื่อมต่อ",
     idleTimeoutHint: "ใช้ได้เฉพาะตระกูล MySQL และ MongoDB: เรียกคืนการเชื่อมต่อทางกายภาพที่ไม่มีการใช้งานภายใน Pool โดยไม่เปลี่ยนสถานะการเชื่อมต่อ (ยังคงแสดงว่าเชื่อมต่ออยู่)",

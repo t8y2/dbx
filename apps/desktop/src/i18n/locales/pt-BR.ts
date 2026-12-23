@@ -2037,6 +2037,7 @@ export default withEnglishFallback({
     idleTimeout: "Timeout de Inatividade (segundos)",
     manualTransactionTimeout: "Tempo limite de inatividade da transação (segundos)",
     manualTransactionTimeoutHint: "Uma transação manual sem nenhuma instrução executada durante esse período é revertida automaticamente. Intervalo permitido: {min}–{max} segundos.",
+    mysqlConnectionLimitShort: "Reduz a quantidade de portas locais usadas para acessar o banco de dados.",
     mysqlConnectionLimit: "Máximo de conexões",
     mysqlConnectionLimitHint: "0 mantém o comportamento padrão. Com 1–100, após reconectar, as abas e consultas de metadados compartilham um pool. Use 1 para execução em série. Tabelas temporárias e variáveis de sessão não persistem entre execuções. Cada transação manual reserva uma conexão.",
     idleTimeoutHint: "Aplica-se apenas à família MySQL e ao MongoDB: recupera conexões físicas inativas do pool sem alterar o estado da conexão (ela continua conectada).",

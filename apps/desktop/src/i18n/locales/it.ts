@@ -1960,6 +1960,7 @@ export default withEnglishFallback({
     idleTimeout: "Timeout Inattività (secondi)",
     manualTransactionTimeout: "Timeout inattività transazione (secondi)",
     manualTransactionTimeoutHint: "Una transazione manuale senza istruzioni eseguite per questo periodo viene annullata automaticamente. Intervallo consentito: {min}–{max} secondi.",
+    mysqlConnectionLimitShort: "Riduce il numero di porte locali usate per accedere al database.",
     mysqlConnectionLimit: "Connessioni massime",
     mysqlConnectionLimitHint:
       "0 mantiene il comportamento predefinito. Con 1–100, dopo la riconnessione, le schede e le query sui metadati condividono un pool. Imposta 1 per l’esecuzione in serie. Tabelle temporanee e variabili di sessione non persistono tra le esecuzioni. Ogni transazione manuale riserva una connessione.",

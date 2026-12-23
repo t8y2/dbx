@@ -2037,6 +2037,7 @@ export default withEnglishFallback({
     idleTimeout: "Tiempo de espera inactivo (segundos)",
     manualTransactionTimeout: "Tiempo de inactividad de la transacción (segundos)",
     manualTransactionTimeoutHint: "Una transacción manual sin ninguna sentencia ejecutada durante este tiempo se revierte automáticamente. Rango permitido: {min}–{max} segundos.",
+    mysqlConnectionLimitShort: "Reduce la cantidad de puertos locales usados para acceder a la base de datos.",
     mysqlConnectionLimit: "Conexiones máximas",
     mysqlConnectionLimitHint:
       "0 mantiene el comportamiento predeterminado. Con 1–100, al reconectar, las pestañas y las consultas de metadatos comparten un grupo de conexiones. Use 1 para ejecutar en serie. Las tablas temporales y variables de sesión no se conservan entre ejecuciones. Las transacciones manuales reservan una conexión.",

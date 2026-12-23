@@ -12,10 +12,10 @@ const labels: AppSupportInfoLabels = {
   operatingSystem: "Operating System",
   architecture: "Architecture",
   desktopEnvironment: "Desktop Environment",
-  userAgent: "User-Agent",
-  databaseTypes: "Database Types",
-  localDriverVersions: "Local Driver Versions",
-  aiProviders: "AI Providers",
+  userAgent: "User agent",
+  databaseTypes: "Database types",
+  localDriverVersions: "Drivers",
+  aiProviders: "AI providers",
   unknown: "Unknown",
 };
 
@@ -49,10 +49,7 @@ test("formats support info clipboard text in stable issue-friendly order", () =>
     arch: "aarch64",
   };
 
-  assert.equal(
-    formatAppSupportInfoForClipboard(info, labels),
-    ["DBX Version: v0.5.50", "Runtime: Desktop", "Operating System: macOS 15.5", "Architecture: aarch64"].join("\n"),
-  );
+  assert.equal(formatAppSupportInfoForClipboard(info, labels), ["DBX Version: v0.5.50", "Runtime: Desktop", "Operating System: macOS 15.5", "Architecture: aarch64"].join("\n"));
 });
 
 test("copies the Linux desktop alongside the existing diagnostics without adding a settings card", () => {
@@ -74,7 +71,7 @@ test("copies the Linux desktop alongside the existing diagnostics without adding
       "Operating System: Ubuntu 26.04.1 LTS",
       "Architecture: x86_64",
       "Desktop Environment: GNOME",
-      "User-Agent: WebKit",
+      "User agent: WebKit",
     ].join("\n"),
   );
 });
@@ -116,23 +113,28 @@ test("maps Windows kernel build to its marketing name", () => {
 });
 
 test("shows Windows marketing name while keeping the raw build for diagnostics", () => {
-  assert.equal(
-    formatSupportInfoOperatingSystem({ appVersion: "0.6.22", runtime: "desktop", osName: "Windows", osVersion: "10.0.26200.9457", arch: "x86_64" }, labels.unknown),
-    "Windows 11 (10.0.26200.9457)",
-  );
-  assert.equal(
-    formatSupportInfoOperatingSystem({ appVersion: "0.6.22", runtime: "desktop", osName: "Windows", osVersion: "10.0.19045.5011", arch: "x64" }, labels.unknown),
-    "Windows 10 (10.0.19045.5011)",
-  );
+  assert.equal(formatSupportInfoOperatingSystem({ appVersion: "0.6.22", runtime: "desktop", osName: "Windows", osVersion: "10.0.26200.9457", arch: "x86_64" }, labels.unknown), "Windows 11 (10.0.26200.9457)");
+  assert.equal(formatSupportInfoOperatingSystem({ appVersion: "0.6.22", runtime: "desktop", osName: "Windows", osVersion: "10.0.19045.5011", arch: "x64" }, labels.unknown), "Windows 10 (10.0.19045.5011)");
 });
 
 test("leaves non-10.0 Windows and other platforms unchanged", () => {
-  assert.equal(
-    formatSupportInfoOperatingSystem({ appVersion: "x", runtime: "desktop", osName: "Windows", osVersion: "6.1.7601", arch: "x86" }, labels.unknown),
-    "Windows 6.1.7601",
-  );
-  assert.equal(
-    formatSupportInfoOperatingSystem({ appVersion: "x", runtime: "desktop", osName: "macOS", osVersion: "15.5", arch: "aarch64" }, labels.unknown),
-    "macOS 15.5",
-  );
+  assert.equal(formatSupportInfoOperatingSystem({ appVersion: "x", runtime: "desktop", osName: "Windows", osVersion: "6.1.7601", arch: "x86" }, labels.unknown), "Windows 6.1.7601");
+  assert.equal(formatSupportInfoOperatingSystem({ appVersion: "x", runtime: "desktop", osName: "macOS", osVersion: "15.5", arch: "aarch64" }, labels.unknown), "macOS 15.5");
+});
+
+test("Kylin clipboard identifies the package and loaded libraries even without APT", () => {
+  const info: AppSupportInfo = {
+    appVersion: "0.6.84",
+    runtime: "desktop",
+    osName: "UOS 20",
+    arch: "x86_64",
+    kylin: { glibc: "2.28", gtk: "3.24.24", webkit: "2.38.6" },
+  };
+  const text = formatAppSupportInfoForClipboard(info, labels);
+  assert.deepEqual(text.split("\n").slice(4), ["DEB: dbx-kylin (amd64)", "glibc: 2.28", "GTK: 3.24.24", "WebKitGTK 4.0: 2.38.6"]);
+  const packages = ["libgtk-3-0 Installed=3.24.24-4", "libgtk-3-0 Candidate=3.24.24-5"];
+  const arm = formatAppSupportInfoForClipboard({ ...info, arch: "aarch64", kylin: { ...info.kylin!, packages } }, labels);
+  assert.ok(arm.includes("DEB: dbx-kylin (arm64)"));
+  assert.ok(arm.endsWith("APT: " + packages.join("; ")));
+  assert.doesNotMatch(formatAppSupportInfoForClipboard({ ...info, kylin: undefined }, labels), /dbx-kylin|glibc|WebKitGTK|APT:/);
 });

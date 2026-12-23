@@ -64,6 +64,7 @@ import {
   Play,
   Package,
   PanelRight,
+  Plus,
   RefreshCw,
   RotateCcw,
   Scissors,
@@ -241,6 +242,7 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { exactOracleTriggerMetadata, oracleTriggerObjectReadOptions, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { tablePageRowAnchorKey } from "@/lib/table/tableTree";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
@@ -6977,6 +6979,28 @@ watch(
   { immediate: true },
 );
 
+const workspaceContextMenu = ref<InstanceType<typeof CustomContextMenu>>();
+
+function objectWorkspaceMenuItems(): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [{ label: t("grid.refresh"), action: refresh, icon: RefreshCw, disabled: loadingObjects.value }];
+  const schema = selectedSchema.value;
+  const type = tableStructureDatabaseType.value;
+  if ((objectFilter.value === "tables" || objectFilter.value === "all") && !connectionIsEffectivelyReadOnly(props.connection) && hasTableStructureDatabaseContext(type, props.database, schema) && getTableStructureCapabilities(type, props.connection.db_type).createTable) {
+    items.push({
+      label: t("contextMenu.createTable"),
+      icon: Plus,
+      action: () => queryStore.openTableStructure(props.connection.id, props.database, schema, "", undefined, undefined, props.catalog),
+    });
+  }
+  return items;
+}
+
+function onObjectWorkspaceContextMenu(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest(".object-browser-scroller, .object-browser-grid-wrapper, [data-object-workspace-empty]") || target.closest("input, textarea, button, [contenteditable]")) return;
+  workspaceContextMenu.value?.onContextMenu(event);
+}
+
 // ---- CustomContextMenu helpers ----
 watch(() => props.propertyRequest?.requestId, openRequestedProperties, { immediate: true, flush: "post" });
 
@@ -7437,7 +7461,8 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       }
     "
   />
-  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown">
+  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown" @contextmenu="onObjectWorkspaceContextMenu">
+    <CustomContextMenu ref="workspaceContextMenu" :items="objectWorkspaceMenuItems" />
     <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <div v-if="!isEventEditor" ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <Button v-if="effectiveDatabaseType === 'firebird'" variant="outline" size="sm" @click="firebirdManagerOpen = true">{{ t("tree.firebirdObjectManager") }}</Button>
@@ -7751,7 +7776,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     <div v-else-if="error && !isSchemaIndexInfo" class="flex flex-1 items-center justify-center px-6 text-center text-sm text-destructive">
       {{ error }}
     </div>
-    <div v-else-if="filteredRows.length === 0 && !isEventEditor && !isSchemaIndexInfo && !(usesServerObjectPaging && hasMoreObjects)" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+    <div v-else-if="filteredRows.length === 0 && !isEventEditor && !isSchemaIndexInfo && !(usesServerObjectPaging && hasMoreObjects)" class="flex flex-1 items-center justify-center text-sm text-muted-foreground" data-object-workspace-empty>
       {{ t("objects.empty") }}
     </div>
     <div v-else class="flex min-h-0 min-w-0 flex-1" :class="{ 'event-editor-layout': isEventEditor }">
@@ -8368,12 +8393,14 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                   >
                     <td class="px-3 py-2 text-muted-foreground w-8">{{ index + 1 }}</td>
                     <td class="table-info-column-name px-3 py-2 font-medium">
-                      <span class="inline-flex items-center gap-1.5">
-                        <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-                        {{ column.name }}
-                      </span>
-                      <div v-if="column.comment" class="mt-0.5 text-[11px] text-muted-foreground truncate">
-                        {{ column.comment }}
+                      <div class="table-info-column-label">
+                        <span class="inline-flex items-center gap-1.5">
+                          <KeyRound v-if="column.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
+                          <span class="min-w-0">{{ column.name }}</span>
+                        </span>
+                        <div v-if="column.comment" class="table-info-column-comment mt-0.5 truncate text-[11px] text-muted-foreground">
+                          {{ column.comment }}
+                        </div>
                       </div>
                     </td>
                     <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">{{ tableInfoColumnType(column.data_type) }}</td>

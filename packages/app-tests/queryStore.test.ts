@@ -7549,7 +7549,7 @@ test("buildQueryResultExportRequest uses exportRowLimit when enabled", async () 
   }
 });
 
-test("buildQueryResultExportRequest includes PostgreSQL batch setup for a truncated temporary-table result", async () => {
+test.each([true, false])("buildQueryResultExportRequest includes PostgreSQL temporary-table setup (truncated: %s)", async (truncated) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -7570,7 +7570,7 @@ test("buildQueryResultExportRequest includes PostgreSQL batch setup for a trunca
     execution_time_ms: 1,
     statement_index: 2,
     sourceStatement: "SELECT * FROM t1",
-    truncated: true,
+    truncated,
     has_more: false,
   };
 
@@ -7627,6 +7627,18 @@ test("buildQueryResultExportRequest includes MySQL batch setup so user variables
 
     assert.equal(request?.sql, "SELECT * FROM NewTable nt WHERE ID = @ID");
     assert.deepEqual(request?.setupSql, ["SET @ID = '123'"]);
+
+    // A SQL page can be incomplete even when the driver did not truncate the response.
+    const start = "SET @date_start = '2026-11-01 00:00:00'";
+    const end = "set @date_end = '2026-12-01 00:00:00'";
+    const sql = "SELECT id FROM events WHERE occurred_at >= @date_start AND occurred_at < @date_end";
+    tab.resultBaseSql = `/* Report */\n${start};\n${end};\n${sql};`;
+    tab.sql = "SET @date_start = '2027-01-01';";
+    tab.result = { ...tab.result, sourceStatement: sql, statement_index: 2, truncated: false };
+    tab.resultSortedSql = `${sql} ORDER BY id DESC`;
+    const sorted = await store.buildQueryResultExportRequest(tabId, { exportId: "paged", filePath: "paged.xlsx", format: "xlsx" });
+    assert.equal(sorted?.sql, tab.resultSortedSql);
+    assert.deepEqual(sorted?.setupSql, [start, end]);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

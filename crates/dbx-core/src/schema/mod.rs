@@ -867,8 +867,15 @@ async fn list_schema_infos_once(
     let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
     let db_config = connection_config(state, connection_id).await;
     let show_system_schemas = db_config.as_ref().is_some_and(|config| config.show_system_schemas);
-    if let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await {
-        return db::postgres::list_schema_infos_with_system(&pool, show_system_schemas).await;
+    match clone_metadata_pool(state, &pool_key).await {
+        Some(PoolKind::Postgres(pool)) => {
+            return db::postgres::list_schema_infos_with_system(&pool, show_system_schemas).await;
+        }
+        Some(PoolKind::Agent(client)) if db_config.as_ref().is_some_and(|c| c.db_type == DatabaseType::Kingbase) => {
+            let timeout = agent_metadata_timeout(db_config.as_ref());
+            return kingbase::list_schema_infos(client, database, show_system_schemas, timeout).await;
+        }
+        _ => {}
     }
 
     let schemas = list_schemas_once(state, connection_id, database, false).await?;

@@ -32,6 +32,8 @@ jobs:
       - name: Detect changes and bump versions
         id: bump
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           LEGACY_REPO="https://github.com/t8y2/dbx-agents.git"
           LEGACY_BASE_TAG="v0.2.33"
@@ -55,7 +57,13 @@ jobs:
           fi
           echo "Comparing $PREV_TAG..HEAD"
 
-          ARGS=(--prev-tag "$PREV_TAG" --migrated-first-release "$MIGRATED_FIRST_RELEASE" --write)
+          PREVIOUS_RELEASE_MISSING=false
+          if [ "$SKIP_BUMP" != "true" ] && ! gh release view "$PREV_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            PREVIOUS_RELEASE_MISSING=true
+            echo "Previous release for $PREV_TAG is missing; all agent artifacts will be rebuilt from source."
+          fi
+
+          ARGS=(--prev-tag "$PREV_TAG" --migrated-first-release "$MIGRATED_FIRST_RELEASE" --previous-release-missing "$PREVIOUS_RELEASE_MISSING" --write)
           if [ "$SKIP_BUMP" = "true" ]; then
             ARGS+=(--skip-bump)
           fi
@@ -895,32 +903,33 @@ jobs:
       matrix:
         # 1.5.5 is the default engine; duckdb-2 ships DuckDB 2.0.1 for opt-in use.
         variant: [duckdb, duckdb-2]
+        platform: [macos-aarch64, macos-x64, linux-aarch64, linux-x64, windows-aarch64, windows-x64]
         include:
-          - runner: macos-latest
+          - platform: macos-aarch64
+            runner: macos-latest
             target: aarch64-apple-darwin
-            platform: macos-aarch64
             extension: ""
-          - runner: macos-15-intel
+          - platform: macos-x64
+            runner: macos-15-intel
             target: x86_64-apple-darwin
-            platform: macos-x64
             extension: ""
-          - runner: ubuntu-22.04-arm
+          - platform: linux-aarch64
+            runner: ubuntu-22.04-arm
             target: aarch64-unknown-linux-gnu
-            platform: linux-aarch64
             extension: ""
             manylinux_image: quay.io/pypa/manylinux_2_28_aarch64
-          - runner: ubuntu-22.04
+          - platform: linux-x64
+            runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            platform: linux-x64
             extension: ""
             manylinux_image: quay.io/pypa/manylinux_2_28_x86_64
-          - runner: windows-2022
+          - platform: windows-aarch64
+            runner: windows-2022
             target: aarch64-pc-windows-msvc
-            platform: windows-aarch64
             extension: .exe
-          - runner: windows-2022
+          - platform: windows-x64
+            runner: windows-2022
             target: x86_64-win7-windows-msvc
-            platform: windows-x64
             extension: .exe
             win7: true
     runs-on: ${{ matrix.runner }}

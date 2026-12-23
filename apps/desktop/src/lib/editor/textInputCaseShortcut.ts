@@ -1,13 +1,14 @@
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { parseShortcutStrokes } from "@/lib/editor/shortcutDisplay";
 import type { ShortcutSettings } from "@/lib/editor/shortcutRegistry";
+import { convertToNextNamingStyle } from "@/lib/naming/namingStyleConverter";
 
-type CaseShortcuts = Pick<ShortcutSettings, "uppercaseSelection" | "lowercaseSelection" | "toggleCaseSelection">;
+type CaseShortcuts = Pick<ShortcutSettings, "uppercaseSelection" | "lowercaseSelection" | "toggleCaseSelection" | "convertNamingStyle">;
 
 export function handleTextInputCaseShortcut(event: KeyboardEvent, shortcuts: CaseShortcuts): boolean {
   if (event.defaultPrevented || event.isComposing || event.key === "Process" || event.keyCode === 229) return false;
   const input = event.target;
-  if (!(input instanceof HTMLTextAreaElement || (input instanceof HTMLInputElement && input.type === "text"))) return false;
+  if (!(input instanceof HTMLTextAreaElement || (input instanceof HTMLInputElement && (input.type === "text" || input.type === "search")))) return false;
   if (input.disabled || input.readOnly || input.ownerDocument.activeElement !== input) return false;
   const { selectionStart, selectionEnd, selectionDirection } = input;
   if (selectionStart === null || selectionEnd === null || selectionStart >= selectionEnd) return false;
@@ -21,6 +22,8 @@ export function handleTextInputCaseShortcut(event: KeyboardEvent, shortcuts: Cas
   else if (matches(shortcuts.toggleCaseSelection)) {
     const uppercase = selected.toUpperCase();
     replacement = uppercase === selected ? selected.toLowerCase() : uppercase;
+  } else if (matches(shortcuts.convertNamingStyle)) {
+    replacement = convertToNextNamingStyle(selected).text;
   } else return false;
 
   if (replacement !== selected) {

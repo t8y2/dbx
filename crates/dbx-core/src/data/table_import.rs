@@ -27,6 +27,7 @@ use sqlparser::parser::Parser;
 use crate::connection::{task_client_session_id, AppState, PoolKind};
 #[cfg(feature = "duckdb-sidecar")]
 use crate::db;
+use crate::db::agent_driver::AgentCapability;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
 use crate::sql_file_import::{SqlFileStreamDecoder, StreamingSqlFileSplitter};
@@ -373,6 +374,16 @@ pub enum TableImportConflictPolicy {
     Error,
     Skip,
     UpdateExisting,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableImportCreateTablePreviewRequest {
+    pub connection_id: String,
+    pub schema: String,
+    pub table: String,
+    pub source_columns: Vec<String>,
+    pub mappings: Vec<TableImportColumnMapping>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5464,7 +5475,11 @@ fn effective_import_batch_size(db_type: &DatabaseType, requested: usize) -> usiz
     let max_rows = match db_type {
         DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_IMPORT_BATCH_ROWS,
         DatabaseType::Iris => 1,
-        DatabaseType::SapHana => 1,
+        // HANA does not accept `INSERT ... VALUES (...), (...)`, so the SQL
+        // generator still emits one row per statement. The JDBC prepared
+        // batch path submits the caller's requested number of single-row
+        // statements at once.
+        DatabaseType::SapHana => usize::MAX,
         DatabaseType::Oscar => 1,
         DatabaseType::CloudflareD1 | DatabaseType::Transwarp => 100,
         DatabaseType::SqlServer => 1000,
@@ -6159,6 +6174,33 @@ async fn import_target_identifier_quote(state: &AppState, connection_id: &str) -
     state.configs.read().await.get(connection_id).and_then(jdbc_import_identifier_quote)
 }
 
+pub async fn preview_table_import_create_sql(
+    state: &AppState,
+    request: TableImportCreateTablePreviewRequest,
+) -> Result<String, String> {
+    let db_type = crate::transfer::get_db_type(state, &request.connection_id).await?;
+    let identifier_quote = import_target_identifier_quote(state, &request.connection_id).await;
+
+    // The wizard requires explicit target types before review. No source rows
+    // are needed to generate the same DDL the import will execute.
+    for mapping in &request.mappings {
+        if mapping.target_data_type.is_none() {
+            return Err(format!("Target data type cannot be empty: {}", mapping.target_column));
+        }
+    }
+    let sample =
+        ParsedImportFile { columns: request.source_columns, rows: Vec::new(), total_rows: 0, effective_encoding: None };
+    build_import_create_table_plan_with_identifier_quote(
+        &sample,
+        &request.mappings,
+        &request.table,
+        &request.schema,
+        &db_type,
+        identifier_quote,
+    )
+    .map(|plan| plan.sql)
+}
+
 fn import_error_message(request: &TableImportRequest, rows_imported: usize, error: impl AsRef<str>) -> String {
     format!("Import into table '{}' failed after {} imported rows: {}", request.table, rows_imported, error.as_ref())
 }
@@ -6262,6 +6304,187 @@ async fn execute_import_statement(
     *db_write_ms += started_at.elapsed().as_millis();
     *statement_count += 1;
     result
+}
+
+fn hana_parameterized_import_statements(
+    rows: &[Vec<serde_json::Value>],
+    plan: &CompiledImportPlan,
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    date_time_format: Option<&str>,
+    start_row_offset: usize,
+) -> Result<Vec<dbx_types::types::BlobBoundStatement>, String> {
+    if rows.is_empty() || plan.target_columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    if plan.column_sources.iter().any(|source| {
+        matches!(
+            source,
+            ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate)
+        )
+    }) || rows.iter().flatten().any(sql_import_is_current_timestamp_value)
+    {
+        return Ok(Vec::new());
+    }
+    if !hana_prepared_import_supported(rows, plan, db_type, date_time_format) {
+        return Ok(Vec::new());
+    }
+    let table_sql = qualified_table(table, schema, db_type, None);
+    let columns = plan
+        .target_columns
+        .iter()
+        .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let placeholders = std::iter::repeat_n("?", plan.target_columns.len()).collect::<Vec<_>>().join(", ");
+    let sql = format!("INSERT INTO {table_sql} ({columns}) VALUES ({placeholders})");
+    let mut result = Vec::with_capacity(rows.len());
+    for (row_index, row) in rows.iter().enumerate() {
+        result.push(dbx_types::types::BlobBoundStatement {
+            preview_sql: sql.clone(),
+            sql: sql.clone(),
+            parameters: map_import_row_with_plan(
+                row,
+                plan,
+                db_type,
+                false,
+                date_time_format,
+                (start_row_offset + row_index + 1) as u64,
+            ),
+            blob_parameters: Vec::new(),
+        });
+    }
+    Ok(result)
+}
+
+fn hana_prepared_import_supported(
+    rows: &[Vec<serde_json::Value>],
+    plan: &CompiledImportPlan,
+    db_type: &DatabaseType,
+    date_time_format: Option<&str>,
+) -> bool {
+    if *db_type != DatabaseType::SapHana || date_time_format.is_some() {
+        return false;
+    }
+    if plan.column_types.len() != plan.column_sources.len()
+        || plan.column_types.iter().any(|data_type| !hana_prepared_column_type_supported(data_type.as_deref()))
+    {
+        return false;
+    }
+    plan.column_sources.iter().enumerate().all(|(target_index, source)| {
+        rows.iter().all(|row| {
+            let value = match source {
+                ImportColumnSource::SourceIndex(source_index) => {
+                    row.get(*source_index).unwrap_or(&serde_json::Value::Null)
+                }
+                ImportColumnSource::Generator(_) => return false,
+            };
+            let data_type = plan.column_types[target_index].as_deref();
+            let normalized = normalize_import_value(value, data_type, db_type, false, date_time_format);
+            hana_prepared_value_supported(&normalized, data_type)
+        })
+    })
+}
+
+fn hana_prepared_column_type_supported(data_type: Option<&str>) -> bool {
+    let Some(data_type) = data_type else {
+        return false;
+    };
+    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
+    matches!(
+        base.as_str(),
+        "TINYINT"
+            | "SMALLINT"
+            | "INTEGER"
+            | "BIGINT"
+            | "DECIMAL"
+            | "NUMERIC"
+            | "REAL"
+            | "DOUBLE"
+            | "DOUBLE PRECISION"
+            | "FLOAT"
+            | "BOOLEAN"
+            | "CHAR"
+            | "NCHAR"
+            | "VARCHAR"
+            | "NVARCHAR"
+            | "ALPHANUM"
+            | "SHORTTEXT"
+    )
+}
+
+fn hana_prepared_value_supported(value: &serde_json::Value, data_type: Option<&str>) -> bool {
+    let Some(data_type) = data_type else {
+        return false;
+    };
+    if value.is_null() {
+        return true;
+    }
+    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
+    match base.as_str() {
+        "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" => value.is_string(),
+        "BOOLEAN" => value.is_boolean(),
+        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
+            value.is_number() || value.is_string()
+        }
+        _ => false,
+    }
+}
+
+async fn execute_hana_prepared_import_batch(
+    state: &AppState,
+    pool_key: &str,
+    database: &str,
+    schema: &str,
+    statements: &[dbx_types::types::BlobBoundStatement],
+    db_write_ms: &mut u128,
+    statement_count: &mut usize,
+) -> Result<crate::db::QueryResult, String> {
+    let client = {
+        let pool_handle = state.pool_handle(pool_key).await;
+        match pool_handle.as_ref() {
+            Some(PoolKind::Agent(client)) => client.clone(),
+            _ => return Err("HANA import requires an Agent-backed JDBC connection".to_string()),
+        }
+    };
+    let read_only_sql = statements
+        .first()
+        .map(|statement| statement.sql.as_str())
+        .ok_or_else(|| "HANA prepared import received an empty batch".to_string())?;
+    crate::query::check_read_only_for_connection(state, pool_key, read_only_sql).await?;
+    let timeout = crate::query::configured_operation_budget_for_pool_key(state, pool_key).await.query_timeout;
+    let started_at = Instant::now();
+    let previews = statements.iter().map(|statement| statement.preview_sql.clone()).collect::<Vec<_>>();
+    let result = {
+        let mut client = client.lock().await;
+        client
+            .execute_blob_bound_typed::<crate::db::QueryResult>(
+                (!database.trim().is_empty()).then_some(database),
+                &previews,
+                statements,
+                (!schema.trim().is_empty()).then_some(schema),
+                false,
+                timeout,
+            )
+            .await
+    };
+    *db_write_ms += started_at.elapsed().as_millis();
+    *statement_count += statements.len();
+    match result {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            crate::query::discard_agent_pool_after_typed_error(
+                state,
+                pool_key,
+                &client,
+                &error,
+                crate::agent_recovery::RecoveryScope::UserOperation,
+            )
+            .await;
+            Err(error.into_legacy_string())
+        }
+    }
 }
 
 fn postgres_copy_text_value(value: &serde_json::Value) -> Result<String, String> {
@@ -6929,6 +7152,53 @@ async fn execute_import_rows_batch(
         statement_count,
     )
     .await?;
+    // Keep pending TRUNCATE and row-level error handling on the portable SQL path.
+    let hana_agent_batch_available = if *db_type == DatabaseType::SapHana {
+        match state.pool_handle(pool_key).await.as_ref() {
+            Some(PoolKind::Agent(client)) => {
+                client.lock().await.supports_capability(AgentCapability::BlobBindStatementsV1)
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if let Some(plan) = plan.filter(|_| {
+        hana_agent_batch_available
+            && !continue_on_error
+            && conflict_policy == TableImportConflictPolicy::Error
+            && !pending_truncate
+    }) {
+        ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
+        let prepared = hana_parameterized_import_statements(
+            rows,
+            plan,
+            table,
+            schema,
+            db_type,
+            date_time_format,
+            start_row_offset,
+        )
+        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+        if !prepared.is_empty() {
+            let result = execute_hana_prepared_import_batch(
+                state,
+                pool_key,
+                database,
+                schema,
+                &prepared,
+                db_write_ms,
+                statement_count,
+            )
+            .await
+            .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
+            return Ok(rows_imported.saturating_add(completed_import_rows(
+                conflict_policy,
+                rows.len(),
+                result.affected_rows,
+            )));
+        }
+    }
     let batches = build_import_execution_batches(
         rows,
         plan,
@@ -14628,6 +14898,69 @@ second</t></si>
     }
 
     #[test]
+    fn hana_prepared_import_uses_unqualified_table_without_schema() {
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![0, 1, 2],
+            vec!["ID".to_string(), "NAME".to_string(), "AMOUNT".to_string()],
+            vec![Some("INTEGER".to_string()), Some("NVARCHAR(100)".to_string()), Some("DECIMAL(12,2)".to_string())],
+        );
+        let statements = hana_parameterized_import_statements(
+            &[
+                vec![serde_json::json!(1), serde_json::json!("Ada"), serde_json::json!("12.50")],
+                vec![serde_json::json!(2), serde_json::json!("Grace"), serde_json::json!("13.75")],
+            ],
+            &plan,
+            "USERS",
+            "",
+            &DatabaseType::SapHana,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(statements.len(), 2);
+        assert_eq!(statements[0].sql, "INSERT INTO \"USERS\" (\"ID\", \"NAME\", \"AMOUNT\") VALUES (?, ?, ?)");
+        assert_eq!(statements[0].parameters[0], serde_json::json!(1));
+        assert_eq!(statements[0].parameters[1], serde_json::json!("Ada"));
+    }
+
+    #[test]
+    fn hana_prepared_import_falls_back_for_unsupported_values_and_types() {
+        let scalar_plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["PAYLOAD".to_string()],
+            vec![Some("NVARCHAR(100)".to_string())],
+        );
+        assert!(hana_parameterized_import_statements(
+            &[vec![serde_json::json!({"nested": true})]],
+            &scalar_plan,
+            "USERS",
+            "APP",
+            &DatabaseType::SapHana,
+            None,
+            0,
+        )
+        .unwrap()
+        .is_empty());
+
+        let temporal_plan = CompiledImportPlan::from_source_indexes(
+            vec![0],
+            vec!["CREATED_AT".to_string()],
+            vec![Some("TIMESTAMP".to_string())],
+        );
+        assert!(hana_parameterized_import_statements(
+            &[vec![serde_json::json!("2026-12-22 12:00:00")]],
+            &temporal_plan,
+            "USERS",
+            "APP",
+            &DatabaseType::SapHana,
+            None,
+            0,
+        )
+        .unwrap()
+        .is_empty());
+    }
+
+    #[test]
     fn db2_import_uses_schema_qualified_multi_row_insert() {
         let mappings = vec![
             TableImportColumnMapping {
@@ -14970,7 +15303,8 @@ second</t></si>
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1000), 500);
         assert_eq!(effective_import_batch_size(&DatabaseType::OceanbaseOracle, 1), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::Iris, 1000), 1);
-        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1);
+        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 1000), 1000);
+        assert_eq!(effective_import_batch_size(&DatabaseType::SapHana, 10_000), 10_000);
         assert_eq!(effective_import_batch_size(&DatabaseType::Oscar, 1000), 1);
         assert_eq!(effective_import_batch_size(&DatabaseType::CloudflareD1, 1000), 100);
         assert_eq!(effective_import_batch_size(&DatabaseType::SqlServer, 1001), 1000);

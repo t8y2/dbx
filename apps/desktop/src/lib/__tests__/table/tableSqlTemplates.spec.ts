@@ -191,6 +191,11 @@ describe("buildTableInsertTemplate rowCount", () => {
     expect(sql).toBe(["INSERT INTO /* child_table_name */ USING meters", "TAGS ('location_value')", "VALUES (NOW, 1);", "", "INSERT INTO /* child_table_name */ USING meters", "TAGS ('location_value')", "VALUES (NOW, 2);"].join("\n"));
   });
 
+  it("qualifies both the child placeholder and the stable without stripping backticks", () => {
+    const sql = buildTableInsertTemplate({ databaseType: "tdengine", database: "a`b", tableName: "meter`s", tableType: "STABLE", includeDatabaseName: false });
+    expect(sql).toContain("INSERT INTO `a``b`./* child_table_name */ USING `a``b`.`meter``s`");
+  });
+
   it("clamps oversized rowCount to the max", () => {
     const columns = [column({ name: "id", data_type: "int" })];
     const sql = buildTableInsertTemplate({ databaseType: "mysql", tableName: "t", columns, rowCount: 5000 });

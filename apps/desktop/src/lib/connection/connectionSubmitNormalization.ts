@@ -10,6 +10,10 @@ export function normalizeConnectionTimeouts(config: ConnectionConfig, connectTim
   const queryTimeout = Number(config.query_timeout_secs);
   config.query_timeout_secs = config.query_timeout_inherit === true ? normalizeGlobalQueryTimeoutSecs(queryTimeoutSecs) : normalizeGlobalQueryTimeoutSecs(queryTimeout);
   config.write_timeout_secs = config.write_timeout_inherit === true ? normalizeGlobalWriteTimeoutSecs(writeTimeoutSecs) : normalizeWriteTimeoutSecs(config.write_timeout_secs);
+  if (config.db_type === "mysql") {
+    const limit = Number(config.mysql_connection_limit);
+    config.mysql_connection_limit = Number.isFinite(limit) ? Math.min(100, Math.max(0, Math.trunc(limit))) : 0;
+  }
   config.idle_timeout_secs = normalizeIdleTimeoutSecs(config.idle_timeout_secs);
   config.manual_transaction_timeout_secs = normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs);
   config.idle_disconnect_secs = config.idle_disconnect_inherit === true ? normalizeGlobalIdleDisconnectSecs(idleDisconnectSecs) : normalizeIdleDisconnectSecs(config.idle_disconnect_secs);

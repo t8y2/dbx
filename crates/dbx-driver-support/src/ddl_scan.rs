@@ -14,11 +14,14 @@ fn char_at(sql: &str, pos: usize) -> Option<char> {
     sql.get(pos..)?.chars().next()
 }
 
-/// Skips a `'...'` string literal (`''`-escaped, with backslash-escape
-/// tolerance) or a `"..."` quoted identifier (`""`-escaped) starting at
-/// `pos`, which must point at the opening `quote` character. Returns the
-/// index just past the closing quote (or `sql.len()` if unterminated).
-fn skip_quoted(sql: &str, pos: usize, quote: char) -> usize {
+/// Skip a quoted identifier or string, including doubled delimiters. PostgreSQL
+/// treats backslashes literally in ordinary strings by default. Only a separate
+/// E prefix enables backslash escapes, not the last letter of an identifier.
+pub fn skip_quoted(sql: &str, pos: usize, quote: char) -> usize {
+    let backslash_escapes = quote == '\''
+        && sql[..pos]
+            .strip_suffix(['E', 'e'])
+            .is_some_and(|prefix| !prefix.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '$')));
     let mut i = pos + quote.len_utf8();
     while i < sql.len() {
         let Some(ch) = char_at(sql, i) else { break };
@@ -30,7 +33,7 @@ fn skip_quoted(sql: &str, pos: usize, quote: char) -> usize {
             }
             return i + ch.len_utf8();
         }
-        if quote == '\'' && ch == '\\' {
+        if backslash_escapes && ch == '\\' {
             i += ch.len_utf8();
             if let Some(escaped) = char_at(sql, i) {
                 i += escaped.len_utf8();
@@ -46,7 +49,7 @@ fn skip_quoted(sql: &str, pos: usize, quote: char) -> usize {
 /// (pointing at the first `$`). Returns `None` if `pos` isn't actually the
 /// start of a valid dollar-quote tag (e.g. a stray `$` in an expression), in
 /// which case the caller should treat `$` as an ordinary character.
-fn skip_dollar_quoted(sql: &str, pos: usize) -> Option<usize> {
+pub fn skip_dollar_quoted(sql: &str, pos: usize) -> Option<usize> {
     let tag_end_offset = sql.get(pos + 1..)?.find('$')?;
     let tag_end = pos + 1 + tag_end_offset;
     let tag = &sql[pos + 1..tag_end];
@@ -196,6 +199,16 @@ mod tests {
         let ddl = "\"public\".\"t\" (\n  \"note\" text DEFAULT 'contact SERVER \"admin\"'\n) SERVER \"real_server\"";
         let close = find_top_level_paren_close(ddl, 0).unwrap();
         assert!(ddl[close..].starts_with(" SERVER \"real_server\""));
+    }
+
+    #[test]
+    fn ddl_scan_distinguishes_standard_and_escape_string_backslashes() {
+        for literal in [r"'\'", r"E'it\'s; )'", r"e'it\'s; )'"] {
+            let sql = format!("CREATE TABLE t (v text DEFAULT {literal}); SELECT 1;");
+            assert_eq!(top_level_statement_ranges(&sql).len(), 2, "{sql}");
+            let close = find_top_level_paren_close(&sql, 0).unwrap();
+            assert_eq!(&sql[close..], "; SELECT 1;");
+        }
     }
 
     #[test]

@@ -442,3 +442,11 @@ test("copying column rows uses the column name without type suffix", () => {
     "status",
   );
 });
+
+test("MQTT 连接按配置的激活方式直接打开工作台", () => {
+  assert.equal(treeNodeRowAction("connection", false, "single", "mqtt"), "toggle");
+  assert.equal(treeNodeRowAction("connection", false, "double", "mqtt"), "none");
+  assert.equal(treeNodeRowDoubleClickAction("connection", false, "double", false, "mqtt"), "toggle");
+  assert.equal(treeNodeRowDoubleClickAction("connection", false, "single", false, "mqtt"), "none");
+  assert.equal(treeNodeRowAction("connection", false, "single", "mysql"), "none");
+});

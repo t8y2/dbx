@@ -4,6 +4,10 @@ const ARRAY_OVERHEAD_BYTES = 24;
 const OBJECT_OVERHEAD_BYTES = 32;
 const VALUE_SLOT_BYTES = 8;
 
+export function estimateResultOrderBytes(rowCount: number): number {
+  return ARRAY_OVERHEAD_BYTES + rowCount * 16;
+}
+
 function estimateValueBytes(value: unknown, seen: WeakSet<object>): number {
   if (value == null) return VALUE_SLOT_BYTES;
   if (typeof value === "string") return VALUE_SLOT_BYTES + value.length * 2;

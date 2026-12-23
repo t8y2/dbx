@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 use dbx_core::connection::AppState;
 use dbx_core::database_export::{export_database_sql_core, DatabaseExportRequest};
+use dbx_core::models::connection::DatabaseType;
+use dbx_core::transfer::{preview_transfer_ownership, TransferRequest};
 use support::{
     postgres_test_config, psql, psql_allow_failure, start_docker_postgres, start_docker_postgres_with_server_args,
     DockerPostgres,
@@ -210,6 +212,56 @@ async fn run_database_export_of_partition_tree_has_no_duplicates_and_replays() {
         "replaying the exported SQL should succeed (no duplicate/`already exists` errors): {}",
         String::from_utf8_lossy(&replay_output.stderr)
     );
+}
+
+#[tokio::test]
+async fn polardb_postgres_displays_access_and_transfers_selected_partition_tree() {
+    let Some(container) = start_docker_postgres("dbx-polardb-postgres-ddl") else {
+        return;
+    };
+    psql(
+        &container,
+        "CREATE SCHEMA polar_src;
+         CREATE SCHEMA polar_dst;
+         CREATE TABLE polar_src.events (id integer) PARTITION BY RANGE (id);
+         CREATE TABLE polar_src.events_1 PARTITION OF polar_src.events FOR VALUES FROM (1) TO (10);
+         GRANT SELECT ON polar_src.events TO PUBLIC;",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    for id in ["source", "target"] {
+        let mut config = postgres_test_config(id, container.port);
+        config.driver_profile = Some("polardb-postgres".into());
+        state.configs.write().await.insert(id.into(), config);
+    }
+
+    let ddl = Box::pin(dbx_core::schema::get_table_display_ddl_core(
+        &state,
+        "source",
+        "postgres",
+        "polar_src",
+        "events",
+        None,
+    ))
+    .await
+    .unwrap();
+    assert!(ddl.contains(r#"ALTER TABLE "polar_src"."events" OWNER TO "postgres";"#), "{ddl}");
+    assert!(ddl.contains(r#"GRANT SELECT ON TABLE "polar_src"."events" TO PUBLIC;"#), "{ddl}");
+
+    let request: TransferRequest = serde_json::from_value(serde_json::json!({
+        "transferId": "polar-ddl",
+        "sourceConnectionId": "source", "sourceDatabase": "postgres", "sourceSchema": "polar_src",
+        "targetConnectionId": "target", "targetDatabase": "postgres", "targetSchema": "polar_dst",
+        "tables": ["events"], "createTable": true, "content": "structureOnly", "batchSize": 10
+    }))
+    .unwrap();
+    let source = Box::pin(state.get_or_create_pool("source", Some("postgres"))).await.unwrap();
+    let target = Box::pin(state.get_or_create_pool("target", Some("postgres"))).await.unwrap();
+    let pg = DatabaseType::Postgres;
+    let preview = Box::pin(preview_transfer_ownership(&state, &request, &pg, &pg, &source, &target)).await.unwrap();
+    let sql = preview.structure.unwrap().sql;
+    assert!(sql.contains(r#""polar_dst"."events_1" PARTITION OF "polar_dst"."events""#), "{sql}");
 }
 
 /// Fetching a whole partition tree's DDL (the "view DDL" interactive path)

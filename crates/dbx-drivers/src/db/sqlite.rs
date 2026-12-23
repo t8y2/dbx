@@ -1087,6 +1087,92 @@ mod tests {
     }
 
     #[test]
+    fn normalize_function_aliases_case_insensitively() {
+        assert_eq!(
+            normalize_sqlite_sql("SELECT IF(1, 2, 3), If(1, 2, 3), SuBsTrInG('hello', 1, 2)"),
+            "SELECT IIF(1, 2, 3), IIF(1, 2, 3), substr('hello', 1, 2)"
+        );
+    }
+
+    #[test]
+    fn normalize_preserves_unicode_content() {
+        let sql = "SELECT if(1, '中文', '测试'), substring('数据库', 1, 2)";
+
+        assert_eq!(normalize_sqlite_sql(sql), "SELECT IIF(1, '中文', '测试'), substr('数据库', 1, 2)");
+    }
+
+    #[test]
+    fn normalize_preserves_non_alias_identifiers() {
+        for sql in [
+            "",
+            "i",
+            "sub",
+            "substring",
+            "SELECT if_value FROM t",
+            "SELECT substring_value FROM t",
+            "SELECT my_if(1)",
+            "SELECT t.if(1)",
+            "SELECT ifx(1)",
+            "SELECT substringx(1)",
+        ] {
+            assert_eq!(normalize_sqlite_sql(sql), sql);
+        }
+    }
+
+    #[test]
+    fn normalize_alias_with_large_whitespace() {
+        let whitespace = " \n\t".repeat(4096);
+        let sql = format!("SELECT IF{whitespace}(1, 2, 3)");
+        let expected = format!("SELECT IIF{whitespace}(1, 2, 3)");
+
+        assert_eq!(normalize_sqlite_sql(&sql), expected);
+    }
+
+    #[test]
+    fn normalize_preserves_large_formatted_in_list() {
+        let values: Vec<String> = (1..=1500).map(|i| format!("'{:05}{}'", i, "x".repeat(54))).collect();
+        let prefix = format!("SELECT sqlite_version() AS sqlite_version WHERE {} IN (", values[0]);
+        let wide = format!("{}{});", prefix, values.join(&format!(",\n{}", " ".repeat(26))));
+        let compact = format!("{}{});", prefix, values.join(","));
+
+        assert_eq!(normalize_sqlite_sql(&wide), wide);
+        assert_eq!(normalize_sqlite_sql(&compact), compact);
+    }
+
+    #[test]
+    fn sqlite_function_aliases_are_ascii() {
+        // `matches_sqlite_function_alias` indexes `chars` by `alias.len()`, which
+        // is the char count only while aliases stay ASCII; see the helper's doc.
+        assert!(SQLITE_FUNCTION_ALIASES.iter().all(|(source, _)| source.is_ascii()));
+    }
+
+    /// Manual benchmark for issue #17014 (the O(n²) suffix copying this replaced).
+    /// Prints timings only: wall-clock thresholds on shared CI runners are flaky,
+    /// so this stays `#[ignore]`d and is run by hand for PR evidence.
+    #[test]
+    #[ignore]
+    fn normalize_bench_large_in_lists() {
+        for count in [100usize, 500, 1500, 3000, 10000] {
+            let values: Vec<String> = (1..=count).map(|i| format!("'{:05}{}'", i, "x".repeat(54))).collect();
+            let prefix = format!("SELECT sqlite_version() AS sqlite_version WHERE {} IN (", values[0]);
+            let wide = format!("{}{});", prefix, values.join(&format!(",\n{}", " ".repeat(26))));
+            let compact = format!("{}{});", prefix, values.join(","));
+
+            let started = std::time::Instant::now();
+            let normalized_wide = normalize_sqlite_sql(&wide);
+            let wide_elapsed = started.elapsed();
+
+            let started = std::time::Instant::now();
+            let normalized_compact = normalize_sqlite_sql(&compact);
+            let compact_elapsed = started.elapsed();
+
+            assert_eq!(normalized_wide, wide);
+            assert_eq!(normalized_compact, compact);
+            println!("count={count} wide={wide_elapsed:?} compact={compact_elapsed:?}");
+        }
+    }
+
+    #[test]
     fn sqlite_unistr_decodes_documented_escapes() {
         assert_eq!(
             sqlite_unistr_text(r"a\0041\u0042\+000043\U00000044\\z").expect("decode unistr escapes"),
@@ -2835,6 +2921,20 @@ fn sqlite_statement_returns_rows(sql: &str) -> bool {
 
 const SQLITE_FUNCTION_ALIASES: &[(&str, &str)] = &[("if", "IIF"), ("substring", "substr")];
 
+/// Whether `alias` occurs case-insensitively at `start`.
+///
+/// Matching is limited to the alias length so the rest of the SQL is never
+/// copied or lowercased; aliases are ASCII, so `alias.len()` is also the char
+/// count. Comparing the whole suffix here made normalization quadratic on
+/// statements with many boundaries (each indentation space qualifies).
+fn matches_sqlite_function_alias(chars: &[char], start: usize, alias: &str) -> bool {
+    let Some(candidate) = chars.get(start..start + alias.len()) else {
+        return false;
+    };
+
+    candidate.iter().zip(alias.chars()).all(|(actual, expected)| actual.eq_ignore_ascii_case(&expected))
+}
+
 fn normalize_sqlite_sql(sql: &str) -> String {
     let mut result = String::with_capacity(sql.len());
     let chars: Vec<char> = sql.chars().collect();
@@ -2888,24 +2988,27 @@ fn normalize_sqlite_sql(sql: &str) -> String {
         let boundary = !prev.is_alphanumeric() && prev != '_' && prev != '.';
 
         if boundary {
-            let remaining: String = chars[i..].iter().collect();
-            let remaining_lower = remaining.to_lowercase();
-
             let mut matched = false;
             for (source, replacement) in SQLITE_FUNCTION_ALIASES {
-                if remaining_lower.starts_with(*source) && chars.get(i + source.len()) != Some(&'_') {
-                    let mut j = i + source.len();
-                    while j < len && chars[j].is_whitespace() {
-                        j += 1;
-                    }
-                    if j < len && chars[j] == '(' {
-                        let whitespace: String = chars[i + source.len()..j].iter().collect();
-                        result.push_str(replacement);
-                        result.push_str(&whitespace);
-                        i = j;
-                        matched = true;
-                        break;
-                    }
+                if !matches_sqlite_function_alias(&chars, i, source) {
+                    continue;
+                }
+
+                let end = i + source.len();
+                if chars.get(end) == Some(&'_') {
+                    continue;
+                }
+
+                let mut j = end;
+                while j < len && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < len && chars[j] == '(' {
+                    result.push_str(replacement);
+                    result.extend(chars[end..j].iter().copied());
+                    i = j;
+                    matched = true;
+                    break;
                 }
             }
             if matched {

@@ -10,6 +10,7 @@ apps/desktop/**/*.css text eol=lf
 apps/desktop/tsconfig.json text eol=lf
 apps/desktop/*.ts text eol=lf
 src-tauri/windows/nsis/**/*.nsi text eol=lf
+docs/public/install-mcp.cmd text eol=crlf
 
 # Keep plugin dev-host formatting checks consistent on Windows checkouts.
 plugins/sdk/dev-host/** text=auto eol=lf

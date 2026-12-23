@@ -88,7 +88,7 @@ import TabModeIcon from "@/components/layout/TabModeIcon.vue";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { useTabScroll } from "@/composables/useTabScroll";
@@ -438,6 +438,7 @@ function revealActiveTabAndRail() {
 // new strip has laid out, or it starts scrolled to the first tab (#14416).
 onMounted(() => {
   window.addEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
+  window.addEventListener(QUERY_TAB_GROUP_SELECT_EVENT, onSidebarConnectionClick);
   nextTick(() => requestAnimationFrame(revealActiveTabAndRail));
 });
 
@@ -501,6 +502,7 @@ const tabGroupItems = computed(() => [
 const tabSortItems = computed(() => [
   { value: "manual", label: t("settings.tabSortManual") },
   { value: "created-asc", label: t("settings.tabSortCreated") },
+  { value: "recent-desc", label: t("settings.tabSortRecent") },
   { value: "title-asc", label: t("settings.tabSortTitle") },
 ]);
 const tabPlacementItems = computed(() => [
@@ -536,7 +538,7 @@ function updateTabGroupMode(value: string) {
 }
 
 function updateTabSortMode(value: string) {
-  if (value === "manual" || value === "created-asc" || value === "title-asc") void persistTabPreferences({ tabSortMode: value });
+  if (value === "manual" || value === "created-asc" || value === "recent-desc" || value === "title-asc") void persistTabPreferences({ tabSortMode: value });
 }
 
 function updateTabPlacement(value: string) {
@@ -993,6 +995,7 @@ const databaseTabGroupIdentityDisplaysByLabel = computed(() => {
 function sortDisplayedTabs(tabs: QueryTab[]) {
   const sortMode = settingsStore.editorSettings.tabSortMode;
   const groupMode = settingsStore.editorSettings.tabGroupMode;
+  const recentPositions = sortMode === "recent-desc" ? new Map(queryStore.recentTabIds.map((id, index) => [id, index])) : undefined;
   return tabs
     .map((tab, index) => ({ tab, index }))
     .sort((left, right) => {
@@ -1004,6 +1007,9 @@ function sortDisplayedTabs(tabs: QueryTab[]) {
       if (sortMode === "created-asc") {
         const created = (left.tab.createdAt ?? left.index) - (right.tab.createdAt ?? right.index);
         if (created) return created;
+      } else if (recentPositions) {
+        const recent = (recentPositions.get(right.tab.id) ?? -1) - (recentPositions.get(left.tab.id) ?? -1);
+        if (recent) return recent;
       } else {
         const title = tabTitleText(left.tab).localeCompare(tabTitleText(right.tab), undefined, { sensitivity: "base", numeric: true });
         if (title) return title;
@@ -1486,7 +1492,7 @@ const tabOrganizationItems = computed(() => [
     separatorBefore: index === 0,
     groupLabel: index === 0 ? t("settings.tabGroupRows") : undefined,
   })),
-  ...tabSortItems.value.map((item, index) => ({ ...item, value: `sort:${item.value}`, icon: { manual: ListOrdered, "created-asc": Clock3, "title-asc": ArrowDownAZ }[item.value], separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabSort") : undefined })),
+  ...tabSortItems.value.map((item, index) => ({ ...item, value: `sort:${item.value}`, icon: { manual: ListOrdered, "created-asc": Clock3, "recent-desc": Clock3, "title-asc": ArrowDownAZ }[item.value], separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabSort") : undefined })),
   ...tabMaxWidthItems.value.map((item, index) => ({ ...item, value: `maxwidth:${item.value}`, icon: item.value === 0 ? Maximize2 : FoldHorizontal, separatorBefore: index === 0, groupLabel: index === 0 ? t("settings.tabMaxWidth") : undefined })),
 ]);
 const selectedTabOrganizationItems = computed(() => [
@@ -1804,6 +1810,15 @@ function closeSpecialPage(surface: SpecialPageSurface) {
   if (surface === "settings") emit("close-settings");
   else if (surface === "driverStore") emit("close-driver-store");
   else emit("close-plugin-center");
+}
+
+function onSidebarConnectionClick(event: Event) {
+  if (!isTwoRowLayout.value || queryStore.focusedGroupId !== props.groupId || specialPageActive.value) return;
+  const mode = settingsStore.editorSettings.tabGroupMode;
+  if (mode !== "connection" && mode !== "sidebar") return;
+  const connectionId = (event as CustomEvent<string>).detail;
+  const group = twoRowGroupItems.value.find((item) => item.key === connectionId);
+  if (group) selectTwoRowGroup(group);
 }
 
 function selectTwoRowGroup(group: TwoRowGroupItem) {
@@ -2341,6 +2356,16 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onReopen: () => queryStore.reopenClosedTab(),
       }),
     ),
+    ...(toolbar?.openRecentTabs
+      ? [
+          {
+            tabActionId: "recentTabs" as const,
+            label: `${t("tabs.recentTabsTitle")}…`,
+            shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.openRecentTabs ?? ""),
+            action: toolbar.openRecentTabs,
+          },
+        ]
+      : []),
     ...(toolbar?.openRecentTables
       ? [
           {
@@ -2625,6 +2650,7 @@ function handleTabPointerUp(event: PointerEvent) {
 
 onUnmounted(() => {
   window.removeEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
+  window.removeEventListener(QUERY_TAB_GROUP_SELECT_EVENT, onSidebarConnectionClick);
   if (groupTabDrag.sourceGroupId === props.groupId) tabWindowTransfer?.cancel();
   cleanupTabDrag();
   clearSuppressNextTabGroupClickTimer();
@@ -2701,6 +2727,7 @@ watch(
     tabGroupOrderRanks.value,
     settingsStore.editorSettings.tabMaxWidth,
     compactTabTitle.value,
+    settingsStore.editorSettings.duplicateTabTitleMode,
     settingsStore.editorSettings.connectionTabTitleFormat,
     settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),

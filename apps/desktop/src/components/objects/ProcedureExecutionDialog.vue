@@ -64,7 +64,7 @@ const isXugu = computed(() => props.databaseType === "xugu");
 watch(
   () => [open.value, props.connectionId, props.database, props.databaseType, props.schema, props.routineName, props.packageProcedure] as const,
   ([isOpen]) => {
-    if (!isOpen || !props.connectionId || !props.database || !props.routineName) {
+    if (!isOpen || !props.connectionId || props.database == null || !props.routineName) {
       loadToken += 1;
       return;
     }

@@ -32,7 +32,7 @@ const emit = defineEmits<{
   select: [item: ResultItem];
   copySql: [items: ResultItem[]];
   copyQuerySql: [items: ResultItem[]];
-  exportXlsx: [items: ResultItem[]];
+  exportXlsx: [items: ResultItem[], allRows: boolean];
 }>();
 const { t } = useI18n();
 const scroller = ref<HTMLElement | null>(null);
@@ -40,6 +40,7 @@ const batchSearchInput = ref<HTMLInputElement | null>(null);
 const open = ref(false);
 const batchOpen = ref(false);
 const batchSearch = ref("");
+const exportAllRows = ref(false);
 const selectedIndexes = ref<Set<number>>(new Set());
 const { hasTabOverflow, scrollThumbLeftPercent, scrollThumbWidthPercent, isScrollbarDragging, updateScrollButtons, onTabsWheel, startScrollbarDrag } = useTabScroll(scroller);
 const thumbStyle = computed(() => ({ left: `${scrollThumbLeftPercent.value}%`, width: `${scrollThumbWidthPercent.value}%` }));
@@ -100,6 +101,7 @@ function resetBatchSelection() {
 
 function onBatchOpenAutoFocus() {
   batchSearch.value = "";
+  exportAllRows.value = false;
   resetBatchSelection();
   batchSearchInput.value?.focus();
 }
@@ -125,13 +127,16 @@ function emitBatch(action: "copySql" | "copyQuerySql" | "exportXlsx") {
   if (!items.length) return;
   if (action === "copySql") emit("copySql", items);
   else if (action === "copyQuerySql") emit("copyQuerySql", items);
-  else emit("exportXlsx", items);
+  else emit("exportXlsx", items, exportAllRows.value);
   batchOpen.value = false;
 }
 
 watch(
   () => props.items,
-  () => {
+  (items, previous) => {
+    // A background count can update the incomplete marker while the user selects sheets.
+    if (previous && previous.length === items.length && items.every((item, i) => item.result === previous[i]?.result)) return;
+    exportAllRows.value = false;
     resetBatchSelection();
   },
   { immediate: true },
@@ -225,12 +230,16 @@ watch(
             <input type="checkbox" :checked="selectedIndexes.has(item.index)" @change="toggleBatchItem(item)" />
             <span class="min-w-0 flex-1 truncate">{{ item.displayLabel || item.label || t("tabs.resultN", { n: item.n }) }}</span>
             <span class="shrink-0 text-[10px] text-muted-foreground tabular-nums"
-              >{{ item.result.rows.length }}<template v-if="item.result.has_more || item.result.truncated"> · {{ t("tabs.batchIncompleteResult") }}</template></span
+              >{{ item.result.rows.length }}<template v-if="item.incomplete"> · {{ t("tabs.batchIncompleteResult") }}</template></span
             >
           </label>
           <p v-if="!filteredBatchItems.length" role="status" class="p-4 text-center text-xs text-muted-foreground">{{ t("tabs.noMatchingResults") }}</p>
         </div>
-        <p class="text-[11px] text-muted-foreground">{{ t("tabs.batchLoadedRowsOnly") }}</p>
+        <label v-if="canExportXlsx && items.some((item) => item.incomplete)" class="flex cursor-pointer items-center gap-2 px-1.5 text-xs">
+          <input v-model="exportAllRows" type="checkbox" :disabled="busy" />
+          {{ t("tabs.batchExportAllRows") }}
+        </label>
+        <p class="text-[11px] text-muted-foreground">{{ exportAllRows ? t("tabs.batchExportAllRowsHint") : t("tabs.batchLoadedRowsOnly") }}</p>
         <div class="flex flex-wrap items-center gap-1 border-t pt-2">
           <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(true)">{{ t("tabs.selectAllResults") }}</Button>
           <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="!filteredBatchItems.length" @click="setVisibleBatchSelection(false)">{{ t("tabs.clearResultSelection") }}</Button>

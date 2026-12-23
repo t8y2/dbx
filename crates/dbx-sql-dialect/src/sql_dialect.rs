@@ -37,9 +37,11 @@ pub use descriptor::{
     CAP_REORDER_COLUMN, CAP_TEMPORARY_TABLE, CAP_TRANSACTIONAL_DDL, CAP_TRUNCATE_TABLE,
 };
 pub use identifiers::{
-    is_postgres_reserved_identifier, is_simple_lower_identifier, is_tdengine_jdbc, parse_sqlserver_linked_schema_ref,
-    qualified_transfer_table, quote_gaussdb_jdbc_identifier, quote_iris_identifier, quote_transfer_identifier,
-    tdengine_table_database, transfer_column_identifier,
+    is_postgres_reserved_identifier, is_safe_unquoted_saphana_identifier, is_saphana_reserved_identifier,
+    is_simple_lower_identifier, is_tdengine_jdbc, parse_sqlserver_linked_schema_ref,
+    qualified_saphana_insert_table_name, qualified_transfer_table, quote_gaussdb_jdbc_identifier,
+    quote_iris_identifier, quote_saphana_insert_identifier, quote_transfer_identifier, tdengine_table_database,
+    transfer_column_identifier, unquote_optional_saphana_qualified_name,
 };
 pub use identifiers::{
     normalize_where_input, qualified_table_name, qualified_table_name_with_catalog, quote_table_identifier,

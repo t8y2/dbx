@@ -6306,30 +6306,72 @@ async fn execute_import_statement(
     result
 }
 
+enum HanaImportParameter {
+    Text,
+    Temporal(&'static str),
+    Number,
+    Boolean,
+}
+
+impl HanaImportParameter {
+    fn for_column(data_type: &str) -> Option<Self> {
+        let base = data_type.trim().split(['(', ' ', '\t', '\n']).next()?.to_ascii_uppercase();
+        match base.as_str() {
+            "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" | "TEXT" | "CLOB" | "NCLOB" => {
+                Some(Self::Text)
+            }
+            // With bare placeholders ngdbc silently rolls invalid dates forward
+            // (e.g. February 30). Let HANA parse the text as it does for SQL literals.
+            "DATE" => Some(Self::Temporal("TO_DATE(?)")),
+            "TIME" => Some(Self::Temporal("TO_TIME(?)")),
+            "SECONDDATE" => Some(Self::Temporal("TO_SECONDDATE(?)")),
+            "TIMESTAMP" => Some(Self::Temporal("TO_TIMESTAMP(?)")),
+            "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
+                Some(Self::Number)
+            }
+            "BOOLEAN" => Some(Self::Boolean),
+            _ => None,
+        }
+    }
+
+    fn placeholder(&self) -> &'static str {
+        match self {
+            Self::Temporal(expression) => expression,
+            _ => "?",
+        }
+    }
+
+    fn accepts(&self, value: &serde_json::Value) -> bool {
+        value.is_null()
+            || match self {
+                Self::Text | Self::Temporal(_) => value.is_string(),
+                Self::Number => value.is_number() || value.is_string(),
+                Self::Boolean => value.is_boolean(),
+            }
+    }
+}
+
 fn hana_parameterized_import_statements(
     rows: &[Vec<serde_json::Value>],
     plan: &CompiledImportPlan,
     table: &str,
     schema: &str,
-    db_type: &DatabaseType,
     date_time_format: Option<&str>,
-    start_row_offset: usize,
-) -> Result<Vec<dbx_types::types::BlobBoundStatement>, String> {
-    if rows.is_empty() || plan.target_columns.is_empty() {
-        return Ok(Vec::new());
-    }
-    if plan.column_sources.iter().any(|source| {
-        matches!(
-            source,
-            ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp | TableImportGenerator::CurrentDate)
-        )
-    }) || rows.iter().flatten().any(sql_import_is_current_timestamp_value)
+) -> Option<Vec<dbx_types::types::BlobBoundStatement>> {
+    if rows.is_empty()
+        || plan.target_columns.is_empty()
+        || plan.column_types.len() != plan.target_columns.len()
+        || plan.column_sources.len() != plan.target_columns.len()
     {
-        return Ok(Vec::new());
+        return None;
     }
-    if !hana_prepared_import_supported(rows, plan, db_type, date_time_format) {
-        return Ok(Vec::new());
+    let mut bindings = Vec::with_capacity(plan.target_columns.len());
+    for (source, data_type) in plan.column_sources.iter().zip(&plan.column_types) {
+        let ImportColumnSource::SourceIndex(index) = source else { return None };
+        let data_type = data_type.as_deref()?;
+        bindings.push((*index, data_type, HanaImportParameter::for_column(data_type)?));
     }
+    let db_type = &DatabaseType::SapHana;
     let table_sql = qualified_table(table, schema, db_type, None);
     let columns = plan
         .target_columns
@@ -6337,99 +6379,32 @@ fn hana_parameterized_import_statements(
         .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
         .collect::<Vec<_>>()
         .join(", ");
-    let placeholders = std::iter::repeat_n("?", plan.target_columns.len()).collect::<Vec<_>>().join(", ");
+    let placeholders = bindings.iter().map(|(_, _, binding)| binding.placeholder()).collect::<Vec<_>>().join(", ");
     let sql = format!("INSERT INTO {table_sql} ({columns}) VALUES ({placeholders})");
     let mut result = Vec::with_capacity(rows.len());
-    for (row_index, row) in rows.iter().enumerate() {
+    for row in rows {
+        let mut parameters = Vec::with_capacity(bindings.len());
+        for (index, data_type, binding) in &bindings {
+            let raw = row.get(*index).unwrap_or(&serde_json::Value::Null);
+            let value = match binding {
+                // Text is already in its final form, including empty strings and leading zeros.
+                HanaImportParameter::Text => Cow::Borrowed(raw),
+                _ => normalize_import_value_cow(raw, Some(data_type), db_type, false, date_time_format),
+            };
+            // SQL expressions are represented by objects and must stay on the SQL path.
+            if !binding.accepts(&value) {
+                return None;
+            }
+            parameters.push(value.into_owned());
+        }
         result.push(dbx_types::types::BlobBoundStatement {
             preview_sql: sql.clone(),
             sql: sql.clone(),
-            parameters: map_import_row_with_plan(
-                row,
-                plan,
-                db_type,
-                false,
-                date_time_format,
-                (start_row_offset + row_index + 1) as u64,
-            ),
+            parameters,
             blob_parameters: Vec::new(),
         });
     }
-    Ok(result)
-}
-
-fn hana_prepared_import_supported(
-    rows: &[Vec<serde_json::Value>],
-    plan: &CompiledImportPlan,
-    db_type: &DatabaseType,
-    date_time_format: Option<&str>,
-) -> bool {
-    if *db_type != DatabaseType::SapHana || date_time_format.is_some() {
-        return false;
-    }
-    if plan.column_types.len() != plan.column_sources.len()
-        || plan.column_types.iter().any(|data_type| !hana_prepared_column_type_supported(data_type.as_deref()))
-    {
-        return false;
-    }
-    plan.column_sources.iter().enumerate().all(|(target_index, source)| {
-        rows.iter().all(|row| {
-            let value = match source {
-                ImportColumnSource::SourceIndex(source_index) => {
-                    row.get(*source_index).unwrap_or(&serde_json::Value::Null)
-                }
-                ImportColumnSource::Generator(_) => return false,
-            };
-            let data_type = plan.column_types[target_index].as_deref();
-            let normalized = normalize_import_value(value, data_type, db_type, false, date_time_format);
-            hana_prepared_value_supported(&normalized, data_type)
-        })
-    })
-}
-
-fn hana_prepared_column_type_supported(data_type: Option<&str>) -> bool {
-    let Some(data_type) = data_type else {
-        return false;
-    };
-    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
-    matches!(
-        base.as_str(),
-        "TINYINT"
-            | "SMALLINT"
-            | "INTEGER"
-            | "BIGINT"
-            | "DECIMAL"
-            | "NUMERIC"
-            | "REAL"
-            | "DOUBLE"
-            | "DOUBLE PRECISION"
-            | "FLOAT"
-            | "BOOLEAN"
-            | "CHAR"
-            | "NCHAR"
-            | "VARCHAR"
-            | "NVARCHAR"
-            | "ALPHANUM"
-            | "SHORTTEXT"
-    )
-}
-
-fn hana_prepared_value_supported(value: &serde_json::Value, data_type: Option<&str>) -> bool {
-    let Some(data_type) = data_type else {
-        return false;
-    };
-    if value.is_null() {
-        return true;
-    }
-    let base = data_type.trim().split(['(', ' ', '\t', '\n']).next().unwrap_or_default().to_ascii_uppercase();
-    match base.as_str() {
-        "CHAR" | "NCHAR" | "VARCHAR" | "NVARCHAR" | "ALPHANUM" | "SHORTTEXT" => value.is_string(),
-        "BOOLEAN" => value.is_boolean(),
-        "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "DECIMAL" | "NUMERIC" | "REAL" | "DOUBLE" | "FLOAT" => {
-            value.is_number() || value.is_string()
-        }
-        _ => false,
-    }
+    Some(result)
 }
 
 async fn execute_hana_prepared_import_batch(
@@ -7170,17 +7145,7 @@ async fn execute_import_rows_batch(
             && !pending_truncate
     }) {
         ensure_import_write_allowed(import_id, is_cancelled, rows_imported).await?;
-        let prepared = hana_parameterized_import_statements(
-            rows,
-            plan,
-            table,
-            schema,
-            db_type,
-            date_time_format,
-            start_row_offset,
-        )
-        .map_err(|message| ImportRowsBatchError::with_rows_imported(rows_imported, message))?;
-        if !prepared.is_empty() {
+        if let Some(prepared) = hana_parameterized_import_statements(rows, plan, table, schema, date_time_format) {
             let result = execute_hana_prepared_import_batch(
                 state,
                 pool_key,
@@ -14912,9 +14877,7 @@ second</t></si>
             &plan,
             "USERS",
             "",
-            &DatabaseType::SapHana,
             None,
-            0,
         )
         .unwrap();
         assert_eq!(statements.len(), 2);
@@ -14924,40 +14887,55 @@ second</t></si>
     }
 
     #[test]
+    fn hana_prepared_import_binds_temporal_and_long_text_columns() {
+        let types = ["DATE", "TIMESTAMP(7)", "NCLOB", "text", "CLOB", "TIME", "SECONDDATE"];
+        let plan = CompiledImportPlan::from_source_indexes(
+            vec![1, 0, 2, 2, 2, 3, 4],
+            (0..types.len()).map(|i| format!("C{i}")).collect(),
+            types.iter().map(|t| Some(t.to_string())).collect(),
+        );
+        let long_text = "中文,\n\"单引号'".repeat(2000);
+        let rows = vec![
+            vec![
+                serde_json::json!("2026-12-22T12:34:56.1234567"),
+                serde_json::json!("22/12/2026"),
+                serde_json::json!(long_text),
+                serde_json::json!("12:34:56"),
+                serde_json::json!("2026-12-22 12:34:56"),
+            ],
+            vec![serde_json::json!(""), serde_json::Value::Null, serde_json::json!("")],
+        ];
+        let batch = hana_parameterized_import_statements(&rows, &plan, "T", "APP", Some("DD/MM/YYYY")).unwrap();
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[0].sql, batch[1].sql);
+        assert!(batch[0].sql.ends_with("VALUES (TO_DATE(?), TO_TIMESTAMP(?), ?, ?, ?, TO_TIME(?), TO_SECONDDATE(?))"));
+        assert_eq!(batch[0].parameters[0], "2026-12-22");
+        assert_eq!(batch[0].parameters[1], "2026-12-22 12:34:56.123456700");
+        for value in &batch[0].parameters[2..5] {
+            assert_eq!(value, &long_text);
+        }
+        assert_eq!(batch[0].parameters[5], "12:34:56");
+        assert_eq!(batch[0].parameters[6], "2026-12-22 12:34:56");
+        assert_eq!(serde_json::json!(batch[1].parameters), serde_json::json!([null, null, "", "", "", null, null]));
+    }
+
+    #[test]
     fn hana_prepared_import_falls_back_for_unsupported_values_and_types() {
-        let scalar_plan = CompiledImportPlan::from_source_indexes(
+        let mut plan = CompiledImportPlan::from_source_indexes(
             vec![0],
             vec!["PAYLOAD".to_string()],
-            vec![Some("NVARCHAR(100)".to_string())],
+            vec![Some("NCLOB".to_string())],
         );
-        assert!(hana_parameterized_import_statements(
-            &[vec![serde_json::json!({"nested": true})]],
-            &scalar_plan,
-            "USERS",
-            "APP",
-            &DatabaseType::SapHana,
-            None,
-            0,
-        )
-        .unwrap()
-        .is_empty());
-
-        let temporal_plan = CompiledImportPlan::from_source_indexes(
-            vec![0],
-            vec!["CREATED_AT".to_string()],
-            vec![Some("TIMESTAMP".to_string())],
-        );
-        assert!(hana_parameterized_import_statements(
-            &[vec![serde_json::json!("2026-12-22 12:00:00")]],
-            &temporal_plan,
-            "USERS",
-            "APP",
-            &DatabaseType::SapHana,
-            None,
-            0,
-        )
-        .unwrap()
-        .is_empty());
+        let rows = vec![vec![serde_json::json!("ok")], vec![serde_json::json!({"nested": true})]];
+        assert!(hana_parameterized_import_statements(&rows, &plan, "T", "APP", None).is_none());
+        for data_type in [Some("BLOB".to_string()), None] {
+            plan.column_types[0] = data_type;
+            assert!(hana_parameterized_import_statements(&[vec![serde_json::Value::Null]], &plan, "T", "APP", None)
+                .is_none());
+        }
+        plan.column_types[0] = Some("TIMESTAMP".to_string());
+        plan.column_sources[0] = ImportColumnSource::Generator(TableImportGenerator::CurrentTimestamp);
+        assert!(hana_parameterized_import_statements(&rows[..1], &plan, "T", "APP", None).is_none());
     }
 
     #[test]

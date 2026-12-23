@@ -9439,6 +9439,85 @@ test("external MCP execute-and-show results get comment and source labels like a
   }
 });
 
+test("external MCP execute-and-show SQL Server GO batches pair results with executed batches (#17306)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(sqlServerConn("mssql-1"));
+    const sql = `-- [1.1] 检查表 A\nSELECT 1 AS a;\nSELECT 2 AS b;\nGO\n-- [1.2] 检查表 B\nSELECT 3 AS c;`;
+    // The bridge executes two GO batches: the first holds two SELECTs and
+    // returns its first result set; the second holds one SELECT.
+    const tabId = store.showExecutedQueryResults(
+      "mssql-1",
+      "db",
+      sql,
+      [
+        { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+        { columns: ["c"], rows: [[3]], affected_rows: 0, execution_time_ms: 1 },
+      ],
+      ["-- [1.1] 检查表 A\nSELECT 1 AS a;\nSELECT 2 AS b;", "-- [1.2] 检查表 B\nSELECT 3 AS c;"],
+    );
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.ok(tab?.results);
+    // The second result must belong to batch 2 (not to SELECT 2 of batch 1).
+    assert.equal(tab.results[1]?.sourceStatement, "SELECT 3 AS c");
+    assert.equal(tab.results[1]?.sourceLabel, "[1.2] 检查表 B");
+    assert.equal(tab.results[1]?.sourceLabelKind, "comment");
+    // A multi-statement batch that returns one result cannot be attributed to
+    // one of its statements: leave its source metadata unset (no mislabelling).
+    assert.equal(tab.results[0]?.sourceStatement, undefined);
+    assert.equal(tab.results[0]?.sourceLabel, undefined);
+    assert.deepEqual(
+      tabularResultItems(tab.results, { namingMode: "source", preferComments: true }).map((item) => item.label),
+      [undefined, "[1.2] 检查表 B"],
+    );
+
+    // Plain non-batch SQL keeps the same statement/source annotation as before.
+    const plainTabId = store.showExecutedQueryResults(
+      "mssql-1",
+      "db",
+      "SELECT a FROM first_table; SELECT b FROM second_table;",
+      [
+        { columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+        { columns: ["b"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+      ],
+      ["SELECT a FROM first_table;", "SELECT b FROM second_table;"],
+    );
+    const plainTab = store.tabs.find((item) => item.id === plainTabId);
+    assert.deepEqual(
+      plainTab?.results?.map((result) => result.sourceLabel),
+      ["db.first_table", "db.second_table"],
+    );
+    assert.deepEqual(
+      plainTab?.results?.map((result) => result.sourceStatement),
+      ["SELECT a FROM first_table", "SELECT b FROM second_table"],
+    );
+  } finally {
+    restoreStorage();
+  }
+});
+
+test("external MCP execute-and-show keeps GO batch SQL whole for SQL Server single batch with comments (#17306)", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const connectionStore = useConnectionStore();
+  const store = useQueryStore();
+
+  try {
+    connectionStore.addEphemeralConnection(sqlServerConn("mssql-2"));
+    const sql = `-- [2.1] 单批多语句\nSELECT 1 AS a;\nSELECT 2 AS b;`;
+    const tabId = store.showExecutedQueryResults("mssql-2", "db", sql, [{ columns: ["a"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }], ["-- [2.1] 单批多语句\nSELECT 1 AS a;\nSELECT 2 AS b;"]);
+    const tab = store.tabs.find((item) => item.id === tabId);
+    assert.equal(tab?.result?.sourceStatement, undefined);
+    assert.equal(tab?.result?.sourceLabel, undefined);
+  } finally {
+    restoreStorage();
+  }
+});
+
 test("Elasticsearch execute all runs each REST request separately", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());

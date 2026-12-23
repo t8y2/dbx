@@ -13,12 +13,15 @@ export interface SqlServerCreateDialogPage {
 const props = defineProps<{
   open: boolean;
   title: string;
-  /** Connection, and database when the object lives in one. */
-  target: string;
   pages: SqlServerCreateDialogPage[];
   canSubmit: boolean;
   submitting?: boolean;
+  /** Shows the properties of an existing object: the script can be opened, but nothing is executed. */
+  readOnly?: boolean;
+  loading?: boolean;
   error?: string;
+  /** What is still missing before the object can be created. */
+  hint?: string;
   /** Shown when the generated script leaves out passwords. */
   hasSecrets?: boolean;
 }>();
@@ -43,18 +46,17 @@ function updateOpen(open: boolean) {
 }
 
 function submit() {
-  if (props.canSubmit && !props.submitting) emit("submit");
+  if (props.canSubmit && !props.submitting && !props.readOnly) emit("submit");
 }
 </script>
 
 <template>
   <Dialog :open="open" @update:open="updateOpen">
-    <DialogContent class="sm:max-w-3xl" @interact-outside.prevent>
+    <DialogContent :class="showNavigation ? 'sm:max-w-3xl' : 'sm:max-w-xl'" @interact-outside.prevent>
       <DialogHeader>
         <DialogTitle>{{ title }}</DialogTitle>
-        <p class="truncate text-xs text-muted-foreground">{{ target }}</p>
       </DialogHeader>
-      <form class="flex h-[26rem] max-h-[60vh] min-h-0 gap-4" @submit.prevent="submit">
+      <form class="flex max-h-[65vh] min-h-0 gap-4" :class="{ 'h-[28rem]': showNavigation }" @submit.prevent="submit">
         <nav v-if="showNavigation" class="w-36 shrink-0 space-y-1 overflow-y-auto border-r pr-3" :aria-label="title">
           <button
             v-for="page in pages"
@@ -69,9 +71,11 @@ function submit() {
             {{ page.label }}
           </button>
         </nav>
-        <div class="min-w-0 flex-1 overflow-y-auto pr-1">
+        <!-- The padding leaves room for the focus ring, which the scroll area would clip. -->
+        <div class="-my-1 min-w-0 flex-1 overflow-y-auto px-1 py-1">
           <!-- v-show keeps what was typed when switching pages. -->
-          <section v-for="page in pages" v-show="page.id === activePage" :key="page.id" class="space-y-3">
+          <div v-if="loading" class="flex min-h-40 items-center justify-center" role="status"><Loader2 class="h-5 w-5 animate-spin" :aria-label="t('common.loading')" /></div>
+          <section v-for="page in pages" v-show="!loading && page.id === activePage" :key="page.id" class="space-y-3">
             <slot :name="page.id" />
           </section>
         </div>
@@ -84,10 +88,11 @@ function submit() {
             <FileCode class="h-4 w-4" />
             {{ t("sqlServerCreate.script") }}
           </Button>
-          <span v-if="hasSecrets" class="text-xs text-muted-foreground">{{ t("sqlServerCreate.secretsOmitted") }}</span>
+          <span v-if="hint" class="min-w-0 truncate text-xs text-muted-foreground" :title="hint" data-hint>{{ hint }}</span>
+          <span v-else-if="hasSecrets" class="text-xs text-muted-foreground">{{ t("sqlServerCreate.secretsOmitted") }}</span>
         </div>
-        <Button type="button" variant="outline" :disabled="submitting" data-action="cancel" @click="updateOpen(false)">{{ t("common.cancel") }}</Button>
-        <Button type="button" :disabled="!canSubmit || submitting" data-action="submit" @click="submit">
+        <Button type="button" variant="outline" :disabled="submitting" data-action="cancel" @click="updateOpen(false)">{{ t(readOnly ? "common.close" : "common.cancel") }}</Button>
+        <Button v-if="!readOnly" type="button" :disabled="!canSubmit || submitting" data-action="submit" @click="submit">
           <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />
           {{ t("common.confirm") }}
         </Button>

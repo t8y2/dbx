@@ -335,6 +335,11 @@ pub struct McpExecuteQueryEvent {
     pub connection_id: String,
     pub database: String,
     pub sql: String,
+    /// Exact SQL sent to the database for each entry in `results`: one entry per
+    /// result. SQL Server entries are `GO` batches (a batch may hold several
+    /// `;`-separated statements), so the renderer must not re-split `sql` and
+    /// pair results with statements by index.
+    pub statements: Vec<String>,
     pub results: Vec<dbx_core::db::QueryResult>,
 }
 
@@ -581,10 +586,11 @@ mod tests {
         bridge_request_is_local_client, clear_mcp_sql_approvals, effective_database_execution_policy,
         ensure_connection_in_mcp_scope, ensure_mcp_connection_sql_write_allowed, ensure_mcp_execute_and_show_supported,
         ensure_mcp_mongo_pipeline_target_allowed_by_id, ensure_mcp_sql_database_switch_allowed,
-        is_terminal_routed_exec, mongo_filter_is_effectively_unbounded, mongo_pipeline_has_write_stage,
-        parse_content_length, plugin_connection_summaries, plugin_connection_summary, read_bridge_request,
-        resolve_call_plugin_target, resolve_connection, resolve_mongo_database, resolve_mongo_target_values,
-        sql_approvals, take_sql_approval, write_port_file, AppState, SqlApprovalGrant, TimedSqlApproval,
+        execute_and_show_statements, is_terminal_routed_exec, mongo_filter_is_effectively_unbounded,
+        mongo_pipeline_has_write_stage, parse_content_length, plugin_connection_summaries, plugin_connection_summary,
+        read_bridge_request, resolve_call_plugin_target, resolve_connection, resolve_mongo_database,
+        resolve_mongo_target_values, sql_approvals, take_sql_approval, write_port_file, AppState, SqlApprovalGrant,
+        TimedSqlApproval,
     };
     use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
     use dbx_core::storage::{McpConnectionPolicy, McpDatabasePolicy, McpDatabaseScope, McpGlobalPolicy};
@@ -1243,6 +1249,25 @@ mod tests {
             "io.dbx.files"
         )
         .is_empty());
+    }
+
+    #[test]
+    fn execute_and_show_keeps_sqlserver_go_batches_and_splits_other_dialects() {
+        // SQL Server executes one `GO` batch per result, so the bridge lists
+        // the batches as-is; the renderer must not re-split them by `;`.
+        let sql = "-- [1.1] 检查表 A\nSELECT 1 AS a;\nSELECT 2 AS b;\nGO\n-- [1.2] 检查表 B\nSELECT 3 AS c;";
+        assert_eq!(
+            execute_and_show_statements(sql, DatabaseType::SqlServer),
+            vec![
+                "-- [1.1] 检查表 A\nSELECT 1 AS a;\nSELECT 2 AS b;".to_string(),
+                "-- [1.2] 检查表 B\nSELECT 3 AS c;".to_string(),
+            ]
+        );
+        assert_eq!(
+            execute_and_show_statements("SELECT 1; SELECT 2;", DatabaseType::Postgres),
+            vec!["SELECT 1".to_string(), "SELECT 2".to_string()]
+        );
+        assert_eq!(execute_and_show_statements("  ", DatabaseType::Postgres), vec!["  ".to_string()]);
     }
 }
 
@@ -2460,6 +2485,19 @@ async fn handle_metadata_changed(app: &AppHandle, body: &str, stream: &mut tokio
     respond(stream, "200 OK", "ok").await;
 }
 
+fn execute_and_show_statements(sql: &str, db_type: crate::models::connection::DatabaseType) -> Vec<String> {
+    let statements = if db_type == crate::models::connection::DatabaseType::SqlServer {
+        dbx_core::sql::split_sql_batches(sql)
+    } else {
+        dbx_core::sql::split_sql_statements_for_database(sql, db_type)
+    };
+    if statements.is_empty() {
+        vec![sql.to_string()]
+    } else {
+        statements
+    }
+}
+
 async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str, stream: &mut tokio::net::TcpStream) {
     let req: ExecuteQueryRequest = match serde_json::from_str(body) {
         Ok(r) => r,
@@ -2488,13 +2526,9 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
         respond(stream, "403 Forbidden", &e).await;
         return;
     }
-    let statements = if config.db_type == crate::models::connection::DatabaseType::SqlServer {
-        dbx_core::sql::split_sql_batches(&req.sql)
-    } else {
-        dbx_core::sql::split_sql_statements_for_database(&req.sql, config.db_type)
-    };
-    let statements = if statements.is_empty() { vec![req.sql.clone()] } else { statements };
+    let statements = execute_and_show_statements(&req.sql, config.db_type);
     let mut results = Vec::with_capacity(statements.len());
+    let mut executed_statements = Vec::with_capacity(statements.len());
     for statement in statements {
         let current = match resolve_connection(state, Some(&config.id), &config.name).await {
             Ok(config) => config,
@@ -2508,7 +2542,10 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
             return;
         }
         match dbx_core::query::execute_sql_statement(state, &current.id, &database, &statement, None, None).await {
-            Ok(result) => results.push(result),
+            Ok(result) => {
+                results.push(result);
+                executed_statements.push(statement);
+            }
             Err(e) => {
                 emit_metadata_changed_if_needed(app, &current.id, &database, current.db_type, &req.sql);
                 respond(stream, "500 Internal Server Error", &format!("QUERY_ERROR: {e}")).await;
@@ -2516,7 +2553,13 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
             }
         }
     }
-    let event = McpExecuteQueryEvent { connection_id: config.id.clone(), database, sql: req.sql, results };
+    let event = McpExecuteQueryEvent {
+        connection_id: config.id.clone(),
+        database,
+        sql: req.sql,
+        statements: executed_statements,
+        results,
+    };
     let _ = app.emit("mcp-execute-query", &event);
     respond(stream, "200 OK", "ok").await;
 }

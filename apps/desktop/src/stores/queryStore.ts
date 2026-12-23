@@ -585,7 +585,51 @@ function annotateQueryResultSources(
   sourceDocumentSql?: string,
   sqlServerBatch?: ReturnType<typeof sqlServerResultBatchRanges>,
   executionTarget?: MultiDbExecutionTarget,
+  executedStatements?: readonly string[],
 ): { results: QueryResult[]; useDatabase?: string } {
+  // The MCP bridge splits the script itself and records the exact SQL it ran
+  // for each result: SQL Server keeps `GO` batches (a batch may hold several
+  // semicolon statements and still return one result), while other dialects
+  // split by semicolons with the backend compatibility mode. Pair each result
+  // with its executed unit instead of re-splitting `sql` with a frontend
+  // splitter that can disagree on `GO` batches or PL/SQL bodies.
+  if (executedStatements && executedStatements.length === results.length) {
+    let cursor = 0;
+    let sourceDatabase = labelDatabase;
+    let useDatabase: string | undefined;
+    for (let index = 0; index < results.length; index += 1) {
+      const result = results[index]!;
+      const executed = executedStatements[index]!;
+      const from = sql.indexOf(executed, cursor);
+      if (from < 0) continue;
+      const to = from + executed.length;
+      const gapBefore = sql.slice(cursor, from);
+      cursor = to;
+      const innerStatements = splitSqlStatementRanges(executed, databaseType, parameterOptions);
+      if (innerStatements.length !== 1) {
+        // One result per multi-statement batch cannot be attributed to any
+        // statement inside it. Conservatively leave source metadata unset
+        // instead of writing a statement that may not have produced the rows.
+        continue;
+      }
+      const statement = innerStatements[0]!;
+      annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + from + statement.from, to: sourceOffset + from + statement.to });
+      const preamble = `${gapBefore}${executed.slice(0, statement.from)}`;
+      const customName = queryResultNameFromPreamble(preamble, { databaseType });
+      if (customName) {
+        result.sourceLabel = customName;
+        result.sourceLabelKind = "comment";
+        // 保留结构化来源，方便“来源表名”模式在注释存在时仍显示表名。
+        // “注释”模式通过 sourceLabelKind 选择这个自定义名称。
+      }
+      const successfulUseDatabase = result.execution_error !== true ? useDatabaseFromStatement(statement.sql, databaseType) : undefined;
+      if (successfulUseDatabase) {
+        sourceDatabase = successfulUseDatabase;
+        useDatabase = successfulUseDatabase;
+      }
+    }
+    return { results, useDatabase };
+  }
   if (executionTarget && results.length > 1) results[0]!.batchExecutionTarget = executionTarget;
   // A connection-level target has an explicit empty database. The saved
   // database may supply a display label, but must never change replay context.
@@ -641,8 +685,8 @@ function annotateQueryResultSources(
   // sent SQL was rewritten (pagination wrapper, injected hidden keys…), record
   // each statement's executed text so the error mapper can project the position
   // back onto `sourceStatement`.
-  const executedStatements = executedSql && executedSql !== sql ? splitSqlStatementRanges(executedSql, databaseType, parameterOptions) : undefined;
-  const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
+  const splitExecutedSql = executedSql && executedSql !== sql ? splitSqlStatementRanges(executedSql, databaseType, parameterOptions) : undefined;
+  const alignedExecutedStatements = splitExecutedSql && splitExecutedSql.length === statements.length ? splitExecutedSql : undefined;
   const implicitNames = implicitBatch ? sqlServerQueryResultNames(sourceDocumentSql ?? sql) : undefined;
   const documentStatements = !implicitBatch && sourceDocumentSql && sourceOffset !== undefined ? (sourceOffset === 0 && sourceDocumentSql === sql ? statements : splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions)) : [];
   let statementIndex = 0;
@@ -3737,7 +3781,7 @@ export const useQueryStore = defineStore("query", () => {
     void loadDdlViewerTab(id);
   }
 
-  function showExecutedQueryResults(connectionId: string, database: string, sql: string, queryResults: QueryResult[]) {
+  function showExecutedQueryResults(connectionId: string, database: string, sql: string, queryResults: QueryResult[], executedStatements?: readonly string[]) {
     const id = createTab(connectionId, database, undefined, "query", undefined, sql);
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab) return id;
@@ -3746,7 +3790,7 @@ export const useQueryStore = defineStore("query", () => {
     const conn = connStore.getConfig(connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
     const parameterOptions = sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(connectionId, database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined);
-    const results = annotateQueryResultSources(markQueryResultsRowsRaw(queryResults), sql, database, effectiveDbType, undefined, parameterOptions).results;
+    const results = annotateQueryResultSources(markQueryResultsRowsRaw(queryResults), sql, database, effectiveDbType, undefined, parameterOptions, undefined, undefined, undefined, undefined, executedStatements).results;
     const firstDataResult = results.findIndex((result) => result.columns.length > 0);
     const activeIndex = firstDataResult >= 0 ? firstDataResult : 0;
     tab.lastExecutedSql = sql;

@@ -4636,7 +4636,8 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
 const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
-const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta);
+// InfluxQL `COUNT(*)` counts each field separately, so it can't give the row total of a `SELECT *`.
+const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta && !needsInfluxDbOpenWindow(resolvedDatabaseType.value));
 const canJumpLastPage = computed(() => canGoNextPage.value && (hasKnownPaginationTotalRowCount.value || canCalculateTotalRowCount.value));
 const totalRowCountBusy = computed(() => props.totalRowCountLoading === true || manualTotalRowCountLoading.value);
 const pageJumpBusy = computed(() => !!props.pageJumpProgress && props.pageJumpProgress.totalRequests > 1);

@@ -496,6 +496,13 @@ fn build_count_query_sql_with_server_info(
     if options.database_type == Some(DatabaseType::Cassandra) {
         return err("unsupported");
     }
+    // InfluxQL has no derived-table alias (`FROM (...) "dbx_count"` fails to
+    // parse) and rejects an ordered subquery. Even a valid `COUNT(*)` counts
+    // each field separately, so it cannot give the row total of a `SELECT *`
+    // over sparse fields, and it reads as much as the query itself.
+    if options.database_type == Some(DatabaseType::InfluxDb) {
+        return err("unsupported");
+    }
     let (execution_hint, statement) = split_leading_execution_hint(&statement, options.database_type);
     // A locking clause does not affect cardinality and cannot appear inside
     // every dialect's derived-table count query. PostgreSQL permits pagination
@@ -7600,6 +7607,33 @@ WHERE u.id = picked.id;
         assert!(plan.page_sql.is_some());
         assert!(plan.count_sql.is_none());
         assert!(plan.use_agent_result_session);
+    }
+
+    #[test]
+    fn influxql_table_pages_skip_the_derived_table_count() {
+        // `SELECT COUNT(*) ... FROM (...) "dbx_count"` does not parse as InfluxQL,
+        // and a field-wise COUNT(*) cannot total a SELECT * anyway.
+        let sql = "SELECT * FROM \"device_data\" WHERE (time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z') ORDER BY time DESC LIMIT 50;";
+        let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+            sql: sql.to_string(),
+            query_base_sql: sql.to_string(),
+            database_type: Some(DatabaseType::InfluxDb),
+            pagination: QueryPagination { limit: 50, offset: 50, session_id: None },
+            use_agent_cursor: false,
+            first_page_uses_actual_sql: false,
+            execution_hint: None,
+            server_version: None,
+            server_comment: None,
+        });
+
+        assert!(plan.count_sql.is_none());
+        assert!(
+            !build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::InfluxDb)
+            })
+            .ok
+        );
     }
 
     #[test]

@@ -6658,6 +6658,7 @@ export interface TableImportPreviewRequest {
 
 export interface TableImportCreateTablePreviewRequest {
   connectionId: string;
+  database?: string | null;
   schema: string;
   table: string;
   sourceColumns: string[];

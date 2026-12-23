@@ -14144,7 +14144,7 @@ fn decode_opengauss_functiondef_record(source: &str) -> Option<String> {
     is_sql_routine_definition(&definition).then_some(definition)
 }
 
-fn normalize_routine_object_source(source: String) -> String {
+pub(crate) fn normalize_routine_object_source(source: String) -> String {
     decode_opengauss_functiondef_record(&source).unwrap_or(source)
 }
 

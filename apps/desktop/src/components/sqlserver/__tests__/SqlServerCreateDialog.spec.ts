@@ -80,6 +80,15 @@ describe("SqlServerCreateDialog", () => {
     expect(root.textContent).not.toContain("sqlServerCreate.secretsOmitted");
   });
 
+  it("opens the script but never submits when it only shows properties", () => {
+    const events = mountDialog({ readOnly: true });
+    expect(element('[data-action="submit"]')).toBeNull();
+    pressEnter();
+    expect(events.submit).not.toHaveBeenCalled();
+    element('[data-action="script"]').click();
+    expect(events.script).toHaveBeenCalledOnce();
+  });
+
   it("shows the server error", () => {
     mountDialog({ error: "boom" });
     expect(element('[role="alert"]').textContent).toBe("boom");

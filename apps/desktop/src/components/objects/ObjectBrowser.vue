@@ -7,7 +7,7 @@ import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineChangeSql, parseMysqlTableEn
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyDdlTextPreferences, shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
@@ -4458,9 +4458,12 @@ async function confirmBatchEmptyTables() {
 async function exportStructure(row: ObjectBrowserRow) {
   try {
     const schema = row.schema || selectedSchema.value || props.database;
-    const indexOptions: [boolean?, boolean?, string?] = (effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && row.type === "TABLE" && ddlPreferences.value.separateDdlIndexes ? [undefined, true, row.schema || selectedSchema.value || undefined] : [];
-    const ddl = await api.getTableDdl(props.connection.id, props.database, schema, row.name, tableDdlObjectType(row.type), props.catalog, true, ...indexOptions);
-    await saveFileContent(buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, effectiveDatabaseType.value, ddlPreferences.value)), `${row.name}.sql`, "SQL", "sql");
+    const databaseType = effectiveDatabaseType.value;
+    const preferences = ddlPreferences.value;
+    const portable = shouldExportPortableDdl(databaseType, row.type === "TABLE", preferences.includeDdlStorage);
+    const indexOptions: [boolean?, boolean?, string?] = (databaseType === "oracle" || databaseType === "oceanbase-oracle") && row.type === "TABLE" && preferences.separateDdlIndexes ? [undefined, true, row.schema || selectedSchema.value || undefined] : [];
+    const ddl = await api.getTableDdl(props.connection.id, props.database, schema, row.name, tableDdlObjectType(row.type), props.catalog, portable, ...indexOptions);
+    await saveFileContent(buildSingleDdlExportFileContent(applyDdlTextPreferences(ddl, databaseType, preferences)), `${row.name}.sql`, "SQL", "sql");
   } catch (e: any) {
     console.error("Export structure failed:", e);
   }

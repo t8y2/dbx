@@ -1,5 +1,5 @@
 import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
-import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyDdlTextPreferences, shouldExportPortableDdl } from "@/lib/sql/ddlPreferences";
 import { ddlTextPreferencesFrom } from "@/lib/sql/ddlTextPreferences";
 import { structurePreviewDdlPreferences } from "@/components/sidebar/sidebarTreeDialogState";
 import { watch, createApp, getCurrentScope, onScopeDispose, type ShallowRef } from "vue";
@@ -181,6 +181,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   let structureSource: Array<{ ddl: string; databaseType: ReturnType<typeof effectiveDatabaseTypeForConnection> }> = [];
   let structureTargets: ReturnType<typeof structureExportTargets> = [];
   let structureRequestId = 0;
+  let requestedPreferences = structurePreviewDdlPreferences.value;
   function invalidateStructureRequest() {
     structureRequestId++;
     structureSource = [];
@@ -199,23 +200,23 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       { flush: "sync" },
     );
     if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
-    watch([() => structurePreviewDdlPreferences.value.includeDdlStorage, () => structurePreviewDdlPreferences.value.compactDdlSql], () => {
-      if (showStructurePreviewDialog.value && structureSource.length) renderStructurePreview();
+    watch([() => structurePreviewDdlPreferences.value.includeDdlStorage, () => structurePreviewDdlPreferences.value.separateDdlIndexes, () => structurePreviewDdlPreferences.value.compactDdlSql], ([includeStorage, separateIndexes]) => {
+      if (!showStructurePreviewDialog.value || !structureTargets.length) return;
+      // Opening the dialog also seeds the switches. Compare with the request already in flight.
+      const storageSourceChanged = includeStorage !== requestedPreferences.includeDdlStorage && structureTargets.some((target) => target.type === "table" && effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId)) === "oracle");
+      if (storageSourceChanged || separateIndexes !== requestedPreferences.separateDdlIndexes) {
+        void loadStructurePreview(structureTargets, storageSourceChanged);
+      } else if (structureSource.length) {
+        renderStructurePreview();
+      }
     });
-
-    watch(
-      () => structurePreviewDdlPreferences.value.separateDdlIndexes,
-      () => {
-        if (showStructurePreviewDialog.value && structureTargets.length) void loadStructurePreview(structureTargets);
-      },
-    );
   }
 
   async function exportStructure() {
     await loadStructurePreview(structureExportTargets());
   }
 
-  async function loadStructurePreview(targets: ReturnType<typeof structureExportTargets>) {
+  async function loadStructurePreview(targets: ReturnType<typeof structureExportTargets>, storageSourceChanged = false) {
     if (!targets.length) return;
     const sameTargets =
       targets.length === structureTargets.length &&
@@ -226,14 +227,17 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     structureTargets = targets.map((target) => ({ ...target }));
     // A new preview session starts from the editor defaults; a re-render keeps the switches as they are.
     if (!sameTargets) structurePreviewDdlPreferences.value = ddlTextPreferencesFrom(settingsStore.editorSettings);
-    const separateIndexes = structurePreviewDdlPreferences.value.separateDdlIndexes;
+    requestedPreferences = { ...structurePreviewDdlPreferences.value };
+    const { includeDdlStorage, separateDdlIndexes: separateIndexes } = requestedPreferences;
     const requestId = ++structureRequestId;
     const requestSource: typeof structureSource = [];
     isLoadingStructurePreview.value = true;
     structurePreviewError.value = "";
-    if (!sameTargets) structurePreviewSql.value = "";
+    if (!sameTargets || storageSourceChanged) {
+      structurePreviewSql.value = "";
+      structureSource = [];
+    }
     structurePreviewDdlStorageType.value = targets.map((target) => effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId))).find(supportsDdlStoragePreference);
-    if (!sameTargets) structureSource = [];
     structurePreviewTitle.value = targets.length === 1 ? t("contextMenu.exportStructurePreviewTitle", { name: targets[0]!.label }) : t("contextMenu.exportStructurePreviewTitleMultiple", { count: targets.length });
     structurePreviewDefaultFileName.value = targets.length === 1 ? `${targets[0]!.label}.sql` : "structures.sql";
     showStructurePreviewDialog.value = true;
@@ -243,7 +247,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         if (requestId !== structureRequestId) return;
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId));
         const indexOptions: [boolean?, boolean?, string?] = supportsDdlStoragePreference(databaseType) && separateIndexes ? [undefined, true, target.schema || undefined] : [];
-        const ddl = await api.getTableDdl(target.connectionId, target.database, target.schema || target.database, target.label, tableDdlObjectTypeForNode(target.type), target.catalog, true, ...indexOptions);
+        const portable = shouldExportPortableDdl(databaseType, target.type === "table", includeDdlStorage);
+        const ddl = await api.getTableDdl(target.connectionId, target.database, target.schema || target.database, target.label, tableDdlObjectTypeForNode(target.type), target.catalog, portable, ...indexOptions);
         if (requestId !== structureRequestId) return;
         requestSource.push({ ddl, databaseType });
       }
@@ -252,7 +257,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       renderStructurePreview();
     } catch (error: any) {
       if (requestId !== structureRequestId) return;
-      if (requestSource.length) {
+      if (!storageSourceChanged && requestSource.length) {
         structureSource = requestSource;
         renderStructurePreview();
       }

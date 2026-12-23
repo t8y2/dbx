@@ -1,5 +1,6 @@
 package com.dbx.agent;
 
+import com.google.gson.JsonElement;
 import java.util.List;
 
 /** Optional BLOB-only binding payload; preview text stays authoritative. */
@@ -7,15 +8,18 @@ public final class BlobBoundStatement {
     private String previewSql;
     private String sql;
     private List<String> blobParameters;
+    private List<JsonElement> parameters;
 
     public BlobBoundStatement(String previewSql, String sql, List<String> blobParameters) {
         this.previewSql = previewSql;
         this.sql = sql;
         this.blobParameters = blobParameters;
+        this.parameters = List.of();
     }
 
     public String sql() { return sql; }
     public List<String> blobParameters() { return blobParameters; }
+    public List<JsonElement> parameters() { return parameters == null ? List.of() : parameters; }
 
     public static void validate(List<String> statements, List<BlobBoundStatement> boundStatements) {
         if (statements == null || boundStatements == null || statements.size() != boundStatements.size()) {
@@ -27,7 +31,8 @@ public final class BlobBoundStatement {
                 || bound.sql == null || bound.sql.trim().isEmpty() || bound.blobParameters == null) {
                 throw new IllegalArgumentException("BLOB binding preview mismatch at statement " + (i + 1));
             }
-            if (bound.blobParameters.isEmpty() && !bound.sql.equals(bound.previewSql)) {
+            List<JsonElement> parameters = bound.parameters();
+            if (bound.blobParameters.isEmpty() && parameters.isEmpty() && !bound.sql.equals(bound.previewSql)) {
                 throw new IllegalArgumentException("Unbound statement SQL must match its preview");
             }
             SqlScan scan = scanSql(bound.sql);
@@ -37,8 +42,15 @@ public final class BlobBoundStatement {
                 || java.util.regex.Pattern.compile("\\b(?:CREATE|ALTER|DROP|TRUNCATE|COMMIT|ROLLBACK|SAVEPOINT|GRANT|REVOKE|EXECUTE)\\b").matcher(visible).find()) {
                 throw new IllegalArgumentException("BLOB binding only supports data-grid DML, without DDL or transaction control");
             }
-            if (!bound.blobParameters.isEmpty() && scan.parameters() != bound.blobParameters.size()) {
+            if (!bound.blobParameters.isEmpty() && !parameters.isEmpty()) {
+                throw new IllegalArgumentException("A bound statement cannot mix BLOB and scalar parameters");
+            }
+            if ((!bound.blobParameters.isEmpty() || !parameters.isEmpty()) && scan.parameters() !=
+                (bound.blobParameters.isEmpty() ? parameters.size() : bound.blobParameters.size())) {
                 throw new IllegalArgumentException("BLOB parameter count does not match statement " + (i + 1));
+            }
+            if (bound.blobParameters.isEmpty() && parameters.isEmpty() && scan.parameters() != 0) {
+                throw new IllegalArgumentException("Statement contains unbound parameters at statement " + (i + 1));
             }
             for (String hex : bound.blobParameters) {
                 if (hex == null || (hex.length() & 1) != 0) {

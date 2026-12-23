@@ -105,10 +105,11 @@ pub(super) fn build_index_sql(options: &TableStructureSqlOptions, warnings: &mut
             }
             let or_replace =
                 options.database_type == Some(DatabaseType::Dameng) && index_name_for_sql(index, true) == original.name;
-            if matches!(dialect, StructureDialect::Oracle | StructureDialect::Dameng) {
-                // Oracle-family index edits may require DROP/CREATE. Validate that the
-                // complete replacement plan can be built before exposing its destructive
-                // first step; an empty/invalid target must never become a DROP-only plan.
+            if matches!(dialect, StructureDialect::Oracle | StructureDialect::Dameng | StructureDialect::SqlServer) {
+                // Oracle-family and SQL Server index edits use DROP/CREATE. Validate
+                // that the complete replacement plan can be built before exposing its
+                // destructive first step; an empty/invalid target must never become a
+                // DROP-only plan.
                 let mut create_warnings = Vec::new();
                 let create_statements = build_create_index_statements(
                     options.database_type,
@@ -517,6 +518,63 @@ fn oracle_key_directions(
     Some(directions)
 }
 
+/// SQL Server key sort directions for the edited column list. Directions are
+/// matched by column name against the original index; new columns default to
+/// ASC. Sources that never report directions (legacy JDBC/older agents) keep
+/// rebuilding with a warning, while malformed non-empty metadata blocks the
+/// rebuild so DESC keys are never silently turned into ASC.
+fn sqlserver_key_directions(
+    index: &EditableStructureIndex,
+    columns: &[String],
+    warnings: &mut Vec<String>,
+) -> Option<Vec<String>> {
+    let Some(original) = &index.original else {
+        return Some(Vec::new());
+    };
+    if original.key_directions.is_empty() {
+        warnings.push(format!(
+            "Index \"{}\" sort direction metadata is unavailable; rebuilding with default ASC direction.",
+            original.name
+        ));
+        return Some(Vec::new());
+    }
+    if original.key_directions.len() != original.columns.len() {
+        warnings.push(format!(
+            "Index \"{}\" cannot be rebuilt because its key sort direction metadata is incomplete.",
+            original.name
+        ));
+        return None;
+    }
+    let directions: Vec<String> =
+        original.key_directions.iter().map(|direction| direction.trim().to_ascii_uppercase()).collect();
+    if directions.iter().any(|direction| !matches!(direction.as_str(), "ASC" | "DESC")) {
+        warnings.push(format!(
+            "Index \"{}\" cannot be rebuilt because its key sort direction metadata is invalid.",
+            original.name
+        ));
+        return None;
+    }
+
+    let mut consumed = vec![false; original.columns.len()];
+    Some(
+        columns
+            .iter()
+            .map(|column| {
+                original
+                    .columns
+                    .iter()
+                    .enumerate()
+                    .find(|(position, original_column)| !consumed[*position] && clean(original_column) == clean(column))
+                    .map(|(position, _)| {
+                        consumed[position] = true;
+                        directions[position].clone()
+                    })
+                    .unwrap_or_else(|| "ASC".to_string())
+            })
+            .collect(),
+    )
+}
+
 /// Per-key operator class provenance for `columns` (the edited/current key list).
 ///
 /// Honors explicit per-key opclasses (`index.column_opclasses`) positionally when
@@ -650,12 +708,17 @@ pub(super) fn build_create_index_statements(
             return Vec::new();
         }
     }
-    let oracle_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
+    let key_directions = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
         if index.original.as_ref().is_some_and(|_| columns.len() != index.columns.len()) {
             warnings.push(format!("Index \"{}\" contains an empty key and cannot be rebuilt.", name));
             return Vec::new();
         }
         match oracle_key_directions(database_type, index, &columns, warnings) {
+            Some(directions) => directions,
+            None => return Vec::new(),
+        }
+    } else if matches!(database_type, Some(DatabaseType::SqlServer)) {
+        match sqlserver_key_directions(index, &columns, warnings) {
             Some(directions) => directions,
             None => return Vec::new(),
         }
@@ -692,10 +755,11 @@ pub(super) fn build_create_index_statements(
             } else {
                 quote_ident_with(dialect, column, identifier_quote)
             };
-            if oracle_directions.is_empty() {
-                key
-            } else {
-                format!("{key} {}", oracle_directions[i])
+            match key_directions.get(i) {
+                Some(direction) if !matches!(database_type, Some(DatabaseType::SqlServer)) || direction == "DESC" => {
+                    format!("{key} {direction}")
+                }
+                _ => key,
             }
         })
         .collect::<Vec<_>>()

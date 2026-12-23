@@ -3,6 +3,10 @@ resolver = "2"
 members = ["src-tauri", "crates/dbx-core", "crates/dbx-driver-agent", "crates/dbx-driver-support", "crates/dbx-driver-elasticsearch", "crates/dbx-driver-mongodb", "crates/dbx-driver-mysql", "crates/dbx-driver-postgres", "crates/dbx-driver-redis", "crates/dbx-driver-sqlserver", "crates/dbx-drivers", "crates/dbx-sql", "crates/dbx-sql-core", "crates/dbx-sql-data", "crates/dbx-sql-dialect", "crates/dbx-sql-schema", "crates/dbx-plugin-runtime", "crates/dbx-formats", "crates/dbx-types", "crates/dbx-platform", "crates/dbx-ai-provider", "crates/dbx-web", "crates/dbx-mcp", "crates/dbx-cli", "crates/dbx-sqlite-worker", "crates/dbx-tauri-consul", "crates/dbx-tauri-schema"]
 exclude = ["vendor/tauri-plugin-updater", "vendor/tauri-plugin-single-instance", "vendor/ctor", "vendor/dirs-sys", "vendor/pageant", "vendor/rumqttc", "vendor/tiberius", "vendor/webview2-com-sys", "vendor/wry"]
 
+# Keep mysql_async and DBX on the same parser while t8y2/rust_mysql_common#9 is pending.
+[patch."https://github.com/t8y2/rust_mysql_common.git"]
+mysql_common = { git = "https://github.com/zipg/rust_mysql_common.git", rev = "1f8d4bd7a0e2bfe4d975ec12c5df34f2e245a990" }
+
 [patch.crates-io]
 tauri-plugin-single-instance = { path = "vendor/tauri-plugin-single-instance" }
 # The offline Win7 / Server 2012 R2 bundle links the WebView2 SDK 1.0.902.49
@@ -37,9 +41,9 @@ pageant = { path = "vendor/pageant" }
 # (MicrosoftEdge/WebView2Feedback#5650, see
 # vendor/wry/src/webview2/clipboard_history.rs).
 wry = { path = "vendor/wry" }
-tokio-postgres = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "5aee0b0e8d211057fca72932e612efdf5aa2c125" }
-postgres-types = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "5aee0b0e8d211057fca72932e612efdf5aa2c125" }
-postgres-protocol = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "5aee0b0e8d211057fca72932e612efdf5aa2c125" }
+tokio-postgres = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "1355172b499c96a370622ba4f6fbe3f00580a693" }
+postgres-types = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "1355172b499c96a370622ba4f6fbe3f00580a693" }
+postgres-protocol = { git = "https://github.com/t8y2/tokio-postgres-gaussdb.git", rev = "1355172b499c96a370622ba4f6fbe3f00580a693" }
 # Temporary compatibility patches for deprecated sha256_password accounts,
 # rustls dangerous-mode connections to legacy certificates, and opt-in
 # CLIENT_CAN_HANDLE_EXPIRED_PASSWORDS (t8y2/mysql_async#7). Remove after upstream support lands.

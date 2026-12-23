@@ -140,7 +140,7 @@ const targetColumns = ref<ColumnInfo[]>([]);
 const loadedTargetTableName = ref("");
 const existingTableNames = ref<string[]>([]);
 const selectedExistingTable = ref(props.prefillTable || "");
-const targetMode = ref<ImportTargetMode>("create");
+const targetMode = ref<ImportTargetMode>(defaultTargetMode());
 const newTableName = ref("");
 const selectedSource = ref<string | File | null>(null);
 const batchTasks = ref<BatchImportTask[]>([]);
@@ -393,6 +393,49 @@ const createColumnSummaries = computed(() =>
     targetDataType: mapping.targetDataType || "",
   })),
 );
+const createTablePreviewRequest = computed<api.TableImportCreateTablePreviewRequest | null>(() => {
+  if (!open.value || wizardStep.value !== "review" || targetMode.value !== "create" || !props.prefillConnectionId || !targetTableName.value || !preview.value || !mappingValidation.value.valid) return null;
+  return {
+    connectionId: props.prefillConnectionId,
+    schema: targetSchema.value,
+    table: targetTableName.value,
+    sourceColumns: preview.value.columns,
+    mappings: mappedColumns.value,
+  };
+});
+const createTableSql = ref("");
+const createTableSqlError = ref("");
+const loadingCreateTableSql = ref(false);
+watch(createTablePreviewRequest, () => {
+  createTableSql.value = "";
+  createTableSqlError.value = "";
+  loadingCreateTableSql.value = false;
+});
+
+async function previewCreateTableSql() {
+  const request = createTablePreviewRequest.value;
+  if (!request || loadingCreateTableSql.value) return;
+  loadingCreateTableSql.value = true;
+  createTableSqlError.value = "";
+  try {
+    const sql = await api.previewTableImportCreateSql(request);
+    if (createTablePreviewRequest.value === request) createTableSql.value = sql;
+  } catch (error) {
+    if (createTablePreviewRequest.value === request) createTableSqlError.value = String(error instanceof Error ? error.message : error);
+  } finally {
+    if (createTablePreviewRequest.value === request) loadingCreateTableSql.value = false;
+  }
+}
+
+async function copyCreateTableSql() {
+  try {
+    await copyToClipboard(createTableSql.value);
+    toast(t("grid.copied"));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 const parseOptions = computed<api.TableImportParseOptions>(() => taskParseOptions(sourceFormat.value, selectedSheet.value));
 const terminalStatus = computed(() => !!progress.value?.status && ["done", "error", "cancelled"].includes(progress.value.status));
 const displayedElapsedMs = computed(() => resolveTableImportElapsed(liveElapsedMs.value, progress.value?.elapsedMs, terminalStatus.value));
@@ -548,7 +591,7 @@ function resetState() {
   loadedTargetTableName.value = "";
   existingTableNames.value = [];
   selectedExistingTable.value = props.prefillTable || "";
-  targetMode.value = "create";
+  targetMode.value = defaultTargetMode();
   newTableName.value = "";
   selectedSource.value = null;
   batchTasks.value = [];
@@ -584,6 +627,10 @@ function resetState() {
   errorMessage.value = "";
   sqlScriptFallbackSource.value = null;
   wizardStep.value = "source";
+}
+
+function defaultTargetMode(): ImportTargetMode {
+  return props.prefillTable ? "existing" : "create";
 }
 
 function detectFormat(name: string): api.TableImportSourceFormat {
@@ -2868,6 +2915,19 @@ watch(rawProgressPercent, (percent) => {
               </table>
             </div>
           </div>
+          <div v-if="createTablePreviewRequest" class="space-y-2 rounded-md border px-3 py-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" :disabled="loadingCreateTableSql" @click="previewCreateTableSql">
+                <Loader2 v-if="loadingCreateTableSql" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                {{ t("tableImport.previewCreateTableSql") }}
+              </Button>
+              <Button v-if="createTableSql" variant="ghost" size="sm" @click="copyCreateTableSql">
+                {{ t("tableImport.copyCreateTableSql") }}
+              </Button>
+            </div>
+            <pre v-if="createTableSql" class="max-h-48 overflow-auto rounded-md bg-muted/40 p-2 text-xs" tabindex="0">{{ createTableSql }}</pre>
+            <p v-if="createTableSqlError" role="alert" class="break-words text-xs text-destructive">{{ createTableSqlError }}</p>
+          </div>
           <div v-if="importMode === 'truncate'" class="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{{ t("tableImport.truncateWarning") }}</span>
@@ -3000,7 +3060,7 @@ watch(rawProgressPercent, (percent) => {
       </Teleport>
 
       <DialogFooter class="shrink-0">
-        <Button variant="outline" :disabled="running" @click="open = false">
+        <Button v-if="!running" variant="outline" @click="open = false">
           <X class="mr-1.5 h-3.5 w-3.5" />
           {{ terminalStatus ? t("common.close") : t("dangerDialog.cancel") }}
         </Button>

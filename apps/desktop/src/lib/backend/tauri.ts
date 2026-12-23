@@ -114,7 +114,7 @@ import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { decodeMeilisearchDocumentPage, decodeMeilisearchSearchResult, type MeilisearchDocumentPage, type MeilisearchDocumentPageWire, type MeilisearchSearchResult, type MeilisearchSearchWireResult } from "@/lib/backend/meilisearchTransport";
 import type { XuguTablespaceInfo } from "@/types/database";
 import type { CreatedKey, EnqueuedTaskSummary, KeyCreateInput, KeyListItem, KeyPage, KeyUpdateInput, MeilisearchCreateIndexInput, MeilisearchSystemOverview, MeilisearchTask, TaskListInput, TaskPage, TaskSelector } from "@/types/meilisearchManagement";
-import type { CsvQuoteMode } from "@/lib/export/csvQuoteMode";
+import type { CsvExportMode } from "@/lib/export/csvQuoteMode";
 import type { SqlExportColumnSelection, SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 
 /** Normalize Tauri rejections once at the public backend boundary. */
@@ -641,6 +641,7 @@ export interface AppSupportInfo {
   osVersion?: string | null;
   arch: string;
   userAgent?: string;
+  kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];
   localDriverVersions?: Array<{ dbType: string; version: string }>;
   aiProviders?: string[];
@@ -2250,6 +2251,21 @@ export async function getColumns(connectionId: string, database: string, schema:
     currentSchema,
     ...(exactIdentity ? { exactIdentity: true } : {}),
   });
+}
+
+export interface TableMetadataBatchRequest {
+  connectionId: string;
+  database: string;
+  tables: { schema: string; name: string }[];
+}
+export interface TableMetadataBatchEntry {
+  table: { schema: string; name: string };
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+}
+export async function getTableMetadataBatch(request: TableMetadataBatchRequest): Promise<TableMetadataBatchEntry[]> {
+  return invoke("get_table_metadata_batch", { request });
 }
 
 export async function getPluginTableMetadata(request: PluginTableMetadataRequest): Promise<PluginTableMetadata> {
@@ -6640,6 +6656,14 @@ export interface TableImportPreviewRequest {
   previewLimit?: number | null;
 }
 
+export interface TableImportCreateTablePreviewRequest {
+  connectionId: string;
+  schema: string;
+  table: string;
+  sourceColumns: string[];
+  mappings: TableImportColumnMapping[];
+}
+
 export interface TableImportPreview {
   fileName: string;
   filePath: string;
@@ -6728,6 +6752,10 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return invoke("preview_table_import_create_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {
@@ -7071,7 +7099,7 @@ export interface TableExportRequest {
   insertMode?: SqlInsertMode;
   insertDialect?: SqlInsertDialect;
   csvWithoutBom?: boolean;
-  csvQuoteMode?: CsvQuoteMode;
+  csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
   columns?: string[];
@@ -7112,7 +7140,7 @@ export interface TableCsvExportOptions {
   pageSize?: number;
   timeoutSecs?: number;
   csvWithoutBom?: boolean;
-  csvQuoteMode?: CsvQuoteMode;
+  csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
 }
@@ -7141,7 +7169,7 @@ export interface QueryResultExportRequest {
   format: "csv" | "xlsx" | "json" | "txt" | "sql";
   insertMode?: SqlInsertMode;
   csvWithoutBom?: boolean;
-  csvQuoteMode?: CsvQuoteMode;
+  csvQuoteMode?: CsvExportMode;
   /** CSV 里 NULL 写成什么。缺省表示用后端默认值 `\N`；空串表示关闭字面量。 */
   nullLiteral?: string;
   includeSqlSheet?: boolean;
@@ -7437,7 +7465,7 @@ export async function dropOracleDatapumpDirectory(connectionId: string, database
   await invoke("drop_oracle_datapump_directory", { connectionId, database, name });
 }
 
-export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvQuoteMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
+export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvExportMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
   return invoke("export_query_result_csv", {
     request: {
       filePath,

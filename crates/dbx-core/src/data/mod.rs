@@ -21,3 +21,20 @@ pub mod table_import;
 pub mod transfer;
 pub mod transfer_rebuild;
 pub mod transfer_runner;
+
+/// Backend table reads can run without the desktop's effective JDBC dialect.
+pub(crate) fn table_read_dialect(
+    config: &crate::models::connection::ConnectionConfig,
+) -> crate::models::connection::DatabaseType {
+    use crate::models::connection::DatabaseType;
+    if config.db_type == DatabaseType::Jdbc {
+        let url = config.connection_string.as_deref().unwrap_or_default().trim().to_ascii_lowercase();
+        if crate::sql_dialect::is_tdengine_jdbc(Some(config.db_type), config.driver_profile.as_deref())
+            || ["jdbc:taos:", "jdbc:taos-ws:", "jdbc:taos-rs:"].iter().any(|prefix| url.starts_with(prefix))
+            || config.jdbc_driver_class.as_deref().is_some_and(|class| class.trim().starts_with("com.taosdata.jdbc."))
+        {
+            return DatabaseType::Tdengine;
+        }
+    }
+    config.db_type
+}

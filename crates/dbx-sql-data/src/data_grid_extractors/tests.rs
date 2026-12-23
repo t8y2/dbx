@@ -17,6 +17,7 @@ pub(super) fn request(extractor: DataGridExtractorId) -> DataGridExtractRequest 
     DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::Postgres),
         identifier_quote: None,
         table_meta: None,
@@ -1721,6 +1722,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
     let req = DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor: DataGridExtractorId::SqlInserts,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
         table_meta: Some(DataGridTableMeta {
@@ -1795,6 +1797,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
     let req = DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor: DataGridExtractorId::SqlUpdates,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
         table_meta: Some(DataGridTableMeta {
@@ -2679,11 +2682,26 @@ fn rejects_estimated_oversized_sql_before_building_the_statement() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.columns = vec![column("payload", 0)];
     request.selected_column_indexes = vec![0];
-    request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES / 6 + 1))]];
+    request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES / 6 + 1))]];
 
     let error = extract_data_grid_selection(request).expect_err("oversized SQL must fail before allocation");
 
     assert_eq!(error.code, DataGridExtractErrorCode::OutputTooLarge);
+}
+
+#[test]
+fn file_destination_does_not_use_clipboard_output_budget() {
+    for extractor in [DataGridExtractorId::SqlInserts, DataGridExtractorId::Csv, DataGridExtractorId::Json] {
+        let mut request = request(extractor);
+        request.destination = DataGridExtractDestination::File;
+        request.columns = vec![column("payload", 0)];
+        request.selected_column_indexes = vec![0];
+        request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES + 1))]];
+
+        let result = extract_data_grid_selection(request).expect("file output uses the file budget");
+
+        assert!(result.text.len() > DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES);
+    }
 }
 
 #[test]

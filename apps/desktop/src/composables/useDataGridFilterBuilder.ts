@@ -1,4 +1,4 @@
-import { computed, ref, toValue, watch, type MaybeRefOrGetter } from "vue";
+import { computed, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
 import { filterModeNeedsValue, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
@@ -73,6 +73,30 @@ export function createDataGridFilterConditionCache() {
   }
 
   return { resolve, retain };
+}
+
+/**
+ * What happened to the filter rules when the WHERE box was rewritten in code:
+ * - `independent`: the rules did not describe the box, so they were left alone;
+ * - `reimported`: they did, and were parsed again from the new text;
+ * - `cleared`: they did, but the new text can't be parsed into rules, so the
+ *   link was cut; the caller must reset the rules.
+ */
+export type DataGridWhereRewriteResult = "independent" | "reimported" | "cleared";
+
+/**
+ * Replaces the WHERE box text while keeping imported rules in step with it.
+ * Rules imported from the box must keep describing it, or editing them later
+ * would AND them onto the old text.
+ */
+export function rewriteDataGridImportedWhere(builder: Pick<ReturnType<typeof useDataGridFilterBuilder>, "importedWhereInput" | "importTypedWhere">, box: Ref<string>, where: string): DataGridWhereRewriteResult {
+  const imported = builder.importedWhereInput.value;
+  const rulesFollowBox = imported !== undefined && imported === box.value.trim();
+  box.value = where;
+  if (!rulesFollowBox) return "independent";
+  if (builder.importTypedWhere(true)) return "reimported";
+  builder.importedWhereInput.value = undefined;
+  return "cleared";
 }
 
 export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOptions) {

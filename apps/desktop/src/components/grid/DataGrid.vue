@@ -455,7 +455,7 @@ import { useDataGridAutoRefresh } from "@/composables/useDataGridAutoRefresh";
 import { useDataGridAsyncSurface } from "@/composables/useDataGridAsyncSurface";
 import { useSqlPluginCodecs } from "@/composables/useSqlPluginCodecs";
 import type { PluginDecodeRequest } from "@/lib/dataGrid/sqlPluginCodec";
-import { createDataGridFilterConditionCache, useDataGridFilterBuilder, type DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
+import { createDataGridFilterConditionCache, rewriteDataGridImportedWhere, useDataGridFilterBuilder, type DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import { DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT, useDataGridDistinctValueLoader } from "@/composables/useDataGridDistinctValueLoader";
 import { dataGridDistinctValueKey, dataGridNullSuggestionFilterMode, toggleAllDataGridDistinctValueOptions, type DataGridDistinctValueSource, type DataGridDistinctValueSuggestionState, type DataGridDistinctValueSuggestionTarget } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
@@ -9361,30 +9361,24 @@ function replaceAppliedWhereInput(where: string) {
   commitTypedWhereDraft();
 }
 
-/**
- * InfluxQL table data never runs without a lower time bound: one would plan
- * every shard (see lib/influxdb). A condition without one, such as a cleared
- * box or a tag filter, gets the newest segment AND-ed on, visibly.
- */
-/**
- * Rewrites the applied WHERE box for a time range. Rules imported from the box
- * must keep describing it, or editing them would AND them onto the old text:
- * re-import them from the new condition, or drop them when it can't be.
- */
+/** Rewrites the applied WHERE box for a time range, keeping imported rules in step. */
 function rewriteInfluxWhereInput(where: string) {
-  const rulesFollowBox = rulesRepresentCurrentWhere();
-  whereFilterInput.value = where;
-  if (!rulesFollowBox) return;
-  if (filterBuilder.importTypedWhere(true)) {
+  const result = rewriteDataGridImportedWhere(filterBuilder, whereFilterInput, where);
+  if (result === "independent") return;
+  if (result === "reimported") {
     appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
   } else {
-    filterBuilder.importedWhereInput.value = undefined;
     appliedStructuredRules.value = undefined;
     resetStructuredFilters();
   }
   persistStructuredFilterState();
 }
 
+/**
+ * InfluxQL table data never runs without a lower time bound: one would plan
+ * every shard (see lib/influxdb). A condition without one, such as a cleared
+ * box or a tag filter, gets the newest segment AND-ed on, visibly.
+ */
 async function boundInfluxWhereInput() {
   if (props.context !== "table-data" || !needsInfluxDbOpenWindow(resolvedDatabaseType.value) || typedWhereDraft.value || structuredWhereDraft.value) return;
   const where = currentWhereInput();

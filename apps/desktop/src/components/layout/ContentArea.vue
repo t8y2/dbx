@@ -12,6 +12,7 @@ import { graphAdapterForDatabase } from "@/lib/graph/graphAdapters";
 import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
+import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import type { CSSProperties } from "vue";
@@ -811,7 +812,10 @@ const includeResultSourceDatabase = computed(() => settingsStore.editorSettings.
 const resultTabNamingMode = computed(() => settingsStore.editorSettings.resultTabNamingMode);
 const preferResultTabComments = computed(() => settingsStore.editorSettings.resultTabPreferComments);
 const visibleResultItems = computed(() =>
-  tabularResultItems(props.activeTab.results ?? (props.activeTab.result ? [props.activeTab.result] : undefined), { includeSourceDatabase: includeResultSourceDatabase.value, namingMode: resultTabNamingMode.value, preferComments: preferResultTabComments.value }),
+  tabularResultItems(props.activeTab.results ?? (props.activeTab.result ? [props.activeTab.result] : undefined), { includeSourceDatabase: includeResultSourceDatabase.value, namingMode: resultTabNamingMode.value, preferComments: preferResultTabComments.value }).map((item) => ({
+    ...item,
+    incomplete: isBatchResultIncomplete(item.result, props.activeTab),
+  })),
 );
 const tabularResults = computed(() => tabularResultItems(props.activeTab.results, { includeSourceDatabase: includeResultSourceDatabase.value, namingMode: resultTabNamingMode.value, preferComments: preferResultTabComments.value }));
 const allResultExportSheets = computed(() => {
@@ -866,16 +870,31 @@ async function copySelectedResultSql(items: ResultSetItem[]) {
   }
 }
 
-async function exportSelectedResultSheets(items: ResultSetItem[]) {
+async function exportSelectedResultSheets(items: ResultSetItem[], allRows: boolean) {
   if (resultBatchBusy.value) return;
   const dataGrid = dataGridRef.value;
   if (!dataGrid) return;
   const tabId = props.activeTab.id;
-  const sheets = items.filter((item) => !item.result.execution_error && !item.result.server_message).map((item) => ({ sheetName: item.label || t("tabs.resultN", { n: item.n }), result: item.result, captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result) }));
-  if (!sheets.length) return;
   resultBatchBusy.value = true;
   try {
-    await dataGrid.exportResultSheetsXlsx(sheets);
+    const sheets: DataGridExportSheet[] = [];
+    for (const item of items) {
+      if (item.result.execution_error || item.result.server_message) continue;
+      const sheetName = item.label || t("tabs.resultN", { n: item.n });
+      const sheet: DataGridExportSheet = { sheetName, result: item.result, captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result) };
+      const settings = settingsStore.editorSettings;
+      if (allRows && !item.incomplete && settings.exportRowLimitEnabled && item.result.rows.length > settings.exportRowLimit) {
+        throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
+      }
+      if (allRows && item.incomplete) {
+        sheet.readFullResult = queryStore.captureTabResultForExport(tabId, item.result);
+        if (!sheet.readFullResult) throw new Error(t("tabs.batchExportUnavailable", { name: sheetName }));
+      }
+      sheets.push(sheet);
+    }
+    if (sheets.length) await dataGrid.exportResultSheetsXlsx(sheets);
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   } finally {
     resultBatchBusy.value = false;
   }

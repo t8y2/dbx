@@ -59,7 +59,7 @@ let serial = 0;
 
 const kind = computed(() => props.node.sqlServerSecurityKind);
 const pageIds = computed(() => (kind.value ? sqlServerSecurityPropertiesPages(kind.value) : []));
-const pages = computed(() => pageIds.value.map((id) => ({ id, label: pageLabel(id) })));
+const pages = computed(() => pageIds.value.map((id) => ({ id, label: pageLabel(id), fill: id === "mappings" || id === "securables" })));
 const title = computed(() => (kind.value ? t("sqlServerSecurity.propertiesTitle", { type: t(`sqlServerSecurity.create.objects.${sqlServerSecurityObjectOfKind(kind.value)}`), name: props.node.label }) : props.node.label));
 const icon = computed(() => (kind.value === "logins" || kind.value === "users" ? UsersRound : kind.value === "credentials" ? Key : ShieldCheck));
 const object = computed(() => (kind.value ? sqlServerSecurityObjectOfKind(kind.value) : null));
@@ -271,7 +271,7 @@ defineExpose({ show });
     <template #general>
       <template v-if="detail">
         <p v-if="candidates.incomplete" role="status" class="text-xs text-muted-foreground">{{ t("sqlServerSecurity.create.incomplete") }}</p>
-        <SqlServerPropertyList :items="general" />
+        <SqlServerPropertyList :items="general" :plain="!!editable.size" />
 
         <template v-if="editable.has('password')">
           <p v-if="detail.current" role="status" class="text-xs text-muted-foreground" data-current-login>{{ t("sqlServerSecurity.edit.currentLogin") }}</p>
@@ -342,17 +342,20 @@ defineExpose({ show });
     <template #status>
       <template v-if="detail">
         <SqlServerPropertyList v-if="status.length" :items="status" />
-        <SqlServerFormRow v-if="editable.has('connect')" :label="t('sqlServerSecurity.properties.connect_denied')">
+        <!-- The titles are above the choices, because they are too long for the label column. -->
+        <div v-if="editable.has('connect')" class="space-y-1">
+          <p class="font-medium">{{ t("sqlServerSecurity.properties.connect_denied") }}</p>
           <div class="flex min-h-8 items-center gap-5" role="radiogroup" :aria-label="t('sqlServerSecurity.properties.connect_denied')">
             <label v-for="value in ['grant', 'deny'] as const" :key="value" class="flex items-center gap-2"><input v-model="form.connect" type="radio" :value="value" class="h-3.5 w-3.5 shrink-0 accent-primary" :data-connect="value" />{{ t(`sqlServerSecurity.securables.${value}`) }}</label>
           </div>
-        </SqlServerFormRow>
-        <SqlServerFormRow v-if="editable.has('disabled')" :label="t('sqlServerSecurity.properties.login')">
+        </div>
+        <div v-if="editable.has('disabled')" class="space-y-1">
+          <p class="font-medium">{{ t("sqlServerSecurity.properties.login") }}</p>
           <div class="flex min-h-8 items-center gap-5" role="radiogroup" :aria-label="t('sqlServerSecurity.properties.login')">
             <label class="flex items-center gap-2"><input v-model="form.disabled" type="radio" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" data-disabled="false" />{{ t("sqlServerSecurity.create.enabled") }}</label>
             <label class="flex items-center gap-2"><input v-model="form.disabled" type="radio" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" data-disabled="true" />{{ t("sqlServerSecurity.properties.disabled") }}</label>
           </div>
-        </SqlServerFormRow>
+        </div>
       </template>
     </template>
   </SqlServerCreateDialog>

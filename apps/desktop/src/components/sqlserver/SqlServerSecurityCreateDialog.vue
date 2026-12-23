@@ -44,7 +44,7 @@ const serverLevel = computed(() => isServerSecurityObject(props.object));
 // Server objects do not depend on a database; master is open to every login.
 const database = computed(() => (serverLevel.value ? "master" : (props.database ?? "")));
 const title = computed(() => t(`sqlServerSecurity.create.actions.${props.object}`));
-const pages = computed(() => sqlServerSecurityPages(props.object).map((id) => ({ id, label: pageLabel(id) })));
+const pages = computed(() => sqlServerSecurityPages(props.object).map((id) => ({ id, label: pageLabel(id), fill: id === "mappings" })));
 const usesPassword = computed(() => sqlServerSecurityUsesPassword(props.object, form));
 const showsPassword = computed(() => usesPassword.value || props.object === "credential");
 const passwordMismatch = computed(() => sqlServerPasswordMismatch(props.object, form));
@@ -230,21 +230,23 @@ const selectText = computed(() => ({ searchPlaceholder: t("sqlServerSecurity.cre
     </template>
 
     <template #mappings>
-      <SqlServerNameChecklist :model-value="form.mappings.map((mapping) => mapping.database)" :options="candidates.databases" :label="t('sqlServerSecurity.create.pages.mappings')" :compact="!!activeMapping" @update:model-value="updateMappedDatabases" />
-      <div v-if="form.mappings.length > 1" class="flex flex-wrap gap-1.5">
-        <Button v-for="mapping in form.mappings" :key="mapping.database" type="button" size="sm" :variant="mapping.database === mappedDatabase ? 'secondary' : 'ghost'" :data-mapping="mapping.database" @click="selectDatabase(mapping.database)">
-          {{ mapping.database }}
-        </Button>
-      </div>
-      <div v-if="activeMapping" class="space-y-3 border-t pt-3">
-        <SqlServerFormRow :label="t('sqlServerSecurity.create.userName')" for="sqlserver-security-mapped-user">
-          <Input id="sqlserver-security-mapped-user" v-model="activeMapping.user" class="w-full" maxlength="128" autocomplete="off" />
-        </SqlServerFormRow>
-        <SqlServerFormRow :label="t('sqlServerSecurity.properties.default_schema')">
-          <SearchableSelect v-model="activeMapping.defaultSchema" v-bind="selectText" :options="mappingCandidates[mappedDatabase]?.schemas ?? []" :placeholder="t('sqlServerSecurity.create.serverDefault')" clearable />
-        </SqlServerFormRow>
-        <p class="font-medium">{{ t("sqlServerSecurity.create.databaseRoles", { database: mappedDatabase }) }}</p>
-        <SqlServerNameChecklist v-model="activeMapping.roles" :options="mappingCandidates[mappedDatabase]?.roles ?? []" :label="t('sqlServerSecurity.kinds.database_roles')" compact />
+      <div class="flex h-full flex-col gap-3 *:shrink-0">
+        <SqlServerNameChecklist :model-value="form.mappings.map((mapping) => mapping.database)" :options="candidates.databases" :label="t('sqlServerSecurity.create.pages.mappings')" compact class="min-h-28 flex-1 shrink!" @update:model-value="updateMappedDatabases" />
+        <div v-if="form.mappings.length > 1" class="flex flex-wrap gap-1.5">
+          <Button v-for="mapping in form.mappings" :key="mapping.database" type="button" size="sm" :variant="mapping.database === mappedDatabase ? 'secondary' : 'ghost'" :data-mapping="mapping.database" @click="selectDatabase(mapping.database)">
+            {{ mapping.database }}
+          </Button>
+        </div>
+        <template v-if="activeMapping">
+          <SqlServerFormRow :label="t('sqlServerSecurity.create.userName')" for="sqlserver-security-mapped-user">
+            <Input id="sqlserver-security-mapped-user" v-model="activeMapping.user" class="w-full" maxlength="128" autocomplete="off" />
+          </SqlServerFormRow>
+          <SqlServerFormRow :label="t('sqlServerSecurity.properties.default_schema')">
+            <SearchableSelect v-model="activeMapping.defaultSchema" v-bind="selectText" :options="mappingCandidates[mappedDatabase]?.schemas ?? []" :placeholder="t('sqlServerSecurity.create.serverDefault')" clearable />
+          </SqlServerFormRow>
+          <p class="font-medium">{{ t("sqlServerSecurity.create.databaseRoles", { database: mappedDatabase }) }}</p>
+          <SqlServerNameChecklist v-model="activeMapping.roles" :options="mappingCandidates[mappedDatabase]?.roles ?? []" :label="t('sqlServerSecurity.kinds.database_roles')" compact class="min-h-28 flex-1 shrink!" />
+        </template>
       </div>
     </template>
 

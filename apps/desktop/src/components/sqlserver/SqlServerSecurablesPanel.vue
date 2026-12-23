@@ -261,7 +261,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="space-y-2">
+  <div class="flex h-full flex-col gap-2 *:shrink-0">
     <div class="flex items-center gap-2">
       <div class="relative min-w-0 flex-1">
         <Input v-model="search" class="w-full pr-8" :placeholder="t('sqlServerSecurity.securables.search')" :aria-label="t('sqlServerSecurity.securables.search')" data-field="securable-search" @keydown.enter.prevent="load()" />
@@ -288,7 +288,7 @@ onBeforeUnmount(() => {
     <p v-if="result?.truncated" role="status" class="text-xs text-muted-foreground" data-truncated>{{ t("sqlServerSecurity.securables.truncated", { count: items.length }) }}</p>
     <p v-if="error" role="alert" class="whitespace-pre-wrap break-words text-xs text-destructive">{{ error }}</p>
 
-    <div class="max-h-44 overflow-auto rounded-md border">
+    <div class="min-h-24 shrink! overflow-auto rounded-md border">
       <table class="w-full text-left text-xs" data-table="securables">
         <thead class="sticky top-0 bg-muted text-muted-foreground">
           <tr>
@@ -314,7 +314,7 @@ onBeforeUnmount(() => {
 
     <template v-if="selected">
       <p class="break-all pt-1 font-medium">{{ t("sqlServerSecurity.securables.permissionsOf", { name: nameOf(selected) }) }}</p>
-      <div class="max-h-44 overflow-auto rounded-md border">
+      <div class="min-h-28 flex-1 shrink! overflow-auto rounded-md border">
         <table class="w-full text-left text-xs" data-table="permissions">
           <thead class="sticky top-0 bg-muted text-muted-foreground">
             <tr>

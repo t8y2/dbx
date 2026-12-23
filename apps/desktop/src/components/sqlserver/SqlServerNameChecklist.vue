@@ -32,9 +32,9 @@ function add() {
 </script>
 
 <template>
-  <div class="space-y-2">
-    <Input v-model="filter" class="w-full" :placeholder="t('sqlServerSecurity.create.filter')" :aria-label="t('sqlServerSecurity.create.filter')" @keydown.enter.prevent="add" />
-    <div class="overflow-y-auto rounded-md border p-1" :class="compact ? 'max-h-32' : 'max-h-[23rem]'" role="group" :aria-label="label">
+  <div :class="compact ? 'flex min-h-0 flex-col gap-2' : 'space-y-2'">
+    <Input v-model="filter" class="w-full shrink-0" :placeholder="t('sqlServerSecurity.create.filter')" :aria-label="t('sqlServerSecurity.create.filter')" @keydown.enter.prevent="add" />
+    <div class="overflow-y-auto rounded-md border p-1" :class="compact ? 'min-h-0' : 'max-h-[23rem]'" role="group" :aria-label="label">
       <label v-for="name in visible" :key="name" class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs hover:bg-accent has-disabled:cursor-default">
         <input type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :checked="selected.includes(name)" :disabled="locked?.includes(name)" :data-name="name" @change="toggle(name)" />
         <span class="min-w-0 truncate" :title="name">{{ name }}</span>

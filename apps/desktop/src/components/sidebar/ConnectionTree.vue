@@ -2699,6 +2699,16 @@ async function refreshSqlServerSecurityFolders(ids: string[]) {
   }
 }
 
+/** A schema is also listed directly below its database. */
+async function reloadSqlServerSchemas(node: TreeNode) {
+  if (!node.connectionId || !node.database) return;
+  try {
+    await store.loadSqlServerDatabaseObjects(node.connectionId, node.database, { force: true });
+  } catch (error: any) {
+    toast(error?.message || String(error), 5000);
+  }
+}
+
 /** Without a name only a part of the changes was applied, which the dialog explains. */
 async function handleSqlServerSecuritySaved(name: string, folders: string[]) {
   if (name) toast(t("sqlServerSecurity.edit.saved", { name }), 3000);
@@ -2716,7 +2726,9 @@ async function openSidebarSqlServerSecurityDrop(node: TreeNode) {
 async function handleSqlServerSecurityDropped(name: string) {
   const node = sidebarSqlServerSecurityDrop.value?.node;
   toast(t("sqlServerSecurity.drop.dropped", { name }), 3000);
-  if (node) await refreshSqlServerSecurityFolders([node.id.slice(0, node.id.lastIndexOf(":item:"))]);
+  if (!node) return;
+  await refreshSqlServerSecurityFolders([node.id.slice(0, node.id.lastIndexOf(":item:"))]);
+  if (node.sqlServerSecurityKind === "schemas") await reloadSqlServerSchemas(node);
 }
 
 async function openSidebarSqlServerSecurityCreate(node: TreeNode, object: SqlServerSecurityObject) {
@@ -2745,6 +2757,7 @@ async function handleSqlServerSecurityCreated(name: string) {
   } catch (error: any) {
     toast(error?.message || String(error), 5000);
   }
+  if (target.object === "schema") await reloadSqlServerSchemas(target.node);
 }
 
 async function openSidebarEventTriggerDetails(node: TreeNode) {

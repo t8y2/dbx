@@ -123,10 +123,10 @@ defineExpose({ reload: load });
 <template>
   <div v-if="loading" class="flex min-h-40 items-center justify-center" role="status"><Loader2 class="h-5 w-5 animate-spin" :aria-label="t('common.loading')" /></div>
   <p v-else-if="error" role="alert" class="whitespace-pre-wrap break-words text-xs text-destructive">{{ error }}</p>
-  <div v-else class="space-y-2">
+  <div v-else class="flex h-full flex-col gap-2 *:shrink-0">
     <Input v-model="filter" class="w-full" :placeholder="t('sqlServerSecurity.search')" :aria-label="t('sqlServerSecurity.search')" data-field="filter" @keydown.enter.prevent />
     <p v-if="result?.limited" role="status" class="text-xs text-muted-foreground">{{ t("sqlServerSecurity.notices.limited") }}</p>
-    <div class="max-h-52 overflow-auto rounded-md border">
+    <div class="min-h-28 flex-1 shrink! overflow-auto rounded-md border">
       <table class="w-full text-left text-xs" data-table="mappings">
         <thead class="sticky top-0 bg-muted text-muted-foreground">
           <tr>
@@ -182,8 +182,18 @@ defineExpose({ reload: load });
         </SqlServerFormRow>
       </div>
       <p class="break-all pt-1 font-medium">{{ t("sqlServerSecurity.create.databaseRoles", { database: selected.database }) }}</p>
-      <SqlServerNameChecklist v-if="canChangeRoles(selected)" :key="selected.database" :model-value="current.roles" :options="roleOptions(selected)" :label="t('sqlServerSecurity.kinds.database_roles')" compact data-mapping-roles @update:model-value="update(selected, { roles: $event })" />
-      <SqlServerNameList v-else :names="current.roles" :label="t('sqlServerSecurity.kinds.database_roles')" compact data-mapping-roles />
+      <SqlServerNameChecklist
+        v-if="canChangeRoles(selected)"
+        :key="selected.database"
+        :model-value="current.roles"
+        :options="roleOptions(selected)"
+        :label="t('sqlServerSecurity.kinds.database_roles')"
+        compact
+        class="min-h-28 flex-1 shrink!"
+        data-mapping-roles
+        @update:model-value="update(selected, { roles: $event })"
+      />
+      <SqlServerNameList v-else :names="current.roles" :label="t('sqlServerSecurity.kinds.database_roles')" compact class="min-h-28 flex-1 shrink!" data-mapping-roles />
     </template>
   </div>
 </template>

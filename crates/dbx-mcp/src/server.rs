@@ -1485,6 +1485,8 @@ impl DbxMcpServer {
         tool: &'static str,
         source: &ResolvedConnection,
         target: &ResolvedConnection,
+        request: &dbx_core::transfer::TransferRequest,
+        skip_target_foreign_key_checks: bool,
         source_database: &str,
         target_database: &str,
         write: bool,
@@ -1517,6 +1519,16 @@ impl DbxMcpServer {
             if target_level < dbx_core::mcp_access::McpAccessLevel::Write {
                 return Err(tool_error("MCP_READ_ONLY", "The target database does not have MCP Write access."));
             }
+            if dbx_core::transfer::transfer_requires_full_access(request, skip_target_foreign_key_checks)
+                && target_level < dbx_core::mcp_access::McpAccessLevel::Full
+                && access.confirm.decide(target_level, dbx_core::mcp_access::McpAccessLevel::Full, true)
+                    != McpCallDecision::Confirm
+            {
+                return Err(tool_error(
+                    "MCP_READ_ONLY",
+                    "Structural or destructive transfers require MCP Full access or an approved legacy Full confirmation.",
+                ));
+            }
             if target.connection.read_only {
                 return Err(tool_error("CONNECTION_READ_ONLY", "The target connection is read-only."));
             }
@@ -1526,6 +1538,119 @@ impl DbxMcpServer {
                     "MCP transfer into a production database is blocked.",
                 ));
             }
+        }
+        Ok(())
+    }
+
+    /// Apply the configured desktop confirmation policy after transfer
+    /// authorization. The request's `confirm` flag remains an explicit
+    /// prepare/start guard and cannot bypass this policy.
+    async fn confirm_transfer_if_needed(
+        &self,
+        request: &TransferRequest,
+        source: &ResolvedConnection,
+        target: &ResolvedConnection,
+        transfer: &dbx_core::transfer::TransferRequest,
+    ) -> Result<(), CallToolResult> {
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let target_scope = access.resolve(
+            &target.group_ids,
+            &target.connection.id,
+            Some(("database", transfer.target_database.as_str())),
+        );
+        let target_level = access
+            .toolset_ceiling(&target.connection.id, "data.transfer")
+            .map_or(target_scope.level, |ceiling| target_scope.level.min(ceiling));
+        let high_risk =
+            dbx_core::transfer::transfer_requires_full_access(transfer, request.skip_target_foreign_key_checks);
+        let required_level = if high_risk { McpAccessLevel::Full } else { McpAccessLevel::Write };
+        let policy = access.confirm;
+        let decision = policy.decide(target_level, required_level, high_risk);
+        if decision == McpCallDecision::Deny {
+            return Err(tool_error(
+                "MCP_READ_ONLY",
+                if high_risk {
+                    "Structural or destructive transfers require MCP Full access."
+                } else {
+                    "The target database does not have MCP Write access for this transfer."
+                },
+            ));
+        }
+        if decision == McpCallDecision::Allow {
+            return Ok(());
+        }
+
+        let detail = serde_json::to_string_pretty(&json!({
+            "sourceConnectionId": source.connection.id,
+            "sourceDatabase": transfer.source_database,
+            "sourceSchema": transfer.source_schema,
+            "targetConnectionId": target.connection.id,
+            "targetDatabase": transfer.target_database,
+            "targetSchema": transfer.target_schema,
+            "tables": transfer.tables,
+            "createTable": transfer.create_table,
+            "content": if high_risk { "structure_or_destructive" } else { "data_only" },
+            "mode": format!("{:?}", request.mode),
+            "dropTargetBeforeCreate": transfer.drop_target_before_create,
+            "skipTargetForeignKeyChecks": request.skip_target_foreign_key_checks,
+        }))
+        .unwrap_or_else(|_| "database transfer".to_string());
+        let approval = crate::approval::ToolApprovalRequest::new(
+            crate::approval::ToolApprovalKind::Transfer,
+            "dbx_start_transfer",
+            detail,
+        )
+        .with_target(Some(&target.connection.id), Some(&transfer.target_database));
+        mark_call_confirmation("requested");
+        if let Err(error) = self.backend.approve_high_risk_tool(&approval).await {
+            mark_call_confirmation("denied");
+            return Err(tool_error("TOOL_BLOCKED", error));
+        }
+        mark_call_confirmation("confirmed");
+
+        // Resolve both endpoints and the policy again after the prompt. Any
+        // change while the dialog is open invalidates the approval.
+        let refreshed_source = self.resolve_connection(&request.source.selector).await?;
+        let refreshed_target = self.resolve_connection(&request.target.selector).await?;
+        if refreshed_source.connection != source.connection || refreshed_target.connection != target.connection {
+            return Err(tool_error("TOOL_BLOCKED", "Transfer endpoints changed while awaiting approval."));
+        }
+        self.resolve_database(Some(transfer.source_database.clone()), &refreshed_source)?;
+        self.resolve_database(Some(transfer.target_database.clone()), &refreshed_target)?;
+        self.resolve_schema(Some(transfer.source_schema.clone()))?;
+        self.resolve_schema(Some(transfer.target_schema.clone()))?;
+        let refreshed_access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let refreshed_source_scope = refreshed_access.resolve(
+            &refreshed_source.group_ids,
+            &refreshed_source.connection.id,
+            Some(("database", transfer.source_database.as_str())),
+        );
+        let refreshed_source_level = refreshed_access
+            .toolset_ceiling(&refreshed_source.connection.id, "data.transfer")
+            .map_or(refreshed_source_scope.level, |ceiling| refreshed_source_scope.level.min(ceiling));
+        let refreshed_scope = refreshed_access.resolve(
+            &refreshed_target.group_ids,
+            &refreshed_target.connection.id,
+            Some(("database", transfer.target_database.as_str())),
+        );
+        let refreshed_level = refreshed_access
+            .toolset_ceiling(&refreshed_target.connection.id, "data.transfer")
+            .map_or(refreshed_scope.level, |ceiling| refreshed_scope.level.min(ceiling));
+        if !refreshed_source_scope.visible
+            || refreshed_source_level < McpAccessLevel::Read
+            || !refreshed_scope.visible
+            || refreshed_access.confirm != policy
+            || refreshed_access.confirm.decide(refreshed_level, required_level, high_risk) != McpCallDecision::Confirm
+        {
+            return Err(tool_error("TOOL_BLOCKED", "Transfer approval was revoked while the dialog was open."));
         }
         Ok(())
     }
@@ -2224,6 +2349,8 @@ impl DbxMcpServer {
                 "dbx_prepare_transfer",
                 &source,
                 &target,
+                &transfer,
+                false,
                 &transfer.source_database,
                 &transfer.target_database,
                 false,
@@ -2233,7 +2360,7 @@ impl DbxMcpServer {
             return error;
         }
         match self.backend.preview_transfer(transfer).await {
-            Ok(preview) => structured_text(
+            Ok(preview) => transfer_structured_text(
                 serde_json::to_value(&preview).unwrap_or_else(|_| json!({})),
                 "Transfer preview generated. No data was changed.",
             ),
@@ -2262,6 +2389,8 @@ impl DbxMcpServer {
                 "dbx_start_transfer",
                 &source,
                 &target,
+                &transfer,
+                request.skip_target_foreign_key_checks,
                 &transfer.source_database,
                 &transfer.target_database,
                 true,
@@ -2270,12 +2399,18 @@ impl DbxMcpServer {
         {
             return error;
         }
+        if let Err(error) = self.confirm_transfer_if_needed(&request, &source, &target, &transfer).await {
+            return error;
+        }
         match self
             .backend
             .start_transfer(transfer, request.operation_timeout_secs, request.skip_target_foreign_key_checks)
             .await
         {
-            Ok(value) => structured_text(value, "Transfer started. Use dbx_transfer_status to monitor progress."),
+            Ok(value) => transfer_structured_text(
+                normalize_transfer_payload(value),
+                "Transfer started. Use dbx_transfer_status to monitor progress.",
+            ),
             Err(error) => backend_tool_error("TRANSFER_START_ERROR", error),
         }
     }
@@ -2300,7 +2435,11 @@ impl DbxMcpServer {
                 {
                     return error;
                 }
-                structured_text(value, format!("Transfer status for {transfer_id}."))
+                let mut value = normalize_transfer_payload(value);
+                if let Some(object) = value.as_object_mut() {
+                    object.entry("transfer_id").or_insert_with(|| json!(transfer_id));
+                }
+                transfer_structured_text(value, format!("Transfer status for {transfer_id}."))
             }
             Ok(None) => tool_error("TRANSFER_NOT_FOUND", format!("Transfer \"{transfer_id}\" was not found.")),
             Err(error) => backend_tool_error("TRANSFER_STATUS_ERROR", error),
@@ -2331,7 +2470,7 @@ impl DbxMcpServer {
             return error;
         }
         match self.backend.cancel_transfer(transfer_id).await {
-            Ok(()) => structured_text(
+            Ok(()) => transfer_structured_text(
                 json!({ "transfer_id": transfer_id, "cancelled": true }),
                 "Transfer cancellation requested.",
             ),
@@ -7625,6 +7764,27 @@ fn structured_text(value: serde_json::Value, body: impl Into<String>) -> CallToo
     let mut result = text(body);
     result.structured_content = Some(value);
     result
+}
+
+/// Transfer tools expose the same payload in `structuredContent` and in text.
+/// Some MCP clients still consume only text, so omitting the JSON here makes
+/// the transfer id and status unusable for those clients.
+fn transfer_structured_text(value: serde_json::Value, body: impl Into<String>) -> CallToolResult {
+    let body = body.into();
+    let payload = serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
+    structured_text(value, format!("{body}\n{payload}"))
+}
+
+/// The transfer API historically returned `transferId`, while all MCP inputs
+/// and the cancel response use `transfer_id`. Normalize the top-level response
+/// so clients can pass the returned id directly to the next transfer tool.
+fn normalize_transfer_payload(mut value: serde_json::Value) -> serde_json::Value {
+    if let Some(object) = value.as_object_mut() {
+        if let Some(transfer_id) = object.remove("transferId") {
+            object.entry("transfer_id").or_insert(transfer_id);
+        }
+    }
+    value
 }
 
 /// Product-provider (Nacos/Consul) tools already hold the complete JSON payload.

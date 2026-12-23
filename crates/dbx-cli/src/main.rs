@@ -444,28 +444,21 @@ async fn build_transfer_request(
     let target_policy = load_policy_and_group_ids(backend, &target).await?;
     ensure_database_in_connection_scope(&source_policy.0, &source.id, &source_database)?;
     ensure_database_in_connection_scope(&target_policy.0, &target.id, &target_database)?;
-    let (target_read_only, _) = dbx_core::mcp_policy::effective_database_execution_policy_with_groups(
-        &target_policy.0,
-        &target_policy.1,
-        &target.id,
-        &target_database,
-    );
-    if write {
-        if target_read_only || target.read_only {
-            return Err(CliError::new("TRANSFER_BLOCKED", "The target database or connection is read-only."));
-        }
-        if is_production_database(&target, &target_database) {
-            return Err(CliError::new("TRANSFER_BLOCKED", "Transfers into production databases are blocked."));
-        }
-    }
-    Ok(dbx_core::transfer::TransferRequest {
+    let (target_read_only, target_allow_dangerous) =
+        dbx_core::mcp_policy::effective_database_execution_policy_with_groups(
+            &target_policy.0,
+            &target_policy.1,
+            &target.id,
+            &target_database,
+        );
+    let transfer = dbx_core::transfer::TransferRequest {
         transfer_id: uuid::Uuid::new_v4().to_string(),
         source_connection_id: source.id,
         source_database,
         source_schema,
         source_catalog: None,
-        target_connection_id: target.id,
-        target_database,
+        target_connection_id: target.id.clone(),
+        target_database: target_database.clone(),
         target_schema,
         target_catalog: None,
         tables: flags.tables.clone(),
@@ -485,7 +478,24 @@ async fn build_transfer_request(
         drop_target_before_create: false,
         drop_target_confirmed: false,
         oracle_packages: None,
-    })
+    };
+    if write {
+        if target_read_only || target.read_only {
+            return Err(CliError::new("TRANSFER_BLOCKED", "The target database or connection is read-only."));
+        }
+        if dbx_core::transfer::transfer_requires_full_access(&transfer, flags.transfer_skip_target_foreign_key_checks)
+            && !target_allow_dangerous
+        {
+            return Err(CliError::new(
+                "TRANSFER_BLOCKED",
+                "Structural or destructive transfers require Full/dangerous access on the target database.",
+            ));
+        }
+        if is_production_database(&target, &target_database) {
+            return Err(CliError::new("TRANSFER_BLOCKED", "Transfers into production databases are blocked."));
+        }
+    }
+    Ok(transfer)
 }
 
 fn format_transfer_value(value: &Value, format: OutputFormat) -> Result<String, CliError> {

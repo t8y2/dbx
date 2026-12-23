@@ -469,6 +469,20 @@ pub struct TransferRequest {
     pub oracle_packages: Option<crate::schema::oracle_routines::OraclePackageTransferRequest>,
 }
 
+/// Whether executing a transfer can change target structure or otherwise
+/// perform a destructive operation that requires the Full/dangerous tier.
+///
+/// Keep this predicate in the transfer engine so MCP and CLI authorization
+/// enforce the same boundary. Data-only append, upsert and duplicate-skipping
+/// transfers need only Write access.
+pub fn transfer_requires_full_access(request: &TransferRequest, skip_target_foreign_key_checks: bool) -> bool {
+    request.create_table
+        || matches!(request.content, TransferContent::StructureOnly)
+        || matches!(request.mode, TransferMode::Overwrite)
+        || request.drop_target_before_create
+        || skip_target_foreign_key_checks
+}
+
 fn default_quote_target_column_names() -> bool {
     true
 }
@@ -18044,6 +18058,25 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_table_names: Default::default(),
                 oracle_packages: None,
             }
+        }
+
+        #[test]
+        fn structural_transfer_requires_full_access() {
+            let mut request = base_request();
+            request.create_table = false;
+            request.content = TransferContent::DataOnly;
+            assert!(!transfer_requires_full_access(&request, false));
+
+            request.create_table = true;
+            assert!(transfer_requires_full_access(&request, false));
+            request.create_table = false;
+            request.content = TransferContent::StructureOnly;
+            assert!(transfer_requires_full_access(&request, false));
+            request.content = TransferContent::DataOnly;
+            request.mode = TransferMode::Overwrite;
+            assert!(transfer_requires_full_access(&request, false));
+            request.mode = TransferMode::Append;
+            assert!(transfer_requires_full_access(&request, true));
         }
 
         #[test]

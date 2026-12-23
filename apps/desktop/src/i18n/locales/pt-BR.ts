@@ -15276,4 +15276,15 @@ export default withEnglishFallback({
     unavailable: "Detalhes de partição indisponíveis.",
     searchPlaceholder: "Pesquisar partições…",
   },
+  influxdb: {
+    openWindowFallback: "Não foi possível determinar o horário dos dados mais recentes de {table}, então só foi consultada a última 1 hora. Se precisar de dados mais antigos, você pode alterar o intervalo de tempo no WHERE.",
+    olderSegment: "Mais antigo",
+    newerSegment: "Mais recente",
+    olderSegmentHint: "Pular para o período de tempo anterior com dados; períodos sem dados são ignorados automaticamente",
+    newerSegmentHint: "Pular para o próximo período de tempo com dados; períodos sem dados são ignorados automaticamente",
+    segmentHint: "Lê os dados segmento a segmento de acordo com os shards do InfluxDB. Você pode paginar dentro deste intervalo de tempo ou alternar para um intervalo de tempo mais antigo ou mais recente.",
+    noOlderSegment: "Não há dados mais antigos.",
+    noNewerSegment: "Não há dados mais recentes.",
+    segmentFailed: "Não foi possível encontrar o próximo intervalo de tempo: {message}",
+  },
 });

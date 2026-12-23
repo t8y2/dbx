@@ -15418,4 +15418,15 @@ export default withEnglishFallback({
     unavailable: "パーティション詳細を利用できません。",
     searchPlaceholder: "パーティションを検索…",
   },
+  influxdb: {
+    openWindowFallback: "{table} の最新データの時刻を特定できなかったため、直近 1 時間のみクエリしました。より古いデータが必要な場合は、WHERE で時間範囲を変更できます。",
+    olderSegment: "より古い",
+    newerSegment: "より新しい",
+    olderSegmentHint: "データがある前の時間帯に移動します。データがない時間は自動的にスキップされます。",
+    newerSegmentHint: "データがある次の時間帯に移動します。データがない時間は自動的にスキップされます。",
+    segmentHint: "InfluxDB のシャードごとにデータを順次読み込みます。この時間帯内でページを移動したり、より古い時間帯またはより新しい時間帯に切り替えたりできます。",
+    noOlderSegment: "これより古いデータはありません。",
+    noNewerSegment: "これより新しいデータはありません。",
+    segmentFailed: "次の時間帯を見つけられませんでした：{message}",
+  },
 });

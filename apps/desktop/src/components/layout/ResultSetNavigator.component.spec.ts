@@ -45,19 +45,74 @@ it("offers full XLSX for incomplete results, respects the selection and resets t
   try {
     const popover = await open();
     const checks = popover.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
-    expect(checks).toHaveLength(3);
-    expect(checks[2]!.checked).toBe(false);
-    checks[1]!.click();
-    checks[2]!.click();
-    await nextTick();
-    expect(popover.textContent).toContain("仅重新查询未加载完整的结果");
+    const radios = popover.querySelectorAll<HTMLInputElement>('input[type="radio"]');
     const exportButton = (panel: HTMLElement) => Array.from(panel.querySelectorAll("button")).find((button) => button.textContent?.trim() === "导出 XLSX")!;
+    expect(checks).toHaveLength(3);
+    expect(radios).toHaveLength(2);
+    expect(radios[0]!.checked).toBe(true);
+    expect(popover.textContent).toContain("已加载行数");
+    expect(popover.textContent).not.toContain("未加载完整");
+    expect(popover.textContent).toContain("仅已加载行（101 行）");
+    expect(popover.textContent).toContain("将导出 2 个结果集，共 101 行，无需重新查询。");
+    radios[1]!.click();
+    await nextTick();
+    expect(popover.textContent).toContain("将导出所选 2 个结果集的全部行，其中 1 个需要重新查询。");
+    checks[1]!.click();
+    await nextTick();
+    expect(checks[0]!.indeterminate).toBe(true);
+    expect(popover.textContent).toContain("将导出 1 个结果集，共 1 行，无需重新查询。");
+    checks[0]!.click();
+    await nextTick();
+    expect(checks[0]!.checked).toBe(true);
+    checks[0]!.click();
+    await nextTick();
+    expect(exportButton(popover).disabled).toBe(true);
+    expect(popover.textContent).toContain("请选择要导出的结果集");
+    checks[1]!.click();
+    await nextTick();
+    expect(popover.textContent).toContain("将导出所选 1 个结果集的全部行，其中 1 个需要重新查询。");
     exportButton(popover).click();
     expect(onExportXlsx).toHaveBeenCalledWith([items[0]], true);
     await vi.waitFor(() => expect(document.querySelector('[data-slot="popover-content"]')).toBeNull());
     const reopened = await open();
+    expect(reopened.querySelector<HTMLInputElement>('input[type="radio"]')!.checked).toBe(true);
     exportButton(reopened).click();
     expect(onExportXlsx).toHaveBeenLastCalledWith(items, false);
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
+
+it("scopes the header checkbox to search matches while counting all selected rows and keeping copy independent of export scope", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const items = tabularResultItems([page, { ...page, rows: [[1]] }, { ...page, rows: [] }]).map((item) => ({ ...item, incomplete: item.index === 0 }));
+  const onCopySql = vi.fn();
+  const app = createApp(ResultSetNavigator, { items, activeIndex: 0, active: true, canExportXlsx: true, onCopySql });
+  const zh = zhMessages as { tabs: Record<string, string> };
+  app.use(createI18n({ legacy: false, locale: "zh", messages: { zh: { tabs: zh.tabs } } }));
+  app.mount(host);
+  try {
+    host.querySelector<HTMLButtonElement>('button[title="批量操作"]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('[data-slot="popover-content"]')).toBeTruthy());
+    const panel = document.querySelector<HTMLElement>('[data-slot="popover-content"]')!;
+    const search = panel.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = "2";
+    search.dispatchEvent(new Event("input"));
+    await nextTick();
+    const checks = panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+    expect(checks).toHaveLength(2);
+    checks[0]!.click();
+    await nextTick();
+    expect(panel.textContent).toContain("将导出 2 个结果集，共 100 行");
+    panel.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.click();
+    await nextTick();
+    expect(panel.textContent).toContain("其中 1 个需要重新查询");
+    Array.from(panel.querySelectorAll("button"))
+      .find((button) => button.textContent?.trim() === "复制为 SQL")!
+      .click();
+    expect(onCopySql).toHaveBeenCalledWith([items[0], items[2]]);
   } finally {
     app.unmount();
     host.remove();

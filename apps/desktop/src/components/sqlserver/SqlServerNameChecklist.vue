@@ -3,7 +3,7 @@ import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
 
-const props = defineProps<{ options: string[]; label: string }>();
+const props = defineProps<{ options: string[]; label: string; compact?: boolean }>();
 const selected = defineModel<string[]>({ required: true });
 
 const { t } = useI18n();
@@ -27,8 +27,8 @@ function add() {
 
 <template>
   <div class="space-y-2">
-    <Input v-model="filter" class="h-8" :placeholder="t('sqlServerSecurity.create.filter')" :aria-label="t('sqlServerSecurity.create.filter')" @keydown.enter.prevent="add" />
-    <div class="max-h-64 overflow-y-auto rounded-md border p-1" role="group" :aria-label="label">
+    <Input v-model="filter" class="w-full" :placeholder="t('sqlServerSecurity.create.filter')" :aria-label="t('sqlServerSecurity.create.filter')" @keydown.enter.prevent="add" />
+    <div class="overflow-y-auto rounded-md border p-1" :class="compact ? 'max-h-32' : 'max-h-[23rem]'" role="group" :aria-label="label">
       <label v-for="name in visible" :key="name" class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-accent">
         <input type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :checked="selected.includes(name)" :data-name="name" @change="toggle(name)" />
         <span class="min-w-0 truncate" :title="name">{{ name }}</span>

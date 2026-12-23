@@ -188,7 +188,7 @@ const treeSelection = computed<Record<string, string[]>>({
 
 const treeGroups = computed(() =>
   (Object.keys(objectGroups.value) as TransferObjectKind[])
-    .filter((kind) => !((sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle") && targetTransferType.value === "xugu") || kind === "TABLE")
+    .filter((kind) => !isXuguTransferPair.value || sourceTransferType.value === "xugu" || kind === "TABLE")
     .map((kind) => ({
       kind,
       label: t(OBJECT_KIND_LABEL_KEY[kind]),
@@ -387,6 +387,7 @@ function connectionType(id: string): DatabaseType | undefined {
 // Keep in sync with `transfer_table_filter_supported` in dbx-core.
 const tableFilterSupported = computed(() => {
   const type = connectionType(sourceConnectionId.value);
+  if (type === "postgres" && connectionType(targetConnectionId.value) === "xugu") return false;
   return type === "mysql" || type === "gbase" || type === "postgres" || type === "kingbase" || type === "gaussdb" || type === "opengauss" || type === "kwdb";
 });
 
@@ -465,7 +466,10 @@ const invalidTransaction = computed(() => transactionPerTable.value && !supports
 const showTargetForeignKeyChecks = computed(() => {
   return !transactionPerTable.value && supportsTransferTargetForeignKeyChecks(store.getConfig(targetConnectionId.value)) && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild" && targetTableStrategy.value !== "skipDuplicates";
 });
-const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
+const isXuguTransferPair = computed(() => {
+  const source = sourceTransferType.value;
+  return !!source && targetTransferType.value === "xugu" && isTransferPairSupported(source, "xugu");
+});
 
 function structureOverwriteSupported(): boolean {
   if (transferContent.value !== "structureOnly") return true;

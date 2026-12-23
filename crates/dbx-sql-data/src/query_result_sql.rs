@@ -7,8 +7,8 @@ use crate::models::connection::DatabaseType;
 use crate::sql::{find_statement_at_cursor, find_statement_at_cursor_for_database};
 use crate::sql_dialect::{
     firebird_rows_clause, pagination_strategy, quote_gaussdb_jdbc_identifier, quote_iris_identifier,
-    quote_table_data_identifier, quote_table_identifier, sqlserver_select_top_clause, PaginationContext,
-    TablePaginationStrategy,
+    quote_table_data_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
+    PaginationContext, TablePaginationStrategy,
 };
 use sqlparser::ast::{
     visit_expressions, BinaryOperator, Expr, ForClause, GroupByExpr, LimitClause, ObjectNamePart, OrderByKind, Select,
@@ -3028,8 +3028,8 @@ fn add_standard_limit(
         }
         return Some(format!("{statement};"));
     }
-    let offset_sql = if offset > 0 { format!(" OFFSET {offset}") } else { String::new() };
-    let limit_sql = format!("{order_sql} LIMIT {limit}{offset_sql}");
+    let row_limit = row_limit_clause(database_type, limit, (offset > 0).then_some(offset as u64));
+    let limit_sql = format!("{order_sql} {row_limit}");
     if database_type == Some(DatabaseType::ClickHouse) {
         return Some(add_clickhouse_limit(statement, &limit_sql));
     }
@@ -3089,7 +3089,8 @@ fn add_outer_standard_limit(
     order_sql: &str,
 ) -> String {
     let alias = derived_table_alias(database_type, "dbx_page");
-    derived_table_sql("SELECT * FROM", statement, &format!("{alias}{order_sql} LIMIT {limit} OFFSET {offset};"))
+    let row_limit = row_limit_clause(database_type, limit, Some(offset as u64));
+    derived_table_sql("SELECT * FROM", statement, &format!("{alias}{order_sql} {row_limit};"))
 }
 
 fn add_clickhouse_limit(statement: &str, limit_sql: &str) -> String {
@@ -6195,6 +6196,33 @@ WHERE u.id = picked.id;
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT id FROM users FETCH FIRST 100 ROWS ONLY;");
+    }
+
+    #[test]
+    fn h2_user_queries_page_with_fetch_first_and_keep_their_own_limit() {
+        let page = |sql: &str, limit, offset| {
+            build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::H2),
+                limit,
+                offset,
+            })
+            .sql
+            .unwrap()
+        };
+
+        assert_eq!(page("SELECT ID FROM T", 2, 0), "SELECT ID FROM T FETCH FIRST 2 ROWS ONLY;");
+        assert_eq!(page("SELECT ID FROM T", 2, 2), "SELECT ID FROM T OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY;");
+        assert_eq!(
+            page("SELECT ID FROM T ORDER BY ID FOR UPDATE", 2, 0),
+            "SELECT ID FROM T ORDER BY ID FETCH FIRST 2 ROWS ONLY FOR UPDATE;"
+        );
+        assert_eq!(page("SELECT ID FROM T LIMIT 1", 2, 0), "SELECT ID FROM T LIMIT 1;");
+        assert_eq!(page("SELECT ID FROM T FETCH FIRST 3 ROWS ONLY", 2, 0), "SELECT ID FROM T FETCH FIRST 3 ROWS ONLY;");
+        assert_eq!(
+            page("SELECT ID FROM T LIMIT 3", 2, 2),
+            "SELECT * FROM (SELECT ID FROM T LIMIT 3) \"dbx_page\" OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY;"
+        );
     }
 
     #[test]

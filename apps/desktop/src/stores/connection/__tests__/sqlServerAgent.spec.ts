@@ -2,7 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import * as api from "@/lib/backend/api";
 import type { SqlServerAgentInfo, SqlServerAgentJob } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
-import { createSqlServerAgentTree } from "../sqlServerAgent";
+import { createSqlServerAgentTree, sqlServerAgentJobsRevision } from "../sqlServerAgent";
 
 vi.mock("@/lib/backend/api", () => ({ getSqlServerAgentInfo: vi.fn(), listSqlServerAgentJobs: vi.fn() }));
 
@@ -116,4 +116,18 @@ it.each(["succeeds", "fails"])("puts the jobs folder back after a refresh whose 
   expect(root()).toBe(node);
   expect(folder()).toBeDefined();
   expect(node.sqlServerAgent?.serviceStatus).toBe(outcome === "fails" ? "running" : "stopped");
+});
+
+it("reloads the jobs after one was created and keeps the folder open or closed", async () => {
+  const { tree, folder } = fixture();
+  await tree.probe("c");
+  for (const expanded of [false, true]) {
+    folder()!.isExpanded = expanded;
+    const before = sqlServerAgentJobsRevision.c ?? 0;
+    await tree.refreshJobs("c");
+    expect(sqlServerAgentJobsRevision.c).toBe(before + 1);
+    expect(folder()).toMatchObject({ isExpanded: expanded, children: [{ label: "nightly" }] });
+  }
+  vi.mocked(api.listSqlServerAgentJobs).mockRejectedValueOnce(new Error("timeout"));
+  await expect(tree.refreshJobs("c")).resolves.toBeUndefined();
 });

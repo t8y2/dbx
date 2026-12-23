@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Info, Loader2, RefreshCcw } from "@lucide/vue";
+import { AlertTriangle, CalendarClock, ChevronDown, ChevronRight, Info, Loader2, Plus, RefreshCcw } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,9 +20,11 @@ import {
   type SqlServerAgentRunStatus,
 } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
+import { sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 
+const SqlServerAgentJobCreateDialog = defineAsyncComponent(() => import("@/components/sqlserver/SqlServerAgentJobCreateDialog.vue"));
 const props = defineProps<{ connection: ConnectionConfig; initialSelection?: { jobId: string } }>();
 const { t, locale } = useI18n();
 const connectionStore = useConnectionStore();
@@ -38,6 +40,7 @@ const detail = ref<SqlServerAgentJobDetail>();
 const expandedRuns = ref(new Set<number>());
 const loadingJobs = ref(false);
 const loadingDetail = ref(false);
+const creatingJob = ref(false);
 const listError = ref("");
 const detailError = ref("");
 let listRequest = 0;
@@ -160,6 +163,10 @@ watch(
     if (selection) selectJob(selection.jobId);
   },
 );
+watch(
+  () => sqlServerAgentJobsRevision[props.connection.id],
+  () => void loadJobs(),
+);
 onMounted(() => void loadJobs());
 onScopeDispose(() => {
   listRequest++;
@@ -200,7 +207,11 @@ onScopeDispose(() => {
 
       <div class="grid min-h-0 flex-1 grid-cols-[300px_minmax(0,1fr)]">
         <aside class="flex min-h-0 flex-col border-r">
-          <div class="border-b p-2">
+          <div class="space-y-2 border-b p-2">
+            <Button size="sm" variant="outline" class="h-8 w-full gap-1.5" :disabled="!info" data-agent-create @click="creatingJob = true">
+              <Plus class="h-3.5 w-3.5" />
+              {{ t("sqlServerAgent.create.title") }}
+            </Button>
             <Input v-model="search" class="h-8 text-xs" :aria-label="t('sqlServerAgent.searchJobs')" :placeholder="t('sqlServerAgent.searchJobs')" />
           </div>
           <div class="min-h-0 flex-1 overflow-auto p-2">
@@ -338,5 +349,6 @@ onScopeDispose(() => {
         </main>
       </div>
     </template>
+    <SqlServerAgentJobCreateDialog v-if="creatingJob" :connection="connection" @close="creatingJob = false" />
   </div>
 </template>

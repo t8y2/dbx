@@ -157,6 +157,12 @@ export function buildSqlServerAgentJobNodes(connectionId: string, jobs: readonly
   }));
 }
 
+/** The nodes only exist on editions with an Agent, so only the access to msdb is left to check. */
+export function canCreateSqlServerAgentJob(node: Pick<TreeNode, "type" | "sqlServerAgent" | "children">): boolean {
+  const folder = node.type === "sqlserver-agent" ? node.children?.find((child) => child.type === "sqlserver-agent-jobs") : node;
+  return folder?.type === "sqlserver-agent-jobs" && !folder.sqlServerAgent?.accessDenied;
+}
+
 /** Muted text behind the sidebar label. */
 export function sqlServerAgentNodeStatus(node: Pick<TreeNode, "type" | "sqlServerAgent">, t: Translate): string | undefined {
   const state = node.sqlServerAgent;
@@ -185,7 +191,7 @@ export function formatSqlServerAgentDuration(seconds: number | null | undefined)
 }
 
 /** `day` counts from 0 = Sunday, like Date.getDay(). */
-function weekdayName(day: number, locale: string): string {
+export function sqlServerAgentWeekdayName(day: number, locale: string): string {
   // 2023-01-01 was a Sunday.
   return new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2023, 0, 1 + day)));
 }
@@ -209,7 +215,7 @@ export function describeSqlServerAgentSchedule(schedule: SqlServerAgentJobSchedu
       break;
     }
     case 8: {
-      const names = [0, 1, 2, 3, 4, 5, 6].filter((day) => schedule.freq_interval & (1 << day)).map((day) => weekdayName(day, locale));
+      const names = [0, 1, 2, 3, 4, 5, 6].filter((day) => schedule.freq_interval & (1 << day)).map((day) => sqlServerAgentWeekdayName(day, locale));
       const list = names.join(/^(zh|ja)/.test(locale) ? "、" : ", ");
       days = every === 1 ? t(key("weekly"), { days: list }) : t(key("weeklyN"), { n: every, days: list });
       break;
@@ -221,7 +227,7 @@ export function describeSqlServerAgentSchedule(schedule: SqlServerAgentJobSchedu
       const week = RELATIVE_WEEKS[schedule.freq_relative_interval];
       const group = RELATIVE_DAY_GROUPS[schedule.freq_interval];
       if (!week || (!group && !(schedule.freq_interval >= 1 && schedule.freq_interval <= 7))) return t(key("unknown"));
-      const values = { week: t(key(`weeks.${week}`)), day: group ? t(key(`dayGroups.${group}`)) : weekdayName(schedule.freq_interval - 1, locale) };
+      const values = { week: t(key(`weeks.${week}`)), day: group ? t(key(`dayGroups.${group}`)) : sqlServerAgentWeekdayName(schedule.freq_interval - 1, locale) };
       days = every === 1 ? t(key("monthlyRelative"), values) : t(key("monthlyRelativeN"), { ...values, n: every });
       break;
     }

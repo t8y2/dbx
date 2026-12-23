@@ -318,6 +318,7 @@ import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/s
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
+import { canCreateSqlServerAgentJob } from "@/lib/sqlserver/sqlServerAgentJobs";
 import { flattenTree } from "@/composables/useFlatTree";
 import {
   createDatabaseCollationOptionsForCharset,
@@ -543,6 +544,8 @@ const props = defineProps<{
 
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
+const SqlServerAgentJobCreateDialog = defineAsyncComponent(() => import("@/components/sqlserver/SqlServerAgentJobCreateDialog.vue"));
+const sqlServerAgentJobCreateConnection = shallowRef<ConnectionConfig | null>(null);
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
 const oracleTableGrantsTarget = shallowRef<{ connectionId: string; database: string; schema: string; tableName: string; catalog?: string } | null>(null);
@@ -2555,6 +2558,17 @@ async function openSqlServerAgentJobs() {
     queryStore.openSqlServerAgentJobs(node.connectionId, node.sqlServerAgent?.jobId);
   } catch (error) {
     toastConnectFailed(node.connectionId, error);
+  }
+}
+
+async function createSqlServerAgentJob() {
+  const { connectionId } = activeNode.value;
+  if (!connectionId) return;
+  try {
+    await connectionStore.ensureConnected(connectionId);
+    sqlServerAgentJobCreateConnection.value = connectionStore.getConfig(connectionId) ?? null;
+  } catch (error) {
+    toastConnectFailed(connectionId, error);
   }
 }
 
@@ -8869,6 +8883,9 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
   if (node.type === "sqlserver-agent" || node.type === "sqlserver-agent-jobs" || node.type === "sqlserver-agent-job") {
+    const disabled = !canCreateSqlServerAgentJob(node);
+    if (node.type === "sqlserver-agent-jobs") items.push({ label: t("sqlServerAgent.create.menu"), action: createSqlServerAgentJob, icon: Plus, disabled });
+    if (node.type === "sqlserver-agent") items.push({ label: t("sqlServerAgent.create.new"), icon: Plus, children: [{ label: t("sqlServerAgent.create.job"), action: createSqlServerAgentJob, icon: CalendarClock, disabled }] });
     items.push({ label: t("sqlServerAgent.open"), action: openSqlServerAgentJobs, icon: CalendarClock });
     if (node.type === "sqlserver-agent-job") items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     else items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
@@ -10232,6 +10249,7 @@ defineExpose({
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
+  <SqlServerAgentJobCreateDialog v-if="sqlServerAgentJobCreateConnection" :connection="sqlServerAgentJobCreateConnection" @close="sqlServerAgentJobCreateConnection = null" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog
     :open="!!pluginDialog"

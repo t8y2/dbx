@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sqlServerAgentZhCN } from "@/i18n/locales/sqlServerAgentMessages";
 import * as api from "@/lib/backend/api";
 import type { SqlServerAgentInfo, SqlServerAgentJob, SqlServerAgentJobDetail } from "@/lib/sqlserver/sqlServerAgentJobs";
+import { sqlServerAgentJobsRevision } from "@/stores/connection/sqlServerAgent";
 import type { ConnectionConfig } from "@/types/database";
 import SqlServerAgentJobs from "./SqlServerAgentJobs.vue";
 
@@ -123,7 +124,17 @@ it("ignores a slow response for a job that is no longer selected", async () => {
   expect(host.querySelector("h2")?.textContent).toBe("job B");
 });
 
-it("offers no way to change a job", async () => {
+it("can only add a job, not change one", async () => {
   const { host } = await mount();
-  expect([...host.querySelectorAll("button:not([data-agent-job]):not([role=tab])")].map((button) => button.textContent?.trim())).toEqual(["刷新"]);
+  expect([...host.querySelectorAll("button:not([data-agent-job]):not([role=tab])")].map((button) => button.textContent?.trim())).toEqual(["刷新", "新建作业"]);
+});
+
+it("reloads after a job was created on the same connection", async () => {
+  await mount();
+  sqlServerAgentJobsRevision.other = 1;
+  await flush();
+  expect(api.listSqlServerAgentJobs).toHaveBeenCalledTimes(1);
+  sqlServerAgentJobsRevision.c = 1;
+  await flush();
+  expect(api.listSqlServerAgentJobs).toHaveBeenCalledTimes(2);
 });

@@ -2,6 +2,10 @@ import * as api from "@/lib/backend/api";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { buildSqlServerAgentJobNodes, buildSqlServerAgentRootNode, sqlServerAgentJobsFolderId, sqlServerAgentRootId, sqlServerAgentTreeAvailable, type SqlServerAgentInfo } from "@/lib/sqlserver/sqlServerAgentJobs";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
+import { reactive } from "vue";
+
+/** Counts the changes made to the jobs of a connection, so that an open job page can reload. */
+export const sqlServerAgentJobsRevision = reactive<Record<string, number>>({});
 
 interface SqlServerAgentTreeOptions<Load> {
   getConfig: (connectionId: string) => ConnectionConfig | undefined;
@@ -84,6 +88,20 @@ export function createSqlServerAgentTree<Load>(options: SqlServerAgentTreeOption
     });
   }
 
+  /** After a job was created. Never rejects: the change itself has already succeeded. */
+  async function refreshJobs(connectionId: string): Promise<void> {
+    sqlServerAgentJobsRevision[connectionId] = (sqlServerAgentJobsRevision[connectionId] ?? 0) + 1;
+    const folderId = sqlServerAgentJobsFolderId(connectionId);
+    const wasExpanded = options.findNode(folderId)?.isExpanded ?? false;
+    try {
+      await loadJobs(connectionId, { force: true });
+    } catch (error) {
+      console.debug("[DBX][sqlserver-agent:refresh-failed]", { connectionId, error });
+    }
+    const folder = options.findNode(folderId);
+    if (folder && !wasExpanded) folder.isExpanded = false;
+  }
+
   /** Handles both folders; returns false for any other node. */
   async function loadChildren(node: TreeNode, loadOptions?: { force?: boolean }): Promise<boolean> {
     if (!node.connectionId) return false;
@@ -100,5 +118,5 @@ export function createSqlServerAgentTree<Load>(options: SqlServerAgentTreeOption
     return true;
   }
 
-  return { buildNode, probe, loadChildren };
+  return { buildNode, probe, loadChildren, refreshJobs };
 }

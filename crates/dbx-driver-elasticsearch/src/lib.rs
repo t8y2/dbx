@@ -1137,13 +1137,12 @@ fn should_use_search_cursor(body: &serde_json::Value, has_offset: bool, cursor: 
 /// PIT + `search_after` 需要一个稳定的分片级 tiebreaker。`_shard_doc` 只在 PIT 检索下
 /// 存在，所以仅在 PIT 模式追加；退回 from/size 时不需要它。
 fn elasticsearch_apply_pit_sort_tiebreaker(items: &mut Vec<serde_json::Value>) {
-    // 无显式排序时通用文档排序给出的是 `"_doc"`——字符串形式，不是 `{"_doc": ...}`。
-    // 两种形式都要认，否则会拼出 `["_doc", {"_shard_doc":"asc"}]`。
-    let is_plain_doc_sort = items.len() == 1 && (items[0].as_str() == Some("_doc") || items[0].get("_doc").is_some());
-    if is_plain_doc_sort {
+    // Only the document browser's bare default can be replaced. An explicit
+    // _doc order must remain the primary sort, including on limited exports.
+    if items.len() == 1 && items[0].as_str() == Some("_doc") {
         items.clear();
     }
-    if items.iter().all(|item| item.get("_shard_doc").is_none()) {
+    if items.iter().all(|item| item.as_str() != Some("_shard_doc") && item.get("_shard_doc").is_none()) {
         items.push(serde_json::json!({ "_shard_doc": "asc" }));
     }
 }
@@ -2547,15 +2546,30 @@ fn parse_elasticsearch_search_hits(
 
     for mut hit in hits {
         let mut row = vec![serde_json::Value::Null; columns.len()];
-        if let Some(source) = hit.get_mut("_source").and_then(serde_json::Value::as_object_mut) {
-            for (key, value) in std::mem::take(source) {
+        // Elasticsearch returns fields and docvalue_fields together in hit.fields.
+        // A stable namespace keeps projected columns distinct across pages even
+        // when _source is present in only some of the matching indices.
+        for section in ["_source", "fields"] {
+            let Some(values) = hit.get_mut(section).and_then(Value::as_object_mut) else {
+                continue;
+            };
+            for (key, value) in std::mem::take(values) {
+                let column = if section == "fields" {
+                    format!("fields.{key}")
+                } else if key.starts_with("fields.") || key.starts_with("_source.") {
+                    // Escape both reserved prefixes so a literal dotted key cannot
+                    // overwrite a projected value or another escaped source key.
+                    format!("_source.{key}")
+                } else {
+                    key
+                };
                 append_elasticsearch_json_cell(
                     &mut columns,
                     &mut column_indexes,
                     &mut json_column_indexes,
                     &mut rows,
                     &mut row,
-                    key,
+                    column,
                     value,
                 );
             }
@@ -2663,14 +2677,16 @@ fn elasticsearch_rest_search_exceeds_table_limits(body: &serde_json::Value) -> b
         return true;
     }
 
-    let mut columns = HashSet::<&str>::new();
-    columns.insert("_id");
+    let mut columns = HashSet::new();
+    columns.insert(("", "_id"));
     for hit in hits {
         if hit.get("_routing").is_some() {
-            columns.insert("_routing");
+            columns.insert(("", "_routing"));
         }
-        if let Some(source) = hit.get("_source").and_then(serde_json::Value::as_object) {
-            columns.extend(source.keys().map(String::as_str));
+        for section in ["_source", "fields"] {
+            if let Some(values) = hit.get(section).and_then(Value::as_object) {
+                columns.extend(values.keys().map(|key| (section, key.as_str())));
+            }
         }
         if hits.len().saturating_mul(columns.len()) > ELASTICSEARCH_REST_TABLE_MAX_CELLS {
             return true;
@@ -4410,6 +4426,43 @@ mod tests {
             assert!(preview.session_id.is_none());
         }
         assert!(server.await.unwrap().iter().all(|request| request.starts_with("GET /products/_search ")));
+    }
+
+    #[test]
+    fn rest_export_keeps_projected_arrays_separate_from_source_values() {
+        let body = json!({"hits":{"hits":[
+            {"_id":"a","_source":{"seq":1},"fields":{"seq":[1,2]}},
+            {"_id":"b","_source":{"seq":2}},
+            {"_id":"c","fields":{"seq":[3]}}
+        ]}});
+        let result =
+            super::parse_elasticsearch_rest_response(200, &body.to_string(), std::time::Instant::now()).unwrap();
+        assert_eq!(result.columns, ["seq", "fields.seq", "_id"]);
+        assert_eq!(result.rows[0], [json!(1), json!("[1,2]"), json!("a")]);
+        assert_eq!(result.column_types[1], "json");
+        assert!(result.rows[1][1].is_null());
+        assert_eq!(result.rows[2], [json!(null), json!("[3]"), json!("c")]);
+    }
+
+    #[test]
+    fn rest_export_keeps_dotted_source_keys_distinct_from_projections() {
+        let body = json!({"hits":{"hits":[
+            {"_id":"a","_source":{"fields.seq":1,"_source.fields.seq":2},"fields":{"seq":[3]}}
+        ]}});
+        let result =
+            super::parse_elasticsearch_rest_response(200, &body.to_string(), std::time::Instant::now()).unwrap();
+        for (key, value) in
+            [("_source.fields.seq", json!(1)), ("_source._source.fields.seq", json!(2)), ("fields.seq", json!("[3]"))]
+        {
+            let index = result.columns.iter().position(|name| name == key).unwrap();
+            assert_eq!(result.rows[0][index], value);
+        }
+    }
+
+    #[test]
+    fn rest_export_includes_projected_fields_in_sparse_table_budget() {
+        let hits = (0..450).map(|n| json!({"fields":{(format!("f{n}")):[n]}})).collect::<Vec<_>>();
+        assert!(super::elasticsearch_rest_search_exceeds_table_limits(&json!({"hits":{"hits":hits}})));
     }
 
     #[tokio::test]

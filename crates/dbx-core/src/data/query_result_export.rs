@@ -1544,6 +1544,9 @@ async fn export_query_result_core_inner(
             // must be aligned by column name; writing page rows positionally
             // dropped/duplicated values into the wrong columns.
             let remap = export_column_remap(&result.columns, &columns);
+            if rest_search && remap.iter().flatten().count() != result.columns.len() {
+                return Err("Elasticsearch returned new columns after the export header was written. Limit the search to a consistent set of fields.".to_string());
+            }
             let page_inferred = realign_page_cells(&remap, result.column_types.clone());
             let page_column_types =
                 resolve_export_column_types(&columns, &page_inferred, request.export_column_types.as_deref());
@@ -3222,8 +3225,13 @@ mod tests {
         std::fs::read_to_string(destination).expect("read SQL output")
     }
 
-    #[tokio::test]
-    async fn elasticsearch_rest_export_streams_past_the_result_window() {
+    async fn elasticsearch_rest_csv(
+        search: Value,
+        page_size: usize,
+        row_limit: Option<usize>,
+        search_response: impl Fn(&Value) -> Value + Send + 'static,
+        last_pit: &'static str,
+    ) -> Result<String, String> {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3253,21 +3261,13 @@ mod tests {
                 } else if line.starts_with("POST /products/_pit?") {
                     serde_json::json!({"id":"initial"})
                 } else if line.starts_with("POST /_search ") {
-                    assert_eq!(body["query"]["term"]["active"], true);
-                    assert_eq!(body["_source"][0], "seq");
-                    assert_eq!(body["sort"][0], "seq");
-                    let start = body["search_after"][0].as_u64().map_or(0, |n| n + 1);
-                    assert!(start <= 10000);
-                    let end = (start + body["size"].as_u64().unwrap()).min(10001);
-                    let hits = (start..end).map(|n| serde_json::json!({
-                        "_source":{"seq":n}, "_id":n.to_string(), "sort":[n,n]
-                    })).collect::<Vec<_>>();
-                    serde_json::json!({"pit_id":format!("pit-{end}"),"hits":{"total":{"value":10001,"relation":"eq"},"hits":hits}})
+                    search_response(&body)
                 } else {
                     assert!(line.starts_with("DELETE /_pit "), "{line}");
-                    assert_eq!(body["id"], "pit-10001");
+                    assert_eq!(body["id"], last_pit);
                     serde_json::json!({"succeeded":true})
-                }.to_string();
+                }
+                .to_string();
                 let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response);
                 reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
                 if line.starts_with("DELETE") {
@@ -3278,11 +3278,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
         let state = AppState::new(storage);
-        let mut req = request("csv", None, None);
+        let mut req = request("csv", row_limit, None);
+        req.page_size = page_size;
         req.database_type = DatabaseType::Elasticsearch;
-        req.sql =
-            "GET /products/_search\n{\"query\":{\"term\":{\"active\":true}},\"sort\":[\"seq\"],\"_source\":[\"seq\"]}"
-                .into();
+        req.sql = format!("GET /products/_search\n{search}");
         req.query_base_sql = req.sql.clone();
         req.file_path = dir.path().join("hits.csv").to_string_lossy().into_owned();
         let config = serde_json::from_value(serde_json::json!({
@@ -3291,9 +3290,85 @@ mod tests {
         }))
         .unwrap();
         state.configs.write().await.insert(req.connection_id.clone(), config);
-        export_query_result_core(&state, &req, None, |_| {}).await.unwrap();
+        let exported = export_query_result_core(&state, &req, None, |_| {}).await;
         tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
-        let csv = std::fs::read_to_string(req.file_path).unwrap();
+        exported?;
+        Ok(std::fs::read_to_string(req.file_path).unwrap())
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_rejects_late_columns_and_releases_the_pit() {
+        let err = elasticsearch_rest_csv(
+            serde_json::json!({"_source":false,"fields":["seq"]}),
+            1,
+            None,
+            |body| {
+                let hit = if body.get("search_after").is_none() {
+                    serde_json::json!({"_id":"a","sort":[1]})
+                } else {
+                    serde_json::json!({"_id":"b","fields":{"seq":[2]},"sort":[2]})
+                };
+                serde_json::json!({"pit_id":"late","hits":{"total":2,"hits":[hit]}})
+            },
+            "late",
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("new columns"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_preserves_fields_and_descending_doc_order_with_limit() {
+        let csv = elasticsearch_rest_csv(
+            serde_json::json!({"_source":false,"fields":["seq"],"docvalue_fields":["cost"],"sort":[{"_doc":"desc"}]}),
+            2,
+            Some(3),
+            |body| {
+                assert_eq!(body["_source"], false);
+                assert_eq!(body["fields"][0], "seq");
+                assert_eq!(body["docvalue_fields"][0], "cost");
+                assert_eq!(body["sort"], serde_json::json!([{"_doc":"desc"},{"_shard_doc":"asc"}]));
+                let first = body["search_after"][0].as_u64().map_or(4, |n| n - 1);
+                let hits = [first, first - 1].map(|n| {
+                    serde_json::json!({
+                        "fields":{"seq":[n],"cost":[n * 10]}, "_id":n.to_string(), "sort":[n,n]
+                    })
+                });
+                serde_json::json!({"pit_id":format!("pit-{first}"),"hits":{"total":4,"hits":hits}})
+            },
+            "pit-2",
+        )
+        .await
+        .unwrap();
+        let rows = csv.lines().skip(1).collect::<Vec<_>>();
+        assert_eq!(rows, [r#""[4]","[40]","4""#, r#""[3]","[30]","3""#, r#""[2]","[20]","2""#]);
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_streams_past_the_result_window() {
+        let csv = elasticsearch_rest_csv(
+            serde_json::json!({"query":{"term":{"active":true}},"sort":["seq"],"_source":["seq"]}),
+            1000,
+            None,
+            |body| {
+                assert_eq!(body["query"]["term"]["active"], true);
+                assert_eq!(body["_source"][0], "seq");
+                assert_eq!(body["sort"][0], "seq");
+                let start = body["search_after"][0].as_u64().map_or(0, |n| n + 1);
+                assert!(start <= 10000);
+                let end = (start + body["size"].as_u64().unwrap()).min(10001);
+                let hits = (start..end)
+                    .map(|n| serde_json::json!({"_source":{"seq":n}, "_id":n.to_string(), "sort":[n,n]}))
+                    .collect::<Vec<_>>();
+                serde_json::json!({
+                    "pit_id": format!("pit-{end}"),
+                    "hits": {"total":{"value":10001,"relation":"eq"}, "hits":hits}
+                })
+            },
+            "pit-10001",
+        )
+        .await
+        .unwrap();
         assert_eq!(csv.lines().count(), 10002);
         for (n, line) in csv.lines().skip(1).enumerate() {
             assert_eq!(line, format!("\"{n}\",\"{n}\""));

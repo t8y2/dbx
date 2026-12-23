@@ -4129,6 +4129,10 @@ export default withEnglishFallback({
     legacy: "Il backend ha restituito un errore.",
     unknown: "Si è verificato un errore backend imprevisto.",
   },
+  sqlServerCreate: {
+    script: "Script",
+    secretsOmitted: "Lo script non include le password",
+  },
   common: {
     fileNotFound: "Il file non esiste: {path}",
     loading: "Caricamento...",

@@ -4113,6 +4113,10 @@ export default withEnglishFallback({
     legacy: "後端回傳了錯誤。",
     unknown: "發生未預期的後端錯誤。",
   },
+  sqlServerCreate: {
+    script: "指令碼",
+    secretsOmitted: "指令碼中不包含密碼",
+  },
   common: {
     x11ClipboardTextTooLarge: "文字超過 X11 剪貼簿大小上限，請將資料匯出至檔案。",
     fileNotFound: "檔案不存在：{path}",

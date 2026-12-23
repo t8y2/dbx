@@ -59,6 +59,7 @@ redis = { version = "1.7.1", features = ["tokio-comp", "tls-rustls", "tls-rustls
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
 rustls-pemfile = "2.2"
 reqwest = { version = "0.12", default-features = false, features = ["cookies", "json", "stream", "rustls-tls", "socks"] }
+url = "2"
 prometheus-parse = "=0.2.5"
 futures = "0.3"
 mongodb = { version = "3.2.5", features = ["socks5-proxy"] }
@@ -100,13 +101,18 @@ tempfile = "3"
 # the Windows credential-store key recovery mirror (see secret_codec.rs).
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+rustls-native-certs = "0.8"
+
 [dev-dependencies]
+rustls-native-certs = "0.8"
 dbx-core = { path = ".", default-features = false, features = ["test-support"] }
 zstd = "0.13"
 dbx-drivers = { path = "../dbx-drivers", default-features = false, features = ["test-support"] }
 dbx-plugin-runtime = { path = "../dbx-plugin-runtime", features = ["test-support"] }
 dbx-platform = { path = "../dbx-platform", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }
+tokio-rustls = "0.26"
 mysql_common = { git = "https://github.com/t8y2/rust_mysql_common.git", rev = "47740d85a8277167a5717afac785d37b46a36296", default-features = false }
 
 [target.'cfg(all(unix, not(target_os = "redox")))'.dependencies]

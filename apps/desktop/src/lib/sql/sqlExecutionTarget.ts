@@ -77,6 +77,35 @@ export function executionCandidateForMode(candidates: SqlExecutionCandidate[], m
   return null;
 }
 
+export interface SqlSelectionRange {
+  from: number;
+  to: number;
+}
+
+export interface SqlSelectionExecution {
+  sql: string;
+  from: number;
+  to: number;
+  disjointSelection?: true;
+}
+
+/**
+ * SQL a manual selection submits, or null when only carets are present.
+ * Ranges arrive in document order; disjoint ranges are joined with a newline so
+ * the statements still share one session (for example MySQL `SET @var`), the
+ * multi-range semantics established for #16633.
+ */
+export function resolveSelectionExecutionSql(fullSql: string, ranges: ReadonlyArray<SqlSelectionRange>): SqlSelectionExecution | null {
+  const selected = ranges.filter((range) => range.to > range.from);
+  if (selected.length === 0) return null;
+  return {
+    sql: selected.map((range) => fullSql.slice(range.from, range.to)).join("\n"),
+    from: selected[0]!.from,
+    to: selected[selected.length - 1]!.to,
+    ...(selected.length > 1 ? { disjointSelection: true as const } : {}),
+  };
+}
+
 export function resolveExecutableSql(fullSql: string, selectedSql: string, options?: { mode?: ExecuteMode; cursorPos?: number }): string {
   const trimmedSelection = selectedSql.trim();
   if (trimmedSelection) return trimmedSelection;

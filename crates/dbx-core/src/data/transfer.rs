@@ -35,6 +35,7 @@ use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
 mod mysql_remote_read;
+mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -64,7 +65,7 @@ use crate::sql_dialect::type_rewrite::{
 };
 use crate::sql_dialect::{
     build_iris_table_select_sql, normalize_len_params, qualified_transfer_table, quote_transfer_identifier,
-    transfer_column_identifier,
+    sqlserver_select_top_clause, transfer_column_identifier,
 };
 
 static CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
@@ -125,6 +126,8 @@ pub async fn validate_transfer_target_foreign_key_checks(
     }
     let configs = state.configs.read().await;
     if request.content == TransferContent::StructureOnly
+        || request.transaction_per_table
+        || request.mode == TransferMode::SkipDuplicates
         || request.tables.is_empty()
         || request.drop_target_before_create
         || !configs.get(&request.target_connection_id).is_some_and(supports_transfer_target_foreign_key_checks)
@@ -220,11 +223,12 @@ fn ensure_transfer_columns_supported(
     }
     Ok(())
 }
-// An inline FK constraint *definition line*: an optional `CONSTRAINT <name>`
-// prefix followed by `FOREIGN KEY (`. Anchored to the line start so column
-// definitions whose COMMENT/DEFAULT strings mention "foreign key" never match.
+// An inline FK constraint item inside `CREATE TABLE (...)`: an optional
+// `CONSTRAINT <name>` prefix followed by `FOREIGN KEY (`. Anchored to the
+// item start so column definitions whose COMMENT/DEFAULT strings mention
+// "foreign key" never match.
 static INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r#"(?i)^\s*(?:CONSTRAINT\s+(?:`[^`]*`|"[^"]*"|\S+)\s+)?FOREIGN\s+KEY\s*\("#)
+    Regex::new(r#"(?i)^\s*(?:CONSTRAINT\s+(?:`(?:[^`]|``)*`|"(?:[^"]|"")*"|\S+)\s+)?FOREIGN\s+KEY\s*\("#)
         .expect("valid inline foreign key constraint line regex")
 });
 
@@ -259,7 +263,7 @@ impl SqlBatchLimits {
         let max_rows = requested_max_rows.max(1).min(match db_type {
             DatabaseType::SqlServer => MAX_SQLSERVER_INSERT_ROWS,
             DatabaseType::Oracle | DatabaseType::OceanbaseOracle => MAX_ORACLE_INSERT_ALL_ROWS,
-            DatabaseType::Iris | DatabaseType::Oscar => 1,
+            DatabaseType::Iris | DatabaseType::Oscar | DatabaseType::SapHana => 1,
             DatabaseType::Transwarp => 100,
             _ => usize::MAX,
         });
@@ -283,6 +287,7 @@ pub enum TransferMode {
     Append,
     Overwrite,
     Upsert,
+    SkipDuplicates,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -436,6 +441,8 @@ pub struct TransferRequest {
     /// like Oracle can be inserted. Same-dialect transfers keep native DDL reuse unchanged.
     #[serde(default)]
     pub strip_not_null: bool,
+    #[serde(default)]
+    pub transaction_per_table: bool,
     #[serde(default)]
     pub ownership_policy: TransferOwnershipPolicy,
     /// 0 selects a batch size automatically. A positive value is an explicit row count.
@@ -1282,6 +1289,23 @@ pub fn validate_transfer_database_pair(
     source_db_type: &DatabaseType,
     target_db_type: &DatabaseType,
 ) -> Result<(), String> {
+    if request.transaction_per_table
+        && (*target_db_type != DatabaseType::Mysql
+            || request.mode != TransferMode::Append
+            || !should_copy_data(&request.content)
+            || request.drop_target_before_create
+            || request.target_schema != request.target_database
+            || request.target_catalog.is_some())
+    {
+        return Err("Per-table transactions require MySQL append mode without rebuilding tables".into());
+    }
+    if request.mode == TransferMode::SkipDuplicates
+        && (*target_db_type != DatabaseType::Mysql
+            || request.drop_target_before_create
+            || !should_copy_data(&request.content))
+    {
+        return Err("Skipping duplicate keys requires a MySQL data transfer without rebuilding tables".into());
+    }
     if request.has_package_selection()
         && !(matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
             && request.oracle_packages.is_none())
@@ -2208,14 +2232,24 @@ pub(crate) fn normalize_integer_literal(
         _ => None,
     }?;
 
-    // Excel numeric cells arrive as f64; normalize only an explicit zero fraction so real decimals,
-    // scientific notation, and values outside the target integer range stay untouched.
+    // Excel numeric cells arrive as f64. Only collapse a fractional part if it is all
+    // zeroes; keep scientific notation and out-of-range values untouched.
     if value.bytes().any(|byte| matches!(byte, b'e' | b'E')) {
         return None;
     }
-    let (integer, fraction) = value.split_once('.')?;
-    if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
-        return None;
+    let (integer, fraction) = match value.split_once('.') {
+        Some((integer, fraction)) => (integer, Some(fraction)),
+        // SQL Server stringifies integers above JS' safe range (safe_i64_to_json), and a
+        // multi-row VALUES list unifies each column to the highest-precedence literal type:
+        // int outranks nvarchar, so a bare `89` beside `N'2128...'` makes SQL Server convert
+        // the big value to int and fail with error 248. Keep such values as numeric literals.
+        None if *db_type == DatabaseType::SqlServer => (value, None),
+        None => return None,
+    };
+    if let Some(fraction) = fraction {
+        if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
+            return None;
+        }
     }
     let digits = integer.strip_prefix('-').or_else(|| integer.strip_prefix('+')).unwrap_or(integer);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -2520,14 +2554,32 @@ fn resolve_transfer_target_column_names_or(
         .iter()
         .zip(fallbacks)
         .map(|(name, fallback)| {
-            target_columns
-                .iter()
-                .find(|column| column.name == *name)
-                .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+            transfer_target_column(target_columns, name)
                 .map(|column| column.name.clone())
                 .unwrap_or_else(|| fallback.clone())
         })
         .collect()
+}
+
+fn transfer_target_column<'a>(target_columns: &'a [db::ColumnInfo], name: &str) -> Option<&'a db::ColumnInfo> {
+    target_columns
+        .iter()
+        .find(|column| column.name == name)
+        .or_else(|| target_columns.iter().find(|column| column.name.eq_ignore_ascii_case(name)))
+}
+
+// A source type (for example SQLite INTEGER) does not establish the bounds or the
+// literal syntax of the SQL Server destination. Match in write order, not table order.
+fn apply_sqlserver_write_types(
+    write_names: &[String],
+    write_types: &mut [Option<String>],
+    target_columns: &[db::ColumnInfo],
+) {
+    for (name, data_type) in write_names.iter().zip(write_types) {
+        if let Some(target) = transfer_target_column(target_columns, name) {
+            *data_type = Some(target.data_type.clone());
+        }
+    }
 }
 
 fn missing_transfer_target_columns(
@@ -2923,6 +2975,55 @@ fn mysql_zero_date_tolerant_write_sql(sql: &str) -> Option<String> {
          {statement};\n\
          SET SESSION sql_mode = @dbx_transfer_sql_mode"
     ))
+}
+
+// One ordinary INSERT per row keeps strict-mode failures visible. Never replay a failed
+// multi-row write or turn other errors into warnings with INSERT IGNORE.
+async fn insert_unless_duplicate(conn: &mut mysql_async::Conn, sql: &str) -> Result<bool, String> {
+    use mysql_async::prelude::Queryable;
+    match conn.query_drop(sql).await {
+        Ok(()) => Ok(true),
+        Err(mysql_async::Error::Server(error)) if error.code == 1062 && error.state == "23000" => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+async fn write_mysql_unique_rows(
+    state: &AppState,
+    pool_key: &str,
+    transfer_id: &str,
+    statements: &[String],
+    offset: u64,
+    table: &str,
+) -> Result<u64, String> {
+    let PoolKind::Mysql(pool, _) = ensure_transfer_statement_pool(state, pool_key).await? else {
+        return Err("Skipping duplicate keys requires native MySQL".into());
+    };
+    if pool.is_stateless_http_tunnel() || target_foreign_key_checks_disabled_for_pool(pool_key) {
+        return Err("Skipping duplicate keys requires a persistent MySQL session with foreign key checks".into());
+    }
+    let (_, _, _, seconds) = transfer_pool_context(state, pool_key).await;
+    let timeout = query_timeout_duration(seconds);
+    let mut conn = db::mysql::get_conn_with_timeout(&pool, pool.checkout_timeout()).await?;
+    let mut inserted = 0;
+    for (index, sql) in statements.iter().enumerate() {
+        if is_cancelled(transfer_id).await {
+            return Err("Cancelled".into());
+        }
+        crate::query::check_read_only_for_connection(state, pool_key, sql).await?;
+        let write = insert_unless_duplicate(&mut conn, sql);
+        let result = match timeout {
+            Some(limit) => {
+                tokio::time::timeout(limit, write).await.map_err(|_| "MySQL insert timed out".to_string())?
+            }
+            None => write.await,
+        };
+        let row = offset + index as u64 + 1;
+        if result.map_err(|error| format!("Insert failed for table '{table}' at row {row}: {error}"))? {
+            inserted += 1;
+        }
+    }
+    Ok(inserted)
 }
 
 async fn execute_transfer_write_statement(
@@ -3541,6 +3642,25 @@ async fn target_supports_if_not_exists_ddl(state: &AppState, pool_key: &str) -> 
     postgres_if_not_exists_supported(version)
 }
 
+/// `CREATE SEQUENCE ... AS data_type` is a PostgreSQL 10 addition.
+fn postgres_sequence_data_type_supported(server_version_num: Option<i32>) -> bool {
+    server_version_num.is_none_or(|version| version >= 100_000)
+}
+
+/// Decides whether the target sequence DDL may use `AS data_type`; only a plain
+/// PostgreSQL target is version-gated (Kingbase/openGauss keep the existing form).
+async fn target_supports_sequence_data_type_ddl(state: &AppState, pool_key: &str) -> bool {
+    let (_, _, db_type, _) = transfer_pool_context(state, pool_key).await;
+    if db_type != Some(DatabaseType::Postgres) {
+        return true;
+    }
+    let version = execute_read_on_pool(state, pool_key, "SHOW server_version_num")
+        .await
+        .ok()
+        .and_then(|result| result.rows.first().and_then(|row| row.first()).and_then(server_version_num_of));
+    postgres_sequence_data_type_supported(version)
+}
+
 fn server_version_num_of(value: &serde_json::Value) -> Option<i32> {
     match value {
         serde_json::Value::Number(number) => number.as_i64().and_then(|version| i32::try_from(version).ok()),
@@ -4066,13 +4186,16 @@ fn generate_postgres_transfer_sequence_create_ddl(
     sequence: &PostgresTransferSequence,
     schema: &str,
     if_not_exists: bool,
+    has_pg_sequence: bool,
 ) -> String {
     let qualified_name = postgres_sequence_qualified_name(schema, &sequence.name);
     let cycle = if sequence.cycle { "CYCLE" } else { "NO CYCLE" };
     let idempotent = if if_not_exists { "IF NOT EXISTS " } else { "" };
+    // `AS data_type` is a PostgreSQL 10 addition (pg_sequence); pre-10
+    // sequences are always bigint and reject the clause.
+    let data_type_clause = if has_pg_sequence { format!("\n  AS {}", sequence.data_type) } else { String::new() };
     format!(
-        "CREATE SEQUENCE {idempotent}{qualified_name}\n  AS {data_type}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
-        data_type = sequence.data_type,
+        "CREATE SEQUENCE {idempotent}{qualified_name}{data_type_clause}\n  START WITH {start_value}\n  INCREMENT BY {increment}\n  MINVALUE {min_value}\n  MAXVALUE {max_value}\n  CACHE {cache_value}\n  {cycle}",
         start_value = sequence.start_value,
         increment = sequence.increment,
         min_value = sequence.min_value,
@@ -4317,6 +4440,13 @@ pub fn escape_value(val: &serde_json::Value, db_type: &DatabaseType) -> String {
     escape_value_typed(val, db_type, None)
 }
 
+fn is_sqlserver_text_type(data_type: &str) -> bool {
+    let base = data_type.trim().split(['(', ' ']).next().unwrap_or_default();
+    ["char", "nchar", "varchar", "nvarchar", "text", "ntext", "sysname"]
+        .iter()
+        .any(|name| base.eq_ignore_ascii_case(name))
+}
+
 pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, column_type: Option<&str>) -> String {
     if *db_type == DatabaseType::H2
         && !val.is_null()
@@ -4327,6 +4457,18 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
     }
     match val {
         serde_json::Value::Null => "NULL".to_string(),
+        // SQL Server resolves a VALUES column's type before assigning it to the target.
+        // A bare 89 would force N'00123' to int even for a varchar destination.
+        serde_json::Value::Number(n)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{n}'")
+        }
+        serde_json::Value::Bool(b)
+            if *db_type == DatabaseType::SqlServer && column_type.is_some_and(is_sqlserver_text_type) =>
+        {
+            format!("N'{}'", u8::from(*b))
+        }
         serde_json::Value::Bool(b) => match db_type {
             DatabaseType::Mysql
             | DatabaseType::Sqlite
@@ -6418,6 +6560,7 @@ fn generate_upsert_typed_for_transfer(
 
 fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize {
     match (db_type, mode) {
+        (_, TransferMode::SkipDuplicates) => 1,
         (DatabaseType::Iris | DatabaseType::Oscar, _) => 1,
         (DatabaseType::SqlServer, TransferMode::Append | TransferMode::Overwrite) => MAX_SQLSERVER_INSERT_ROWS,
         (
@@ -7861,7 +8004,7 @@ fn generate_transfer_write_sql_batches_with_column_quoting(
         return Ok(Vec::new());
     }
 
-    if matches!(mode, TransferMode::Append | TransferMode::Overwrite) {
+    if matches!(mode, TransferMode::Append | TransferMode::Overwrite | TransferMode::SkipDuplicates) {
         return Ok(generate_insert_typed_sql_batches_for_transfer(
             columns,
             column_types,
@@ -8370,7 +8513,10 @@ pub fn keyset_pagination_sql_with_identifier_quote(
             format!("SELECT FIRST {limit} {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
         }
         DatabaseType::SqlServer => {
-            format!("SELECT TOP ({limit}) {col_list} FROM {full_table}{where_clause} ORDER BY {order}")
+            format!(
+                "SELECT {} {col_list} FROM {full_table}{where_clause} ORDER BY {order}",
+                sqlserver_select_top_clause(limit)
+            )
         }
         DatabaseType::Dameng => {
             format!(
@@ -9439,7 +9585,7 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
         } else {
             statements
                 .into_iter()
-                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement))
+                .map(|statement| strip_inline_foreign_key_constraint_lines(&statement, db_type))
                 .filter(|statement| {
                     !is_postgres_post_table_index_statement(statement)
                         && !is_postgres_post_table_foreign_key_alter_statement(statement)
@@ -9484,48 +9630,279 @@ fn transfer_ddl_statements(sql: &str, db_type: &DatabaseType) -> Vec<String> {
 /// Strips inline `CONSTRAINT ... FOREIGN KEY ... REFERENCES ...` lines from a
 /// `CREATE TABLE` statement, fixing up a trailing comma only when removing the
 /// foreign key leaves one immediately before the table's closing parenthesis.
-/// Dialect-agnostic: relies only on the definition-line shape shared by Postgres
-/// and MySQL-family DDL dumps.
+/// Quoted defaults and comments follow the dialect that produced the DDL.
 ///
 /// Only genuine constraint definition lines match (`CONSTRAINT <name> FOREIGN
 /// KEY (` / bare `FOREIGN KEY (`); a column line whose COMMENT or DEFAULT text
 /// merely mentions the words must survive (#7660).
-fn strip_inline_foreign_key_constraint_lines(statement: &str) -> String {
-    strip_inline_foreign_key_constraint_lines_collecting(statement).0
+fn strip_inline_foreign_key_constraint_lines(statement: &str, ddl_dialect: &DatabaseType) -> String {
+    strip_inline_foreign_key_constraint_lines_collecting(statement, ddl_dialect).0
+}
+
+fn skip_create_table_leading_trivia(sql: &str, mut i: usize) -> usize {
+    let bytes = sql.as_bytes();
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+struct CreateTableDefinitionBody {
+    open_paren: usize,
+    close_paren: usize,
+    items: Vec<(usize, usize)>,
+}
+
+/// Locates the `CREATE TABLE` column/constraint body `(open_paren, close_paren)`
+/// and splits it into top-level comma-separated `(start, end)` byte spans.
+/// Returns `None` for non-`CREATE TABLE` statements, `CREATE TABLE ... AS (...)`,
+/// or malformed/unbalanced parentheses.
+fn split_create_table_definition_items(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> Option<CreateTableDefinitionBody> {
+    let bytes = statement.as_bytes();
+    let mysql = is_mysql_family_target(ddl_dialect);
+    let skip_quoted = |pos: usize| {
+        if mysql && bytes[pos] == b'\'' {
+            scan_single_quoted(bytes, pos, true)
+        } else {
+            crate::db::ddl_scan::skip_quoted(statement, pos, char::from(bytes[pos]))
+        }
+    };
+    let mut i = skip_create_table_leading_trivia(statement, 0);
+
+    let read_word = |pos: usize| -> Option<(&str, usize)> {
+        if pos >= bytes.len() || !(bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_') {
+            return None;
+        }
+        let mut end = pos + 1;
+        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            end += 1;
+        }
+        Some((&statement[pos..end], end))
+    };
+
+    let (first, next) = read_word(i)?;
+    if !first.eq_ignore_ascii_case("CREATE") {
+        return None;
+    }
+    i = skip_create_table_leading_trivia(statement, next);
+
+    let mut found_table_keyword = false;
+    while let Some((word, after_word)) = read_word(i) {
+        i = skip_create_table_leading_trivia(statement, after_word);
+        if word.eq_ignore_ascii_case("TABLE") {
+            found_table_keyword = true;
+            break;
+        }
+        if !(word.eq_ignore_ascii_case("OR")
+            || word.eq_ignore_ascii_case("REPLACE")
+            || word.eq_ignore_ascii_case("GLOBAL")
+            || word.eq_ignore_ascii_case("LOCAL")
+            || word.eq_ignore_ascii_case("TEMP")
+            || word.eq_ignore_ascii_case("TEMPORARY")
+            || word.eq_ignore_ascii_case("UNLOGGED")
+            || word.eq_ignore_ascii_case("FOREIGN"))
+        {
+            return None;
+        }
+    }
+    if !found_table_keyword {
+        return None;
+    }
+
+    // Scan to the first top-level `(` after the table name; reject CTAS (`AS (...)`).
+    let mut open_paren = None;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(i);
+            }
+            b'$' if !mysql => {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
+                    i = end;
+                } else {
+                    i += 1;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+            }
+            b'(' => {
+                open_paren = Some(i);
+                i += 1;
+                break;
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let Some((word, after_word)) = read_word(i) else {
+                    i += 1;
+                    continue;
+                };
+                if word.eq_ignore_ascii_case("AS") {
+                    return None;
+                }
+                i = after_word;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    let open_paren = open_paren?;
+    let mut depth: usize = 1;
+    let mut item_start = i;
+    let mut items = Vec::new();
+    let mut close_paren = None;
+
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' | b'"' | b'`' => {
+                i = skip_quoted(i);
+                continue;
+            }
+            b'$' if !mysql => {
+                if let Some(end) = crate::db::ddl_scan::skip_dollar_quoted(statement, i) {
+                    i = end;
+                    continue;
+                }
+            }
+            b'-' if i + 1 < bytes.len() && bytes[i + 1] == b'-' => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if i + 1 < bytes.len() && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    items.push((item_start, i));
+                    close_paren = Some(i);
+                    break;
+                }
+            }
+            b',' if depth == 1 => {
+                items.push((item_start, i));
+                item_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    Some(CreateTableDefinitionBody { open_paren, close_paren: close_paren?, items })
 }
 
 /// Same as [`strip_inline_foreign_key_constraint_lines`], but also returns every
 /// removed `CONSTRAINT ... FOREIGN KEY ...` clause (whitespace-trimmed, trailing
 /// comma dropped) so callers can re-create each constraint later — e.g. database
-/// export defers PostgreSQL foreign keys to the end of the script, where restore
-/// order no longer has to satisfy foreign key dependencies (issue #10575).
-pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(statement: &str) -> (String, Vec<String>) {
-    if !statement.trim_start().to_ascii_uppercase().starts_with("CREATE TABLE ") {
+/// export defers PostgreSQL and Dameng foreign keys to the end of the script,
+/// where restore order no longer has to satisfy foreign key dependencies
+/// (issues #10575, #17256).
+///
+/// Parses the `CREATE TABLE (...)` top-level comma-separated definition list
+/// rather than matching whole lines, so dialects like Dameng whose
+/// `DBMS_METADATA.GET_DDL` places `) STORAGE(...) ;` on the same line as the
+/// final constraint keep their closing parenthesis and table options intact.
+pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(
+    statement: &str,
+    ddl_dialect: &DatabaseType,
+) -> (String, Vec<String>) {
+    let Some(CreateTableDefinitionBody { open_paren, close_paren, items }) =
+        split_create_table_definition_items(statement, ddl_dialect)
+    else {
+        return (statement.to_string(), Vec::new());
+    };
+
+    let mut kept_items: Vec<&str> = Vec::with_capacity(items.len());
+    let mut removed_foreign_keys: Vec<String> = Vec::new();
+    let mut first_item_removed = false;
+    let mut last_item_removed = false;
+
+    for (idx, &(start, end)) in items.iter().enumerate() {
+        let raw = &statement[start..end];
+        let code_offset = skip_create_table_leading_trivia(raw, 0);
+        let code = &raw[code_offset..];
+        if INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE.is_match(code) {
+            removed_foreign_keys.push(code.trim().to_string());
+            if idx == 0 {
+                first_item_removed = true;
+            }
+            if idx + 1 == items.len() {
+                last_item_removed = true;
+            }
+        } else {
+            kept_items.push(raw);
+        }
+    }
+
+    if removed_foreign_keys.is_empty() || kept_items.is_empty() {
         return (statement.to_string(), Vec::new());
     }
 
-    let mut lines: Vec<String> = Vec::new();
-    let mut removed_foreign_keys: Vec<String> = Vec::new();
-    for line in statement.lines() {
-        if INLINE_FOREIGN_KEY_CONSTRAINT_LINE_RE.is_match(line) {
-            removed_foreign_keys.push(line.trim().trim_end_matches(',').trim_end().to_string());
-            continue;
+    let mut out = String::with_capacity(statement.len());
+    out.push_str(&statement[..open_paren + 1]);
+    for (idx, slice) in kept_items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
         }
-        lines.push(line.to_string());
-    }
-
-    if !removed_foreign_keys.is_empty() {
-        if let Some(closing_index) = lines.iter().rposition(|line| line.trim_start().starts_with(')')) {
-            if let Some(previous) = lines[..closing_index].iter_mut().rfind(|line| !line.trim().is_empty()) {
-                let trimmed_len = previous.trim_end_matches(char::is_whitespace).len();
-                if previous[..trimmed_len].ends_with(',') {
-                    previous.remove(trimmed_len - 1);
-                }
-            }
+        if idx == 0 && first_item_removed {
+            let first_raw = &statement[items[0].0..items[0].1];
+            let first_leading_ws = &first_raw[..first_raw.len() - first_raw.trim_start().len()];
+            out.push_str(first_leading_ws);
+            out.push_str(slice.trim_start());
+        } else {
+            out.push_str(slice);
         }
     }
+    if last_item_removed {
+        let last_raw = &statement[items[items.len() - 1].0..items[items.len() - 1].1];
+        let trailing_ws = &last_raw[last_raw.trim_end().len()..];
+        out.push_str(trailing_ws);
+    }
+    out.push_str(&statement[close_paren..]);
 
-    (lines.join("\n"), removed_foreign_keys)
+    (out, removed_foreign_keys)
 }
 
 fn is_postgres_post_table_index_statement(statement: &str) -> bool {
@@ -10226,7 +10603,7 @@ async fn get_postgres_sequence_names_for_transfer(
         "SELECT c.relname FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.relkind = 'S' AND n.nspname = {} ORDER BY c.relname",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     Ok(execute_on_pool(state, pool_key, &sql)
         .await?
@@ -10292,13 +10669,15 @@ const POSTGRES_SEQUENCE_SNAPSHOTS_SQL: &str = "SELECT c.relname, \
              WHERE c.relkind = 'S' AND n.nspname = $1 \
              ORDER BY c.relname";
 
-fn postgres_selected_sequences_sql(schema: &str, names: &[String]) -> Option<String> {
+fn postgres_selected_sequences_sql(schema: &str, names: &[String], has_pg_sequence: bool) -> Option<String> {
     if names.is_empty() {
         return None;
     }
-    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
-    Some(format!(
-        "SELECT c.relname, \
+    let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
+    let schema_literal = quote_postgres_string_literal(schema);
+    if has_pg_sequence {
+        return Some(format!(
+            "SELECT c.relname, \
           COALESCE(format_type(s.seqtypid, NULL), 'bigint'), \
           COALESCE(s.seqstart::text, '1'), \
           COALESCE(s.seqmin::text, '1'), \
@@ -10310,10 +10689,29 @@ fn postgres_selected_sequences_sql(schema: &str, names: &[String]) -> Option<Str
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          LEFT JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid \
-         WHERE c.relkind = 'S' AND n.nspname = {} AND c.relname IN ({name_list}) \
+         WHERE c.relkind = 'S' AND n.nspname = {schema_literal} AND c.relname IN ({name_list}) \
          ORDER BY c.relname",
-        quote_string_literal(schema)
-    ))
+        ));
+    }
+    // PostgreSQL 9.0-9.6 predate pg_sequence and pg_sequence_last_value; there
+    // the sequence is a relation whose columns expose the same values. Each
+    // requested name came from pg_class (quoted as an identifier below).
+    let arms = names
+        .iter()
+        .map(|name| {
+            format!(
+                "SELECT {name_lit} AS relname, 'bigint'::text AS data_type, \
+                 start_value::text, min_value::text, max_value::text, increment_by::text, \
+                 CASE WHEN is_cycled THEN 'true' ELSE 'false' END AS cycle, cache_value::text, \
+                 last_value::text \
+                 FROM {qualified}",
+                name_lit = quote_postgres_string_literal(name),
+                qualified = postgres_sequence_qualified_name(schema, name),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
+    Some(format!("SELECT * FROM ({arms}) sequences ORDER BY relname"))
 }
 
 async fn get_postgres_selected_sequences_for_transfer(
@@ -10321,8 +10719,9 @@ async fn get_postgres_selected_sequences_for_transfer(
     pool_key: &str,
     schema: &str,
     names: &[String],
+    has_pg_sequence: bool,
 ) -> Result<Vec<PostgresTransferSequence>, String> {
-    let Some(sql) = postgres_selected_sequences_sql(schema, names) else {
+    let Some(sql) = postgres_selected_sequences_sql(schema, names, has_pg_sequence) else {
         return Ok(Vec::new());
     };
     let mut sequences = execute_on_pool(state, pool_key, &sql)
@@ -10371,13 +10770,13 @@ async fn get_existing_postgres_sequence_names_for_transfer(
     if names.is_empty() {
         return Ok(HashSet::new());
     }
-    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+    let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "SELECT c.relname \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE c.relkind = 'S' AND n.nspname = {} AND c.relname IN ({name_list})",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     Ok(execute_on_pool(state, pool_key, &sql)
         .await?
@@ -10411,6 +10810,7 @@ async fn plan_postgres_owned_sequences_for_transfer(
     pg_compat_transfer: bool,
     preserves_target_table_name: bool,
     target_table_preexisting: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<PlannedPostgresOwnedSequences, String> {
     if !(request.create_table && pg_compat_transfer && preserves_target_table_name && !target_table_preexisting) {
         return Ok(PlannedPostgresOwnedSequences {
@@ -10432,12 +10832,17 @@ async fn plan_postgres_owned_sequences_for_transfer(
     }
 
     let sequence_names = owned_sequences.iter().map(|sequence| sequence.name.clone()).collect::<Vec<_>>();
-    let definitions =
-        get_postgres_selected_sequences_for_transfer(state, source_pool_key, &request.source_schema, &sequence_names)
-            .await?
-            .into_iter()
-            .map(|sequence| (sequence.name.clone(), sequence))
-            .collect::<HashMap<_, _>>();
+    let definitions = get_postgres_selected_sequences_for_transfer(
+        state,
+        source_pool_key,
+        &request.source_schema,
+        &sequence_names,
+        capabilities.has_pg_sequence,
+    )
+    .await?
+    .into_iter()
+    .map(|sequence| (sequence.name.clone(), sequence))
+    .collect::<HashMap<_, _>>();
 
     let existing_sequences =
         get_postgres_sequence_snapshots_for_transfer(state, target_pool_key, &request.target_schema)
@@ -10447,6 +10852,7 @@ async fn plan_postgres_owned_sequences_for_transfer(
             .collect::<HashMap<_, _>>();
 
     let sequence_if_not_exists = target_supports_if_not_exists_ddl(state, target_pool_key).await;
+    let sequence_data_type_supported = target_supports_sequence_data_type_ddl(state, target_pool_key).await;
     let mut create_statements = Vec::new();
     let mut create_sequences = Vec::new();
     for sequence in &owned_sequences {
@@ -10463,6 +10869,7 @@ async fn plan_postgres_owned_sequences_for_transfer(
                 definition,
                 &request.target_schema,
                 sequence_if_not_exists,
+                sequence_data_type_supported,
             ));
             create_sequences.push(sequence.clone());
         }
@@ -10488,6 +10895,7 @@ async fn execute_planned_postgres_owned_sequences_for_transfer(
 
 /// Create owned PostgreSQL sequences before executing reused table DDL because
 /// serial defaults still reference `nextval('...')` in `CREATE TABLE`.
+#[allow(clippy::too_many_arguments)]
 async fn prepare_postgres_owned_sequences_for_transfer(
     state: &AppState,
     request: &TransferRequest,
@@ -10498,6 +10906,7 @@ async fn prepare_postgres_owned_sequences_for_transfer(
     pg_compat_transfer: bool,
     preserves_target_table_name: bool,
     target_table_preexisting: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<PostgresOwnedSequence>, String> {
     let plan = plan_postgres_owned_sequences_for_transfer(
         state,
@@ -10508,6 +10917,7 @@ async fn prepare_postgres_owned_sequences_for_transfer(
         pg_compat_transfer,
         preserves_target_table_name,
         target_table_preexisting,
+        capabilities,
     )
     .await?;
     execute_planned_postgres_owned_sequences_for_transfer(state, target_pool_key, target_table, &plan).await?;
@@ -11467,6 +11877,37 @@ fn postgres_transfer_catalog_capabilities_sql() -> &'static str {
          AND c.relname = 'pg_policy' \
          AND a.attname = 'polpermissive' \
          AND NOT a.attisdropped \
+     ), EXISTS ( \
+       SELECT 1 \
+       FROM pg_catalog.pg_class c \
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+       WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_extension' \
+     ), EXISTS ( \
+       SELECT 1 \
+       FROM pg_catalog.pg_class c \
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+       WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_collation' \
+     ), EXISTS ( \
+       SELECT 1 \
+       FROM pg_catalog.pg_class c \
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+       WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_sequence' \
+     ), EXISTS ( \
+       SELECT 1 \
+       FROM pg_catalog.pg_proc p \
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+       WHERE n.nspname = 'pg_catalog' AND p.proname = 'array_to_json' \
+     ), EXISTS ( \
+       SELECT 1 \
+       FROM pg_catalog.pg_proc p \
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+       WHERE n.nspname = 'pg_catalog' AND p.proname = 'format' \
+     ), EXISTS ( \
+       SELECT 1 \
+       FROM pg_catalog.pg_attribute \
+       WHERE attrelid = 'pg_catalog.pg_enum'::regclass \
+         AND attname = 'enumsortorder' \
+         AND NOT attisdropped \
      )"
 }
 
@@ -11474,6 +11915,30 @@ struct PostgresTransferCatalogCapabilities {
     has_prokind: bool,
     has_pg_policy: bool,
     supports_policy_permissiveness: bool,
+    has_pg_extension: bool,
+    has_pg_collation: bool,
+    has_pg_sequence: bool,
+    has_array_to_json: bool,
+    has_format_function: bool,
+    has_enum_sortorder: bool,
+}
+
+impl Default for PostgresTransferCatalogCapabilities {
+    /// Unknown/unsupported probe (non-PostgreSQL transfer, or a failed probe)
+    /// falls back to the modern catalog shapes, matching `schema::PostgresCatalogCaps`.
+    fn default() -> Self {
+        Self {
+            has_prokind: true,
+            has_pg_policy: true,
+            supports_policy_permissiveness: true,
+            has_pg_extension: true,
+            has_pg_collation: true,
+            has_pg_sequence: true,
+            has_array_to_json: true,
+            has_format_function: true,
+            has_enum_sortorder: true,
+        }
+    }
 }
 
 fn postgres_capability_cell(row: &[serde_json::Value], index: usize) -> Option<bool> {
@@ -11494,6 +11959,18 @@ async fn postgres_transfer_catalog_capabilities(
             .ok_or_else(|| "Failed to inspect PostgreSQL policy catalog capabilities".to_string())?,
         supports_policy_permissiveness: postgres_capability_cell(row, 2)
             .ok_or_else(|| "Failed to inspect PostgreSQL policy catalog capabilities".to_string())?,
+        has_pg_extension: postgres_capability_cell(row, 3)
+            .ok_or_else(|| "Failed to inspect PostgreSQL extension catalog capabilities".to_string())?,
+        has_pg_collation: postgres_capability_cell(row, 4)
+            .ok_or_else(|| "Failed to inspect PostgreSQL collation catalog capabilities".to_string())?,
+        has_pg_sequence: postgres_capability_cell(row, 5)
+            .ok_or_else(|| "Failed to inspect PostgreSQL sequence catalog capabilities".to_string())?,
+        has_array_to_json: postgres_capability_cell(row, 6)
+            .ok_or_else(|| "Failed to inspect PostgreSQL JSON function capabilities".to_string())?,
+        has_format_function: postgres_capability_cell(row, 7)
+            .ok_or_else(|| "Failed to inspect PostgreSQL format function capabilities".to_string())?,
+        has_enum_sortorder: postgres_capability_cell(row, 8)
+            .ok_or_else(|| "Failed to inspect PostgreSQL enum sort order capabilities".to_string())?,
     })
 }
 
@@ -11505,14 +11982,10 @@ fn postgres_transfer_routine_catalog_sql(has_prokind: bool) -> (&'static str, &'
     }
 }
 
-fn postgres_transfer_routines_sql(schema: &str, has_prokind: bool) -> String {
+fn postgres_transfer_routines_sql(schema: &str, has_prokind: bool, has_pg_extension: bool) -> String {
     let (routine_kind, routine_filter) = postgres_transfer_routine_catalog_sql(has_prokind);
-    format!(
-        "SELECT p.proname, {routine_kind}, pg_get_functiondef(p.oid) \
-         FROM pg_catalog.pg_proc p \
-         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
-         WHERE n.nspname = {schema} AND {routine_filter} \
-           AND NOT EXISTS ( \
+    let extension_filter = if has_pg_extension {
+        " AND NOT EXISTS ( \
              SELECT 1 FROM pg_catalog.pg_depend d \
              JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid \
              WHERE d.classid = 'pg_catalog.pg_proc'::regclass \
@@ -11520,19 +11993,23 @@ fn postgres_transfer_routines_sql(schema: &str, has_prokind: bool) -> String {
                AND d.refclassid = 'pg_catalog.pg_extension'::regclass \
                AND d.deptype = 'e' \
                AND e.extnamespace = n.oid \
-           ) \
+           )"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT p.proname, {routine_kind}, pg_get_functiondef(p.oid) \
+         FROM pg_catalog.pg_proc p \
+         JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+         WHERE n.nspname = {schema} AND {routine_filter}{extension_filter} \
          ORDER BY CASE WHEN {routine_kind} = 'PROCEDURE' THEN 0 ELSE 1 END, p.proname, p.oid",
-        schema = quote_string_literal(schema),
+        schema = quote_postgres_string_literal(schema),
     )
 }
 
-fn postgres_transfer_relation_sources_sql(schema: &str, relkind: char) -> String {
-    format!(
-        "SELECT c.relname, pg_get_viewdef(c.oid, true) \
-         FROM pg_catalog.pg_class c \
-         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
-         WHERE n.nspname = {} AND c.relkind = {} \
-           AND NOT EXISTS ( \
+fn postgres_transfer_relation_sources_sql(schema: &str, relkind: char, has_pg_extension: bool) -> String {
+    let extension_filter = if has_pg_extension {
+        " AND NOT EXISTS ( \
              SELECT 1 FROM pg_catalog.pg_depend d \
              JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid \
              WHERE d.classid = 'pg_catalog.pg_class'::regclass \
@@ -11540,10 +12017,19 @@ fn postgres_transfer_relation_sources_sql(schema: &str, relkind: char) -> String
                AND d.refclassid = 'pg_catalog.pg_extension'::regclass \
                AND d.deptype = 'e' \
                AND e.extnamespace = n.oid \
-           ) \
+           )"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT c.relname, pg_get_viewdef(c.oid, true) \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = {} AND c.relkind = {} \
+         {extension_filter} \
          ORDER BY c.relname",
-        quote_string_literal(schema),
-        quote_string_literal(&relkind.to_string()),
+        quote_postgres_string_literal(schema),
+        quote_postgres_string_literal(&relkind.to_string()),
     )
 }
 
@@ -11551,10 +12037,10 @@ async fn get_postgres_schema_object_sources_for_transfer(
     state: &AppState,
     pool_key: &str,
     schema: &str,
-    has_prokind: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<db::ObjectSource>, String> {
-    let views_sql = postgres_transfer_relation_sources_sql(schema, 'v');
-    let routines_sql = postgres_transfer_routines_sql(schema, has_prokind);
+    let views_sql = postgres_transfer_relation_sources_sql(schema, 'v', capabilities.has_pg_extension);
+    let routines_sql = postgres_transfer_routines_sql(schema, capabilities.has_prokind, capabilities.has_pg_extension);
 
     let mut sources = Vec::new();
     for row in execute_on_pool(state, pool_key, &views_sql).await?.rows {
@@ -11603,8 +12089,9 @@ async fn get_postgres_materialized_view_sources_for_transfer(
     state: &AppState,
     pool_key: &str,
     schema: &str,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<PostgresMaterializedViewSource>, String> {
-    let sql = postgres_transfer_relation_sources_sql(schema, 'm');
+    let sql = postgres_transfer_relation_sources_sql(schema, 'm', capabilities.has_pg_extension);
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
     Ok(rows
         .into_iter()
@@ -11626,7 +12113,7 @@ async fn get_postgres_trigger_sources_for_transfer(
     if tables.is_empty() {
         return Ok(Vec::new());
     }
-    let table_list = tables.iter().map(|table| quote_string_literal(table)).collect::<Vec<_>>().join(", ");
+    let table_list = tables.iter().map(|table| quote_postgres_string_literal(table)).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid, true) \
          FROM pg_catalog.pg_trigger t \
@@ -11634,7 +12121,7 @@ async fn get_postgres_trigger_sources_for_transfer(
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
          WHERE n.nspname = {} AND NOT t.tgisinternal AND c.relname IN ({table_list}) \
          ORDER BY c.relname, t.tgname",
-        quote_string_literal(schema)
+        quote_postgres_string_literal(schema)
     );
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
     Ok(rows
@@ -11649,12 +12136,33 @@ async fn get_postgres_trigger_sources_for_transfer(
         .collect())
 }
 
-fn postgres_table_dependency_selection_sql(schema: &str, tables: &[String]) -> Option<String> {
+fn postgres_table_dependency_selection_sql(
+    schema: &str,
+    tables: &[String],
+    has_pg_extension: bool,
+    has_pg_collation: bool,
+) -> Option<String> {
     if tables.is_empty() {
         return None;
     }
-    let table_list = tables.iter().map(|table| quote_string_literal(table)).collect::<Vec<_>>().join(", ");
-    let source_schema = quote_string_literal(schema);
+    let table_list = tables.iter().map(|table| quote_postgres_string_literal(table)).collect::<Vec<_>>().join(", ");
+    let source_schema = quote_postgres_string_literal(schema);
+    let mut refclasses = vec!["'pg_catalog.pg_type'::regclass", "'pg_catalog.pg_proc'::regclass"];
+    if has_pg_extension {
+        refclasses.push("'pg_catalog.pg_extension'::regclass");
+    }
+    refclasses.push("'pg_catalog.pg_opclass'::regclass");
+    refclasses.push("'pg_catalog.pg_operator'::regclass");
+    if has_pg_collation {
+        refclasses.push("'pg_catalog.pg_collation'::regclass");
+    }
+    let refclass_list = refclasses.join(", ");
+    let extension_union = if has_pg_extension {
+        " UNION SELECT 'EXTENSION'::text, e.extname \
+         FROM selected_dependencies d JOIN pg_catalog.pg_extension e ON d.classid = 'pg_catalog.pg_extension'::regclass AND d.objid = e.oid"
+    } else {
+        ""
+    };
     Some(format!(
         "WITH RECURSIVE selected_tables AS ( \
              SELECT c.oid FROM pg_catalog.pg_class c \
@@ -11673,9 +12181,7 @@ fn postgres_table_dependency_selection_sql(schema: &str, tables: &[String]) -> O
              FROM pg_catalog.pg_depend d \
              JOIN selected_dependencies parent ON d.classid = parent.classid AND d.objid = parent.objid \
              WHERE d.deptype <> 'p' AND d.refclassid IN ( \
-                 'pg_catalog.pg_type'::regclass, 'pg_catalog.pg_proc'::regclass, \
-                 'pg_catalog.pg_extension'::regclass, 'pg_catalog.pg_opclass'::regclass, \
-                 'pg_catalog.pg_operator'::regclass, 'pg_catalog.pg_collation'::regclass \
+                 {refclass_list} \
              ) \
          ) \
          SELECT 'ENUM'::text, t.typname \
@@ -11686,10 +12192,7 @@ fn postgres_table_dependency_selection_sql(schema: &str, tables: &[String]) -> O
          SELECT 'DOMAIN'::text, t.typname \
          FROM selected_dependencies d JOIN pg_catalog.pg_type t ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid \
          JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
-         WHERE t.typtype = 'd' AND n.nspname = {source_schema} \
-         UNION \
-         SELECT 'EXTENSION'::text, e.extname \
-         FROM selected_dependencies d JOIN pg_catalog.pg_extension e ON d.classid = 'pg_catalog.pg_extension'::regclass AND d.objid = e.oid \
+         WHERE t.typtype = 'd' AND n.nspname = {source_schema}{extension_union} \
          ORDER BY 1, 2"
     ))
 }
@@ -11699,8 +12202,14 @@ async fn get_postgres_table_dependency_selection(
     pool_key: &str,
     schema: &str,
     tables: &[String],
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<PostgresTableDependencySelection, String> {
-    let Some(sql) = postgres_table_dependency_selection_sql(schema, tables) else {
+    let Some(sql) = postgres_table_dependency_selection_sql(
+        schema,
+        tables,
+        capabilities.has_pg_extension,
+        capabilities.has_pg_collation,
+    ) else {
         return Ok(PostgresTableDependencySelection::default());
     };
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
@@ -11728,12 +12237,16 @@ async fn get_postgres_extension_sources_for_transfer(
     pool_key: &str,
     schema: &str,
     selected_names: Option<&[String]>,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<PostgresExtensionSource>, String> {
+    if !capabilities.has_pg_extension {
+        return Ok(Vec::new());
+    }
     let sql = if let Some(names) = selected_names {
         if names.is_empty() {
             return Ok(Vec::new());
         }
-        let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+        let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
         format!("SELECT extname FROM pg_catalog.pg_extension WHERE extname IN ({name_list}) ORDER BY extname")
     } else {
         format!(
@@ -11742,7 +12255,7 @@ async fn get_postgres_extension_sources_for_transfer(
              JOIN pg_namespace n ON n.oid = e.extnamespace \
              WHERE n.nspname = {} \
              ORDER BY e.extname",
-            quote_string_literal(schema)
+            quote_postgres_string_literal(schema)
         )
     };
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
@@ -11756,64 +12269,153 @@ async fn get_postgres_enum_sources_for_transfer(
     state: &AppState,
     pool_key: &str,
     schema: &str,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<PostgresEnumSource>, String> {
+    if capabilities.has_array_to_json && capabilities.has_enum_sortorder {
+        let sql = format!(
+            "SELECT t.typname, COALESCE(array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text, '[]') \
+             FROM pg_type t \
+             JOIN pg_namespace n ON n.oid = t.typnamespace \
+             LEFT JOIN pg_enum e ON e.enumtypid = t.oid \
+             WHERE n.nspname = {} AND t.typtype = 'e' \
+             GROUP BY t.typname \
+             ORDER BY t.typname",
+            quote_postgres_string_literal(schema)
+        );
+        let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
+        return Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let type_name = json_string_cell(&row, 0)?;
+                let labels_json = json_string_cell(&row, 1)?;
+                let labels = serde_json::from_str::<Vec<String>>(&labels_json).ok()?;
+                Some(PostgresEnumSource { type_name, labels })
+            })
+            .collect());
+    }
+    // PostgreSQL 9.0 predates array_to_json() (9.2) and pg_enum.enumsortorder
+    // (9.1), so read the labels row by row and group them here. LEFT JOIN keeps
+    // enum types that have no labels yet, matching the modern branch's '[]'.
+    let order_column = if capabilities.has_enum_sortorder { "e.enumsortorder" } else { "e.oid" };
     let sql = format!(
-        "SELECT t.typname, COALESCE(array_to_json(array_agg(e.enumlabel ORDER BY e.enumsortorder))::text, '[]') \
+        "SELECT t.typname, e.enumlabel \
          FROM pg_type t \
          JOIN pg_namespace n ON n.oid = t.typnamespace \
          LEFT JOIN pg_enum e ON e.enumtypid = t.oid \
          WHERE n.nspname = {} AND t.typtype = 'e' \
-         GROUP BY t.typname \
-         ORDER BY t.typname",
-        quote_string_literal(schema)
+         ORDER BY t.typname, {order_column}",
+        quote_postgres_string_literal(schema)
     );
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let type_name = json_string_cell(&row, 0)?;
-            let labels_json = json_string_cell(&row, 1)?;
-            let labels = serde_json::from_str::<Vec<String>>(&labels_json).ok()?;
-            Some(PostgresEnumSource { type_name, labels })
-        })
-        .collect())
+    Ok(group_postgres_enum_rows(rows))
+}
+
+/// Groups the legacy `(typname, enumlabel)` rows emitted by the SQL above.
+/// Rows arrive ordered by type name and label position; a NULL label is the
+/// LEFT JOIN row of an enum type that has no labels yet.
+fn group_postgres_enum_rows(rows: Vec<Vec<serde_json::Value>>) -> Vec<PostgresEnumSource> {
+    let mut result: Vec<PostgresEnumSource> = Vec::new();
+    for row in rows {
+        let Some(type_name) = json_string_cell(&row, 0) else {
+            continue;
+        };
+        let label = json_string_cell(&row, 1);
+        match result.last_mut() {
+            Some(last) if last.type_name == type_name => {
+                if let Some(label) = label {
+                    last.labels.push(label);
+                }
+            }
+            _ => result.push(PostgresEnumSource { type_name, labels: label.into_iter().collect() }),
+        }
+    }
+    result
 }
 
 async fn get_postgres_domain_sources_for_transfer(
     state: &AppState,
     pool_key: &str,
     schema: &str,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<PostgresDomainSource>, String> {
+    if capabilities.has_array_to_json {
+        let sql = format!(
+            "SELECT t.typname, \
+                    pg_catalog.format_type(t.typbasetype, t.typtypmod), \
+                    NULLIF(t.typdefault, ''), \
+                    t.typnotnull, \
+                    COALESCE(( \
+                        SELECT array_to_json(array_agg(pg_get_constraintdef(c.oid, true) ORDER BY c.conname))::text \
+                        FROM pg_constraint c \
+                        WHERE c.contypid = t.oid AND c.contype = 'c' \
+                    ), '[]') \
+             FROM pg_type t \
+             JOIN pg_namespace n ON n.oid = t.typnamespace \
+             WHERE n.nspname = {} AND t.typtype = 'd' \
+             ORDER BY t.typname",
+            quote_postgres_string_literal(schema)
+        );
+        let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
+        return Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                let domain_name = json_string_cell(&row, 0)?;
+                let base_type = json_string_cell(&row, 1)?;
+                let default_value = json_string_cell(&row, 2);
+                let not_null = row.get(3).and_then(|value| value.as_bool()).unwrap_or(false);
+                let checks = json_string_cell(&row, 4)
+                    .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+                    .unwrap_or_default();
+                Some(PostgresDomainSource { domain_name, base_type, default_value, not_null, checks })
+            })
+            .collect());
+    }
+    // PostgreSQL 9.0 predates array_to_json() (9.2); read one row per check
+    // constraint and group the definitions here.
     let sql = format!(
         "SELECT t.typname, \
                 pg_catalog.format_type(t.typbasetype, t.typtypmod), \
                 NULLIF(t.typdefault, ''), \
                 t.typnotnull, \
-                COALESCE(( \
-                    SELECT array_to_json(array_agg(pg_get_constraintdef(c.oid, true) ORDER BY c.conname))::text \
-                    FROM pg_constraint c \
-                    WHERE c.contypid = t.oid AND c.contype = 'c' \
-                ), '[]') \
+                pg_get_constraintdef(c.oid, true) \
          FROM pg_type t \
          JOIN pg_namespace n ON n.oid = t.typnamespace \
+         LEFT JOIN pg_constraint c ON c.contypid = t.oid AND c.contype = 'c' \
          WHERE n.nspname = {} AND t.typtype = 'd' \
-         ORDER BY t.typname",
-        quote_string_literal(schema)
+         ORDER BY t.typname, c.conname",
+        quote_postgres_string_literal(schema)
     );
     let rows = execute_on_pool(state, pool_key, &sql).await?.rows;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let domain_name = json_string_cell(&row, 0)?;
-            let base_type = json_string_cell(&row, 1)?;
-            let default_value = json_string_cell(&row, 2);
-            let not_null = row.get(3).and_then(|value| value.as_bool()).unwrap_or(false);
-            let checks = json_string_cell(&row, 4)
-                .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
-                .unwrap_or_default();
-            Some(PostgresDomainSource { domain_name, base_type, default_value, not_null, checks })
-        })
-        .collect())
+    Ok(group_postgres_domain_rows(rows))
+}
+
+/// Groups the legacy `(typname, format_type, default, notnull, condef)` rows
+/// emitted by the SQL above. Rows arrive ordered by domain name and constraint
+/// name; a NULL constraint definition is the LEFT JOIN row of a domain without
+/// CHECK constraints.
+fn group_postgres_domain_rows(rows: Vec<Vec<serde_json::Value>>) -> Vec<PostgresDomainSource> {
+    let mut result: Vec<PostgresDomainSource> = Vec::new();
+    for row in rows {
+        let (Some(domain_name), Some(base_type)) = (json_string_cell(&row, 0), json_string_cell(&row, 1)) else {
+            continue;
+        };
+        let check = json_string_cell(&row, 4);
+        match result.last_mut() {
+            Some(last) if last.domain_name == domain_name => {
+                if let Some(check) = check {
+                    last.checks.push(check);
+                }
+            }
+            _ => result.push(PostgresDomainSource {
+                domain_name,
+                base_type,
+                default_value: json_string_cell(&row, 2),
+                not_null: row.get(3).and_then(|value| value.as_bool()).unwrap_or(false),
+                checks: check.into_iter().collect(),
+            }),
+        }
+    }
+    result
 }
 
 async fn get_postgres_policy_statements_for_transfer(
@@ -11833,7 +12435,7 @@ async fn get_postgres_policy_statements_for_transfer(
     } else {
         ("true", "''")
     };
-    let table_list = tables.iter().map(|table| quote_string_literal(table)).collect::<Vec<_>>().join(", ");
+    let table_list = tables.iter().map(|table| quote_postgres_string_literal(table)).collect::<Vec<_>>().join(", ");
     let sql = format!(
         "WITH selected_tables AS ( \
              SELECT c.oid, c.relname, c.relrowsecurity, c.relforcerowsecurity \
@@ -11873,8 +12475,8 @@ async fn get_postgres_policy_statements_for_transfer(
              FROM policy_rows \
          ) statements \
          ORDER BY relname, sort_order, stmt",
-        source_schema = quote_string_literal(source_schema),
-        target_schema = quote_string_literal(target_schema),
+        source_schema = quote_postgres_string_literal(source_schema),
+        target_schema = quote_postgres_string_literal(target_schema),
         policy_permissiveness_select = policy_permissiveness_select,
         policy_permissiveness_clause = policy_permissiveness_clause,
     );
@@ -11885,7 +12487,7 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
     match request.object_selection_mode() {
         TransferObjectSelectionMode::LegacyUnspecified => {
             let names = postgres_transfer_relation_names(request);
-            let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+            let name_list = names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
             let table_filter =
                 if names.is_empty() { "FALSE".to_string() } else { format!("c.relname IN ({name_list})") };
             format!("(c.relkind IN ('v','m') OR ({table_filter} AND c.relkind IN ('r','p','f','S'))) ")
@@ -11893,7 +12495,12 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
         TransferObjectSelectionMode::Explicit(selections) => {
             let mut filters = Vec::new();
             if !request.tables.is_empty() {
-                let names = request.tables.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                let names = request
+                    .tables
+                    .iter()
+                    .map(|name| quote_postgres_string_literal(name))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 filters.push(format!("(c.relkind IN ('r','p','f') AND c.relname IN ({names}))"));
             }
             for (kind, relkind) in [
@@ -11903,14 +12510,15 @@ fn postgres_transfer_relation_scope_filter(request: &TransferRequest) -> String 
             ] {
                 let names = selected_object_names(selections, &kind);
                 if !names.is_empty() {
-                    let name_list = names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                    let name_list =
+                        names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
                     filters.push(format!("(c.relkind = '{relkind}' AND c.relname IN ({name_list}))"));
                 }
             }
             if filters.is_empty() {
                 "FALSE".to_string()
             } else {
-                filters.join(" OR ")
+                format!("({})", filters.join(" OR "))
             }
         }
     }
@@ -11925,7 +12533,8 @@ fn postgres_transfer_routine_scope_filter(request: &TransferRequest, has_prokind
             let mut filters = Vec::new();
             let functions = selected_object_names(selections, &TransferObjectKind::Function);
             if !functions.is_empty() {
-                let names = functions.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                let names =
+                    functions.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
                 filters.push(if has_prokind {
                     format!("(p.prokind = 'f' AND p.proname IN ({names}))")
                 } else {
@@ -11935,14 +12544,18 @@ fn postgres_transfer_routine_scope_filter(request: &TransferRequest, has_prokind
             if has_prokind {
                 let procedures = selected_object_names(selections, &TransferObjectKind::Procedure);
                 if !procedures.is_empty() {
-                    let names = procedures.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+                    let names = procedures
+                        .iter()
+                        .map(|name| quote_postgres_string_literal(name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     filters.push(format!("(p.prokind = 'p' AND p.proname IN ({names}))"));
                 }
             }
             if filters.is_empty() {
                 "FALSE".to_string()
             } else {
-                filters.join(" OR ")
+                format!("({})", filters.join(" OR "))
             }
         }
     }
@@ -11953,6 +12566,7 @@ fn postgres_transfer_ownership_statements_sql(
     target_schema: &str,
     request: &TransferRequest,
     has_prokind: bool,
+    has_format_function: bool,
     dependency_type_names: &[String],
 ) -> String {
     let (routine_kind, _) = postgres_transfer_routine_catalog_sql(has_prokind);
@@ -11965,43 +12579,87 @@ fn postgres_transfer_ownership_statements_sql(
     } else if dependency_type_names.is_empty() {
         "FALSE".to_string()
     } else {
-        let names = dependency_type_names.iter().map(|name| quote_string_literal(name)).collect::<Vec<_>>().join(", ");
+        let names =
+            dependency_type_names.iter().map(|name| quote_postgres_string_literal(name)).collect::<Vec<_>>().join(", ");
         format!("t.typtype IN ('e','d') AND t.typname IN ({names})")
+    };
+    let target_schema_literal = quote_postgres_string_literal(target_schema);
+    let relation_prefix_expr = if has_format_function {
+        format!(
+            "CASE c.relkind \
+                      WHEN 'm' THEN format('ALTER MATERIALIZED VIEW %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      WHEN 'v' THEN format('ALTER VIEW %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      WHEN 'f' THEN format('ALTER FOREIGN TABLE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      WHEN 'S' THEN format('ALTER SEQUENCE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                      ELSE format('ALTER TABLE %I.%I OWNER TO ', {target_schema_literal}, c.relname) \
+                    END"
+        )
+    } else {
+        // PostgreSQL 9.0 predates format() (9.1); build the same prefix with
+        // quote_ident() and plain string concatenation.
+        format!(
+            "CASE c.relkind \
+                      WHEN 'm' THEN 'ALTER MATERIALIZED VIEW ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      WHEN 'v' THEN 'ALTER VIEW ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      WHEN 'f' THEN 'ALTER FOREIGN TABLE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      WHEN 'S' THEN 'ALTER SEQUENCE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                      ELSE 'ALTER TABLE ' || quote_ident({target_schema_literal}) || '.' || quote_ident(c.relname) || ' OWNER TO ' \
+                    END"
+        )
+    };
+    let routine_prefix_expr = if has_format_function {
+        format!(
+            "format('ALTER %s %I.%I(%s) OWNER TO ', \
+                           {routine_kind}, {target_schema_literal}, p.proname, pg_get_function_identity_arguments(p.oid))"
+        )
+    } else {
+        format!(
+            "'ALTER ' || {routine_kind} || ' ' || quote_ident({target_schema_literal}) || '.' || quote_ident(p.proname) \
+                           || '(' || pg_get_function_identity_arguments(p.oid) || ') OWNER TO '"
+        )
+    };
+    let type_prefix_expr = if has_format_function {
+        format!(
+            "format('ALTER %s %I.%I OWNER TO ', \
+                           CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, \
+                           {target_schema_literal}, t.typname)"
+        )
+    } else {
+        format!(
+            "'ALTER ' || CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END || ' ' \
+                           || quote_ident({target_schema_literal}) || '.' || quote_ident(t.typname) || ' OWNER TO '"
+        )
+    };
+    let schema_prefix_expr = if has_format_function {
+        format!("format('ALTER SCHEMA %I OWNER TO ', {target_schema_literal})")
+    } else {
+        format!("'ALTER SCHEMA ' || quote_ident({target_schema_literal}) || ' OWNER TO '")
     };
 
     format!(
         "WITH relation_owners AS ( \
-             SELECT CASE c.relkind \
-                      WHEN 'm' THEN format('ALTER MATERIALIZED VIEW %I.%I OWNER TO ', {target_schema}, c.relname) \
-                      WHEN 'v' THEN format('ALTER VIEW %I.%I OWNER TO ', {target_schema}, c.relname) \
-                      WHEN 'f' THEN format('ALTER FOREIGN TABLE %I.%I OWNER TO ', {target_schema}, c.relname) \
-                      WHEN 'S' THEN format('ALTER SEQUENCE %I.%I OWNER TO ', {target_schema}, c.relname) \
-                      ELSE format('ALTER TABLE %I.%I OWNER TO ', {target_schema}, c.relname) \
-                    END AS stmt_prefix, \
+             SELECT {relation_prefix_expr} AS stmt_prefix, \
                     pg_get_userbyid(c.relowner) AS owner_name \
              FROM pg_catalog.pg_class c \
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = {source_schema} AND {relation_filter} \
          ), \
          routine_owners AS ( \
-             SELECT format('ALTER %s %I.%I(%s) OWNER TO ', \
-                           {routine_kind}, {target_schema}, p.proname, pg_get_function_identity_arguments(p.oid)) AS stmt_prefix, \
+             SELECT {routine_prefix_expr} AS stmt_prefix, \
                     pg_get_userbyid(p.proowner) AS owner_name \
              FROM pg_catalog.pg_proc p \
              JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
              WHERE n.nspname = {source_schema} AND {routine_filter} \
          ), \
          type_owners AS ( \
-             SELECT format('ALTER %s %I.%I OWNER TO ', \
-                           CASE t.typtype WHEN 'd' THEN 'DOMAIN' ELSE 'TYPE' END, \
-                           {target_schema}, t.typname) AS stmt_prefix, \
+             SELECT {type_prefix_expr} AS stmt_prefix, \
                     pg_get_userbyid(t.typowner) AS owner_name \
              FROM pg_catalog.pg_type t \
              JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
              WHERE n.nspname = {source_schema} AND {type_filter} \
          ) \
          SELECT stmt_prefix, owner_name FROM ( \
-             SELECT format('ALTER SCHEMA %I OWNER TO ', {target_schema}) AS stmt_prefix, \
+             SELECT {schema_prefix_expr} AS stmt_prefix, \
                     pg_get_userbyid(n.nspowner) AS owner_name \
              FROM pg_catalog.pg_namespace n WHERE n.nspname = {source_schema} AND {schema_scope_filter} \
              UNION ALL SELECT stmt_prefix, owner_name FROM relation_owners \
@@ -12009,8 +12667,7 @@ fn postgres_transfer_ownership_statements_sql(
              UNION ALL SELECT stmt_prefix, owner_name FROM type_owners \
          ) statements \
          WHERE stmt_prefix IS NOT NULL AND owner_name IS NOT NULL",
-        source_schema = quote_string_literal(source_schema),
-        target_schema = quote_string_literal(target_schema),
+        source_schema = quote_postgres_string_literal(source_schema),
         relation_filter = relation_filter,
         routine_filter = routine_filter,
         type_filter = type_filter,
@@ -12022,12 +12679,12 @@ async fn get_postgres_ownership_statements_for_transfer(
     state: &AppState,
     pool_key: &str,
     request: &TransferRequest,
-    has_prokind: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<PostgresOwnershipStatement>, String> {
     let dependency_type_names = if request.object_selection_mode().is_legacy_unspecified() {
         Vec::new()
     } else {
-        get_postgres_table_dependency_selection(state, pool_key, &request.source_schema, &request.tables)
+        get_postgres_table_dependency_selection(state, pool_key, &request.source_schema, &request.tables, capabilities)
             .await?
             .type_names()
     };
@@ -12035,7 +12692,8 @@ async fn get_postgres_ownership_statements_for_transfer(
         &request.source_schema,
         &request.target_schema,
         request,
-        has_prokind,
+        capabilities.has_prokind,
+        capabilities.has_format_function,
         &dependency_type_names,
     );
     Ok(result_rows_to_postgres_ownership_statements(execute_on_pool(state, pool_key, &sql).await?.rows))
@@ -12064,7 +12722,7 @@ async fn get_existing_postgres_roles(
     if roles.is_empty() {
         return Ok(HashSet::new());
     }
-    let role_list = roles.iter().map(|role| quote_string_literal(role)).collect::<Vec<_>>().join(", ");
+    let role_list = roles.iter().map(|role| quote_postgres_string_literal(role)).collect::<Vec<_>>().join(", ");
     let sql = format!("SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ({role_list})");
     let rows = execute_on_pool(state, target_pool_key, &sql).await?.rows;
     Ok(rows.into_iter().filter_map(|row| json_string_cell(&row, 0)).collect())
@@ -12224,9 +12882,9 @@ pub async fn preview_transfer_ownership(
     }
     let (missing_owners, target_owner) =
         if request.create_table && is_postgres_compat_transfer(source_db_type, target_db_type) {
-            let has_prokind = postgres_transfer_catalog_capabilities(state, source_pool_key).await?.has_prokind;
+            let capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
             let statements =
-                get_postgres_ownership_statements_for_transfer(state, source_pool_key, request, has_prokind).await?;
+                get_postgres_ownership_statements_for_transfer(state, source_pool_key, request, &capabilities).await?;
             let roles = distinct_postgres_ownership_roles(&statements);
             let existing_roles = get_existing_postgres_roles(state, target_pool_key, &roles).await?;
             let missing_owners = roles.into_iter().filter(|role| !existing_roles.contains(role)).collect::<Vec<_>>();
@@ -12301,37 +12959,85 @@ fn postgres_transfer_grant_statements_sql(
     target_schema: &str,
     request: &TransferRequest,
     has_prokind: bool,
+    has_format_function: bool,
 ) -> String {
     let (routine_kind, _) = postgres_transfer_routine_catalog_sql(has_prokind);
     let relation_filter = postgres_transfer_relation_scope_filter(request);
     let routine_filter = postgres_transfer_routine_scope_filter(request, has_prokind);
     let schema_scope_filter = if request.object_selection_mode().is_legacy_unspecified() { "TRUE" } else { "FALSE" };
-    format!(
-        "WITH schema_grants AS ( \
-             SELECT format( \
+    let target_schema_literal = quote_postgres_string_literal(target_schema);
+    // WITH GRANT OPTION applies to every privilege in one statement. Keep grantable
+    // and non-grantable privileges separate even for the same object and role.
+    let schema_grant_expr = if has_format_function {
+        format!(
+            "format( \
                  'GRANT %s ON SCHEMA %I TO %s%s', \
                  string_agg(a.privilege_type, ', ' ORDER BY a.privilege_type), \
-                 {target_schema}, \
+                 {target_schema_literal}, \
                  CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(grantee.rolname) END, \
-                 CASE WHEN bool_or(a.is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END \
-             ) AS stmt \
+                 CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
+             )"
+        )
+    } else {
+        format!(
+            "'GRANT ' || string_agg(a.privilege_type, ', ' ORDER BY a.privilege_type) \
+                 || ' ON SCHEMA ' || quote_ident({target_schema_literal}) \
+                 || ' TO ' || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(grantee.rolname) END \
+                 || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
+        )
+    };
+    let relation_grant_expr = if has_format_function {
+        format!(
+            "format( \
+                 'GRANT %s ON %s %I.%I TO %s%s', \
+                 string_agg(privilege_type, ', ' ORDER BY privilege_type), \
+                 CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, \
+                 {target_schema_literal}, relname, \
+                 CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
+                 CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
+             )"
+        )
+    } else {
+        format!(
+            "'GRANT ' || string_agg(privilege_type, ', ' ORDER BY privilege_type) \
+                 || ' ON ' || CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END \
+                 || ' ' || quote_ident({target_schema_literal}) || '.' || quote_ident(relname) \
+                 || ' TO ' || CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END \
+                 || CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
+        )
+    };
+    let routine_grant_expr = if has_format_function {
+        format!(
+            "format( \
+                 'GRANT %s ON %s %I.%I(%s) TO %s%s', \
+                 string_agg(privilege_type, ', ' ORDER BY privilege_type), \
+                 routine_kind, \
+                 {target_schema_literal}, proname, identity_args, \
+                 CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
+                 CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END \
+             )"
+        )
+    } else {
+        format!(
+            "'GRANT ' || string_agg(privilege_type, ', ' ORDER BY privilege_type) \
+                 || ' ON ' || routine_kind || ' ' || quote_ident({target_schema_literal}) || '.' || quote_ident(proname) \
+                 || '(' || identity_args || ') TO ' || CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END \
+                 || CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END"
+        )
+    };
+    format!(
+        "WITH schema_grants AS ( \
+             SELECT {schema_grant_expr} AS stmt \
              FROM ( \
                  SELECT n.nspname, (aclexplode(n.nspacl)).* \
                  FROM pg_catalog.pg_namespace n \
                  WHERE n.nspname = {source_schema} AND {schema_scope_filter} \
              ) a \
              LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee \
-             GROUP BY a.grantee, grantee.rolname \
+             GROUP BY a.grantee, grantee.rolname, a.is_grantable \
          ), \
          relation_grants AS ( \
-             SELECT format( \
-                 'GRANT %s ON %s %I.%I TO %s%s', \
-                 string_agg(privilege_type, ', ' ORDER BY privilege_type), \
-                 CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END, \
-                 {target_schema}, relname, \
-                 CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
-                 CASE WHEN bool_or(is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END \
-             ) AS stmt \
+             SELECT {relation_grant_expr} AS stmt \
              FROM ( \
                  SELECT a.relname, a.relkind, a.grantee, a.privilege_type, a.is_grantable, grantee.rolname \
                  FROM ( \
@@ -12342,17 +13048,10 @@ fn postgres_transfer_grant_statements_sql(
                  ) a \
                  LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee \
              ) rels \
-             GROUP BY relname, relkind, grantee, rolname \
+             GROUP BY relname, relkind, grantee, rolname, is_grantable \
          ), \
          routine_grants AS ( \
-             SELECT format( \
-                 'GRANT %s ON %s %I.%I(%s) TO %s%s', \
-                 string_agg(privilege_type, ', ' ORDER BY privilege_type), \
-                 routine_kind, \
-                 {target_schema}, proname, identity_args, \
-                 CASE WHEN grantee = 0 THEN 'PUBLIC' ELSE quote_ident(rolname) END, \
-                 CASE WHEN bool_or(is_grantable) THEN ' WITH GRANT OPTION' ELSE '' END \
-             ) AS stmt \
+             SELECT {routine_grant_expr} AS stmt \
              FROM ( \
                  SELECT a.proname, a.routine_kind, a.identity_args, a.grantee, a.privilege_type, \
                         a.is_grantable, grantee.rolname \
@@ -12365,7 +13064,7 @@ fn postgres_transfer_grant_statements_sql(
                  ) a \
                  LEFT JOIN pg_roles grantee ON grantee.oid = a.grantee \
              ) routines \
-             GROUP BY proname, routine_kind, identity_args, grantee, rolname \
+             GROUP BY proname, routine_kind, identity_args, grantee, rolname, is_grantable \
          ) \
          SELECT stmt FROM ( \
              SELECT stmt FROM schema_grants \
@@ -12373,8 +13072,7 @@ fn postgres_transfer_grant_statements_sql(
              UNION ALL SELECT stmt FROM routine_grants \
          ) statements \
          WHERE stmt IS NOT NULL",
-        source_schema = quote_string_literal(source_schema),
-        target_schema = quote_string_literal(target_schema),
+        source_schema = quote_postgres_string_literal(source_schema),
         schema_scope_filter = schema_scope_filter,
         relation_filter = relation_filter,
         routine_filter = routine_filter,
@@ -12385,10 +13083,15 @@ async fn get_postgres_grant_statements_for_transfer(
     state: &AppState,
     pool_key: &str,
     request: &TransferRequest,
-    has_prokind: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<String>, String> {
-    let sql =
-        postgres_transfer_grant_statements_sql(&request.source_schema, &request.target_schema, request, has_prokind);
+    let sql = postgres_transfer_grant_statements_sql(
+        &request.source_schema,
+        &request.target_schema,
+        request,
+        capabilities.has_prokind,
+        capabilities.has_format_function,
+    );
     Ok(result_rows_to_string_statements(execute_on_pool(state, pool_key, &sql).await?.rows))
 }
 
@@ -12549,7 +13252,10 @@ pub(crate) fn sort_table_names_by_dependencies(
     }
     let mut seen_dependencies = HashSet::new();
     for (table, ref_table) in dependencies {
-        if !table_set.contains(table.as_str()) || !table_set.contains(ref_table.as_str()) {
+        // A self-referencing foreign key does not constrain ordering between
+        // two distinct tables; feeding `(T, T)` into Kahn's algorithm traps `T`
+        // and every table depending on `T` in the unsorted cycle fallback.
+        if table == ref_table || !table_set.contains(table.as_str()) || !table_set.contains(ref_table.as_str()) {
             continue;
         }
         if !seen_dependencies.insert((table.as_str(), ref_table.as_str())) {
@@ -12859,6 +13565,29 @@ where
                             target_table
                         );
                     }
+                }
+
+                // MongoDB infers types from the first document batch. Resolve the SQL
+                // destination once after CREATE and before any destructive overwrite.
+                if *target_db_type == DatabaseType::SqlServer {
+                    let target_columns = get_columns_for_transfer(
+                        state,
+                        target_pool_key,
+                        &request.target_connection_id,
+                        &request.target_database,
+                        &request.target_schema,
+                        &target_table,
+                        request.target_catalog.as_deref(),
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("Failed to inspect target table '{target_table}' columns before transfer: {error}")
+                    })?;
+                    apply_sqlserver_write_types(
+                        &sql_target_column_names,
+                        &mut sql_target_column_types,
+                        &target_columns,
+                    );
                 }
 
                 if request.mode == TransferMode::Overwrite {
@@ -13729,6 +14458,7 @@ async fn create_transfer_target_table(
     table_comment: Option<&str>,
     pg_compat_transfer: bool,
     preserves_target_table_name: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<(), String> {
     if transfer_table_needs_inline_postgres_schema_ensure(source_db_type, target_db_type)
         && !request.target_schema.trim().is_empty()
@@ -13760,6 +14490,7 @@ async fn create_transfer_target_table(
         pg_compat_transfer,
         preserves_target_table_name,
         *target_table_preexisting,
+        capabilities,
     )
     .await?;
     // Shared DDL planning: the same helper the ownership preview uses, so the
@@ -14008,6 +14739,11 @@ where
                     table_comment.as_deref(),
                     pg_compat_transfer,
                     preserves_target_table_name,
+                    &if pg_compat_transfer {
+                        postgres_transfer_catalog_capabilities(state, source_pool_key).await?
+                    } else {
+                        PostgresTransferCatalogCapabilities::default()
+                    },
                 )
                 .await
                 {
@@ -14170,6 +14906,11 @@ where
 
     // Create table on target if requested
     if request.create_table {
+        let capabilities = if pg_compat_transfer {
+            postgres_transfer_catalog_capabilities(state, source_pool_key).await?
+        } else {
+            PostgresTransferCatalogCapabilities::default()
+        };
         create_transfer_target_table(
             state,
             request,
@@ -14187,6 +14928,7 @@ where
             table_comment.as_deref(),
             pg_compat_transfer,
             preserves_target_table_name,
+            &capabilities,
         )
         .await?;
     }
@@ -14341,6 +15083,10 @@ where
     } else {
         target_col_names
     };
+
+    if *target_db_type == DatabaseType::SqlServer {
+        apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
+    }
 
     // PostgreSQL computes generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
@@ -14712,7 +15458,8 @@ where
     };
     let skip_foreign_key_checks = target_foreign_key_checks_disabled_for_pool(target_pool_key);
     if let (Some(source), Some(expected_rows)) = (compressed_reader.as_mut(), total_rows) {
-        if expected_rows >= 40_000
+        if !request.transaction_per_table
+            && expected_rows >= 40_000
             && source.binary_utf8()
             && request.source_connection_id != request.target_connection_id
             && request.create_table
@@ -14771,7 +15518,8 @@ where
             }
         }
     }
-    let mut compressed_writer = if request.batch_size == 0
+    let mut compressed_writer = if !request.transaction_per_table
+        && request.batch_size == 0
         && request.source_connection_id != request.target_connection_id
         && matches!(effective_mode, TransferMode::Append | TransferMode::Overwrite)
         && !target_table_preexisting
@@ -14858,6 +15606,22 @@ where
             return Ok(TransferTableResult { moved_rows: copied, source_row_count: total_rows });
         }
     }
+    let mut target_conn;
+    let mut transaction = if request.transaction_per_table {
+        use mysql_table_transaction::TableTransaction;
+        target_conn = mysql_table_transaction::checkout(state, target_pool_key, request).await?;
+        let (_, _, _, seconds) = transfer_pool_context(state, target_pool_key).await;
+        let limit = query_timeout_duration(seconds);
+        let begin = TableTransaction::begin(&mut target_conn, &request.target_schema, &target_table, limit);
+        Some(Box::new(match limit {
+            Some(duration) => tokio::time::timeout(duration, begin)
+                .await
+                .map_err(|_| "MySQL transaction setup timed out".to_string())??,
+            None => begin.await?,
+        }))
+    } else {
+        None
+    };
     let transfer_result: Result<(), String> = async {
         if copy_rows.is_some() {
             // The COPY fast path already streamed the whole table.
@@ -15025,6 +15789,7 @@ where
             let (write_col_names, col_types, target_table, pk_columns, effective_mode) =
                 (&write_col_names, &col_types, &target_table, &pk_columns, &effective_mode);
             let mut writer = compressed_writer.as_mut();
+            let mut tx = transaction.as_mut();
             let write_page = async move {
                 let encode_started = measure_phases.then(std::time::Instant::now);
                 let write_statements = if mysql_to_xugu || oracle_to_xugu {
@@ -15064,22 +15829,40 @@ where
                 }
                 drop(write_rows);
                 let write_started = measure_phases.then(std::time::Instant::now);
+                if *effective_mode == TransferMode::SkipDuplicates {
+                    if write_statements.len() != row_count {
+                        return Err("Expected one MySQL insert per source row".into());
+                    }
+                    return write_mysql_unique_rows(
+                        state,
+                        target_pool_key,
+                        &request.transfer_id,
+                        &write_statements,
+                        offset,
+                        target_table,
+                    )
+                    .await;
+                }
                 for (statement_index, batch_sql) in write_statements.iter().enumerate() {
-                    let result = match writer.as_deref_mut() {
-                        Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
-                            writer.write(state, target_pool_key, batch_sql).await
-                        }
-                        _ => {
-                            execute_transfer_write_statement(
-                                state,
-                                target_pool_key,
-                                batch_sql,
-                                target_db_type,
-                                target_table,
-                                &request.target_schema,
-                                writes_identity_insert_columns,
-                            )
-                            .await
+                    let result = if let Some(tx) = tx.as_mut() {
+                        tx.write(state, target_pool_key, &request.transfer_id, batch_sql).await
+                    } else {
+                        match writer.as_deref_mut() {
+                            Some(writer) if !MYSQL_ZERO_DATE_LITERAL_RE.is_match(batch_sql) => {
+                                writer.write(state, target_pool_key, batch_sql).await
+                            }
+                            _ => {
+                                execute_transfer_write_statement(
+                                    state,
+                                    target_pool_key,
+                                    batch_sql,
+                                    target_db_type,
+                                    target_table,
+                                    &request.target_schema,
+                                    writes_identity_insert_columns,
+                                )
+                                .await
+                            }
                         }
                     };
                     result.map_err(|e| {
@@ -15102,13 +15885,13 @@ where
                 if let Some(started) = write_started {
                     *elapsed_write += started.elapsed();
                 }
-                Ok::<_, String>(())
+                Ok::<_, String>(row_count as u64)
             };
 
             // One read may run ahead while the current page is written in order.
             // Keep it in this task so failure drops the pending read before cleanup
             // and database task-local policies remain in scope.
-            if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
+            let inserted = if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
                 let sql = keyset_pagination_sql(
                     &col_names,
                     table,
@@ -15137,13 +15920,14 @@ where
                     // Consume the read error only after acknowledging the current write.
                     Ok::<_, String>(page)
                 };
-                let (page, ()) = tokio::try_join!(biased; read_page, write_page)?;
+                let (page, inserted) = tokio::try_join!(biased; read_page, write_page)?;
                 prefetched_page = Some((page, spatial_markers));
+                inserted
             } else {
-                write_page.await?;
-            }
-            total_transferred += row_count as u64;
-            log::info!("[transfer] {} batch +{} rows (total {})", table, row_count, total_transferred);
+                write_page.await?
+            };
+            total_transferred += inserted;
+            log::info!("[transfer] {} batch +{} rows (total {})", table, inserted, total_transferred);
             offset += row_count as u64;
 
             progress_callback(TransferProgress {
@@ -15188,7 +15972,11 @@ where
             elapsed_write.as_millis()
         );
     }
-    transfer_result?;
+    if let Some(tx) = transaction {
+        tx.finish(&request.transfer_id, transfer_result).await?;
+    } else {
+        transfer_result?;
+    }
 
     if *target_db_type == DatabaseType::Xugu && total_transferred > 0 {
         sync_xugu_identity_sequences(
@@ -15253,7 +16041,10 @@ where
         .await?;
     }
 
-    Ok(TransferTableResult { moved_rows: total_transferred, source_row_count: total_rows })
+    Ok(TransferTableResult {
+        moved_rows: total_transferred,
+        source_row_count: if effective_mode == TransferMode::SkipDuplicates { Some(offset) } else { total_rows },
+    })
 }
 
 /// Free the constraint names the backups are still holding (MySQL family).
@@ -15616,6 +16407,9 @@ where
 {
     check_data_charset_transfer(state, request).await?;
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    if request.transaction_per_table && source_pool_key == target_pool_key {
+        return Err("Per-table transactions require separate source and target pools".into());
+    }
     let state = state.clone();
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         let mut table_request = request.clone();
@@ -15727,14 +16521,21 @@ where
     }
 
     ensure_postgres_transfer_schema_exists(state, target_pool_key, &request.target_schema, &target_db_type).await?;
+    let source_capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
 
     let selection_mode = request.object_selection_mode();
     let table_dependencies = if selection_mode.is_legacy_unspecified() {
         None
     } else {
         Some(
-            get_postgres_table_dependency_selection(state, source_pool_key, &request.source_schema, &request.tables)
-                .await?,
+            get_postgres_table_dependency_selection(
+                state,
+                source_pool_key,
+                &request.source_schema,
+                &request.tables,
+                &source_capabilities,
+            )
+            .await?,
         )
     };
     let extensions = get_postgres_extension_sources_for_transfer(
@@ -15742,6 +16543,7 @@ where
         source_pool_key,
         &request.source_schema,
         table_dependencies.as_ref().map(|dependencies| dependencies.extension_names.as_slice()),
+        &source_capabilities,
     )
     .await?
     .into_iter()
@@ -15751,24 +16553,26 @@ where
             .is_none_or(|dependencies| dependencies.extension_names.contains(&extension.extension_name))
     })
     .collect::<Vec<_>>();
-    let enum_types = get_postgres_enum_sources_for_transfer(state, source_pool_key, &request.source_schema)
-        .await?
-        .into_iter()
-        .filter(|enum_type| {
-            table_dependencies
-                .as_ref()
-                .is_none_or(|dependencies| dependencies.enum_type_names.contains(&enum_type.type_name))
-        })
-        .collect::<Vec<_>>();
-    let domains = get_postgres_domain_sources_for_transfer(state, source_pool_key, &request.source_schema)
-        .await?
-        .into_iter()
-        .filter(|domain| {
-            table_dependencies
-                .as_ref()
-                .is_none_or(|dependencies| dependencies.domain_names.contains(&domain.domain_name))
-        })
-        .collect::<Vec<_>>();
+    let enum_types =
+        get_postgres_enum_sources_for_transfer(state, source_pool_key, &request.source_schema, &source_capabilities)
+            .await?
+            .into_iter()
+            .filter(|enum_type| {
+                table_dependencies
+                    .as_ref()
+                    .is_none_or(|dependencies| dependencies.enum_type_names.contains(&enum_type.type_name))
+            })
+            .collect::<Vec<_>>();
+    let domains =
+        get_postgres_domain_sources_for_transfer(state, source_pool_key, &request.source_schema, &source_capabilities)
+            .await?
+            .into_iter()
+            .filter(|domain| {
+                table_dependencies
+                    .as_ref()
+                    .is_none_or(|dependencies| dependencies.domain_names.contains(&domain.domain_name))
+            })
+            .collect::<Vec<_>>();
     let selected_sequence_names = if selection_mode.is_legacy_unspecified() {
         get_postgres_sequence_names_for_transfer(state, source_pool_key, &request.source_schema).await?
     } else {
@@ -15779,6 +16583,7 @@ where
         source_pool_key,
         &request.source_schema,
         &selected_sequence_names,
+        source_capabilities.has_pg_sequence,
     )
     .await?;
     let existing_sequence_names = get_existing_postgres_sequence_names_for_transfer(
@@ -15873,6 +16678,11 @@ where
     } else {
         target_supports_if_not_exists_ddl(state, target_pool_key).await
     };
+    let sequence_data_type_supported = if selected_sequences.is_empty() {
+        true
+    } else {
+        target_supports_sequence_data_type_ddl(state, target_pool_key).await
+    };
     for sequence in selected_sequences {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
@@ -15895,7 +16705,12 @@ where
         execute_on_pool(
             state,
             target_pool_key,
-            &generate_postgres_transfer_sequence_create_ddl(&sequence, &request.target_schema, sequence_if_not_exists),
+            &generate_postgres_transfer_sequence_create_ddl(
+                &sequence,
+                &request.target_schema,
+                sequence_if_not_exists,
+                sequence_data_type_supported,
+            ),
         )
         .await
         .map_err(|e| format!("Failed to create PostgreSQL sequence {}: {e}", sequence.name))?;
@@ -15926,25 +16741,33 @@ where
     }
 
     let catalog_capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
-    let has_prokind = catalog_capabilities.has_prokind;
     let mut outcome = TransferObjectOutcome::default();
     let object_sources = filter_object_sources_by_selection(
-        get_postgres_schema_object_sources_for_transfer(state, source_pool_key, &request.source_schema, has_prokind)
-            .await?,
+        get_postgres_schema_object_sources_for_transfer(
+            state,
+            source_pool_key,
+            &request.source_schema,
+            &catalog_capabilities,
+        )
+        .await?,
         request.object_selection_mode(),
     );
-    let materialized_views =
-        get_postgres_materialized_view_sources_for_transfer(state, source_pool_key, &request.source_schema)
-            .await?
-            .into_iter()
-            .filter(|view| {
-                object_name_selected_or_defaulted(
-                    request.object_selection_mode(),
-                    &TransferObjectKind::MaterializedView,
-                    &view.view_name,
-                )
-            })
-            .collect::<Vec<_>>();
+    let materialized_views = get_postgres_materialized_view_sources_for_transfer(
+        state,
+        source_pool_key,
+        &request.source_schema,
+        &catalog_capabilities,
+    )
+    .await?
+    .into_iter()
+    .filter(|view| {
+        object_name_selected_or_defaulted(
+            request.object_selection_mode(),
+            &TransferObjectKind::MaterializedView,
+            &view.view_name,
+        )
+    })
+    .collect::<Vec<_>>();
     let trigger_sources =
         get_postgres_trigger_sources_for_transfer(state, source_pool_key, &request.source_schema, &request.tables)
             .await?
@@ -15970,7 +16793,7 @@ where
     let ownership_statements = if matches!(request.ownership_policy, TransferOwnershipPolicy::Skip) {
         Vec::new()
     } else {
-        get_postgres_ownership_statements_for_transfer(state, source_pool_key, request, has_prokind).await?
+        get_postgres_ownership_statements_for_transfer(state, source_pool_key, request, &catalog_capabilities).await?
     };
     let ownership_existing_roles = if matches!(request.ownership_policy, TransferOwnershipPolicy::ReassignMissing) {
         let roles = distinct_postgres_ownership_roles(&ownership_statements);
@@ -15986,7 +16809,7 @@ where
         None
     };
     let grant_statements =
-        get_postgres_grant_statements_for_transfer(state, source_pool_key, request, has_prokind).await?;
+        get_postgres_grant_statements_for_transfer(state, source_pool_key, request, &catalog_capabilities).await?;
     let materialized_view_step_count = materialized_views
         .iter()
         .map(|view| generate_postgres_materialized_view_ddls(view, &request.target_schema).len())
@@ -16633,6 +17456,7 @@ for line in sys.stdin:
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
@@ -17223,6 +18047,49 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn table_dependency_sort_ignores_self_referencing_foreign_keys() {
+        // Regression for #17256: Flowable's ACT_RU_EXECUTION has self-referencing
+        // foreign keys (PARENT_ID_, PROC_INST_ID_, SUPER_EXEC_). Previously that
+        // self-edge trapped ACT_RU_EXECUTION and every table depending on it in
+        // Kahn's unsorted cycle fallback, placing ACT_RU_DEADLETTER_JOB and
+        // ACT_RU_EVENT_SUBSCR before ACT_RU_EXECUTION.
+        let tables = vec![
+            "ACT_GE_BYTEARRAY".to_string(),
+            "ACT_RE_DEPLOYMENT".to_string(),
+            "ACT_RE_PROCDEF".to_string(),
+            "ACT_RU_DEADLETTER_JOB".to_string(),
+            "ACT_RU_EVENT_SUBSCR".to_string(),
+            "ACT_RU_EXECUTION".to_string(),
+            "ACT_RU_TASK".to_string(),
+        ];
+        let dependencies = vec![
+            ("ACT_GE_BYTEARRAY".to_string(), "ACT_RE_DEPLOYMENT".to_string()),
+            ("ACT_RU_EXECUTION".to_string(), "ACT_RE_PROCDEF".to_string()),
+            ("ACT_RU_EXECUTION".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_DEADLETTER_JOB".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_DEADLETTER_JOB".to_string(), "ACT_GE_BYTEARRAY".to_string()),
+            ("ACT_RU_EVENT_SUBSCR".to_string(), "ACT_RU_EXECUTION".to_string()),
+            ("ACT_RU_TASK".to_string(), "ACT_RU_EXECUTION".to_string()),
+        ];
+
+        let parents_first = sort_table_names_by_dependencies(&tables, &dependencies, true);
+        let pos = |name: &str| parents_first.iter().position(|table| table == name).unwrap();
+        assert!(pos("ACT_RE_DEPLOYMENT") < pos("ACT_GE_BYTEARRAY"), "{parents_first:?}");
+        assert!(pos("ACT_RE_PROCDEF") < pos("ACT_RU_EXECUTION"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_DEADLETTER_JOB"), "{parents_first:?}");
+        assert!(pos("ACT_GE_BYTEARRAY") < pos("ACT_RU_DEADLETTER_JOB"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_EVENT_SUBSCR"), "{parents_first:?}");
+        assert!(pos("ACT_RU_EXECUTION") < pos("ACT_RU_TASK"), "{parents_first:?}");
+
+        let children_first = sort_table_names_by_dependencies(&tables, &dependencies, false);
+        let pos_child = |name: &str| children_first.iter().position(|table| table == name).unwrap();
+        assert!(pos_child("ACT_RU_DEADLETTER_JOB") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_EVENT_SUBSCR") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_TASK") < pos_child("ACT_RU_EXECUTION"), "{children_first:?}");
+        assert!(pos_child("ACT_RU_EXECUTION") < pos_child("ACT_RE_PROCDEF"), "{children_first:?}");
+    }
+
+    #[test]
     fn postgres_dependency_batch_query_keeps_agent_fallback() {
         let agent = PoolKind::agent(crate::db::agent_driver::AgentDriverClient::test_stub());
 
@@ -17440,6 +18307,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -17558,6 +18426,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 table_filters: std::collections::HashMap::new(),
@@ -17740,6 +18609,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::DataOnly,
@@ -17785,6 +18655,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 1000,
                 content: TransferContent::StructureAndData,
@@ -18315,10 +19186,32 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn strips_inline_foreign_keys_using_the_ddl_string_dialect() {
+            for dialect in [DatabaseType::Mysql, DatabaseType::Goldendb, DatabaseType::Sundb] {
+                for clause in [r"DEFAULT 'it\'s'", r"COMMENT 'it\'s, (ok)'", r"DEFAULT 'it''s'"] {
+                    let ddl = format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}, CONSTRAINT `fk` FOREIGN KEY (`id`) REFERENCES `p`(`id`)) ENGINE=InnoDB");
+                    let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &dialect);
+                    assert_eq!(
+                        stripped,
+                        format!("CREATE TABLE `child` (`id` int, `label` varchar(100) {clause}) ENGINE=InnoDB"),
+                        "{dialect:?}"
+                    );
+                }
+            }
+            for literal in [r"'\'", r"E'it\'s, (ok)'"] {
+                let ddl = format!(
+                    "CREATE TABLE child (id int, label text DEFAULT {literal}, FOREIGN KEY (id) REFERENCES p(id))"
+                );
+                let stripped = strip_inline_foreign_key_constraint_lines(&ddl, &DatabaseType::Postgres);
+                assert_eq!(stripped, format!("CREATE TABLE child (id int, label text DEFAULT {literal})"));
+            }
+        }
+
+        #[test]
         fn strips_inline_foreign_keys_from_mysql_create_table() {
             let ddl = "CREATE TABLE `child` (\n  `id` int NOT NULL,\n  `parent_id` int NOT NULL,\n  PRIMARY KEY (`id`),\n  KEY `fk_child_parent` (`parent_id`),\n  CONSTRAINT `fk_child_parent` FOREIGN KEY (`parent_id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(!stripped.to_ascii_uppercase().contains("FOREIGN KEY"), "{stripped}");
             assert!(stripped.contains("KEY `fk_child_parent` (`parent_id`)"), "{stripped}");
@@ -18332,7 +19225,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // created target table.
             let ddl = "CREATE TABLE `title_task` (\n  `id` varchar(32) NOT NULL,\n  `review_result` varchar(100) DEFAULT NULL,\n  `review_mode` tinyint NOT NULL DEFAULT '0' COMMENT 'foreign key of review flow',\n  `score_snapshot_json` text COMMENT 'snapshot json, see foreign key docs',\n  `task_status` int DEFAULT '0',\n  PRIMARY KEY (`id`),\n  KEY `idx_task_status` (`task_status`),\n  CONSTRAINT `fk_title_task_org` FOREIGN KEY (`org_id`) REFERENCES `org` (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("`review_mode` tinyint NOT NULL DEFAULT '0'"), "{stripped}");
             assert!(stripped.contains("`score_snapshot_json` text"), "{stripped}");
@@ -18347,10 +19240,71 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             // dialects emit it) is still stripped.
             let ddl = "CREATE TABLE `t` (\n  `id` int NOT NULL,\n  `kind` varchar(10) NOT NULL,\n  CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key'),\n  FOREIGN KEY (`id`) REFERENCES `parent` (`id`)\n) ENGINE=InnoDB";
 
-            let stripped = strip_inline_foreign_key_constraint_lines(ddl);
+            let stripped = strip_inline_foreign_key_constraint_lines(ddl, &DatabaseType::Mysql);
 
             assert!(stripped.contains("CONSTRAINT `chk_kind` CHECK (`kind` <> 'foreign key')"), "{stripped}");
             assert!(!stripped.contains("REFERENCES"), "{stripped}");
+        }
+
+        #[test]
+        fn strips_inline_foreign_keys_from_dameng_create_table_preserving_storage_and_closing_paren() {
+            let ddl = concat!(
+                "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
+                "(\n",
+                "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+                "\"EXECUTION_ID_\" NVARCHAR2(64),\n",
+                "\"EXCEPTION_STACK_ID_\" NVARCHAR2(64),\n",
+                "\"NOTE\" VARCHAR(100) DEFAULT 'FOREIGN KEY (fake)',\n",
+                "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+                "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\"),\n",
+                "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
+            );
+
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ddl, &DatabaseType::Dameng);
+
+            assert!(!stripped.contains("ACT_FK_DJOB_EXECUTION"), "{stripped}");
+            assert!(!stripped.contains("ACT_FK_DJOB_EXCEPTION"), "{stripped}");
+            assert!(stripped.contains("DEFAULT 'FOREIGN KEY (fake)'"), "{stripped}");
+            assert!(
+                stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+                "{stripped}"
+            );
+            assert_eq!(
+                removed,
+                vec![
+                    "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\")".to_string(),
+                    "CONSTRAINT \"ACT_FK_DJOB_EXCEPTION\" FOREIGN KEY(\"EXCEPTION_STACK_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_GE_BYTEARRAY\"(\"ID_\") WITH INDEX".to_string(),
+                ]
+            );
+        }
+
+        #[test]
+        fn strips_multiline_and_single_line_inline_foreign_keys_without_touching_ctas() {
+            let single_line = "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT, FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")) STORAGE(ON \"MAIN\");";
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(single_line, &DatabaseType::Dameng);
+            assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\"ID\" INT, \"PID\" INT) STORAGE(ON \"MAIN\");");
+            assert_eq!(removed, vec!["FOREIGN KEY(\"PID\") REFERENCES \"S\".\"PARENT\"(\"ID\")".to_string()]);
+
+            let multiline_fk = concat!(
+                "CREATE TABLE \"S\".\"CHILD\" (\n",
+                "  \"ID\" INT,\n",
+                "  \"PID\" INT,\n",
+                "  CONSTRAINT \"FK_MULTI\"\n",
+                "    FOREIGN KEY (\"PID\")\n",
+                "    REFERENCES \"S\".\"PARENT\"(\"ID\") ON DELETE CASCADE\n",
+                ");"
+            );
+            let (stripped, removed) =
+                strip_inline_foreign_key_constraint_lines_collecting(multiline_fk, &DatabaseType::Dameng);
+            assert_eq!(stripped, "CREATE TABLE \"S\".\"CHILD\" (\n  \"ID\" INT,\n  \"PID\" INT\n);");
+            assert_eq!(removed.len(), 1);
+            assert!(removed[0].contains("ON DELETE CASCADE"), "{removed:?}");
+
+            let ctas = "CREATE TABLE \"S\".\"SNAPSHOT\" AS (SELECT \"ID\" FROM \"S\".\"SRC\");";
+            let (stripped, removed) = strip_inline_foreign_key_constraint_lines_collecting(ctas, &DatabaseType::Dameng);
+            assert_eq!(stripped, ctas);
+            assert!(removed.is_empty());
         }
 
         #[test]
@@ -18862,6 +19816,83 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(sql.contains("c.relname = 'pg_policy'"));
             assert!(sql.contains("attname = 'polpermissive'"));
             assert!(!sql.contains("'pg_catalog.pg_policy'::regclass"));
+            assert!(sql.contains("c.relname = 'pg_extension'"));
+            assert!(sql.contains("c.relname = 'pg_collation'"));
+            assert!(sql.contains("c.relname = 'pg_sequence'"));
+            assert!(sql.contains("p.proname = 'array_to_json'"));
+            assert!(sql.contains("p.proname = 'format'"));
+            assert!(sql.contains("attname = 'enumsortorder'"));
+        }
+
+        #[test]
+        fn postgres_transfer_catalog_capabilities_default_to_modern() {
+            // A missing probe (non-PostgreSQL transfer or failed capability query)
+            // must keep the modern SQL, matching schema::PostgresCatalogCaps.
+            let capabilities = PostgresTransferCatalogCapabilities::default();
+            assert!(capabilities.has_prokind);
+            assert!(capabilities.has_pg_policy);
+            assert!(capabilities.supports_policy_permissiveness);
+            assert!(capabilities.has_pg_extension);
+            assert!(capabilities.has_pg_collation);
+            assert!(capabilities.has_pg_sequence);
+            assert!(capabilities.has_array_to_json);
+            assert!(capabilities.has_format_function);
+            assert!(capabilities.has_enum_sortorder);
+        }
+
+        #[test]
+        fn postgres_legacy_enum_rows_group_into_ordered_labels() {
+            use serde_json::json;
+
+            let rows = vec![
+                vec![json!("mood"), json!("sad")],
+                vec![json!("mood"), json!("ok")],
+                vec![json!("mood"), json!("happy")],
+                vec![json!("empty_enum"), json!(null)],
+                vec![json!("priority"), json!("low")],
+                vec![json!("priority"), json!("high")],
+            ];
+            let enums = group_postgres_enum_rows(rows);
+            assert_eq!(enums.len(), 3);
+            assert_eq!(enums[0].type_name, "mood");
+            assert_eq!(enums[0].labels, vec!["sad", "ok", "happy"]);
+            assert_eq!(enums[1].type_name, "empty_enum");
+            assert!(enums[1].labels.is_empty());
+            assert_eq!(enums[2].type_name, "priority");
+            assert_eq!(enums[2].labels, vec!["low", "high"]);
+        }
+
+        #[test]
+        fn postgres_legacy_domain_rows_group_checks_per_domain() {
+            use serde_json::json;
+
+            let rows = vec![
+                vec![json!("positive_int"), json!("integer"), json!("0"), json!(true), json!("CHECK ((VALUE > 0))")],
+                vec![json!("positive_int"), json!("integer"), json!("0"), json!(true), json!("CHECK ((VALUE < 100))")],
+                vec![json!("email"), json!("text"), json!(null), json!(false), json!(null)],
+                vec![json!("code"), json!("text"), json!(null), json!(false), json!("CHECK ((length(VALUE) = 3))")],
+            ];
+            let domains = group_postgres_domain_rows(rows);
+            assert_eq!(domains.len(), 3);
+            assert_eq!(domains[0].domain_name, "positive_int");
+            assert_eq!(domains[0].base_type, "integer");
+            assert_eq!(domains[0].default_value.as_deref(), Some("0"));
+            assert!(domains[0].not_null);
+            assert_eq!(domains[0].checks, vec!["CHECK ((VALUE > 0))", "CHECK ((VALUE < 100))"]);
+            assert_eq!(domains[1].domain_name, "email");
+            assert_eq!(domains[1].default_value, None);
+            assert!(!domains[1].not_null);
+            assert!(domains[1].checks.is_empty());
+            assert_eq!(domains[2].domain_name, "code");
+            assert_eq!(domains[2].checks, vec!["CHECK ((length(VALUE) = 3))"]);
+        }
+
+        #[test]
+        fn postgres_if_not_exists_and_sequence_data_type_are_version_gated() {
+            assert!(postgres_sequence_data_type_supported(Some(100_000)));
+            assert!(!postgres_sequence_data_type_supported(Some(90_426)));
+            assert!(!postgres_sequence_data_type_supported(Some(90_223)));
+            assert!(postgres_sequence_data_type_supported(None));
         }
 
         #[test]
@@ -18883,18 +19914,21 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         #[test]
         fn postgres_transfer_routine_sources_support_legacy_catalogs() {
-            let modern = postgres_transfer_routines_sql("public", true);
+            let modern = postgres_transfer_routines_sql("public", true, true);
             assert!(modern.contains("CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END"));
             assert!(modern.contains("p.prokind IN ('p','f')"));
             assert!(!modern.contains("p.proisagg"));
 
-            let legacy = postgres_transfer_routines_sql("public", false);
+            let legacy = postgres_transfer_routines_sql("public", false, false);
             assert!(!legacy.contains("prokind"));
             assert!(legacy.contains("'FUNCTION'"));
             assert!(legacy.contains("NOT p.proisagg"));
             assert!(legacy.contains("NOT p.proiswindow"));
 
-            for sql in [modern, legacy] {
+            let no_extension = postgres_transfer_routines_sql("public", false, false);
+            assert!(!no_extension.contains("pg_extension"));
+            assert!(no_extension.contains("NOT p.proisagg"));
+            for sql in [modern, postgres_transfer_routines_sql("public", false, true)] {
                 assert!(sql.contains("JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid"));
                 assert!(sql.contains("d.classid = 'pg_catalog.pg_proc'::regclass"));
                 assert!(sql.contains("d.objid = p.oid"));
@@ -18905,9 +19939,48 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         }
 
         #[test]
+        fn postgres_legacy_routine_and_relation_sources_skip_missing_extension_catalog() {
+            let routines = postgres_transfer_routines_sql("public", true, false);
+            assert!(!routines.contains("pg_extension"));
+            assert!(routines.contains("pg_get_functiondef(p.oid)"));
+            assert!(routines.contains("p.prokind IN ('p','f')"));
+
+            for relkind in ['v', 'm'] {
+                let relations = postgres_transfer_relation_sources_sql("public", relkind, false);
+                assert!(!relations.contains("pg_extension"));
+                assert!(relations.contains("pg_get_viewdef(c.oid, true)"));
+                assert!(relations.contains(&format!("c.relkind = '{relkind}'")));
+            }
+        }
+
+        #[test]
+        fn postgres_legacy_dependency_selection_omits_missing_catalogs() {
+            let legacy = postgres_table_dependency_selection_sql("public", &["orders".into()], false, false).unwrap();
+            assert!(!legacy.contains("pg_extension"));
+            assert!(!legacy.contains("pg_collation"));
+            assert!(legacy.contains("'pg_catalog.pg_type'::regclass"));
+            assert!(legacy.contains("'pg_catalog.pg_operator'::regclass"));
+            assert!(!legacy.contains("'EXTENSION'::text"));
+
+            let with_extension =
+                postgres_table_dependency_selection_sql("public", &["orders".into()], true, true).unwrap();
+            assert!(with_extension.contains("'pg_catalog.pg_extension'::regclass"));
+            assert!(with_extension.contains("'pg_catalog.pg_collation'::regclass"));
+            assert!(with_extension.contains("'EXTENSION'::text"));
+        }
+
+        #[test]
+        fn postgres_legacy_relation_sources_keep_extension_filter_only_with_catalog() {
+            let with_extension = postgres_transfer_relation_sources_sql("public", 'v', true);
+            assert!(with_extension.contains("JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid"));
+            let without_extension = postgres_transfer_relation_sources_sql("public", 'v', false);
+            assert!(!without_extension.contains("pg_extension"));
+        }
+
+        #[test]
         fn postgres_table_dependency_closure_is_scoped_to_selected_tables() {
-            assert!(postgres_table_dependency_selection_sql("public", &[]).is_none());
-            let sql = postgres_table_dependency_selection_sql("public", &["orders".into()]).unwrap();
+            assert!(postgres_table_dependency_selection_sql("public", &[], true, true).is_none());
+            let sql = postgres_table_dependency_selection_sql("public", &["orders".into()], true, true).unwrap();
             assert!(sql.contains("c.relkind IN ('r','p','f') AND c.relname IN ('orders')"));
             assert!(sql.contains("selected_dependencies(classid, objid)"));
             assert!(sql.contains("'pg_catalog.pg_type'::regclass"));
@@ -18919,7 +19992,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         #[test]
         fn postgres_table_dependency_recursive_cte_unifies_classid_to_oid() {
-            let sql = postgres_table_dependency_selection_sql("public", &["orders".into()]).unwrap();
+            let sql = postgres_table_dependency_selection_sql("public", &["orders".into()], true, true).unwrap();
             for needle in [
                 "SELECT 'pg_catalog.pg_class'::regclass::oid, oid FROM selected_tables",
                 "UNION SELECT 'pg_catalog.pg_attrdef'::regclass::oid, a.oid",
@@ -18933,7 +20006,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         #[test]
         fn postgres_transfer_relation_sources_exclude_extension_members() {
             for relkind in ['v', 'm'] {
-                let sql = postgres_transfer_relation_sources_sql("public", relkind);
+                let sql = postgres_transfer_relation_sources_sql("public", relkind, true);
 
                 assert!(sql.contains(&format!("c.relkind = '{relkind}'")));
                 assert!(sql.contains("JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid"));
@@ -18949,12 +20022,17 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         fn postgres_transfer_ownership_scopes_explicit_objects_and_supports_legacy_catalogs() {
             let mut request = super::test_transfer_request(vec!["items"]);
             request.objects = None;
-            let legacy = postgres_transfer_ownership_statements_sql("public", "archive", &request, false, &[]);
+            let legacy = postgres_transfer_ownership_statements_sql("public", "archive", &request, false, false, &[]);
             assert!(!legacy.contains("prokind"));
             assert!(legacy.contains("'FUNCTION'"));
             assert!(legacy.contains("NOT p.proisagg"));
             assert!(legacy.contains("NOT p.proiswindow"));
             assert!(legacy.contains("n.nspname = 'public' AND TRUE"));
+            // PostgreSQL 9.0 predates format(); the legacy branch must use
+            // quote_ident/concatenation instead.
+            assert!(!legacy.contains("format("));
+            assert!(legacy.contains("'ALTER SCHEMA ' || quote_ident('archive')"));
+            assert!(legacy.contains("'ALTER MATERIALIZED VIEW ' || quote_ident('archive')"));
 
             request.objects = Some(vec![
                 TransferObjectSelection { object_type: TransferObjectKind::View, names: vec!["v_orders".into()] },
@@ -18964,6 +20042,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 "public",
                 "archive",
                 &request,
+                true,
                 true,
                 &["order_status".into()],
             );
@@ -18977,7 +20056,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         fn postgres_transfer_grants_scope_explicit_objects_and_support_legacy_catalogs() {
             let mut request = super::test_transfer_request(vec!["items"]);
             request.objects = None;
-            let legacy = postgres_transfer_grant_statements_sql("public", "archive", &request, false);
+            let legacy = postgres_transfer_grant_statements_sql("public", "archive", &request, false, false);
             assert!(!legacy.contains("prokind"));
             assert!(legacy.contains("'FUNCTION'::text AS routine_kind"));
             assert!(legacy.contains("NOT p.proisagg"));
@@ -18986,15 +20065,62 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(legacy.contains("(aclexplode(n.nspacl)).*"));
             assert!(legacy.contains("(aclexplode(c.relacl)).*"));
             assert!(legacy.contains("(aclexplode(p.proacl)).*"));
+            assert!(!legacy.contains("format("));
+            assert!(legacy.contains("' ON SCHEMA ' || quote_ident('archive')"));
+            assert!(legacy.contains("' ON ' || CASE WHEN relkind = 'S' THEN 'SEQUENCE' ELSE 'TABLE' END"));
 
             request.objects = Some(vec![
                 TransferObjectSelection { object_type: TransferObjectKind::View, names: vec!["v_orders".into()] },
                 TransferObjectSelection { object_type: TransferObjectKind::Function, names: vec!["f_orders".into()] },
             ]);
-            let explicit = postgres_transfer_grant_statements_sql("public", "archive", &request, true);
+            let explicit = postgres_transfer_grant_statements_sql("public", "archive", &request, true, true);
             assert!(explicit.contains("c.relkind = 'v' AND c.relname IN ('v_orders')"));
             assert!(explicit.contains("p.prokind = 'f' AND p.proname IN ('f_orders')"));
             assert!(explicit.contains("n.nspname = 'public' AND FALSE"));
+        }
+
+        #[test]
+        fn postgres_transfer_grants_keep_mixed_grant_options_separate() {
+            let mut request = super::test_transfer_request(vec!["items"]);
+            request.objects = None;
+            for modern in [false, true] {
+                let grants = postgres_transfer_grant_statements_sql("public", "archive", &request, modern, modern);
+                assert!(grants.contains("GROUP BY a.grantee, grantee.rolname, a.is_grantable"));
+                assert!(grants.contains("GROUP BY relname, relkind, grantee, rolname, is_grantable"));
+                assert!(
+                    grants.contains("GROUP BY proname, routine_kind, identity_args, grantee, rolname, is_grantable")
+                );
+                assert!(grants.contains("CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION'"));
+                assert_eq!(grants.matches("CASE WHEN is_grantable THEN ' WITH GRANT OPTION'").count(), 2);
+                assert!(!grants.contains("bool_or("));
+            }
+        }
+
+        #[test]
+        fn postgres_transfer_owners_and_grants_scope_all_selected_kinds_to_source_schema() {
+            let mut request = super::test_transfer_request(vec!["items"]);
+            request.objects = Some(vec![
+                TransferObjectSelection { object_type: TransferObjectKind::View, names: vec!["v_orders".into()] },
+                TransferObjectSelection { object_type: TransferObjectKind::Function, names: vec!["f_orders".into()] },
+                TransferObjectSelection { object_type: TransferObjectKind::Procedure, names: vec!["p_orders".into()] },
+            ]);
+            for modern in [false, true] {
+                for sql in [
+                    postgres_transfer_ownership_statements_sql("src", "dst", &request, modern, modern, &[]),
+                    postgres_transfer_grant_statements_sql("src", "dst", &request, modern, modern),
+                ] {
+                    assert!(sql.contains(
+                        "n.nspname = 'src' AND ((c.relkind IN ('r','p','f') AND c.relname IN ('items')) OR (c.relkind = 'v' AND c.relname IN ('v_orders')))"
+                    ));
+                    if modern {
+                        assert!(sql.contains(
+                            "n.nspname = 'src' AND ((p.prokind = 'f' AND p.proname IN ('f_orders')) OR (p.prokind = 'p' AND p.proname IN ('p_orders')))"
+                        ));
+                    } else {
+                        assert!(!sql.contains("p_orders"));
+                    }
+                }
+            }
         }
 
         #[test]
@@ -19049,9 +20175,55 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
             assert_eq!(selected_postgres_sequence_names(&request), vec!["biz_banner_id_seq"]);
             assert_eq!(postgres_transfer_relation_names(&request), vec!["biz_banner", "biz_banner_id_seq"]);
-            let sql = postgres_selected_sequences_sql("public", &selected_postgres_sequence_names(&request)).unwrap();
+            let sql =
+                postgres_selected_sequences_sql("public", &selected_postgres_sequence_names(&request), true).unwrap();
             assert!(sql.contains("c.relname IN ('biz_banner_id_seq')"));
             assert!(sql.contains("pg_sequence_last_value(c.oid)::text"));
+
+            let legacy =
+                postgres_selected_sequences_sql("public", &selected_postgres_sequence_names(&request), false).unwrap();
+            assert!(!legacy.contains("pg_sequence"));
+            assert!(!legacy.contains("pg_sequence_last_value"));
+            assert!(legacy.contains("FROM \"public\".\"biz_banner_id_seq\""));
+            assert!(legacy.contains("start_value"));
+            assert!(legacy.contains("increment_by"));
+            assert!(legacy.contains("last_value"));
+        }
+
+        #[test]
+        fn postgres_transfer_catalog_queries_preserve_backslashes_in_identifiers() {
+            let source = r"source\legacy";
+            let target = r"target\archive";
+            let sequence = r"sequence\name";
+            let mut request = test_transfer_request(vec![r"table\one"]);
+            request.objects = Some(vec![
+                TransferObjectSelection { object_type: TransferObjectKind::Sequence, names: vec![sequence.into()] },
+                TransferObjectSelection {
+                    object_type: TransferObjectKind::Function,
+                    names: vec![r"function\one".into()],
+                },
+            ]);
+
+            let legacy = postgres_selected_sequences_sql(source, &[sequence.into()], false).unwrap();
+            assert!(legacy.contains(r"SELECT E'sequence\\name' AS relname"));
+            assert!(legacy.contains(r#"FROM "source\legacy"."sequence\name""#));
+
+            let modern = postgres_selected_sequences_sql(source, &[sequence.into()], true).unwrap();
+            assert!(modern.contains(r"n.nspname = E'source\\legacy'"));
+            assert!(modern.contains(r"c.relname IN (E'sequence\\name')"));
+
+            for modern in [false, true] {
+                for sql in [
+                    postgres_transfer_ownership_statements_sql(source, target, &request, modern, modern, &[]),
+                    postgres_transfer_grant_statements_sql(source, target, &request, modern, modern),
+                ] {
+                    assert!(sql.contains(r"n.nspname = E'source\\legacy'"));
+                    assert!(sql.contains(r"E'target\\archive'"));
+                    assert!(sql.contains(r"c.relname IN (E'table\\one')"));
+                    assert!(sql.contains(r"c.relname IN (E'sequence\\name')"));
+                    assert!(sql.contains(r"p.proname IN (E'function\\one')"));
+                }
+            }
         }
 
         #[test]
@@ -19081,14 +20253,19 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             };
 
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", true, true),
                 "CREATE SEQUENCE IF NOT EXISTS \"archive\".\"biz_banner_id_seq\"\n  AS bigint\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             // PostgreSQL 9.2-9.4 reject `CREATE SEQUENCE IF NOT EXISTS` just like the
             // index form, so legacy targets get the plain statement.
             assert_eq!(
-                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false),
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, true),
                 "CREATE SEQUENCE \"archive\".\"biz_banner_id_seq\"\n  AS bigint\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
+            );
+            // PostgreSQL 9.0-9.6 reject the `AS data_type` clause (10+).
+            assert_eq!(
+                generate_postgres_transfer_sequence_create_ddl(&sequence, "archive", false, false),
+                "CREATE SEQUENCE \"archive\".\"biz_banner_id_seq\"\n  START WITH 5\n  INCREMENT BY 2\n  MINVALUE -10\n  MAXVALUE 999\n  CACHE 7\n  CYCLE"
             );
             assert_eq!(
                 generate_postgres_transfer_sequence_setval_sql(&sequence, "archive"),
@@ -19116,6 +20293,78 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(!should_copy_data(&TransferContent::StructureOnly));
         }
     }
+    #[test]
+    fn table_transaction_rejects_incompatible_requests() {
+        let mut request = test_transfer_request(vec!["items"]);
+        request.target_schema.clone_from(&request.target_database);
+        request.transaction_per_table = true;
+        let valid = |r: &TransferRequest| {
+            validate_transfer_database_pair(r, &DatabaseType::Mysql, &DatabaseType::Mysql).is_ok()
+        };
+        assert!(valid(&request));
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Postgres).is_err());
+        assert!(!valid(&TransferRequest { mode: TransferMode::Overwrite, ..request.clone() }));
+        assert!(!valid(&TransferRequest { mode: TransferMode::Upsert, ..request.clone() }));
+        assert!(!valid(&TransferRequest { mode: TransferMode::SkipDuplicates, ..request.clone() }));
+        assert!(!valid(&TransferRequest { content: TransferContent::StructureOnly, ..request.clone() }));
+        assert!(!valid(&TransferRequest { drop_target_before_create: true, ..request }));
+    }
+
+    #[test]
+    fn transfer_skip_duplicates_is_mysql_only_and_generates_single_row_inserts() {
+        let mut request = test_transfer_request(vec!["items"]);
+        request.mode = TransferMode::SkipDuplicates;
+        request.drop_target_before_create = false;
+        request.content = TransferContent::DataOnly;
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Mysql).is_ok());
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Postgres).is_err());
+        request.content = TransferContent::StructureOnly;
+        assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Mysql).is_err());
+        let sql = generate_transfer_write_sql_batches_with_column_quoting(
+            &request.mode,
+            &["id".into()],
+            &[None],
+            &[vec![serde_json::json!(1)], vec![serde_json::json!(2)]],
+            "items",
+            "dst",
+            &DatabaseType::Mysql,
+            &[],
+            None,
+            false,
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+        assert_eq!(sql.len(), 2);
+        assert!(sql.iter().all(|s| s.starts_with("INSERT INTO") && !s.contains("ON DUPLICATE")));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_MYSQL_URL with temporary table privileges"]
+    async fn transfer_skip_duplicates_live_mysql() {
+        use mysql_async::prelude::Queryable;
+        let url = std::env::var("DBX_TEST_MYSQL_URL").unwrap();
+        let mut conn = mysql_async::Conn::new(mysql_async::Opts::from_url(&url).unwrap()).await.unwrap();
+        conn.query_drop("CREATE TEMPORARY TABLE dbx_skip_test(id INT PRIMARY KEY, name VARCHAR(20) NOT NULL UNIQUE)")
+            .await
+            .unwrap();
+        for (values, inserted) in
+            [("(1,'old')", true), ("(1,'changed')", false), ("(2,'old')", false), ("(3,'new')", true)]
+        {
+            assert_eq!(
+                insert_unless_duplicate(&mut conn, &format!("INSERT INTO dbx_skip_test VALUES {values}"))
+                    .await
+                    .unwrap(),
+                inserted
+            );
+        }
+        assert!(insert_unless_duplicate(&mut conn, "INSERT INTO dbx_skip_test VALUES (4,NULL)").await.is_err());
+        let rows: Vec<(i32, String)> = conn.query("SELECT * FROM dbx_skip_test ORDER BY id").await.unwrap();
+        assert_eq!(rows, vec![(1, "old".into()), (3, "new".into())]);
+        conn.disconnect().await.unwrap();
+    }
+
     fn test_transfer_request(tables: Vec<&str>) -> TransferRequest {
         TransferRequest {
             table_filters: std::collections::HashMap::new(),
@@ -19137,6 +20386,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
             strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
             drop_target_before_create: false,
@@ -22848,7 +24098,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             100,
         );
 
-        assert_eq!(sql, "SELECT TOP (100) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
+        assert_eq!(sql, "SELECT TOP 100 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC");
     }
 
     #[test]
@@ -22949,7 +24199,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
 
         assert_eq!(
             sql,
-            "SELECT TOP (100) [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
+            "SELECT TOP 100 [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
         );
     }
 
@@ -24194,6 +25444,117 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         );
 
         assert_eq!(sql, "INSERT INTO [dbo].[customers] ([name], [note]) VALUES\n(N'Tiếng Việt', N'O''Brien')");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_js_stringified_bigints_numeric_in_mixed_batches() {
+        let sql = generate_insert_typed(
+            &[String::from("id"), String::from("name"), String::from("code")],
+            &[Some(String::from("bigint")), Some(String::from("nvarchar(100)")), Some(String::from("varchar(50)"))],
+            &[
+                vec![json!("2128703114673438721"), json!("a"), json!("00123")],
+                vec![json!(89), json!("b"), json!("00123")],
+            ],
+            "hkkqsj",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO [dbo].[hkkqsj] ([id], [name], [code]) VALUES\n(2128703114673438721, N'a', N'00123'),\n(89, N'b', N'00123')"
+        );
+    }
+
+    #[test]
+    fn sqlserver_transfer_uses_target_types_for_mixed_insert_and_merge_batches() {
+        let names = [String::from("id"), String::from("code"), String::from("payload")];
+        let mut types = [Some("INTEGER".into()), Some("INTEGER".into()), Some("BLOB".into())];
+        let target =
+            [test_column("CODE", "varchar(20)"), test_column("payload", "varbinary(max)"), test_column("ID", "bigint")];
+        let write_names = resolve_transfer_target_column_names_or(&names, &target, &names);
+        apply_sqlserver_write_types(&write_names, &mut types, &target);
+        assert_eq!(write_names, ["ID", "CODE", "payload"]);
+        let rows = [
+            vec![json!("2128703114673438721"), json!("00123"), json!("0x00FF")],
+            vec![json!(89), json!(42), json!(null)],
+        ];
+
+        for mode in [TransferMode::Append, TransferMode::Overwrite, TransferMode::Upsert] {
+            let sql = generate_transfer_write_sql_batches(
+                &mode,
+                &write_names,
+                &types,
+                &rows,
+                "events",
+                "dbo",
+                &DatabaseType::SqlServer,
+                &[String::from("ID")],
+                None,
+                false,
+                false,
+            )
+            .unwrap();
+            assert_eq!(sql.len(), 1);
+            assert!(
+                sql[0].contains("VALUES\n(2128703114673438721, N'00123', 0x00FF),\n(89, N'42', NULL)"),
+                "{}",
+                sql[0]
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_transfer_resolves_exact_then_folded_target_types_and_preserves_other_literals() {
+        let names = ["id", "CODE", "flag", "ts", "amount", "unknown"].map(String::from);
+        let mut types = ["INTEGER", "INTEGER", "BOOLEAN", "TEXT", "TEXT", "varchar"].map(|ty| Some(ty.to_string()));
+        let target = [
+            test_column("ID", "bigint"),
+            test_column("id", "int"),
+            test_column("code", "NVARCHAR(64)"),
+            test_column("flag", "bit"),
+            test_column("ts", "datetime"),
+            test_column("amount", "decimal(20,4)"),
+        ];
+        apply_sqlserver_write_types(&names, &mut types, &target);
+        assert_eq!(types[0].as_deref(), Some("int"));
+        assert_eq!(types[1].as_deref(), Some("NVARCHAR(64)"));
+        assert_eq!(types[5].as_deref(), Some("varchar"));
+        let sql = generate_insert_typed(
+            &names,
+            &types,
+            &[vec![
+                json!("2147483648"),
+                json!("00007"),
+                json!(true),
+                json!("2026-06-29 10:11:12.896666666"),
+                json!("12.3400"),
+                json!(false),
+            ]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+        assert!(sql.ends_with("(N'2147483648', N'00007', 1, N'2026-06-29 10:11:12.897', N'12.3400', N'0')"), "{sql}");
+        assert_eq!(escape_value_typed(&json!("00123"), &DatabaseType::Postgres, Some("bigint")), "'00123'");
+        assert_eq!(escape_value_typed(&json!(89), &DatabaseType::Postgres, Some("varchar")), "89");
+    }
+
+    #[test]
+    fn sqlserver_insert_keeps_out_of_range_integer_strings_as_text() {
+        let sql = generate_insert_typed(
+            &[String::from("id")],
+            &[Some(String::from("int"))],
+            &[vec![json!("2128703114673438721")]],
+            "events",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+        );
+
+        assert_eq!(sql, "INSERT INTO [dbo].[events] ([id]) VALUES\n(N'2128703114673438721')");
     }
 
     #[test]
@@ -25554,6 +26915,7 @@ SELECT 1 FROM dual"#
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,

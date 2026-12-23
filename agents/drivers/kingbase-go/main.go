@@ -152,6 +152,7 @@ type server struct {
 	infoColumnTypeUnsupported       bool
 	infoUdtNameUnsupported          bool
 	indexOrdinalityUnsupported      bool
+	indexOrdinalityCastUnsupported  bool
 	indexKeyCountUnsupported        bool
 	triggerPrettyUnsupported        bool
 	triggerInternalUnsupported      bool
@@ -529,6 +530,7 @@ func (s *server) connect(cp connectParams) error {
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.indexOrdinalityUnsupported = false
+	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
 	s.triggerPrettyUnsupported = false
 	s.triggerInternalUnsupported = false
@@ -734,6 +736,7 @@ func (s *server) disconnect() error {
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
 	s.indexOrdinalityUnsupported = false
+	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
 	s.triggerPrettyUnsupported = false
 	s.triggerInternalUnsupported = false
@@ -2031,12 +2034,36 @@ func normalizeValue(value any, columnTypeName string) any {
 }
 
 func isKingbaseTimezoneLessDateTime(columnTypeName string) bool {
-	switch normalizedKingbaseColumnType(columnTypeName) {
-	case "DATE", "TIMESTAMP":
+	switch normalizedKingbaseTemporalType(columnTypeName) {
+	case "DATE", "TIMESTAMP", "TIMESTAMPWITHOUTTIMEZONE", "DATETIME", "DATETIMEWITHOUTTIMEZONE":
 		return true
 	default:
 		return false
 	}
+}
+
+// normalizedKingbaseTemporalType removes schema qualification, spaces and precision
+// modifiers such as `(6)` while keeping the `without time zone` wording. gokb can
+// return `datetime` from MySQL-compatible Kingbase and `timestamp(3) without time
+// zone` from PostgreSQL-compatible mode; both are wall-clock columns.
+func normalizedKingbaseTemporalType(columnTypeName string) string {
+	normalized := normalizedKingbaseColumnType(columnTypeName)
+	if index := strings.LastIndexByte(normalized, '.'); index >= 0 {
+		normalized = normalized[index+1:]
+	}
+	for {
+		open := strings.IndexByte(normalized, '(')
+		if open < 0 {
+			break
+		}
+		closeOffset := strings.IndexByte(normalized[open:], ')')
+		if closeOffset < 0 {
+			normalized = normalized[:open]
+			break
+		}
+		normalized = normalized[:open] + normalized[open+closeOffset+1:]
+	}
+	return normalized
 }
 
 // isKingbaseTimeOnlyType matches the type names a "time" column can carry: the
@@ -2228,7 +2255,31 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: err.Error()}}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+}
+
+// rpcErrorMessage keeps the server-reported cursor position from Kingbase's
+// PostgreSQL-compatible error packet. gokb exposes the Position field on its
+// typed error, but its Error() string intentionally contains only the primary
+// message. The position is part of the user-facing diagnostic because DBX can
+// map it back to the SQL editor.
+func rpcErrorMessage(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	message := err.Error()
+	var driverErr *gokb.Error
+	if !errors.As(err, &driverErr) {
+		return message
+	}
+	position := strings.TrimSpace(driverErr.Position)
+	if position == "" || strings.Contains(strings.ToLower(message), "position:") {
+		return message
+	}
+	if _, parseErr := strconv.ParseUint(position, 10, 32); parseErr != nil {
+		return message
+	}
+	return message + "\n  Position: " + position
 }
 
 func trimStatementSQL(sqlText string) string {

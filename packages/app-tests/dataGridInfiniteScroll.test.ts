@@ -76,8 +76,11 @@ test("load-all selects the last loaded row only after a valid append completes",
   // and keeps the marker when its (uncapped) result is complete.
   const nonAppendIdx = source.indexOf("// A non-append result replaces the whole data set");
   assert.ok(nonAppendIdx > 0, "non-append replacement branch must exist");
-  const window = source.slice(nonAppendIdx, nonAppendIdx + 1100);
-  assert.match(window, /if \(reloadedFromFirstRow\) \{[\s\S]*?infiniteScrollAllLoaded = true;[\s\S]*?selectAndRevealLastLoadedRow\(\);[\s\S]*?\} else \{[\s\S]*?infiniteScrollAllLoaded = false;/);
+  // Bound the assertions to this watcher without cutting off longer reload branches.
+  const watcherEnd = source.indexOf("\n  },\n);", nonAppendIdx);
+  assert.ok(watcherEnd > nonAppendIdx, "result watcher must have a closing boundary");
+  const replacement = source.slice(nonAppendIdx, watcherEnd);
+  assert.match(replacement, /if \(reloadedFromFirstRow\) \{[\s\S]*?infiniteScrollAllLoaded = true;[\s\S]*?selectAndRevealLastLoadedRow\(\);[\s\S]*?\} else \{[\s\S]*?infiniteScrollAllLoaded = false;/);
   // The reload must not claim completeness over a capped/truncated result.
-  assert.match(window, /truncated && props\.result\.has_more !== true/);
+  assert.match(replacement, /truncated && props\.result\.has_more !== true/);
 });

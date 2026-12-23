@@ -1,5 +1,5 @@
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
-import { connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+import { connectionObjectTreeNodeSchema, connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { ActiveTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
@@ -246,12 +246,17 @@ export function resolveConnectionRootLocateSchema(nodes: readonly TreeNode[], co
   return candidateSchema || "";
 }
 
-/**
- * Aligns a locate candidate's `database` and `schema` fields with how the sidebar tree
- * indexes connection-root-schema engines so loaded lookups and lazy expansion hit the schema node.
- */
+export function sidebarLocateSchema(connection: JdbcDialectConnection | undefined, database: string, schema?: string): string | undefined {
+  // Some drivers report the database name in the schema field even on a flat tree.
+  return schema && sameIdentifier(schema, database) ? connectionObjectTreeNodeSchema(connection, database, schema) : schema;
+}
+
+/** Align locate candidates with the sidebar tree's namespace model. */
 export function normalizeLocateCandidate(candidate: QueryCursorTableCandidate, nodes: readonly TreeNode[], connection?: JdbcDialectConnection & { username?: string }): QueryCursorTableCandidate {
-  if (!connectionUsesConnectionRootSchemaMode(connection)) return candidate;
+  if (!connectionUsesConnectionRootSchemaMode(connection)) {
+    const schema = sidebarLocateSchema(connection, candidate.database, candidate.schema);
+    return schema === candidate.schema ? candidate : { ...candidate, schema };
+  }
   if (candidate.schema) {
     return { ...candidate, database: candidate.schema };
   }

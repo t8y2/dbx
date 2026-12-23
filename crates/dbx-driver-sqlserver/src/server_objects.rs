@@ -1,7 +1,8 @@
 //! Instance-level objects shown under the "Server Objects" folder.
 //!
-//! Only read access lives here. Linked servers predate this module and stay in
-//! `sqlserver.rs`; this file adds the capability probe and server triggers.
+//! Only read access lives here. Listing and browsing linked servers predates
+//! this module and stays in `sqlserver.rs`; this file adds the capability
+//! probe, server triggers and the properties of one linked server.
 
 use crate::sqlserver::SqlServerClient;
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,34 @@ const SERVER_TRIGGER_DEFINITION_SQL: &str = "\
     FROM sys.server_triggers t \
     LEFT JOIN sys.server_sql_modules m ON m.object_id = t.object_id \
     WHERE t.name = @P1";
+
+/// The server returns NULL for `provider_string` without ALTER ANY LINKED
+/// SERVER, and leaves out login mappings the login may not see. SQL Server 2022
+/// also wants VIEW SERVER SECURITY STATE for those; older versions do not know
+/// that permission and return NULL, which must not count as missing.
+const LINKED_SERVER_PROPERTIES_SQL: &str = "\
+    SELECT s.server_id, s.name, s.product, s.provider, s.data_source, s.location, s.provider_string, s.[catalog], \
+           s.collation_name, s.connect_timeout, s.query_timeout, \
+           CONVERT(int, s.is_collation_compatible) AS collation_compatible, \
+           CONVERT(int, s.is_data_access_enabled) AS data_access, \
+           CONVERT(int, s.is_remote_login_enabled) AS rpc, \
+           CONVERT(int, s.is_rpc_out_enabled) AS rpc_out, \
+           CONVERT(int, s.uses_remote_collation) AS use_remote_collation, \
+           CONVERT(int, s.is_remote_proc_transaction_promotion_enabled) AS promote_rpc_transactions, \
+           CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY LINKED SERVER')) AS can_alter_linked_servers, \
+           CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY LOGIN')) AS can_alter_logins, \
+           CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER SECURITY STATE')) AS can_view_security_state \
+    FROM sys.servers s \
+    WHERE s.is_linked = 1 AND s.name = @P1";
+
+/// Principal 0 stands for every login without a mapping of its own. Passwords
+/// are not exposed by any catalog view.
+const LINKED_SERVER_LOGINS_SQL: &str = "\
+    SELECT l.local_principal_id, p.name, CONVERT(int, l.uses_self_credential) AS uses_self, l.remote_name \
+    FROM sys.linked_logins l \
+    LEFT JOIN sys.server_principals p ON p.principal_id = l.local_principal_id \
+    WHERE l.server_id = @P1 \
+    ORDER BY p.name, l.local_principal_id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SqlServerServerObjectSupport {
@@ -75,6 +104,70 @@ pub enum SqlServerServerTriggerDefinitionStatus {
 pub struct SqlServerServerTriggerDefinition {
     pub status: SqlServerServerTriggerDefinitionStatus,
     pub definition: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlServerLinkedServerLogin {
+    /// None when the login exists but its name may not be seen.
+    pub local_login: Option<String>,
+    pub uses_self_credential: bool,
+    pub remote_user: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlServerLinkedServerProperties {
+    pub name: String,
+    pub product: Option<String>,
+    pub provider: Option<String>,
+    pub data_source: Option<String>,
+    pub location: Option<String>,
+    pub provider_string: Option<String>,
+    /// False when `provider_string` is empty only because the login may not read it.
+    pub can_view_provider_string: bool,
+    pub catalog: Option<String>,
+    pub collation_compatible: bool,
+    pub data_access: bool,
+    pub rpc: bool,
+    pub rpc_out: bool,
+    pub use_remote_collation: bool,
+    pub collation_name: Option<String>,
+    pub connect_timeout: i32,
+    pub query_timeout: i32,
+    pub promote_rpc_transactions: bool,
+    pub logins: Vec<SqlServerLinkedServerLogin>,
+    /// The mapping for every login that has none of its own.
+    pub default_login: Option<SqlServerLinkedServerLogin>,
+    /// False when mappings, including the default one, may exist but not be visible.
+    pub can_view_all_logins: bool,
+}
+
+fn can_view_all_linked_logins(
+    alter_linked_servers: Option<i32>,
+    alter_logins: Option<i32>,
+    view_security_state: Option<i32>,
+) -> bool {
+    (alter_linked_servers == Some(1) || alter_logins == Some(1)) && view_security_state != Some(0)
+}
+
+/// Splits off the mapping of principal 0, which has no name of its own.
+fn split_linked_logins(
+    rows: impl IntoIterator<Item = (i32, SqlServerLinkedServerLogin)>,
+) -> (Vec<SqlServerLinkedServerLogin>, Option<SqlServerLinkedServerLogin>) {
+    let mut default_login = None;
+    let mut logins = Vec::new();
+    for (principal_id, login) in rows {
+        if principal_id == 0 {
+            default_login = Some(SqlServerLinkedServerLogin { local_login: None, ..login });
+        } else {
+            logins.push(login);
+        }
+    }
+    (logins, default_login)
+}
+
+fn is_permission_error(error: &tiberius::error::Error) -> bool {
+    // 229/230: object or column permission, 297/300: server permission.
+    matches!(error.code(), Some(229 | 230 | 297 | 300))
 }
 
 fn server_object_support(engine_edition: Option<i32>) -> SqlServerServerObjectSupport {
@@ -189,9 +282,102 @@ pub async fn get_server_trigger_definition(
     ))
 }
 
+async fn linked_server_logins(
+    client: &mut SqlServerClient,
+    server_id: i32,
+) -> Result<Vec<(i32, SqlServerLinkedServerLogin)>, tiberius::error::Error> {
+    let rows = client.query(LINKED_SERVER_LOGINS_SQL, &[&server_id]).await?.into_first_result().await?;
+    Ok(rows
+        .iter()
+        .map(|row| {
+            (
+                row.get::<i32, _>(0).unwrap_or_default(),
+                SqlServerLinkedServerLogin {
+                    local_login: row.get::<&str, _>(1).map(str::to_string),
+                    uses_self_credential: row.get::<i32, _>(2) == Some(1),
+                    remote_user: row.get::<&str, _>(3).filter(|name| !name.is_empty()).map(str::to_string),
+                },
+            )
+        })
+        .collect())
+}
+
+/// `None` when the server does not exist or the login may not see it, which the
+/// catalog view does not tell apart.
+pub async fn get_linked_server_properties(
+    client: &mut SqlServerClient,
+    name: &str,
+) -> Result<Option<SqlServerLinkedServerProperties>, String> {
+    let stream = client.query(LINKED_SERVER_PROPERTIES_SQL, &[&name]).await.map_err(|e| e.to_string())?;
+    let Some(row) = stream.into_row().await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let text = |index: usize| row.get::<&str, _>(index).filter(|value| !value.is_empty()).map(str::to_string);
+    let number = |index: usize| row.get::<i32, _>(index);
+    let flag = |index: usize| number(index) == Some(1);
+
+    let mut can_view_all_logins = can_view_all_linked_logins(number(17), number(18), number(19));
+    let rows = match linked_server_logins(client, number(0).unwrap_or_default()).await {
+        Ok(rows) => rows,
+        // The other pages are still worth showing.
+        Err(error) if is_permission_error(&error) => {
+            can_view_all_logins = false;
+            Vec::new()
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let (logins, default_login) = split_linked_logins(rows);
+    Ok(Some(SqlServerLinkedServerProperties {
+        name: text(1).unwrap_or_default(),
+        product: text(2),
+        provider: text(3),
+        data_source: text(4),
+        location: text(5),
+        provider_string: text(6),
+        can_view_provider_string: flag(17),
+        catalog: text(7),
+        collation_name: text(8),
+        connect_timeout: number(9).unwrap_or_default(),
+        query_timeout: number(10).unwrap_or_default(),
+        collation_compatible: flag(11),
+        data_access: flag(12),
+        rpc: flag(13),
+        rpc_out: flag(14),
+        use_remote_collation: flag(15),
+        promote_rpc_transactions: flag(16),
+        logins,
+        default_login,
+        can_view_all_logins,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linked_logins_count_as_complete_only_with_the_permission_to_see_them_all() {
+        // Before SQL Server 2022 the last permission does not exist.
+        assert!(can_view_all_linked_logins(Some(1), Some(0), None));
+        assert!(can_view_all_linked_logins(Some(0), Some(1), Some(1)));
+        assert!(!can_view_all_linked_logins(Some(0), Some(0), None));
+        assert!(!can_view_all_linked_logins(None, None, Some(1)));
+        assert!(!can_view_all_linked_logins(Some(1), Some(1), Some(0)));
+    }
+
+    #[test]
+    fn the_default_mapping_is_separate_and_unreadable_names_are_kept() {
+        let login = |name: Option<&str>, remote: Option<&str>| SqlServerLinkedServerLogin {
+            local_login: name.map(str::to_string),
+            uses_self_credential: remote.is_none(),
+            remote_user: remote.map(str::to_string),
+        };
+        let (logins, default_login) =
+            split_linked_logins([(0, login(None, None)), (7, login(None, Some("r"))), (8, login(Some("app"), None))]);
+        assert_eq!(logins, [login(None, Some("r")), login(Some("app"), None)]);
+        assert!(default_login.unwrap().uses_self_credential);
+        assert_eq!(split_linked_logins([(8, login(Some("app"), None))]).1, None);
+    }
 
     fn row(object_id: i32, name: &str, disabled: bool, event: Option<&str>) -> ServerTriggerRow {
         ServerTriggerRow {

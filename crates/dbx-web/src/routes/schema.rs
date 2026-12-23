@@ -170,16 +170,26 @@ pub async fn list_sqlserver_server_triggers(
 }
 
 #[derive(Deserialize)]
-pub struct ServerTriggerDefinitionQuery {
+pub struct SqlServerServerObjectQuery {
     pub connection_id: String,
     pub name: String,
 }
 
 pub async fn get_sqlserver_server_trigger_definition(
     State(state): State<Arc<WebState>>,
-    Query(q): Query<ServerTriggerDefinitionQuery>,
+    Query(q): Query<SqlServerServerObjectQuery>,
 ) -> Result<Json<dbx_core::db::sqlserver::SqlServerServerTriggerDefinition>, AppError> {
     let result = dbx_core::schema::get_sqlserver_server_trigger_definition_core(&state.app, &q.connection_id, &q.name)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn get_sqlserver_linked_server_properties(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SqlServerServerObjectQuery>,
+) -> Result<Json<Option<dbx_core::db::sqlserver::SqlServerLinkedServerProperties>>, AppError> {
+    let result = dbx_core::schema::get_sqlserver_linked_server_properties_core(&state.app, &q.connection_id, &q.name)
         .await
         .map_err(AppError::from)?;
     Ok(Json(result))

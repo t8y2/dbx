@@ -1,3 +1,4 @@
+import type { SqlServerLinkedServerLogin, SqlServerLinkedServerProperties } from "@/types/sqlServerServerObjects";
 import { sqlServerSecretLiteral, sqlServerStringLiteral, type SqlServerCreateScript } from "./sqlServerCreateScript";
 
 /** How logins without their own mapping connect to the linked server. */
@@ -33,6 +34,8 @@ export interface LinkedServerForm {
   connectTimeout: string | number;
   queryTimeout: string | number;
   promoteRpcTransactions: boolean;
+  /** Only for existing servers of type SQL Server whose network name was changed after they were added. */
+  networkName?: string;
 }
 
 /** The option values are what sp_addlinkedserver sets, so an untouched form scripts none of them. */
@@ -97,6 +100,63 @@ function providerStringSecrets(value: string): string[] {
 /** Passwords the script would contain, for redacting errors and for telling the user they are left out. */
 export function linkedServerSecrets(form: LinkedServerForm): string[] {
   return [...form.mappings.filter((mapping) => !mapping.impersonate).map((mapping) => mapping.remotePassword), ...(form.otherLogins === "specified" ? [form.remotePassword] : []), ...(form.type === "other" ? providerStringSecrets(form.providerString) : [])].filter(Boolean);
+}
+
+// Stands for a password the server never returns, so that scripts show where one belongs.
+const UNREADABLE_PASSWORD = "******";
+
+function otherLoginsOf(login: SqlServerLinkedServerLogin | null | undefined): LinkedServerOtherLogins {
+  if (!login) return "not_made";
+  if (login.uses_self_credential) return "current_login";
+  return login.remote_user ? "specified" : "no_context";
+}
+
+export interface LinkedServerProperties {
+  form: LinkedServerForm;
+  /** What the login may not see. A script would silently leave these out. */
+  unreadable: { providerString: boolean; mappings: boolean; otherLogins: boolean };
+}
+
+/** Fills the form from an existing server. Passwords are placeholders, so its scripts must be masked. */
+export function linkedServerPropertiesForm(properties: SqlServerLinkedServerProperties): LinkedServerProperties {
+  const type = properties.product?.trim().toLowerCase() === "sql server" ? "sql_server" : "other";
+  const defaultUser = properties.default_login?.uses_self_credential ? "" : (properties.default_login?.remote_user ?? "");
+  const dataSource = properties.data_source ?? "";
+  return {
+    form: {
+      name: properties.name,
+      type,
+      provider: properties.provider ?? "",
+      productName: properties.product ?? "",
+      dataSource,
+      providerString: maskProviderString(properties.provider_string ?? ""),
+      location: properties.location ?? "",
+      catalog: properties.catalog ?? "",
+      mappings: properties.logins.map((login) => {
+        const remoteUser = login.uses_self_credential ? "" : (login.remote_user ?? "");
+        return { localLogin: login.local_login ?? "", impersonate: login.uses_self_credential, remoteUser, remotePassword: remoteUser && UNREADABLE_PASSWORD };
+      }),
+      otherLogins: otherLoginsOf(properties.default_login),
+      remoteLogin: defaultUser,
+      remotePassword: defaultUser && UNREADABLE_PASSWORD,
+      collationCompatible: properties.collation_compatible,
+      dataAccess: properties.data_access,
+      rpc: properties.rpc,
+      rpcOut: properties.rpc_out,
+      useRemoteCollation: properties.use_remote_collation,
+      collationName: properties.collation_name ?? "",
+      connectTimeout: properties.connect_timeout,
+      queryTimeout: properties.query_timeout,
+      promoteRpcTransactions: properties.promote_rpc_transactions,
+      networkName: type === "sql_server" && dataSource && dataSource.toLowerCase() !== properties.name.toLowerCase() ? dataSource : undefined,
+    },
+    unreadable: {
+      providerString: type === "other" && !properties.can_view_provider_string,
+      mappings: !properties.can_view_all_logins || properties.logins.some((login) => !login.local_login),
+      // A visible default mapping is conclusive; a missing one only when nothing can be hidden.
+      otherLogins: !properties.default_login && !properties.can_view_all_logins,
+    },
+  };
 }
 
 function execute(procedure: string, args: Array<[name: string, literal: string]>): string {
@@ -179,8 +239,16 @@ export function buildLinkedServerScript(form: LinkedServerForm, mask: boolean): 
     transactional: false,
     statements: [
       add,
+      ...(form.networkName
+        ? [
+            execute("sp_setnetname", [
+              ["server", server],
+              ["netname", sqlServerStringLiteral(form.networkName)],
+            ]),
+          ]
+        : []),
       otherLoginsStatement(form, server, mask),
-      ...form.mappings.map((mapping) => loginMapping(server, mapping.localLogin.trim(), mapping.impersonate ? "self" : { user: mapping.remoteUser.trim(), password: mapping.remotePassword }, mask)),
+      ...form.mappings.map((mapping) => loginMapping(server, mapping.localLogin.trim(), mapping.impersonate ? "self" : mapping.remoteUser.trim() ? { user: mapping.remoteUser.trim(), password: mapping.remotePassword } : null, mask)),
       ...serverOptions(form).map(([name, value]) =>
         execute("sp_serveroption", [
           ["server", server],

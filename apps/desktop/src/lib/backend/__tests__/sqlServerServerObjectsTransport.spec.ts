@@ -11,10 +11,12 @@ it("calls the Tauri commands", async () => {
   await backend.getSqlServerServerObjectSupport("c");
   await backend.listSqlServerServerTriggers("c");
   await backend.getSqlServerServerTriggerDefinition("c", "a&b");
+  await backend.getSqlServerLinkedServerProperties("c", "a&b");
   expect(invoke.mock.calls).toEqual([
     ["get_sqlserver_server_object_support", { connectionId: "c" }],
     ["list_sqlserver_server_triggers", { connectionId: "c" }],
     ["get_sqlserver_server_trigger_definition", { connectionId: "c", name: "a&b" }],
+    ["get_sqlserver_linked_server_properties", { connectionId: "c", name: "a&b" }],
   ]);
 });
 
@@ -25,8 +27,9 @@ it("calls the web routes", async () => {
   await backend.getSqlServerServerObjectSupport("c");
   await backend.listSqlServerServerTriggers("c");
   await backend.getSqlServerServerTriggerDefinition("c", "a&b");
+  await backend.getSqlServerLinkedServerProperties("c", "a&b");
   const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url), "http://localhost"));
-  expect(urls.map((url) => url.pathname)).toEqual(["/api/schema/sqlserver/server-object-support", "/api/schema/sqlserver/server-triggers", "/api/schema/sqlserver/server-trigger-definition"]);
-  expect(urls.map((url) => url.searchParams.get("connection_id"))).toEqual(["c", "c", "c"]);
-  expect(urls[2].searchParams.get("name")).toBe("a&b");
+  expect(urls.map((url) => url.pathname)).toEqual(["/api/schema/sqlserver/server-object-support", "/api/schema/sqlserver/server-triggers", "/api/schema/sqlserver/server-trigger-definition", "/api/schema/sqlserver/linked-server-properties"]);
+  expect(urls.map((url) => url.searchParams.get("connection_id"))).toEqual(["c", "c", "c", "c"]);
+  expect(urls.slice(2).map((url) => url.searchParams.get("name"))).toEqual(["a&b", "a&b"]);
 });

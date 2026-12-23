@@ -195,6 +195,15 @@ pub async fn get_sqlserver_server_trigger_definition(
 }
 
 #[tauri::command]
+pub async fn get_sqlserver_linked_server_properties(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    name: String,
+) -> Result<Option<db::sqlserver::SqlServerLinkedServerProperties>, String> {
+    dbx_core::schema::get_sqlserver_linked_server_properties_core(&state, &connection_id, &name).await
+}
+
+#[tauri::command]
 pub async fn list_sqlserver_linked_server_catalogs(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

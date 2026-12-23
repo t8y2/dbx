@@ -215,6 +215,7 @@ const sidebarEventTriggerDetailsTarget = ref<TreeNode | null>(null);
 const sidebarServerTriggerTarget = ref<TreeNode | null>(null);
 const sidebarServerTriggerOpen = ref(false);
 const sidebarLinkedServerConnectionId = ref("");
+const sidebarLinkedServerName = ref<string>();
 const sidebarLinkedServerOpen = ref(false);
 const sidebarEventTriggerDetailsDialogRef = ref<InstanceType<typeof EventTriggerDetailsDialog> | null>(null);
 const sidebarTreeRuntimeHostRef = ref<SidebarTreeRuntimeHostInstance | null>(null);
@@ -2673,9 +2674,11 @@ function openSidebarServerTrigger(node: TreeNode) {
   sidebarServerTriggerOpen.value = true;
 }
 
-function openSidebarLinkedServerCreate(node: TreeNode) {
+/** With a server name the dialog shows its properties, otherwise it creates one. */
+function openSidebarLinkedServer(node: TreeNode, server?: string) {
   if (!node.connectionId) return;
   sidebarLinkedServerConnectionId.value = node.connectionId;
+  sidebarLinkedServerName.value = server;
   sidebarLinkedServerOpen.value = true;
 }
 
@@ -3550,7 +3553,8 @@ defineExpose({
       @open-extension-details="openSidebarExtensionDetails"
       @open-event-trigger-details="openSidebarEventTriggerDetails"
       @open-server-trigger-details="openSidebarServerTrigger"
-      @create-linked-server="openSidebarLinkedServerCreate"
+      @create-linked-server="openSidebarLinkedServer($event)"
+      @open-linked-server-properties="openSidebarLinkedServer($event, $event.linkedServer)"
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
       <div class="relative flex items-center gap-1">
@@ -3942,7 +3946,7 @@ defineExpose({
     <ExtensionDetailsDialog v-if="sidebarExtensionDetailsTarget" ref="sidebarExtensionDetailsDialogRef" :node="sidebarExtensionDetailsTarget" />
     <EventTriggerDetailsDialog v-if="sidebarEventTriggerDetailsTarget" ref="sidebarEventTriggerDetailsDialogRef" :node="sidebarEventTriggerDetailsTarget" />
     <SqlServerServerTriggerDialog v-if="sidebarServerTriggerTarget" v-model:open="sidebarServerTriggerOpen" :node="sidebarServerTriggerTarget" />
-    <SqlServerLinkedServerDialog v-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" />
+    <SqlServerLinkedServerDialog v-if="sidebarLinkedServerConnectionId" v-model:open="sidebarLinkedServerOpen" :connection-id="sidebarLinkedServerConnectionId" :server="sidebarLinkedServerName" />
     <div v-if="store.treeNodes.length === 0" class="px-3 py-8 text-center text-muted-foreground text-xs">
       {{ t("sidebar.noConnections") }}
     </div>

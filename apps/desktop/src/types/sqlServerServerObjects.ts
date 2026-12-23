@@ -24,3 +24,36 @@ export interface SqlServerServerTriggerDefinition {
   status: "available" | "encrypted" | "permission_denied" | "clr" | "not_found";
   definition?: string | null;
 }
+
+export interface SqlServerLinkedServerLogin {
+  /** Empty when the login exists but its name may not be seen. */
+  local_login?: string | null;
+  uses_self_credential: boolean;
+  remote_user?: string | null;
+}
+
+export interface SqlServerLinkedServerProperties {
+  name: string;
+  product?: string | null;
+  provider?: string | null;
+  data_source?: string | null;
+  location?: string | null;
+  provider_string?: string | null;
+  /** False when `provider_string` is empty only because the login may not read it. */
+  can_view_provider_string: boolean;
+  catalog?: string | null;
+  collation_compatible: boolean;
+  data_access: boolean;
+  rpc: boolean;
+  rpc_out: boolean;
+  use_remote_collation: boolean;
+  collation_name?: string | null;
+  connect_timeout: number;
+  query_timeout: number;
+  promote_rpc_transactions: boolean;
+  logins: SqlServerLinkedServerLogin[];
+  /** The mapping for every login that has none of its own. */
+  default_login?: SqlServerLinkedServerLogin | null;
+  /** False when mappings, including the default one, may exist but not be visible. */
+  can_view_all_logins: boolean;
+}

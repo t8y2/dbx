@@ -1,4 +1,4 @@
-import type { SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
+import type { SqlServerLinkedServerProperties, SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList } from "@/types/sqlServerServerObjects";
 import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import { subscribeWebAppEvent } from "./webAppEvents";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
@@ -1357,6 +1357,10 @@ export async function listSqlServerServerTriggers(connectionId: string): Promise
 
 export async function getSqlServerServerTriggerDefinition(connectionId: string, name: string): Promise<SqlServerServerTriggerDefinition> {
   return get(`/api/schema/sqlserver/server-trigger-definition?${qs({ connection_id: connectionId, name })}`);
+}
+
+export async function getSqlServerLinkedServerProperties(connectionId: string, name: string): Promise<SqlServerLinkedServerProperties | null> {
+  return get(`/api/schema/sqlserver/linked-server-properties?${qs({ connection_id: connectionId, name })}`);
 }
 
 export async function listSqlServerLinkedServers(connectionId: string): Promise<LinkedServerInfo[]> {

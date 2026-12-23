@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildSqlServerCreateBatch, formatSqlServerCreateScript } from "../sqlServerCreateScript";
-import { buildLinkedServerBatch, buildLinkedServerScript, emptyLinkedServerForm, linkedServerFormProblem, linkedServerSecrets, maskProviderString, type LinkedServerForm } from "../sqlServerLinkedServerScript";
+import { buildLinkedServerBatch, buildLinkedServerScript, emptyLinkedServerForm, linkedServerFormProblem, linkedServerPropertiesForm, linkedServerSecrets, maskProviderString, type LinkedServerForm } from "../sqlServerLinkedServerScript";
 
 const form = (values: Partial<LinkedServerForm> = {}): LinkedServerForm => ({ ...emptyLinkedServerForm(), name: "SRV", ...values });
 const mapping = { localLogin: "app", impersonate: false, remoteUser: "ru", remotePassword: "m@p's" };
@@ -127,5 +127,57 @@ describe("linked server form", () => {
     [{ connectTimeout: "" }, null],
   ] as Array<[Partial<LinkedServerForm>, string | null]>)("checks %o", (values, problem) => {
     expect(linkedServerFormProblem(form(values))).toBe(problem);
+  });
+});
+
+describe("properties of an existing server", () => {
+  const existing = {
+    name: "SRV",
+    product: "SQL Server",
+    provider: "SQLNCLI",
+    data_source: "SRV",
+    can_view_provider_string: false,
+    collation_compatible: false,
+    data_access: true,
+    rpc: false,
+    rpc_out: false,
+    use_remote_collation: true,
+    connect_timeout: 0,
+    query_timeout: 0,
+    promote_rpc_transactions: true,
+    logins: [],
+    default_login: { uses_self_credential: true },
+    can_view_all_logins: true,
+  };
+  const statements = (overrides: object) => buildLinkedServerScript(linkedServerPropertiesForm({ ...existing, ...overrides }).form, true).statements;
+
+  it("rebuilds a default SQL Server entry exactly as creating it would", () => {
+    expect(statements({})).toEqual(buildLinkedServerScript({ ...emptyLinkedServerForm(), name: "SRV" }, true).statements);
+    // The provider string cannot exist for this type, so nothing is missing.
+    expect(linkedServerPropertiesForm(existing).unreadable).toEqual({ providerString: false, mappings: false, otherLogins: false });
+  });
+
+  it("keeps a changed network name", () => {
+    expect(statements({ data_source: "db01,1444" })[1]).toBe("EXEC master.dbo.sp_setnetname @server = N'SRV', @netname = N'db01,1444';");
+  });
+
+  it.each([
+    [null, "not_made"],
+    [{ uses_self_credential: true }, "current_login"],
+    [{ uses_self_credential: false }, "no_context"],
+    [{ uses_self_credential: false, remote_user: "u" }, "specified"],
+  ])("reads the default mapping %j as %s", (default_login, expected) => {
+    expect(linkedServerPropertiesForm({ ...existing, default_login }).form.otherLogins).toBe(expected);
+  });
+
+  it("scripts a mapping without a remote user as one without credentials", () => {
+    expect(statements({ logins: [{ local_login: "app", uses_self_credential: false }] })).toContain("EXEC master.dbo.sp_addlinkedsrvlogin @rmtsrvname = N'SRV', @useself = N'False', @locallogin = N'app', @rmtuser = NULL, @rmtpassword = NULL;");
+  });
+
+  it("reports what a login without permission cannot see", () => {
+    const hidden = { ...existing, product: "", can_view_all_logins: false };
+    expect(linkedServerPropertiesForm({ ...hidden, default_login: null }).unreadable).toEqual({ providerString: true, mappings: true, otherLogins: true });
+    expect(linkedServerPropertiesForm(hidden).unreadable.otherLogins).toBe(false);
+    expect(linkedServerPropertiesForm({ ...existing, logins: [{ local_login: null, uses_self_credential: true }] }).unreadable.mappings).toBe(true);
   });
 });

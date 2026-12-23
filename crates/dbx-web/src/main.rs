@@ -864,6 +864,10 @@ async fn serve() -> Result<(), String> {
             "/schema/sqlserver/server-trigger-definition",
             get(routes::schema::get_sqlserver_server_trigger_definition),
         )
+        .route(
+            "/schema/sqlserver/linked-server-properties",
+            get(routes::schema::get_sqlserver_linked_server_properties),
+        )
         .route("/schema/sqlserver/linked-servers", get(routes::schema::list_sqlserver_linked_servers))
         .route("/schema/sqlserver/linked-server-catalogs", get(routes::schema::list_sqlserver_linked_server_catalogs))
         .route("/schema/sqlserver/linked-server-schemas", get(routes::schema::list_sqlserver_linked_server_schemas))

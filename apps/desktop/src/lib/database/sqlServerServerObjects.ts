@@ -22,6 +22,11 @@ export function canCreateSqlServerLinkedServer(node: Pick<TreeNode, "type">, con
   return (node.type === "linked-server-root" || node.type === "sqlserver-server-objects") && config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config);
 }
 
+/** Reading the properties needs the native driver, like creating a server. */
+export function canViewSqlServerLinkedServerProperties(node: Pick<TreeNode, "type">, config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
+  return node.type === "linked-server" && config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config);
+}
+
 /** The legacy driver and simple mode keep linked servers directly below the connection. */
 export function usesSqlServerServerObjectsFolder(config: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined, sidebarObjectDisplay: string): boolean {
   return config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && sidebarObjectDisplay !== "simple";

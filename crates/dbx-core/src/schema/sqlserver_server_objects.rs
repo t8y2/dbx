@@ -3,7 +3,8 @@
 use super::lock_sqlserver_metadata_client;
 use crate::connection::{AppState, PoolKind};
 use crate::db::sqlserver::{
-    self, SqlServerClient, SqlServerServerObjectSupport, SqlServerServerTriggerDefinition, SqlServerServerTriggerList,
+    self, SqlServerClient, SqlServerLinkedServerProperties, SqlServerServerObjectSupport,
+    SqlServerServerTriggerDefinition, SqlServerServerTriggerList,
 };
 use crate::models::connection::DatabaseType;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ async fn require_native_client(
 ) -> Result<Arc<tokio::sync::Mutex<SqlServerClient>>, String> {
     native_client(state, connection_id)
         .await?
-        .ok_or_else(|| "Server triggers require the native SQL Server driver".to_string())
+        .ok_or_else(|| "Server objects require the native SQL Server driver".to_string())
 }
 
 pub async fn get_sqlserver_server_object_support_core(
@@ -62,4 +63,15 @@ pub async fn get_sqlserver_server_trigger_definition_core(
     let client = require_native_client(state, connection_id).await?;
     let mut client = lock_sqlserver_metadata_client(&client).await?;
     sqlserver::get_server_trigger_definition(&mut client, name).await
+}
+
+pub async fn get_sqlserver_linked_server_properties_core(
+    state: &AppState,
+    connection_id: &str,
+    name: &str,
+) -> Result<Option<SqlServerLinkedServerProperties>, String> {
+    let _metadata_permit = state.acquire_metadata_permit(connection_id, None, DatabaseType::SqlServer, None).await?;
+    let client = require_native_client(state, connection_id).await?;
+    let mut client = lock_sqlserver_metadata_client(&client).await?;
+    sqlserver::get_linked_server_properties(&mut client, name).await
 }

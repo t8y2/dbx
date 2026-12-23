@@ -695,7 +695,7 @@ const { resolveSqlHoverTooltip } = useQueryEditorHover({
   semanticCompletionEnabled: SEMANTIC_SQL_COMPLETION_ENABLED,
   maxCompletionTables: MAX_COMPLETION_TABLES,
 });
-const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
+const pointerInteractions = useQueryEditorPointer({ props, getInputHandler: () => codeMirrorRuntime.editorViewModule?.EditorView.inputHandler, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
 const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag, endNativeSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
 const { hasDroppedTableReference, insertDroppedTableReference, queryEditorDropCaret, queryEditorDropCaretStyle, showQueryEditorDropCaretAt, hideQueryEditorDropCaret, registerTableReferenceDropListener, unregisterTableReferenceDropListener } = tableDrop;
@@ -714,7 +714,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   endNativeSelectionDrag,
   emit,
 });
-const { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown } = objectNavigation;
+const { clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown } = objectNavigation;
 
 const zoomCommitScheduler = createEditorZoomCommitScheduler((fontSize) => {
   if (settingsStore.editorSettings.fontSize === fontSize) return;
@@ -3653,6 +3653,10 @@ defineExpose({
           :style="{ [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: settingsStore.editorSettings.sqlLineHeight }"
           @contextmenu="
             (e: MouseEvent) => {
+              if (isObjectNavigationContextMenu(e)) {
+                e.preventDefault();
+                return;
+              }
               if (view) {
                 syncContextMenuStateAtEvent(view, e);
                 dismissHoverTooltip();

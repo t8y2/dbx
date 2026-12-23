@@ -80,6 +80,9 @@ import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
 import ColumnInfoPanel from "@/components/editor/ColumnInfoPanel.vue";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 const PlDebugPanel = defineAsyncComponent(() => import("@/components/debug/PlDebugPanel.vue"));
+import MysqlCollationActions from "@/components/common/MysqlCollationActions.vue";
+import { isMysqlCollationError } from "@/lib/sql/queryError";
+import { connectionParameterCatalog } from "@/lib/connection/connectionParameterCatalog";
 import QueryErrorActions from "@/components/common/QueryErrorActions.vue";
 import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
 import QueryResultToolbarActions from "@/components/layout/QueryResultToolbarActions.vue";
@@ -327,6 +330,7 @@ const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [bu
 
 const { t } = useI18n();
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
+const resultDockedRight = computed(() => props.resultFullscreen === false && settingsStore.editorSettings.queryResultsOnRight);
 const queryStore = useQueryStore();
 const connectionStore = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
@@ -767,6 +771,30 @@ function resultRunConnectionId(runId?: string) {
   const run = props.activeTab.resultRuns?.find((item) => item.id === runId);
   return run?.multiDbExecution?.kind === "multi-db" ? run.multiDbExecution.target.connectionId : (run?.connectionId ?? props.activeTab.connectionId);
 }
+
+const collationTarget = computed(() => {
+  const tab = props.activeTab;
+  if (!activeQueryError.value || !isMysqlCollationError(activeQueryError.value, tab.result?.error)) return undefined;
+  const connectionId = resultRunConnectionId(tab.activeResultRunId);
+  const connection = connectionStore.getConfig(connectionId);
+  if (connection?.db_type !== "mysql" || effectiveDatabaseTypeForConnection(connection) !== "mysql") return undefined;
+  // A retained result or a multi-database worker may belong to a different session.
+  const sameTab = !activeResultExecutionTarget.value && connectionId === tab.connectionId;
+  return {
+    connectionId,
+    database: sameTab ? activeResultDatabase.value : (activeResultExecutionTarget.value?.database ?? connection.database ?? ""),
+    clientSessionId: sameTab ? tab.id : undefined,
+    txnSessionId: sameTab && tab.autoCommit === false ? tab.txnSessionId : undefined,
+  };
+});
+
+const collationHint = computed(() => (collationTarget.value ? { title: t("editor.mysqlCollationConflict"), message: t("editor.mysqlCollationHint") } : undefined));
+
+const collationCanEditParameters = computed(() => {
+  const target = collationTarget.value;
+  const connection = target && connectionStore.getConfig(target.connectionId);
+  return !!connection && connectionParameterCatalog(connection).some((definition) => definition.name.toLowerCase() === "charset");
+});
 
 function resultRunColor(runId?: string) {
   return connectionStore.getConfig(resultRunConnectionId(runId))?.color || "";
@@ -2511,6 +2539,7 @@ function locateExecutionSummaryError(item: ExecutionSummaryItem) {
 defineExpose({
   copyActiveResult,
   focusSqlEditor,
+  focusDataGrid: () => props.activeTab.mode === "data" && (dataGridRef.value?.focusGrid() ?? false),
   focusResultGrid,
   cancelResultGridFocus,
   focusSearch,
@@ -2778,7 +2807,7 @@ defineExpose({
               Gating it on hasQueryOutput alone left users with an always-open, empty
               shared pane and no way to collapse it (#8233).
             -->
-            <div v-if="hasQueryOutput || resultOnly" ref="resultToolbarRef" class="flex h-10 min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b bg-muted/20 px-2">
+            <div v-if="hasQueryOutput || resultOnly" ref="resultToolbarRef" class="flex h-10 min-w-0 shrink-0 items-center gap-1 border-b bg-muted/20 px-2" :class="resultDockedRight ? 'overflow-x-auto overflow-y-hidden [scrollbar-width:thin]' : 'overflow-hidden'">
               <Button
                 v-if="activeTab.mode === 'query' && activeTab.result"
                 variant="ghost"
@@ -3246,7 +3275,7 @@ defineExpose({
                 </LightTooltip>
                 <LightTooltip :text="t('editor.hideResultsPane')" side="bottom" :delay="0" :close-delay="0" nowrap>
                   <Button variant="ghost" size="icon" class="h-6 w-7 shrink-0 text-muted-foreground hover:text-foreground" :title="t('editor.hideResultsPane')" :aria-label="t('editor.hideResultsPane')" @click="handleHideResultsPane">
-                    <ChevronDown class="h-3.5 w-3.5" />
+                    <ChevronDown class="h-3.5 w-3.5" :class="{ '-rotate-90': resultDockedRight }" />
                   </Button>
                 </LightTooltip>
               </div>
@@ -3508,6 +3537,7 @@ defineExpose({
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
                 @update:result-transpose-enabled="(resultTransposeEnabled) => queryStore.updateTabUiState(activeTab.id, { resultTransposeEnabled })"
                 :database-type="activeEffectiveDatabaseType"
+                :error-hint="collationHint"
                 :connection-id="activeResultConnectionId"
                 :database="activeResultDatabase"
                 :schema="activeResultSchema"
@@ -3640,6 +3670,7 @@ defineExpose({
                   </QueryResultToolbarActions>
                 </template>
                 <template v-if="activeTab.result && isQueryExecutionErrorResult(activeTab.result)" #error-actions="{ errorMessage }">
+                  <MysqlCollationActions v-if="collationTarget" :target="collationTarget" :can-edit-parameters="collationCanEditParameters" @edit-parameters="(id) => emit('openConnectionSettings', id, 'parameters')" />
                   <QueryErrorActions
                     :error-message="String(errorMessage)"
                     :backend-error="activeTab.result.error"
@@ -4077,6 +4108,7 @@ defineExpose({
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"
+          :error-hint="collationHint"
           :connection-id="activeTab.connectionId"
           :database="activeTab.database"
           :execution-database="activeDataTabExecutionDatabase"
@@ -4109,6 +4141,7 @@ defineExpose({
           @change-query-timeout="(connectionId: string) => emit('openConnectionSettings', connectionId, 'advanced')"
         >
           <template v-if="activeTab.result && isQueryExecutionErrorResult(activeTab.result)" #error-actions="{ errorMessage }">
+            <MysqlCollationActions v-if="collationTarget" :target="collationTarget" :can-edit-parameters="collationCanEditParameters" @edit-parameters="(id) => emit('openConnectionSettings', id, 'parameters')" />
             <QueryErrorActions
               :error-message="String(errorMessage)"
               :backend-error="activeTab.result.error"

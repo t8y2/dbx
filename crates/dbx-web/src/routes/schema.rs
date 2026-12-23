@@ -237,6 +237,15 @@ pub async fn list_schemas(
     Ok(Json(result))
 }
 
+pub async fn list_schema_infos(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<Vec<dbx_core::db::SchemaInfo>>, AppError> {
+    let database = q.database.as_deref().unwrap_or("");
+    let result = dbx_core::schema::list_schema_infos_core(&state.app, &q.connection_id, database).await?;
+    Ok(Json(result))
+}
+
 pub async fn list_tables(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
@@ -627,6 +636,13 @@ pub async fn get_plugin_table_metadata(
     let result =
         dbx_core::schema::plugin_metadata::get_table_metadata(&state.app, request).await.map_err(AppError::from)?;
     Ok(Json(result))
+}
+
+pub async fn get_table_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<dbx_core::schema::metadata_batch::Request>,
+) -> Result<Json<Vec<dbx_core::schema::metadata_batch::Metadata>>, AppError> {
+    dbx_core::schema::metadata_batch::load(&state.app, request).await.map(Json).map_err(AppError::from)
 }
 
 pub async fn list_columns(

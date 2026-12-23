@@ -66,10 +66,11 @@ const columnLayoutOptions = computed(() => props.grid?.filteredColumnLayoutOptio
 const hasColumnSearch = computed(() => columnSearch.value.trim().length > 0);
 const matchedColumnIndexes = computed(() => columnLayoutOptions.value.map((option) => option.index));
 const matchedVisibleIndexes = computed(() => columnLayoutOptions.value.filter((option) => option.visible).map((option) => option.index));
-const canSetColumnWidths = computed(() => matchedVisibleIndexes.value.length > 0 && isDataGridExplicitColumnWidth(Number(explicitColumnWidth.value)));
+const selectedColumnIndexes = computed(() => props.grid?.selectedActualColumnIndexes ?? []);
+const validColumnWidth = computed(() => isDataGridExplicitColumnWidth(Number(explicitColumnWidth.value)));
 
-function applyColumnWidths() {
-  if (canSetColumnWidths.value) props.grid?.setColumnWidths?.(matchedVisibleIndexes.value, Number(explicitColumnWidth.value));
+function applyColumnWidths(indexes: readonly number[]) {
+  if (indexes.length && validColumnWidth.value) props.grid?.setColumnWidths?.(indexes, Number(explicitColumnWidth.value));
 }
 const matchedVisibleCount = computed(() => columnLayoutOptions.value.filter((option) => option.visible).length);
 const allMatchedColumnsVisible = computed(() => columnLayoutOptions.value.length > 0 && matchedVisibleCount.value === columnLayoutOptions.value.length);
@@ -435,10 +436,13 @@ onBeforeUnmount(resetColumnDragState);
             </Button>
           </div>
         </div>
-        <form v-if="grid?.setColumnWidths" class="flex items-center justify-end gap-1.5" @submit.prevent="applyColumnWidths">
+        <form v-if="grid?.setColumnWidths" class="flex flex-wrap items-center justify-end gap-1.5" @submit.prevent="applyColumnWidths(matchedVisibleIndexes)">
           <input v-model="explicitColumnWidth" type="number" :min="DATA_GRID_COL_MIN_WIDTH" :max="DATA_GRID_COL_AUTO_FIT_MAX_WIDTH" step="1" placeholder="px" :aria-label="t('grid.columnWidth') + ' (px)'" class="h-7 w-20 rounded border bg-background px-2 text-xs" data-column-explicit-width />
-          <Button type="submit" variant="outline" size="sm" class="min-h-7 whitespace-normal px-2 text-xs" :disabled="!canSetColumnWidths">
+          <Button type="submit" variant="outline" size="sm" class="min-h-7 whitespace-normal px-2 text-xs" :disabled="!validColumnWidth || !matchedVisibleIndexes.length">
             {{ t("grid.applyWidthToMatchingColumns") }}
+          </Button>
+          <Button v-if="selectedColumnIndexes.length" type="button" variant="outline" size="sm" class="min-h-7 whitespace-normal px-2 text-xs" :disabled="!validColumnWidth" @click="applyColumnWidths(selectedColumnIndexes)">
+            {{ t("grid.applyWidthToSelectedColumns") }}
           </Button>
         </form>
       </div>

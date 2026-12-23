@@ -672,6 +672,18 @@ func TestDisconnectResetsConstraintCapabilityCache(t *testing.T) {
 	}
 }
 
+func TestDisconnectResetsRoutineCapabilityCache(t *testing.T) {
+	server := newServer()
+	server.routineKindUnsupported = true
+	server.routinePackageUnsupported = true
+	if err := server.disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if server.routineKindUnsupported || server.routinePackageUnsupported {
+		t.Fatal("disconnect must reset the cached routine capabilities")
+	}
+}
+
 var (
 	registerVastbaseSchemaRetryDriver sync.Once
 	registerVastbasePingRetryDriver   sync.Once

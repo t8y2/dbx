@@ -1331,6 +1331,11 @@ pub enum QueryExecutionMode {
     Standard,
     Simple,
     PostgresReadOnlyTransaction,
+    /// Internal to streaming export. Ordinary REST queries remain single requests.
+    #[serde(skip)]
+    ElasticsearchRestExport {
+        offset: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2610,15 +2615,25 @@ async fn do_execute_typed(
             let client = client.clone();
             let sql = sql.to_string();
             let max_rows = options.max_rows;
-            let result = wait_for_query_opt(
-                cancel_token,
-                query_timeout,
-                db::elasticsearch_driver::execute_rest_query_with_cursor(
-                    &client,
-                    &sql,
-                    options.result_session_id.as_deref(),
-                ),
-            )
+            let result = wait_for_query_opt(cancel_token, query_timeout, async {
+                if let QueryExecutionMode::ElasticsearchRestExport { offset } = options.execution_mode {
+                    db::elasticsearch_driver::export_rest_search_page(
+                        &client,
+                        &sql,
+                        options.page_size.unwrap_or(1000),
+                        offset,
+                        options.result_session_id.as_deref(),
+                    )
+                    .await
+                } else {
+                    db::elasticsearch_driver::execute_rest_query_with_cursor(
+                        &client,
+                        &sql,
+                        options.result_session_id.as_deref(),
+                    )
+                    .await
+                }
+            })
             .await
             .map(|result| truncate_result_with_max_rows(result, max_rows));
             if matches!(result.as_ref(), Err(err) if should_discard_pool_after_error(pool_db_type, err)) {

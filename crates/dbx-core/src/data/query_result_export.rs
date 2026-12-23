@@ -26,8 +26,8 @@ use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
     execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
-    query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionOptions,
-    StreamProgressClock, QUERY_CANCELED,
+    query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionMode,
+    QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
 };
 use crate::query_result_sql::{
     build_query_pagination_execution_plan, has_top_level_top, top_level_rownum_row_count, top_level_top_row_count,
@@ -1252,6 +1252,9 @@ async fn export_query_result_core_inner(
         None => None,
     };
     let use_agent_cursor = export_can_use_agent_cursor(request, txn_supports_agent_cursor);
+    let rest_search = txn_session_id.is_none()
+        && request.database_type == DatabaseType::Elasticsearch
+        && crate::db::elasticsearch_driver::supports_rest_search_export(&request.sql);
 
     if txn_session_id.is_none() {
         if (request.database_type != DatabaseType::Mysql || source_client_session_id.is_none())
@@ -1356,7 +1359,7 @@ async fn export_query_result_core_inner(
     if let Some(error) = streaming_pagination_preflight_error(
         request,
         page_size,
-        keyset_plan.is_some() || duckdb_snapshot.is_some(),
+        keyset_plan.is_some() || duckdb_snapshot.is_some() || rest_search,
         single_execution_bound.is_some(),
         use_agent_cursor,
     ) {
@@ -1395,6 +1398,8 @@ async fn export_query_result_core_inner(
 
         let (sql_to_execute, plan_limit, use_agent_result_session, single_execution) = if duckdb_snapshot.is_some() {
             (String::new(), this_page, false, false)
+        } else if rest_search {
+            (request.sql.clone(), this_page, true, false)
         } else if let Some(plan) = keyset_plan.as_ref() {
             (build_keyset_export_sql(plan, request, this_page), this_page, false, false)
         } else if let Some(bound) = single_execution_bound {
@@ -1425,6 +1430,11 @@ async fn export_query_result_core_inner(
 
         let options = if use_agent_result_session {
             QueryExecutionOptions {
+                execution_mode: if rest_search {
+                    QueryExecutionMode::ElasticsearchRestExport { offset }
+                } else {
+                    QueryExecutionMode::Standard
+                },
                 page_size: Some(plan_limit),
                 fetch_size: Some(plan_limit),
                 result_session_id: session_id.clone(),
@@ -1503,6 +1513,10 @@ async fn export_query_result_core_inner(
             }
         };
 
+        // Retain rotated cursors even if cancellation or a writer error stops this page.
+        if result.session_id.is_some() {
+            *session_id = result.session_id.clone();
+        }
         if cancel_token.as_ref().is_some_and(|token| token.is_cancelled())
             || is_export_cancelled(&request.export_id).await
         {
@@ -1616,9 +1630,6 @@ async fn export_query_result_core_inner(
         rows_exported += row_count as u64;
         on_progress(progress(request, rows_exported, ExportStatus::Running, None));
 
-        if result.session_id.is_some() {
-            *session_id = result.session_id.clone();
-        }
         if use_agent_result_session && result.has_more && session_id.is_none() {
             return Err(AGENT_SESSION_MISSING_ERROR.to_string());
         }
@@ -3209,6 +3220,84 @@ mod tests {
         writer.finish().expect("finish SQL writer");
 
         std::fs::read_to_string(destination).expect("read SQL output")
+    }
+
+    #[tokio::test]
+    async fn elasticsearch_rest_export_streams_past_the_result_window() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut line = String::new();
+                reader.read_line(&mut line).await.unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    assert_ne!(reader.read_line(&mut header).await.unwrap(), 0);
+                    if header == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).await.unwrap();
+                let body = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
+                let response = if line.starts_with("GET /") {
+                    serde_json::json!({"version":{"number":"8.0.0"}})
+                } else if line.starts_with("POST /products/_pit?") {
+                    serde_json::json!({"id":"initial"})
+                } else if line.starts_with("POST /_search ") {
+                    assert_eq!(body["query"]["term"]["active"], true);
+                    assert_eq!(body["_source"][0], "seq");
+                    assert_eq!(body["sort"][0], "seq");
+                    let start = body["search_after"][0].as_u64().map_or(0, |n| n + 1);
+                    assert!(start <= 10000);
+                    let end = (start + body["size"].as_u64().unwrap()).min(10001);
+                    let hits = (start..end).map(|n| serde_json::json!({
+                        "_source":{"seq":n}, "_id":n.to_string(), "sort":[n,n]
+                    })).collect::<Vec<_>>();
+                    serde_json::json!({"pit_id":format!("pit-{end}"),"hits":{"total":{"value":10001,"relation":"eq"},"hits":hits}})
+                } else {
+                    assert!(line.starts_with("DELETE /_pit "), "{line}");
+                    assert_eq!(body["id"], "pit-10001");
+                    serde_json::json!({"succeeded":true})
+                }.to_string();
+                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response);
+                reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+                if line.starts_with("DELETE") {
+                    break;
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let mut req = request("csv", None, None);
+        req.database_type = DatabaseType::Elasticsearch;
+        req.sql =
+            "GET /products/_search\n{\"query\":{\"term\":{\"active\":true}},\"sort\":[\"seq\"],\"_source\":[\"seq\"]}"
+                .into();
+        req.query_base_sql = req.sql.clone();
+        req.file_path = dir.path().join("hits.csv").to_string_lossy().into_owned();
+        let config = serde_json::from_value(serde_json::json!({
+            "id":req.connection_id, "name":"test", "db_type":"elasticsearch",
+            "host":"127.0.0.1", "port":addr.port(), "username":"", "password":""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(req.connection_id.clone(), config);
+        export_query_result_core(&state, &req, None, |_| {}).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
+        let csv = std::fs::read_to_string(req.file_path).unwrap();
+        assert_eq!(csv.lines().count(), 10002);
+        for (n, line) in csv.lines().skip(1).enumerate() {
+            assert_eq!(line, format!("\"{n}\",\"{n}\""));
+        }
     }
 
     #[test]

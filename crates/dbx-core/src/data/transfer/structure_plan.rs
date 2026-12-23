@@ -94,6 +94,11 @@ pub(super) async fn build_structure_preview(
 
     let pg_compat_transfer = is_postgres_compat_transfer(source_db_type, target_db_type);
     let index_if_not_exists = pg_compat_transfer && target_supports_if_not_exists_ddl(state, target_pool_key).await;
+    let pg_capabilities = if pg_compat_transfer {
+        postgres_transfer_catalog_capabilities(state, source_pool_key).await?
+    } else {
+        PostgresTransferCatalogCapabilities::default()
+    };
     // Two execution paths create the target schema before any table does: the inline ensure in
     // `create_transfer_target_table` (PostgreSQL-dialect target from another family) and
     // `transfer_postgres_schema_dependencies` (PostgreSQL→PostgreSQL). Plan the same statement
@@ -175,6 +180,7 @@ pub(super) async fn build_structure_preview(
             &known_foreign_keys,
             pg_compat_transfer,
             index_if_not_exists,
+            &pg_capabilities,
         )
         .await?;
         deferred_fk_alters.extend(planned.deferred_fk_alters);
@@ -395,6 +401,7 @@ async fn plan_table_structure(
     known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
     pg_compat_transfer: bool,
     index_if_not_exists: bool,
+    capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<PlannedTableStructure, String> {
     let preserves_target_table_name = target_table == table && request.preserves_column_names();
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
@@ -410,6 +417,7 @@ async fn plan_table_structure(
         pg_compat_transfer,
         preserves_target_table_name,
         false,
+        capabilities,
     )
     .await?;
     // Shared with `create_transfer_target_table`: the same helper renders the DDL that runs.
@@ -809,7 +817,7 @@ mod tests {
             is_called: None,
         };
         let create_sequence_sql =
-            generate_postgres_transfer_sequence_create_ddl(&sequence_definition, "reporting", false);
+            generate_postgres_transfer_sequence_create_ddl(&sequence_definition, "reporting", false, true);
         let bind_sequence_sql = postgres_owned_sequence_bind_sql(&request, &sequence);
         let create_sequence_operation =
             sequence_operation(TransferStructureOperationKind::CreateSequence, &sequence, "orders");

@@ -479,10 +479,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab?.result) return;
 
-    const columnType = (tab.result.column_types?.[columnIndex]?.trim() || undefined) ?? (tab.tableMeta?.columns?.find((c) => c.name.toLowerCase() === column.toLowerCase())?.data_type?.trim() || undefined) ?? (tab.resultColumnTypeLabels?.[columnIndex]?.trim() || undefined);
     const wasSorted = !!tab.result.local_sort;
     const paginationFailure = resultPaginationFailures.get(tab.result);
-    assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction, columnType));
+    assignDisplayedResult(tab, sortResultRows(toRaw(tab.result), tab, column, columnIndex, direction));
     if (paginationFailure) resultPaginationFailures.set(tab.result, paginationFailure);
     clearLegacySortBaseline(tab);
     // Reordering rows invalidates source-index view snapshots.

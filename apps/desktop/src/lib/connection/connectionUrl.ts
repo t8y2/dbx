@@ -4,6 +4,7 @@ import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { parseJdbcProperties } from "@/lib/connection/jdbcProperties";
 import { serializeGaussdbHosts } from "@/lib/connection/gaussdbHosts";
+import { mysqlTlsServerName } from "@/lib/connection/mysqlTlsCapabilities";
 
 export interface ParsedConnectionUrl {
   name?: string;
@@ -422,6 +423,7 @@ function urlParamsRequireTls(dbType: DatabaseType, params: string): boolean {
   }
 
   if (dbType === "mysql") {
+    if (mysqlTlsServerName(params)) return true;
     const requireSsl = queryParamLastValue(params, "require_ssl")?.toLowerCase();
     if (requireSsl === "true" || requireSsl === "1" || requireSsl === "yes") return true;
     const sslMode = (queryParamLastValue(params, "ssl-mode") || queryParamLastValue(params, "sslmode") || "").toLowerCase().replace("-", "_");

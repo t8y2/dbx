@@ -481,6 +481,9 @@ pub struct TransactionSession {
     /// How long the session may go without a statement before it is rolled back.
     /// Fixed at BEGIN from the connection's `manual_transaction_timeout_secs`.
     pub idle_timeout: std::time::Duration,
+    /// Only live callers own the guard. Delayed timer ticks must not expire a
+    /// snapshot while an export is still using it.
+    pub keep_alive: std::sync::Weak<crate::query::ManualTransactionKeepAlive>,
     pub busy: bool,
     pub snapshot_rotation_safe: bool,
     pub connection_id: String,
@@ -489,6 +492,10 @@ pub struct TransactionSession {
 }
 
 impl TransactionSession {
+    pub(crate) fn idle_expired(&self) -> bool {
+        self.keep_alive.strong_count() == 0 && self.last_activity.elapsed() >= self.idle_timeout
+    }
+
     pub fn can_rotate_read_only_snapshot(&self, conn: &TxnConnection) -> bool {
         self.snapshot_rotation_safe && matches!(conn, TxnConnection::Mysql(Some(_)) | TxnConnection::Postgres(_))
     }

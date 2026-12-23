@@ -172,20 +172,26 @@ export function formatMeilisearchTaskDuration(value: string | null | undefined, 
   if (!match) return value;
   const totalSeconds = Number(match[1] || 0) * 86_400 + Number(match[2] || 0) * 3_600 + Number(match[3] || 0) * 60 + Number(match[4] || 0);
   if (!Number.isFinite(totalSeconds)) return value;
-  if (totalSeconds < 1) return formatDurationUnit(Math.round(totalSeconds * 1_000), "millisecond", locale);
-  if (totalSeconds < 60) return formatDurationUnit(totalSeconds, "second", locale, 2);
-  if (totalSeconds < 3_600) {
-    const minutes = Math.floor(totalSeconds / 60);
-    const seconds = Math.round(totalSeconds % 60);
+  // Round to the smallest unit each format shows before splitting into larger units, so a value
+  // just under a boundary carries over ("2 min", not "1 min 60 sec").
+  const milliseconds = Math.round(totalSeconds * 1_000);
+  if (milliseconds < 1_000) return formatDurationUnit(milliseconds, "millisecond", locale);
+  if (Math.round(totalSeconds * 100) < 6_000) return formatDurationUnit(totalSeconds, "second", locale, 2);
+  const wholeSeconds = Math.round(totalSeconds);
+  if (wholeSeconds < 3_600) {
+    const minutes = Math.floor(wholeSeconds / 60);
+    const seconds = wholeSeconds % 60;
     return seconds ? `${formatDurationUnit(minutes, "minute", locale)} ${formatDurationUnit(seconds, "second", locale)}` : formatDurationUnit(minutes, "minute", locale);
   }
-  if (totalSeconds < 86_400) {
-    const hours = Math.floor(totalSeconds / 3_600);
-    const minutes = Math.round((totalSeconds % 3_600) / 60);
+  const wholeMinutes = Math.round(totalSeconds / 60);
+  if (wholeMinutes < 1_440) {
+    const hours = Math.floor(wholeMinutes / 60);
+    const minutes = wholeMinutes % 60;
     return minutes ? `${formatDurationUnit(hours, "hour", locale)} ${formatDurationUnit(minutes, "minute", locale)}` : formatDurationUnit(hours, "hour", locale);
   }
-  const days = Math.floor(totalSeconds / 86_400);
-  const hours = Math.round((totalSeconds % 86_400) / 3_600);
+  const wholeHours = Math.round(totalSeconds / 3_600);
+  const days = Math.floor(wholeHours / 24);
+  const hours = wholeHours % 24;
   return hours ? `${formatDurationUnit(days, "day", locale)} ${formatDurationUnit(hours, "hour", locale)}` : formatDurationUnit(days, "day", locale);
 }
 

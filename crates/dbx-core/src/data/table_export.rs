@@ -391,6 +391,13 @@ struct TableExportSqlContext<'a> {
     schema: Option<&'a str>,
 }
 
+fn table_export_schema(database_type: DatabaseType, request: &TableExportRequest) -> Option<&str> {
+    if database_type == DatabaseType::Tdengine {
+        return crate::sql_dialect::tdengine_table_database(Some(&request.database), request.schema.as_deref());
+    }
+    request.schema.as_deref()
+}
+
 fn table_export_sql_context<'a>(database_type: DatabaseType, schema: Option<&'a str>) -> TableExportSqlContext<'a> {
     // GBase8s selects from the active database and rejects the owner-qualified
     // names produced for other connection types.
@@ -1205,11 +1212,11 @@ fn write_sql_export_statements(
 /// SQL 导出 INSERT 目标的 schema 参数：`omitDatabaseQualifier`（前端已按「生成 SQL 时
 /// 包含数据库名」设置与引擎规则解析）为 true 时省略库/模式限定，其余情况保持原行为
 /// （issue #10771）。读取/游标 SQL 仍使用完整限定名。
-fn export_insert_target_schema(request: &TableExportRequest) -> Option<String> {
+fn export_insert_target_schema(request: &TableExportRequest, database_type: DatabaseType) -> Option<String> {
     if request.omit_database_qualifier == Some(true) {
         None
     } else {
-        request.schema.clone()
+        table_export_schema(database_type, request).map(str::to_owned)
     }
 }
 
@@ -1534,7 +1541,7 @@ async fn try_export_native_table_stream(
                         projection.project_insert_options(BuildExportInsertStatementsOptions {
                             database_type: Some(*db_type),
                             identifier_quote: request.identifier_quote.clone(),
-                            schema: export_insert_target_schema(request),
+                            schema: export_insert_target_schema(request, *db_type),
                             table_name: Some(request.table_name.clone()),
                             qualified_table_name: None,
                             columns: col_names.to_vec(),
@@ -1804,9 +1811,9 @@ async fn export_table_data_core_inner(
         let config = configs
             .get(&request.connection_id)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
-        config.db_type
+        super::table_read_dialect(config)
     };
-    let sql_context = table_export_sql_context(db_type, request.schema.as_deref());
+    let sql_context = table_export_sql_context(db_type, table_export_schema(db_type, request));
 
     // 2. Get pool
     let client_session_id = table_export_client_session_id(&request.export_id);
@@ -2596,7 +2603,7 @@ async fn export_table_data_core_inner(
                     projection.project_insert_options(BuildExportInsertStatementsOptions {
                         database_type: Some(db_type),
                         identifier_quote: request.identifier_quote.clone(),
-                        schema: export_insert_target_schema(request),
+                        schema: export_insert_target_schema(request, db_type),
                         table_name: Some(request.table_name.clone()),
                         qualified_table_name: None,
                         columns: col_names.clone(),
@@ -2865,6 +2872,49 @@ mod tests {
 
         assert_eq!(sql_parts, vec![format!("{statement}\n"), statement]);
         assert!(sql_parts.iter().all(|part| part.len() <= 1024 * 1024));
+    }
+
+    #[test]
+    fn tdengine_jdbc_table_export_qualifies_reads_counts_and_inserts_without_schema() {
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id":"conn", "name":"export", "db_type":"jdbc", "host":"localhost", "port":6041,
+            "username":"", "password":"", "database":"", "jdbc_driver_class":"com.taosdata.jdbc.ws.WebSocketDriver"
+        }))
+        .unwrap();
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId":"export", "connectionId":"conn", "database":"metrics", "tableName":"meters",
+            "filePath":"meters.sql", "format":"sql"
+        }))
+        .unwrap();
+        let dialect = crate::data::table_read_dialect(&config);
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        let context = table_export_sql_context(dialect, table_export_schema(dialect, &request));
+        let columns = vec!["ts".to_string()];
+        for sql in [
+            table_cursor_sql(&request, &context, &columns, &[], &columns),
+            table_page_sql(&request, &context, &columns, &[], &columns, false, &[], 100, 100),
+            table_page_sql(&request, &context, &columns, &[], &columns, true, &[json!(1)], 0, 100),
+            count_sql_with_where_and_identifier_quote("meters", context.schema.unwrap(), &dialect, None, None, None),
+        ] {
+            assert!(sql.contains("FROM `metrics`.`meters`"), "{sql}");
+        }
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(dialect),
+            identifier_quote: None,
+            schema: export_insert_target_schema(&request, dialect),
+            table_name: Some(request.table_name),
+            qualified_table_name: None,
+            columns,
+            column_types: vec![Some("TIMESTAMP".into())],
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(1)]],
+            batch_size: Some(100),
+            preserve_original_language: false,
+        })
+        .unwrap();
+        assert!(statements[0].starts_with("INSERT INTO `metrics`.`meters`"), "{statements:?}");
     }
 
     #[test]
@@ -3963,12 +4013,12 @@ mod tests {
         };
 
         // Default / explicit false: keep the existing qualified target.
-        assert_eq!(export_insert_target_schema(&request), Some("warehouse".to_string()));
+        assert_eq!(export_insert_target_schema(&request, DatabaseType::Mysql), Some("warehouse".to_string()));
         request.omit_database_qualifier = Some(false);
-        assert_eq!(export_insert_target_schema(&request), Some("warehouse".to_string()));
+        assert_eq!(export_insert_target_schema(&request, DatabaseType::Mysql), Some("warehouse".to_string()));
         // Opt-in: the INSERT target drops the database/schema qualifier.
         request.omit_database_qualifier = Some(true);
-        assert_eq!(export_insert_target_schema(&request), None);
+        assert_eq!(export_insert_target_schema(&request, DatabaseType::Mysql), None);
     }
 
     #[test]
@@ -4014,7 +4064,7 @@ mod tests {
             build_export_insert_statements(BuildExportInsertStatementsOptions {
                 database_type: Some(DatabaseType::Mysql),
                 identifier_quote: request.identifier_quote.clone(),
-                schema: export_insert_target_schema(request),
+                schema: export_insert_target_schema(request, DatabaseType::Mysql),
                 table_name: Some(request.table_name.clone()),
                 qualified_table_name: None,
                 columns: vec!["id".to_string()],

@@ -1286,7 +1286,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       try {
         const result = scope === "result" ? await readFullExtractorResult() : undefined;
         const transposedMarkdown = fieldOrder && scope === "selection" && extractor === "markdown" ? { labels: markdownRecordLabels(), fieldOrder } : undefined;
-        const extraction = await extractWithExtractor(extractor, extractorOptions, undefined, result, transposedMarkdown);
+        const extraction = await extractWithExtractor(extractor, extractorOptions, undefined, result, transposedMarkdown, "file");
         if (!extraction) return;
         const extension = extraction.result.fileExtension.replace(/^\.+/, "") || "txt";
         const baseName = exportFileBaseName?.value || tableMeta.value?.tableName || "export";

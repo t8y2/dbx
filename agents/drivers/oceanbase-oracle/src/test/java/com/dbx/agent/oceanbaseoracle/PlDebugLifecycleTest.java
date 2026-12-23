@@ -166,6 +166,26 @@ class PlDebugLifecycleTest {
     }
 
     @Test
+    void abortDuringFailedDebuggerSetupDoesNotConfirmCancellation() throws Exception {
+        try (Fixture jdbc = new Fixture()) {
+            var original = new java.util.concurrent.atomic.AtomicReference<PlDebugSession>();
+            jdbc.initialized = original::set;
+            jdbc.onTimeoutBehaviourRead = () -> original.get().requestAbort();
+            jdbc.nativeTimeoutBehaviour = 1;
+
+            SQLException failure = assertThrows(SQLException.class, jdbc::start);
+            assertTrue(failure.getMessage().contains("timeout behaviour"));
+            var status = original.get().snapshot();
+            assertEquals(0, jdbc.targetExecutions.get());
+            assertEquals(false, status.get("targetDispatched"));
+            assertEquals(true, status.get("cancelRequested"));
+            assertEquals("not_started", status.get("executionOutcome"));
+            assertEquals(false, status.get("cancelConfirmed"));
+            assertEquals(true, status.get("executionStopped"));
+        }
+    }
+
+    @Test
     void failedTimeoutDisableNeverDispatchesAndRetainsOriginalResources() throws Exception {
         try (Fixture jdbc = new Fixture()) {
             jdbc.networkTimeout = 120000;
@@ -661,6 +681,7 @@ class PlDebugLifecycleTest {
         boolean controllerStateFailure;
         int nativeTimeoutResult = 120;
         int nativeTimeoutBehaviour;
+        Runnable onTimeoutBehaviourRead;
         volatile boolean longContinue;
         volatile boolean controlFailure;
         volatile boolean attachFailure;
@@ -871,7 +892,10 @@ class PlDebugLifecycleTest {
                         return null;
                     case "getInt":
                         if (statement.contains("SYS.DBMS_DEBUG.SET_TIMEOUT(?)")) return nativeTimeoutResult;
-                        if (statement.contains("SYS.DBMS_DEBUG.GET_TIMEOUT_BEHAVIOUR()")) return nativeTimeoutBehaviour;
+                        if (statement.contains("SYS.DBMS_DEBUG.GET_TIMEOUT_BEHAVIOUR()")) {
+                            if (onTimeoutBehaviourRead != null) onTimeoutBehaviourRead.run();
+                            return nativeTimeoutBehaviour;
+                        }
                         if (assignment) return setValueResult;
                         int index = (int) args[0];
                         if (target || cleanup) return index == 3 ? -1 : target && index == 1 ? capturedError : 0;

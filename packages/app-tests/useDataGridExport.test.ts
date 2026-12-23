@@ -18,6 +18,7 @@ const apiMock = vi.hoisted(() => ({
   exportQueryResultJson: vi.fn(),
   exportQueryResultMarkdown: vi.fn(),
   exportQueryResultsXlsx: vi.fn(),
+  extractDataGridSelection: vi.fn(),
   buildDataGridCopyInsertStatement: vi.fn(),
   buildExportSqlInsert: vi.fn(),
 }));
@@ -104,6 +105,9 @@ function buildExportHarness(
     columnTypes?: Array<string | undefined>;
     allColumnTypes?: Array<string | undefined>;
     rows?: QueryResult["rows"];
+    selectedRowIds?: Set<number>;
+    resolveSourceValues?: Parameters<typeof useDataGridExport>[0]["resolveSourceValues"];
+    spatialValues?: QueryResult["spatial_values"];
     allExportResults?: Array<{ sheetName: string; result: QueryResult; sql?: string }>;
     completeLocalResult?: QueryResult;
     tableMeta?: DataGridTableMeta;
@@ -125,7 +129,7 @@ function buildExportHarness(
     [1, "Ada"],
     [2, "Lin"],
   ];
-  const rowItems = exportRows.map((data, index) => ({ id: index + 1, data, isNew: false, isDeleted: false, isDirtyCol: data.map(() => false), status: "" }));
+  const rowItems = exportRows.map((data, index) => ({ id: index + 1, sourceIndex: index, data, isNew: false, isDeleted: false, isDirtyCol: data.map(() => false), status: "" }));
   const contextCell = options.contextCell ?? ref(null);
   const exportProgressDialog = ref(false);
   const exportProgressState = ref({
@@ -186,11 +190,15 @@ function buildExportHarness(
     exportBatchSize: computed(() => 1000),
     hasCellSelection: computed(() => false),
     selectedCells: computed(() => ({ columns: [], rows: [] })),
+    selectedCellMatrix: computed(() => null),
+    contextSelectionIsSynthetic: computed(() => false),
     selectedRange: computed(() => null),
     contextCell,
     getRowItem: (rowId: number) => rowItems.find((item) => item.id === rowId),
-    selectedRowIds: ref(new Set<number>()),
-    hasRowSelection: computed(() => false),
+    selectedRowIds: ref(options.selectedRowIds ?? new Set<number>()),
+    hasRowSelection: computed(() => !!options.selectedRowIds?.size),
+    spatialValues: computed(() => options.spatialValues),
+    resolveSourceValues: options.resolveSourceValues,
     fullExportResult,
     queryResultExportRequest,
     hasCompleteLocalResult: computed(() => !!options.completeLocalResult),
@@ -290,6 +298,7 @@ function buildTableDataExportHarness(
 beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
+  apiMock.extractDataGridSelection.mockReset();
   runtimeMock.isTauri = false;
   dialogMock.save.mockResolvedValue(null);
   sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValue("batch");
@@ -397,6 +406,55 @@ test("copy row JSON keeps nested JSON strings for non-MongoDB rows", async () =>
     id: 1,
     payload: jsonString,
   });
+});
+
+test("file export marks the request as file output without changing copy requests", async () => {
+  const capture = installTextDownloadCapture();
+  const resolveSourceValues = vi.fn(async () => new Map([[3, new Map([[1, "complete text"]])]]));
+  const { composable } = buildExportHarness({
+    resolveSourceValues,
+    databaseType: "mysql",
+    context: "table-data",
+    tableMeta: { tableName: "export_demo", primaryKeys: ["id"] },
+    rows: [
+      [1, "one"],
+      [2, "skip"],
+      [3, "preview…"],
+      [4, "four"],
+    ],
+    selectedRowIds: new Set([1, 3, 4]),
+    spatialValues: [
+      [1, null],
+      [2, null],
+      [3, null],
+      [4, null],
+    ],
+  });
+  apiMock.extractDataGridSelection.mockImplementation(async (request) => {
+    const ids = request.rows.map(([id]: number[]) => id);
+    if (ids.includes(3)) assert.equal(request.rows[ids.indexOf(3)][1], "complete text");
+    assert.equal(request.destination, "file");
+    assert.equal(request.options.sql.primaryKeyMode, "include");
+    assert.deepEqual(
+      request.spatialValues,
+      ids.map((id: number) => [id, null]),
+    );
+    return { text: "INSERT INTO t VALUES (...);", fileExtension: "sql", rowCount: request.rows.length, columnCount: 2 };
+  });
+  try {
+    assert.equal(await composable.exportWithExtractor("sql-inserts"), true);
+    assert.equal(resolveSourceValues.mock.calls.length, 1);
+    assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 1);
+    assert.equal(await capture.content(), "INSERT INTO t VALUES (...);");
+    assert.equal(clipboardMock.copyToClipboard.mock.calls.length, 0);
+    apiMock.extractDataGridSelection.mockClear();
+    assert.equal(await composable.copyWithExtractor("sql-inserts"), false);
+    assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 1);
+    assert.equal(apiMock.extractDataGridSelection.mock.calls[0][0].destination, undefined);
+    assert.equal(clipboardMock.copyToClipboard.mock.calls.length, 0);
+  } finally {
+    capture.restore();
+  }
 });
 
 test("default data grid export file names use sanitized base names and compact local timestamps", () => {

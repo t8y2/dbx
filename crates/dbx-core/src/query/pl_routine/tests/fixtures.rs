@@ -126,6 +126,7 @@ for line in sys.stdin:
                 })),
                 pool_key: self.pool_key.clone(),
                 last_activity: Instant::now(),
+                keep_alive: Default::default(),
                 idle_timeout: Duration::from_secs(120),
                 busy: false,
                 snapshot_rotation_safe: true,

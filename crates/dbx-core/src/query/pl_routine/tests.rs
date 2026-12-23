@@ -614,6 +614,7 @@ async fn manual_transaction_uses_original_agent_session_without_transaction_cont
             connection: connection.clone(),
             pool_key: fixture.pool_key.clone(),
             last_activity: Instant::now(),
+            keep_alive: Default::default(),
             idle_timeout: Duration::from_secs(1),
             busy: false,
             snapshot_rotation_safe: true,

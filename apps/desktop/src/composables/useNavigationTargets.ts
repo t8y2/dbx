@@ -18,6 +18,7 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { ColumnInfo, TableInfoTab } from "@/types/database";
 import { influxDbOpenWhere, needsInfluxDbOpenWindow } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound, influxDbFilteredWhere } from "@/lib/influxdb/influxDbOpenWindow";
 
 export type NavigationTarget = {
   connectionId: string;
@@ -162,11 +163,12 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     // An InfluxQL measurement opened without a time range scans every shard; open
     // the range holding its newest data instead, as a visible WHERE the user can edit.
     const resolveInfluxOpenWhere = () => influxDbOpenWhere({ connectionId: target.connectionId, database: target.database, tableName: target.tableName });
-    let influxOpenWhere = whereInput === undefined && needsInfluxDbOpenWindow(effectiveDbType) ? await resolveInfluxOpenWhere() : undefined;
+    // A WHERE without a lower time bound (a tag filter) gets the range AND-ed on.
+    let influxOpenWhere = needsInfluxDbOpenWindow(effectiveDbType) && !hasInfluxDbTimeLowerBound(whereInput) ? await resolveInfluxOpenWhere() : undefined;
     if (!isPreparationCurrent()) return;
     if (influxOpenWhere) {
-      whereInput = influxOpenWhere;
-      if (targetTab) targetTab.whereInput = influxOpenWhere;
+      whereInput = influxDbFilteredWhere(whereInput, influxOpenWhere);
+      if (targetTab) targetTab.whereInput = whereInput;
     }
     const identifierQuote = connectionStore.connectionIdentifierQuote?.(target.connectionId);
     const querySchema = metadataSchemaForConnection(config, target.database, tableSchema);
@@ -206,7 +208,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       });
       firstExecuteStarted = true;
       if (targetTab) {
-        if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
+        if (savedQuery?.whereInput) targetTab.whereInput = whereInput;
         targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
       }
       await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 } });
@@ -316,7 +318,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"
     const cancelCountBeforeExecute = queryStore.tabs.find((tab) => tab.id === tabId)?.cancelRequestCount ?? 0;
     if (targetTab) {
-      if (savedQuery?.whereInput) targetTab.whereInput = savedQuery.whereInput;
+      if (savedQuery?.whereInput) targetTab.whereInput = whereInput;
       targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
     }
     await queryStore.executeTabSql(tabId, sql, { pagination: { limit: pageLimit, offset: 0 }, ...(firstPage ? { tablePreviewMetadata: firstPage } : {}) });

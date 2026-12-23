@@ -2,30 +2,44 @@ import { describe, expect, it, vi } from "vitest";
 import {
   findInfluxDbAdjacentSegment,
   findInfluxDbOpenWindow,
+  hasInfluxDbTimeLowerBound,
   INFLUXDB_DEFAULT_SHARD_GROUP_MS,
+  influxDbFilteredWhere,
+  influxDbPointProbeSql,
   influxDbSegmentWhere,
   influxDbSeriesProbeSql,
   influxDbShardGroupStart,
   influxDbTimeLiteral,
   parseInfluxDbDuration,
   parseInfluxDbSegmentWhere,
+  type InfluxPointProbe,
   type InfluxSegment,
   type InfluxSeriesProbe,
 } from "../influxDbOpenWindow";
-import { defaultRetentionShardGroupMs } from "../influxDbOpenWhere";
+import { defaultRetentionShardGroupMs, firstRowTime } from "../influxDbOpenWhere";
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 const WEEK_MS = INFLUXDB_DEFAULT_SHARD_GROUP_MS;
 const NOW = new Date("2026-12-22T09:00:00Z");
+/** InfluxDB 2.x: the reported 168h may be shorter than the real shards, so located groups are confirmed. */
+const V2 = { now: NOW, confirmWithPoints: true };
 
 /**
- * A measurement with points at the given times, probed the way
- * `SHOW SERIES ... WHERE time` answers: per shard group, not per point.
+ * A measurement with points at the given times, stored in shards of
+ * `shardMs`. The series probe answers the way `SHOW SERIES ... WHERE time`
+ * does: per shard, not per point. The point probe reads actual points.
  */
-function measurementWithPoints(times: string[], shardGroupMs = WEEK_MS) {
-  const shards = times.map((time) => influxDbShardGroupStart(new Date(time).getTime(), shardGroupMs));
-  return vi.fn<InfluxSeriesProbe>(async (from, to) => shards.some((start) => start + shardGroupMs > from.getTime() && (!to || start < to.getTime())));
+function measurementWithPoints(times: string[], shardMs = WEEK_MS) {
+  const points = times.map((time) => Date.parse(time));
+  const shards = points.map((point) => influxDbShardGroupStart(point, shardMs));
+  const series = vi.fn<InfluxSeriesProbe>(async (from, to) => shards.some((start) => start + shardMs > from.getTime() && (!to || start < to.getTime())));
+  const point = vi.fn<InfluxPointProbe>(async (from, to, order) => {
+    const inRange = points.filter((time) => time >= from.getTime() && time < to.getTime());
+    if (!inRange.length) return undefined;
+    return new Date(order === "desc" ? Math.max(...inRange) : Math.min(...inRange));
+  });
+  return { series, point };
 }
 
 /** The opened range must be exactly the shard group holding the newest point. */
@@ -40,11 +54,15 @@ function expectOpensNewestShard(window: Awaited<ReturnType<typeof findInfluxDbOp
 
 describe("findInfluxDbOpenWindow", () => {
   it("opens the current shard group when data is being written", async () => {
-    const probe = measurementWithPoints(["2026-12-22T08:59:00Z"]);
-    const window = await findInfluxDbOpenWindow(probe, { now: NOW });
+    const measurement = measurementWithPoints(["2026-12-22T08:59:00Z"]);
+    const window = await findInfluxDbOpenWindow(measurement, { now: NOW });
     expect(window).toEqual({ kind: "found", start: new Date("2026-12-21T00:00:00Z"), end: new Date("2026-12-28T00:00:00Z"), where: "time >= '2026-12-21T00:00:00Z' AND time < '2026-12-28T00:00:00Z'" });
     // One probe finds the current group, one rules out a later one.
-    expect(probe).toHaveBeenCalledTimes(2);
+    expect(measurement.series).toHaveBeenCalledTimes(2);
+    // 1.x reports its real shard duration: the index is trusted, no rows are read.
+    expect(measurement.point).not.toHaveBeenCalled();
+    await findInfluxDbOpenWindow(measurement, V2);
+    expect(measurement.point).toHaveBeenCalledTimes(1);
   });
 
   it("keeps points from earlier in the current shard group even when the last hour is quiet", async () => {
@@ -54,9 +72,10 @@ describe("findInfluxDbOpenWindow", () => {
 
   it("finds data that stopped years ago and opens its newest shard group", async () => {
     // The shape that took down a 590-shard test database: the newest point is in May 2024.
-    const probe = measurementWithPoints(["2023-01-01T00:00:00Z", "2024-05-19T23:55:00Z"]);
-    expectOpensNewestShard(await findInfluxDbOpenWindow(probe, { now: NOW }), "2024-05-19T23:55:00Z");
-    expect(probe.mock.calls.length).toBeLessThanOrEqual(20);
+    const measurement = measurementWithPoints(["2023-01-01T00:00:00Z", "2024-05-19T23:55:00Z"]);
+    expectOpensNewestShard(await findInfluxDbOpenWindow(measurement, { now: NOW }), "2024-05-19T23:55:00Z");
+    expect(measurement.series.mock.calls.length).toBeLessThanOrEqual(20);
+    expect(measurement.point).not.toHaveBeenCalled();
   });
 
   it("keeps points at the start of a shard group that the probes only see as a whole", async () => {
@@ -79,37 +98,50 @@ describe("findInfluxDbOpenWindow", () => {
     expectOpensNewestShard(await findInfluxDbOpenWindow(measurementWithPoints(["2026-12-20T00:00:00Z", "2027-03-01T00:00:00Z"]), { now: NOW }), "2027-03-01T00:00:00Z");
   });
 
+  it("opens the week holding the newest point when the real shards are longer than reported", async () => {
+    // InfluxDB 2.x reports 168h for every bucket. With 52-week shards the index
+    // answers for every week a shard covers, including weeks after the last point.
+    for (const newest of ["2026-03-02T10:00:00Z", "2026-12-21T08:00:00Z", "2025-06-11T00:00:00Z"]) {
+      const measurement = measurementWithPoints(["2024-01-10T00:00:00Z", newest], 52 * WEEK_MS);
+      expectOpensNewestShard(await findInfluxDbOpenWindow(measurement, V2), newest);
+      expect(measurement.point.mock.calls.length, newest).toBeLessThanOrEqual(10);
+      // Each read stays within a few weeks, never the whole shard history.
+      for (const [from, to] of measurement.point.mock.calls) expect(to.getTime() - from.getTime()).toBeLessThanOrEqual(16 * WEEK_MS);
+    }
+  });
+
   it("reports an empty measurement so it can be read without a range", async () => {
     expect(await findInfluxDbOpenWindow(measurementWithPoints([]), { now: NOW })).toEqual({ kind: "empty" });
   });
 
   it("finds data older than every probed distance", async () => {
-    const probe = measurementWithPoints(["1900-01-01T00:00:00Z"]);
-    expectOpensNewestShard(await findInfluxDbOpenWindow(probe, { now: NOW }), "1900-01-01T00:00:00Z");
-    expect(probe.mock.calls.length).toBeLessThanOrEqual(30);
+    const measurement = measurementWithPoints(["1900-01-01T00:00:00Z"]);
+    expectOpensNewestShard(await findInfluxDbOpenWindow(measurement, { now: NOW }), "1900-01-01T00:00:00Z");
+    expect(measurement.series.mock.calls.length).toBeLessThanOrEqual(30);
     // The server rejects time literals before 1677-09-21T00:12:44Z.
-    for (const [from] of probe.mock.calls) expect(from.getTime()).toBeGreaterThanOrEqual(Date.parse("1677-09-21T00:12:44Z"));
+    for (const [from] of measurement.series.mock.calls) expect(from.getTime()).toBeGreaterThanOrEqual(Date.parse("1677-09-21T00:12:44Z"));
   });
 
   it("stops at InfluxDB's earliest time when walking back past the oldest data", async () => {
-    const probe = measurementWithPoints(["1677-09-22T00:00:00Z", "1677-10-01T00:00:00Z"]);
-    const opened = await findInfluxDbOpenWindow(probe, { now: NOW });
+    const measurement = measurementWithPoints(["1677-09-22T00:00:00Z", "1677-10-01T00:00:00Z"]);
+    const opened = await findInfluxDbOpenWindow(measurement, { now: NOW });
     expect(opened.kind).toBe("found");
     if (opened.kind !== "found") return;
     expect(opened.start.toISOString()).toBe("1677-09-27T00:00:00.000Z");
-    const first = await findInfluxDbAdjacentSegment(probe, opened, "older", { now: NOW });
+    const first = await findInfluxDbAdjacentSegment(measurement, opened, "older", { now: NOW });
     // The first shard group starts before InfluxDB's earliest time, so its range is clipped to it.
     expect(first?.where).toBe("time >= '1677-09-21T00:12:44Z' AND time < '1677-09-27T00:00:00Z'");
-    expect(await findInfluxDbAdjacentSegment(probe, first!, "older", { now: NOW })).toBeUndefined();
-    for (const [from, to] of probe.mock.calls) {
+    expect(await findInfluxDbAdjacentSegment(measurement, first!, "older", { now: NOW })).toBeUndefined();
+    for (const [from, to] of [...measurement.series.mock.calls, ...measurement.point.mock.calls]) {
       expect(from.getTime()).toBeGreaterThanOrEqual(Date.parse("1677-09-21T00:12:44Z"));
       if (to) expect(to.getTime()).toBeGreaterThanOrEqual(Date.parse("1677-09-21T00:12:44Z"));
     }
   });
 
   it("falls back to the last hour instead of running unbounded when probing fails", async () => {
-    const probe = vi.fn<InfluxSeriesProbe>().mockRejectedValue(new Error("not authorized"));
-    expect(await findInfluxDbOpenWindow(probe, { now: NOW })).toEqual({ kind: "fallback", where: "time > now() - 1h", reason: "not authorized" });
+    const series = vi.fn<InfluxSeriesProbe>().mockRejectedValue(new Error("not authorized"));
+    const point = vi.fn<InfluxPointProbe>();
+    expect(await findInfluxDbOpenWindow({ series, point }, { now: NOW })).toEqual({ kind: "fallback", where: "time > now() - 1h", reason: "not authorized" });
   });
 });
 
@@ -117,42 +149,74 @@ describe("findInfluxDbAdjacentSegment", () => {
   const POINTS = ["1970-01-02T00:00:00Z", "2019-04-29T03:00:00Z", "2019-05-01T23:00:00Z", "2023-03-01T09:00:00Z", "2024-05-13T00:00:00Z", "2024-05-19T23:55:00Z", "2026-12-22T08:59:00Z"];
   const DATA_SHARDS = [...new Set(POINTS.map((point) => influxDbShardGroupStart(Date.parse(point), WEEK_MS)))].sort((a, b) => b - a);
 
-  async function walk(start: InfluxSegment, direction: "older" | "newer", probe: InfluxSeriesProbe) {
+  async function walk(start: InfluxSegment, direction: "older" | "newer", measurement: ReturnType<typeof measurementWithPoints>, options = { now: NOW }) {
     const visited: number[] = [];
-    for (let segment: InfluxSegment | undefined = start; segment; segment = await findInfluxDbAdjacentSegment(probe, segment, direction, { now: NOW })) {
+    for (let segment: InfluxSegment | undefined = start; segment; segment = await findInfluxDbAdjacentSegment(measurement, segment, direction, options)) {
       visited.push(segment.start.getTime());
     }
     return visited;
   }
 
   it("steps back through every shard group that holds data, skipping empty years, and stops at the oldest", async () => {
-    const probe = measurementWithPoints(POINTS);
-    const opened = await findInfluxDbOpenWindow(probe, { now: NOW });
+    const measurement = measurementWithPoints(POINTS);
+    const opened = await findInfluxDbOpenWindow(measurement, { now: NOW });
     if (opened.kind !== "found") throw new Error(opened.kind);
-    probe.mockClear();
-    const visited = await walk(opened, "older", probe);
+    measurement.series.mockClear();
+    const visited = await walk(opened, "older", measurement);
     expect(visited).toEqual(DATA_SHARDS);
     // Every step is a handful of index probes, even across a 49-year gap.
-    expect(probe.mock.calls.length / visited.length).toBeLessThanOrEqual(25);
+    expect(measurement.series.mock.calls.length / visited.length).toBeLessThanOrEqual(25);
+    expect(measurement.point).not.toHaveBeenCalled();
+    // Confirming each group with a row, as on 2.x, visits the same groups.
+    expect(await walk(opened, "older", measurement, V2)).toEqual(DATA_SHARDS);
   });
 
   it("steps forward again through the same shard groups", async () => {
-    const probe = measurementWithPoints(POINTS);
+    const measurement = measurementWithPoints(POINTS);
     const oldest = DATA_SHARDS[DATA_SHARDS.length - 1]!;
     const start = { start: new Date(oldest), end: new Date(oldest + WEEK_MS), where: "" };
-    expect(await walk(start, "newer", probe)).toEqual([...DATA_SHARDS].reverse());
+    expect(await walk(start, "newer", measurement)).toEqual([...DATA_SHARDS].reverse());
+  });
+
+  it("walks weeks holding data when the real shards are longer than reported", async () => {
+    // A 2.x bucket with 52-week shards: the index can't tell its weeks apart, the point reads can.
+    const points = ["2025-02-03T00:00:00Z", "2025-02-20T00:00:00Z", "2025-11-05T00:00:00Z", "2026-07-01T00:00:00Z"];
+    const weeks = points.map((point) => influxDbShardGroupStart(Date.parse(point), WEEK_MS));
+    const measurement = measurementWithPoints(points, 52 * WEEK_MS);
+    const opened = await findInfluxDbOpenWindow(measurement, V2);
+    if (opened.kind !== "found") throw new Error(opened.kind);
+    const visited = await walk(opened, "older", measurement, V2);
+    expect(visited).toEqual([...weeks].reverse());
+    const back = { start: new Date(weeks[0]!), end: new Date(weeks[0]! + WEEK_MS), where: "" };
+    expect(await walk(back, "newer", measurement, V2)).toEqual(weeks);
   });
 
   it("never returns a segment overlapping the current one", async () => {
-    const probe = measurementWithPoints(["2024-05-14T00:00:00Z", "2024-05-15T00:00:00Z"]);
+    const measurement = measurementWithPoints(["2024-05-14T00:00:00Z", "2024-05-15T00:00:00Z"]);
     const current = { start: new Date("2024-05-13T00:00:00Z"), end: new Date("2024-05-20T00:00:00Z") };
-    expect(await findInfluxDbAdjacentSegment(probe, current, "older", { now: NOW })).toBeUndefined();
-    expect(await findInfluxDbAdjacentSegment(probe, current, "newer", { now: NOW })).toBeUndefined();
+    expect(await findInfluxDbAdjacentSegment(measurement, current, "older", { now: NOW })).toBeUndefined();
+    expect(await findInfluxDbAdjacentSegment(measurement, current, "newer", { now: NOW })).toBeUndefined();
+  });
+
+  it("steps away from a range edited off the shard group grid instead of returning the group around it", async () => {
+    const measurement = measurementWithPoints(["2024-05-14T00:00:00Z", "2024-05-15T12:00:00Z", "2024-05-16T12:00:00Z"]);
+    const oneDay = { start: new Date("2024-05-15T00:00:00Z"), end: new Date("2024-05-16T00:00:00Z") };
+    expect((await findInfluxDbAdjacentSegment(measurement, oneDay, "older", { now: NOW }))?.where).toBe("time >= '2024-05-13T00:00:00Z' AND time < '2024-05-15T00:00:00Z'");
+    expect((await findInfluxDbAdjacentSegment(measurement, oneDay, "newer", { now: NOW }))?.where).toBe("time >= '2024-05-16T00:00:00Z' AND time < '2024-05-20T00:00:00Z'");
+    // No read reaches into the edited range itself.
+    for (const [from, to] of measurement.point.mock.calls) expect(to.getTime() <= oneDay.start.getTime() || from.getTime() >= oneDay.end.getTime()).toBe(true);
+  });
+
+  it("skips the rest of the surrounding group when it has no points outside the edited range", async () => {
+    const measurement = measurementWithPoints(["2024-05-01T00:00:00Z", "2024-05-15T12:00:00Z"]);
+    const oneDay = { start: new Date("2024-05-15T00:00:00Z"), end: new Date("2024-05-16T00:00:00Z") };
+    expect((await findInfluxDbAdjacentSegment(measurement, oneDay, "older", { now: NOW }))?.where).toBe("time >= '2024-04-29T00:00:00Z' AND time < '2024-05-06T00:00:00Z'");
+    expect(await findInfluxDbAdjacentSegment(measurement, oneDay, "newer", { now: NOW })).toBeUndefined();
   });
 
   it("follows shorter shard groups", async () => {
-    const probe = measurementWithPoints(["2026-12-20T05:00:00Z", "2026-12-22T05:20:00Z"], DAY_MS);
-    const segment = await findInfluxDbAdjacentSegment(probe, { start: new Date("2026-12-22T00:00:00Z"), end: new Date("2026-12-23T00:00:00Z") }, "older", { now: NOW, shardGroupMs: DAY_MS });
+    const measurement = measurementWithPoints(["2026-12-20T05:00:00Z", "2026-12-22T05:20:00Z"], DAY_MS);
+    const segment = await findInfluxDbAdjacentSegment(measurement, { start: new Date("2026-12-22T00:00:00Z"), end: new Date("2026-12-23T00:00:00Z") }, "older", { now: NOW, shardGroupMs: DAY_MS });
     expect(segment?.where).toBe("time >= '2026-12-20T00:00:00Z' AND time < '2026-12-21T00:00:00Z'");
   });
 });
@@ -187,12 +251,22 @@ describe("shard groups", () => {
     ).toBe(WEEK_MS);
     expect(defaultRetentionShardGroupMs({ columns: ["name"], rows: [["autogen"]] })).toBeUndefined();
   });
+
+  it("reads a point's time from a one-row result", () => {
+    expect(firstRowTime({ columns: ["time", "value"], rows: [["2024-05-19T23:55:00.123456789Z", 1]] })).toEqual(new Date("2024-05-19T23:55:00.123Z"));
+    expect(firstRowTime({ columns: ["time", "value"], rows: [] })).toBeUndefined();
+    expect(() => firstRowTime({ columns: ["time"], rows: [["soon"]] })).toThrow();
+  });
 });
 
 describe("InfluxQL text", () => {
   it("builds an index-only series probe with an optional upper bound", () => {
     expect(influxDbSeriesProbeSql("device_data", new Date("2024-05-19T00:00:00.500Z"), new Date("2024-05-20T00:00:00Z"))).toBe(`SHOW SERIES FROM "device_data" WHERE time >= '2024-05-19T00:00:00Z' AND time < '2024-05-20T00:00:00Z' LIMIT 1`);
     expect(influxDbSeriesProbeSql("cpu", new Date("2024-05-19T00:00:00Z"))).toBe(`SHOW SERIES FROM "cpu" WHERE time >= '2024-05-19T00:00:00Z' LIMIT 1`);
+  });
+
+  it("builds a bounded one-row point read", () => {
+    expect(influxDbPointProbeSql("cpu", new Date("2024-05-13T00:00:00Z"), new Date("2024-05-20T00:00:00Z"), "desc")).toBe(`SELECT * FROM "cpu" WHERE time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z' ORDER BY time DESC LIMIT 1`);
   });
 
   it("escapes quotes and backslashes in measurement names", () => {
@@ -203,12 +277,45 @@ describe("InfluxQL text", () => {
     const where = influxDbSegmentWhere(new Date("2024-05-13T00:00:00Z"), new Date("2024-05-20T00:00:00Z"));
     expect(where).toBe("time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'");
     expect(parseInfluxDbSegmentWhere(where)).toEqual({ start: new Date("2024-05-13T00:00:00Z"), end: new Date("2024-05-20T00:00:00Z") });
-    expect(parseInfluxDbSegmentWhere(`(${where})`)).toBeDefined();
+    expect(parseInfluxDbSegmentWhere(`(${where});`)).toBeDefined();
+  });
+
+  it("reads a segment AND-ed with a filter, keeping the filter", () => {
+    const range = "time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'";
+    expect(parseInfluxDbSegmentWhere(`host = 'a' AND ${range}`)?.filter).toBe("host = 'a'");
+    expect(parseInfluxDbSegmentWhere(`(host = 'a' OR host = 'b') AND ${range}`)?.filter).toBe("(host = 'a' OR host = 'b')");
+    // The grid combines its own filter rules as (typed) AND (rules).
+    expect(parseInfluxDbSegmentWhere(`(${range}) AND ("region" = 'eu')`)?.filter).toBe(`("region" = 'eu')`);
+    expect(parseInfluxDbSegmentWhere(`note = 'x AND time < 1' AND ${range}`)?.filter).toBe("note = 'x AND time < 1'");
   });
 
   it("does not treat other conditions as a segment", () => {
-    for (const where of [undefined, "", "time >= '2024-05-13T00:00:00Z'", "time > now() - 1h", "host = 'a' AND time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'", "time >= '2024-05-20T00:00:00Z' AND time < '2024-05-13T00:00:00Z'"]) {
+    for (const where of [
+      undefined,
+      "",
+      "time >= '2024-05-13T00:00:00Z'",
+      "time > now() - 1h",
+      "host = 'a' OR time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'",
+      "time >= '2024-05-20T00:00:00Z' AND time < '2024-05-13T00:00:00Z'",
+      "time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z' AND time < '2024-05-18T00:00:00Z'",
+    ]) {
       expect(parseInfluxDbSegmentWhere(where), String(where)).toBeUndefined();
+    }
+  });
+
+  it("tells conditions that bound time from below from those that would scan every shard", () => {
+    for (const where of ["time >= '2024-05-13T00:00:00Z'", "time > now() - 1h", `host = 'a' AND "time" >= '2024-01-01T00:00:00Z'`, "(time = '2024-05-13T00:00:00Z')"]) expect(hasInfluxDbTimeLowerBound(where), where).toBe(true);
+    for (const where of [undefined, "", "host = 'a'", "time < '2024-05-13T00:00:00Z'", "host = 'a' OR time > now() - 1h", "note = 'time > 1'"]) expect(hasInfluxDbTimeLowerBound(where), String(where)).toBe(false);
+  });
+
+  it("AND-s a range onto a filter so it can be read back and stepped", () => {
+    const range = "time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'";
+    expect(influxDbFilteredWhere(undefined, range)).toBe(range);
+    expect(influxDbFilteredWhere("  ", range)).toBe(range);
+    expect(influxDbFilteredWhere("host = 'a'", range)).toBe(`host = 'a' AND ${range}`);
+    expect(influxDbFilteredWhere("host = 'a' OR host = 'b'", range)).toBe(`(host = 'a' OR host = 'b') AND ${range}`);
+    for (const filter of ["host = 'a'", "host = 'a' OR host = 'b'", "a = 1 AND b = 2"]) {
+      expect(parseInfluxDbSegmentWhere(influxDbFilteredWhere(filter, range))?.start).toEqual(new Date("2024-05-13T00:00:00Z"));
     }
   });
 });

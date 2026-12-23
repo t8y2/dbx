@@ -23,6 +23,7 @@ vi.mock("@/lib/backend/api", async (load) => ({
   beginManualTransaction: vi.fn(),
   commitManualTransaction: vi.fn(),
   rollbackManualTransaction: vi.fn(),
+  buildTableSelectSql: vi.fn(),
 }));
 
 function deferred<T>() {
@@ -163,6 +164,33 @@ describe("query execution ownership", () => {
     const id = store.createTab("original", "db", "table", "data");
     expect(await store.refreshDataTab(id)).toBe(false);
     expect(store.getExecutionTab(id)?.isExecuting).toBe(false);
+  });
+  it("refreshes a restored InfluxDB data tab without a time range inside its newest shard group", async () => {
+    const connections = useConnectionStore();
+    connections.connections.push({ id: "influx", name: "influx", db_type: "influxdb", host: "localhost", port: 8086, username: "", password: "", query_timeout_secs: 1, write_timeout_secs: 1 });
+    vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+    vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ sql }) => ({ sqlToExecute: sql, useAgentResultSession: false }));
+    // One shard group, the week of 2024-05-13, holds the measurement.
+    vi.mocked(api.executeQuery).mockImplementation(async (_connection, _database, sql) => {
+      if (sql.startsWith("SHOW RETENTION POLICIES")) return { ...emptyResult(), columns: ["name", "shardGroupDuration", "default"], rows: [["autogen", "168h0m0s", true]] };
+      const from = /time >= '([^']+)'/.exec(sql)?.[1];
+      const to = /time < '([^']+)'/.exec(sql)?.[1];
+      const holds = (!from || Date.parse(from) < Date.parse("2024-05-20T00:00:00Z")) && (!to || Date.parse(to) > Date.parse("2024-05-13T00:00:00Z"));
+      return { ...emptyResult(), columns: ["key"], rows: holds ? [["cpu"]] : [] };
+    });
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["time", "usage"], rows: [] }]);
+    vi.mocked(api.buildTableSelectSql).mockImplementation(async ({ tableName, whereInput }) => `SELECT * FROM "${tableName}"${whereInput ? ` WHERE (${whereInput})` : ""} ORDER BY time DESC LIMIT 50`);
+    const store = useQueryStore();
+    const id = store.createTab("influx", "telemetry", "cpu", "data");
+    store.setTableMeta(id, { tableName: "cpu", database: "telemetry", columns: [{ name: "time", data_type: "timestamp", is_nullable: false, is_primary_key: false }], primaryKeys: [] });
+    const tab = store.getExecutionTab(id)!;
+    tab.tableMetaUpdatedAt = Date.now();
+    tab.whereInput = undefined;
+
+    expect(await store.refreshDataTab(id)).toBe(true);
+    const range = "time >= '2024-05-13T00:00:00Z' AND time < '2024-05-20T00:00:00Z'";
+    expect(tab.whereInput).toBe(range);
+    expect(tab.sql).toContain(`WHERE (${range})`);
   });
   it("ignores a delayed cancel acknowledgement after a new execution starts", async () => {
     const { store, id, tab } = setup();

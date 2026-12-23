@@ -406,8 +406,8 @@ import {
 import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualRowIdentifierScope, type VirtualRowIdentifierScope } from "@/lib/table/virtualRowIdentifier";
 
 import { useToast } from "@/composables/useToast";
-import { needsInfluxDbOpenWindow, resolveInfluxDbAdjacentSegment } from "@/lib/influxdb/influxDbOpenWhere";
-import { parseInfluxDbSegmentWhere } from "@/lib/influxdb/influxDbOpenWindow";
+import { influxDbOpenWhere, needsInfluxDbOpenWindow, resolveInfluxDbAdjacentSegment } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound, influxDbFilteredWhere, parseInfluxDbSegmentWhere } from "@/lib/influxdb/influxDbOpenWindow";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
@@ -6203,6 +6203,7 @@ async function reloadTableData(intent: DataGridReloadIntent) {
   if (transactionActive.value) {
     discardChanges();
   }
+  await boundInfluxWhereInput();
   const resetToFirstPage = hasPendingConditionInputs();
   if (resetToFirstPage) {
     currentPage.value = 1;
@@ -9293,6 +9294,8 @@ async function applyTypedWhereFilter() {
 
 async function applyWhereFilter() {
   if (!props.onExecuteSql) return;
+  isApplyingWhere.value = true;
+  await boundInfluxWhereInput();
   const whereInput = currentWhereInput();
   if (whereInput) rememberDataGridConditionHistory("where", conditionHistoryScope.value, whereInput);
   isApplyingWhere.value = true;
@@ -9344,6 +9347,38 @@ const influxSegment = computed(() => {
   return range && where ? { ...range, where } : undefined;
 });
 const influxSegmentBusy = ref<"older" | "newer">();
+
+function influxTarget() {
+  const meta = props.tableMeta;
+  const database = meta?.database ?? props.database;
+  return meta && props.connectionId && database ? { connectionId: props.connectionId, database, tableName: meta.tableName } : undefined;
+}
+
+/** Puts `where` in the WHERE box as the applied condition, dropping unapplied drafts. */
+function replaceAppliedWhereInput(where: string) {
+  structuredWhereDraft.value = undefined;
+  whereFilterInput.value = where;
+  commitTypedWhereDraft();
+}
+
+/**
+ * InfluxQL table data never runs without a lower time bound: one would plan
+ * every shard (see lib/influxdb). A condition without one, such as a cleared
+ * box or a tag filter, gets the newest segment AND-ed on, visibly.
+ */
+async function boundInfluxWhereInput() {
+  if (props.context !== "table-data" || !needsInfluxDbOpenWindow(resolvedDatabaseType.value) || typedWhereDraft.value || structuredWhereDraft.value) return;
+  const where = currentWhereInput();
+  const target = influxTarget();
+  if (!target || hasInfluxDbTimeLowerBound(where)) return;
+  try {
+    const window = await influxDbOpenWhere(target);
+    if (!window || currentWhereInput() !== where || typedWhereDraft.value || structuredWhereDraft.value) return;
+    whereFilterInput.value = influxDbFilteredWhere(whereFilterInput.value, window);
+  } catch (error) {
+    console.warn("[DBX] failed to bound the InfluxDB time range", error);
+  }
+}
 const influxSegmentExhausted = ref<{ direction: "older" | "newer"; where: string }>();
 const influxSegmentLabel = computed(() => {
   const segment = influxSegment.value;
@@ -9360,20 +9395,24 @@ function influxSegmentDisabled(direction: "older" | "newer"): boolean {
 
 async function stepInfluxSegment(direction: "older" | "newer") {
   const segment = influxSegment.value;
-  const meta = props.tableMeta;
-  const database = meta?.database ?? props.database;
-  if (!segment || !meta || !props.connectionId || !database || influxSegmentDisabled(direction)) return;
+  const target = influxTarget();
+  if (!segment || !target || influxSegmentDisabled(direction)) return;
   influxSegmentBusy.value = direction;
   try {
-    const next = await resolveInfluxDbAdjacentSegment({ connectionId: props.connectionId, database, tableName: meta.tableName }, segment, direction);
+    const next = await resolveInfluxDbAdjacentSegment(target, segment, direction);
     if (influxSegment.value?.where !== segment.where) return;
     if (!next) {
       influxSegmentExhausted.value = { direction, where: segment.where };
       toast(t(direction === "older" ? "influxdb.noOlderSegment" : "influxdb.noNewerSegment"), 3000);
       return;
     }
-    // The condition is the whole segment (any other filter would not parse as one), so replace it.
-    whereFilterInput.value = next.where;
+    // Swap only the time range and keep the rest of the condition. A range in
+    // the box itself is edited in place; otherwise (structured rules, or an
+    // unapplied edit) the whole applied condition moves into the box, so the
+    // query always runs the range the label shows.
+    const inBox = !typedWhereDraft.value && !structuredWhereDraft.value ? parseInfluxDbSegmentWhere(whereFilterInput.value) : undefined;
+    if (inBox) whereFilterInput.value = influxDbFilteredWhere(inBox.filter, next.where);
+    else replaceAppliedWhereInput(influxDbFilteredWhere(segment.filter, next.where));
     await applyWhereFilter();
   } catch (error) {
     toast(t("influxdb.segmentFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);

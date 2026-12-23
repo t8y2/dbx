@@ -1,8 +1,9 @@
 import * as api from "@/lib/backend/api";
 import i18n from "@/i18n";
 import { useToast } from "@/composables/useToast";
+import { useConnectionStore } from "@/stores/connectionStore";
 import type { DatabaseType, QueryResult } from "@/types/database";
-import { findInfluxDbAdjacentSegment, findInfluxDbOpenWindow, influxDbQuoteIdentifier, influxDbSeriesProbeSql, parseInfluxDbDuration, type InfluxOpenWindow, type InfluxSegment, type InfluxSeriesProbe } from "./influxDbOpenWindow";
+import { findInfluxDbAdjacentSegment, findInfluxDbOpenWindow, hasInfluxDbTimeLowerBound, influxDbFilteredWhere, influxDbPointProbeSql, influxDbQuoteIdentifier, influxDbSeriesProbeSql, parseInfluxDbDuration, type InfluxOpenWindow, type InfluxProbes, type InfluxSegment } from "./influxDbOpenWindow";
 
 export interface InfluxDbOpenWhereTarget {
   connectionId: string;
@@ -37,18 +38,40 @@ async function shardGroupMs(target: InfluxDbOpenWhereTarget): Promise<number | u
     .catch(() => undefined);
 }
 
-function seriesProbe(target: InfluxDbOpenWhereTarget): InfluxSeriesProbe {
-  return async (from, to) => (await query(target, influxDbSeriesProbeSql(target.tableName, from, to))).rows.length > 0;
+/** Time of the first row of a result's `time` column, as InfluxDB returns it (RFC 3339). */
+export function firstRowTime(result: Pick<QueryResult, "columns" | "rows">): Date | undefined {
+  const value = result.rows[0]?.[result.columns.indexOf("time")];
+  if (value === undefined || value === null) return undefined;
+  const time = typeof value === "number" ? value : Date.parse(String(value));
+  if (!Number.isFinite(time)) throw new Error(`Unreadable InfluxDB time: ${String(value)}`);
+  return new Date(time);
+}
+
+function probes(target: InfluxDbOpenWhereTarget): InfluxProbes {
+  return {
+    series: async (from, to) => (await query(target, influxDbSeriesProbeSql(target.tableName, from, to))).rows.length > 0,
+    point: async (from, to, order) => firstRowTime(await query(target, influxDbPointProbeSql(target.tableName, from, to, order))),
+  };
+}
+
+/** InfluxDB 2.x (its API selected on the connection) reports 168h shard groups whatever the bucket uses. */
+function confirmWithPoints(target: InfluxDbOpenWhereTarget): boolean {
+  const version = (useConnectionStore().getConfig(target.connectionId)?.external_config as { version?: unknown } | undefined)?.version;
+  return (
+    String(version ?? "")
+      .trim()
+      .replace(/^v/i, "") === "2"
+  );
 }
 
 /** Locates the newest shard group of a measurement with series-index probes before the table data view opens it. */
 export async function resolveInfluxDbOpenWindow(target: InfluxDbOpenWhereTarget): Promise<InfluxOpenWindow> {
-  return findInfluxDbOpenWindow(seriesProbe(target), { shardGroupMs: await shardGroupMs(target) });
+  return findInfluxDbOpenWindow(probes(target), { shardGroupMs: await shardGroupMs(target), confirmWithPoints: confirmWithPoints(target) });
 }
 
 /** The next older or newer shard group of a measurement that holds data, for stepping through it segment by segment. */
 export async function resolveInfluxDbAdjacentSegment(target: InfluxDbOpenWhereTarget, current: { start: Date; end: Date }, direction: "older" | "newer"): Promise<InfluxSegment | undefined> {
-  return findInfluxDbAdjacentSegment(seriesProbe(target), current, direction, { shardGroupMs: await shardGroupMs(target) });
+  return findInfluxDbAdjacentSegment(probes(target), current, direction, { shardGroupMs: await shardGroupMs(target), confirmWithPoints: confirmWithPoints(target) });
 }
 
 /**
@@ -61,4 +84,15 @@ export async function influxDbOpenWhere(target: InfluxDbOpenWhereTarget): Promis
   if (window.kind === "empty") return undefined;
   if (window.kind === "fallback") useToast().toast(i18n.global.t("influxdb.openWindowFallback", { table: target.tableName }), 6000);
   return window.where;
+}
+
+/**
+ * Bounds a table data condition in time so it can't scan every shard: a
+ * condition with a lower time bound is kept as is; any other gets the open
+ * window AND-ed on, which the grid can then step through.
+ */
+export async function influxDbBoundedWhere(target: InfluxDbOpenWhereTarget, where: string | undefined): Promise<string | undefined> {
+  if (hasInfluxDbTimeLowerBound(where)) return where;
+  const window = await influxDbOpenWhere(target);
+  return window ? influxDbFilteredWhere(where, window) : where;
 }

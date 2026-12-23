@@ -19,6 +19,8 @@ import { useToast } from "@/composables/useToast";
 import { dataGridPendingChangesState } from "@/composables/useDataGridEditor";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
 import { effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
+import { influxDbBoundedWhere, needsInfluxDbOpenWindow } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound } from "@/lib/influxdb/influxDbOpenWindow";
 import { invalidateTableMetadataCache, loadTableColumns, loadTableMetadata, TABLE_METADATA_CACHE_TTL_MS } from "@/lib/metadata/tableMetadataCache";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
 import { applyMongoFindSort } from "@/lib/mongo/mongoShellCommand";
@@ -428,6 +430,16 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         if (!stillCurrent()) {
           stopPreparing();
           return;
+        }
+        // A restored InfluxQL tab may carry no time range (or one saved before ranges
+        // existed); reloading it must not read the measurement across every shard.
+        if (needsInfluxDbOpenWindow(effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId))) && !hasInfluxDbTimeLowerBound(whereInput)) {
+          whereInput = await influxDbBoundedWhere({ connectionId: tab.connectionId, database: target.sourceDatabase, tableName: target.tableName }, whereInput);
+          if (!stillCurrent()) {
+            stopPreparing();
+            return;
+          }
+          tab.whereInput = whereInput ?? "";
         }
         const connectionGeneration = connectionStore.metadataGenerationFor(tab.connectionId, tab.database);
         const lifecycleStale = isDataTabMetadataLifecycleStale(tab, connectionGeneration);

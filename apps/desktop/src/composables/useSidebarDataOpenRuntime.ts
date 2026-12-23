@@ -24,6 +24,7 @@ import { canActivateExistingDataTableTab } from "@/lib/tabs/dataTabActivation";
 import { beginDataTabNavigation, endDataTabNavigation, isCurrentDataTabNavigation } from "@/lib/tabs/dataTabNavigationGeneration";
 import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
 import { influxDbOpenWhere, needsInfluxDbOpenWindow } from "@/lib/influxdb/influxDbOpenWhere";
+import { hasInfluxDbTimeLowerBound, influxDbFilteredWhere } from "@/lib/influxdb/influxDbOpenWindow";
 import type { NavigationOpenOptions } from "@/composables/useNavigationTargets";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
@@ -444,8 +445,10 @@ export function useSidebarDataOpenRuntime() {
       const initialOrderBy = savedOrderBy ?? defaultSort.orderBy;
       // An InfluxQL measurement opened without a time range scans every shard; open
       // the range holding its newest data instead, as a visible WHERE the user can edit.
+      // A saved WHERE without a lower time bound (a tag filter) gets the range AND-ed on.
       const resolveInfluxOpenWhere = () => influxDbOpenWhere({ connectionId: node.connectionId, database: node.database, tableName: node.label });
-      let influxOpenWhere = !savedQuery?.whereInput && needsInfluxDbOpenWindow(effectiveDbType) ? await resolveInfluxOpenWhere() : undefined;
+      let influxOpenWhere = needsInfluxDbOpenWindow(effectiveDbType) && !hasInfluxDbTimeLowerBound(savedQuery?.whereInput) ? await resolveInfluxOpenWhere() : undefined;
+      const savedWhereInput = savedQuery?.whereInput && influxOpenWhere ? influxDbFilteredWhere(savedQuery.whereInput, influxOpenWhere) : savedQuery?.whereInput;
       if (!isActive()) {
         logPhase("superseded-after-influx-window", { tabId });
         return;
@@ -473,7 +476,7 @@ export function useSidebarDataOpenRuntime() {
           limit,
           includeRowId: withRowId,
           guardUnboundedScan: true,
-          whereInput: (withSavedDefaults ? savedQuery?.whereInput : undefined) ?? influxOpenWhere,
+          whereInput: (withSavedDefaults ? savedWhereInput : undefined) ?? influxOpenWhere,
           orderBy: withSavedDefaults ? initialOrderBy : defaultSort.orderBy,
         });
       const sql = await buildOpenSql(includeRowId);
@@ -495,7 +498,7 @@ export function useSidebarDataOpenRuntime() {
       queryStore.updateSql(tabId, sql);
       const openedTab = queryStore.tabs.find((item) => item.id === tabId);
       if (openedTab) {
-        if (savedQuery?.whereInput) openedTab.whereInput = savedQuery.whereInput;
+        if (savedWhereInput) openedTab.whereInput = savedWhereInput;
         else if (influxOpenWhere) openedTab.whereInput = influxOpenWhere;
         if (initialOrderBy) openedTab.orderByInput = initialOrderBy;
       }

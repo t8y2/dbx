@@ -2,7 +2,7 @@
 import { computed, getCurrentInstance, markRaw, nextTick, ref, shallowRef, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
-import { Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus } from "@lucide/vue";
+import { Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus, Download } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { Splitpanes, Pane } from "splitpanes";
@@ -21,6 +21,8 @@ import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomC
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { quoteRedisKeyRaw, redisDeleteGroupPreview, redisDeleteKeysPreview } from "@/lib/redis/redisCommandPreview";
 import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
+import { REDIS_BATCH_EXPORT_MAX_BYTES, REDIS_BATCH_EXPORT_MAX_ITEMS, RedisBatchExportLimitError, type RedisBatchExportFormat, type RedisBatchExportManifest, type RedisBatchExportScope } from "@/lib/redis/redisBatchExport";
+import { chooseRedisBatchExportPath, hasActiveRedisBatchExport, redisBatchExportDefaultFileName, startRedisBatchExport } from "@/lib/redis/redisBatchExportTask";
 import RedisValueViewer from "./RedisValueViewer.vue";
 import RedisPubSubPanel from "./RedisPubSubPanel.vue";
 import RedisSlowlogPanel from "./RedisSlowlogPanel.vue";
@@ -225,6 +227,10 @@ const suppressNextRowClick = ref(false);
 const selectedGroupLeafCounts = shallowRef<Map<string, number>>(new Map());
 const deletingKeys = ref(false);
 const showBatchExpiryDialog = ref(false);
+const showBatchExportDialog = ref(false);
+const batchExportScope = ref<RedisBatchExportScope>("selected");
+const batchExportFormat = ref<RedisBatchExportFormat>("json");
+const startingBatchExport = ref(false);
 const savingBatchExpiry = ref(false);
 const batchExpiryMode = ref<RedisExpiryMode>("none");
 const batchExpiryTtl = ref("");
@@ -2854,6 +2860,83 @@ function openBatchExpiryDialog() {
   showBatchExpiryDialog.value = true;
 }
 
+const batchExportPatternAvailable = computed(() => !isValueSearchMode.value);
+const batchExportPatternLabel = computed(() => scanKeyPattern.value);
+const batchExportFilterNote = computed(() => {
+  const notes: string[] = [];
+  if (hasDefaultKeyScope.value && effectivePattern.value !== "*") notes.push(t("redis.batchExport.filterScope", { scope: defaultScopePattern.value }));
+  if (keyTypeFilter.value !== "all") notes.push(t("redis.batchExport.filterType", { type: keyTypeFilter.value }));
+  if (noExpiryOnly.value) notes.push(t("redis.batchExport.filterNoExpiry"));
+  return notes.join(" · ");
+});
+const batchExportBusy = computed(() => startingBatchExport.value || hasActiveRedisBatchExport(props.connectionId));
+const batchExportCanStart = computed(() => !batchExportBusy.value && (batchExportScope.value === "selected" ? checkedKeys.value.size > 0 : batchExportPatternAvailable.value));
+
+function openBatchExportDialog() {
+  batchExportScope.value = checkedKeys.value.size > 0 || !batchExportPatternAvailable.value ? "selected" : "pattern";
+  batchExportFormat.value = "json";
+  showBatchExportDialog.value = true;
+}
+
+function describeBatchExportError(error: unknown): string {
+  if (error instanceof RedisBatchExportLimitError) {
+    return error.limit === "bytes" ? t("redis.batchExport.tooLargeBytes", { max: `${Math.round(REDIS_BATCH_EXPORT_MAX_BYTES / 1024 / 1024)} MB` }) : t("redis.batchExport.tooLargeItems", { max: REDIS_BATCH_EXPORT_MAX_ITEMS.toLocaleString() });
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function batchExportDoneMessage(manifest: RedisBatchExportManifest): string {
+  const changed = manifest.keys.filter((entry) => entry.changed).length;
+  const parts = [t("redis.batchExport.done", { count: manifest.key_count.toLocaleString() })];
+  if (manifest.skipped.length) parts.push(t("redis.batchExport.skippedCount", { count: manifest.skipped.length }));
+  if (changed) parts.push(t("redis.batchExport.changedCount", { count: changed }));
+  return parts.join(" · ");
+}
+
+async function startBatchExport() {
+  if (!batchExportCanStart.value) return;
+  const scope = batchExportScope.value;
+  const connectionName = connectionStore.getConfig(props.connectionId)?.name?.trim() || props.connectionId;
+  startingBatchExport.value = true;
+  try {
+    const outputPath = await chooseRedisBatchExportPath(redisBatchExportDefaultFileName(connectionName, props.db));
+    if (!outputPath) return;
+    const typeFilter = keyTypeFilter.value;
+    const onlyNoExpiry = noExpiryOnly.value;
+    const started = startRedisBatchExport({
+      connectionId: props.connectionId,
+      db: props.db,
+      label: `${connectionName} / db${props.db}`,
+      outputPath,
+      pattern: scanKeyPattern.value,
+      request: {
+        connection: connectionName,
+        db: props.db,
+        scope,
+        format: batchExportFormat.value,
+        keys: scope === "selected" ? [...checkedKeys.value].map((keyRaw) => ({ key_raw: keyRaw, key_display: flatKeyByRaw.get(keyRaw)?.key_display ?? keyRaw })) : undefined,
+        pattern: scope === "pattern" ? scanKeyPattern.value : undefined,
+        typeFilter,
+        noExpiryOnly: onlyNoExpiry,
+        needsMetadata: typeFilter !== "all" || onlyNoExpiry,
+        accept: (key) => matchesDefaultKeyScope(key) && redisKeyMatchesType(key.key_type, typeFilter) && (!onlyNoExpiry || redisKeyPassesNoExpiryFilter(key)),
+      },
+      describeError: describeBatchExportError,
+      onDone: (manifest) => toast(batchExportDoneMessage(manifest), 4000),
+      onCancelled: () => toast(t("redis.export.cancelled"), 2500),
+      onError: (error) => toast(describeBatchExportError(error), 5000),
+    });
+    if (!started) {
+      toast(t("redis.batchExport.alreadyRunning"), 3000);
+      return;
+    }
+    showBatchExportDialog.value = false;
+    toast(t("redis.batchExport.started"), 2500);
+  } finally {
+    startingBatchExport.value = false;
+  }
+}
+
 function onBatchExpiryDialogOpenChange(open: boolean) {
   if (!open && savingBatchExpiry.value) return;
   showBatchExpiryDialog.value = open;
@@ -4268,6 +4351,9 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   <Loader2 v-if="loading" class="h-3 w-3 animate-spin" />
                   <RefreshCw v-else class="h-3 w-3" />
                 </Button>
+                <Button variant="ghost" size="icon" class="h-6 w-6 shrink-0" :title="t('redis.batchExport.button')" :aria-label="t('redis.batchExport.button')" data-redis-batch-export-open @click="openBatchExportDialog">
+                  <Download class="h-3 w-3" />
+                </Button>
                 <Button variant="ghost" size="icon" class="h-6 w-6 shrink-0" :title="t('redis.createKey')" @click="openCreateKeyDialog()">
                   <Plus class="h-3 w-3" />
                 </Button>
@@ -4818,6 +4904,64 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
       :close-on-confirm="pendingDanger?.kind === 'delete-keys' || pendingDanger?.kind === 'delete-group'"
       @confirm="applyDangerAction"
     />
+
+    <Dialog v-model:open="showBatchExportDialog">
+      <DialogContent class="sm:max-w-[440px]">
+        <DialogHeader>
+          <DialogTitle>{{ t("redis.batchExport.title") }}</DialogTitle>
+        </DialogHeader>
+
+        <div class="grid gap-3 text-xs">
+          <div class="grid gap-1.5 font-medium">
+            <span>{{ t("redis.batchExport.scope") }}</span>
+            <Select v-model="batchExportScope" :disabled="batchExportBusy">
+              <SelectTrigger class="h-8 w-full text-xs" data-redis-batch-export-scope>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="selected" :disabled="checkedKeys.size === 0">{{ t("redis.batchExport.scopeSelected", { count: checkedKeys.size.toLocaleString() }) }}</SelectItem>
+                <SelectItem value="pattern" :disabled="!batchExportPatternAvailable">{{ t("redis.batchExport.scopePattern") }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="grid gap-1.5 font-medium">
+            <span>{{ t("redis.export.format") }}</span>
+            <Select v-model="batchExportFormat" :disabled="batchExportBusy">
+              <SelectTrigger class="h-8 w-full text-xs" data-redis-batch-export-format>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="json">{{ t("redis.export.formatJson") }}</SelectItem>
+                <SelectItem value="csv">{{ t("redis.export.formatCsv") }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div class="grid gap-1 rounded-md border border-border/60 bg-muted/30 px-3 py-2 leading-5 text-muted-foreground" data-redis-batch-export-hint>
+            <p v-if="batchExportScope === 'selected'">{{ t("redis.batchExport.selectedHint", { count: checkedKeys.size.toLocaleString() }) }}</p>
+            <template v-else>
+              <p>
+                {{ t("redis.batchExport.patternHint") }} <code class="dbx-editor-font-family text-foreground">{{ batchExportPatternLabel }}</code>
+              </p>
+              <p v-if="batchExportFilterNote">{{ batchExportFilterNote }}</p>
+            </template>
+            <p v-if="!batchExportPatternAvailable">{{ t("redis.batchExport.patternUnavailable") }}</p>
+            <p>{{ t("redis.batchExport.zipHint") }}</p>
+            <p>{{ t("redis.batchExport.limitHint", { items: REDIS_BATCH_EXPORT_MAX_ITEMS.toLocaleString(), bytes: `${Math.round(REDIS_BATCH_EXPORT_MAX_BYTES / 1024 / 1024)} MB` }) }}</p>
+            <p>{{ t("redis.batchExport.snapshotHint") }}</p>
+            <p v-if="hasActiveRedisBatchExport(connectionId)" class="text-foreground">{{ t("redis.batchExport.alreadyRunning") }}</p>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="ghost" @click="showBatchExportDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+          <Button :disabled="!batchExportCanStart" data-redis-batch-export-apply @click="startBatchExport">
+            <Loader2 v-if="startingBatchExport" class="h-4 w-4 mr-1 animate-spin" />
+            <Download v-else class="h-4 w-4 mr-1" />
+            {{ t("redis.batchExport.apply") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog :open="showBatchExpiryDialog" @update:open="onBatchExpiryDialogOpenChange">
       <DialogContent class="sm:max-w-[420px]">

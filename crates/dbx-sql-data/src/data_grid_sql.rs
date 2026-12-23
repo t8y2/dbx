@@ -1424,9 +1424,7 @@ pub fn build_data_grid_conditional_update_sql(options: DataGridConditionalUpdate
 }
 
 pub fn build_hive_table_properties_sql(options: HiveTablePropertiesSqlOptions) -> String {
-    if matches!(options.database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo))
-        && options.property_name.eq_ignore_ascii_case("transactional")
-    {
+    if is_inceptor_family(options.database_type) && options.property_name.eq_ignore_ascii_case("transactional") {
         let database = options.schema.as_deref().unwrap_or("default").replace('\'', "''");
         let table = options.table_name.replace('\'', "''");
         return format!(
@@ -2212,7 +2210,7 @@ fn build_data_grid_save_statements(
         }
         statements.push(data_grid_save_statement(
             options.database_type,
-            if matches!(options.database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo)) {
+            if is_inceptor_family(options.database_type) {
                 format!("INSERT INTO {table} ({columns}) SELECT {values}")
             } else {
                 format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
@@ -2360,7 +2358,7 @@ fn build_data_grid_rollback_statements(
         } else {
             statements.push(data_grid_statement(
                 options.database_type,
-                if matches!(options.database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo)) {
+                if is_inceptor_family(options.database_type) {
                     format!("INSERT INTO {table} ({columns}) SELECT {values}")
                 } else {
                     format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
@@ -3465,6 +3463,12 @@ enum OracleTemporalKind {
 
 fn is_oracle_family(database_type: Option<DatabaseType>) -> bool {
     matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle))
+}
+
+/// Inceptor-family engines (Transwarp, Argo) share Hive-compatible SQL quirks
+/// (system.tables_v metadata, INSERT ... SELECT instead of VALUES).
+fn is_inceptor_family(database_type: Option<DatabaseType>) -> bool {
+    matches!(database_type, Some(DatabaseType::Transwarp | DatabaseType::Argo))
 }
 
 pub fn format_oracle_temporal_literal(text: &str, data_type: Option<&str>) -> Option<String> {

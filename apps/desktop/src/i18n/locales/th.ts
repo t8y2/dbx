@@ -4416,6 +4416,10 @@ export default withEnglishFallback({
     loading: "กำลังเริ่ม DBX…",
     loadFailed: "โหลด DBX ไม่ได้ โปรดลองอีกครั้ง",
   },
+  sqlServerCreate: {
+    script: "สคริปต์",
+    secretsOmitted: "สคริปต์ไม่รวมรหัสผ่าน",
+  },
   common: {
     fileNotFound: "ไม่มีไฟล์: {path}",
     loading: "กำลังโหลด...",

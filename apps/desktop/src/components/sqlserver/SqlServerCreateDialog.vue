@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
+import { FileCode, Loader2 } from "@lucide/vue";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+
+export interface SqlServerCreateDialogPage {
+  id: string;
+  label: string;
+}
+
+const props = defineProps<{
+  open: boolean;
+  title: string;
+  /** Connection, and database when the object lives in one. */
+  target: string;
+  pages: SqlServerCreateDialogPage[];
+  canSubmit: boolean;
+  submitting?: boolean;
+  error?: string;
+  /** Shown when the generated script leaves out passwords. */
+  hasSecrets?: boolean;
+}>();
+
+const emit = defineEmits<{ "update:open": [open: boolean]; submit: []; script: [] }>();
+
+const { t } = useI18n();
+const activePage = ref(props.pages[0]?.id ?? "");
+const showNavigation = computed(() => props.pages.length > 1);
+
+watch(
+  () => props.open,
+  (open) => {
+    if (open) activePage.value = props.pages[0]?.id ?? "";
+  },
+);
+
+function updateOpen(open: boolean) {
+  // Closing while the server is still working would hide whether the object was created.
+  if (!open && props.submitting) return;
+  emit("update:open", open);
+}
+
+function submit() {
+  if (props.canSubmit && !props.submitting) emit("submit");
+}
+</script>
+
+<template>
+  <Dialog :open="open" @update:open="updateOpen">
+    <DialogContent class="sm:max-w-3xl" @interact-outside.prevent>
+      <DialogHeader>
+        <DialogTitle>{{ title }}</DialogTitle>
+        <p class="truncate text-xs text-muted-foreground">{{ target }}</p>
+      </DialogHeader>
+      <form class="flex h-[26rem] max-h-[60vh] min-h-0 gap-4" @submit.prevent="submit">
+        <nav v-if="showNavigation" class="w-36 shrink-0 space-y-1 overflow-y-auto border-r pr-3" :aria-label="title">
+          <button
+            v-for="page in pages"
+            :key="page.id"
+            type="button"
+            class="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent"
+            :class="page.id === activePage ? 'bg-accent font-medium text-accent-foreground' : 'text-muted-foreground'"
+            :aria-current="page.id === activePage ? 'page' : undefined"
+            :data-page="page.id"
+            @click="activePage = page.id"
+          >
+            {{ page.label }}
+          </button>
+        </nav>
+        <div class="min-w-0 flex-1 overflow-y-auto pr-1">
+          <!-- v-show keeps what was typed when switching pages. -->
+          <section v-for="page in pages" v-show="page.id === activePage" :key="page.id" class="space-y-3">
+            <slot :name="page.id" />
+          </section>
+        </div>
+        <button type="submit" class="hidden" tabindex="-1" aria-hidden="true" />
+      </form>
+      <p v-if="error" role="alert" class="max-h-24 overflow-y-auto whitespace-pre-wrap break-words rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{{ error }}</p>
+      <DialogFooter>
+        <div class="flex min-w-0 flex-1 items-center gap-2">
+          <Button type="button" variant="outline" :disabled="!canSubmit || submitting" data-action="script" @click="emit('script')">
+            <FileCode class="h-4 w-4" />
+            {{ t("sqlServerCreate.script") }}
+          </Button>
+          <span v-if="hasSecrets" class="text-xs text-muted-foreground">{{ t("sqlServerCreate.secretsOmitted") }}</span>
+        </div>
+        <Button type="button" variant="outline" :disabled="submitting" data-action="cancel" @click="updateOpen(false)">{{ t("common.cancel") }}</Button>
+        <Button type="button" :disabled="!canSubmit || submitting" data-action="submit" @click="submit">
+          <Loader2 v-if="submitting" class="h-4 w-4 animate-spin" />
+          {{ t("common.confirm") }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+</template>

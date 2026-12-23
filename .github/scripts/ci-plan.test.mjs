@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { goAgents, integrationCases, rustAgents, rustGroups } from "./ci-config.mjs";
-import { cargoMetadata, changedPaths, planCi } from "./ci-plan.mjs";
+import { cargoMetadata, changedPaths, changedWorkflowJobs, planCi } from "./ci-plan.mjs";
 import { rustCommand } from "./ci-rust.mjs";
 import { gateFailures } from "./ci-gate.mjs";
 import { assertCoverage, parseCoverage } from "./ci-rust-coverage.mjs";
@@ -156,8 +156,6 @@ test("Win7 infrastructure changes remain candidates outside the Cargo graph", ()
     ".github/scripts/assert-webview2-win7-runtime.ps1",
     ".github/scripts/prepare-webview2-win7-loader.ps1",
     ".github/scripts/prepare-webview2-win7-runtime.ps1",
-    ".github/workflows/ci.yml",
-    ".github/workflows/release.yml",
     "src-tauri/tauri.webview2-win7-fixed.conf.json",
     "src-tauri/build.rs",
     "src-tauri/windows/nsis/installer.nsi",
@@ -180,6 +178,40 @@ test("Win7 infrastructure changes remain candidates outside the Cargo graph", ()
     assert.equal(result.windows_standard, true, file);
     assert.equal(result.windows_win7_bundle, true, file);
   }
+});
+
+test("unrelated CI jobs do not trigger the Win7 bundle", () => {
+  const frontend = plan([".github/workflows/ci.yml"], { workflowChangedJobs: new Set(["frontend-test"]) });
+  assert.equal(frontend.windows_win7_bundle, false);
+
+  const changes = plan([".github/workflows/ci.yml"], { workflowChangedJobs: new Set(["changes"]) });
+  assert.equal(changes.windows_win7_bundle, true);
+
+  const win7 = plan([".github/workflows/ci.yml"], { workflowChangedJobs: new Set(["windows-win7-bundle"]) });
+  assert.equal(win7.windows_win7_bundle, true);
+
+  assert.equal(plan([".github/workflows/release.yml"]).windows_win7_bundle, false);
+});
+
+test("changedWorkflowJobs compares only the CI jobs that can affect Win7 routing", (t) => {
+  const rootDir = mkdtempSync(path.join(tmpdir(), "ci-plan-workflow-"));
+  t.after(() => rmSync(rootDir, { recursive: true, force: true }));
+  const previous = `name: CI\n\njobs:\n  changes:\n    steps: []\n  frontend-test:\n    steps:\n      - run: old\n  windows-win7-bundle:\n    steps:\n      - run: build\n`;
+  const current = previous.replace("run: old", "run: new");
+  const git = (...args) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  git("init", "-q");
+  git("config", "user.name", "test");
+  git("config", "user.email", "test@example.com");
+  mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), previous);
+  git("add", ".");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD").trim();
+  writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), current);
+  assert.deepEqual([...changedWorkflowJobs(base, rootDir)], []);
+
+  writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), current.replace("run: build", "run: changed"));
+  assert.deepEqual([...changedWorkflowJobs(base, rootDir)], ["windows-win7-bundle"]);
 });
 
 test("Windows stack test changes run the standard Windows checks", () => {

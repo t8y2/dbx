@@ -595,13 +595,20 @@ struct LoginAccess {
     current: bool,
 }
 
-/// `sa` and the certificate logins the server creates for itself stay as they are.
+/// `sa` and the certificate logins the server creates for itself. They cannot be dropped.
 fn is_built_in_login(principal_id: i32, name: &str) -> bool {
     principal_id == 1 || (name.starts_with("##") && name.ends_with("##"))
 }
 
-fn login_edits(type_code: &str, access: LoginAccess) -> Vec<SqlServerSecurityEdit> {
+fn login_edits(principal_id: i32, name: &str, type_code: &str, access: LoginAccess) -> Vec<SqlServerSecurityEdit> {
     use SqlServerSecurityEdit::*;
+    if principal_id == 1 {
+        // Setup often leaves `sa` disabled. Its roles, its users and its right to connect are fixed.
+        return allowed(&[(Password, access.alter), (Disabled, access.alter && !access.current)]);
+    }
+    if is_built_in_login(principal_id, name) {
+        return Vec::new();
+    }
     let from_key = matches!(type_code, "C" | "K");
     allowed(&[
         (Password, access.alter && type_code == "S"),
@@ -736,14 +743,12 @@ pub async fn get_security_detail(
             let connect = optional_text(client, LOGIN_CONNECT_SQL, name).await?;
             let connect_denied = connect.as_deref().map(|state| state.trim() == "D");
             let major = product_major(client).await?;
-            let built_in = is_built_in_login(int(&row, 7).unwrap_or_default(), name);
+            let principal_id = int(&row, 7).unwrap_or_default();
             let access = fetch_optional(client, LOGIN_ACCESS_SQL, Some(name)).await?;
             let yes = |index| access.first().and_then(|row| int(row, index)) == Some(1);
             let access = LoginAccess { alter: yes(0), roles: yes(1) || yes(4), connect: yes(2), current: yes(3) };
             current = access.current;
-            if !built_in {
-                editable = login_edits(&type_code, access);
-            }
+            editable = login_edits(principal_id, name, &type_code, access);
             properties.text("type", text(&row, 1));
             properties.bool("disabled", Some(disabled));
             properties.bool("connect_denied", connect_denied);
@@ -1064,15 +1069,19 @@ mod tests {
         use SqlServerSecurityEdit::*;
         let all = LoginAccess { alter: true, roles: true, connect: true, current: false };
         assert_eq!(
-            login_edits("S", all),
+            login_edits(300, "app", "S", all),
             [Password, DefaultDatabase, DefaultLanguage, Disabled, Connect, MemberOf, Mappings]
         );
-        assert_eq!(login_edits("G", all), [DefaultDatabase, DefaultLanguage, Connect, MemberOf, Mappings]);
-        assert_eq!(login_edits("C", all), [Disabled, Connect, MemberOf]);
+        assert_eq!(login_edits(300, "app", "G", all), [DefaultDatabase, DefaultLanguage, Connect, MemberOf, Mappings]);
+        assert_eq!(login_edits(300, "app", "C", all), [Disabled, Connect, MemberOf]);
         // The connection must not lock itself out.
-        let own = login_edits("S", LoginAccess { current: true, ..all });
+        let own = login_edits(300, "app", "S", LoginAccess { current: true, ..all });
         assert!(own.contains(&Password) && !own.contains(&Disabled) && !own.contains(&Connect));
-        assert_eq!(login_edits("S", LoginAccess::default()), [Mappings]);
+        assert_eq!(login_edits(300, "app", "S", LoginAccess::default()), [Mappings]);
+        assert_eq!(login_edits(1, "renamed_sa", "S", all), [Password, Disabled]);
+        assert_eq!(login_edits(1, "sa", "S", LoginAccess { current: true, ..all }), [Password]);
+        assert!(login_edits(1, "sa", "S", LoginAccess::default()).is_empty());
+        assert!(login_edits(256, "##MS_PolicySigningCertificate##", "C", all).is_empty());
         assert!(is_built_in_login(1, "renamed_sa") && is_built_in_login(256, "##MS_PolicySigningCertificate##"));
         assert!(!is_built_in_login(300, "app"));
 

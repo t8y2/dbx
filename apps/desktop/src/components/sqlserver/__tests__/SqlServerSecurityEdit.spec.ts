@@ -198,6 +198,18 @@ describe("editing SQL Server security objects", () => {
     expect(button("submit").disabled).toBe(true);
   });
 
+  it("sets the password of sa and enables it in one go, and leaves the rest read-only", async () => {
+    const properties = LOGIN_DETAIL.properties.map((property) => (property.key === "disabled" ? { ...property, value: true } : property));
+    api.getSqlServerSecurityDetail.mockResolvedValue({ ...LOGIN_DETAIL, name: "sa", properties, editable: ["password", "disabled"] });
+    await open(SqlServerSecurityPropertiesDialog, { ...LOGIN, label: "sa" });
+    expect(root.querySelector('[data-field="default-database"], [data-map="crm"], [data-list="memberOf"] input[type="checkbox"], [data-connect]')).toBeNull();
+    await type("#sqlserver-security-new-password", PASSWORD);
+    await type("#sqlserver-security-confirm-new", PASSWORD);
+    await click('[data-disabled="false"]');
+    await click('[data-action="submit"]');
+    expect(executed(true)).toEqual(["ALTER LOGIN [sa] WITH PASSWORD = N'******';", "ALTER LOGIN [sa] ENABLE;"]);
+  });
+
   it("needs matching passwords and never puts one into the script", async () => {
     api.getSqlServerSecurityDetail.mockResolvedValue({ ...LOGIN_DETAIL, current: true });
     await open(SqlServerSecurityPropertiesDialog, LOGIN);

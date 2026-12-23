@@ -5974,7 +5974,7 @@ export default withEnglishFallback({
       changeMapping: "Mappage de connexion « {login} »",
       changeDropMapping: "Suppression du mappage de connexion « {login} »",
       changeOtherLogins: "Connexion des comptes non répertoriés",
-      changeFailed: "« {item} » n’a pas été appliqué : {error}",
+      changeFailed: "{item} n’a pas été appliqué : {error}",
       changesApplied: "Appliqué : {items}",
       changesSkipped: "Non exécuté : {items}",
       outcomeUnknown: "Impossible de savoir quelles modifications ont été appliquées.",

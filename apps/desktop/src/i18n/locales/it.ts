@@ -5864,7 +5864,7 @@ export default withEnglishFallback({
       changeMapping: 'Mapping dell’account "{login}"',
       changeDropMapping: 'Rimozione del mapping dell’account "{login}"',
       changeOtherLogins: "Connessione degli account non elencati",
-      changeFailed: '"{item}" non è stato applicato: {error}',
+      changeFailed: "{item} non è stato applicato: {error}",
       changesApplied: "Applicato: {items}",
       changesSkipped: "Non eseguito: {items}",
       outcomeUnknown: "Non è possibile stabilire quali modifiche siano state applicate.",

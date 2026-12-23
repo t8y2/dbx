@@ -6164,7 +6164,7 @@ export default withEnglishFallback({
       changeMapping: 'การแมปล็อกอิน "{login}"',
       changeDropMapping: 'ลบการแมปล็อกอิน "{login}"',
       changeOtherLogins: "การเชื่อมต่อของล็อกอินที่ไม่อยู่ในรายการ",
-      changeFailed: '"{item}" ไม่มีผล: {error}',
+      changeFailed: "{item} ไม่มีผล: {error}",
       changesApplied: "มีผลแล้ว: {items}",
       changesSkipped: "ไม่ได้ดำเนินการ: {items}",
       outcomeUnknown: "ไม่สามารถระบุได้ว่าการแก้ไขใดมีผลแล้ว",

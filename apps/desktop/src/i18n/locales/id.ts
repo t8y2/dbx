@@ -5046,7 +5046,7 @@ export default withEnglishFallback({
       changeMapping: 'Pemetaan login "{login}"',
       changeDropMapping: 'Hapus pemetaan login "{login}"',
       changeOtherLogins: "Koneksi untuk login yang tidak tercantum",
-      changeFailed: '"{item}" tidak diterapkan: {error}',
+      changeFailed: "{item} tidak diterapkan: {error}",
       changesApplied: "Sudah diterapkan: {items}",
       changesSkipped: "Tidak dijalankan: {items}",
       outcomeUnknown: "Tidak diketahui perubahan mana yang sudah diterapkan.",

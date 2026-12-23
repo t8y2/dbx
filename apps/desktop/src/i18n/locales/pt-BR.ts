@@ -6061,7 +6061,7 @@ export default withEnglishFallback({
       changeMapping: 'Mapeamento de logon "{login}"',
       changeDropMapping: 'Remover o mapeamento de logon "{login}"',
       changeOtherLogins: "Conexão dos logons não listados",
-      changeFailed: '"{item}" não foi aplicado: {error}',
+      changeFailed: "{item} não foi aplicado: {error}",
       changesApplied: "Aplicado: {items}",
       changesSkipped: "Não executado: {items}",
       outcomeUnknown: "Não é possível saber quais alterações foram aplicadas.",

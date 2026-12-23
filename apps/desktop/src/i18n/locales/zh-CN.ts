@@ -6275,7 +6275,7 @@ export default withEnglishFallback({
       changeMapping: "登录映射“{login}”",
       changeDropMapping: "删除登录映射“{login}”",
       changeOtherLogins: "未定义登录的连接方式",
-      changeFailed: "“{item}”未能生效：{error}",
+      changeFailed: "{item}未能生效：{error}",
       changesApplied: "已生效：{items}",
       changesSkipped: "未执行：{items}",
       outcomeUnknown: "无法确定哪些修改已经生效。",

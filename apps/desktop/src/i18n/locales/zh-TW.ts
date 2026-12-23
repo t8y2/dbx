@@ -5844,7 +5844,7 @@ export default withEnglishFallback({
       changeMapping: "登入對應「{login}」",
       changeDropMapping: "刪除登入對應「{login}」",
       changeOtherLogins: "未定義登入的連線方式",
-      changeFailed: "「{item}」未能生效：{error}",
+      changeFailed: "{item}未能生效：{error}",
       changesApplied: "已生效：{items}",
       changesSkipped: "未執行：{items}",
       outcomeUnknown: "無法確定哪些變更已經生效。",

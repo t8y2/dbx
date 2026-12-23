@@ -5988,7 +5988,7 @@ export default withEnglishFallback({
       changeMapping: "Сопоставление имени входа «{login}»",
       changeDropMapping: "Удаление сопоставления имени входа «{login}»",
       changeOtherLogins: "Подключение для имен входа не из списка",
-      changeFailed: "Не применено «{item}»: {error}",
+      changeFailed: "Не применено {item}: {error}",
       changesApplied: "Применено: {items}",
       changesSkipped: "Не выполнено: {items}",
       outcomeUnknown: "Неизвестно, какие изменения были применены.",

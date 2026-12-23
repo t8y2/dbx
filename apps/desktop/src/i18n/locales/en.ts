@@ -6355,7 +6355,7 @@ export default {
       changeMapping: 'Login mapping "{login}"',
       changeDropMapping: 'Remove login mapping "{login}"',
       changeOtherLogins: "Connection for logins not listed",
-      changeFailed: '"{item}" did not take effect: {error}',
+      changeFailed: "{item} did not take effect: {error}",
       changesApplied: "Applied: {items}",
       changesSkipped: "Not run: {items}",
       outcomeUnknown: "It is unknown which changes took effect.",

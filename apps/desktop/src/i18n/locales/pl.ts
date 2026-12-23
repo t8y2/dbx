@@ -5095,7 +5095,7 @@ export default withEnglishFallback({
       changeMapping: "Mapowanie loginu „{login}”",
       changeDropMapping: "Usunięcie mapowania loginu „{login}”",
       changeOtherLogins: "Połączenie loginów spoza listy",
-      changeFailed: "Nie zastosowano „{item}”: {error}",
+      changeFailed: "Nie zastosowano {item}: {error}",
       changesApplied: "Zastosowano: {items}",
       changesSkipped: "Nie wykonano: {items}",
       outcomeUnknown: "Nie wiadomo, które zmiany zostały zastosowane.",

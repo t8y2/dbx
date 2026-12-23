@@ -6258,7 +6258,7 @@ export default withEnglishFallback({
       changeMapping: "ログインマッピング「{login}」",
       changeDropMapping: "ログインマッピング「{login}」の削除",
       changeOtherLogins: "一覧にないログインの接続方法",
-      changeFailed: "「{item}」は反映されませんでした: {error}",
+      changeFailed: "{item}は反映されませんでした: {error}",
       changesApplied: "反映済み: {items}",
       changesSkipped: "未実行: {items}",
       outcomeUnknown: "どの変更が反映されたかを確認できません。",

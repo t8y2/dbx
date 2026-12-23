@@ -4671,7 +4671,7 @@ export default withEnglishFallback({
       changeMapping: '"{login}" oturum eşlemesi',
       changeDropMapping: '"{login}" oturum eşlemesini kaldırma',
       changeOtherLogins: "Listede olmayan oturumların bağlantısı",
-      changeFailed: '"{item}" uygulanmadı: {error}',
+      changeFailed: "{item} uygulanmadı: {error}",
       changesApplied: "Uygulandı: {items}",
       changesSkipped: "Çalıştırılmadı: {items}",
       outcomeUnknown: "Hangi değişikliklerin uygulandığı bilinmiyor.",

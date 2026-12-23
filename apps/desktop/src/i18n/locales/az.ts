@@ -4699,7 +4699,7 @@ export default withEnglishFallback({
       changeMapping: '"{login}" giriş uyğunluğu',
       changeDropMapping: '"{login}" giriş uyğunluğunun silinməsi',
       changeOtherLogins: "Siyahıda olmayan girişlərin qoşulması",
-      changeFailed: '"{item}" tətbiq edilmədi: {error}',
+      changeFailed: "{item} tətbiq edilmədi: {error}",
       changesApplied: "Tətbiq edildi: {items}",
       changesSkipped: "İcra edilmədi: {items}",
       outcomeUnknown: "Hansı dəyişikliklərin tətbiq edildiyi məlum deyil.",

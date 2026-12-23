@@ -6062,7 +6062,7 @@ export default withEnglishFallback({
       changeMapping: 'Asignación de inicio de sesión "{login}"',
       changeDropMapping: 'Quitar la asignación de inicio de sesión "{login}"',
       changeOtherLogins: "Conexión de los inicios de sesión no incluidos",
-      changeFailed: '"{item}" no se aplicó: {error}',
+      changeFailed: "{item} no se aplicó: {error}",
       changesApplied: "Aplicado: {items}",
       changesSkipped: "No ejecutado: {items}",
       outcomeUnknown: "No se sabe qué cambios se aplicaron.",

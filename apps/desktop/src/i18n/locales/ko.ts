@@ -5800,7 +5800,7 @@ export default withEnglishFallback({
       changeMapping: '로그인 매핑 "{login}"',
       changeDropMapping: '로그인 매핑 "{login}" 삭제',
       changeOtherLogins: "목록에 없는 로그인의 연결 방식",
-      changeFailed: '"{item}"이(가) 적용되지 않았습니다: {error}',
+      changeFailed: "{item}이(가) 적용되지 않았습니다: {error}",
       changesApplied: "적용됨: {items}",
       changesSkipped: "실행되지 않음: {items}",
       outcomeUnknown: "어떤 변경 내용이 적용되었는지 확인할 수 없습니다.",

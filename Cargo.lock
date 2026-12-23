@@ -2181,6 +2181,7 @@ dependencies = [
  "dirs",
  "flate2",
  "font-kit",
+ "fs2",
  "futures",
  "grep",
  "gtk",

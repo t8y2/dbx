@@ -41,7 +41,7 @@ fn check_path(path: &Path, directory: bool) -> Result<bool, String> {
 
 // Check the application-owned subtree. A redirected user profile itself is allowed.
 pub(super) fn validate_directory(bin: &Path) -> Result<(), String> {
-    if let Some(parent) = bin.parent().filter(|p| p.ends_with(".dbx")) {
+    if let Some(parent) = bin.parent().filter(|p| p.file_name().is_some_and(|name| name == ".dbx")) {
         check_path(parent, true)?;
     }
     check_path(bin, true)?;
@@ -79,9 +79,10 @@ pub(crate) fn acquire_for_action(bin: &Path, probe: &dyn Fn(&Path) -> Option<Str
         }
     }
     #[cfg(not(windows))]
-    file.try_lock().map_err(|e| e.to_string())?;
+    fs2::FileExt::try_lock_exclusive(&file).map_err(|e| e.to_string())?;
     let lock = Lock { file: Some(file), path };
-    recover(bin, probe).map_err(|e| format!("MCP recovery failed; preserve {PENDING} for repair: {e}"))?;
+    recover(bin, Recovery::Interrupted(probe))
+        .map_err(|e| format!("MCP recovery failed; preserve {PENDING} for repair: {e}"))?;
     check_path(&bin.join(EXE), false)?;
     check_path(&bin.join(MARKER), false)?;
     Ok(lock)
@@ -102,10 +103,15 @@ fn retire(bin: &Path) -> std::io::Result<()> {
     fs::rename(bin.join(PENDING), trash.path().join("done"))
 }
 
+enum Recovery<'a> {
+    Interrupted(&'a dyn Fn(&Path) -> Option<String>),
+    Rollback,
+}
+
 // The journal becomes visible before the first rename. Both backups survive
 // until commit. Recovery can be repeated after interruption, and refuses to
 // overwrite a subsequent manual installation.
-fn recover(bin: &Path, probe: &dyn Fn(&Path) -> Option<String>) -> Result<(), String> {
+fn recover(bin: &Path, recovery: Recovery<'_>) -> Result<(), String> {
     let pending = bin.join(PENDING);
     if !check_path(&pending, true)? {
         return Ok(());
@@ -117,19 +123,21 @@ fn recover(bin: &Path, probe: &dyn Fn(&Path) -> Option<String>) -> Result<(), St
     let saved: [(Option<String>, String); 2] =
         serde_json::from_reader(File::open(journal).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let current = [fingerprint(&bin.join(EXE))?, fingerprint(&bin.join(MARKER))?];
-    // A manual installer can complete after a crash. Require two independent
-    // replacements and matching versions. Archive the old journal and backups
-    // intact, never roll the manual installation back to the pre-crash state.
-    if current
-        .iter()
-        .zip(&saved)
-        .all(|(now, (before, after))| now.is_some() && now != before && now.as_ref() != Some(after))
-    {
-        let marker = fs::read_to_string(bin.join(MARKER)).map_err(|e| e.to_string())?;
-        let version = marker.trim();
-        if super::release::version(version).is_ok() && probe(&bin.join(EXE)).as_deref() == Some(version) {
-            let archive = bin.join(format!(".dbx-mcp-recovery.{}", uuid::Uuid::new_v4().simple()));
-            return fs::rename(pending, archive).map_err(|e| format!("Archive superseded MCP recovery files: {e}"));
+    // A manual install may publish the exact staged release (PowerShell LF,
+    // CMD CRLF). Both hashes were recorded after a successful staged probe.
+    // Never use this shortcut for a failed final probe in the active transaction.
+    if let Recovery::Interrupted(probe) = recovery {
+        if current.iter().zip(&saved).all(|(now, (before, _))| now.is_some() && now != before) {
+            let marker = fs::read_to_string(bin.join(MARKER)).map_err(|e| e.to_string())?;
+            let version = marker.trim_end_matches(['\r', '\n']);
+            let matches_staged = current[0].as_ref() == Some(&saved[0].1)
+                && format!("{:x}", Sha256::digest(format!("{version}\n"))) == saved[1].1;
+            if super::release::version(version).is_ok()
+                && (matches_staged || probe(&bin.join(EXE)).as_deref() == Some(version))
+            {
+                let archive = bin.join(format!(".dbx-mcp-recovery.{}", uuid::Uuid::new_v4().simple()));
+                return fs::rename(pending, archive).map_err(|e| format!("Archive superseded MCP recovery files: {e}"));
+            }
         }
     }
     let mut restore = Vec::new();
@@ -197,7 +205,7 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
         verify(&bin.join(EXE))?;
         retire(bin).map_err(|e| format!("Finalize installation: {e}"))
     };
-    commit().map_err(|e| match recover(bin, &|_| None) {
+    commit().map_err(|e| match recover(bin, Recovery::Rollback) {
         Ok(()) => format!("{e} Previous installation state restored."),
         Err(rollback) => {
             format!("{e} Rollback failed: {rollback}. Keep {PENDING} and retry after closing MCP clients.")
@@ -208,6 +216,32 @@ pub(super) fn publish(bin: &Path, stage: &Path, verify: impl Fn(&Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn same_release_manual_repair_survives_startup_with_cmd_and_powershell_markers() {
+        for old in [None, Some("0.4.9")] {
+            for marker in ["0.4.10\n", "0.4.10\r\n"] {
+                let dir = tempfile::tempdir().unwrap();
+                let bin = dir.path();
+                if let Some(old) = old {
+                    fs::write(bin.join(EXE), old).unwrap();
+                    fs::write(bin.join(MARKER), old).unwrap();
+                }
+                let stage = tempfile::tempdir_in(bin).unwrap();
+                fs::write(stage.path().join(EXE), "0.4.10").unwrap();
+                fs::write(stage.path().join(MARKER), "0.4.10\n").unwrap();
+                prepare(bin, stage.path()).unwrap();
+                // The desktop exited before publishing, then a script installed the same release.
+                fs::write(bin.join(EXE), "0.4.10").unwrap();
+                fs::write(bin.join(MARKER), marker).unwrap();
+                super::super::recover_if_needed(bin).unwrap();
+                assert_eq!(fs::read(bin.join(EXE)).unwrap(), b"0.4.10");
+                assert_eq!(fs::read_to_string(bin.join(MARKER)).unwrap(), marker);
+                assert!(!bin.join(PENDING).exists());
+                assert!(acquire(bin).is_ok());
+            }
+        }
+    }
+
     #[test]
     fn verified_cmd_upgrade_supersedes_an_interrupted_native_transaction() {
         let dir = tempfile::tempdir().unwrap();

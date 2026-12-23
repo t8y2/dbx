@@ -24,7 +24,35 @@ pub(crate) fn architecture() -> Result<&'static str, String> {
     use windows_sys::Win32::System::SystemInformation::{
         GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM64, SYSTEM_INFO,
     };
-    // Query the OS, not the emulated process architecture.
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        System::{
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            SystemInformation::{IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64},
+            Threading::GetCurrentProcess,
+        },
+    };
+    // Under x64 emulation GetNativeSystemInfo may report AMD64 on ARM64.
+    // Resolve IsWow64Process2 dynamically to keep Windows 7 loadable.
+    type IsWow64Process2 = unsafe extern "system" fn(HANDLE, *mut u16, *mut u16) -> i32;
+    // SAFETY: kernel32 remains loaded for the process lifetime, the symbol
+    // has the documented ABI, and both output pointers refer to writable words.
+    unsafe {
+        let module = GetModuleHandleW(windows_sys::w!("kernel32.dll"));
+        if !module.is_null() {
+            if let Some(address) = GetProcAddress(module, c"IsWow64Process2".as_ptr().cast()) {
+                let query = std::mem::transmute::<unsafe extern "system" fn() -> isize, IsWow64Process2>(address);
+                let (mut process, mut native) = (0, 0);
+                if query(GetCurrentProcess(), &mut process, &mut native) != 0 {
+                    return match native {
+                        IMAGE_FILE_MACHINE_ARM64 => Ok("win32-arm64"),
+                        IMAGE_FILE_MACHINE_AMD64 => Ok("win32-x64"),
+                        _ => Err("DBX MCP requires Windows x64 or ARM64.".into()),
+                    };
+                }
+            }
+        }
+    }
     let mut info = SYSTEM_INFO::default();
     // SAFETY: GetNativeSystemInfo fills a writable SYSTEM_INFO including its architecture union.
     let arch = unsafe {
@@ -106,10 +134,10 @@ fn install_in(
     bin: &Path,
     platform: &str,
     requested: Option<&str>,
-    get: &dyn Fn(&str, usize) -> Result<Vec<u8>, String>,
+    get: &release::Fetch<'_>,
     probe: impl Fn(&Path) -> Option<String>,
 ) -> Result<String, String> {
-    let target = release::target(requested, get)?;
+    let target = release::target(platform, requested, get)?;
     transaction::validate_directory(bin)?;
     fs::create_dir_all(bin).map_err(|e| format!("Create MCP directory: {e}"))?;
     let _lock = transaction::acquire_for_action(bin, &probe)?;

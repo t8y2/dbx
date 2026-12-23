@@ -73,7 +73,18 @@ fn no_target_uses_highest_stable_tag_and_correct_arm64_asset() {
             return Err("offline".into());
         }
         if url.contains("/matching-refs/") {
-            return Ok(br#"[{"ref":"refs/tags/packages-v0.4.99"},{"ref":"refs/tags/packages-v0.4.155"},{"ref":"refs/tags/packages-v1.0.0-rc.1"}]"#.to_vec());
+            return Ok(br#"[{"ref":"refs/tags/packages-v0.4.157"},{"ref":"refs/tags/packages-v0.4.156"},{"ref":"refs/tags/packages-v0.4.99"},{"ref":"refs/tags/packages-v0.4.155"},{"ref":"refs/tags/packages-v1.0.0-rc.1"}]"#.to_vec());
+        }
+        if url.ends_with("/releases/tags/packages-v0.4.157") {
+            return Err("HTTP 404".into());
+        }
+        if url.ends_with("/releases/tags/packages-v0.4.156") {
+            return Ok(
+                br#"{"tag_name":"packages-v0.4.156","assets":[{"name":"SHA256SUMS","state":"uploaded"}]}"#.to_vec()
+            );
+        }
+        if url.ends_with("/releases/tags/packages-v0.4.155") {
+            return Ok(br#"{"tag_name":"packages-v0.4.155","assets":[{"name":"SHA256SUMS","state":"uploaded"},{"name":"dbx-mcp-win32-arm64.zip","state":"uploaded"}]}"#.to_vec());
         }
         assert!(url.contains("/packages-v0.4.155/"));
         if url.ends_with("SHA256SUMS") {
@@ -191,4 +202,25 @@ fn locked_cmd_marker_rolls_back_the_already_replaced_executable() {
     assert!(error.contains("Previous installation state restored"), "{error}");
     assert_eq!(probe(&bin.join(EXE)).unwrap(), "0.4.154");
     assert_eq!(fs::read(bin.join(MARKER)).unwrap(), b"0.4.154\r\n");
+}
+
+#[test]
+fn portal_responses_allow_mirrors_but_package_identity_mismatches_do_not() {
+    let (meta, archive) = npm_fixture();
+    let target = release::version("0.4.155").unwrap();
+    for response in ["<html>login</html>", r#"{"error":"offline"}"#] {
+        let get = |url: &str, _| {
+            if url.contains("registry.npmjs.org") {
+                return Ok(response.as_bytes().to_vec());
+            }
+            assert!(url.starts_with("https://registry.npmmirror.com/"));
+            Ok(if url.ends_with(".tgz") { archive.clone() } else { meta.clone() })
+        };
+        assert_eq!(release::binary("win32-x64", &target, &get).unwrap(), b"0.4.155");
+    }
+    let get = |url: &str, _| {
+        assert!(url.contains("registry.npmjs.org"));
+        Ok(br#"{"name":"wrong","version":"0.4.155"}"#.to_vec())
+    };
+    assert!(release::binary("win32-x64", &target, &get).unwrap_err().contains("unexpected package"));
 }

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha512};
 const REGISTRIES: [&str; 2] = ["https://registry.npmjs.org", "https://registry.npmmirror.com"];
 const METADATA: usize = 1024 * 1024;
 const TAGS: &str = "https://api.github.com/repos/t8y2/dbx/git/matching-refs/tags/packages-v";
-type Fetch<'a> = dyn Fn(&str, usize) -> Result<Vec<u8>, String> + 'a;
+pub(super) type Fetch<'a> = dyn Fn(&str, usize) -> Result<Vec<u8>, String> + 'a;
 
 pub(super) fn version(s: &str) -> Result<Version, String> {
     Version::parse(s)
@@ -15,7 +15,7 @@ pub(super) fn version(s: &str) -> Result<Version, String> {
         .ok_or_else(|| "Expected a stable MCP version (major.minor.patch).".into())
 }
 
-pub(super) fn target(requested: Option<&str>, get: &Fetch<'_>) -> Result<Version, String> {
+pub(super) fn target(platform: &str, requested: Option<&str>, get: &Fetch<'_>) -> Result<Version, String> {
     if let Some(requested) = requested {
         return version(requested);
     }
@@ -38,12 +38,34 @@ pub(super) fn target(requested: Option<&str>, get: &Fetch<'_>) -> Result<Version
     match get(TAGS, 4 * METADATA) {
         Ok(data) => {
             if let Ok(tags) = serde_json::from_slice::<Vec<serde_json::Value>>(&data) {
-                if let Some(v) = tags
+                let mut candidates: Vec<_> = tags
                     .iter()
                     .filter_map(|t| version(t["ref"].as_str()?.strip_prefix("refs/tags/packages-v")?).ok())
-                    .max()
-                {
-                    return Ok(v);
+                    .collect();
+                candidates.sort_unstable();
+                candidates.dedup();
+                // A tag can precede artifact publication. Bound the number of
+                // probes and only skip known missing or incomplete releases.
+                let asset = format!("dbx-mcp-{platform}.zip");
+                for v in candidates.into_iter().rev().take(5) {
+                    let tag = format!("packages-v{v}");
+                    let url = format!("https://api.github.com/repos/t8y2/dbx/releases/tags/{tag}");
+                    let data = match get(&url, METADATA) {
+                        Ok(data) => data,
+                        Err(e) if e == "HTTP 404" => continue,
+                        Err(e) => return Err(format!("GitHub release {tag}: {e}")),
+                    };
+                    let release: serde_json::Value = serde_json::from_slice(&data)
+                        .map_err(|_| format!("Invalid GitHub release metadata for {tag}"))?;
+                    if release["tag_name"] != tag {
+                        return Err(format!("Unexpected GitHub release for {tag}"));
+                    }
+                    if let Some(assets) = release["assets"].as_array() {
+                        let has = |name: &str| assets.iter().any(|a| a["name"] == name && a["state"] == "uploaded");
+                        if has("SHA256SUMS") && has(&asset) {
+                            return Ok(v);
+                        }
+                    }
                 }
             }
             errors.push("GitHub: no stable release".into());
@@ -53,7 +75,7 @@ pub(super) fn target(requested: Option<&str>, get: &Fetch<'_>) -> Result<Version
     Err(format!("Cannot resolve MCP version. Check the network or proxy. {}", errors.join("; ")))
 }
 
-// Only transport failures may switch sources. Never substitute a different release
+// An unavailable source or a portal response may be skipped. Never substitute a different release
 // or continue past an integrity or package identity error.
 pub(super) fn binary(platform: &str, target: &Version, get: &Fetch<'_>) -> Result<Vec<u8>, String> {
     let package = format!("@dbx-app/mcp-{platform}");
@@ -67,10 +89,16 @@ pub(super) fn binary(platform: &str, target: &Version, get: &Fetch<'_>) -> Resul
                 continue;
             }
         };
-        let m: serde_json::Value =
-            serde_json::from_slice(&meta).map_err(|_| format!("{registry}: invalid package metadata"))?;
-        if m["name"] != package || m["version"] != target.to_string() {
+        let Ok(m) = serde_json::from_slice::<serde_json::Value>(&meta) else {
+            errors.push(format!("{registry}: invalid package metadata"));
+            continue;
+        };
+        if m.get("name").is_some_and(|n| n != &package) || m.get("version").is_some_and(|v| v != &target.to_string()) {
             return Err(format!("{registry}: unexpected package or version for {package} {target}"));
+        }
+        if m.get("name").is_none() || m.get("version").is_none() {
+            errors.push(format!("{registry}: missing package metadata"));
+            continue;
         }
         let digest = m["dist"]["integrity"]
             .as_str()

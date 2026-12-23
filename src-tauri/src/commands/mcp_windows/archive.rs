@@ -123,7 +123,7 @@ pub(super) fn checksum(data: &[u8], asset: &str) -> Result<Vec<u8>, String> {
             return Err("duplicate or malformed checksum".into());
         }
         let mut digest = Vec::with_capacity(32);
-        for pair in b[..64].chunks_exact(2) {
+        for pair in b[..64].as_chunks::<2>().0 {
             let hex = std::str::from_utf8(pair).map_err(err)?;
             digest.push(u8::from_str_radix(hex, 16).map_err(err)?);
         }

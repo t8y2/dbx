@@ -85,6 +85,9 @@ tauri-plugin-clipboard-manager = "2.3.2"
 sys-locale = "0.3"
 sysinfo = { version = "0.32", features = ["system"] }
 
+[target.'cfg(not(windows))'.dev-dependencies]
+fs2 = "0.4"
+
 [dev-dependencies]
 flate2 = "1"
 tar = "0.4"

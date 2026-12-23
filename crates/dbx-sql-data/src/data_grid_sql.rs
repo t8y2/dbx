@@ -468,6 +468,9 @@ pub fn prepare_data_grid_save_for_driver_profile(
     mut options: DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
 ) -> DataGridSavePreparation {
+    if crate::sql_dialect::is_tdengine_jdbc(options.database_type, driver_profile) {
+        options.database_type = Some(DatabaseType::Tdengine);
+    }
     let validation_error =
         prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
@@ -757,9 +760,8 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
     let table = options.table_meta.as_ref().map_or_else(
         || "table_name".to_string(),
         |meta| {
-            // This copy option controls every namespace prefix, including
-            // SQLite's main schema and external catalogs.
-            if !options.include_database_name {
+            // The TDengine database is required even when optional prefixes are off.
+            if !options.include_database_name && options.database_type != Some(DatabaseType::Tdengine) {
                 return data_grid_identifier(
                     options.database_type,
                     &meta.table_name,
@@ -1261,7 +1263,10 @@ pub fn build_data_grid_column_values_filter_condition(
     }
 }
 
-pub fn build_data_grid_column_distinct_values_sql(options: DataGridColumnDistinctValuesSqlOptions) -> String {
+pub fn build_data_grid_column_distinct_values_sql(mut options: DataGridColumnDistinctValuesSqlOptions) -> String {
+    if crate::sql_dialect::is_tdengine_jdbc(options.database_type, options.driver_profile.as_deref()) {
+        options.database_type = Some(DatabaseType::Tdengine);
+    }
     if options.database_type == Some(DatabaseType::Neo4j) {
         return build_neo4j_data_grid_column_distinct_values_sql(&options);
     }
@@ -2934,6 +2939,11 @@ fn format_grid_assignment_sql_literal_with_spatial(
     identifier_quote: Option<&str>,
     spatial_srid: Option<u32>,
 ) -> String {
+    if let (Some(DatabaseType::Jdbc), Some(text), Some(column)) = (database_type, value.as_str(), column_info) {
+        if let Some(literal) = format_jdbc_temporal_literal(text, &column.data_type) {
+            return literal;
+        }
+    }
     if is_oracle_blob_column(database_type, column_info) {
         if value.is_null() {
             return "NULL".to_string();
@@ -3423,6 +3433,27 @@ fn format_grid_save_sql_literal(
 fn empty_string_saves_as_null(value: &Value, column_info: Option<&DataGridColumnInfo>) -> bool {
     value.as_str() == Some("")
         && column_info.is_some_and(|column| column.is_nullable && !is_textual_column_type(&column.data_type))
+}
+
+// Strict JDBC targets such as SQL/MX reject bare character literals for temporal columns.
+fn format_jdbc_temporal_literal(text: &str, data_type: &str) -> Option<String> {
+    let kind = data_type.trim().to_ascii_lowercase();
+    if kind != "date" && kind != "timestamp" {
+        let precision = kind.strip_prefix("timestamp")?.trim().strip_prefix('(')?.strip_suffix(')')?;
+        if !matches!(precision.as_bytes(), [b'0'..=b'9']) {
+            return None;
+        }
+    }
+    let parts = regex_like_local_datetime(text)?;
+    let date = NaiveDate::parse_from_str(&parts.date, "%Y-%m-%d").ok()?;
+    let time = chrono::NaiveTime::parse_from_str(&parts.time, "%H:%M:%S").ok()?;
+    // Preserve nonzero fractional seconds, but omit JDBC's trailing .0 for TIMESTAMP(0).
+    let fraction =
+        parts.fraction.as_deref().filter(|f| f.bytes().any(|b| matches!(b, b'1'..=b'9'))).unwrap_or_default();
+    if kind == "date" {
+        return (time == chrono::NaiveTime::MIN && fraction.is_empty()).then(|| format!("{{d '{date}'}}"));
+    }
+    Some(format!("{{ts '{date} {time}{fraction}'}}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4427,6 +4458,7 @@ fn data_grid_save_statement(
         bound.push(dbx_types::types::BlobBoundStatement {
             preview_sql: preview.clone(),
             sql: execution_sql,
+            parameters: Vec::new(),
             blob_parameters: blobs.into_iter().map(str::to_string).collect(),
         });
     }
@@ -5976,6 +6008,70 @@ mod tests {
             deleted_rows: vec![],
             new_rows: vec![],
             include_database_name: false,
+        }
+    }
+
+    #[test]
+    fn jdbc_grid_save_types_dates_and_timestamps_in_writes_and_rollback() {
+        let mut options = mysql_people_save_options(1);
+        options.database_type = Some(DatabaseType::Jdbc);
+        options.table_meta.columns =
+            Some(vec![column("id", "DATE", false, None), column("status", "TIMESTAMP(0)", true, None)]);
+        options.rows = vec![vec![json!("2026-12-24"), json!("2026-12-24 01:02:03.0")]];
+        options.dirty_rows = vec![(0, vec![(1, json!("2026-12-25 00:00:00.0"))])];
+        options.new_rows = vec![vec![json!("2026-12-26 00:00:00.0"), json!("2026-12-26T10:20:30")]];
+
+        let plan = prepare_data_grid_save(options);
+        assert_eq!(plan.validation_error, None);
+        assert_eq!(
+            plan.statements,
+            [
+                "UPDATE app.people SET status = {ts '2026-12-25 00:00:00'} WHERE id = {d '2026-12-24'};",
+                "INSERT INTO app.people (id, status) VALUES ({d '2026-12-26'}, {ts '2026-12-26 10:20:30'});",
+            ]
+        );
+        assert_eq!(plan.rollback_statements, [
+            "DELETE FROM app.people WHERE id = {d '2026-12-26'} AND status = {ts '2026-12-26 10:20:30'};",
+            "UPDATE app.people SET status = {ts '2026-12-24 01:02:03'} WHERE id = {d '2026-12-24'} AND status = {ts '2026-12-25 00:00:00'};",
+        ]);
+    }
+
+    #[test]
+    fn jdbc_grid_temporal_literals_preserve_precision_and_leave_other_values_alone() {
+        let save = |data_type: &str, value: Value| {
+            format_grid_save_sql_literal(
+                &value,
+                Some(DatabaseType::Jdbc),
+                Some(&column("v", data_type, true, None)),
+                None,
+            )
+        };
+        assert_eq!(
+            save("timestamp(9)", json!("2026-12-25 01:02:03.123456789")),
+            "{ts '2026-12-25 01:02:03.123456789'}"
+        );
+        assert_eq!(save("TIMESTAMP", json!("2026-12-25")), "{ts '2026-12-25 00:00:00'}");
+        assert_eq!(save("DATE", Value::Null), "NULL");
+        assert_eq!(save("DATE", json!("")), "NULL");
+        assert_eq!(save("VARCHAR", json!("2026-12-25")), "'2026-12-25'");
+        assert_eq!(
+            format_grid_save_sql_literal(
+                &json!("2026-12-25"),
+                Some(DatabaseType::Mysql),
+                Some(&column("v", "DATE", true, None)),
+                None
+            ),
+            "'2026-12-25'"
+        );
+        for (kind, text) in [
+            ("DATE", "2026-12-25 01:02:03"),
+            ("DATE", "2026-02-30"),
+            ("TIMESTAMP", "2026-12-25 01:02:03Z"),
+            ("TIMESTAMP WITH TIME ZONE", "2026-12-25 01:02:03"),
+            ("TIMESTAMP", "2026-12-25 01:02:03.1234567890"),
+            ("TIMESTAMP", "2026-12-25 01:02:0'"),
+        ] {
+            assert_eq!(save(kind, json!(text)), save("VARCHAR", json!(text)), "{kind} {text}");
         }
     }
 
@@ -13969,6 +14065,59 @@ mod tests {
                 "INSERT INTO [game].[player states] ([role id], [state], [updated at]) VALUES (43, N'new', N'2026-05-05');",
             ]
         );
+    }
+
+    #[test]
+    fn tdengine_grid_reads_and_copy_use_the_selected_database() {
+        let mut request = json!({
+            "databaseType": "tdengine", "database": " metrics ", "tableName": "meter`01",
+            "columnName": "reading", "includeCounts": true, "limit": 100
+        });
+        let count = build_data_grid_count_sql(serde_json::from_value(request.clone()).unwrap());
+        assert_eq!(count, "SELECT COUNT(*) AS cnt FROM `metrics`.`meter``01`");
+        let distinct = build_data_grid_column_distinct_values_sql(serde_json::from_value(request.clone()).unwrap());
+        assert!(distinct.contains("FROM `metrics`.`meter``01` GROUP BY"), "{distinct}");
+        let mut jdbc = request.clone();
+        jdbc["databaseType"] = json!("jdbc");
+        jdbc["driverProfile"] = json!("tdengine");
+        assert_eq!(build_data_grid_column_distinct_values_sql(serde_json::from_value(jdbc).unwrap()), distinct);
+        request["schema"] = json!("other");
+        for include in [false, true] {
+            let insert = build_data_grid_copy_insert_statement(
+                serde_json::from_value(json!({
+                    "databaseType": "tdengine", "tableMeta": request, "columns": ["reading"],
+                    "rows": [[42]], "includeDatabaseName": include
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            assert!(insert.starts_with("INSERT INTO `metrics`.`meter``01`"), "{insert}");
+        }
+    }
+
+    #[test]
+    fn tdengine_grid_save_and_rollback_qualify_child_and_stable_without_schema() {
+        let mut options: DataGridSaveStatementOptions = serde_json::from_value(json!({
+            "databaseType": "tdengine",
+            "tableMeta": {"database": "metrics", "tableName": "meters", "primaryKeys": ["tbname", "ts"]},
+            "columns": ["tbname", "ts", "reading"],
+            "rows": [["meter_01", "2026-07-10T16:00:00.111+08:00", 42]],
+            "deletedRows": [0],
+            "newRows": [["meter_02", "2026-07-10T16:00:00.222+08:00", 43]]
+        }))
+        .unwrap();
+        let result = prepare_data_grid_save(options.clone());
+        options.database_type = Some(DatabaseType::Jdbc);
+        let jdbc = prepare_data_grid_save_for_driver_profile(options, Some("tdengine"));
+        assert_eq!(jdbc.statements, result.statements);
+        assert_eq!(jdbc.rollback_statements, result.rollback_statements);
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements.len(), 2);
+        assert_eq!(result.rollback_statements.len(), 2);
+        assert!(result.statements[0].starts_with("DELETE FROM `metrics`.`meter_01` WHERE"));
+        assert!(result.statements[1].starts_with("INSERT INTO `metrics`.`meters`"));
+        assert!(result.rollback_statements[0].starts_with("DELETE FROM `metrics`.`meter_02` WHERE"));
+        assert!(result.rollback_statements[1].starts_with("INSERT INTO `metrics`.`meters`"));
     }
 
     #[test]

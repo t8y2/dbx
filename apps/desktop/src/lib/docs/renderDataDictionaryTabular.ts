@@ -2,14 +2,12 @@ import { buildXlsxWorkbookMulti } from "@/lib/export/xlsxExport";
 import { escapeTextContentHtml } from "@/lib/common/textContentSearch";
 import { columnComment, qualifiedObjectName, typeLabel, type DataDictionaryLabels, type DictionaryTable } from "./dataDictionary";
 import type { DictionaryCatalogKind, DictionaryCatalogObject } from "./dataDictionaryHtmlCatalog";
+import { renderDataDictionaryWord, type DictionaryDocumentObject, type DictionarySection } from "./renderDataDictionaryWord";
 
 export interface DictionaryTabularLabels extends DataDictionaryLabels {
   object: string;
   warnings: string;
 }
-
-type DictionarySection = { title: string; columns: string[]; rows: string[][] };
-type DictionaryDocumentObject = { name: string; kind: string; note: string; sections: DictionarySection[] };
 
 export interface DictionaryHtmlOptions {
   lang: string;
@@ -124,17 +122,18 @@ ${entries
 type DictionaryTabularOptions = { title: string; includeIndexesAndForeignKeys: boolean; warnings: string[] };
 
 export function renderDataDictionaryTabular(
-  ...args: [format: "md" | "xlsx", tables: DictionaryTable[], labels: DictionaryTabularLabels, options: DictionaryTabularOptions] | [format: "html", tables: DictionaryTable[], labels: DictionaryTabularLabels, options: DictionaryTabularOptions & { html: DictionaryHtmlOptions }]
+  ...args: [format: "docx" | "md" | "xlsx", tables: DictionaryTable[], labels: DictionaryTabularLabels, options: DictionaryTabularOptions] | [format: "html", tables: DictionaryTable[], labels: DictionaryTabularLabels, options: DictionaryTabularOptions & { html: DictionaryHtmlOptions }]
 ): Uint8Array {
   const [format, tables, labels, options] = args;
   const buildSections = options.includeIndexesAndForeignKeys ? [columnSection, indexSection, foreignKeySection] : [columnSection];
-  const objects = tables.map((table) => ({
+  const objects: DictionaryDocumentObject[] = tables.map((table) => ({
     name: qualifiedObjectName(table),
     kind: objectType(table, labels),
     note: table.note ?? "",
     sections: buildSections.map((build) => build(table, labels)),
   }));
   if (format === "html") return new TextEncoder().encode(dictionaryHtml(objects, labels, options.title, options.warnings, options.html));
+  if (format === "docx") return renderDataDictionaryWord(objects, options.title, labels.warnings, options.warnings);
   if (format === "xlsx") {
     const sheets = [
       {

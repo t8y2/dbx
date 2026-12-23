@@ -838,8 +838,12 @@ export default withEnglishFallback({
     locateTargetNotFound: "Pozycja nie jest dostępna w panelu bocznym. Mogła zostać usunięta lub ukryta.",
     locateSqlFile: "Znajdź na liście plików SQL",
     locateActiveTab: "Znajdź na pasku bocznym",
+    searchSelectedDatabaseOnly: "Przeszukuj tylko wybraną bazę danych",
+    searchInSelectedDatabase: "Szukaj w {name}",
   },
   savedSql: {
+    mysqlReplacementScript: "Skrypt zastąpienia MySQL",
+    mysqlReplacementInvalidSource: "Użyj jednej definicji CREATE dla bieżącej procedury lub funkcji MySQL.",
     saveToLibrary: "Zapisz w bibliotece SQL",
     saveToFile: "Zapisz lokalnie",
     saveTo: "Zapisz w...",
@@ -944,6 +948,8 @@ export default withEnglishFallback({
   },
 
   connection: {
+    mqttPublishHistory: "Historia publikacji (ostatnie 50)",
+    mqttDeletePublishHistory: "Usuń z historii publikacji: {topic}",
     defaultSqlSaveDirectory: "Domyślny folder zapisu SQL",
     chooseSqlSaveDirectory: "Wybierz folder zapisu SQL",
     clearSqlSaveDirectory: "Wyczyść folder zapisu SQL",
@@ -1457,6 +1463,9 @@ export default withEnglishFallback({
     mqttDisconnected: "Rozłączono",
     mqttRefresh: "Odśwież",
     mqttRefreshInterval: "Interwał odświeżania",
+    mqttMessageRetention: "Czas przechowywania wiadomości",
+    mqttMessageRetentionMinutes: "Czas (minuty)",
+    mqttMessageRetentionHint: "Dla tego połączenia ustaw od 1 do 10 080 minut lub 0 bez limitu czasu. Po osiągnięciu 1000 wiadomości lub 8 MiB starsze wiadomości mogą zostać usunięte wcześniej. Skrócenie okresu usuwa wiadomości, których czas przechowywania upłynął.",
     mqttClearMessages: "Wyczyść wiadomości",
     mqttCollapsePayload: "Zwiń zawartość",
     mqttExpandPayload: "Rozwiń zawartość",
@@ -1893,6 +1902,8 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "Aktualizowanie hasła...",
     agentStartupTrustDirHint:
       "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
+    disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
+    disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -1904,6 +1915,10 @@ export default withEnglishFallback({
     pressToSaveSql: "Naciśnij {mod}+S, aby zapisać SQL",
     queryTimeoutError: "Przekroczono limit czasu zapytania ({seconds} s). Sprawdź stan połączenia z bazą danych.",
     writeTimeoutDetached: "Still running after {seconds}s. The statement continues on the server and its result is unknown — check the data before retrying. Nothing was cancelled.",
+    mysqlCollationConflict: "Konflikt reguł porównywania",
+    mysqlCollationHint: "Kolumny lub wyrażenia używają niezgodnych reguł porównywania. Sprawdź zestaw znaków połączenia i reguły porównywania kolumn lub wskaż zgodną regułę za pomocą COLLATE w SQL.",
+    viewSessionCollation: "Pokaż bieżący zestaw znaków i reguły porównywania",
+    editConnectionParameters: "Edytuj parametry połączenia",
     changeConnectionTimeout: "Zmień limit czasu połączenia",
     changeQueryTimeout: "Zmień limit czasu zapytania",
     locateError: "Znajdź błąd (wiersz {line}, kolumna {column})",
@@ -2238,6 +2253,7 @@ export default withEnglishFallback({
     groupColorCustom: "Wybierz własny kolor",
     resetGroup: "Resetuj",
     settingsSaveFailed: "Nie udało się zapisać ustawień kart: {message}",
+    recentTabsTitle: "Ostatnie karty",
   },
   databaseBrowser: {
     search: "Szukaj baz danych...",
@@ -3337,6 +3353,7 @@ export default withEnglishFallback({
     truncatedHint: "Wyniki zostały obcięte po wczytaniu {count} wierszy. Użyj stronicowania w stopce, aby przeglądać załadowane dane; wyeksportowanie pełnego wyniku uruchomi zapytanie ponownie.",
     victoriaMetricsTruncatedHint: "Wyniki przekroczyły limit wczytywania, więc pobrano tylko pierwsze {count} wierszy. Liczba wierszy na stronę stronicuje tylko załadowane dane; skróć zakres czasu lub dodaj filtry.",
     cut: "Wytnij",
+    appendNextPage: "Dodaj następną stronę",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",
@@ -3828,6 +3845,7 @@ export default withEnglishFallback({
     deleteConnectionsWithGroup: "Usuń także wszystkie połączenia z zaznaczonych grup i podgrup",
     selectGroup: "Wybierz grupę",
     deselectGroup: "Odznacz grupę",
+    connectionCount: "Połączono {connected} / łącznie {total}",
   },
   databaseSearch: {
     title: "Szukaj w bazie danych",
@@ -3914,6 +3932,9 @@ export default withEnglishFallback({
     apinebulaSponsored: "10% zniżki na doładowanie",
     apinebulaDescription:
       "APINebula to korporacyjna platforma agregująca AI od Galaxy Recording Bureau: Claude, GPT, Gemini i inne modele w pełnej mocy przez jedno API, stabilnie i korzystnie cenowo, od 60% ceny katalogowej, z wysoką współbieżnością, formalną umową, płatnością firmową i fakturami.\n🎁 Zarejestruj się przez ten link i wpisz kod promocyjny DBX przy doładowaniu, aby uzyskać 10% zniżki.",
+    modelgoSponsored: "DeepSeek −50%",
+    modelgoDescription:
+      "Jeden klucz API ModelGo zapewnia dostęp do Claude, GPT, Gemini, DeepSeek i najnowszych modeli obrazu, mowy i wideo. Usługa obsługuje API OpenAI i Anthropic oraz współpracuje z Claude Code, Codex i Cursor. Oferuje dostępność na poziomie 99,99% i całodobowe wsparcie techniczne. W panelu sprawdzisz koszt każdego żądania i ustawisz budżety oraz limity wydatków. 🎁 Zarejestruj się, aby uzyskać 50% zniżki na DeepSeek V4.1 Flash 1214 i do 25 USD premii przy pierwszym doładowaniu.",
     x6aiSponsored: "kupon -20%",
     x6aiDescription:
       "x6.ai łączy Claude, GPT, Gemini, Grok i ponad 100 popularnych modeli, w tym wiodące modele chińskie, jednym kluczem, z gwarantowanym współczynnikiem trafień w pamięć podręczną na poziomie co najmniej 91%. Klient pobiera się i loguje jednym kliknięciem, bez konfiguracji; abonament od 5 USD miesięcznie, obsługa Alipay, Visa i Mastercard.\n🎁 Zarejestruj się przez ten link i odbierz kupony -20% oraz -10%. Napisz „dbx” prywatnie do obsługi klienta, aby odebrać 1 USD.",
@@ -4621,6 +4642,9 @@ export default withEnglishFallback({
     mysqlAutoIncrementValue: "Żądana następna wartość",
     duplicateStructure: "Sklonuj jako nową tabelę",
     renameObject: "Zmień nazwę",
+    setSidebarAlias: "Ustaw alias na pasku bocznym",
+    sidebarAliasHint: "Alias jest zapisywany lokalnie do wyświetlania i wyszukiwania na pasku bocznym. Zapisz puste pole, aby go usunąć.",
+    sidebarAliasSaveFailed: "Nie udało się zapisać aliasu. Sprawdź, czy pamięć lokalna jest dostępna.",
     renameSchema: "Zmień nazwę schematu",
     renameSchemaCloseTabs: "Zamknij otwarte karty tego schematu przed zmianą jego nazwy.",
     renameSchemaInvalidName: "Użyj maksymalnie 63 bajtów. Nazwa schematu nie może zaczynać się od pg_ ani zawierać znaku pustego.",
@@ -4879,6 +4903,8 @@ export default withEnglishFallback({
     elasticsearchViewByAlias: "Wyświetl dane według aliasu",
     elasticsearchViewMapping: "Pokaż mapowanie (Mapping)",
     elasticsearchViewSettings: "Pokaż ustawienia indeksu",
+    elasticsearchNewFieldHint: "Zacznij od litery lub cyfry. Dalej można też użyć _ i -. Sprawdź i wykonaj żądanie w edytorze.",
+    elasticsearchFieldExists: "To pole już istnieje. Wybierz inną nazwę.",
     elasticsearchViewStats: "Pokaż statystyki indeksu",
     elasticsearchClearIndex: "Wyczyść dane indeksu",
     elasticsearchClearIndexMessage: "Spowoduje to usunięcie każdego dokumentu w indeksie {index}. Mapowanie, ustawienia i aliasy zostaną zachowane. Kontynuować?",
@@ -4925,6 +4951,7 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Usuń po wymuszeniu zamknięcia istniejących połączeń",
     dropDatabaseCloseConnectionsHint:
       "SQL Server nie pozwala usunąć bazy danych, która jest nadal używana przez inne sesje. Przed usunięciem nastąpi wymuszone rozłączenie tych sesji (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); wykonywane przez nie zapytania i niezatwierdzone transakcje zostaną wycofane.",
+    tableNameFilterCopyFrom: "Kopiuj istniejące reguły filtrowania",
   },
   visibleDatabases: {
     title: "Aktualizacja zabezpieczeń danych",
@@ -6799,6 +6826,8 @@ export default withEnglishFallback({
     databaseAliasCleared: "Wyczyszczono alias dla db{db}",
     selectKey: "Wybierz klucz, aby wyświetlić jego wartość",
     noKeys: "Nie znaleziono kluczy",
+    filterLoadedKeys: "Filtruj wczytane klucze",
+    noMatchingLoadedKeys: "Brak pasujących kluczy we wczytanych wynikach",
     noKeysInScanHint: "Brak kluczy w bieżącym zakresie skanowania",
     pattern: "Wzorzec",
     fuzzyPattern: "klucz zawiera...",
@@ -7700,6 +7729,7 @@ export default withEnglishFallback({
     structurePreviewUnavailable: "Backend nie dostarczył podglądu SQL struktury. Transfer nie został uruchomiony; odśwież podgląd przy użyciu backendu obsługującego podglądy struktury.",
     previewFailed: "Nie udało się przygotować przesyłania: {message}",
     start: "Rozpocznij transfer",
+    autoCloseOnStart: "Zamknij okno po rozpoczęciu transferu",
     startConfirmTitle: "Potwierdź transfer",
     startConfirmMessage: "Przenieść {count} wybranych obiektów z {source} do {target}? Rozpocząć teraz?",
     cancel: "Anuluj",
@@ -7898,6 +7928,8 @@ export default withEnglishFallback({
     editorTargetReadOnly: "To połączenie jest tylko do odczytu. Odblokuj dostęp do zapisu przed importem danych.",
     editorTargetUnsupported: "Import danych nie jest obsługiwany dla tego połączenia.",
     editorTargetVerifyFailed: "Nie udało się zweryfikować tabeli docelowej: {message}",
+    previewCreateTableSql: "Podgląd SQL tworzenia tabeli",
+    copyCreateTableSql: "Kopiuj SQL",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",
@@ -8763,6 +8795,8 @@ export default withEnglishFallback({
     exportDiffKind: "Typ różnicy",
     exportChangedFields: "Zmienione pola",
     exportDiffSuccess: "Różnice wyeksportowane: {path}",
+    sideBySideDiff: "Porównanie obok siebie",
+    noRowOnSide: "Brak rekordów",
   },
   settings: {
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",
@@ -9460,6 +9494,7 @@ export default withEnglishFallback({
     colorizeConnectionTabsScopeDescription: "Określ, czy kolory połączeń mają być stosowane do wszystkich kart, czy tylko do aktywnej.",
     colorizeConnectionTabsScopeAll: "Wszystkie karty",
     colorizeConnectionTabsScopeActive: "Tylko aktywna karta",
+    tabGroupFollowsSidebar: "Przełącz na istniejącą grupę kart po kliknięciu połączenia na pasku bocznym",
     tabPlacement: "Pozycja paska kart",
     tabPlacementTop: "Góra",
     tabPlacementBottom: "Dół",
@@ -10824,6 +10859,9 @@ export default withEnglishFallback({
     duplicateTabTitleModeNoneDescription: "Nie dodawaj automatycznie numeru porządkowego ani sufiksu nazwy połączenia; zachowaj oryginalny tytuł (ręcznie ustawione sufiksy niestandardowe nadal będą wyświetlane).",
     sidebarPreloadSqlServerLinkedServers: "Wstępne wczytywanie serwerów połączonych SQL Server",
     sidebarPreloadSqlServerLinkedServersDescription: "Po wyłączeniu rozwijanie połączenia SQL Server pomija wyliczanie serwerów połączonych; ładuje je dopiero po rozwinięciu grupy „Serwery połączone”.",
+    searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
+    queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
+    queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",
@@ -11275,6 +11313,9 @@ export default withEnglishFallback({
     partitionMinHint: "Liczbę partycji można tylko zwiększyć. Minimum: {min}",
     update: "Aktualizuj",
     readOnly: "To połączenie jest tylko do odczytu i nie pozwala na operacje zapisu.",
+    kafkaConfigs: "Konfiguracja tematu (opcjonalna)",
+    kafkaConfigsHint: "Wpisz jedną parę key=value w każdym wierszu. Pozostaw puste, aby użyć domyślnych ustawień Kafka.",
+    invalidKafkaConfigs: "Wpisz każde ustawienie w formacie key=value i użyj każdego klucza tylko raz.",
     topicNameRequired: "Nazwa tematu jest wymagana",
     currentPartitionsUnknown: "Bieżąca liczba partycji jest nieznana, więc zmiana nie jest bezpieczna.",
     partitionMustIncrease: "Nowa liczba partycji musi być większa od bieżącej.",

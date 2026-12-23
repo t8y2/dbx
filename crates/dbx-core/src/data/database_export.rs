@@ -486,7 +486,10 @@ fn exports_standalone_sequence_objects(request: &DatabaseExportRequest, db_type:
                 })
         };
     }
-    if !matches!(db_type, DatabaseType::Oracle | DatabaseType::Kingbase | DatabaseType::Vastbase) {
+    if !matches!(
+        db_type,
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Kingbase | DatabaseType::Vastbase
+    ) {
         return false;
     }
     if request.include_objects {
@@ -8935,6 +8938,24 @@ mod tests {
             ("vastbase include objects", DatabaseType::Vastbase, export_request(false, false, true, Vec::new()), true),
             ("oracle include objects", DatabaseType::Oracle, export_request(false, false, true, Vec::new()), true),
             ("oracle structure only", DatabaseType::Oracle, export_request(true, false, false, Vec::new()), true),
+            (
+                "oceanbase oracle include objects",
+                DatabaseType::OceanbaseOracle,
+                export_request(false, false, true, Vec::new()),
+                true,
+            ),
+            (
+                "oceanbase oracle selected sequence",
+                DatabaseType::OceanbaseOracle,
+                object_selection_request(vec![selected_object("SEQUENCE", "ORDER_SEQ", None)]),
+                true,
+            ),
+            (
+                "oceanbase oracle structure only",
+                DatabaseType::OceanbaseOracle,
+                export_request(true, false, false, Vec::new()),
+                false,
+            ),
             ("sundb structure only", DatabaseType::Sundb, export_request(true, false, false, Vec::new()), true),
             ("sundb data only", DatabaseType::Sundb, export_request(false, true, false, Vec::new()), false),
             (

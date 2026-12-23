@@ -9148,6 +9148,10 @@ export default withEnglishFallback({
         title: "Wykrywanie usług i stan",
         description: "Katalog usług i węzłów, stan usług oraz tryb konserwacji.",
       },
+      dataTransfer: {
+        title: "Migracja bazy danych",
+        description: "Podglądaj, wykonuj, monitoruj i anuluj migracje baz danych zgodnych z MySQL.",
+      },
     },
     mcpToolNacosListNamespaces: "Lista przestrzeni nazw Nacos",
     mcpToolNacosListConfigs: "Lista konfiguracji Nacos",

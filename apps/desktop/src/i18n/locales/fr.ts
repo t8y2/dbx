@@ -12153,6 +12153,10 @@ export default withEnglishFallback({
         description: "Ouvrir des tables et afficher les résultats de requête dans DBX.",
         title: "Banc d'essai",
       },
+      dataTransfer: {
+        title: "Migration de base de données",
+        description: "Prévisualisez, exécutez, surveillez et annulez les migrations de bases de données compatibles MySQL.",
+      },
     },
     mcpToolsetApplied: "Configuration actuelle appliquée",
     mcpToolsetApply: "Appliquer cette boîte à outils",

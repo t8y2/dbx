@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { computed, nextTick, ref } from "vue";
+import { computed, nextTick, ref, type Ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
-import { DATA_GRID_QUICK_ENTRY_DRAFT_ROW_ID, useDataGridEditor } from "../../apps/desktop/src/composables/useDataGridEditor.ts";
+import { DATA_GRID_QUICK_ENTRY_DRAFT_ROW_ID, useDataGridEditor, type UseDataGridEditorOptions } from "../../apps/desktop/src/composables/useDataGridEditor.ts";
 import type { CellValue } from "../../apps/desktop/src/lib/dataGrid/cellValue.ts";
-import type { DataGridSaveStatementOptions } from "../../apps/desktop/src/lib/dataGrid/dataGridSql.ts";
+import type { DataGridSaveStatementOptions, GridCellValue } from "../../apps/desktop/src/lib/dataGrid/dataGridSql.ts";
 import { matchesRowStatusFilter, type RowStatusFilter } from "../../apps/desktop/src/lib/dataGrid/gridRowStatus.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import type { ColumnInfo } from "../../apps/desktop/src/types/database.ts";
@@ -61,7 +61,7 @@ function mockPreparedSaveStatements(options: DataGridSaveStatementOptions): stri
   return statements;
 }
 
-function primaryKeyWhere(options: DataGridSaveStatementOptions, row: CellValue[]): string {
+function primaryKeyWhere(options: DataGridSaveStatementOptions, row: GridCellValue[]): string {
   return options.tableMeta.primaryKeys
     .map((key) => {
       const index = options.columns.indexOf(key);
@@ -74,7 +74,7 @@ function quotePgIdentifier(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-function formatGridSqlLiteral(value: CellValue, databaseType?: string): string {
+function formatGridSqlLiteral(value: GridCellValue, databaseType?: string): string {
   if (value === null) return "NULL";
   if (typeof value === "boolean") return value ? "TRUE" : "FALSE";
   if (typeof value === "number") return String(value);
@@ -85,7 +85,7 @@ function formatGridSqlLiteral(value: CellValue, databaseType?: string): string {
   return databaseType === "sqlserver" ? `N${escaped}` : escaped;
 }
 
-function formatPgArrayLiteral(value: CellValue[]): string {
+function formatPgArrayLiteral(value: unknown[]): string {
   return `{${value
     .map((item) => {
       if (Array.isArray(item)) return formatPgArrayLiteral(item);
@@ -108,8 +108,10 @@ function column(name: string, isPrimaryKey = false, extra: string | null = null)
 
 function createQuickEntryEditor(options: {
   quickEntryEnabled: boolean;
+  source?: Ref<CellValue[][]>;
+  appendedFrom?: number;
   cacheKey?: string;
-  rowStatusFilter?: ReturnType<typeof ref<RowStatusFilter>>;
+  rowStatusFilter?: Ref<RowStatusFilter>;
   filterRowsInGetRowItem?: boolean;
   supportsInsert?: boolean;
   save?: (changes: { dirtyRows: Map<number, Map<number, CellValue>>; newRows: CellValue[][]; newRowMeta: Array<{ sourceIndex?: number; editedColumns?: number[] }> }) => Promise<void>;
@@ -117,7 +119,8 @@ function createQuickEntryEditor(options: {
 }) {
   const result = computed(() => ({
     columns: ["id", "name"],
-    rows: [[1, "Ada"] as CellValue[]],
+    appended_from_row_count: options.appendedFrom,
+    rows: options.source?.value ?? [[1, "Ada"] as CellValue[]],
   }));
   const rowStatusFilter = options.rowStatusFilter ?? ref<RowStatusFilter>("all");
   let editor: ReturnType<typeof useDataGridEditor>;
@@ -196,7 +199,11 @@ function createQuickEntryEditor(options: {
   return editor;
 }
 
-function createPeopleGridEditor(result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] })), connectionId?: string) {
+function createPeopleGridEditor(
+  result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] })),
+  connectionId?: string,
+  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit">> = {},
+) {
   const rowStatusFilter = ref<RowStatusFilter>("all");
   let editor: ReturnType<typeof useDataGridEditor>;
 
@@ -222,15 +229,15 @@ function createPeopleGridEditor(result = computed(() => ({ columns: ["id", "name
     pageSize: ref(50),
     currentPage: ref(1),
     getRowItem: (rowId) => {
-      if (rowId === 0) {
+      if (rowId >= 0 && result.value.rows[rowId]) {
         return {
-          id: 0,
-          sourceIndex: 0,
-          data: editor.rowDataWithChanges(result.value.rows[0], 0),
+          id: rowId,
+          sourceIndex: rowId,
+          data: editor.rowDataWithChanges(result.value.rows[rowId], rowId),
           isNew: false,
-          isDeleted: editor.deletedRows.value.has(0),
-          isDirtyCol: [false, editor.dirtyRows.value.get(0)?.has(1) ?? false],
-          status: editor.deletedRows.value.has(0) ? "deleted" : editor.dirtyRows.value.has(0) ? "edited" : "clean",
+          isDeleted: editor.deletedRows.value.has(rowId),
+          isDirtyCol: [false, editor.dirtyRows.value.get(rowId)?.has(1) ?? false],
+          status: editor.deletedRows.value.has(rowId) ? "deleted" : editor.dirtyRows.value.has(rowId) ? "edited" : "clean",
         };
       }
       if (rowId < 0) {
@@ -250,6 +257,7 @@ function createPeopleGridEditor(result = computed(() => ({ columns: ["id", "name
       return undefined;
     },
     emit: () => {},
+    ...hooks,
   });
 
   return editor;
@@ -2414,4 +2422,282 @@ test("quick entry auto-save failure keeps the pending new row", async () => {
   editor.startEdit(-1, 1);
 
   assert.deepEqual(editor.editingCell.value, { rowId: -1, col: 1 });
+});
+
+function delayedGridSave(appendedFrom?: number) {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const source = ref<CellValue[][]>([[1, "Ada"]]);
+  let resolve!: () => void;
+  let reject!: (reason: Error) => void;
+  const pending = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  const editor = createQuickEntryEditor({ quickEntryEnabled: false, source, appendedFrom, save: () => pending });
+  editor.applyCellValue(0, 1, "first");
+  const saving = editor.saveChanges();
+  assert.equal(editor.isSaving.value, true);
+  return { editor, source, saving, resolve, reject };
+}
+
+test("a manual revert while saving stays pending against the new baseline", async () => {
+  const { editor, source, saving, resolve } = delayedGridSave();
+  editor.applyCellValue(0, 1, "Ada");
+  resolve();
+  await saving;
+  assert.equal(source.value[0][1], "first");
+  assert.equal(editor.dirtyRows.value.get(0)?.get(1), "Ada");
+  assert.equal(editor.isSaving.value, false);
+});
+
+test("a later edit survives either outcome of the previous save", async () => {
+  for (const fail of [false, true]) {
+    const { editor, source, saving, resolve, reject } = delayedGridSave();
+    editor.applyCellValue(0, 1, null);
+    if (fail) reject(new Error("offline"));
+    else resolve();
+    await saving;
+    assert.equal(source.value[0][1], fail ? "Ada" : "first");
+    assert.equal(editor.dirtyRows.value.get(0)?.get(1), null);
+    assert.equal(editor.isSaving.value, false);
+    if (fail) {
+      editor.undoPendingChange();
+      assert.equal(editor.dirtyRows.value.get(0)?.get(1), "first");
+    }
+  }
+});
+
+for (const fail of [false, true])
+  test("a replaced result ignores a delayed save " + (fail ? "error" : "success"), async () => {
+    const { editor, source, saving, resolve, reject } = delayedGridSave();
+    source.value = [[2, "Grace"]];
+    await nextTick();
+    editor.applyCellValue(0, 1, "first");
+    if (fail) reject(new Error("obsolete error"));
+    else resolve();
+    await saving;
+    assert.equal(source.value[0][1], "Grace");
+    assert.equal(editor.dirtyRows.value.get(0)?.get(1), "first");
+    assert.equal(editor.saveError.value, "");
+    assert.equal(editor.isSaving.value, false);
+    assert.equal(editor.canUndoPendingChange.value, true);
+  });
+
+test("a prefix-only result append keeps the pending save owner", async () => {
+  const { editor, source, saving, resolve } = delayedGridSave(1);
+  source.value = [...source.value, [2, "Grace"]];
+  await nextTick();
+  assert.equal(editor.dirtyRows.value.get(0)?.get(1), "first");
+  resolve();
+  await saving;
+  assert.equal(source.value[0][1], "first");
+  assert.equal(editor.isSaving.value, false);
+});
+
+test("single-row history never reads unrelated pending rows", () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const editor = createPeopleGridEditor();
+  editor.addRows(3);
+  editor.applyCellValue(-1, 1, "one");
+  let reads = 0;
+  const third = editor.newRows.value[2];
+  Object.defineProperty(third, 1, {
+    get: () => {
+      reads++;
+      return null;
+    },
+    configurable: true,
+  });
+  editor.applyCellValue(0, 1, "second");
+  editor.applyCellValue(-2, 1, "third");
+  editor.undoPendingChange();
+  editor.undoPendingChange();
+  editor.redoPendingChange();
+  editor.redoPendingChange();
+  assert.equal(reads, 0);
+  assert.equal(editor.newRows.value[1][1], "third");
+});
+
+test("one thousand edits retain the last hundred undo steps and invalidate redo on a fork", () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const result = computed(() => ({ columns: ["id", "name"], rows: Array.from({ length: 1000 }, (_, i) => [i, "Ada"] as CellValue[]) }));
+  const editor = createPeopleGridEditor(result);
+  for (let i = 0; i < 1000; i++) editor.applyCellValue(i, 1, "name" + i);
+  for (let i = 0; i < 100; i++) editor.undoPendingChange();
+  assert.equal(editor.dirtyRows.value.size, 900);
+  assert.equal(editor.dirtyRows.value.has(900), false);
+  assert.equal(editor.canUndoPendingChange.value, false);
+  for (let i = 0; i < 100; i++) editor.redoPendingChange();
+  assert.equal(editor.dirtyRows.value.size, 1000);
+  assert.equal(editor.dirtyRows.value.get(999)?.get(1), "name999");
+  editor.undoPendingChange();
+  editor.applyCellValue(999, 1, "another");
+  assert.equal(editor.canRedoPendingChange.value, false);
+});
+
+test("undo restores row order, insertion metadata and deleted rows across mixed edits", () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const editor = createPeopleGridEditor(
+    computed(() => ({
+      columns: ["id", "name"],
+      rows: [
+        [1, "Ada"],
+        [2, "Grace"],
+        [3, "Lin"],
+      ],
+    })),
+  );
+  for (const i of [2, 0, 1]) editor.applyCellValue(i, 1, "edit" + i);
+  editor.applyCellValue(0, 1, "Ada");
+  editor.addRows(1);
+  editor.applyCellValue(-1, 1, "insert");
+  editor.applyDeleteRow(2);
+  editor.undoPendingChange();
+  assert.equal(editor.deletedRows.value.size, 0);
+  editor.undoPendingChange();
+  assert.equal(editor.newRowMeta.value[0]?.untouched, true);
+  assert.equal(editor.newRows.value[0][1], null);
+  editor.undoPendingChange();
+  editor.undoPendingChange();
+  assert.deepEqual([...editor.dirtyRows.value.keys()], [2, 0, 1]);
+  for (let i = 0; i < 4; i++) editor.redoPendingChange();
+  assert.equal(editor.newRows.value[0][1], "insert");
+  assert.equal(editor.newRowMeta.value[0]?.untouched, undefined);
+  assert.equal(editor.deletedRows.value.has(2), true);
+  assert.equal(editor.dirtyRows.value.has(0), false);
+});
+
+test("a 10000-row paste spanning existing and newly appended rows is one undo step", () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const editor = createPeopleGridEditor();
+  const rows = Array.from({ length: 9999 }, (_, i) => [String(i + 2), "name" + i]);
+  editor.beginBatch({ captureUndo: true });
+  editor.applyCellValue(0, 1, "first");
+  editor.commitBatch();
+  assert.equal(editor.appendPastedRowsAsNewRows(rows, [0, 1], undefined, { skipUndoSnapshot: true }).ok, true);
+  assert.equal(editor.pendingChangeCount.value, 10000);
+  editor.undoPendingChange();
+  assert.equal(editor.canUndoPendingChange.value, false);
+  assert.equal(editor.pendingChangeCount.value, 0);
+  editor.redoPendingChange();
+  assert.equal(editor.dirtyRows.value.get(0)?.get(1), "first");
+  assert.equal(editor.newRows.value[9998][1], "name9998");
+  editor.applyCellValue(-9999, 1, "last");
+  editor.undoPendingChange();
+  assert.equal(editor.newRows.value[9998][1], "name9998");
+});
+
+test("a filter or sort replacing rows during SQL preparation cancels the pending write", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const source = ref<CellValue[][]>([
+    [1, "Ada"],
+    [2, "Grace"],
+  ]);
+  let writes = 0;
+  let resume!: () => void;
+  const editor = createPeopleGridEditor(
+    computed(() => ({ columns: ["id", "name"], rows: source.value })),
+    undefined,
+    {
+      prepareSaveBaseline: () =>
+        new Promise<void>((resolve) => {
+          resume = resolve;
+        }),
+      onExecuteSql: computed(() => async () => {
+        writes++;
+      }),
+    },
+  );
+  editor.applyCellValue(0, 1, "first");
+  const saving = editor.saveChanges();
+  source.value = [...source.value].reverse();
+  await nextTick();
+  resume();
+  await saving;
+  assert.equal(writes, 0);
+  assert.equal(editor.isSaving.value, false);
+  assert.deepEqual(source.value[0], [2, "Grace"]);
+});
+
+test("SQL fallback reload cannot discard a later edit", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] }));
+  const emitted: unknown[][] = [];
+  let writes = 0;
+  let editor: ReturnType<typeof useDataGridEditor>;
+  editor = createPeopleGridEditor(result, undefined, {
+    onExecuteSql: computed(() => async () => {
+      if (++writes === 1) editor.applyCellValue(0, 1, "second");
+    }),
+    refreshSavedRows: async () => writes === 2,
+    emit: (...args) => emitted.push(args),
+  });
+  editor.applyCellValue(0, 1, "first");
+  await editor.saveChanges();
+  assert.deepEqual(emitted, []);
+  assert.equal(result.value.rows[0][1], "first");
+  assert.equal(editor.dirtyRows.value.get(0)?.get(1), "second");
+  await editor.saveChanges();
+  assert.equal(emitted.length, 1);
+  assert.equal(editor.hasPendingChanges.value, false);
+});
+
+test("a delayed SQL refresh cannot patch a different result or clear its history", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const source = ref<CellValue[][]>([[1, "Ada"]]);
+  const editor = createPeopleGridEditor(
+    computed(() => ({ columns: ["id", "name"], rows: source.value })),
+    undefined,
+    {
+      onExecuteSql: computed(() => async () => {}),
+      refreshSavedRows: async ({ isCurrent }) => {
+        assert.equal(isCurrent(), true);
+        source.value = [[2, "Grace"]];
+        assert.equal(isCurrent(), false);
+        await nextTick();
+        editor.applyCellValue(0, 1, "later");
+        return false;
+      },
+      emit: () => assert.fail("stale reload"),
+    },
+  );
+  editor.applyCellValue(0, 1, "first");
+  await editor.saveChanges();
+  assert.equal(source.value[0][1], "Grace");
+  assert.equal(editor.dirtyRows.value.get(0)?.get(1), "later");
+  assert.equal(editor.canUndoPendingChange.value, true);
+  assert.equal(editor.isSaving.value, false);
+});
+
+test("undo cannot detach an insert being saved and queue it a second time", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  let finish!: () => void;
+  const editor = createQuickEntryEditor({
+    quickEntryEnabled: false,
+    save: () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  });
+  editor.addRows(1);
+  editor.applyCellValue(-1, 1, "insert");
+  const saving = editor.saveChanges();
+  editor.applyCellValue(0, 1, "later");
+  editor.undoPendingChange();
+  assert.equal(editor.dirtyRows.value.size, 0);
+  assert.equal(editor.canUndoPendingChange.value, false);
+  editor.undoPendingChange();
+  finish();
+  await saving;
+  assert.equal(editor.newRows.value.length, 0);
+  assert.equal(editor.hasPendingChanges.value, false);
 });

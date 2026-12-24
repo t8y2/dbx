@@ -7,7 +7,8 @@ import { recordQueryCancellationLatency } from "@/lib/diagnostics/resourceLifecy
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
 import { touchResult } from "@/lib/query/results/resultRun";
-import { publishResultGeneration } from "@/lib/query/results/resultViewState";
+import { applyLocalSortView, publishResultGeneration } from "@/lib/query/results/resultViewState";
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { frontendQueryTimeoutDelayMs } from "@/lib/sql/queryTimeout";
 import i18n from "@/i18n";
 
@@ -173,6 +174,10 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     tab.result = toErrorResult(e);
     tab.results = undefined;
     tab.activeResultIndex = undefined;
+    if (tab.resultSortMode === "local") {
+      clearLegacySortBaseline(tab);
+      applyLocalSortView(tab);
+    }
     if (previousDisplayedResults.some(Boolean)) {
       releaseReplacedResultLargeValues(tab, ...previousDisplayedResults);
     }

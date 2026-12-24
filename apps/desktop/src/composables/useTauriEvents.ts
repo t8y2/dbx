@@ -1,5 +1,6 @@
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { refreshMetadataAfterSqlExecution } from "@/lib/metadata/sqlExecutionMetadataRefresh";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import type { QueryResult } from "@/types/database";
 
@@ -124,8 +125,26 @@ export function useTauriEvents(deps: {
               connectionStore.activeConnectionId = connection_id;
               queryStore.showExecutedQueryResults(connection_id, database, sql, results);
               focusCurrentWindow();
+              await refreshMetadataAfterSqlExecution(connectionStore, connection_id, database, sql, undefined, {
+                refreshTree: connectionStore.connectedIds.has(connection_id),
+              });
             } catch (e) {
               console.error("[DBX] mcp-execute-query error:", e);
+            }
+          }),
+        );
+
+        track(
+          listen<{ connection_id: string; database: string; sql: string }>("mcp-metadata-changed", async (event) => {
+            try {
+              const { connection_id, database, sql } = event.payload;
+              if (!connectionStore.connections.length) await connectionStore.initFromDisk();
+              if (!connectionStore.getConfig(connection_id)) return;
+              await refreshMetadataAfterSqlExecution(connectionStore, connection_id, database, sql, undefined, {
+                refreshTree: connectionStore.connectedIds.has(connection_id),
+              });
+            } catch (e) {
+              console.error("[DBX] mcp-metadata-changed error:", e);
             }
           }),
         );

@@ -78,7 +78,7 @@ import {
   type NacosConfigDeleteSnapshot,
 } from "@/lib/nacos/nacosAdmin";
 import { createNacosNamespaceRequestGuard, subscribeNacosNamespacesChanged, type NacosNamespacesChangedDetail } from "@/lib/nacos/nacosNamespaceCache";
-import { nacosInstanceMatchesPatch, nacosInstanceRefIdentity, nacosIpAddressIsValid, nacosServiceDetailMatches, nacosServiceInstanceHealthSummary } from "@/lib/nacos/nacosServiceManagement";
+import { nacosInstanceMatchesPatch, nacosInstanceRefIdentity, nacosIpAddressIsValid, nacosServiceDetailMatches, nacosServiceInstanceHealthSummary, visibleNacosInstances } from "@/lib/nacos/nacosServiceManagement";
 import { loadReadableNacosNamespaces, nacosNamespaceIdentity } from "@/lib/nacos/nacosNamespaceVisibility";
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
@@ -338,15 +338,7 @@ const serviceDetailLoading = ref(false);
 const serviceDetailError = ref("");
 const serviceDetailExpanded = ref(restoredUiState.serviceDetailExpanded ?? false);
 const instances = ref<NacosInstanceInfo[]>([]);
-const visibleInstances = computed(() => {
-  const clusters = new Set(
-    appliedServiceCluster.value
-      .split(",")
-      .map((name) => name.trim())
-      .filter(Boolean),
-  );
-  return clusters.size ? instances.value.filter((instance) => clusters.has(instance.clusterName || "DEFAULT")) : instances.value;
-});
+const visibleInstances = computed(() => visibleNacosInstances(instances.value, appliedServiceCluster.value));
 const instancesLoading = ref(false);
 const instancesError = ref("");
 const updatingInstanceKeys = ref<Record<string, number>>({});

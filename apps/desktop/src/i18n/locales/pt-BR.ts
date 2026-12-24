@@ -2931,6 +2931,12 @@ export default withEnglishFallback({
     maximizeWindow: "Maximizar",
     closeWindow: "Fechar",
     recentTabsTitle: "Abas recentes",
+    tabTypeGroupQuery: "Consulta SQL",
+    tabTypeGroupData: "Dados da tabela",
+    tabTypeGroupStructure: "Estrutura da tabela",
+    tabTypeGroupRoutine: "Funções e procedimentos armazenados",
+    tabTypeGroupSource: "Código-fonte do objeto",
+    tabTypeGroupOther: "Outras abas",
   },
   executionSummary: {
     empty: "Nenhum resumo",
@@ -12009,6 +12015,7 @@ export default withEnglishFallback({
     searchFontStack: "Pesquise ou insira fontes, separadas por vírgulas",
     queryResultsOnRight: "Exibir resultados da consulta à direita",
     queryResultsOnRightDescription: "Exibir os resultados da consulta à direita do editor SQL. Quando desativado, exibir abaixo do editor.",
+    tabGroupTabType: "Agrupar por tipo de aba",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

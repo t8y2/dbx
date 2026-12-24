@@ -2800,6 +2800,12 @@ export default withEnglishFallback({
     sqlTruncatedOnRestore: "{count} onglet(s) contenaient un SQL plus grand que la limite de restauration de session, seule la première partie a été conservée. Le texte complet a été enregistré dans :\n{detail}",
     ungroupedTabs: "Non groupés",
     recentTabsTitle: "Onglets récents",
+    tabTypeGroupQuery: "Requête SQL",
+    tabTypeGroupData: "Données de table",
+    tabTypeGroupStructure: "Structure de table",
+    tabTypeGroupRoutine: "Fonctions et procédures stockées",
+    tabTypeGroupSource: "Code source des objets",
+    tabTypeGroupOther: "Autres onglets",
   },
   databaseBrowser: {
     search: "Rechercher des bases de données...",
@@ -12373,6 +12379,7 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    tabGroupTabType: "Regrouper par type d'onglet",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

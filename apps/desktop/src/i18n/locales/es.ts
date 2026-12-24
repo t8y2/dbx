@@ -2932,6 +2932,12 @@ export default withEnglishFallback({
     recentTableOpen: "Abierta",
     recentTableClosed: "Cerrada recientemente",
     recentTabsTitle: "Pestañas recientes",
+    tabTypeGroupQuery: "Consulta SQL",
+    tabTypeGroupData: "Datos de tabla",
+    tabTypeGroupStructure: "Estructura de tabla",
+    tabTypeGroupRoutine: "Funciones y procedimientos almacenados",
+    tabTypeGroupSource: "Código fuente del objeto",
+    tabTypeGroupOther: "Otras pestañas",
   },
   executionSummary: {
     empty: "Sin resumen",
@@ -11893,6 +11899,7 @@ export default withEnglishFallback({
     searchFontStack: "Buscar o introducir fuentes, separadas por comas",
     queryResultsOnRight: "Mostrar los resultados de la consulta a la derecha",
     queryResultsOnRightDescription: "Muestra los resultados de la consulta a la derecha del editor SQL. Si se desactiva, se muestran debajo del editor.",
+    tabGroupTabType: "Agrupar por tipo de pestaña",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

@@ -2246,6 +2246,12 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Tetap gunakan",
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
     recentTabsTitle: "Tab Terbaru",
+    tabTypeGroupQuery: "Kueri SQL",
+    tabTypeGroupData: "Data tabel",
+    tabTypeGroupStructure: "Struktur tabel",
+    tabTypeGroupRoutine: "Fungsi dan prosedur tersimpan",
+    tabTypeGroupSource: "Kode sumber objek",
+    tabTypeGroupOther: "Tab lainnya",
   },
   databaseBrowser: {
     search: "Cari database...",
@@ -10825,6 +10831,7 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    tabGroupTabType: "Kelompokkan menurut jenis tab",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

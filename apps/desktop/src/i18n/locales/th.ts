@@ -2992,6 +2992,12 @@ export default withEnglishFallback({
     recentTableOpen: "เปิดแล้ว",
     recentTableClosed: "ปิดล่าสุด",
     recentTabsTitle: "แท็บล่าสุด",
+    tabTypeGroupQuery: "คิวรี SQL",
+    tabTypeGroupData: "ข้อมูลตาราง",
+    tabTypeGroupStructure: "โครงสร้างตาราง",
+    tabTypeGroupRoutine: "ฟังก์ชันและโพรซีเดอร์ที่จัดเก็บ",
+    tabTypeGroupSource: "ซอร์สโค้ดของออบเจ็กต์",
+    tabTypeGroupOther: "แท็บอื่นๆ",
   },
   databaseBrowser: {
     search: "ค้นหาฐานข้อมูล...",
@@ -13569,6 +13575,7 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    tabGroupTabType: "จัดกลุ่มตามประเภทแท็บ",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

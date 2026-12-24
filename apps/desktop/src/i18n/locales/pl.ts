@@ -2279,6 +2279,12 @@ export default withEnglishFallback({
     resetGroup: "Resetuj",
     settingsSaveFailed: "Nie udało się zapisać ustawień kart: {message}",
     recentTabsTitle: "Ostatnie karty",
+    tabTypeGroupQuery: "Zapytanie SQL",
+    tabTypeGroupData: "Dane tabeli",
+    tabTypeGroupStructure: "Struktura tabeli",
+    tabTypeGroupRoutine: "Funkcje i procedury składowane",
+    tabTypeGroupSource: "Kod źródłowy obiektu",
+    tabTypeGroupOther: "Inne karty",
   },
   databaseBrowser: {
     search: "Szukaj baz danych...",
@@ -10888,6 +10894,7 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    tabGroupTabType: "Grupuj według typu karty",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

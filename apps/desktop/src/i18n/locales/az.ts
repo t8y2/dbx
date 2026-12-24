@@ -1986,6 +1986,12 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Yenə də istifadə et",
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
     recentTabsTitle: "Son tablar",
+    tabTypeGroupQuery: "SQL sorğusu",
+    tabTypeGroupData: "Cədvəl məlumatları",
+    tabTypeGroupStructure: "Cədvəl strukturu",
+    tabTypeGroupRoutine: "Funksiyalar və saxlanılan prosedurlar",
+    tabTypeGroupSource: "Obyekt mənbə kodu",
+    tabTypeGroupOther: "Digər tablar",
   },
   databaseBrowser: {
     search: "Verilənlər bazalarını axtar...",
@@ -9994,6 +10000,7 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    tabGroupTabType: "Tab növünə görə qruplaşdır",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

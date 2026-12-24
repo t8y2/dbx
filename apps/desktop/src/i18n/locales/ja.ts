@@ -3106,6 +3106,12 @@ export default withEnglishFallback({
     recentTableOpen: "開いています",
     recentTableClosed: "最近閉じた",
     recentTabsTitle: "最近のタブ",
+    tabTypeGroupQuery: "SQL クエリ",
+    tabTypeGroupData: "テーブルデータ",
+    tabTypeGroupStructure: "テーブル構造",
+    tabTypeGroupRoutine: "関数とストアドプロシージャ",
+    tabTypeGroupSource: "オブジェクトソースコード",
+    tabTypeGroupOther: "その他のタブ",
   },
   executionSummary: {
     empty: "サマリーはありません",
@@ -12031,6 +12037,7 @@ export default withEnglishFallback({
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    tabGroupTabType: "タブタイプでグループ化",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

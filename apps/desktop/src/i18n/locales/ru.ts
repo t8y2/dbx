@@ -2842,6 +2842,12 @@ export default withEnglishFallback({
     recentTableOpen: "Открытые",
     recentTableClosed: "Недавно закрытые",
     recentTabsTitle: "Недавние вкладки",
+    tabTypeGroupQuery: "SQL-запрос",
+    tabTypeGroupData: "Данные таблицы",
+    tabTypeGroupStructure: "Структура таблицы",
+    tabTypeGroupRoutine: "Функции и хранимые процедуры",
+    tabTypeGroupSource: "Исходный код объекта",
+    tabTypeGroupOther: "Другие вкладки",
   },
   databaseBrowser: {
     search: "Поиск баз данных...",
@@ -13212,6 +13218,7 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    tabGroupTabType: "Группировать по типу вкладки",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

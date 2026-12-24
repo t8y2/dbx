@@ -2753,6 +2753,12 @@ export default withEnglishFallback({
     recentTableOpen: "열림",
     recentTableClosed: "최근에 닫음",
     recentTabsTitle: "최근 탭",
+    tabTypeGroupQuery: "SQL 쿼리",
+    tabTypeGroupData: "테이블 데이터",
+    tabTypeGroupStructure: "테이블 구조",
+    tabTypeGroupRoutine: "함수 및 저장 프로시저",
+    tabTypeGroupSource: "객체 소스 코드",
+    tabTypeGroupOther: "기타 탭",
   },
   databaseBrowser: {
     search: "데이터베이스 검색...",
@@ -11712,6 +11718,7 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    tabGroupTabType: "탭 유형별 그룹화",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

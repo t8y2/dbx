@@ -1983,6 +1983,12 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Yine de kullan",
     settingsSaveFailed: "Sekme ayarları kaydedilemedi: {message}",
     recentTabsTitle: "Son Sekmeler",
+    tabTypeGroupQuery: "SQL Sorgusu",
+    tabTypeGroupData: "Tablo Verileri",
+    tabTypeGroupStructure: "Tablo Yapısı",
+    tabTypeGroupRoutine: "Fonksiyonlar ve Saklı Yordamlar",
+    tabTypeGroupSource: "Nesne Kaynak Kodu",
+    tabTypeGroupOther: "Diğer Sekmeler",
   },
   databaseBrowser: {
     search: "Veritabanlarında ara...",
@@ -9888,6 +9894,7 @@ export default withEnglishFallback({
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
+    tabGroupTabType: "Sekme Türüne Göre Grupla",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

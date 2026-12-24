@@ -70,9 +70,20 @@ function gotoLine(): boolean {
   return true;
 }
 
+// 点击面板的图标或内边距时保留输入框焦点，否则下一次快捷键会落到 body 上。
+function onPanelMousedown(event: MouseEvent) {
+  if (event.target !== gotoLineInputRef.value) event.preventDefault();
+}
+
 function onGotoLineKeydown(event: KeyboardEvent) {
   // 输入法组合中的回车用于确认候选词，不能当作提交。
   if (event.isComposing) return;
+  // 面板打开时再按一次快捷键，CodeMirror 收不到事件；放行的话 WebView 会打开自带的查找栏（Ctrl+G = 查找下一个）。
+  if (matchesShortcut(event, normalizeShortcutSettings(settingsStore.editorSettings.shortcuts).gotoLine)) {
+    event.preventDefault();
+    focusInput();
+    return;
+  }
   if (event.key === "Enter") {
     event.preventDefault();
     gotoLine();
@@ -81,12 +92,6 @@ function onGotoLineKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     event.preventDefault();
     closeGotoLine();
-    return;
-  }
-  // 面板打开时再按一次快捷键，CodeMirror 收不到事件；放行的话 WebView 会打开自带的查找栏（Ctrl+G = 查找下一个）。
-  if (matchesShortcut(event, normalizeShortcutSettings(settingsStore.editorSettings.shortcuts).gotoLine)) {
-    event.preventDefault();
-    focusInput();
     return;
   }
   if (gotoLineError.value) gotoLineError.value = "";
@@ -100,7 +105,7 @@ defineExpose({
 
 <template>
   <Transition enter-active-class="transition-[transform,opacity] duration-150 will-change-[transform,opacity]" leave-active-class="transition-[transform,opacity] duration-100 will-change-[transform,opacity]" enter-from-class="opacity-0 -translate-y-1" leave-to-class="opacity-0 -translate-y-1">
-    <div v-if="gotoLineVisible" class="editor-goto-line-panel absolute right-4 top-3 z-[9999] isolate flex items-center gap-1 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border/60">
+    <div v-if="gotoLineVisible" class="editor-goto-line-panel absolute right-4 top-3 z-[9999] isolate flex items-center gap-1 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border/60" @mousedown="onPanelMousedown">
       <span class="flex h-7 w-7 shrink-0 items-center justify-center text-muted-foreground" :title="t('editor.gotoLine.placeholder')" aria-hidden="true">
         <ArrowRightToLine class="h-4 w-4" />
       </span>

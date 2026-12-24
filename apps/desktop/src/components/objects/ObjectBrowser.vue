@@ -224,7 +224,7 @@ import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/
 import { buildReplayableObjectSourceSql, objectSourceExportFileName, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { EDITOR_TOOLBAR_ACTIONS } from "@/components/layout/editorToolbarActions";
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
-import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
+import { fetchTableDataForExport, skipMySqlViewExportCount } from "@/lib/table/tableDataExport";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { treeNodePinIdentity, type PinnedTreeNodeIdentity } from "@/lib/app/pinnedItems";
 import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
@@ -4587,6 +4587,7 @@ function captureTableDataExport(row: ObjectBrowserRow) {
     catalog: props.catalog,
     schema: row.schema || selectedSchema.value,
     tableName: row.name,
+    tableType: row.type,
     databaseType: effectiveDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote(props.connection.id),
     settings: { ...settingsStore.editorSettings },
@@ -4783,7 +4784,7 @@ async function exportTableData(
         ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
-        skipCount: format === "sql",
+        skipCount: format === "sql" || skipMySqlViewExportCount(databaseType, captured.tableType),
         rowLimit,
       };
 

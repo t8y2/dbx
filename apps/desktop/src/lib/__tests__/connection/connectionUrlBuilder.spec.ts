@@ -38,6 +38,20 @@ describe("openGauss URL round trips", () => {
   });
 });
 
+describe("PolarDB connection URLs", () => {
+  it.each([
+    { dbType: "mysql", driverProfile: "polardb", port: 3306, scheme: "mysql" },
+    { dbType: "postgres", driverProfile: "polardb-postgres", port: 5432, scheme: "postgresql" },
+  ] as const)("keeps the selected product with a standard $scheme URL", ({ dbType, driverProfile, port, scheme }) => {
+    const url = buildConnectionUrlCopy(config({ db_type: dbType, driver_profile: driverProfile, port }), "url")!;
+    expect(url).toBe(`${scheme}://app_user@db.example.com:${port}/appdb`);
+    for (const selected of ["polardb", "polardb-postgres"]) {
+      expect(parseConnectionUrl(url, selected)).toMatchObject({ dbType, driverProfile, port });
+    }
+    expect(parseConnectionUrl(url)).toMatchObject({ dbType, driverProfile: dbType });
+  });
+});
+
 describe("OceanBase copy readability and compatibility", () => {
   const oceanbase = (overrides: Partial<ConnectionUrlCopyConfig> = {}) => config({ db_type: "mysql", driver_profile: "oceanbase", port: 2881, username: "admin@tenant@cluster", ...overrides });
 

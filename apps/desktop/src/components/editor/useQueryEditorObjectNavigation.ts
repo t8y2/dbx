@@ -3,6 +3,7 @@ import { getSqlCompletionContext } from "@/lib/sql/sqlCompletion";
 import { resolveSqlDialectId, sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { effectiveDatabaseTypeForConnection, objectListSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { findCteColumnResolution, findCteReferenceAt } from "@/lib/sql/semantic/cteNavigation";
+import { findDerivedTableColumnNavigation } from "@/lib/sql/semantic/model";
 import { resolveOraclePackageMemberNavigation } from "@/lib/sql/oraclePackageMemberNavigation";
 import { MAX_ALIAS_HIGHLIGHT_SQL_LENGTH, sqlAliasHighlightGroups } from "@/lib/sql/semantic/aliasHighlights";
 import { resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
@@ -41,7 +42,7 @@ interface QueryEditorObjectNavigationOptions {
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
   dismissHoverTooltip: () => void;
-  startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent) => boolean;
+  startEditorSelectionDrag: (view: EditorViewType, event: MouseEvent, onClick?: (event: MouseEvent) => boolean) => boolean;
   endNativeSelectionDrag: () => void;
   emit: {
     (event: "closeColumnPanel"): void;
@@ -103,6 +104,11 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     return !!identifier;
   }
 
+  function isObjectNavigationContextMenu(event: MouseEvent): boolean {
+    // On macOS, a Ctrl+primary click can also emit a contextmenu event.
+    return event.button === 0 && usesQueryEditorObjectNavigationModifier(event) && !!view.value && !!tableNavigationIdentifierAt(view.value, event);
+  }
+
   function clearTableNavigationHoverOnModifierRelease(event: KeyboardEvent) {
     if (!usesQueryEditorObjectNavigationModifier(event)) clearTableNavigationHover();
   }
@@ -111,9 +117,15 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     clearTableNavigationHover();
     dismissHoverTooltip();
     const currentView = view.value;
-    if (currentView && startEditorSelectionDrag(currentView, event)) {
+    const navigateOnClick = usesQueryEditorObjectNavigationModifier(event) ? navigateObjectAtPointer : undefined;
+    if (currentView && startEditorSelectionDrag(currentView, event, navigateOnClick)) {
       return true;
     }
+    return navigateObjectAtPointer(event);
+  }
+
+  function navigateObjectAtPointer(event: MouseEvent) {
+    const currentView = view.value;
     if (currentView) stabilizeUnfocusedQueryEditorPointerDown(currentView, event);
     // Alt belongs to CodeMirror's rectangular and multi-cursor gestures,
     // even when Cmd/Ctrl is held at the same time.
@@ -229,27 +241,33 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
           else emit("clickTable", target);
         };
 
-        // 0. CTE (WITH ... AS) in-editor navigation — jump within the editor instead of
-        //    opening metadata for a name that does not exist as a physical table.
+        // 0. Definitions inside this statement take precedence over database metadata.
         if (SEMANTIC_SQL_COMPLETION_ENABLED) {
           try {
-            const cteModel = getEditorSemanticModel(doc, pos, currentView.state);
-            if (cteModel) {
-              const referenceHit = findCteReferenceAt(cteModel, pos);
+            const semanticModel = getEditorSemanticModel(doc, pos, currentView.state);
+            if (semanticModel) {
+              const referenceHit = findCteReferenceAt(semanticModel, pos);
               if (referenceHit?.definition.nameSpan) {
                 jumpToSqlRange({ from: referenceHit.definition.nameSpan.start, to: referenceHit.definition.nameSpan.end }, { from: referenceHit.definition.sourceSpan.start, to: referenceHit.definition.sourceSpan.end });
                 return;
               }
               const clickQualifier = identity.parts.length >= 2 ? identity.parts[identity.parts.length - 2]?.value : undefined;
-              const columnHit = findCteColumnResolution(cteModel, identity.name, clickQualifier);
+              const columnHit = findCteColumnResolution(semanticModel, identity.name, clickQualifier);
               const columnTargetSpan = columnHit?.output?.jumpSpan ?? columnHit?.stars?.[0]?.starSpan;
               if (columnHit && columnTargetSpan) {
                 jumpToSqlRange({ from: columnTargetSpan.start, to: columnTargetSpan.end }, { from: columnHit.definition.sourceSpan.start, to: columnHit.definition.sourceSpan.end });
                 return;
               }
+              if (!isRoutineCall && !isRelationColumnList) {
+                const derivedHit = findDerivedTableColumnNavigation(semanticModel, identity.name, identity.nameQuoted);
+                if (derivedHit) {
+                  jumpToSqlRange({ from: derivedHit.target.start, to: derivedHit.target.end }, { from: derivedHit.source.start, to: derivedHit.source.end });
+                  return;
+                }
+              }
             }
           } catch (error) {
-            console.warn("[DBX] CTE ctrl+click resolution failed:", error);
+            console.warn("[DBX] SQL projection ctrl+click resolution failed:", error);
           }
         }
 
@@ -564,5 +582,5 @@ export function useQueryEditorObjectNavigation(options: QueryEditorObjectNavigat
     window.removeEventListener("blur", clearTableNavigationHover);
   }
 
-  return { clearTableNavigationHover, updateTableNavigationHover, onEditorMouseDown, goToObjectDefinition, attach, dispose };
+  return { clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown, goToObjectDefinition, attach, dispose };
 }

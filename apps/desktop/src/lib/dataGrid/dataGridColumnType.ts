@@ -63,7 +63,9 @@ export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength
   // MONEY takes a precision and scale only in Informix and GBase 8s.
   const hasPrecision = /^(?:numeric|decimal)$/i.test(typeName) || ((databaseType === "informix" || databaseType === "gbase8s") && /^money$/i.test(typeName));
   if (numericPrecision != null && hasPrecision) {
-    return `${typeName}(${numericPrecision},${numericScale ?? 0})`;
+    // Informix uses an absent DECIMAL scale for its floating-point form.
+    const omitScale = databaseType === "informix" && /^decimal$/i.test(typeName) && numericScale == null;
+    return omitScale ? `${typeName}(${numericPrecision})` : `${typeName}(${numericPrecision},${numericScale ?? 0})`;
   }
   return typeName;
 }

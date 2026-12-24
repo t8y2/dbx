@@ -994,6 +994,7 @@ const columnTypeMap = computed(() => {
           characterMaximumLength: col.character_maximum_length,
           numericPrecision: col.numeric_precision,
           numericScale: col.numeric_scale,
+          databaseType: resolvedDatabaseType.value,
         }),
       );
     }

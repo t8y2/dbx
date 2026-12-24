@@ -168,6 +168,13 @@ describe("shortHeaderTypeName", () => {
     expect(formatMetadataColumnTypeLabel({ dataType: "varchar", characterMaximumLength: 50 })).toBe("varchar(50)");
   });
 
+  it("distinguishes floating-point Informix DECIMAL from fixed-point DECIMAL with scale zero", () => {
+    const metadata = { dataType: "DECIMAL", numericPrecision: 16, databaseType: "informix" };
+    expect(formatMetadataColumnTypeLabel({ ...metadata, numericScale: null })).toBe("DECIMAL(16)");
+    expect(formatMetadataColumnTypeLabel({ ...metadata, numericScale: 0 })).toBe("DECIMAL(16,0)");
+    expect(formatMetadataColumnTypeLabel({ ...metadata, numericScale: 2 })).toBe("DECIMAL(16,2)");
+  });
+
   it("uses udt spellings for PostgreSQL metadata type labels", () => {
     expect(formatMetadataColumnTypeLabel({ dataType: "character varying(50)", databaseType: "postgres" })).toBe("varchar(50)");
     expect(formatMetadataColumnTypeLabel({ dataType: "bigint", databaseType: "postgres" })).toBe("int8");

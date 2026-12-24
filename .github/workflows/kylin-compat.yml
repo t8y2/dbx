@@ -230,12 +230,27 @@ jobs:
             debian:bullseye bash -lc '
             set -euo pipefail
             bash /install-bullseye-deps.sh \
-              ca-certificates xvfb dbus-x11 xauth fonts-noto-cjk \
+              ca-certificates xvfb dbus-x11 xauth fonts-noto-cjk xdg-user-dirs \
               libgtk-3-0 libwebkit2gtk-4.0-37 libsoup2.4-1 file
             tmp="$HOME/dbx-smoke"
             mkdir -p "$tmp"
             (cd /pkg && sha256sum -c SHA256SUMS-*.txt)
+            # Exercise a localized XDG desktop and a reinstall after manual deletion.
+            useradd -m dbxtest
+            desktop="/home/dbxtest/测试 桌面"
+            install -d -o dbxtest "$desktop" /home/dbxtest/.config
+            echo "XDG_DESKTOP_DIR=\"$desktop\"" > /home/dbxtest/.config/user-dirs.dirs
+            SUDO_UID=$(id -u dbxtest)
+            export SUDO_UID
             dpkg -i /pkg/dbx-kylin_*.deb
+            shortcut="$desktop/dbx-kylin.desktop"
+            test -x "$shortcut"
+            test "$(stat -c %u "$shortcut")" = "$SUDO_UID"
+            cmp /usr/share/applications/dbx-kylin.desktop "$shortcut"
+            rm "$shortcut"
+            dpkg -i /pkg/dbx-kylin_*.deb
+            test ! -e "$shortcut"
+            unset SUDO_UID
             test "$(dpkg-deb -f /pkg/dbx-kylin_*.deb Architecture)" = "$(dpkg --print-architecture)"
             test "$(dpkg-deb -f /pkg/dbx-kylin_*.deb Package)" = dbx-kylin
             test "$(readlink -f /usr/bin/dbx-kylin)" = /usr/lib/dbx-kylin/bin/dbx-desktop

@@ -11658,6 +11658,8 @@ export default {
     sidebarAllowHorizontalScrollDescription: "Show long table, view, and collection names in full by allowing horizontal sidebar scrolling.",
     sidebarShowGroupConnectionCounts: "Show connection counts in sidebar groups",
     sidebarShowGroupConnectionCountsDescription: "Show how many connections each group and its subgroups hold as connected/total (for example 1/5). Counts follow the active sidebar filter.",
+    sidebarEmacsNavigation: "Emacs-style sidebar navigation",
+    sidebarEmacsNavigationDescription: "When a sidebar row has focus, use Ctrl+N to select the next visible row and Ctrl+P to select the previous one.",
     sidebarShowPinnedObjects: "Show pinned objects at top of sidebar",
     sidebarShowPinnedObjectsDescription: "Show a collapsible summary of pinned databases and tables at the top of the sidebar (collapsed by default). Turning this off hides the summary without affecting pinning inside each connection or database list.",
     sidebarShowConnectionEndpoints: "Show server and account after connection names",

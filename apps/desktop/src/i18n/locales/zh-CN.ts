@@ -11614,6 +11614,8 @@ export default withEnglishFallback({
     sidebarAllowHorizontalScrollDescription: "完整显示较长的表、视图和集合名称；默认关闭以保留省略号截断。",
     sidebarShowGroupConnectionCounts: "在侧边栏分组中显示连接数",
     sidebarShowGroupConnectionCountsDescription: "以「已连接/总数」的形式显示每个分组及其子分组包含的连接数（例如 1/5）。计数随当前侧边栏筛选更新。",
+    sidebarEmacsNavigation: "侧边栏 Emacs 导航",
+    sidebarEmacsNavigationDescription: "侧边栏对象树行有焦点时，按 Ctrl+N 选择下一个可见项，按 Ctrl+P 选择上一个。",
     sidebarShowPinnedObjects: "在侧边栏顶部显示置顶项目",
     sidebarShowPinnedObjectsDescription: "开启后，在左侧侧边栏顶部汇总显示已置顶的数据库和表（默认折叠）；关闭后隐藏该汇总区域，不影响各连接或数据库列表内的节点置顶。",
     sidebarShowConnectionEndpoints: "在连接名后显示服务器与账号",

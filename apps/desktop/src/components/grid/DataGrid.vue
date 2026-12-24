@@ -11432,14 +11432,17 @@ function openColumnDetailDialog(columnIndex: number) {
   columnDetailDialogOpen.value = true;
 }
 
+function openPreferredCellDetails(rowIndex: number, columnIndex: number) {
+  if (cellDetailDialogDefault.value) {
+    openCellDetailDialog(rowIndex, columnIndex);
+  } else {
+    showCellDetails(rowIndex, columnIndex);
+  }
+}
+
 function openContextCellDetailDialog() {
   const cell = contextCell.value;
-  if (!cell || cell.col < 0) return;
-  if (cellDetailDialogDefault.value) {
-    openCellDetailDialog(cell.rowIndex, cell.col);
-  } else {
-    showCellDetails(cell.rowIndex, cell.col);
-  }
+  if (cell && cell.col >= 0) openPreferredCellDetails(cell.rowIndex, cell.col);
 }
 
 function openContextColumnDetailDialog() {
@@ -13245,6 +13248,36 @@ function cancelPendingRowOrRestoreCell(): boolean {
   return restoreCellValue(item.id, actualColumnIndex(position.colIndex));
 }
 
+function handleGridDetailShortcut(event: KeyboardEvent): boolean {
+  if (event.target !== gridRef.value || event.isComposing || event.repeat || editingCell.value || hasColumnSelection.value) return false;
+
+  const shortcuts = settingsStore.editorSettings.shortcuts;
+  const position = currentSelectedCellPosition();
+  if (matchesShortcut(event, shortcuts.openCellDetails)) {
+    if (!position || selectedCellCount.value !== 1 || hasRowSelection.value) return false;
+    const columnIndex = actualColumnIndex(position.colIndex);
+    if (!displayItemAt(position.rowIndex) || props.result.columns[columnIndex] === undefined) return false;
+    openPreferredCellDetails(position.rowIndex, columnIndex);
+  } else if (matchesShortcut(event, shortcuts.openRowDetails)) {
+    let row: RowItem | undefined;
+    if (hasRowSelection.value) {
+      if (selectedRowIds.value.size !== 1) return false;
+      const rowId = selectedRowIds.value.values().next().value;
+      if (rowId !== undefined) row = getRowItem(rowId);
+    } else if (position && selectedCellCount.value === 1) {
+      row = displayItemAt(position.rowIndex);
+    }
+    if (!row) return false;
+    openRowDetailDialog(row.id);
+  } else {
+    return false;
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+  return true;
+}
+
 function onGridKeydown(event: KeyboardEvent) {
   // Grid actions claim their key synchronously, including those that continue asynchronously.
   const action = handleGridActionKeydown(event);
@@ -13295,6 +13328,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     return;
   }
   if (targetAllowsNativeClipboard || (event.target instanceof Element && Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))) return;
+  if (handleGridDetailShortcut(event)) return;
   if (target === gridRef.value && props.context === "table-data" && !editingCell.value && !isTransposeMode.value) {
     const shortcuts = settingsStore.editorSettings.shortcuts;
     const direction = matchesShortcut(event, shortcuts.selectNextGridColumn) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridColumn) ? -1 : 0;
@@ -17091,6 +17125,10 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         setNull: setSelectionNull,
         bulkEdit: openBulkEditDialog,
         transpose: openContextTranspose,
+      },
+      shortcuts: {
+        cellDetails: settingsStore.editorSettings.shortcuts.openCellDetails,
+        rowDetails: settingsStore.editorSettings.shortcuts.openRowDetails,
       },
       binaryTextPreviewItem: binaryTextPreviewItem(contextCellDetail.value),
       pluginDecodeItem: pluginDecodeItem(contextCellDetail.value),

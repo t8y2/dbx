@@ -3,9 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
-import { Loader2, CheckCircle2, XCircle, AlertCircle, Clock, FolderOpen, Minimize2, Wrench, X } from "@lucide/vue";
+import { Loader2, CheckCircle2, XCircle, AlertCircle, Clock, Download, FolderOpen, Minimize2, Wrench, X } from "@lucide/vue";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { queryResultExportFileUrl } from "@/lib/backend/http";
 import { autoRevealExportedPathIfConfigured, revealExportedPath } from "@/lib/export/exportPath";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { formatDataTransferDuration } from "@/composables/useExportTracker";
@@ -36,6 +37,7 @@ const props = defineProps<{
   runningMessage?: string;
   errorMessage: string | null;
   filePath?: string | null;
+  webQueryResultExportId?: string;
   startedAt?: number;
   finishedAt?: number;
   disableCancel?: boolean;
@@ -198,6 +200,12 @@ watch(
           <Button v-if="canChangeQueryTimeout" variant="outline" size="sm" @click="emit('changeQueryTimeout')">
             <Wrench class="mr-1 h-3.5 w-3.5" />
             {{ t("editor.changeQueryTimeout") }}
+          </Button>
+          <Button v-if="status === 'Done' && webQueryResultExportId" as-child size="sm">
+            <a :href="queryResultExportFileUrl(webQueryResultExportId)" download>
+              <Download class="mr-1 h-3.5 w-3.5" />
+              {{ t("exportProgress.downloadResult") }}
+            </a>
           </Button>
           <Button v-if="canRevealFile" size="sm" :disabled="isRevealing" @click="revealExportFile">
             <Loader2 v-if="isRevealing" class="mr-1 h-3.5 w-3.5 animate-spin" />

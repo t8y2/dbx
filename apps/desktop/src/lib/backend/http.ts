@@ -4199,53 +4199,34 @@ export async function cancelTableExport(exportId: string): Promise<void> {
 }
 
 export async function startQueryResultExport(request: QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const { exportId } = request;
+  await post("/api/export/query-result", { request });
+  const statusUrl = apiUrl(`/api/export/query-result/status/${encodeURIComponent(request.exportId)}`);
+  let interruptedRequests = 0;
 
-  return new Promise((resolve, reject) => {
-    let started = false;
-    let settled = false;
-    const eventSource = new EventSource(apiUrl(`/api/export/query-result/progress/${exportId}`));
-
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      eventSource.close();
-      callback();
-    };
-
-    eventSource.onopen = () => {
-      if (started) return;
-      started = true;
-      post("/api/export/query-result", { request }).catch((error) => {
-        finish(() => reject(error));
-      });
-    };
-
-    eventSource.onmessage = (event) => {
-      const progress: TableExportProgress = JSON.parse(event.data);
-      onProgress(progress);
-      if (progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled") {
-        if (progress.status === "Error") {
-          finish(() => reject(new Error(progress.errorMessage || "Export failed")));
-        } else if (progress.status === "Done") {
-          downloadQueryResultExportFile(exportId);
-          finish(() => resolve(progress));
-        } else {
-          finish(() => resolve(progress));
-        }
-      }
-    };
-
-    eventSource.onerror = () => {
-      finish(() => reject(new Error("Export progress connection lost")));
-    };
-  });
+  // Downloadable files outlive the progress request. A gateway can close
+  // an individual request without cancelling or restarting the export.
+  while (true) {
+    const response = await fetch(statusUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch((error: unknown) => {
+      if (interruptedRequests >= 4) throw error;
+    });
+    if (!response || [502, 503, 504].includes(response.status)) {
+      if (interruptedRequests >= 4) throw await backendResponseError(response!);
+      interruptedRequests++;
+      await new Promise((resolve) => setTimeout(resolve, 1000 * interruptedRequests));
+      continue;
+    }
+    if (!response.ok) throw await backendResponseError(response);
+    interruptedRequests = 0;
+    const progress: TableExportProgress = await response.json();
+    onProgress(progress);
+    if (progress.status === "Error") throw new Error(progress.errorMessage || "Export failed");
+    if (progress.status === "Done" || progress.status === "Cancelled") return progress;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
 }
 
-function downloadQueryResultExportFile(exportId: string): void {
-  const a = document.createElement("a");
-  a.href = apiUrl(`/api/export/query-result/download/${exportId}`);
-  a.click();
+export function queryResultExportFileUrl(exportId: string): string {
+  return apiUrl(`/api/export/query-result/file/${encodeURIComponent(exportId)}`);
 }
 
 export async function cancelQueryResultExport(exportId: string, executionId?: string): Promise<void> {

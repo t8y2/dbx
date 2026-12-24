@@ -12,6 +12,7 @@ import FailureDetailsList from "@/components/sql-file/FailureDetailsList.vue";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { queryResultExportFileUrl } from "@/lib/backend/http";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import * as api from "@/lib/backend/api";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
@@ -495,6 +496,9 @@ function retryFailedTransfer(task: ExportTask): void {
             <button v-if="task.status === 'Error' && canReexecuteDataTransferTask(task)" type="button" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" :title="t('transfer.reexecute')" :aria-label="t('transfer.reexecute')" @click.stop="retryFailedTransfer(task)">
               <RotateCcw class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
             </button>
+            <a v-if="task.webQueryResultDownload && task.status === 'Done'" :href="queryResultExportFileUrl(task.exportId)" :aria-label="t('exportProgress.downloadResult')" :title="t('exportProgress.downloadResult')" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" download>
+              <FileDown class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
+            </a>
             <button v-if="canRevealTaskFile(task)" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted disabled:opacity-50" :title="t('exportProgress.openFolder')" :disabled="revealingTaskIds.includes(task.exportId)" @click="revealTaskFile(task)">
               <FolderOpen class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
             </button>

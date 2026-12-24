@@ -1,24 +1,23 @@
 use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
-use axum::response::{Response, Sse};
+use axum::response::{IntoResponse, Response, Sse};
 use axum::Json;
 use dbx_core::query_cancel::RunningTaskMetadata;
 use dbx_core::query_result_export::{self, QueryResultExportInvocation};
 use dbx_core::table_export::{ExportStatus, TableExportProgress};
 use futures::stream::Stream;
 use serde::Deserialize;
+use tokio_util::io::ReaderStream;
 
 use crate::error::AppError;
 use crate::routes::export_download::{attachment_content_disposition, export_download_filename};
+use crate::sse::{TransferProgressChannel, TransferReplayEventKind};
 use crate::state::{WebExportFile, WebState};
 
 #[derive(Deserialize)]
@@ -32,6 +31,22 @@ pub struct StartQueryResultExportRequest {
 pub struct CancelQueryResultExportRequest {
     pub export_id: String,
     pub execution_id: Option<String>,
+}
+
+const QUERY_EXPORT_RETENTION: Duration = Duration::from_secs(30 * 60);
+
+fn query_export_channel_key(export_id: &str) -> String {
+    format!("query-result-export:{export_id}")
+}
+
+fn send_query_export_progress(channel: &TransferProgressChannel, progress: &TableExportProgress) {
+    if let Ok(json) = serde_json::to_string(progress) {
+        let kind = match progress.status {
+            ExportStatus::Done | ExportStatus::Error | ExportStatus::Cancelled => TransferReplayEventKind::Terminal,
+            _ => TransferReplayEventKind::Progress,
+        };
+        channel.send(json, kind);
+    }
 }
 
 pub async fn start_query_result_export(
@@ -53,26 +68,35 @@ pub async fn start_query_result_export(
     };
     let tmp_dir = state.data_dir.join("tmp");
     std::fs::create_dir_all(&tmp_dir).map_err(|e| AppError::from(e.to_string()))?;
-    let tmp_file = tmp_dir.join(format!("query_result_export_{export_id}.{ext}"));
+    let tmp_file = tmp_dir.join(format!("query_result_export_{}.{ext}", uuid::Uuid::new_v4()));
     let file_path = tmp_file.to_string_lossy().to_string();
     let download_filename = export_download_filename(&req.file_path, "query-result", ext);
     req.file_path = file_path.clone();
 
-    state
-        .export_files
-        .write()
-        .await
-        .insert(export_id.clone(), WebExportFile { file_path, download_filename, format: req.format.clone() });
-
+    let export_file = WebExportFile { file_path, download_filename, format: req.format.clone() };
+    let channel_key = query_export_channel_key(&export_id);
     let tx = {
-        let mut channels = state.sse_channels.write().await;
-        channels.entry(export_id.clone()).or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0).clone()
+        let mut channels = state.transfer_progress_channels.write().await;
+        let channel = channels.entry(channel_key.clone()).or_insert_with(|| Arc::new(TransferProgressChannel::new()));
+        if channel.latest().is_some() {
+            return Err(AppError::conflict("Query result export already exists"));
+        }
+        send_query_export_progress(
+            channel,
+            &TableExportProgress {
+                export_id: export_id.clone(),
+                table_name: String::new(),
+                rows_exported: 0,
+                total_rows: req.total_rows,
+                status: ExportStatus::Running,
+                error_message: None,
+            },
+        );
+        channel.clone()
     };
 
     let app = state.app.clone();
     let state_clone = state.clone();
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let cancelled_progress = cancelled.clone();
 
     // Exports interleave async fetches with synchronous row formatting and
     // buffered disk writes; run them off the async workers (see spawn_export_task).
@@ -89,16 +113,16 @@ pub async fn start_query_result_export(
             )
         });
         let cancel_token = registered_query.as_ref().map(|query| query.token());
+        let terminal = Mutex::new(None);
         let result = query_result_export::export_query_result_with_cleanup(
             &app,
             &req,
             cancel_token,
             |progress| {
-                if matches!(progress.status, ExportStatus::Cancelled) {
-                    cancelled_progress.store(true, Ordering::SeqCst);
-                }
-                if let Ok(json) = serde_json::to_string(&progress) {
-                    let _ = tx.send(json);
+                if matches!(progress.status, ExportStatus::Done | ExportStatus::Cancelled) {
+                    *terminal.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(progress);
+                } else {
+                    send_query_export_progress(&tx, &progress);
                 }
             },
             false,
@@ -109,28 +133,36 @@ pub async fn start_query_result_export(
         .result;
         drop(registered_query);
 
-        if let Err(e) = result {
-            let _ = tokio::fs::remove_file(&req.file_path).await;
-            state_clone.export_files.write().await.remove(&req.export_id);
-            let progress = TableExportProgress {
+        let last_progress = terminal.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let progress = match (result, last_progress) {
+            (Ok(()), Some(progress)) => progress,
+            (result, _) => TableExportProgress {
                 export_id: req.export_id.clone(),
                 table_name: String::new(),
                 rows_exported: 0,
-                total_rows: None,
+                total_rows: req.total_rows,
                 status: ExportStatus::Error,
-                error_message: Some(e),
-            };
-            if let Ok(json) = serde_json::to_string(&progress) {
-                let _ = tx.send(json);
-            }
-        } else if cancelled.load(Ordering::SeqCst) {
+                error_message: Some(result.err().unwrap_or_else(|| "Export finished without a result".to_string())),
+            },
+        };
+        if matches!(progress.status, ExportStatus::Done) {
+            state_clone.export_files.write().await.insert(channel_key.clone(), export_file);
+        } else {
             let _ = tokio::fs::remove_file(&req.file_path).await;
-            state_clone.export_files.write().await.remove(&req.export_id);
         }
-
         dbx_core::database_export::clear_export_cancelled(&req.export_id).await;
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        state_clone.remove_sse_channel(&req.export_id).await;
+        send_query_export_progress(&tx, &progress);
+
+        tokio::spawn(async move {
+            tokio::time::sleep(QUERY_EXPORT_RETENTION).await;
+            state_clone.transfer_progress_channels.write().await.remove(&channel_key);
+            let mut files = state_clone.export_files.write().await;
+            if files.get(&channel_key).is_some_and(|file| file.file_path == req.file_path) {
+                files.remove(&channel_key);
+            }
+            drop(files);
+            let _ = tokio::fs::remove_file(&req.file_path).await;
+        });
     });
 
     Ok(Json(serde_json::json!({ "exportId": export_id })))
@@ -140,12 +172,28 @@ pub async fn query_result_export_progress(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
 ) -> Result<Sse<impl Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>>, AppError> {
-    let tx = {
-        let mut channels = state.sse_channels.write().await;
-        channels.entry(export_id).or_insert_with(|| tokio::sync::broadcast::channel::<String>(256).0).clone()
+    let channel = {
+        let mut channels = state.transfer_progress_channels.write().await;
+        channels
+            .entry(query_export_channel_key(&export_id))
+            .or_insert_with(|| Arc::new(TransferProgressChannel::new()))
+            .clone()
     };
-    let rx = tx.subscribe();
-    Ok(crate::sse::sse_from_channel(rx))
+    Ok(crate::sse::sse_from_transfer_channel(channel))
+}
+
+pub async fn query_result_export_status(
+    State(state): State<Arc<WebState>>,
+    Path(export_id): Path<String>,
+) -> Result<Response, AppError> {
+    let latest = state
+        .transfer_progress_channels
+        .read()
+        .await
+        .get(&query_export_channel_key(&export_id))
+        .and_then(|channel| channel.latest())
+        .ok_or_else(|| AppError::not_found("Query result export not found"))?;
+    Ok(([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], latest).into_response())
 }
 
 pub async fn cancel_query_result_export(
@@ -163,16 +211,40 @@ pub async fn query_result_export_download(
     State(state): State<Arc<WebState>>,
     Path(export_id): Path<String>,
 ) -> Result<Response, AppError> {
-    let export_file = state
-        .export_files
-        .write()
-        .await
-        .remove(&export_id)
-        .ok_or_else(|| AppError::from("Export file not found".to_string()))?;
+    let export_file = {
+        let mut files = state.export_files.write().await;
+        files
+            .remove(&query_export_channel_key(&export_id))
+            .or_else(|| files.remove(&export_id))
+            .ok_or_else(|| AppError::not_found("Export file not found"))?
+    };
 
     let data = tokio::fs::read(&export_file.file_path).await.map_err(|e| AppError::from(e.to_string()))?;
     let _ = tokio::fs::remove_file(&export_file.file_path).await;
+    query_result_file_response(&export_file, Body::from(data))
+}
 
+/// Explicit downloads do not consume the file. A browser can retry an
+/// interrupted transfer until the background job's retention window expires.
+pub async fn query_result_export_file(
+    State(state): State<Arc<WebState>>,
+    Path(export_id): Path<String>,
+) -> Result<Response, AppError> {
+    let export_file = state
+        .export_files
+        .read()
+        .await
+        .get(&query_export_channel_key(&export_id))
+        .cloned()
+        .ok_or_else(|| AppError::not_found("Query result export file not found"))?;
+    let file = tokio::fs::File::open(&export_file.file_path).await.map_err(|e| AppError::from(e.to_string()))?;
+    let len = file.metadata().await.map_err(|e| AppError::from(e.to_string()))?.len();
+    let mut response = query_result_file_response(&export_file, Body::from_stream(ReaderStream::new(file)))?;
+    response.headers_mut().insert(header::CONTENT_LENGTH, axum::http::HeaderValue::from(len));
+    Ok(response)
+}
+
+fn query_result_file_response(export_file: &WebExportFile, body: Body) -> Result<Response, AppError> {
     let content_type = match export_file.format.as_str() {
         "csv" => "text/csv; charset=utf-8",
         "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -184,8 +256,9 @@ pub async fn query_result_export_download(
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "no-store")
         .header(header::CONTENT_DISPOSITION, attachment_content_disposition(&export_file.download_filename))
-        .body(Body::from(data))
+        .body(body)
         .map_err(|e| AppError::from(e.to_string()))
 }
 

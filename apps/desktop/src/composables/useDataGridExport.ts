@@ -244,6 +244,7 @@ export interface UseDataGridExportOptions {
     runningMessage?: string;
     errorMessage: string | null;
     filePath: string | null;
+    webQueryResultExportId?: string;
     startedAt?: number;
     finishedAt?: number;
   }>;
@@ -2784,6 +2785,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     start,
     cancel,
     cancelDuringWrite = true,
+    webQueryResultDownload = false,
   }: {
     exportId: string;
     tableName: string;
@@ -2797,6 +2799,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     start: (onProgress: (progress: api.TableExportProgress) => void) => Promise<api.TableExportProgress>;
     cancel?: () => Promise<void>;
     cancelDuringWrite?: boolean;
+    webQueryResultDownload?: boolean;
   }): Promise<void> {
     currentExportViewId = exportId;
 
@@ -2811,6 +2814,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         runningMessage,
         errorMessage: null,
         filePath: outputPath,
+        webQueryResultExportId: webQueryResultDownload ? exportId : undefined,
         startedAt: Date.now(),
         finishedAt: undefined,
       };
@@ -2819,6 +2823,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     if (exportCanMinimize) exportCanMinimize.value = true;
 
     const task = tracker.addTask(tableName, format, outputPath, exportId);
+    if (webQueryResultDownload) task.webQueryResultDownload = true;
     task.totalRows = initialTotalRows;
     if (exportCancelHandler) {
       exportCancelHandler.value = () => tracker.cancelTask(exportId);
@@ -2873,7 +2878,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         if (!terminalSeen) tracker.updateTableExportTask(exportId, progress);
         terminalSeen ||= progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled";
         if (progress.status === "Done" && !task.removed) {
-          notifyExportSuccess(openAfterExport ? undefined : outputPath);
+          if (!webQueryResultDownload) notifyExportSuccess(openAfterExport ? undefined : outputPath);
           if (openAfterExport && isTauriRuntime()) await api.openQueryResultTempFile(outputPath);
         }
         return terminalSeen ? "settled" : "unknown";
@@ -3030,6 +3035,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             }
           : undefined,
       start: startExport,
+      webQueryResultDownload: !isTauriRuntime(),
       cancel: () => api.cancelQueryResultExport(exportId, request!.executionId),
     });
     return true;

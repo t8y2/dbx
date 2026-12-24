@@ -36,6 +36,7 @@ const PERSISTED_FIELDS = [
   "startedAt",
   "finishedAt",
   "databaseExportSource",
+  "webQueryResultDownload",
   "dataTransferLabel",
   "currentObject",
   "objectIndex",

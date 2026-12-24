@@ -62,6 +62,7 @@ export interface ExportTask {
   dataTransferLabel?: string;
   dataTransferOptions?: DataTransferTaskOptions;
   databaseExportSource?: DatabaseExportSource;
+  webQueryResultDownload?: boolean;
   currentObject?: string;
   preparing?: boolean;
   objectIndex?: number;

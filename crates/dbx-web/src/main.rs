@@ -1536,10 +1536,12 @@ async fn serve() -> Result<(), String> {
             "/export/query-result/progress/{exportId}",
             get(routes::query_result_export::query_result_export_progress),
         )
+        .route("/export/query-result/status/{exportId}", get(routes::query_result_export::query_result_export_status))
         .route(
             "/export/query-result/download/{exportId}",
             get(routes::query_result_export::query_result_export_download),
         )
+        .route("/export/query-result/file/{exportId}", get(routes::query_result_export::query_result_export_file))
         .route("/export/query-result/cancel", post(routes::query_result_export::cancel_query_result_export))
         // SQL file
         .route(

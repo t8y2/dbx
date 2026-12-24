@@ -256,7 +256,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     }
     for (const seen of [mongoCompletionCollectionsRevalidation, mongoCompletionFieldsRevalidation, mongoCompletionIndexesRevalidation]) {
       for (const key of seen) {
-        if (key.startsWith(cachePrefix)) seen.delete(key);
+        if (key === exactCacheKey || key.startsWith(cachePrefix)) seen.delete(key);
       }
     }
     if (!options.preservePersisted) {
@@ -614,6 +614,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const seen = kind === "collections" ? mongoCompletionCollectionsRevalidation : kind === "fields" ? mongoCompletionFieldsRevalidation : mongoCompletionIndexesRevalidation;
     if (seen.has(cacheKey)) return;
     seen.add(cacheKey);
+    const cache = kind === "collections" ? mongoCompletionCollectionsCache.value : kind === "fields" ? mongoCompletionFieldsCache.value : mongoCompletionIndexesCache.value;
+    const snapshot = cache[cacheKey];
     const refresh =
       kind === "collections"
         ? listMongoCompletionCollections(connectionId, database, { forceRefresh: true })
@@ -621,8 +623,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           ? listMongoCompletionFields(connectionId, database, collection, { forceRefresh: true })
           : listMongoCompletionIndexes(connectionId, database, collection, { forceRefresh: true });
     void refresh.catch(() => {
-      // A dropped request must not consume the once-per-session slot.
-      seen.delete(cacheKey);
+      // Let the next request reload the snapshot and retry. A memory hit
+      // would otherwise return immediately without rescheduling the refresh.
+      if (cache[cacheKey] === snapshot) {
+        delete cache[cacheKey];
+        seen.delete(cacheKey);
+      }
     });
   }
 
@@ -1227,6 +1233,16 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const filtered = fullColumns.filter((column) => column.name.toLowerCase().startsWith(normalized) || Boolean(column.comment?.toLowerCase().startsWith(normalized)));
       if (filtered.length > 0) {
         scheduleCompletionColumnsRevalidation(connectionId, database, completionTable, fullColumnsSchema, catalog, context);
+        // Keep one array per exact prefix. Replacing it while a refresh is
+        // pending would strand every tab that already received the old array.
+        const key = completionColumnPrefixKey(connectionId, database, completionTable, fullColumnsSchema, normalizedPrefix, catalog, context);
+        const existing = completionColumnPrefixIndex.get(key);
+        if (existing) {
+          existing.columns.splice(0, existing.columns.length, ...filtered);
+          existing.complete = true;
+          existing.touched = Date.now();
+          return existing.columns;
+        }
         indexCompletionColumnPrefix(connectionId, database, completionTable, fullColumnsSchema, normalizedPrefix, filtered, true, catalog, context);
         return filtered;
       }
@@ -1432,10 +1448,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   async function listMongoCompletionCollections(connectionId: string, database: string, options: { forceRefresh?: boolean } = {}): Promise<string[]> {
     if (!database) return [];
     const cacheKey = `${connectionId}:${database}`;
+    const requestRevision = completionCacheRevision(connectionId, database);
     if (!options.forceRefresh) {
       const cached = mongoCompletionCollectionsCache.value[cacheKey];
       if (cached) return cached;
       const persisted = await loadPersistedMongoCompletionCollections(connectionId, database);
+      if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       if (persisted.length > 0) {
         mongoCompletionCollectionsCache.value[cacheKey] = persisted;
         evictOldestCacheEntries(mongoCompletionCollectionsCache.value, COMPLETION_COLUMN_CACHE_MAX);
@@ -1443,7 +1461,6 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         return persisted;
       }
     }
-    const requestRevision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:mongo-collections`, async () => {
       await ensureConnected(connectionId);
       const collections = sortSidebarNames((await api.mongoListCollections(connectionId, database)).map((c) => c.name));
@@ -1460,10 +1477,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   async function listMongoCompletionFields(connectionId: string, database: string, collection: string, options: { forceRefresh?: boolean } = {}): Promise<MongoCompletionField[]> {
     if (!database || !collection) return [];
     const cacheKey = `${connectionId}:${database}:${collection}`;
+    const requestRevision = completionCacheRevision(connectionId, database);
     if (!options.forceRefresh) {
       const cached = mongoCompletionFieldsCache.value[cacheKey];
       if (cached) return cached;
       const persisted = await loadPersistedMongoCompletionFields(connectionId, database, collection);
+      if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       if (persisted.length > 0) {
         mongoCompletionFieldsCache.value[cacheKey] = persisted;
         evictOldestCacheEntries(mongoCompletionFieldsCache.value, COMPLETION_COLUMN_CACHE_MAX);
@@ -1471,7 +1490,6 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         return persisted;
       }
     }
-    const requestRevision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:mongo-fields`, async () => {
       await ensureConnected(connectionId);
       let result;
@@ -1496,10 +1514,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   async function listMongoCompletionIndexes(connectionId: string, database: string, collection: string, options: { forceRefresh?: boolean } = {}): Promise<MongoCompletionIndex[]> {
     if (!database || !collection) return [];
     const cacheKey = `${connectionId}:${database}:${collection}`;
+    const requestRevision = completionCacheRevision(connectionId, database);
     if (!options.forceRefresh) {
       const cached = mongoCompletionIndexesCache.value[cacheKey];
       if (cached) return cached;
       const persisted = await loadPersistedMongoCompletionIndexes(connectionId, database, collection);
+      if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       if (persisted.length > 0) {
         mongoCompletionIndexesCache.value[cacheKey] = persisted;
         evictOldestCacheEntries(mongoCompletionIndexesCache.value, COMPLETION_COLUMN_CACHE_MAX);
@@ -1507,7 +1527,6 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         return persisted;
       }
     }
-    const requestRevision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:mongo-indexes`, async () => {
       await ensureConnected(connectionId);
       const specs = (await api.mongoListIndexSpecs(connectionId, database, collection)) ?? [];

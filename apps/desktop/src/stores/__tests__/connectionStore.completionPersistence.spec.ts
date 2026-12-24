@@ -258,4 +258,55 @@ describe("connectionStore completion persistence", () => {
     await vi.waitFor(() => expect(deleteSchemaCachePrefix).toHaveBeenCalledWith(completionColumnsCacheKeyPrefix(config.id, "app", "users")));
     expect(persisted.has(columnKey)).toBe(false);
   });
+
+  it("updates every editor that asked for the same prefix during revalidation", async () => {
+    const { store, config, fingerprint } = await storeWithConnection();
+    persisted.set(completionColumnsCacheKey(config.id, "app", "users"), encodeCompletionColumnsCache(fingerprint, "users", undefined, undefined, [{ name: "email", table: "users" }]));
+    let release!: (rows: unknown[]) => void;
+    getColumns.mockReturnValue(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const first = await store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em");
+    const second = await store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em");
+    release([{ name: "email" }, { name: "email_verified" }]);
+    await vi.waitFor(() => expect(saveSchemaCache).toHaveBeenCalled());
+    expect(second.map((c) => c.name)).toContain("email_verified");
+    expect(first.map((c) => c.name)).toContain("email_verified");
+  });
+
+  it("discards a Mongo snapshot that finishes loading after disconnection", async () => {
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mongoConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+    let release!: (snapshot: unknown) => void;
+    loadSchemaCache.mockReturnValueOnce(
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+    );
+    const pending = store.listMongoCompletionFields(config.id, "app", "users");
+    store.connectedIds.delete(config.id);
+    store.invalidateCompletionCache(config.id, undefined, { preservePersisted: true });
+    release(encodeMongoCompletionFieldsCache(quickOpenMetadataConnectionFingerprint(config), "users", [{ name: "stale" }]));
+    await expect(pending).resolves.toEqual([]);
+    expect(mongoAggregateDocuments).not.toHaveBeenCalled();
+  });
+
+  it("retries Mongo revalidation on the next request after a failed refresh", async () => {
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mongoConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+    persisted.set(mongoCompletionIndexesCacheKey(config.id, "app", "users"), encodeMongoCompletionIndexesCache(quickOpenMetadataConnectionFingerprint(config), "users", [{ name: "old" }]));
+    mongoListIndexSpecs.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue([{ name: "new", keys: [] }]);
+    await store.listMongoCompletionIndexes(config.id, "app", "users");
+    await vi.waitFor(() => expect(mongoListIndexSpecs).toHaveBeenCalledTimes(1));
+    await store.listMongoCompletionIndexes(config.id, "app", "users");
+    await vi.waitFor(() => expect(mongoListIndexSpecs).toHaveBeenCalledTimes(2), { timeout: 250 });
+  });
 });

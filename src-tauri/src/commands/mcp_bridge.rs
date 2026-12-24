@@ -339,8 +339,22 @@ pub struct McpExecuteQueryEvent {
     /// result. SQL Server entries are `GO` batches (a batch may hold several
     /// `;`-separated statements), so the renderer must not re-split `sql` and
     /// pair results with statements by index.
-    pub statements: Vec<String>,
+    pub statements: Vec<McpExecutedStatement>,
     pub results: Vec<dbx_core::db::QueryResult>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct McpExecutedStatement {
+    sql: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_range: Option<McpStatementSourceRange>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+struct McpStatementSourceRange {
+    // UTF-16 code units, matching editor offsets.
+    from: usize,
+    to: usize,
 }
 
 #[derive(Deserialize)]
@@ -1253,21 +1267,38 @@ mod tests {
 
     #[test]
     fn execute_and_show_keeps_sqlserver_go_batches_and_splits_other_dialects() {
-        // SQL Server executes one `GO` batch per result, so the bridge lists
-        // the batches as-is; the renderer must not re-split them by `;`.
-        let sql = "-- [1.1] 检查表 A\nSELECT 1 AS a;\nSELECT 2 AS b;\nGO\n-- [1.2] 检查表 B\nSELECT 3 AS c;";
+        let first = "SELECT 1 AS a;\nSELECT 2 AS b;";
+        let second = "SELECT 3 AS c;";
+        let sql = format!("-- [1.1] 检查表 A\n{first}\nGO\n-- [1.2] 检查表 B\n{second}");
+        let batches = execute_and_show_statements(&sql, DatabaseType::SqlServer);
+        assert_eq!(batches.iter().map(|batch| batch.sql.as_str()).collect::<Vec<_>>(), [first, second]);
+        let statements = execute_and_show_statements("SELECT 1; SELECT 2;", DatabaseType::Postgres);
         assert_eq!(
-            execute_and_show_statements(sql, DatabaseType::SqlServer),
-            vec![
-                "-- [1.1] 检查表 A\nSELECT 1 AS a;\nSELECT 2 AS b;".to_string(),
-                "-- [1.2] 检查表 B\nSELECT 3 AS c;".to_string(),
-            ]
+            statements.iter().map(|statement| statement.sql.as_str()).collect::<Vec<_>>(),
+            ["SELECT 1", "SELECT 2"]
         );
-        assert_eq!(
-            execute_and_show_statements("SELECT 1; SELECT 2;", DatabaseType::Postgres),
-            vec!["SELECT 1".to_string(), "SELECT 2".to_string()]
-        );
-        assert_eq!(execute_and_show_statements("  ", DatabaseType::Postgres), vec!["  ".to_string()]);
+        assert_eq!(statements[0].source_range, Some(super::McpStatementSourceRange { from: 0, to: 8 }));
+        assert_eq!(statements[1].source_range, Some(super::McpStatementSourceRange { from: 10, to: 18 }));
+        let whitespace = execute_and_show_statements("  ", DatabaseType::Postgres);
+        assert_eq!(whitespace.len(), 1);
+        assert_eq!(whitespace[0].sql, "  ");
+    }
+
+    #[test]
+    fn execute_and_show_ranges_track_real_repeated_batches_in_utf16() {
+        let query = "SELECT 1 AS a;";
+        let first_prefix = format!("-- 🧪 {query} in a comment\n");
+        let second_prefix = "\nGO\n-- 再验证\n";
+        let sql = format!("{first_prefix}{query}{second_prefix}{query}");
+        let mut from = first_prefix.encode_utf16().count();
+        let statement_len = query.encode_utf16().count();
+        let batches = execute_and_show_statements(&sql, DatabaseType::SqlServer);
+        assert_eq!(batches.len(), 2);
+        for batch in batches {
+            assert_eq!(batch.sql, query);
+            assert_eq!(batch.source_range, Some(super::McpStatementSourceRange { from, to: from + statement_len }));
+            from += statement_len + second_prefix.encode_utf16().count();
+        }
     }
 }
 
@@ -2485,17 +2516,65 @@ async fn handle_metadata_changed(app: &AppHandle, body: &str, stream: &mut tokio
     respond(stream, "200 OK", "ok").await;
 }
 
-fn execute_and_show_statements(sql: &str, db_type: crate::models::connection::DatabaseType) -> Vec<String> {
-    let statements = if db_type == crate::models::connection::DatabaseType::SqlServer {
-        dbx_core::sql::split_sql_batches(sql)
+fn execute_and_show_statements(
+    sql: &str,
+    db_type: crate::models::connection::DatabaseType,
+) -> Vec<McpExecutedStatement> {
+    let units = if db_type == crate::models::connection::DatabaseType::SqlServer {
+        dbx_core::sql::sql_server_batch_ranges(sql)
+            .into_iter()
+            .map(|range| (range.text, Some(range.start..range.end)))
+            .collect::<Vec<_>>()
     } else {
-        dbx_core::sql::split_sql_statements_for_database(sql, db_type)
-    };
-    if statements.is_empty() {
-        vec![sql.to_string()]
-    } else {
+        // Keep exactly what the execution splitter produces, including any
+        // client-directive handling. The source scanner can locate a unit only
+        // when its bytes and boundaries agree with the executed text.
+        let statements = dbx_core::sql::split_sql_statements_for_database(sql, db_type);
+        let ranges = dbx_core::sql::statement_ranges_for_database(sql, db_type);
+        let aligned = statements.len() == ranges.len();
+        let mut previous_end = 0;
         statements
+            .into_iter()
+            .enumerate()
+            .map(|(index, statement)| {
+                let span = if aligned {
+                    let range = &ranges[index];
+                    let span = range.end.checked_sub(statement.len()).and_then(|start| {
+                        (start >= previous_end
+                            && start <= range.start
+                            && sql.get(start..range.end) == Some(statement.as_str()))
+                        .then_some(start..range.end)
+                    });
+                    previous_end = range.end;
+                    span
+                } else {
+                    None
+                };
+                (statement, span)
+            })
+            .collect()
+    };
+    if units.is_empty() {
+        return vec![McpExecutedStatement {
+            sql: sql.to_string(),
+            source_range: Some(McpStatementSourceRange { from: 0, to: sql.encode_utf16().count() }),
+        }];
     }
+    let mut byte_offset = 0;
+    let mut utf16_offset = 0;
+    units
+        .into_iter()
+        .map(|(statement, span)| {
+            let source_range = span.map(|span| {
+                let from = utf16_offset + sql[byte_offset..span.start].encode_utf16().count();
+                let to = from + statement.encode_utf16().count();
+                byte_offset = span.end;
+                utf16_offset = to;
+                McpStatementSourceRange { from, to }
+            });
+            McpExecutedStatement { sql: statement, source_range }
+        })
+        .collect()
 }
 
 async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str, stream: &mut tokio::net::TcpStream) {
@@ -2537,11 +2616,12 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
                 return;
             }
         };
-        if let Err(e) = ensure_mcp_sql_allowed_with_approval(state, &current, &database, &statement, approved).await {
+        if let Err(e) = ensure_mcp_sql_allowed_with_approval(state, &current, &database, &statement.sql, approved).await
+        {
             respond(stream, "403 Forbidden", &e).await;
             return;
         }
-        match dbx_core::query::execute_sql_statement(state, &current.id, &database, &statement, None, None).await {
+        match dbx_core::query::execute_sql_statement(state, &current.id, &database, &statement.sql, None, None).await {
             Ok(result) => {
                 results.push(result);
                 executed_statements.push(statement);

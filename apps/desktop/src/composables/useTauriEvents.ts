@@ -1,5 +1,5 @@
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { useQueryStore, type ExecutedQueryStatement } from "@/stores/queryStore";
 import { refreshMetadataAfterSqlExecution } from "@/lib/metadata/sqlExecutionMetadataRefresh";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
@@ -116,7 +116,7 @@ export function useTauriEvents(deps: {
             connection_id: string;
             database: string;
             sql: string;
-            statements?: string[];
+            statements?: ExecutedQueryStatement[];
             results: QueryResult[];
           }>("mcp-execute-query", async (event) => {
             try {

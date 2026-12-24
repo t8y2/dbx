@@ -50,7 +50,10 @@ export function notifyExportComplete(options: NotifyExportCompleteOptions): void
     const action: ToastAction = {
       label: openFolderLabel,
       onClick: () => {
-        void revealExportedFile(trimmed);
+        void revealExportedFile(trimmed, (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          toast(`Failed to open folder: ${message}`, 5000);
+        });
       },
     };
     toast(message, options.duration ?? 4000, action);

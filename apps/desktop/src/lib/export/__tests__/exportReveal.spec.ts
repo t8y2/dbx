@@ -153,6 +153,22 @@ describe("exportReveal", () => {
       expect(mocks.revealExportedPath).toHaveBeenCalledWith("/path/to/result.csv");
     });
 
+    it("shows a failure toast when opening the folder action fails", async () => {
+      mocks.isTauriRuntime.mockReturnValue(true);
+      mocks.revealExportedPath.mockRejectedValueOnce(new Error("Permission denied"));
+      const toast = vi.fn();
+
+      notifyExportComplete({
+        filePath: "/tmp/exported.csv",
+        message: "Exported",
+        openFolderLabel: "Open Folder",
+        toast,
+      });
+      const action = toast.mock.calls[0][2];
+      action.onClick();
+      await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("Failed to open folder: Permission denied", 5000));
+    });
+
     it("auto-reveals the file when autoOpenExportFolder is enabled", () => {
       mocks.isTauriRuntime.mockReturnValue(true);
       mocks.editorSettings.autoOpenExportFolder = true;

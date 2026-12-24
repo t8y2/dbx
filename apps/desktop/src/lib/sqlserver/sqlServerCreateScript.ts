@@ -41,8 +41,12 @@ export function formatSqlServerCreateScript(script: SqlServerCreateScript): stri
 }
 
 export function redactSqlServerSecrets(message: string, secrets: readonly string[]): string {
-  return secrets
-    .filter(Boolean)
-    .flatMap((secret) => [secret.replace(/'/g, "''"), secret])
-    .reduce((text, secret) => text.split(secret).join("******"), message);
+  return (
+    secrets
+      .filter(Boolean)
+      .flatMap((secret) => [secret.replace(/'/g, "''"), secret])
+      // Longest first, or a secret that starts with another one would keep its tail.
+      .sort((a, b) => b.length - a.length)
+      .reduce((text, secret) => text.split(secret).join("******"), message)
+  );
 }

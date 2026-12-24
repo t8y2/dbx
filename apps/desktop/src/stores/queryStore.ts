@@ -2122,7 +2122,7 @@ export const useQueryStore = defineStore("query", () => {
     multiDbExecutionWorkers,
     closeResultSession,
     pendingResultRunRestores,
-    transferResultCount: (from, to, generation) => transferResultCount(from, to, generation),
+    transferResultCount: (from, to, generation, run) => transferResultCount(from, to, generation, run),
     isVisible: (id) => id === activeTabId.value || groups.value.some((group) => group.activeTabId === id),
   });
 
@@ -2190,7 +2190,12 @@ export const useQueryStore = defineStore("query", () => {
     // Window transfer should preserve the current editor/result state instead of
     // reducing the tab to the restart-safe persisted representation.
     if (liveTab?.id === tab.id) {
+      const savedRunId = tab.activeResultRunId;
       Object.assign(tab, liveTab);
+      if (liveTab.pendingResultRun && !liveTab.activeResultRunId) {
+        const previous = tab.resultRuns?.find((run) => run.id === savedRunId);
+        if (previous) projectResultRun(tab, previous);
+      }
       tab.pendingResultRun = undefined;
       tab.isExecuting = false;
       tab.isCancelling = false;
@@ -7936,7 +7941,7 @@ export const useQueryStore = defineStore("query", () => {
     }
     if (openInNewResultTab) {
       const sequence = nextResultRunSequence(tab);
-      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId };
+      tab.pendingResultRun = { id: executionId, sequence, title: `Run ${sequence}`, sql, createdAt: Date.now(), connectionId: executionConnectionId, previousRunId: tab.activeResultRunId };
     }
     if (batchResume) {
       tab.batchSqlExecution = prepareBatchSqlRecovery(batchResume.batch, executionId, batchResume.startStatementIndex);

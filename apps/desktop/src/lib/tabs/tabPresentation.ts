@@ -14,6 +14,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
+import { insertResultRun } from "@/lib/query/results/resultRun";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
 import type { ConnectionTabTitleFormat, DuplicateTabTitleMode, ResultTabNamingMode } from "@/stores/settingsStore";
@@ -756,7 +757,7 @@ export function resultRunItems(
   const seenBySource = new Map<string, number>();
   const runs = tab.resultRuns ?? [];
   const pending = tab.pendingResultRun;
-  return (pending ? [...runs, pending] : runs).map((run) => {
+  return (pending ? insertResultRun(runs, pending) : runs).map((run) => {
     const source = resultRunSourceLabel(run, options, fallback);
     let sourceLabel = source;
     if (source) {

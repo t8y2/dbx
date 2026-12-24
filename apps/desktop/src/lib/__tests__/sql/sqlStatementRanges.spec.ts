@@ -2006,6 +2006,12 @@ COMMENT = '测试';`;
     },
   );
 
+  it("keeps StarRocks ALTER TABLE replace partition clauses with the statement", () => {
+    const sql = "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "starrocks"))).toEqual([sql.slice(0, -1)]);
+  });
+
   it("keeps REPLACE INTO separate from a preceding Doris alter statement", () => {
     const sql = "ALTER TABLE t ADD COLUMN c INT\nREPLACE INTO t VALUES (1);";
 

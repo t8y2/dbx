@@ -547,3 +547,62 @@ test("tracks compare tasks without exposing cancellation and removes completed s
     false,
   );
 });
+
+test.each(["before", "after"])("confirmed quit handles queued backups observed %s the first cancellation completes", async (timing) => {
+  const { useScheduledDatabaseBackups } = await import("../../apps/desktop/src/composables/useScheduledDatabaseBackups.ts");
+  const backups = useScheduledDatabaseBackups();
+  const first = { id: "quit-first", scheduleName: "Backup", source: "one-shot", status: "running", files: [] };
+  const next = { ...first, id: "quit-next" };
+  const snapshot = { schedules: [], runs: [first], queuedRunIds: [first.id], migrated: true };
+  const command = apiMock.databaseBackupCommand;
+  command.mockResolvedValueOnce(snapshot);
+  await backups.processDueSchedules();
+
+  const accepted = Promise.withResolvers<boolean>();
+  command.mockReturnValueOnce(accepted.promise);
+  const quit = backups.cancelQueuedBackups();
+  const refreshed = Promise.withResolvers<typeof snapshot>();
+  command.mockReturnValueOnce(refreshed.promise);
+  const poll = backups.processDueSchedules();
+  command.mockRejectedValueOnce(new Error("cannot cancel second"));
+  if (timing === "after") {
+    accepted.resolve(true);
+    // Let the first cancellation settle while the snapshot is still outstanding.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  refreshed.resolve({ ...snapshot, runs: [first, next], queuedRunIds: [first.id, next.id] });
+  await poll;
+  if (timing === "before") accepted.resolve(true);
+  await assert.rejects(quit, /cannot cancel second/);
+  assert.deepEqual(command.mock.calls.at(-1), [{ action: "cancel", id: next.id }]);
+
+  // The second backup finished before retrying, while our local poll still shows both queued.
+  const beforeRetry = command.mock.calls.length;
+  command.mockResolvedValueOnce(false);
+  await backups.cancelQueuedBackups();
+  assert.deepEqual(command.mock.calls.slice(beforeRetry), [[{ action: "cancel", id: next.id }]]);
+  command.mockResolvedValueOnce({ ...snapshot, queuedRunIds: [], runs: [first, next].map((run) => ({ ...run, status: "cancelled" })) });
+  await backups.processDueSchedules();
+});
+
+test("confirmed quit waits for an in-flight poll even when the last queue was empty", async () => {
+  const { useScheduledDatabaseBackups } = await import("../../apps/desktop/src/composables/useScheduledDatabaseBackups.ts");
+  const backups = useScheduledDatabaseBackups();
+  const command = apiMock.databaseBackupCommand;
+  const empty = { schedules: [], runs: [], queuedRunIds: [], migrated: true };
+  command.mockResolvedValueOnce(empty);
+  await backups.processDueSchedules();
+
+  const first = { id: "quit-in-flight", scheduleName: "Backup", source: "one-shot", status: "running", files: [] };
+  const queued = { ...empty, runs: [first], queuedRunIds: [first.id] };
+  const refreshed = Promise.withResolvers<typeof queued>();
+  command.mockReturnValueOnce(refreshed.promise);
+  const poll = backups.processDueSchedules();
+  const quit = backups.cancelQueuedBackups();
+  command.mockResolvedValueOnce(true);
+  refreshed.resolve(queued);
+  await Promise.all([poll, quit]);
+  assert.deepEqual(command.mock.calls.at(-1), [{ action: "cancel", id: first.id }]);
+  command.mockResolvedValueOnce(empty);
+  await backups.processDueSchedules();
+});

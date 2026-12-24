@@ -147,10 +147,17 @@ export function useScheduledDatabaseBackups(_options: { scheduler?: boolean } = 
   }
 
   async function cancelQueuedBackups() {
-    // 退出确认后必须等队列取消落盘，轮询可能在等待期间更新集合
-    const pending = Array.from(queuedRunIds);
-    for (const id of pending) {
-      if (!cancellingRunIds.has(id)) await cancelRun(id);
+    // 取消落盘期间，轮询可能发现同批次的其他排队任务。已完成的任务
+    // 会返回 false，旧快照仍可能包含它们，每次确认只尝试每个 ID 一次。
+    const attempted = new Set<string>();
+    while (true) {
+      if (refreshing) await refreshing;
+      const pending = Array.from(queuedRunIds).filter((id) => !attempted.has(id));
+      if (!pending.length) return;
+      for (const id of pending) {
+        attempted.add(id);
+        if (!cancellingRunIds.has(id)) await cancelRun(id);
+      }
     }
   }
 

@@ -524,6 +524,11 @@ function findSourceDocumentStatement(statements: ReturnType<typeof splitSqlState
   return statement && statement.from <= sourceFrom ? statement : undefined;
 }
 
+export interface ExecutedQueryStatement {
+  sql: string;
+  source_range?: { from: number; to: number };
+}
+
 function annotateQueryResultSources(
   results: QueryResult[],
   sql: string,
@@ -533,35 +538,32 @@ function annotateQueryResultSources(
   parameterOptions?: SqlParameterOptions,
   executedSql?: string,
   sourceDocumentSql?: string,
-  executedStatements?: readonly string[],
+  executedStatements?: readonly ExecutedQueryStatement[],
 ): { results: QueryResult[]; useDatabase?: string } {
-  // The MCP bridge splits the script itself and records the exact SQL it ran
-  // for each result: SQL Server keeps `GO` batches (a batch may hold several
-  // semicolon statements and still return one result), while other dialects
-  // split by semicolons with the backend compatibility mode. Pair each result
-  // with its executed unit instead of re-splitting `sql` with a frontend
-  // splitter that can disagree on `GO` batches or PL/SQL bodies.
-  if (executedStatements && executedStatements.length === results.length) {
-    let cursor = 0;
+  // The MCP bridge pairs each result with its execution unit. SQL Server
+  // executes GO batches, which can contain multiple semicolon statements.
+  if (executedStatements) {
+    if (executedStatements.length !== results.length) return { results };
+    let previousEnd = 0;
+    let precedingBoundaryKnown = true;
     let sourceDatabase = database;
     let useDatabase: string | undefined;
     for (let index = 0; index < results.length; index += 1) {
       const result = results[index]!;
-      const executed = executedStatements[index]!;
-      const from = sql.indexOf(executed, cursor);
-      if (from < 0) continue;
-      const to = from + executed.length;
-      const gapBefore = sql.slice(cursor, from);
-      cursor = to;
+      const { sql: executed, source_range: range } = executedStatements[index]!;
+      const source = range && range.from >= previousEnd && sql.slice(range.from, range.to) === executed ? range : undefined;
+      const gapBefore = source && precedingBoundaryKnown ? sql.slice(previousEnd, source.from) : "";
+      if (source) previousEnd = source.to;
+      precedingBoundaryKnown = !!source;
       const innerStatements = splitSqlStatementRanges(executed, databaseType, parameterOptions);
       if (innerStatements.length !== 1) {
-        // One result per multi-statement batch cannot be attributed to any
-        // statement inside it. Conservatively leave source metadata unset
-        // instead of writing a statement that may not have produced the rows.
+        // A multi-statement execution unit may return a result from any of
+        // its statements. Leave attribution unset when it is ambiguous.
         continue;
       }
       const statement = innerStatements[0]!;
-      annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + from + statement.from, to: sourceOffset + from + statement.to });
+      const from = source ? (sourceOffset ?? 0) + source.from : undefined;
+      annotateQueryResultSource(result, statement.sql, sourceDatabase, databaseType, from === undefined ? undefined : { from: from + statement.from, to: from + statement.to });
       const preamble = `${gapBefore}${executed.slice(0, statement.from)}`;
       const customName = queryResultNameFromPreamble(preamble, { databaseType });
       if (customName) {
@@ -3479,7 +3481,7 @@ export const useQueryStore = defineStore("query", () => {
     void loadDdlViewerTab(id);
   }
 
-  function showExecutedQueryResults(connectionId: string, database: string, sql: string, queryResults: QueryResult[], executedStatements?: readonly string[]) {
+  function showExecutedQueryResults(connectionId: string, database: string, sql: string, queryResults: QueryResult[], executedStatements?: readonly ExecutedQueryStatement[]) {
     const id = createTab(connectionId, database, undefined, "query", undefined, sql);
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab) return id;
@@ -3488,7 +3490,12 @@ export const useQueryStore = defineStore("query", () => {
     const conn = connStore.getConfig(connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
     const parameterOptions = sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(connectionId, database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined);
-    const results = annotateQueryResultSources(markQueryResultsRowsRaw(queryResults), sql, database, effectiveDbType, undefined, parameterOptions, undefined, undefined, executedStatements).results;
+    const results = markQueryResultsRowsRaw(queryResults);
+    // A legacy event has no execution units. The bridge can return one
+    // result for a whole GO batch, so a statement-count mismatch is ambiguous.
+    if (executedStatements || splitSqlStatementRanges(sql, effectiveDbType, parameterOptions).length === results.length) {
+      annotateQueryResultSources(results, sql, database, effectiveDbType, undefined, parameterOptions, undefined, undefined, executedStatements);
+    }
     const firstDataResult = results.findIndex((result) => result.columns.length > 0);
     const activeIndex = firstDataResult >= 0 ? firstDataResult : 0;
     tab.lastExecutedSql = sql;

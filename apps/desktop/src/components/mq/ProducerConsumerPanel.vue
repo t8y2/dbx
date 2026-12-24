@@ -8,6 +8,7 @@ import { mqGetTopicStats, mqListConsumers, mqListProducers, mqListSubscriptions,
 import { extractKafkaPartitionRows } from "@/lib/mq/kafkaTopicStats";
 import { useMqMutationGuard } from "@/composables/useMqMutationGuard";
 import RocketMqTopicSelect from "./shared/RocketMqTopicSelect.vue";
+import KafkaTableBody from "./shared/KafkaTableBody.vue";
 
 interface Props {
   connectionId: string;
@@ -186,6 +187,7 @@ async function loadRocketMqProducers(current: TopicRef, loadSeq: number, current
 }
 
 const partitionRows = computed(() => extractPartitionClientRows(stats.value?.raw));
+const runtimeViewport = ref<HTMLElement>();
 const kafkaPartitionRows = computed(() => extractKafkaPartitionRows(stats.value?.raw));
 const isKafkaStats = computed(() => kafkaPartitionRows.value.length > 0);
 const selectedPartition = computed(() => {
@@ -597,13 +599,13 @@ watch(
       <div v-if="isClusterWideMode" class="panel-hint">{{ t("mqClients.rocketmqClusterHint") }}</div>
       <div v-if="error" class="panel-error">{{ error }}</div>
 
-      <div v-if="!error" class="runtime-content">
+      <div v-if="!error" ref="runtimeViewport" class="runtime-content">
         <section v-if="isKafkaStats" class="runtime-section">
           <div class="section-heading">
             <h4>{{ t("mqClients.kafkaPartitionStatus") }}</h4>
             <span>{{ t("mqClients.partitionCount", { count: kafkaPartitionRows.length }) }}</span>
           </div>
-          <table class="runtime-table partition-table">
+          <table :aria-rowcount="kafkaPartitionRows.length + 1" class="runtime-table partition-table">
             <thead>
               <tr>
                 <th>{{ t("mqClients.partition") }}</th>
@@ -615,8 +617,8 @@ watch(
                 <th>{{ t("mqClients.isr") }}</th>
               </tr>
             </thead>
-            <tbody>
-              <tr v-for="partition in kafkaPartitionRows" :key="partition.partition">
+            <KafkaTableBody :rows="kafkaPartitionRows" :viewport="runtimeViewport" key-field="partition" :columns="7" :row-height="40" #default="{ row: partition, rowIndex }">
+              <tr :aria-rowindex="rowIndex">
                 <td>{{ partition.partition }}</td>
                 <td>{{ partition.beginOffset }}</td>
                 <td>{{ partition.endOffset }}</td>
@@ -625,7 +627,7 @@ watch(
                 <td>{{ partition.replicas.join(", ") || "-" }}</td>
                 <td>{{ partition.isr.join(", ") || "-" }}</td>
               </tr>
-            </tbody>
+            </KafkaTableBody>
           </table>
         </section>
 

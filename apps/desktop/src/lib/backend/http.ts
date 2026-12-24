@@ -144,6 +144,7 @@ import type {
   SidebarLayout,
   TableVGroupLayout,
   SavedSqlFile,
+  SavedSqlTargetUpdate,
   SavedSqlFolder,
   SavedSqlLibrary,
   SshConfigHostEntry,
@@ -1268,6 +1269,10 @@ export async function deleteSavedSqlFolder(id: string): Promise<void> {
 
 export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile> {
   return post("/api/saved-sql", file);
+}
+
+export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
+  return post("/api/saved-sql/files/targets", updates);
 }
 
 export async function saveDefaultQueryContent(id: string, sql: string, updatedAt: string): Promise<void> {

@@ -436,7 +436,6 @@ fn write_files_to_linux_clipboard(paths: &[PathBuf]) -> Result<(), String> {
     if !ok {
         return Err("Linux clipboard rejected the file contents".to_string());
     }
-    clipboard.set_can_store(&targets);
     clipboard.store();
     Ok(())
 }

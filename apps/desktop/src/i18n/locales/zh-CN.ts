@@ -1,3 +1,4 @@
+import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -704,6 +705,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "基础类型",
@@ -6033,9 +6035,12 @@ export default withEnglishFallback({
     duplicateStructureSuccess: "已克隆为新表「{name}」",
     duplicateStructureCommentsUnavailable: "表结构已克隆，但部分源表注释无法读取，可能未被复制。",
     tableOperationFailed: "操作失败：{message}",
-    tableOperationTimedOut: "「{name}」的操作耗时较长，尚未被取消，可能仍在数据库端继续执行。请稍后自行确认执行结果，或点击「取消」手动终止。（{message}）",
+    tableOperationTimedOut: "等待「{name}」的操作结果超时。操作可能仍在数据库中执行，请核实结果后再重试。（{message}）",
     tableOperationCancelled: "「{name}」的操作已取消",
     tableOperationCancelUnconfirmed: "「{name}」的取消请求未被数据库确认，该操作可能已经完成，也可能仍在继续执行，请自行核实实际结果。（{message}）",
+    tableOperationOutcomeUnknown: "「{name}」的操作可能仍在数据库中执行。请核实结果后再重试。",
+    tableOperationTimeoutReconcileLabel: "我已核实「{name}」在数据库中的实际状态",
+    tableOperationTimeoutReconcileHint: "此前对「{name}」的操作结果未确认，仍可能在服务端执行，确认无冲突后再继续。",
     tableOperationCancelPending: "「{name}」的取消请求尚未得到确认，该操作可能仍在数据库中执行。可以再次点击取消，或稍后再查看结果。",
     dangerOperationAlreadyRunning: "还有一个危险操作正在执行，请等待其完成或取消后再开始新的操作。",
     objectDropRefreshFailed: "对象已删除，但侧边栏刷新失败：{message}",
@@ -12989,6 +12994,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web 端",
     supportInfoOperatingSystem: "操作系统",
     supportInfoArchitecture: "系统架构",
+    supportInfoDesktopEnvironment: "桌面环境",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "数据库类型",
     supportInfoLocalDriverVersions: "本地驱动版本",
@@ -13294,6 +13300,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "后台服务在登录期间运行，计算机须保持唤醒。",
     serverRuntime: "备份由服务器执行，关闭浏览器不影响运行。",
     workerLastSeen: "后台最近响应：{time}",
+    desktopFallback: "桌面端正在接手备份。请保持 DBX 打开，退出会取消本次备份。",
     workerStarting: "等待备份后台启动",
     serverDestination: "服务器备份根目录：{path}",
     timeZone: "时区（IANA）",

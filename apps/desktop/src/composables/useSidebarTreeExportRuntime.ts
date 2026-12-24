@@ -20,8 +20,8 @@ import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { sidebarMongoCollectionExportTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets, skipTableExportCount } from "@/lib/sidebar/sidebarExportRuntime";
-import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
+import { sidebarMongoCollectionExportTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { fetchTableDataForExport, skipMySqlViewExportCount } from "@/lib/table/tableDataExport";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
 import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
@@ -68,7 +68,7 @@ interface SidebarTableExportTarget {
   catalog?: string;
   tableName: string;
   tableType?: string;
-  isView: boolean;
+  skipCount: boolean;
   databaseType: ReturnType<typeof effectiveDatabaseTypeForConnection>;
   loadColumnMetadata: boolean;
   identifierQuote?: string;
@@ -496,6 +496,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const config = connectionStore.getConfig(connectionId);
     if (!config) return null;
     const editorSettings = settingsStore.editorSettings;
+    const databaseType = effectiveDatabaseTypeForConnection(config);
 
     return {
       nodeId: node.id,
@@ -506,8 +507,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       catalog: node.catalog,
       tableName: node.label,
       tableType: node.tableType,
-      isView: node.type === "view" || node.tableType?.toUpperCase() === "VIEW",
-      databaseType: effectiveDatabaseTypeForConnection(config),
+      skipCount: skipMySqlViewExportCount(databaseType, node.type === "view" ? "VIEW" : node.tableType),
+      databaseType,
       loadColumnMetadata: config.db_type === "neo4j",
       identifierQuote: connectionStore.connectionIdentifierQuote(connectionId),
       batchSize: editorSettings.exportBatchSize,
@@ -621,7 +622,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         primaryKeys,
         primaryKeyMode: target.primaryKeyMode,
         batchSize: target.batchSize,
-        skipCount: skipTableExportCount(format, target.databaseType, target.isView),
+        skipCount: format === "sql" || target.skipCount,
         rowLimit: target.rowLimit,
       };
 

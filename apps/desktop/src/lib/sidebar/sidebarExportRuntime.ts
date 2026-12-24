@@ -1,4 +1,4 @@
-import type { DatabaseType, TreeNode } from "@/types/database";
+import type { TreeNode } from "@/types/database";
 import { sidebarDdlTargetsForExecutionContext } from "@/lib/sidebar/sidebarDdlTemplate";
 
 export interface SidebarDatabaseExportSource {
@@ -81,9 +81,4 @@ export function sidebarTableDataExportTargets(activeNode: TreeNode, treeNodes: r
   if (activeNode.type === "table" && canStructureExport(activeNode)) return [activeNode];
   if (canStructureExport(activeNode) && targets.some((node) => node.id === activeNode.id)) return [activeNode];
   return tables;
-}
-
-// Counting a MySQL view can run the entire join before the first row is exported.
-export function skipTableExportCount(format: string, databaseType: DatabaseType | undefined, isView: boolean): boolean {
-  return format === "sql" || (databaseType === "mysql" && isView);
 }

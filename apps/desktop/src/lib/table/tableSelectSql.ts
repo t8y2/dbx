@@ -4,7 +4,7 @@ import { DATABASE_SCHEMA_QUALIFIED_TYPES } from "@/lib/database/databaseCapabili
 import { jdbcDriverProfileUsesSchemaQualification } from "@/lib/database/jdbcDialect";
 import * as api from "@/lib/backend/api.ts";
 import { parseSqlServerLinkedSchema, sqlServerLinkedTableName } from "@/lib/database/sqlServerLinkedServers.ts";
-import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
+import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote, requiresSapHanaIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
 import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
@@ -63,7 +63,7 @@ const DATABASE_SCHEMA_PREFIXED_TABLE_TYPES = new Set<DatabaseType>(["sqlserver"]
 // objects through their full qualified name (`catalog.schema.table` /
 // `database.schema.table`), where dropping it would break the query.
 export function dropsSchemaQualifier(databaseType: DatabaseType | undefined, includeDatabaseName?: boolean, catalog?: string): boolean {
-  if (includeDatabaseName !== false || databaseType === undefined || DATABASE_SCHEMA_QUALIFIED_TYPES.has(databaseType)) return false;
+  if (includeDatabaseName !== false || databaseType === undefined || databaseType === "tdengine" || DATABASE_SCHEMA_QUALIFIED_TYPES.has(databaseType)) return false;
   return !catalog || catalog === "internal" || (databaseType !== "doris" && databaseType !== "starrocks");
 }
 
@@ -182,6 +182,8 @@ function requiresIdentifierQuote(databaseType: DatabaseType | undefined, name: s
       return requiresOracleIdentifierQuote(name);
     case "dameng":
       return requiresDamengIdentifierQuote(name);
+    case "saphana":
+      return requiresSapHanaIdentifierQuote(name);
     case "postgres":
     case "gaussdb":
     case "opengauss":
@@ -213,6 +215,13 @@ function quoteCypherIdentifier(name: string): string {
   return `\`${name.replace(/`/g, "``")}\``;
 }
 
+export function tdengineTablePrefix({ database, schema, quoteIdentifiers }: Pick<BuildTableSelectSqlOptions, "database" | "schema" | "quoteIdentifiers">): string {
+  const namespace = database?.trim() || schema?.trim();
+  if (!namespace) return "";
+  const quoted = quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("tdengine", namespace) : quoteTableIdentifier("tdengine", namespace);
+  return `${quoted}.`;
+}
+
 export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "databaseType" | "driverProfile" | "identifierQuote" | "schema" | "tableName" | "catalog" | "database" | "includeDatabaseName" | "quoteIdentifiers" | "quoteFoldingDatabaseType"> & { defaultSchema?: string }): string {
   const { databaseType, driverProfile, identifierQuote, schema, tableName, catalog, database, includeDatabaseName, quoteIdentifiers, defaultSchema, quoteFoldingDatabaseType } = options;
   const unquotedType = quoteFoldingDatabaseType ?? databaseType;
@@ -220,6 +229,10 @@ export function qualifiedTableName(options: Pick<BuildTableSelectSqlOptions, "da
   const quoteTableData = (name: string) => (quoteIdentifiers === false ? quoteTableIdentifierIfNeeded(unquotedType, name, identifierQuote) : quoteTableDataIdentifier(databaseType, name, identifierQuote));
   if (databaseType === "gbase8s" || (databaseType === "informix" && driverProfile?.trim().toLowerCase() === "gbase8s")) {
     return quoteTableData(tableName);
+  }
+  if (databaseType === "tdengine" || (databaseType === "jdbc" && driverProfile?.trim().toLowerCase() === "tdengine")) {
+    const prefix = tdengineTablePrefix(options);
+    if (prefix) return prefix + (quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("tdengine", tableName) : quoteTableIdentifier("tdengine", tableName));
   }
   // Doris / StarRocks multi-catalog: address external-catalog tables with the
   // 3-part `catalog.database.table` form, which the engines accept directly.

@@ -216,6 +216,10 @@ export function useSidebarTreeToolRuntime(options: SidebarTreeToolRuntimeOptions
       queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.label, undefined, undefined, node.catalog);
       return;
     }
+    if (node.type === "constraint" && node.tableName) {
+      queryStore.openTableStructure(node.connectionId, node.database, node.schema, node.tableName, "constraints", undefined, node.catalog);
+      return;
+    }
     if (node.type === "column" && node.tableName) {
       const columnName = options.tableChildObjectName(node).trim();
       if (!columnName) return;

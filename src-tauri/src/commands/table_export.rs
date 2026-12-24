@@ -3,7 +3,8 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::connection::AppState;
 
-pub use dbx_core::table_export::{ExportStatus, TableExportProgress, TableExportRequest};
+use dbx_core::table_export::TableExportInvocation;
+pub use dbx_core::table_export::{ExportStatus, TableExportProgress};
 
 fn emit_progress(app: &AppHandle, state: &AppState, progress: TableExportProgress) {
     crate::commands::observability::publish_transfer_progress(state, "table-export", &progress.export_id, &progress);
@@ -67,8 +68,9 @@ async fn finalize_export(
 pub async fn start_table_export(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    request: TableExportRequest,
+    request: TableExportInvocation,
 ) -> Result<(), String> {
+    let TableExportInvocation { request, xlsx_font_family } = request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state, &request.connection_id, &request.format).await?;
     let state = state.inner().clone();
     let export_id = request.export_id.clone();
@@ -78,9 +80,13 @@ pub async fn start_table_export(
     // buffered disk writes; run them off the async workers (see spawn_export_task).
     dbx_core::export_runtime::spawn_export_task(async move {
         let terminal = Mutex::new(None);
-        let completion = dbx_core::table_export::export_table_data_core_with_completion(&state, &request, |progress| {
-            route_core_progress(progress, &terminal, |progress| emit_progress(&app, &state, progress));
-        })
+        let completion = dbx_core::table_export::export_table_data_with_cleanup(
+            &state,
+            &request,
+            |progress| route_core_progress(progress, &terminal, |progress| emit_progress(&app, &state, progress)),
+            true,
+            xlsx_font_family.as_deref(),
+        )
         .await;
 
         let terminal = terminal.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());

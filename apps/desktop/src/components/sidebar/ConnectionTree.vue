@@ -222,7 +222,7 @@ const sidebarDdlTarget = ref<TreeNode | null>(null);
 const sidebarDdlOpen = ref(false);
 const sidebarDatabaseDdlTarget = ref<TreeNode | null>(null);
 const sidebarDatabaseDdlOpen = ref(false);
-const { target: sidebarStructureTarget, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
+const { target: sidebarStructureTarget, metadataRequest: sidebarStructureMetadataRequest, columns: sidebarStructureColumns, loading: sidebarStructureLoading, error: sidebarStructureError, open: openSidebarStructurePeekState, close: closeSidebarStructurePeek } = useTableStructurePeek();
 const sidebarElasticsearchIndexMetadataTarget = ref<{ node: TreeNode; kind: ElasticsearchIndexMetadataKind } | null>(null);
 const sidebarElasticsearchIndexMetadataOpen = ref(false);
 const sidebarObjectSourceTarget = ref<{ node: TreeNode; initialEditing: boolean; initialSection?: ObjectDetailsSection; createTrigger?: SidebarActionRequest<OracleTriggerSqlBinding> } | null>(null);
@@ -3900,6 +3900,7 @@ defineExpose({
       v-if="sidebarStructureTarget"
       :table-name="sidebarStructureTarget.objectName || sidebarStructureTarget.label"
       :schema="sidebarStructureTarget.schema"
+      :metadata-request="sidebarStructureMetadataRequest"
       :columns="sidebarStructureColumns"
       :loading="sidebarStructureLoading"
       :error="sidebarStructureError"

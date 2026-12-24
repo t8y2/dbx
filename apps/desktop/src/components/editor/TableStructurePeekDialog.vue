@@ -5,10 +5,14 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
+import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { useConnectionStore } from "@/stores/connectionStore";
+import type { ObjectMetadataRequest } from "@/lib/metadata/objectMetadataCache";
+import TableStructurePeekFacet from "./TableStructurePeekFacet.vue";
 import { STRUCTURE_PEEK_MAX_Z_INDEX, STRUCTURE_PEEK_MIN_HEIGHT, STRUCTURE_PEEK_MIN_WIDTH, centeredStructurePeekRect, clampStructurePeekRect, defaultStructurePeekSize, resizeStructurePeekRect, type StructurePeekResizeEdge } from "@/lib/editor/structurePeekPanel";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { filterObjectBrowserTableColumns, sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
-import type { ColumnInfo } from "@/types/database";
+import type { ColumnInfo, DatabaseType } from "@/types/database";
 
 export type TableStructurePeekInsertKind = "identifier" | "raw";
 
@@ -18,6 +22,7 @@ const props = defineProps<{
   tableName: string;
   schema?: string;
   columns: ColumnInfo[];
+  metadataRequest?: ObjectMetadataRequest;
   ddl?: string;
   loading: boolean;
   error?: string;
@@ -44,6 +49,22 @@ const { t } = useI18n();
 const minimized = defineModel<boolean>("minimized", { default: false });
 const collapsed = computed(() => Boolean(props.ddl && minimized.value));
 const searchQuery = ref("");
+const connectionStore = useConnectionStore();
+const activeTab = ref<"columns" | "indexes" | "constraints" | "foreignKeys" | "triggers" | "ddl">("columns");
+const metadataTabs = computed(() => {
+  const request = props.metadataRequest;
+  if (!request || props.ddl) return [];
+  const capabilities = getTableMetadataCapabilities(props.databaseType as DatabaseType | undefined, { connectionType: connectionStore.getConfig(request.connectionId)?.db_type, exactIdentity: request.exactIdentity });
+  return (
+    [
+      { value: "indexes", label: t("grid.tableInfoIndexes") },
+      { value: "constraints", label: t("grid.tableInfoConstraints") },
+      { value: "foreignKeys", label: t("grid.tableInfoForeignKeys") },
+      { value: "triggers", label: t("grid.tableInfoTriggers") },
+      { value: "ddl", label: "DDL" },
+    ] as const
+  ).filter(({ value }) => capabilities[value]);
+});
 
 const panelLeft = ref(0);
 const panelTop = ref(0);
@@ -294,10 +315,11 @@ onBeforeUnmount(() => {
 });
 
 watch(
-  () => [props.tableName, props.schema] as const,
+  () => [props.tableName, props.schema, props.metadataRequest, props.ddl] as const,
   () => {
     searchQuery.value = "";
     columnSort.value = null;
+    activeTab.value = "columns";
   },
 );
 </script>
@@ -351,12 +373,18 @@ watch(
         </Button>
       </div>
 
-      <div v-if="!props.ddl" data-no-drag class="shrink-0 border-b border-border px-3 py-2" @pointerdown.stop="onPanelActivate">
+      <div v-if="metadataTabs.length" role="group" :aria-label="t('editor.structurePeek.title', { name: title })" class="flex shrink-0 gap-1 overflow-x-auto border-b px-3 py-1" data-no-drag @pointerdown.stop="onPanelActivate">
+        <Button :variant="activeTab === 'columns' ? 'secondary' : 'ghost'" size="sm" class="h-7 px-2 text-xs" :aria-pressed="activeTab === 'columns'" @click="activeTab = 'columns'">{{ t("grid.tableInfoColumns") }}</Button>
+        <Button v-for="tab in metadataTabs" :key="tab.value" :variant="activeTab === tab.value ? 'secondary' : 'ghost'" size="sm" class="h-7 shrink-0 px-2 text-xs" :aria-pressed="activeTab === tab.value" @click="activeTab = tab.value">{{ tab.label }}</Button>
+      </div>
+
+      <div v-if="!props.ddl && activeTab === 'columns'" data-no-drag class="shrink-0 border-b border-border px-3 py-2" @pointerdown.stop="onPanelActivate">
         <Input v-model="searchQuery" class="h-8 text-xs" :placeholder="t('structureEditor.searchColumns')" :disabled="props.loading" />
       </div>
 
       <div v-show="!collapsed" data-no-drag class="dbx-structure-peek-body min-h-0 flex-1 overflow-auto" @pointerdown.stop="onPanelActivate">
         <pre v-if="props.ddl" class="m-0 cursor-text select-text px-4 py-3 font-mono text-xs leading-relaxed">{{ props.ddl }}</pre>
+        <TableStructurePeekFacet v-else-if="activeTab !== 'columns' && props.metadataRequest" :key="activeTab" :facet="activeTab" :request="props.metadataRequest" :database-type="props.databaseType" />
         <div v-else-if="props.loading" class="flex h-40 items-center justify-center">
           <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
         </div>

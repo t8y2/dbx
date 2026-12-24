@@ -15,6 +15,7 @@ import { matchHoverTableCandidates, resolveHoverTableLookupTarget } from "@/lib/
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
+import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import * as api from "@/lib/backend/api";
 import { tableCompletionComment, type SqlCompletionColumn } from "@/lib/sql/sqlCompletion";
 import type { ColumnInfo, IndexInfo } from "@/types/database";
@@ -32,13 +33,14 @@ interface QueryEditorHoverOptions {
   connectionStore: ReturnType<typeof useConnectionStore>;
   metadata: ReturnType<typeof useQueryEditorCompletionMetadata>;
   createHoverDom: ReturnType<typeof createQueryEditorHoverContent>["createHoverDom"];
-  pinTablePreview?: (target: SqlObjectNavigationTarget, preview: { ddl: string; catalog?: string }) => void;
+  createTableHoverDom: ReturnType<typeof createQueryEditorHoverContent>["createTableHoverDom"];
+  pinTablePreview?: (target: SqlObjectNavigationTarget, preview: { ddl?: string; columns?: ColumnInfo[]; catalog?: string }) => void;
   semanticCompletionEnabled: boolean;
   maxCompletionTables: number;
 }
 
 export function useQueryEditorHover(options: QueryEditorHoverOptions) {
-  const { props, contextMenuOpen, settingsStore, connectionStore, metadata: completionMetadata, createHoverDom } = options;
+  const { props, contextMenuOpen, settingsStore, connectionStore, metadata: completionMetadata, createHoverDom, createTableHoverDom } = options;
   const { ensureColumnsForTable, getEditorSemanticModel, completionMetadataTarget, mergeCompletionTables, usesLocalOnlyCompletionMetadata, getEditorSqlCompletionContext } = completionMetadata;
   const SEMANTIC_SQL_COMPLETION_ENABLED = options.semanticCompletionEnabled;
   const MAX_COMPLETION_TABLES = options.maxCompletionTables;
@@ -236,6 +238,28 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           objectType: sqlObjectNavigationSourceKind(table),
           separateIndexes,
         };
+        if (!objectMetadataRequest.objectType && getTableMetadataCapabilities(databaseType).columns) {
+          const { connectionId, database, schema, tableName, catalog } = objectMetadataRequest;
+          let columns: ColumnInfo[] | undefined;
+          try {
+            const request = { ...objectMetadataRequest, clientSessionId: props.clientSessionId };
+            columns = (await loadObjectMetadataFacet(request, "columns", () => tableReads.getColumns(connectionId, database, schema, tableName, catalog, request.clientSessionId))).value;
+          } catch (error) {
+            console.warn("[DBX] Failed to load columns for table hover", { database, schema, table: tableName, error });
+          }
+          if (generation !== completionMetadata.generation || contextMenuOpen.value || props.connectionId !== connectionId || props.databaseType !== databaseType || !settingsStore.editorSettings.showTableDdlHoverPreview) return null;
+          if (columns?.length) {
+            const tableColumns = columns;
+            const detail = [sqlObjectHoverDetail(table), tableCompletionComment(table)].filter(Boolean).join("\n");
+            const pin = options.pinTablePreview;
+            return {
+              pos: range.from,
+              end: range.to,
+              create: () => createTableHoverDom(table.name, detail, tableColumns, databaseType, pin ? () => pin({ ...table, database, schema }, { columns: tableColumns, catalog }) : undefined),
+            };
+          }
+        }
+
         let sqlContent: string | undefined;
         let tableComment = tableCompletionComment(table);
         const formatDialect = props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType);

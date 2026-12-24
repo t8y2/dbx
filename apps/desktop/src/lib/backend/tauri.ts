@@ -4431,16 +4431,9 @@ export async function redisSetExpireAt(connectionId: string, db: number, keyRaw:
   return invoke("redis_set_expire_at", { connectionId, db, keyRaw, expireAt });
 }
 
-export type RedisTransfer =
-  | { kind: "copy"; target: number; replace: boolean }
-  | { kind: "move"; target: number }
-  | { kind: "dump" }
-  | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
+export type RedisTransfer = { kind: "copy"; target: number; replace: boolean } | { kind: "move"; target: number } | { kind: "dump" } | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
 
-export type RedisTransferResult =
-  | { status: "applied" | "skipped" }
-  | { status: "failed"; message: string }
-  | { status: "dumped"; payload: string; ttl_ms: number };
+export type RedisTransferResult = { status: "applied" | "skipped" } | { status: "failed"; message: string } | { status: "dumped"; payload: string; ttl_ms: number };
 
 export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
   return invoke("redis_transfer_keys", { connectionId, db, keyRaws, action });

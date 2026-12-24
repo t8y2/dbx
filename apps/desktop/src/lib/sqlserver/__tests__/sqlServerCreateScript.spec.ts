@@ -37,4 +37,8 @@ describe("SQL Server create scripts", () => {
   it("removes raw and escaped secrets from errors", () => {
     expect(redactSqlServerSecrets("near 'p''w' and p'w", ["p'w", ""])).toBe("near '******' and ******");
   });
+
+  it("removes a secret that starts with another one", () => {
+    expect(redactSqlServerSecrets("near abcdef and abc", ["abc", "abcdef"])).toBe("near ****** and ******");
+  });
 });

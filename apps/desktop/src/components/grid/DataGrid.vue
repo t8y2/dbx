@@ -1265,6 +1265,7 @@ function invalidateContextMenuTarget() {
 }
 
 function onGridContextMenuOpen() {
+  clearResultCellHoverPreview();
   contextMenuLifecycle += 1;
   const cell = contextCell.value;
   const columnName = cell ? props.result.columns[cell.col] : undefined;
@@ -8073,11 +8074,51 @@ function stopReleasedSelectionGesture(event: MouseEvent): boolean {
   return stopped;
 }
 
+const resultCellHoverPreview = shallowRef<{ text: string; style: CSSProperties } | null>(null);
+let resultCellHoverTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearResultCellHoverPreview() {
+  clearTimeout(resultCellHoverTimer);
+  resultCellHoverTimer = undefined;
+  resultCellHoverPreview.value = null;
+}
+
+function scheduleResultCellHoverPreview(rowIndex: number, visibleColIdx: number, actualColIdx: number, event: MouseEvent) {
+  const item = displayItemAt(rowIndex);
+  const surface = event.currentTarget;
+  if (!isResultsContext.value || event.buttons || !item || typeof item.data[actualColIdx] !== "string" || !(surface instanceof HTMLElement)) return;
+  const { clientX, clientY } = event;
+  clearResultCellHoverPreview();
+  resultCellHoverTimer = setTimeout(() => {
+    resultCellHoverTimer = undefined;
+    const currentItem = displayItemAt(rowIndex);
+    if (currentItem?.id !== item.id || !surface.isConnected || isScrolling.value || editingCell.value || readonlyTextCell.value) return;
+    const text = formatGridItemCell(currentItem, actualColIdx);
+    if (!text.trim()) return;
+    const overflows = useCanvasGridRows.value ? canvasCellContentOverflows(currentItem, actualColIdx, visibleColIdx) : surface.scrollWidth > surface.clientWidth || /[\r\n]/.test(text);
+    if (!overflows) return;
+    resultCellHoverPreview.value = {
+      text: limitDataGridCellDisplay(text, 300),
+      style: {
+        left: `clamp(8px, ${clientX}px, max(8px, calc(100vw - 20rem - 8px)))`,
+        ...(clientY < window.innerHeight / 2 ? { top: `${clientY + 14}px` } : { bottom: `${window.innerHeight - clientY + 14}px` }),
+      },
+    };
+  }, 450);
+}
+
+watch([isScrolling, () => props.result, dataGridRenderMode], clearResultCellHoverPreview);
+onDeactivated(clearResultCellHoverPreview);
+onUnmounted(clearResultCellHoverPreview);
+
 function onCellMouseenter(rowIndex: number, visibleColIdx: number, actualColIdx: number, event: MouseEvent) {
   stopReleasedSelectionGesture(event);
   if (!isSelectingCells.value) {
     quickDownloadMenuCell.value = retainBinaryCellDownloadMenuForHover(quickDownloadMenuCell.value, { rowIndex, col: actualColIdx });
-    if (!isScrolling.value) hoveredDetailCell.value = { rowIndex, col: actualColIdx };
+    if (!isScrolling.value) {
+      hoveredDetailCell.value = { rowIndex, col: actualColIdx };
+      scheduleResultCellHoverPreview(rowIndex, visibleColIdx, actualColIdx, event);
+    }
   }
   if (isCellSelectionDragConfirmed()) extendCellSelection(rowIndex, visibleColIdx);
 }
@@ -8085,6 +8126,7 @@ function onCellMouseenter(rowIndex: number, visibleColIdx: number, actualColIdx:
 function onCellMouseleave(rowIndex: number, actualColIdx: number) {
   if (isScrolling.value) return;
   if (hoveredDetailCell.value?.rowIndex === rowIndex && hoveredDetailCell.value.col === actualColIdx) {
+    clearResultCellHoverPreview();
     hoveredDetailCell.value = null;
   }
 }
@@ -13245,6 +13287,7 @@ function cancelPendingRowOrRestoreCell(): boolean {
 }
 
 function onGridKeydown(event: KeyboardEvent) {
+  clearResultCellHoverPreview();
   // Grid actions claim their key synchronously, including those that continue asynchronously.
   const action = handleGridActionKeydown(event);
   handleGridFindShortcut(event);
@@ -17308,6 +17351,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     :style="[gridStyle, { '--data-grid-cell-edit-text-align': cellEditTextAlign() }]"
     tabindex="0"
     @keydown="onGridKeydown"
+    @pointerdown.capture="clearResultCellHoverPreview"
     @paste="onGridPaste"
     @focusin="onGridFocusIn"
     @focusout="onGridFocusOut"
@@ -19973,6 +20017,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       @minimize="exportProgressDialog = false"
       @change-query-timeout="changeExportQueryTimeout"
     />
+    <Teleport to="body">
+      <div
+        v-if="resultCellHoverPreview"
+        data-result-cell-hover-preview
+        role="tooltip"
+        class="pointer-events-none fixed z-[70] w-max max-w-[min(20rem,calc(100vw-16px))] max-h-[min(12rem,calc(50vh-24px))] overflow-hidden rounded-md border bg-popover px-3 py-2 text-xs whitespace-pre-wrap break-all text-popover-foreground shadow-md"
+        :style="resultCellHoverPreview.style"
+      >
+        {{ resultCellHoverPreview.text }}
+      </div>
+    </Teleport>
   </div>
 </template>
 

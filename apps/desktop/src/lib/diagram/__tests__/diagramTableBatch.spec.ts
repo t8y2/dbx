@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { loadDiagramTableBatches } from "../diagramTableBatch";
+import { loadDiagramTableBatches, supportsDiagramMetadataBatch } from "../diagramTableBatch";
 import type { TableMetadataBatchRequest } from "@/lib/backend/tauri";
 import type { ColumnInfo } from "@/types/database";
 
@@ -16,6 +16,14 @@ function fixture() {
   );
   return { connectionId: "conn", database: "db", concurrency: 4, active: () => true, readBatch, readOne: vi.fn(async () => facets("fallback")), onProgress: vi.fn(), onError: vi.fn(), keepFailed: true };
 }
+it("enables PostgreSQL metadata batches for PolarDB without widening the catalog or protocol gates", () => {
+  const polar = { db_type: "postgres", driver_profile: "polardb-postgres" } as const;
+  expect(supportsDiagramMetadataBatch(polar)).toBe(true);
+  expect(supportsDiagramMetadataBatch(polar, "catalog")).toBe(false);
+  expect(supportsDiagramMetadataBatch({ db_type: "mysql", driver_profile: "polardb" })).toBe(false);
+  expect(supportsDiagramMetadataBatch({ db_type: "postgres", driver_profile: "redshift" })).toBe(false);
+  expect(supportsDiagramMetadataBatch({ db_type: "postgres" })).toBe(true);
+});
 it("reads 1,000 tables in bounded batches, preserving exact identities, order and progress", async () => {
   const options = fixture();
   const loaded = await loadDiagramTableBatches(tables, options);

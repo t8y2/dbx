@@ -13049,7 +13049,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "Pemeriksaan terbaru memastikan bahwa data dan kunci sudah siap, sehingga Anda dapat masuk ke DBX. Namun, hasil lengkap keberhasilan pengaturan ulang tidak diterima. Simpan cadangan dan periksa kredensial yang terdampak.",
     recoveryTitle: "Kredensial tersimpan tidak dapat dibaca",
-    recoveryIntro: "Migrasi data selesai, tetapi kunci enkripsi asli tidak tersedia. Pengaturan koneksi tetap tersimpan; kata sandi dan kredensial lain yang tersimpan saat ini tidak dapat dibaca.",
+    recoveryIntro: "Kredensial tersimpan tidak dapat dibaca. Pengaturan koneksi tetap ada. Migrasi tidak diperlukan.",
+    openTemporary: "Buka ruang kerja sementara",
+    temporaryHint: "Hubungkan secara manual atau buka berkas SQL di jendela terpisah. Profil sementara dihapus saat keluar. Simpan berkas yang diperlukan di folder lain.",
+    temporaryNotice: "Ruang sementara · Data lokal dihapus saat keluar",
+    temporaryFailed: "Gagal memulai atau membersihkan ruang kerja. Periksa folder sementara sistem.",
     encryptedRecordCountLabel: "Jumlah rekaman terenkripsi yang terdampak:",
     encryptedRecordHint: "Satu rekaman terenkripsi dapat berisi beberapa kredensial; jumlah ini bukan jumlah kata sandi.",
     recoveryAccount: "Telah mengganti akun sistem atau perangkat? Coba buka DBX menggunakan akun asli pada perangkat asli.",

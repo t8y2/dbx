@@ -12151,7 +12151,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "Son yoxlama məlumatların və açarın hazır olduğunu təsdiqləyir, buna görə DBX-ə daxil ola bilərsiniz. Lakin sıfırlamanın uğurla tamamlandığına dair tam nəticə alınmayıb. Ehtiyat nüsxəni saxlayın və təsirlənmiş kimlik məlumatlarını yoxlayın.",
     recoveryTitle: "Saxlanmış kimlik məlumatları oxuna bilmir",
-    recoveryIntro: "Məlumat köçürülməsi tamamlanıb, lakin ilkin şifrələmə açarı əlçatan deyil. Bağlantı parametrləri saxlanılıb; saxlanmış parollar və digər kimlik məlumatları hazırda oxuna bilmir.",
+    recoveryIntro: "Saxlanmış giriş məlumatlarını oxumaq olmur. Bağlantı parametrləri saxlanılıb. Köçürmə tələb olunmur.",
+    openTemporary: "Müvəqqəti iş sahəsi aç",
+    temporaryHint: "Ayrı pəncərədə əl ilə qoşulun və ya SQL fayllarını açın. Çıxışda müvəqqəti profil silinəcək. Lazımi faylları başqa qovluqda saxlayın.",
+    temporaryNotice: "Müvəqqəti sahə · Çıxışda yerli məlumatlar silinir",
+    temporaryFailed: "Başlatmaq və ya təmizləmək mümkün olmadı. Sistemin müvəqqəti qovluğunu yoxlayın.",
     encryptedRecordCountLabel: "Təsirlənmiş şifrəli qeydlərin sayı:",
     encryptedRecordHint: "Bir şifrəli qeyd bir neçə kimlik məlumatını ehtiva edə bilər; bu, parolların sayı deyil.",
     recoveryAccount: "Sistem hesabını və ya cihazı dəyişmisiniz? DBX-i ilkin cihazda ilkin hesabla açmağa çalışın.",

@@ -12055,7 +12055,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "Son kontrol, verilerin ve anahtarın hazır olduğunu doğruladı; DBX'e girebilirsiniz. Ancak sıfırlamanın başarıyla tamamlandığına ilişkin eksiksiz sonuç alınamadı. Yedeği saklayın ve etkilenen kimlik bilgilerini kontrol edin.",
     recoveryTitle: "Kayıtlı kimlik bilgileri okunamıyor",
-    recoveryIntro: "Veri geçişi tamamlandı ancak özgün şifreleme anahtarı kullanılamıyor. Bağlantı ayarları korunuyor; kayıtlı parolalar ve diğer kimlik bilgileri şu anda okunamıyor.",
+    recoveryIntro: "Kayıtlı kimlik bilgileri okunamıyor. Bağlantı ayarları korunuyor. Taşıma gerekmiyor.",
+    openTemporary: "Geçici çalışma alanı aç",
+    temporaryHint: "Ayrı bir pencerede elle bağlanın veya SQL dosyalarını açın. Geçici profil çıkışta silinir. Saklamak istediğiniz dosyaları başka bir klasöre kaydedin.",
+    temporaryNotice: "Geçici alan · Yerel veriler çıkışta silinir",
+    temporaryFailed: "Başlatma veya temizleme başarısız. Sistem geçici klasörünü kontrol edin.",
     encryptedRecordCountLabel: "Etkilenen şifreli kayıt sayısı:",
     encryptedRecordHint: "Bir şifreli kayıt birden fazla kimlik bilgisi içerebilir; bu sayı parola sayısı değildir.",
     recoveryAccount: "Sistem hesabını veya cihazı değiştirdiniz mi? DBX'i özgün cihazda özgün hesapla açmayı deneyin.",

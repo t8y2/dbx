@@ -48,6 +48,7 @@ pub struct McpServerStatus {
     pub native_bin_path: Option<String>,
     pub script_path: Option<String>,
     pub data_dir: Option<String>,
+    pub local_key_policy: Option<&'static str>,
     pub install_command: String,
     pub update_command: String,
     pub uninstall_command: String,
@@ -301,8 +302,17 @@ struct NodeVersion {
 
 #[tauri::command]
 pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, String> {
-    let default_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
-    let data_dir = crate::data_dir::resolve_data_dir_with_mode(default_data_dir).custom_data_dir().map(path_string);
+    let profile = app.state::<crate::data_dir::DataDirResolution>();
+    let data_dir = profile.custom_data_dir().map(path_string);
+    // A portable key may not have been created yet. Conversely a Web
+    // installation can leave a managed key beside an installed desktop DB.
+    let local_key_policy = if profile.is_portable_mode() {
+        Some("managed")
+    } else if data_dir.is_some() || dbx_core::persistence::secret_codec::managed_key_path(&profile.data_dir).exists() {
+        Some("platform")
+    } else {
+        None
+    };
     let local_status = tauri::async_runtime::spawn_blocking(|| {
         let native = native_installation::resolve();
         let runtime = resolve_node_runtime();
@@ -337,6 +347,7 @@ pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, 
             native_bin_path: Some(path_string(&native.binary)),
             script_path: None,
             data_dir,
+            local_key_policy,
             install_command: native.install_command().to_string(),
             update_command: native.update_command().to_string(),
             uninstall_command: native.uninstall_command(),
@@ -366,6 +377,7 @@ pub async fn check_mcp_server_status(app: AppHandle) -> Result<McpServerStatus, 
         native_bin_path: installation_status.native_bin_path,
         script_path: installation_status.script_path,
         data_dir,
+        local_key_policy,
         install_command: native_installation::install_command().to_string(),
         update_command: native_installation::install_command().to_string(),
         uninstall_command: runtime

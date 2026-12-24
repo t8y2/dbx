@@ -20,6 +20,7 @@ import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/li
 import type { NativeJobContext, NativeJobDetails, NativeJobList, NativeJobListRequest, NativeJobRequest, NativeJobOperationStatus, NativeJobPreparedPlan, NativeJobRef, NativeJobReferenceCatalog, NativeJobReferenceListRequest } from "@/lib/database/nativeJobs";
 import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWire, schemaDiffPreparationToWire, type FunctionInfoWire, type SchemaDiffPreparationWire } from "./functionInfoTransport";
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
+import type { SchemaDiffTableMetadataBatch } from "@/lib/schema/schemaDiffMetadataLoad";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
@@ -100,6 +101,7 @@ function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> 
 
 import type { MigrationPreflight, MigrationReport, CredentialResetPreparation, CredentialResetReport } from "./migration";
 export type { MigrationPreflight, MigrationReport } from "./migration";
+export const openTemporaryWorkspace = (): Promise<void> => invoke("open_temporary_workspace");
 export const migrationStatus = (retry = false): Promise<MigrationPreflight> => invoke("migration_status", { retry });
 export const migrationStart = (): Promise<MigrationReport> => invoke("migration_start");
 export const migrationRetry = (): Promise<MigrationReport> => invoke("migration_retry");
@@ -179,6 +181,7 @@ import type {
   JdbcMavenBundleInfo,
   JdbcPluginStatus,
   SavedSqlFile,
+  SavedSqlTargetUpdate,
   SavedSqlFolder,
   SavedSqlLibrary,
   SshConfigHostEntry,
@@ -640,6 +643,8 @@ export interface AppSupportInfo {
   osName: string;
   osVersion?: string | null;
   arch: string;
+  /** Linux only. A null value means no desktop session could be identified. */
+  desktopEnvironment?: string | null;
   userAgent?: string;
   kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];
@@ -2281,6 +2286,15 @@ export async function getSqlServerColumnMetadata(connectionId: string, database:
   });
 }
 
+export async function loadSchemaDiffMetadata(connectionId: string, database: string, schema: string, tables: readonly string[]): Promise<SchemaDiffTableMetadataBatch> {
+  return invoke("load_schema_diff_metadata", {
+    connectionId,
+    database,
+    schema,
+    tables: [...tables],
+  });
+}
+
 export interface TableColumnsResult {
   table_name: string;
   columns: ColumnInfo[];
@@ -3841,6 +3855,12 @@ export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile
   return saved;
 }
 
+export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
+  const errors = await invoke<(string | null)[]>("update_saved_sql_targets", { updates });
+  if (errors.some((error) => error === null)) await notifySavedSqlLibraryChanged();
+  return errors;
+}
+
 export async function saveDefaultQueryContent(id: string, sql: string, updatedAt: string): Promise<void> {
   await invoke("save_default_query_content", { id, sql, updatedAt });
   await notifySavedSqlLibraryChanged();
@@ -3969,6 +3989,7 @@ export interface McpServerStatus {
   native_bin_path: string | null;
   script_path: string | null;
   data_dir: string | null;
+  local_key_policy?: "platform" | "managed" | null;
   install_command: string;
   update_command: string;
   uninstall_command: string;
@@ -4420,6 +4441,14 @@ export async function redisSetTtl(connectionId: string, db: number, keyRaw: stri
 
 export async function redisSetExpireAt(connectionId: string, db: number, keyRaw: string, expireAt: number): Promise<void> {
   return invoke("redis_set_expire_at", { connectionId, db, keyRaw, expireAt });
+}
+
+export type RedisTransfer = { kind: "copy"; target: number; replace: boolean } | { kind: "move"; target: number } | { kind: "dump" } | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
+
+export type RedisTransferResult = { status: "applied" | "skipped" } | { status: "failed"; message: string } | { status: "dumped"; payload: string; ttl_ms: number };
+
+export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
+  return invoke("redis_transfer_keys", { connectionId, db, keyRaws, action });
 }
 
 export async function redisSetKeysTtl(connectionId: string, db: number, keyRaws: string[], ttl: number): Promise<RedisKeysExpiryResult> {

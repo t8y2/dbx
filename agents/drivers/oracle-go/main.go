@@ -3254,12 +3254,20 @@ func (s *server) getColumnsWithIdentity(schema, table string, exactIdentity bool
 	if exactIdentity {
 		return s.getColumnsByName(schema, table)
 	}
+	_, columns, err := s.resolveTableColumns(schema, table)
+	return columns, err
+}
+
+// Return the dictionary name that supplied the columns so dependent DDL
+// cannot accidentally use a different spelling of the same request.
+func (s *server) resolveTableColumns(schema, table string) (string, []columnInfo, error) {
 	exact, uppercase, hasUppercaseFallback := oracleObjectNameCandidates(table)
-	result, err := s.getColumnsByName(schema, exact)
-	if err != nil || len(result) > 0 || !hasUppercaseFallback {
-		return result, err
+	columns, err := s.getColumnsByName(schema, exact)
+	if err != nil || len(columns) > 0 || !hasUppercaseFallback {
+		return exact, columns, err
 	}
-	return s.getColumnsByName(schema, uppercase)
+	columns, err = s.getColumnsByName(schema, uppercase)
+	return uppercase, columns, err
 }
 
 func (s *server) getColumnsByName(schema, table string) ([]columnInfo, error) {
@@ -4187,7 +4195,9 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 				table,
 				schema,
 			).Scan(&ddl)
-			indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, table)
+			if metadataErr == nil && strings.TrimSpace(ddl) != "" {
+				indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, table)
+			}
 			return nil
 		})
 		if err != nil {
@@ -4213,14 +4223,27 @@ func (s *server) getTableDDLWithIdentity(schema, table, objectType string, porta
 			}
 			return "", errors.New("exact table DDL is unavailable")
 		}
-		fallback, fallbackErr := s.buildTableDDL(schema, table)
-		if fallbackErr != nil {
-			return "", fallbackErr
+		resolved, columns, err := s.resolveTableColumns(schema, table)
+		if err != nil {
+			return "", err
 		}
+		if len(columns) == 0 {
+			return "", fmt.Errorf("table not found: %s.%s", schema, table)
+		}
+		fallback := s.buildTableDDL(schema, resolved, columns)
 		if portable {
-			return s.appendTableDependentDDLWithIndexes(schema, table, fallback, indexDDLs), nil
+			// Resolve columns outside the pinned session so a single-connection
+			// pool can also load portable indexes for the resolved name.
+			err = withOraclePortableMetadataSession(db, func(conn *sql.Conn) error {
+				indexDDLs, _ = loadTableIndexDDLsFromConn(conn, schema, resolved)
+				return nil
+			})
+			if err != nil {
+				return "", err
+			}
+			return s.appendTableDependentDDLWithIndexes(schema, resolved, fallback, indexDDLs), nil
 		}
-		return s.appendTableDependentDDL(schema, table, fallback), nil
+		return s.appendTableDependentDDL(schema, resolved, fallback), nil
 	}
 	return "", err
 }
@@ -4579,14 +4602,63 @@ func (s *server) getViewSource(schema, name string) (string, error) {
 	return "", fmt.Errorf("view source not found: %s.%s", schema, viewName)
 }
 
-func (s *server) buildTableDDL(schema, table string) (string, error) {
-	columns, err := s.getColumns(schema, table)
+const oracleTableSupportingConstraintsSQL = `
+SELECT ac.CONSTRAINT_NAME, ac.CONSTRAINT_TYPE, ac.STATUS, acc.COLUMN_NAME
+FROM ALL_CONSTRAINTS ac
+JOIN ALL_CONS_COLUMNS acc ON acc.OWNER = ac.OWNER AND acc.CONSTRAINT_NAME = ac.CONSTRAINT_NAME
+WHERE ac.OWNER = :1 AND ac.TABLE_NAME = :2 AND ac.CONSTRAINT_TYPE IN ('P', 'U')
+ORDER BY CASE ac.CONSTRAINT_TYPE WHEN 'P' THEN 0 ELSE 1 END, ac.CONSTRAINT_NAME, acc.POSITION`
+
+type oracleTableSupportingConstraint struct {
+	name           string
+	constraintType string
+	disabled       bool
+	columns        []string
+}
+
+func (s *server) oracleTableSupportingConstraints(schema, table string) []oracleTableSupportingConstraint {
+	rows, err := s.queryRows(oracleTableSupportingConstraintsSQL, []any{schema, table})
 	if err != nil {
-		return "", err
+		return nil
 	}
-	if len(columns) == 0 {
-		return "", fmt.Errorf("table not found: %s.%s", schema, table)
+	defer s.closeRows(rows)
+	byName := map[string]*oracleTableSupportingConstraint{}
+	order := make([]string, 0)
+	for rows.Next() {
+		var name, kind, status, column sql.NullString
+		if err := rows.Scan(&name, &kind, &status, &column); err != nil {
+			return nil
+		}
+		if !name.Valid || !kind.Valid {
+			continue
+		}
+		item := byName[name.String]
+		if item == nil {
+			item = &oracleTableSupportingConstraint{
+				name:           name.String,
+				constraintType: strings.ToUpper(strings.TrimSpace(kind.String)),
+				disabled:       status.Valid && strings.EqualFold(strings.TrimSpace(status.String), "DISABLED"),
+			}
+			byName[name.String] = item
+			order = append(order, name.String)
+		}
+		if column.Valid && strings.TrimSpace(column.String) != "" {
+			item.columns = append(item.columns, column.String)
+		}
 	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	result := make([]oracleTableSupportingConstraint, 0, len(order))
+	for _, name := range order {
+		if len(byName[name].columns) > 0 {
+			result = append(result, *byName[name])
+		}
+	}
+	return result
+}
+
+func (s *server) buildTableDDL(schema, table string, columns []columnInfo) string {
 	var builder strings.Builder
 	builder.WriteString("CREATE TABLE ")
 	builder.WriteString(quoteIdentifier(schema))
@@ -4609,19 +4681,45 @@ func (s *server) buildTableDDL(schema, table string) (string, error) {
 			builder.WriteString(" NOT NULL")
 		}
 	}
-	primary := make([]string, 0)
-	for _, column := range columns {
-		if column.IsPrimaryKey {
-			primary = append(primary, quoteIdentifier(column.Name))
+	// Keep the real constraint names: system-generated names such as
+	// SYS_C... are what ALL_CONSTRAINTS reports, and independent-index
+	// separation matches the DDL's constraints against that dictionary.
+	constraints := s.oracleTableSupportingConstraints(schema, table)
+	for _, constraint := range constraints {
+		kind := "UNIQUE"
+		if constraint.constraintType == "P" {
+			kind = "PRIMARY KEY"
+		}
+		quoted := make([]string, len(constraint.columns))
+		for i, column := range constraint.columns {
+			quoted[i] = quoteIdentifier(column)
+		}
+		builder.WriteString(",\n  CONSTRAINT ")
+		builder.WriteString(quoteIdentifier(constraint.name))
+		builder.WriteByte(' ')
+		builder.WriteString(kind)
+		builder.WriteString(" (")
+		builder.WriteString(strings.Join(quoted, ", "))
+		builder.WriteByte(')')
+		if constraint.disabled {
+			builder.WriteString(" DISABLE")
 		}
 	}
-	if len(primary) > 0 {
-		builder.WriteString(",\n  PRIMARY KEY (")
-		builder.WriteString(strings.Join(primary, ", "))
-		builder.WriteByte(')')
+	if len(constraints) == 0 {
+		primary := make([]string, 0)
+		for _, column := range columns {
+			if column.IsPrimaryKey {
+				primary = append(primary, quoteIdentifier(column.Name))
+			}
+		}
+		if len(primary) > 0 {
+			builder.WriteString(",\n  PRIMARY KEY (")
+			builder.WriteString(strings.Join(primary, ", "))
+			builder.WriteByte(')')
+		}
 	}
 	builder.WriteString("\n)")
-	return builder.String(), nil
+	return builder.String()
 }
 
 func oracleColumnTypeDDL(column columnInfo) string {

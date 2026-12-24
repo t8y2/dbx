@@ -44,6 +44,8 @@ fi
 find "$root$prefix" -type d -exec chmod 755 {} +
 find "$root$prefix" -type f -exec chmod 644 {} +
 chmod 755 "$root$prefix/bin/dbx-desktop" "$root$prefix/libexec/dbx-web-bin"
+install -m 755 "$(dirname "$0")/postinst" "$root/DEBIAN/postinst"
+install -m 755 "$(dirname "$0")/desktop-shortcut" "$root$prefix/libexec/desktop-shortcut"
 ln -s ../lib/dbx-kylin/bin/dbx-desktop "$root/usr/bin/dbx-kylin"
 cp "$app/share/icons/dbx.png" "$root/usr/share/icons/hicolor/128x128/apps/dbx-kylin.png"
 cp "$(dirname "$0")/../../LICENSE" "$root/usr/share/doc/dbx-kylin/copyright"

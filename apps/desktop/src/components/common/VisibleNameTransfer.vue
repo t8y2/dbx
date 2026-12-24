@@ -22,7 +22,8 @@ const searches = reactive<Record<Side, string>>({ available: "", selected: "" })
 // Checked rows are staging for a move, not part of the saved visibility filter.
 const checked = reactive<Record<Side, Set<string>>>({ available: new Set(), selected: new Set() });
 const patternOnly = computed(() => [...(props.patternMatches ?? [])].filter((name) => !selection.value.has(name)));
-const catalog = computed(() => new Set([...props.names, ...(props.patternMatches ?? [])]));
+// The picker can hide system names even when a visibility rule matches them.
+const catalog = computed(() => new Set(props.names));
 const bySide = computed(() => ({
   available: [...catalog.value].filter((name) => !selection.value.has(name) && !props.patternMatches?.has(name)),
   selected: [...catalog.value].filter((name) => selection.value.has(name) || props.patternMatches?.has(name)),

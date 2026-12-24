@@ -1423,7 +1423,7 @@ export default withEnglishFallback({
     createSqliteFile: "Создать базу данных SQLite",
     memoryDatabasePathHint: "Используйте :memory:, чтобы создать базу данных SQLite или DuckDB в памяти.",
     duckdbEngine: "Версия движка",
-    duckdbEnginePreviewHint: "Базы, созданные DuckDB 2.0.1, используют формат хранения 2.0, который не откроет версия 1.x; часть синтаксиса и значений по умолчанию SQL отличается от 1.5.5. Существующие файлы по-прежнему читаются.",
+    duckdbEnginePreviewHint: "Базы, созданные DuckDB 2.0.1, используют формат хранения 2.0, который не откроет версия 1.x; часть синтаксиса и значений по умолчанию SQL отличается от {defaultVersion}. Существующие файлы по-прежнему читаются.",
     sqliteCipherKey: "Ключ шифрования SQLite",
     sqliteCipherKeyPlaceholder: "Оставьте пустым для незашифрованного SQLite",
     sqliteExtensions: "Расширения SQLite",

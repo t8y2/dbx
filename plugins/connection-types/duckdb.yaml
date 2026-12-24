@@ -13,7 +13,7 @@ managedDrivers:
     label: DuckDB
     storeVisible: true
     storeOrder: 43
-  # DuckDB 2.0 is an opt-in engine so existing databases keep the 1.5.5 default.
+  # DuckDB 2.0 is an opt-in engine so existing databases keep the 1.5-series default.
   - key: duckdb-2
     label: DuckDB 2.0.1 (Preview)
     storeVisible: true

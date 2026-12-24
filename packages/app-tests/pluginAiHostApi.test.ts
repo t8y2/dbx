@@ -159,3 +159,44 @@ test("host.ai.getEffortCapability requires host.ai and returns the resolved capa
     assert.match(String(deniedResponse.error), /host\.ai/);
   }
 });
+
+test("a cancelled generation keeps its request id reserved until settlement", async () => {
+  const { messages, target } = sandbox();
+  let finish: (() => void) | undefined;
+  let emit: ((chunk: { delta: string; done: boolean }) => void) | undefined;
+  const { api } = bridgeApi({
+    generateAiTextStream: async (_name, _input, onChunk) => {
+      emit = onChunk;
+      return new Promise<string>((resolve) => {
+        finish = () => resolve("ok");
+      });
+    },
+  });
+  const bridge = new PluginHostBridge(plugin(["host.ai"]), workbench, {}, () => target, api);
+  const generation = { configId: "one", model: "model", prompt: "hi", requestId: "same-id" };
+  send(bridge, target, "host.ai.generateTextStream", generation, "old");
+  await until(() => !!finish, "old request");
+  const cancel = await request(bridge, target, messages, "host.ai.cancelGeneration", { requestId: generation.requestId });
+  assert.deepEqual(cancel.result, { cancelled: true });
+  emit?.({ delta: "late", done: false });
+  const duplicate = await request(bridge, target, messages, "host.ai.generateTextStream", generation);
+  assert.match(String(duplicate.error), /Duplicate AI requestId/);
+  finish?.();
+  await until(() => messages.some((message) => message.id === "old"), "old settlement");
+  assert.equal(
+    messages.some((message) => message.method === "host.ai.generationChunk"),
+    false,
+  );
+
+  finish = undefined;
+  send(bridge, target, "host.ai.generateTextStream", generation, "new");
+  await until(() => !!finish, "reused id");
+  emit?.({ delta: "valid", done: false });
+  assert.equal(
+    messages.some((message) => message.method === "host.ai.generationChunk"),
+    true,
+  );
+  const finishNew = finish as (() => void) | undefined;
+  finishNew?.();
+  await until(() => messages.some((message) => message.id === "new"), "new settlement");
+});

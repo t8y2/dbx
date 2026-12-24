@@ -120,7 +120,7 @@ export function createPluginAiCompletion(deps: {
   /** Resolves one model's effort capability (host ai_resolve_model_effort). */
   resolveEffort?: (config: AiConfigItem, modelId: string) => Promise<AiEffortCapability>;
   complete: (request: AiCompletionRequest) => Promise<string>;
-  confirm: (pluginName: string, model: PluginAiModel, preview: PluginAiPromptPreview) => Promise<PluginAiConfirmDecision>;
+  confirm: (pluginName: string, model: PluginAiModel, preview: PluginAiPromptPreview, signal?: AbortSignal) => Promise<PluginAiConfirmDecision>;
   /** Desktop streaming pipeline (ai_stream). Absent on hosts without it: the bridge then does not advertise aiCompletionStream. */
   stream?: (sessionId: string, request: AiCompletionRequest, onChunk: (chunk: AiStreamChunk) => void) => Promise<void>;
   /** Backend cancel registry keyed by the stream session id (ai_cancel_stream). */
@@ -135,13 +135,9 @@ export function createPluginAiCompletion(deps: {
    * The very first generation of a session always asks.
    */
   let confirmationExempt = false;
-  /**
-   * Active streamed generations by plugin-supplied requestId. Cancellation
-   * rides the backend's per-session registry, so the mapping is all this
-   * layer must own; a cancelled entry is flagged so the rejection reports a
-   * cancellation instead of a sanitized provider failure.
-   */
-  const streams = new Map<string, { sessionId: string; cancelled: boolean }>();
+  // Keep the request reserved through setup, consent and streaming. A pending
+  // request can be cancelled before it acquires a backend stream session.
+  const streams = new Map<string, { sessionId?: string; cancellation: AbortController }>();
   // Host storage errors may carry paths or other internals; plugins only ever
   // see this stable message.
   const loadConfigs = async (): Promise<AiConfigItem[]> => {
@@ -151,11 +147,17 @@ export function createPluginAiCompletion(deps: {
       throw new Error("Could not load AI configurations.");
     }
   };
-  const runGeneration = async (pluginName: string, input: PluginAiGenerateRequest & { requestId?: string }, onChunk?: (chunk: PluginAiStreamChunkEvent) => void): Promise<string> => {
+  const runGeneration = async (pluginName: string, input: PluginAiGenerateRequest, streaming?: { requestId: string; onChunk: (chunk: PluginAiStreamChunkEvent) => void }): Promise<string> => {
     if (busy) throw new Error("AI is already generating. Please wait.");
+    const entry: { sessionId?: string; cancellation: AbortController } | undefined = streaming ? { cancellation: new AbortController() } : undefined;
+    if (streaming && entry) streams.set(streaming.requestId, entry);
+    const ensureNotCancelled = () => {
+      if (entry?.cancellation.signal.aborted) throw new Error("AI generation cancelled.");
+    };
     busy = true;
     try {
       const configs = await loadConfigs();
+      ensureNotCancelled();
       const chosen = configs.find((c) => c.id === input.configId && !isCliProvider(c.provider));
       const model = chosen && input.model.trim() && input.model.length <= 256 ? { configId: chosen.id, name: chosen.name, model: input.model.trim(), isDefault: false } : undefined;
       if (!model) throw new Error("AI configuration or model is no longer available. Refresh the model list.");
@@ -175,10 +177,12 @@ export function createPluginAiCompletion(deps: {
         } catch {
           throw new Error("Could not resolve reasoning effort for the selected model.");
         }
+        ensureNotCancelled();
         if (!effortSelectionSupported(capability, reasoningEffort)) throw new Error("The selected reasoning effort is not supported by this model.");
       }
       if (!confirmationExempt) {
-        const decision = await deps.confirm(pluginName, model, pluginAiPromptPreview(input.prompt));
+        const decision = await deps.confirm(pluginName, model, pluginAiPromptPreview(input.prompt), entry?.cancellation.signal);
+        ensureNotCancelled();
         const allowed = confirmAllowed(decision);
         if (allowed && typeof decision === "object" && decision !== null && decision.remember === true) confirmationExempt = true;
         if (!allowed) throw new Error("AI generation cancelled.");
@@ -193,7 +197,7 @@ export function createPluginAiCompletion(deps: {
         maxTokens: 2048,
       };
       let result: string;
-      if (!onChunk) {
+      if (!streaming || !entry) {
         try {
           result = await deps.complete(request);
         } catch {
@@ -203,15 +207,14 @@ export function createPluginAiCompletion(deps: {
       } else {
         const stream = deps.stream;
         if (!stream) throw new Error("AI generation streaming is unavailable on this host.");
-        const requestId = typeof input.requestId === "string" && input.requestId.trim() && input.requestId.length <= 128 ? input.requestId : undefined;
-        if (!requestId) throw new Error("Invalid AI requestId.");
         const sessionId = uuid();
-        const entry = { sessionId, cancelled: false };
-        streams.set(requestId, entry);
+        entry.sessionId = sessionId;
+        const { onChunk } = streaming;
         let accumulated = "";
         let streamFailed = false;
         try {
           await stream(sessionId, request, (chunk) => {
+            if (entry.cancellation.signal.aborted) return;
             // A web-side error chunk marks the stream dead without rejecting
             // the session promise; fail uniformly after the wait so the same
             // sanitized message covers both transports.
@@ -225,11 +228,9 @@ export function createPluginAiCompletion(deps: {
             }
           });
         } catch {
-          if (entry.cancelled) throw new Error("AI generation cancelled.");
           throw new Error("AI generation failed. Check the selected model in DBX AI settings.");
-        } finally {
-          streams.delete(requestId);
         }
+        ensureNotCancelled();
         if (streamFailed) throw new Error("AI generation failed. Check the selected model in DBX AI settings.");
         result = accumulated;
         // Delivered only after the session promise settled, so the final
@@ -239,7 +240,11 @@ export function createPluginAiCompletion(deps: {
       if (!result.trim()) throw new Error("AI returned an empty response.");
       if (result.length > 16000) throw new Error("AI response exceeded 16000 characters.");
       return result.trim();
+    } catch (error) {
+      ensureNotCancelled();
+      throw error;
     } finally {
+      if (streaming) streams.delete(streaming.requestId);
       busy = false;
     }
   };
@@ -294,18 +299,21 @@ export function createPluginAiCompletion(deps: {
      */
     async generateAiTextStream(pluginName: string, input: PluginAiStreamRequest, onChunk: (chunk: PluginAiStreamChunkEvent) => void): Promise<string> {
       if (!deps.stream) throw new Error("AI generation streaming is unavailable on this host.");
-      return runGeneration(pluginName, input, onChunk);
+      const { requestId } = input;
+      if (typeof requestId !== "string" || !requestId.trim() || requestId.length > 128) throw new Error("Invalid AI requestId.");
+      return runGeneration(pluginName, input, { requestId, onChunk });
     },
     /**
-     * Cancels one active streamed generation by its plugin-supplied
+     * Cancels an accepted streamed generation by its plugin-supplied
      * requestId. Returns false for unknown, already-finished or non-cancellable
      * generations; a cancelled stream rejects its original request with the
      * regular cancellation error.
      */
     async cancelAiGeneration(requestId: string): Promise<boolean> {
       const entry = streams.get(requestId);
-      if (!entry || !deps.cancel) return false;
-      entry.cancelled = true;
+      if (!entry || !deps.cancel || entry.cancellation.signal.aborted) return false;
+      entry.cancellation.abort();
+      if (!entry.sessionId) return true;
       try {
         return (await deps.cancel(entry.sessionId)) === true;
       } catch {

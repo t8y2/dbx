@@ -374,7 +374,7 @@ export class PluginHostBridge {
   private inFlightDataQueries = 0;
   private runtimeAiRecommendations: PluginAiRecommendationUpdate | null | undefined;
   /** Active streamed AI generations of this bridge, by plugin-supplied requestId. */
-  private activeAiStreams = new Set<string>();
+  private activeAiStreams = new Map<string, { cancelled: boolean }>();
 
   /** Bounded audit trail of this session's clipboard read attempts (oldest first). */
   get clipboardAudit(): readonly PluginClipboardAuditEntry[] {
@@ -471,7 +471,7 @@ export class PluginHostBridge {
     this.downloads.clear();
     // Best-effort: a torn-down workbench must not keep a provider stream
     // running with nobody to receive its chunks.
-    for (const requestId of this.activeAiStreams) void this.api.cancelAiGeneration?.(requestId).catch(() => undefined);
+    for (const requestId of this.activeAiStreams.keys()) void this.api.cancelAiGeneration?.(requestId).catch(() => undefined);
     this.activeAiStreams.clear();
     for (const token of this.mediaTokens) void this.api.closeMedia?.(this.plugin.manifest.id, token).catch(() => undefined);
     this.mediaTokens.clear();
@@ -805,7 +805,8 @@ export class PluginHostBridge {
       if (this.activeAiStreams.has(requestId)) throw new Error("Duplicate AI requestId");
       const task = input.task === undefined || input.task === null ? undefined : requirePluginAiTask(input.task);
       const reasoningEffort = input.reasoningEffort === undefined || input.reasoningEffort === null ? undefined : requirePluginAiEffortSelection(input.reasoningEffort);
-      this.activeAiStreams.add(requestId);
+      const stream = { cancelled: false };
+      this.activeAiStreams.set(requestId, stream);
       try {
         // Same event channel as host.download.progress: incremental chunks are
         // delivered as host.ai.generationChunk events that plugins filter by
@@ -814,12 +815,12 @@ export class PluginHostBridge {
           this.plugin.manifest.name,
           { configId: input.configId as string, model: input.model as string, prompt: input.prompt as string, requestId, ...(task === undefined ? {} : { task }), ...(reasoningEffort === undefined ? {} : { reasoningEffort }) },
           (chunk) => {
-            if (!this.activeAiStreams.has(requestId)) return;
+            if (stream.cancelled || this.activeAiStreams.get(requestId) !== stream) return;
             this.post({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "event", method: "host.ai.generationChunk", params: { requestId, delta: chunk.delta, done: chunk.done === true } });
           },
         );
       } finally {
-        this.activeAiStreams.delete(requestId);
+        if (this.activeAiStreams.get(requestId) === stream) this.activeAiStreams.delete(requestId);
       }
     }
     if (method === "host.ai.cancelGeneration") {
@@ -827,11 +828,11 @@ export class PluginHostBridge {
       const requestId = requireProtocolName(input.requestId, "AI requestId");
       // Scoped like host.cancelDownload: a workbench may only cancel the
       // streams it started. Unknown or finished ids answer { cancelled: false }.
-      if (!this.activeAiStreams.has(requestId) || !this.api.cancelAiGeneration) return { cancelled: false };
+      const stream = this.activeAiStreams.get(requestId);
+      if (!stream || stream.cancelled || !this.api.cancelAiGeneration) return { cancelled: false };
       const cancelled = (await this.api.cancelAiGeneration(requestId)) === true;
-      // A confirmed cancel also stops chunk forwarding immediately; the
-      // stream's own settle path becomes a no-op delete.
-      if (cancelled) this.activeAiStreams.delete(requestId);
+      // Keep this ID reserved until the original generation settles.
+      if (cancelled) stream.cancelled = true;
       return { cancelled };
     }
     if (method === "host.ai.openConversation") {

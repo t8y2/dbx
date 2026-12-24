@@ -174,6 +174,62 @@ describe("plugin text completion", () => {
     expect(await api.cancelAiGeneration("gen-1")).toBe(false);
     expect(await api.cancelAiGeneration("never-started")).toBe(false);
   });
+  it("cancels a streamed request while resolving reasoning effort", async () => {
+    let finish!: () => void;
+    const resolveEffort = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const confirm = vi.fn().mockResolvedValue(true);
+    const stream = vi.fn(async (_sessionId: string, _request: AiCompletionRequest, emit: (chunk: AiStreamChunk) => void) => {
+      emit({ session_id: "active", delta: "ok", done: true });
+    });
+    const cancel = vi.fn().mockResolvedValue(true);
+    const api = createPluginAiCompletion({
+      load: async () => [config],
+      complete: vi.fn(),
+      confirm,
+      resolveEffort: async () => {
+        await resolveEffort();
+        return { kind: "boolean", default: { kind: "providerDefault" }, source: "officialRegistry" };
+      },
+      stream,
+      cancel,
+    });
+    const request = { configId: "one", model: "a", prompt: "hi", requestId: "gen-pending", reasoningEffort: { kind: "boolean" as const, value: true } };
+    const emit = vi.fn();
+    const generation = api.generateAiTextStream("Plugin", request, emit);
+    await vi.waitFor(() => expect(resolveEffort).toHaveBeenCalledOnce());
+    await expect(api.cancelAiGeneration(request.requestId)).resolves.toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    await expect(api.generateAiTextStream("Plugin", request, emit)).rejects.toThrow("already generating");
+    const cancelled = expect(generation).rejects.toThrow("cancelled");
+    finish();
+    await cancelled;
+    expect(confirm).not.toHaveBeenCalled();
+    expect(stream).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    await expect(api.cancelAiGeneration(request.requestId)).resolves.toBe(false);
+    await expect(api.generateAiTextStream("Plugin", { ...request, reasoningEffort: undefined }, emit)).resolves.toBe("ok");
+  });
+
+  it("cancels a stream awaiting consent and closes the pending confirmation", async () => {
+    const confirm = vi.fn((_pluginName, _model, _preview, signal?: AbortSignal) => {
+      return new Promise<boolean>((resolve) => signal?.addEventListener("abort", () => resolve(false), { once: true }));
+    });
+    const stream = vi.fn();
+    const api = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm, stream, cancel: async () => true });
+    const generation = api.generateAiTextStream("Plugin", { configId: "one", model: "a", prompt: "hi", requestId: "gen-await-consent" }, vi.fn());
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+    const cancelled = expect(generation).rejects.toThrow("cancelled");
+    await expect(api.cancelAiGeneration("gen-await-consent")).resolves.toBe(true);
+    await cancelled;
+    expect(stream).not.toHaveBeenCalled();
+    await expect(api.cancelAiGeneration("gen-await-consent")).resolves.toBe(false);
+  });
+
   it("refuses streaming on hosts without the desktop pipeline", async () => {
     const api = createPluginAiCompletion({ load: async () => [config], complete: vi.fn(), confirm: async () => true });
     await expect(api.generateAiTextStream("Plugin", { configId: "one", model: "a", prompt: "hi", requestId: "gen-1" }, () => undefined)).rejects.toThrow("streaming is unavailable");

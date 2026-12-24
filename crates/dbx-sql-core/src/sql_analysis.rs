@@ -239,6 +239,16 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
             unknown_qualifiers: vec![],
         });
     }
+    // `mysql_grouping_sets` is set for Doris and StarRocks only.
+    if normalized_dialect.mysql_grouping_sets && is_doris_alter_table_replace(sql) {
+        return Ok(SqlReferenceAnalysis {
+            tables: vec![],
+            columns: vec![],
+            scopes: vec![],
+            group_by_violations: vec![],
+            unknown_qualifiers: vec![],
+        });
+    }
     let parser_sql = if normalized_dialect.id == "clickhouse" {
         normalize_clickhouse_join_order_for_parser(sql)
     } else {
@@ -1269,6 +1279,16 @@ fn unquoted_token_keyword(token: &TokenWithSpan) -> Option<Keyword> {
 fn starts_with_duckdb_parser_gap_sql(sql: &str) -> bool {
     starts_with_duckdb_result_sql_keyword(sql)
         && starts_with_executable_sql_keyword(sql, &["FROM", "SUMMARIZE", "SUMMARISE", "PIVOT", "UNPIVOT"])
+}
+
+/// Doris swaps tables and partitions with `ALTER TABLE ... REPLACE`, which sqlparser rejects.
+fn is_doris_alter_table_replace(sql: &str) -> bool {
+    let dialect = MySqlDialect {};
+    let Ok(mut parser) = Parser::new(&dialect).try_with_sql(sql) else { return false };
+    parser.parse_keywords(&[Keyword::ALTER, Keyword::TABLE])
+        && parser.parse_object_name(false).is_ok()
+        && parser.parse_keyword(Keyword::REPLACE)
+        && (parser.parse_keyword(Keyword::WITH) || parser.parse_keyword(Keyword::PARTITION))
 }
 
 /// Generic ALTER TABLE expects an identifier directly after ADD. Reuse the
@@ -3028,5 +3048,22 @@ mod postgres_parser_gap_tests {
         assert!(!starts_with_postgres_parser_gap_sql("drop index if exists concurrently_idx"));
         assert!(!starts_with_postgres_parser_gap_sql("DROP INDEX CONCURRENTLYXY"));
         assert!(!starts_with_postgres_parser_gap_sql("select 1"));
+    }
+}
+
+#[cfg(test)]
+mod doris_alter_table_replace_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_replace_clauses_for_doris_only() {
+        for sql in [
+            "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES (\"swap\" = \"true\");",
+            "ALTER TABLE t REPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);",
+        ] {
+            assert!(analyze_sql_references(sql, Some("doris")).is_ok(), "{sql}");
+            assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+        }
+        assert!(analyze_sql_references("ALTER TABLE t REPLACE nonsense", Some("doris")).is_err());
     }
 }

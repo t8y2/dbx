@@ -1063,6 +1063,10 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
       continue;
     }
 
+    if (currentBodyKeyword === "ALTER" && isDorisAlterTableReplaceContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
+      continue;
+    }
+
     if (currentBodyKeyword === "ALTER" && ALTER_BODY_KEYWORDS.has(lineStart.keyword)) {
       continue;
     }
@@ -1562,6 +1566,14 @@ function isMysqlAlterTableTruncatePartitionContinuation(sql: string, statementFr
   if (databaseType !== "mysql" || keyword !== "TRUNCATE") return false;
   if (!startsWithSqlWords(sql, statementFrom, ["ALTER", "TABLE"], databaseType)) return false;
   return nextSqlWord(sql, lineStartFrom + keyword.length, databaseType) === "PARTITION";
+}
+
+function isDorisAlterTableReplaceContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType): boolean {
+  if (databaseType !== "doris" || keyword !== "REPLACE") return false;
+  if (!startsWithSqlWords(sql, statementFrom, ["ALTER", "TABLE"], databaseType)) return false;
+  // `REPLACE WITH TABLE` and `REPLACE PARTITION`; `REPLACE INTO` stays a statement of its own.
+  const next = nextSqlWord(sql, lineStartFrom + keyword.length, databaseType);
+  return next === "WITH" || next === "PARTITION";
 }
 
 function isMergeActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {

@@ -424,6 +424,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-open-data-tabs-next-to-active", category: "navigation", titleKey: "settings.openDataTabsNextToActive", descriptionKey: "settings.openDataTabsNextToActiveDescription", targetId: "navigation" },
   { id: "navigation-open-tables-in-detached-window", category: "navigation", titleKey: "settings.openTablesInDetachedWindow", descriptionKey: "settings.openTablesInDetachedWindowDescription", targetId: "navigation" },
   { id: "navigation-object-display", category: "navigation", titleKey: "settings.sidebarObjectDisplay", targetId: "navigation", keywordKeys: ["settings.sidebarSimpleHideIndexes"] },
+  { id: "navigation-sidebar-metadata-cache", category: "navigation", titleKey: "settings.sidebarKeepMetadataSnapshot", descriptionKey: "settings.sidebarKeepMetadataSnapshotDescription", targetId: "sidebar-keep-metadata-snapshot" },
   {
     id: "navigation-object-info",
     category: "navigation",

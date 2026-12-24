@@ -11501,6 +11501,8 @@ export default withEnglishFallback({
     sidebarObjectDisplaySimple: "简单视图",
     sidebarObjectDisplaySimpleDescription: "数据库或 schema 下直接平铺表和视图，减少中间层级。",
     sidebarSimpleHideIndexes: "隐藏与表并列的索引",
+    sidebarKeepMetadataSnapshot: "保留侧栏元数据缓存",
+    sidebarKeepMetadataSnapshotDescription: "已保存的对象列表不会因时间自动刷新。其他客户端修改结构后，可手动刷新对象树。",
     routineSourceOpenMode: "函数/过程/视图打开方式",
     routineSourceOpenModeQueryTab: "数据标签页",
     routineSourceOpenModeQueryTabDescription: "在新的数据标签页中打开源码，与执行 SQL 查询方式相同。",

@@ -11545,6 +11545,8 @@ export default {
     sidebarObjectDisplaySimple: "Simple view",
     sidebarObjectDisplaySimpleDescription: "List tables and views directly under each database or schema to reduce intermediate levels.",
     sidebarSimpleHideIndexes: "Hide indexes listed alongside tables",
+    sidebarKeepMetadataSnapshot: "Reuse saved sidebar metadata",
+    sidebarKeepMetadataSnapshotDescription: "Keep saved object lists after they age. Refresh the tree to see changes made by other clients.",
     routineSourceOpenMode: "Function / procedure / view open mode",
     routineSourceOpenModeQueryTab: "Data tab",
     routineSourceOpenModeQueryTabDescription: "Open source in a new data tab, the same way as running SQL queries.",

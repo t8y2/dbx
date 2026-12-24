@@ -9155,7 +9155,10 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
     };
     let mut target = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     // The target must not shadow the EXCLUDED row in the conflict clause.
-    if identifier_quote.is_none() && matches!(db_type, DatabaseType::Postgres | DatabaseType::Sqlite) && table.eq_ignore_ascii_case("excluded") {
+    if identifier_quote.is_none()
+        && matches!(db_type, DatabaseType::Postgres | DatabaseType::Sqlite)
+        && table.eq_ignore_ascii_case("excluded")
+    {
         target.push_str(" AS dbx_import_target");
         log::debug!("[table-import] Using an insert target alias to disambiguate EXCLUDED for {}", db_type.as_str());
     }
@@ -9206,9 +9209,11 @@ pub(crate) fn generate_null_preserving_import_upsert_batches(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| "Update-existing import requires every target primary-key column to be mapped".to_string())?;
-    let quoted_columns = columns.iter().map(|column| transfer_write_column(column, db_type, true, identifier_quote)).collect::<Vec<_>>();
+    let quoted_columns =
+        columns.iter().map(|column| transfer_write_column(column, db_type, true, identifier_quote)).collect::<Vec<_>>();
     let full_table = qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote);
-    let use_mysql_style_conflict = *db_type == DatabaseType::Mysql || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
+    let use_mysql_style_conflict =
+        *db_type == DatabaseType::Mysql || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
     let target_alias = if use_mysql_style_conflict { "" } else { " AS dbx_import_target" };
     let locking_clause = if *db_type == DatabaseType::Sqlite { "" } else { " FOR UPDATE" };
     let insert_prefix = format!("INSERT INTO {full_table}{target_alias} ({}) VALUES\n", quoted_columns.join(", "));
@@ -9275,7 +9280,7 @@ pub(crate) fn generate_null_preserving_import_upsert_batches(
         None,
         limits,
         pk_columns,
-            identifier_quote,
+        identifier_quote,
     )?);
     Ok(batches)
 }

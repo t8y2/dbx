@@ -4,7 +4,7 @@ const diagramNamespaceSnapshots = new Map<string, { databases: string[]; schemas
 </script>
 
 <script setup lang="ts">
-import { loadDiagramTableBatches } from "@/lib/diagram/diagramTableBatch";
+import { loadDiagramTableBatches, supportsDiagramMetadataBatch } from "@/lib/diagram/diagramTableBatch";
 import { tableReads, invalidatePendingTableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, markRaw, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -1545,12 +1545,11 @@ async function setSelectedSchemas(values: string[]) {
 
 function diagramTableSource({ connectionId, database, catalog }: Pick<FocusedDiagramLoadRequest, "connectionId" | "database" | "catalog">) {
   const config = store.getConfig(connectionId);
-  const nativePostgres = !catalog && config?.db_type === "postgres" && (!config.driver_profile || config.driver_profile === "postgres");
   return {
     connectionId,
     database,
     concurrency: METADATA_BATCH_SIZE,
-    readBatch: nativePostgres ? api.getTableMetadataBatch : undefined,
+    readBatch: supportsDiagramMetadataBatch(config, catalog) ? api.getTableMetadataBatch : undefined,
     async readOne(table: TableCandidate) {
       const [columns, foreignKeys, indexes] = await Promise.all([
         tableReads.getColumns(connectionId, database, table.schema, table.name, catalog),

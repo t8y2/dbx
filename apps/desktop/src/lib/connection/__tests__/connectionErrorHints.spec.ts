@@ -76,7 +76,7 @@ describe("appendConnectionErrorHints", () => {
     expect(appendConnectionErrorHints(config, error.replace("1045", "1044"), t)).not.toContain("Login username:");
   });
 
-  it.each(["ssl-mode=preferred", "sslMode=REQUIRED", "ssl-mode=verify_ca", "ssl-mode=verify_identity"])("explains unsupported TLS versions without recommending disabling TLS (%s)", (params) => {
+  it.each(["ssl-mode=preferred", "sslMode=REQUIRED", "ssl-mode=verify_ca", "ssl-mode=verify_identity", "ssl-mode=disabled&tlsServerName=db.example.com"])("explains unsupported TLS versions without recommending disabling TLS (%s)", (params) => {
     const message = appendConnectionErrorHints(mysqlConfig(params), legacyTlsError, t);
 
     expect(message).toContain(legacyTlsError);

@@ -203,3 +203,15 @@ test("quoteIdentifiers=false emits bare column names in SELECT templates", () =>
   } as Parameters<typeof buildTableSelectTemplate>[0]);
   assert.equal(sql, "SELECT id, amount\nFROM shopdb.orders;");
 });
+
+test("quoteIdentifiers=false keeps SAP HANA mixed-case, lowercase, reserved, and special identifiers quoted", () => {
+  const sql = buildTableInsertTemplate({
+    databaseType: "saphana",
+    schema: "APP",
+    includeDatabaseName: true,
+    quoteIdentifiers: false,
+    tableName: "USERS",
+    columns: [{ name: "MANDT" }, { name: "MixedCase" }, { name: "users" }, { name: "ORDER" }, { name: "/BIC/COL" }],
+  } as Parameters<typeof buildTableInsertTemplate>[0]);
+  assert.equal(sql, "INSERT INTO APP.USERS (MANDT, \"MixedCase\", \"users\", \"ORDER\", \"/BIC/COL\")\nVALUES ('MANDT_value', 'MixedCase_value', 'users_value', 'ORDER_value', '/BIC/COL_value');");
+});

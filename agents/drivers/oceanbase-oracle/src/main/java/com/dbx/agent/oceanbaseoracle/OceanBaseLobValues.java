@@ -1,6 +1,7 @@
 package com.dbx.agent.oceanbaseoracle;
 
 import com.dbx.agent.JdbcExecutor;
+import com.oceanbase.jdbc.DbxLobClientText;
 import com.oceanbase.jdbc.DbxLobResourceBytes;
 import java.nio.ByteBuffer;
 import java.nio.charset.CodingErrorAction;
@@ -51,13 +52,17 @@ final class OceanBaseLobValues {
     private static final class Entry {
         final Connection connection;
         final Object locator;
+        final String clientText;
         final long retainedBytes;
         final long created = System.currentTimeMillis();
         long accessed = created;
         Entry(Connection connection, Object locator, long retainedBytes) {
-
+            this(connection, locator, null, retainedBytes);
+        }
+        Entry(Connection connection, Object locator, String clientText, long retainedBytes) {
             this.connection = connection;
             this.locator = locator;
+            this.clientText = clientText;
             this.retainedBytes = retainedBytes;
         }
     }
@@ -80,6 +85,19 @@ final class OceanBaseLobValues {
         }
         boolean retained = false;
         try {
+            // Connector/J already materializes in-row CLOB values in charData. Binding their
+            // locator back to DBMS_LOB.READ corrupts non-UTF8 tenants (e.g. ZHS16GBK) and
+            // needlessly round-trips data that is already available locally.
+            String clientText = binary ? null : DbxLobClientText.materializedText(locator);
+            if (clientText != null) {
+                int characters = clientText.codePointCount(0, clientText.length());
+                if (characters <= PREVIEW_CHARACTERS) return new Preview(clientText, null, kind);
+                String ref = UUID.randomUUID().toString();
+                entries.put(ref, new Entry(connection, locator, clientText, bytes));
+                retainedByteCount += bytes;
+                retained = true;
+                return new Preview(clientText.substring(0, clientText.offsetByCodePoints(0, PREVIEW_CHARACTERS)), ref, kind);
+            }
             Chunk chunk = reader.read(connection, locator, 0, PREVIEW_CHARACTERS + 1);
             if (chunk.eof()) return new Preview(binary ? "0x" + chunk.data() : chunk.data(), null, kind);
             String text = chunk.data();
@@ -108,12 +126,23 @@ final class OceanBaseLobValues {
             return new Chunk("expired", "", offset, false, "text");
         }
         entry.accessed = System.currentTimeMillis();
+        if (entry.clientText != null) return clientChunk(entry.clientText, offset, limit);
         try {
             return reader.read(connection, entry.locator, offset, limit);
         } catch (SQLException error) {
             release(ref);
             throw error;
         }
+    }
+
+    private static Chunk clientChunk(String text, long offset, int limit) {
+        int characters = text.codePointCount(0, text.length());
+        if (offset >= characters) return new Chunk("ok", "", offset, true, "text");
+        int start = (int) offset;
+        int count = Math.min(limit, characters - start);
+        String data = text.substring(text.offsetByCodePoints(0, start), text.offsetByCodePoints(0, start + count));
+        long nextOffset = offset + count;
+        return new Chunk("ok", data, nextOffset, nextOffset >= characters, "text");
     }
 
     synchronized boolean release(String ref) {

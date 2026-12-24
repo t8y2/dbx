@@ -1709,7 +1709,7 @@ export default {
     createSqliteFile: "Create SQLite database",
     memoryDatabasePathHint: "Use :memory: to create an in-memory SQLite or DuckDB database.",
     duckdbEngine: "Engine version",
-    duckdbEnginePreviewHint: "Databases created by DuckDB 2.0.1 use the 2.0 storage format, which 1.x cannot open, and some SQL syntax and defaults differ from 1.5.5. Existing database files stay readable.",
+    duckdbEnginePreviewHint: "Databases created by DuckDB 2.0.1 use the 2.0 storage format, which 1.x cannot open, and some SQL syntax and defaults differ from {defaultVersion}. Existing database files stay readable.",
     sqliteCipherKey: "SQLite Encryption Key",
     sqliteCipherKeyPlaceholder: "Leave empty for unencrypted SQLite",
     sqliteExtensions: "SQLite Extensions",

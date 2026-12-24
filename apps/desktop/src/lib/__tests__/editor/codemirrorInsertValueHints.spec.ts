@@ -26,3 +26,13 @@ test("a projection that already aliases its target column renders no hint widget
   assert.equal(isInsertValueHintDecorationAt(decorations, sql.indexOf("noprid.ruid")), false);
   assert.equal(isInsertValueHintDecorationAt(decorations, sql.indexOf("noprid.flag")), true);
 });
+
+test("a static partition spec before the target column list is not read as the column list", () => {
+  const sql = ["INSERT INTO demo.sample_events", "PARTITION (dt = '${dt}')", "(", "  event_date,", "  item_id", ")", "SELECT s.event_date, s.item_id", "FROM demo.source_events s;"].join("\n");
+  const hints = parseInsertValueHints(sql);
+  assert.deepEqual(
+    hints.map(({ column }) => column),
+    ["event_date", "item_id"],
+  );
+  assert.equal(hints[0]?.from, sql.indexOf("s.event_date"));
+});

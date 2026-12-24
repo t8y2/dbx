@@ -2,20 +2,15 @@ name: fnOS Package
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "deploy/fnos/**"
-      - "crates/dbx-web/Cargo.toml"
-      - "docs/logo.png"
-      - "docs/public/logo-64.png"
-      - ".github/workflows/fnos-package.yml"
-      - ".github/workflows/release.yml"
+  # Pull request packaging is executed by CNB through gcrelay.
 
 permissions:
   contents: read
 
 jobs:
   package:
+    # Keep manual dispatch available while CNB handles pull request CI.
+    if: ${{ github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

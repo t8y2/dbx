@@ -27,11 +27,13 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import QueryLoadingState from "@/components/common/QueryLoadingState.vue";
 import * as api from "@/lib/backend/api";
+import { appendDebugLog } from "@/lib/backend/debugLog";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
-import { getDataGridConditionSuggestionPosition, type DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
+import { documentQueryMenuPosition } from "@/lib/mongo/documentQueryMenu";
+import type { DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { clampSearchSplitWidth } from "@/lib/dataGrid/dataGridSearchSplit";
 import { documentViewerFontStyle } from "@/lib/document/documentViewerFontStyle";
@@ -63,6 +65,7 @@ import {
   elasticsearchStructuredFilter,
   formatDocumentQueryInput,
   searchElasticsearchFieldPathTree,
+  walkDocumentFieldPaths,
   type DocumentFieldPathNode,
   type DocumentFilterMode,
   type DocumentFilterRule,
@@ -120,11 +123,13 @@ import { handleMongoQueryInputBrackets } from "@/lib/mongo/mongoQueryInputBracke
 import type { GridNewRowMeta } from "@/lib/dataGrid/gridNewRowPlacement";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { documentDataGridColumnLayoutScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import type { SerializedDataGridLocalColumnFilters } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
+import { restoreDataGridLocalColumnFilters, rowMatchesDataGridLocalColumnFilters, type SerializedDataGridLocalColumnFilters } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { documentGridColumnVisibilityScopeKey, migrateDocumentGridColumnVisibilityToLayout } from "@/lib/document/documentGridColumnVisibilityStorage";
 import { matchesElasticsearchIndexPattern, subscribeElasticsearchIndexCleared, type ElasticsearchIndexClearedDetail } from "@/lib/sidebar/elasticsearchIndexActions";
 import { TABLE_FONT_SIZE_MAX, TABLE_FONT_SIZE_MIN, useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
+import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { formatMongoPageJson, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import DocumentQueryCompletionMenu from "./DocumentQueryCompletionMenu.vue";
 import JsonEditNode from "./JsonEditNode.vue";
@@ -146,12 +151,15 @@ const props = defineProps<{
   collection: string;
   databaseType?: DatabaseType;
   tableMeta?: NonNullable<QueryTab["tableMeta"]>;
+  revealColumnRequest?: QueryTab["gridRevealColumnRequest"];
   /** Tab id; query conditions are cached per tab and restored on remount. */
   stateKey?: string;
 }>();
 
+const emit = defineEmits<{ "dismiss-column-reveal": [requestId: number] }>();
+
 type JsonRecord = Record<string, unknown>;
-type ViewMode = "document" | "table";
+type ViewMode = "document" | "table" | "json";
 const DYNAMODB_DEFAULT_EXPORT_ROW_LIMIT = 10_000;
 
 // This component is keyed by tab in ContentArea and unmounted on every tab
@@ -165,6 +173,7 @@ const skipBasedDocumentStore = ["mongodb", "meilisearch", "solr"].includes(docum
 const restoresSkipBasedPage = !!restoredDocumentBrowserState && !settingsStore.editorSettings.infiniteScroll && skipBasedDocumentStore;
 
 const documents = ref<JsonRecord[]>([]);
+const pageSourceIndexes = shallowRef<number[]>();
 const copyDocuments = ref<JsonRecord[]>([]);
 const gridRows = shallowRef<QueryResult["rows"]>([]);
 // Set only when the most recent load() appended a continuation segment onto
@@ -204,10 +213,48 @@ const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridR
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 const numericColumnRightAlign = computed(() => settingsStore.editorSettings.numericColumnRightAlign ?? true);
 const colorizeDataGridCellTypes = computed(() => settingsStore.editorSettings.colorizeDataGridCellTypes);
+// The existing document/table preference is shared with non-MongoDB stores.
+const jsonViewKey = computed(() => (props.databaseType === "mongodb" ? `dbx-mongo-json-view:${JSON.stringify([props.connectionId, props.database, props.collection])}` : undefined));
+const showPageJson = ref(false);
+watch(
+  jsonViewKey,
+  (key) => {
+    showPageJson.value = !!key && safeLocalStorageGet(key) === "json";
+  },
+  { immediate: true },
+);
+const showTableForColumnReveal = ref(false);
+
+function finishColumnReveal(requestId: number, outcome: "handled" | "dismissed") {
+  appendDebugLog("debug", "[DBX][mongo-column-reveal:finish]", { requestId, outcome });
+  emit("dismiss-column-reveal", requestId);
+}
+
 const viewMode = computed<ViewMode>({
-  get: () => settingsStore.editorSettings.mongoViewMode,
-  set: (value) => settingsStore.updateEditorSettings({ mongoViewMode: value }),
+  get: () => (showTableForColumnReveal.value ? "table" : showPageJson.value ? "json" : settingsStore.editorSettings.mongoViewMode),
+  set: (value) => {
+    showTableForColumnReveal.value = false;
+    if (value !== "table" && props.revealColumnRequest) {
+      finishColumnReveal(props.revealColumnRequest.id, "dismissed");
+    }
+    if (jsonViewKey.value) {
+      showPageJson.value = value === "json";
+      if (showPageJson.value) safeLocalStorageSet(jsonViewKey.value, "json");
+      else safeLocalStorageRemove(jsonViewKey.value);
+    }
+    if (value !== "json") settingsStore.updateEditorSettings({ mongoViewMode: value });
+  },
 });
+watch(
+  () => props.revealColumnRequest?.id,
+  (id) => {
+    if (id === undefined || documentStoreProviderFor(props.databaseType).kind !== "mongodb") return;
+    const switchToTable = viewMode.value === "document";
+    if (switchToTable) showTableForColumnReveal.value = true;
+    appendDebugLog("debug", "[DBX][mongo-column-reveal:start]", { requestId: id, switchToTable });
+  },
+  { immediate: true },
+);
 const filterInput = ref(restoredDocumentBrowserState?.filterInput ?? "");
 const filterEnabled = ref(restoredDocumentBrowserState?.filterEnabled ?? true);
 const mongoFilterHistory = ref<string[]>([]);
@@ -394,6 +441,7 @@ function captureDocumentBrowserData(): DocumentBrowserDataSnapshot | undefined {
     documents: toRaw(documents.value),
     copyDocuments: toRaw(copyDocuments.value),
     copyDocumentsAvailable: mongoCopyDocumentsAvailable.value,
+    pageSourceIndexes: showPageJson.value ? pageSourceIndexes.value : undefined,
     gridColumns: toRaw(lastGridColumns.value),
     gridColumnTypes: toRaw(lastGridColumnTypes.value),
     total: total.value,
@@ -458,6 +506,7 @@ if (restoredDocumentData) {
   lastGridColumns.value = restoredDocumentData.gridColumns;
   lastGridColumnTypes.value = restoredDocumentData.gridColumnTypes;
   commitLoadedDocuments(restoredDocumentData.documents, restoredDocumentData.copyDocuments, restoredDocumentData.copyDocumentsAvailable, false, documentStoreProvider.value.kind);
+  pageSourceIndexes.value = restoredDocumentData.pageSourceIndexes;
   total.value = restoredDocumentData.total;
   totalIsExact.value = restoredDocumentData.totalIsExact;
   paginationTotal.value = restoredDocumentData.paginationTotal;
@@ -554,6 +603,29 @@ const documentViewerText = computed(() => {
   const document = copyDocuments.value[selectedIdx.value];
   return document ? formatMongoShellLiteral(document, { pretty: true }) : editJson.value;
 });
+// Capture local sorting and filtering before the table unmounts. A new page
+// has different source indexes, so reapply its column filters by name instead.
+function openPageJson() {
+  if (viewMode.value === "table") pageSourceIndexes.value = dataGridRef.value?.visibleSourceIndexes();
+  viewMode.value = "json";
+}
+
+function* pageJsonDocuments() {
+  const source = toRaw(copyDocuments.value);
+  const { columns, rows } = gridResult.value;
+  const filters = restoreDataGridLocalColumnFilters(localColumnFilters.value, columns.length, columns, localColumnFilterColumns.value);
+  const hasFilters = Object.keys(filters).length > 0;
+  for (const index of pageSourceIndexes.value ?? source.keys()) {
+    if (!pageSourceIndexes.value && hasFilters && !rowMatchesDataGridLocalColumnFilters(rows[index], filters)) continue;
+    yield mongoCopyDocumentsAvailable.value ? source[index] : mongoDocumentRelaxedExtendedJson(source[index]);
+  }
+}
+
+const pageJsonPreview = computed(() => {
+  if (viewMode.value !== "json" || loading.value || error.value) return "";
+  return formatMongoPageJson(pageJsonDocuments(), MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH + 1);
+});
+const pageJsonTruncated = computed(() => pageJsonPreview.value.length > MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH);
 const selectedDocumentIdLabel = computed(() => {
   if (isNew.value) return "New";
   return formatDocumentStoreIdLabel(selectedDoc.value?._id, documentStoreProvider.value.kind);
@@ -633,6 +705,7 @@ function commitLoadedDocuments(nextDocuments: JsonRecord[], nextCopyDocuments: J
   const nextColumns = combinedDocuments.length > 0 || !hasEstablishedColumns ? documentGridColumns(combinedDocuments) : lastGridColumns.value;
   const canAppendGridRows = append && gridRows.value.length === previousDocumentCount && sameGridColumns(lastGridColumns.value, nextColumns);
 
+  pageSourceIndexes.value = undefined;
   documents.value = combinedDocuments;
   copyDocuments.value = append ? [...copyDocuments.value, ...nextCopyDocuments] : nextCopyDocuments;
   mongoCopyDocumentsAvailable.value = append ? mongoCopyDocumentsAvailable.value && hasTypePreservingCopyDocuments : hasTypePreservingCopyDocuments;
@@ -1026,12 +1099,11 @@ function handleDocumentFilterValueKeydown(event: KeyboardEvent, ruleId: string) 
 
 function visibleDocumentFilterFieldRows(nodes: readonly DocumentFieldPathNode[], depth = 0): DocumentFilterFieldTreeRow[] {
   const rows: DocumentFilterFieldTreeRow[] = [];
-  for (const node of nodes) {
-    rows.push({ ...node, depth });
-    if (node.children.length > 0 && expandedDocumentFilterFieldPaths.value.has(node.path)) {
-      rows.push(...visibleDocumentFilterFieldRows(node.children, depth + 1));
-    }
-  }
+  walkDocumentFieldPaths(
+    nodes,
+    (node, relativeDepth) => rows.push({ ...node, depth: depth + relativeDepth }),
+    (node) => expandedDocumentFilterFieldPaths.value.has(node.path),
+  );
   return rows;
 }
 
@@ -1351,11 +1423,7 @@ async function refreshDocumentQueryCompletions(target: DocumentQueryCompletionTa
 function updateDocumentQueryCompletionPosition(target: DocumentQueryCompletionTarget) {
   const input = documentQueryCompletionInputEl(target);
   if (!input) return;
-  documentQueryCompletionPosition.value = getDataGridConditionSuggestionPosition(input.getBoundingClientRect(), {
-    viewportWidth: window.innerWidth,
-    minWidth: 240,
-    maxWidth: 460,
-  });
+  documentQueryCompletionPosition.value = documentQueryMenuPosition(input.getBoundingClientRect(), window.innerWidth, documentQueryCompletionItems.value);
 }
 
 // Teleported out of the input's box, the menu cannot follow it on its own: the
@@ -2542,6 +2610,17 @@ function selectDoc(idx: number) {
   error.value = "";
 }
 
+function openDocumentView() {
+  if (viewMode.value === "table" && documentStoreProvider.value.kind === "mongodb") {
+    const index = dataGridRef.value?.selectedStoredRowIndex();
+    if (index !== undefined && documents.value[index] && selectedIdx.value !== index) {
+      selectDoc(index);
+      appendDebugLog("debug", "[DBX][mongo-document-view:selection-transferred]", { sourceIndex: index });
+    }
+  }
+  viewMode.value = "document";
+}
+
 function startNew() {
   if (!documentStoreEditable.value) return;
   selectedIdx.value = null;
@@ -2851,12 +2930,14 @@ async function confirmDelete() {
 
 function prevPage() {
   if (page.value <= 0) return;
+  if (showPageJson.value) return void load({ page: page.value - 1 });
   page.value--;
   void load();
 }
 
 function nextPage() {
   if (!canGoNextPage.value) return;
+  if (showPageJson.value) return void load({ page: page.value + 1 });
   page.value++;
   void load();
 }
@@ -2872,7 +2953,8 @@ function docPreview(doc: JsonRecord): string {
 
 async function copyDocument() {
   try {
-    await copyToClipboard(editJson.value);
+    const text = viewMode.value === "json" ? (pageJsonTruncated.value ? formatMongoPageJson(pageJsonDocuments()) : pageJsonPreview.value) : editJson.value;
+    await copyToClipboard(text);
     toast(t("grid.copied"), 1500);
   } catch (error: unknown) {
     toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 3000);
@@ -3027,12 +3109,24 @@ defineExpose({ focusSearch });
     <!-- Top toolbar: view toggle + document count + pagination + actions -->
     <div class="h-9 flex items-center gap-1 px-3 border-b shrink-0 text-xs text-muted-foreground">
       <div class="flex items-center border rounded-md overflow-hidden mr-2">
-        <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'document' }" :title="t('mongo.documentView')" @click="viewMode = 'document'">
+        <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'document' }" :title="t('mongo.documentView')" @click="openDocumentView">
           <Braces class="h-3 w-3" />
         </Button>
         <Button variant="ghost" size="icon" class="h-5 w-5 rounded-none" :class="{ 'bg-accent': viewMode === 'table' }" :title="t('mongo.tableView')" @click="viewMode = 'table'">
           <Table2 class="h-3 w-3" />
         </Button>
+        <Button
+          v-if="jsonViewKey"
+          variant="ghost"
+          size="sm"
+          class="h-5 rounded-none px-1.5 font-mono text-[11px]"
+          :class="{ 'bg-accent': showPageJson }"
+          :aria-pressed="showPageJson"
+          :title="t('grid.mongoJsonPreview')"
+          :disabled="isEditing || dataGridRef?.isSaving || dataGridRef?.hasPendingChanges || dataGridRef?.hasPendingDataEditorDraft"
+          @click="openPageJson"
+          >JSON</Button
+        >
       </div>
 
       <span class="shrink-0 ml-1">{{ documentStoreLabels.documentsLabel }}</span>
@@ -3057,13 +3151,13 @@ defineExpose({ focusSearch });
       </div>
 
       <Button v-if="viewMode === 'document'" variant="ghost" size="icon" class="h-5 w-5" :disabled="!documentStoreEditable" :title="documentStoreEditDisabledReason" @click="startNew"><Plus class="h-3 w-3" /></Button>
-      <Button v-if="viewMode === 'document'" variant="ghost" size="icon" class="h-5 w-5" @click="refreshDocuments"><RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loading }" /></Button>
+      <Button v-if="viewMode !== 'table'" variant="ghost" size="icon" class="h-5 w-5" :title="t('grid.refresh')" @click="refreshDocuments"><RefreshCw class="h-3 w-3" :class="{ 'animate-spin': loading }" /></Button>
 
-      <div v-if="viewMode === 'document'" class="flex items-center gap-1 ml-1">
+      <div v-if="viewMode !== 'table'" class="flex items-center gap-1 ml-1">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="page <= 0" @click="prevPage">
           <ChevronLeft class="h-3 w-3" />
         </Button>
-        <span v-if="documentPageCount !== undefined">{{ page + 1 }} / {{ documentPageCount }}</span>
+        <span v-if="documentPageCount !== undefined && page < documentPageCount">{{ page + 1 }} / {{ documentPageCount }}</span>
         <span v-else>{{ page + 1 }}</span>
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!canGoNextPage" @click="nextPage">
           <ChevronRight class="h-3 w-3" />
@@ -3072,6 +3166,7 @@ defineExpose({ focusSearch });
 
       <div class="flex-1" />
 
+      <Button v-if="showPageJson" variant="ghost" size="sm" class="h-6 gap-1 px-2 text-xs" :disabled="!pageJsonPreview" @click="copyDocument"> <Copy class="h-3 w-3" />{{ t("grid.copyJson") }} · {{ t("grid.mongoJsonPreviewPage") }} </Button>
       <DataGridColumnLayoutPopover v-if="viewMode === 'table' && gridResult.columns.length" :grid="dataGridRef" />
 
       <Button
@@ -3245,9 +3340,9 @@ defineExpose({ focusSearch });
     <!-- A load that fails before any page lands leaves an empty grid; the error
          used to be visible only in the document pane below, so the table view
          looked like an empty collection instead of a failed request (#16206). -->
-    <ErrorBanner v-if="viewMode === 'table' && error" class="shrink-0" :message="error" />
+    <ErrorBanner v-if="viewMode !== 'document' && error" class="shrink-0" :message="error" />
     <QueryLoadingState
-      v-if="viewMode === 'table' && loading && gridResult.columns.length === 0"
+      v-if="loading && (showPageJson || (viewMode === 'table' && gridResult.columns.length === 0))"
       class="flex-1 min-h-0"
       :label-key="documentLoadingLabelKey"
       :elapsed-seconds="documentLoadingElapsedSeconds"
@@ -3261,9 +3356,11 @@ defineExpose({ focusSearch });
       ref="dataGridRef"
       class="flex-1 min-h-0"
       :result="gridResult"
+      :reveal-column-request="props.revealColumnRequest"
       :connection-id="props.connectionId"
       :database="props.database"
       :table-meta="props.tableMeta"
+      @column-reveal-handled="(requestId) => finishColumnReveal(requestId, 'handled')"
       :column-layout-scope-key="documentColumnLayoutScopeKey"
       :view-state-key="props.stateKey"
       :view-generation="documentViewGeneration"
@@ -3701,6 +3798,15 @@ defineExpose({ focusSearch });
         />
       </template>
     </DataGrid>
+
+    <div v-else-if="showPageJson" class="flex min-h-0 flex-1 flex-col select-text" data-mongo-page-json>
+      <div v-if="pageJsonPreview === '[]'" class="m-auto text-sm text-muted-foreground">{{ t("mongo.emptyCollection") }}</div>
+      <template v-else-if="pageJsonTruncated">
+        <pre class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 text-xs">{{ pageJsonPreview.slice(0, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH) }}</pre>
+        <p class="border-t px-3 py-1 text-xs text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH }) }}</p>
+      </template>
+      <RedisJsonEditor v-else-if="pageJsonPreview" :model-value="pageJsonPreview" read-only presentation="viewer" class="flex-1" />
+    </div>
 
     <!-- Document view (split pane) -->
     <Splitpanes v-else class="flex-1 min-h-0">

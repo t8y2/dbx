@@ -142,6 +142,19 @@ describe("buildConnectionPickerRows", () => {
 });
 
 describe("connectionPickerSelectableRows", () => {
+  it("expands collapsed groups and puts the pinyin prefix before a subsequence for keyboard selection", () => {
+    const candidates = [
+      { id: "c1", name: "本地测试库" },
+      { id: "c4", name: "本地库" },
+    ];
+    const rows = buildConnectionPickerRows(layout(), candidates, new Set(["g1", "g2"]), "bdk");
+    expect(rows.filter((row) => row.kind === "group").map((row) => [row.id, row.collapsed])).toEqual([
+      ["g1", false],
+      ["g2", false],
+    ]);
+    expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["c4", "c1"]);
+  });
+
   it("keeps only connection rows for keyboard navigation", () => {
     const rows = buildConnectionPickerRows(layout(), connections, new Set(), "");
     expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["c1", "c2", "c3", "c4"]);

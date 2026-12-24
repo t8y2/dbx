@@ -246,7 +246,7 @@ export function buildObjectBrowserRows(options: { objects: ObjectInfo[]; databas
     // driver-reported name and normalize the display text; trimming would make
     // `ALTER TABLE` address a different table (#14905). Other dialects keep
     // their normalized name, preserving the pre-fix behavior.
-    const preserveIdentifier = preservesExactTableIdentifier(options.databaseType, type);
+    const preserveIdentifier = preservesExactTableIdentifier(options.databaseType, type) || (type === "SEQUENCE" && options.databaseType === "sundb");
     const postgresSequenceIdentity = type === "SEQUENCE" && options.databaseType === "postgres" ? { name: object.name, schema: object.schema ?? options.rowSchema } : undefined;
     const name = type === "INDEX" || preserveIdentifier ? object.name : normalizeDatabaseObjectName(object.name);
     if (!name.trim() && !postgresSequenceIdentity?.name) return [];

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSqlAnalysisWorker } from "@/lib/sql/sqlAnalysisWorker";
+import { EditorState } from "@codemirror/state";
+import { recordSqlDocumentChange, SqlDocumentSender, SqlWorkerDocument } from "@/lib/sql/sqlWorkerDocument";
+import { createSqlAnalysisWorker, SQL_ANALYSIS_WORKER_IDLE_MS } from "@/lib/sql/sqlAnalysisWorker";
 
 class ControlledWorker {
   onmessage: Worker["onmessage"] = null;
@@ -17,7 +19,10 @@ class ControlledWorker {
   }
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function harness() {
   vi.stubGlobal("Worker", ControlledWorker);
@@ -29,6 +34,57 @@ function harness() {
 }
 
 describe("SQL background analysis scheduling", () => {
+  it("restarts from a full snapshot after idle release and resumes sending deltas", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Worker", ControlledWorker);
+    const first = new ControlledWorker();
+    const replacement = new ControlledWorker();
+    const create = vi.fn(() => replacement as unknown as Worker).mockReturnValueOnce(first as unknown as Worker);
+    const service = createSqlAnalysisWorker(create, (input: { sql: string }) => input.sql);
+    const state = EditorState.create({ doc: "SELECT 1" });
+    const edit = state.update({ changes: { from: state.doc.length, insert: ";" } });
+    recordSqlDocumentChange(state.doc, edit.newDoc, edit.changes);
+    const initial = service.analyze({ sql: "SELECT 1" }, undefined, state.doc);
+    first.reply(1, "first");
+    await expect(initial).resolves.toBe("first");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    expect(first.terminate).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+
+    const resumed = service.analyze({ sql: "SELECT 1;" }, undefined, edit.newDoc);
+    expect(replacement.postMessage).toHaveBeenCalledWith({ id: 2, input: { sql: "SELECT 1;" } });
+    first.fail();
+    first.reply(2, "obsolete");
+    replacement.reply(2, "resumed");
+    await expect(resumed).resolves.toBe("resumed");
+    const next = service.analyze({ sql: "SELECT 1;" }, undefined, edit.newDoc);
+    expect(replacement.postMessage.mock.calls[1][0].delta.base).toBe(2);
+    replacement.reply(3, "next");
+    await expect(next).resolves.toBe("next");
+    service.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(replacement.terminate).toHaveBeenCalledOnce();
+  });
+
+  it("measures idle time only after all running and queued work has finished", async () => {
+    vi.useFakeTimers();
+    const { worker, service, create } = harness();
+    const initial = service.analyze("initial");
+    worker.reply(1, "initial");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS - 1);
+    const running = service.analyze("running");
+    const queued = service.analyze("queued");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    worker.reply(2, "cancelled");
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    worker.reply(3, "latest");
+    expect(await Promise.all([initial, running, queued])).toEqual(["initial", null, "latest"]);
+    expect(create).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(SQL_ANALYSIS_WORKER_IDLE_MS);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
   it("does not run analysis on the UI thread and reuses the worker", async () => {
     const { worker, create, fallback, service } = harness();
     const first = service.analyze("first");
@@ -121,4 +177,46 @@ describe("SQL background analysis scheduling", () => {
     ).resolves.toBeNull();
     expect(create).not.toHaveBeenCalled();
   });
+});
+
+it("sends edits relative to the last posted version even when a queued request was replaced", async () => {
+  const { worker } = harness();
+  const service = createSqlAnalysisWorker(
+    () => worker as unknown as Worker,
+    (input: { sql: string }) => input.sql,
+  );
+  const receiver = new SqlWorkerDocument();
+  const first = EditorState.create({ doc: "SELECT 1;\n".repeat(5000) });
+  const second = first.update({ changes: { from: 0, insert: "-- comment\n" } });
+  const third = second.state.update({ changes: { from: second.newDoc.length, insert: "SELECT '中文😄';" } });
+  recordSqlDocumentChange(first.doc, second.newDoc, second.changes);
+  recordSqlDocumentChange(second.newDoc, third.newDoc, third.changes);
+  const request = (state: EditorState) => service.analyze({ sql: state.doc.toString() }, undefined, state.doc);
+  const pending = [request(first), request(second.state), request(third.state)];
+  receiver.receive(worker.postMessage.mock.calls[0][0]);
+  worker.reply(1, "stale");
+  const message = worker.postMessage.mock.calls[1][0];
+  expect(message.delta.base).toBe(1);
+  expect(message.input).not.toHaveProperty("sql");
+  expect(receiver.receive(message).doc.eq(third.newDoc)).toBe(true);
+  expect(() => receiver.receive(message)).toThrow(/revision/);
+  worker.reply(3, "latest");
+  expect(await Promise.all(pending)).toEqual([null, null, "latest"]);
+  service.dispose();
+});
+
+it("resynchronizes after a tab swap, a masked statement or a reset", () => {
+  const sender = new SqlDocumentSender();
+  const receiver = new SqlWorkerDocument();
+  const first = EditorState.create({ doc: "SELECT 1" }).doc;
+  const other = EditorState.create({ doc: "SELECT 2" }).doc;
+  receiver.receive(sender.encode(1, { sql: first.toString() }, first));
+  const swapped = sender.encode(2, { sql: other.toString() }, other);
+  expect(swapped).not.toHaveProperty("delta");
+  expect(receiver.receive(swapped).doc.eq(other)).toBe(true);
+  expect(receiver.receive(sender.encode(3, { sql: other.toString() }, other)).changes?.empty).toBe(true);
+  expect(sender.encode(4, { sql: "SELECT ?" }, other)).not.toHaveProperty("delta");
+  expect(sender.encode(5, { sql: other.toString() }, other)).not.toHaveProperty("delta");
+  sender.reset();
+  expect(sender.encode(6, { sql: other.toString() }, other)).not.toHaveProperty("delta");
 });

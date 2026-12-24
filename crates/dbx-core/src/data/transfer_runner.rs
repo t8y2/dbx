@@ -192,6 +192,43 @@ where
             .await;
             return;
         }
+        for (connection_id, pool_key, db_type) in [
+            (&request.source_connection_id, &source_pool_key, &source_db_type),
+            (&request.target_connection_id, &target_pool_key, &target_db_type),
+        ] {
+            if let Err(error) = super::transfer::opengauss_pool_identifier_quote_for_transfer(
+                &state,
+                connection_id,
+                pool_key,
+                db_type,
+                Some(&transfer_id),
+            )
+            .await
+            {
+                let cancelled = error == "Cancelled";
+                emit_terminal_progress(
+                    &app,
+                    history.as_ref(),
+                    TransferProgress {
+                        oracle_package_approval: None,
+                        oracle_package_preflight: None,
+                        oracle_routine_operation: None,
+                        transfer_id: transfer_id.clone(),
+                        table: String::new(),
+                        table_index: 0,
+                        total_tables,
+                        rows_transferred: 0,
+                        total_rows: None,
+                        status: if cancelled { TransferStatus::Cancelled } else { TransferStatus::Error },
+                        error: (!cancelled).then_some(error),
+                        terminal: true,
+                    },
+                )
+                .await;
+                super::transfer::clear_cancelled(&transfer_id).await;
+                return;
+            }
+        }
         // Sort tables by FK dependency so referenced tables are transferred first,
         // and keep the foreign key metadata fetched along the way — MySQL-family
         // targets reuse it per table below instead of re-querying it.
@@ -531,6 +568,9 @@ where
         };
 
         for (i, table) in sorted_tables.iter().enumerate() {
+            // A table may finish, fail or be cancelled before its first batch.
+            last_rows_transferred = 0;
+            last_total_rows = None;
             if super::transfer::is_cancelled(&transfer_id).await {
                 emit_terminal_progress(
                     &app,
@@ -581,9 +621,12 @@ where
                 |progress| {
                     last_rows_transferred = progress.rows_transferred;
                     last_total_rows = progress.total_rows;
-                    moved_row_count = Some(progress.rows_transferred);
-                    if let Some(journal) = history_for_progress {
-                        journal.observe_table_progress(history_item_index, progress.rows_transferred);
+                    // A batch is progress, not a durable write, until COMMIT is acknowledged.
+                    if !request.transaction_per_table {
+                        moved_row_count = Some(progress.rows_transferred);
+                        if let Some(journal) = history_for_progress {
+                            journal.observe_table_progress(history_item_index, progress.rows_transferred);
+                        }
                     }
                     emit_progress(&app, progress);
                 },
@@ -597,6 +640,8 @@ where
             .await;
             match result {
                 Ok(result) => {
+                    last_rows_transferred = result.moved_rows;
+                    last_total_rows = result.source_row_count.or(last_total_rows);
                     if let Some(journal) = history.as_ref() {
                         journal
                             .finish_table(
@@ -626,6 +671,12 @@ where
                     );
                 }
                 Err(e) => {
+                    if request.transaction_per_table {
+                        last_rows_transferred = 0;
+                        if e == "Cancelled" {
+                            moved_row_count = Some(0);
+                        }
+                    }
                     if e == "Cancelled" {
                         let (rows_transferred, total_rows) =
                             cancelled_table_counts(&source_db_type, &target_db_type, moved_row_count, source_row_count);

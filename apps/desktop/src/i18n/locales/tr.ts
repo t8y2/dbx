@@ -10131,6 +10131,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "Oturum açıkken çalışır. Bilgisayar uyanık kalmalıdır.",
     serverRuntime: "Tarayıcı kapatılsa bile sunucu yedeklemeyi sürdürür.",
     workerLastSeen: "Çalışanın son yanıtı: {time}",
+    desktopFallback: "Bu yedeklemeyi DBX Desktop yürütüyor. Tamamlanana kadar DBX’i açık tutun. Çıkarsanız yedekleme iptal edilir.",
     workerStarting: "Yedekleme çalışanı bekleniyor",
     serverDestination: "Sunucu yedekleme kök dizini: {path}",
     timeZone: "Saat dilimi (IANA)",

@@ -11958,6 +11958,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "로그인한 동안 실행됩니다. 컴퓨터가 절전 상태가 아니어야 합니다.",
     serverRuntime: "브라우저를 닫아도 서버에서 백업을 실행합니다.",
     workerLastSeen: "작업자의 마지막 응답: {time}",
+    desktopFallback: "DBX 데스크톱에서 백업을 실행 중입니다. 완료될 때까지 DBX를 열어 두세요. 종료하면 백업이 취소됩니다.",
     workerStarting: "백업 작업자 대기 중",
     serverDestination: "서버 백업 루트: {path}",
     timeZone: "시간대 (IANA)",

@@ -13346,6 +13346,7 @@ export default {
     backgroundLoginScope: "Runs while you are signed in. The computer must remain awake.",
     serverRuntime: "The server runs backups even when the browser is closed.",
     workerLastSeen: "Last worker heartbeat: {time}",
+    desktopFallback: "DBX Desktop is running this backup. Keep DBX open until it finishes. Quitting cancels the backup.",
     workerStarting: "Waiting for backup worker",
     serverDestination: "Server backup root: {path}",
     timeZone: "Time zone (IANA)",

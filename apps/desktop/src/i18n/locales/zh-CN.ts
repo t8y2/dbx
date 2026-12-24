@@ -13298,6 +13298,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "后台服务在登录期间运行，计算机须保持唤醒。",
     serverRuntime: "备份由服务器执行，关闭浏览器不影响运行。",
     workerLastSeen: "后台最近响应：{time}",
+    desktopFallback: "桌面端正在接手备份。请保持 DBX 打开，退出会取消本次备份。",
     workerStarting: "等待备份后台启动",
     serverDestination: "服务器备份根目录：{path}",
     timeZone: "时区（IANA）",

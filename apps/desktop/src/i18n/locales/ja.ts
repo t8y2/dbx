@@ -14228,6 +14228,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "ログイン中に動作します。コンピューターをスリープさせないでください。",
     serverRuntime: "ブラウザーを閉じてもサーバーでバックアップを実行します。",
     workerLastSeen: "ワーカーの最終応答: {time}",
+    desktopFallback: "DBX デスクトップでバックアップを実行中です。完了まで DBX を開いたままにしてください。終了するとバックアップがキャンセルされます。",
     workerStarting: "バックアップワーカーを待機中",
     serverDestination: "サーバーのバックアップルート: {path}",
     timeZone: "タイムゾーン (IANA)",

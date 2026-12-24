@@ -11134,6 +11134,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "Działa, gdy jesteś zalogowany. Komputer nie może być uśpiony.",
     serverRuntime: "Serwer wykonuje kopie zapasowe nawet wtedy, gdy przeglądarka jest zamknięta.",
     workerLastSeen: "Ostatni sygnał procesu roboczego: {time}",
+    desktopFallback: "DBX Desktop tworzy tę kopię zapasową. Pozostaw DBX otwarty do zakończenia. Wyjście anuluje tworzenie kopii.",
     workerStarting: "Oczekiwanie na proces roboczy kopii zapasowej",
     serverDestination: "Główny katalog kopii serwera: {path}",
     timeZone: "Strefa czasowa (IANA)",

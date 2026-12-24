@@ -13751,6 +13751,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "背景服務在登入期間執行，電腦須保持喚醒。",
     serverRuntime: "備份由伺服器執行，關閉瀏覽器不影響執行。",
     workerLastSeen: "背景最近回應：{time}",
+    desktopFallback: "桌面版正在接手備份。請保持 DBX 開啟，結束程式會取消這次備份。",
     workerStarting: "等待備份背景服務啟動",
     serverDestination: "伺服器備份根目錄：{path}",
     timeZone: "時區（IANA）",

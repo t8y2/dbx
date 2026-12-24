@@ -10238,6 +10238,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "İstifadəçi sessiyası açıq olduqda işləyir. Kompüter oyaq qalmalıdır.",
     serverRuntime: "Brauzer bağlansa belə server ehtiyat nüsxələməni davam etdirir.",
     workerLastSeen: "İşçinin son cavabı: {time}",
+    desktopFallback: "Bu ehtiyat nüsxəni DBX Desktop yaradır. Proses bitənədək DBX-i açıq saxlayın. Çıxsanız, proses ləğv ediləcək.",
     workerStarting: "Ehtiyat nüsxələmə işçisi gözlənilir",
     serverDestination: "Server ehtiyat nüsxələrinin kök qovluğu: {path}",
     timeZone: "Saat qurşağı (IANA)",

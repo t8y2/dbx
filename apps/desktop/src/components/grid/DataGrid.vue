@@ -3467,7 +3467,8 @@ const columnWidthCacheKey = computed(() => props.columnWidthCacheKey?.trim() || 
 const columnStructureSignature = computed(() => createDataGridColumnStructureSignature(props.result.columns, props.result.column_types));
 // The configured header font is re-measured once ready (grown-only, never clearing user
 // adjustments), without reacting to unrelated fonts loaded elsewhere in the application.
-const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value]);
+const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value, showColumnTypesInHeader.value, showColumnCommentsInHeader.value]);
+const headerMetadataFontSize = computed(() => Math.max(11, tableFontSize.value - 2));
 let columnHeaderMeasureContext: CanvasRenderingContext2D | null | undefined;
 let triggerGrowColumnWidths: (() => void) | undefined;
 
@@ -3504,6 +3505,20 @@ function measureColumnHeaderText(text: string): number | undefined {
   return Math.ceil(columnHeaderMeasureContext.measureText(text).width);
 }
 
+function measureColumnHeaderMetadata(column: string, actualColIdx: number | undefined): number | undefined {
+  if (!columnHeaderMeasureContext || actualColIdx === undefined) return undefined;
+  const type = headerColumnType(column, actualColIdx);
+  const comment = headerColumnComment(column, actualColIdx);
+  if (!type && !comment) return undefined;
+  columnHeaderMeasureContext.font = `400 ${headerMetadataFontSize.value}px ${tableFontFamily.value}`;
+  const context = columnHeaderMeasureContext;
+  // An unusually long comment stays available in the tooltip without making
+  // a short data column occupy most of the result pane.
+  const typeWidth = type ? context.measureText(type).width : 0;
+  const commentWidth = comment ? Math.min(200, context.measureText(comment.slice(0, 200)).width) : 0;
+  return Math.ceil(Math.max(typeWidth, commentWidth));
+}
+
 let columnFormatterForWidth: ((columnIndex: number) => ColumnFormatterConfig | undefined) | undefined;
 const groupedNumberDisplay: ColumnFormatterConfig = { kind: "number", useGrouping: true };
 
@@ -3532,6 +3547,7 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   resultKey: computed(() => props.columnWidthResultKey),
   columnStructureSignature,
   measureHeaderText: measureColumnHeaderText,
+  measureHeaderMetadata: measureColumnHeaderMetadata,
   headerMeasurementKey: columnHeaderMeasurementKey,
   valueWidthScale: computed(() => tableFontSize.value / TABLE_FONT_SIZE_DEFAULT),
   rowNumberWidth,
@@ -3548,6 +3564,7 @@ const gridStyle = computed(() => ({
   [EDITOR_FONT_FAMILY_CSS_VAR]: settingsStore.editorSettings.fontFamily,
   "--dbx-data-grid-font-family": tableFontFamily.value,
   "--dbx-table-font-size": `${tableFontSize.value}px`,
+  "--dbx-grid-header-metadata-font-size": `${headerMetadataFontSize.value}px`,
   "--dbx-table-row-height": `${gridRowHeight.value}px`,
   ...(settingsStore.editorSettings.dataGridCrosshairRowBg?.trim() ? { "--data-grid-cell-crosshair-row-bg": settingsStore.editorSettings.dataGridCrosshairRowBg.trim() } : {}),
   ...(settingsStore.editorSettings.dataGridCrosshairColBg?.trim() ? { "--data-grid-cell-crosshair-col-bg": settingsStore.editorSettings.dataGridCrosshairColBg.trim() } : {}),

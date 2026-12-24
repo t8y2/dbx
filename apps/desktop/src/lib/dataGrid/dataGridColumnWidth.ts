@@ -109,6 +109,7 @@ export function calculateDataGridColumnWidth(options: {
   compactColumnHeaderActions?: boolean;
   includeValues?: boolean;
   headerTextWidth?: number;
+  headerMetadataWidth?: number;
   valueWidthScale?: number;
   hasIndexIndicator?: boolean;
 }): number {
@@ -121,7 +122,10 @@ export function calculateDataGridColumnWidth(options: {
   const headerTextWidth = options.headerTextWidth ?? estimateTextWidth(options.columnName, 0, preset.charWidth);
   // Protect the grid from pathological identifiers while keeping normal names density-independent.
   const indexIndicatorWidth = options.hasIndexIndicator ? DATA_GRID_HEADER_INDEX_INDICATOR_WIDTH : 0;
-  const headerWidth = Math.min(DATA_GRID_HEADER_MAX_WIDTH, headerTextWidth + headerControl + indexIndicatorWidth);
+  // Type and comment lines have the header's horizontal padding and border,
+  // but do not share the name line's index icon and action buttons.
+  const headerMetadataWidth = options.headerMetadataWidth ? options.headerMetadataWidth + 18 : 0;
+  const headerWidth = Math.min(DATA_GRID_HEADER_MAX_WIDTH, Math.max(headerTextWidth + headerControl + indexIndicatorWidth, headerMetadataWidth));
 
   // Density limits cell content, never the column name and its header controls.
   if (density === "compact" && !options.includeValues) {

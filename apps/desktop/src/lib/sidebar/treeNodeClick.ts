@@ -98,14 +98,8 @@ export function isRepeatableNavigationTreeNode(type: TreeNodeType): boolean {
   return repeatableNavigationTreeNodeTypes.has(type);
 }
 
-const objectBrowserCategoryNodeTypes = new Set<TreeNodeType>(["group-tables", "group-views", "group-procedures", "group-functions", "saved-sql-root"]);
-
-export function isObjectBrowserCategoryNode(type: TreeNodeType): boolean {
-  return objectBrowserCategoryNodeTypes.has(type);
-}
-
 export function shouldActivateTreeNodeOnSingleClick(type: TreeNodeType, activation: SidebarActivation = "single"): boolean {
-  return activation !== "double" || isDirectNavigationTreeNode(type) || isObjectBrowserCategoryNode(type);
+  return activation !== "double" || isDirectNavigationTreeNode(type);
 }
 const databaseActivationNodeTypes = new Set<TreeNodeType>(["database", "schema", "mongo-db"]);
 
@@ -287,10 +281,10 @@ export function treeNodeRowDoubleClickAction(
   // “打开数据库浏览”只保留给单击激活模式下的双击手势。
   if (type === "connection" && canOpenDatabaseBrowser && activation !== "double") return "open-database-browser";
   if (type === "column" && dbType === "mongodb") return activation === "double" ? "open-mongo-field" : "none";
-  // Field and index rows have an explicit double-click action regardless of
+  // Field, index and constraint rows have an explicit double-click action regardless of
   // the sidebar activation preference. Single-click field navigation remains
   // responsible for locating a column in the data grid.
-  if (type === "column" || type === "index") return "open-structure-editor";
+  if (type === "column" || type === "index" || type === "constraint") return "open-structure-editor";
   if (activation === "double") {
     if (type === "connection" && dbType === "mqtt") return "toggle";
     if (canOpenObjectBrowser && shouldBrowseObjectsOnDatabaseActivation(type, browseObjectsOnDatabaseActivation)) {

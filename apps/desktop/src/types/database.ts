@@ -188,6 +188,7 @@ export interface ConnectionConfig {
   write_timeout_secs?: number;
   write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
+  mysql_connection_limit?: number;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
   manual_transaction_timeout_secs?: number;
@@ -2316,6 +2317,7 @@ export interface SqlUnknownQualifier {
 export interface SqlReferenceScope {
   id: number;
   parent_id?: number | null;
+  direct_table_sources_only?: boolean;
 }
 
 export interface SqlReferenceAnalysis {
@@ -3064,7 +3066,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   objectBrowser?: {
     catalog?: string;
     schema?: string;
-    objectType?: "tables" | "queries";
+    objectType?: "tables";
     eventName?: string;
     eventReadOnly?: boolean;
     eventOpenRequestId?: number;

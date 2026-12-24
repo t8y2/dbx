@@ -11,7 +11,7 @@ func TestPLDebugLegacyNoArgumentsRequiresTheCompleteObservedPlaceholder(t *testi
 	for _, key := range []string{"ARGUMENT_NAME", "DATA_TYPE", "TYPE_OWNER", "TYPE_NAME", "TYPE_SUBNAME", "TYPE_LINK", "PLS_TYPE", "DEFAULT_LENGTH", "DEFAULT_VALUE", "DATA_LENGTH", "DATA_PRECISION", "DATA_SCALE", "RADIX", "CHARACTER_SET_NAME"} {
 		row[key] = nil
 	}
-	if !plDebugLegacyNoArgumentsRow(row) {
+	if !plDebugLegacyNoArgumentsRow(row, false) || plDebugLegacyNoArgumentsRow(row, true) {
 		t.Fatal("complete observed placeholder was rejected")
 	}
 	for _, key := range []string{"ARGUMENT_NAME", "DATA_TYPE", "TYPE_LINK", "PLS_TYPE", "DEFAULT_VALUE", "IN_OUT", "SEQUENCE", "CHAR_USED"} {
@@ -20,12 +20,16 @@ func TestPLDebugLegacyNoArgumentsRequiresTheCompleteObservedPlaceholder(t *testi
 			copy[k] = value
 		}
 		copy[key] = text("unexpected")
-		if plDebugLegacyNoArgumentsRow(copy) {
+		if plDebugLegacyNoArgumentsRow(copy, false) {
 			t.Fatalf("ordinary or contradictory parameter accepted as placeholder: %s", key)
 		}
 	}
+	delete(row, "DEFAULTED")
+	if !plDebugLegacyNoArgumentsRow(row, true) || plDebugLegacyNoArgumentsRow(row, false) {
+		t.Fatal("missing DEFAULTED is allowed only after a confirmed dictionary rejection")
+	}
 	delete(row, "TYPE_LINK")
-	if plDebugLegacyNoArgumentsRow(row) {
+	if plDebugLegacyNoArgumentsRow(row, true) {
 		t.Fatal("missing evidence was interpreted as confirmed NULL")
 	}
 }

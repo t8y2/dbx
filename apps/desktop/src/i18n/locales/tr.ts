@@ -1957,6 +1957,7 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Yine de kullan",
     settingsSaveFailed: "Sekme ayarları kaydedilemedi: {message}",
     recentTabsTitle: "Son Sekmeler",
+    batchIncompleteResult: "Tam yüklenmedi",
   },
   databaseBrowser: {
     search: "Veritabanlarında ara...",

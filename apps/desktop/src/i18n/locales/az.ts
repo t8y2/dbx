@@ -1960,6 +1960,7 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Yenə də istifadə et",
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
     recentTabsTitle: "Son tablar",
+    batchIncompleteResult: "Tam yüklənməyib",
   },
   databaseBrowser: {
     search: "Verilənlər bazalarını axtar...",

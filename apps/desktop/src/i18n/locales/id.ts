@@ -2220,6 +2220,7 @@ export default withEnglishFallback({
     suffixDuplicateUseAnyway: "Tetap gunakan",
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
     recentTabsTitle: "Tab Terbaru",
+    batchIncompleteResult: "Belum dimuat lengkap",
   },
   databaseBrowser: {
     search: "Cari database...",

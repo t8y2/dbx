@@ -9994,6 +9994,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    driverUpdateNotifications: "Sürücü yeniləmələrini xatırlat",
+    driverUpdateNotificationsDescription: "Sürücü və ya JDBC komponentinin yeni versiyası olduqda bildiriş göstər. Söndürüldükdən sonra yeniləmələrə əl ilə baxa və quraşdıra bilərsiniz.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

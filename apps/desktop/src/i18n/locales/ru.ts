@@ -13212,6 +13212,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    driverUpdateNotifications: "Уведомлять об обновлениях драйверов",
+    driverUpdateNotificationsDescription: "Показывать уведомление при появлении новых версий драйверов или компонентов JDBC. После отключения вы по-прежнему сможете вручную проверять и устанавливать обновления.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

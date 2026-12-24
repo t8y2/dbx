@@ -11608,6 +11608,8 @@ export default withEnglishFallback({
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    driverUpdateNotifications: "Avvisi aggiornamento driver",
+    driverUpdateNotificationsDescription: "Mostra un avviso quando sono disponibili nuove versioni del driver o dei componenti JDBC. Se disattivato, puoi comunque visualizzare e installare gli aggiornamenti manualmente.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

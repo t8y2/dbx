@@ -12031,6 +12031,8 @@ export default withEnglishFallback({
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    driverUpdateNotifications: "ドライバーの更新を通知",
+    driverUpdateNotificationsDescription: "ドライバーまたは JDBC コンポーネントの新しいバージョンがある場合に通知を表示します。オフにしても、手動で更新を確認およびインストールできます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

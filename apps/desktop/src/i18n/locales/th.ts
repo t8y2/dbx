@@ -13569,6 +13569,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    driverUpdateNotifications: "แจ้งเตือนการอัปเดตไดรเวอร์",
+    driverUpdateNotificationsDescription: "แสดงการแจ้งเตือนเมื่อมีไดรเวอร์หรือคอมโพเนนต์ JDBC เวอร์ชันใหม่ เมื่อปิดแล้วยังสามารถตรวจสอบและติดตั้งการอัปเดตด้วยตนเองได้",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

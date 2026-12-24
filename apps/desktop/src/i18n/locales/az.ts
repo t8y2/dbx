@@ -4611,6 +4611,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnectionsHint:
       "SQL Server digər sessiyalar tərəfindən istifadə olunan verilənlər bazasının silinməsinə icazə vermir. Silməzdən əvvəl bu sessiyalar məcburi şəkildə ayrılır (SET SINGLE_USER WITH ROLLBACK IMMEDIATE), onların icra etdiyi sorğular və təsdiqlənməmiş tranzaksiyalar geri qaytarılacaq.",
     tableNameFilterCopyFrom: "Mövcud filtr qaydalarını kopyala",
+    reconnectConnection: "Yenidən qoşul",
+    reconnectConnectionConfirm: "「{name}」 yenidən qoşulsun? Bu, cari verilənlər bazası sessiyasını əvəz edəcək və təsdiqlənməmiş tranzaksiyaları geri qaytaracaq; açıq sorğu tabları və SQL qaralamaları saxlanılacaq.",
   },
   visibleDatabases: {
     title: "Görünən verilənlər bazaları",

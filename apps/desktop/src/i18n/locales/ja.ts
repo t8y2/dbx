@@ -6108,6 +6108,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "既存の接続を強制終了してから削除",
     dropDatabaseCloseConnectionsHint: "SQL Server では、他のセッションが使用中のデータベースを削除できません。削除する前にこれらのセッションを強制的に切断します（SET SINGLE_USER WITH ROLLBACK IMMEDIATE）。実行中のクエリと未コミットのトランザクションはロールバックされます。",
     tableNameFilterCopyFrom: "既存のフィルタールールをコピー",
+    reconnectConnection: "再接続",
+    reconnectConnectionConfirm: "「{name}」に再接続しますか？現在のデータベースセッションが置き換えられ、未コミットのトランザクションはロールバックされます。開いているクエリタブと SQL ドラフトは保持されます。",
   },
   visibleDatabases: {
     title: "表示するデータベース",

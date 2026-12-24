@@ -4583,6 +4583,8 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "Mevcut bağlantıları zorla kapattıktan sonra sil",
     dropDatabaseCloseConnectionsHint: "SQL Server, başka oturumlar tarafından hâlâ kullanılan bir veritabanının silinmesine izin vermez. Silmeden önce bu oturumlar zorla kesilir (SET SINGLE_USER WITH ROLLBACK IMMEDIATE); bu oturumlarda çalışan sorgular ve commit edilmemiş işlemler geri alınır.",
     tableNameFilterCopyFrom: "Mevcut filtre kurallarından kopyala",
+    reconnectConnection: "Yeniden bağlan",
+    reconnectConnectionConfirm: "{name} yeniden bağlansın mı? Bu, geçerli veritabanı oturumunu değiştirir ve işlenmemiş işlemleri geri alır; açık sorgu sekmeleri ve SQL taslakları korunur.",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

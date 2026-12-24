@@ -13215,6 +13215,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    sidebarKeepMetadataSnapshot: "Сохранять кэш метаданных боковой панели",
+    sidebarKeepMetadataSnapshotDescription: "Сохранённый список объектов не обновляется автоматически со временем. Если другой клиент изменил структуру, можно вручную обновить дерево объектов.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

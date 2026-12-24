@@ -13572,6 +13572,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    sidebarKeepMetadataSnapshot: "เก็บแคชข้อมูลเมตาของแถบด้านข้างไว้",
+    sidebarKeepMetadataSnapshotDescription: "รายการอ็อบเจ็กต์ที่บันทึกไว้จะไม่รีเฟรชอัตโนมัติตามเวลา หลังไคลเอนต์อื่นแก้ไขโครงสร้าง คุณสามารถรีเฟรชแผนผังอ็อบเจ็กต์ด้วยตนเองได้",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

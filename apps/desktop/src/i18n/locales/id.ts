@@ -10828,6 +10828,8 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    sidebarKeepMetadataSnapshot: "Pertahankan cache metadata sidebar",
+    sidebarKeepMetadataSnapshotDescription: "Daftar objek yang disimpan tidak akan diperbarui otomatis seiring waktu. Setelah klien lain mengubah struktur, Anda dapat menyegarkan pohon objek secara manual.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

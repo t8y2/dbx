@@ -9997,6 +9997,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    sidebarKeepMetadataSnapshot: "Yan panel metadata keşini saxla",
+    sidebarKeepMetadataSnapshotDescription: "Saxlanılmış obyekt siyahısı zamanla avtomatik yenilənməyəcək. Digər müştərilər strukturu dəyişdikdən sonra obyekt ağacını əl ilə yeniləyə bilərsiniz.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

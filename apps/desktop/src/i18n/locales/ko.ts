@@ -11715,6 +11715,8 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    sidebarKeepMetadataSnapshot: "사이드바 메타데이터 캐시 유지",
+    sidebarKeepMetadataSnapshotDescription: "저장된 객체 목록은 시간이 지나도 자동으로 새로 고쳐지지 않습니다. 다른 클라이언트에서 구조를 변경한 후 객체 트리를 수동으로 새로 고칠 수 있습니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

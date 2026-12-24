@@ -12376,6 +12376,8 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    sidebarKeepMetadataSnapshot: "Conserver le cache des métadonnées de la barre latérale",
+    sidebarKeepMetadataSnapshotDescription: "La liste des objets enregistrés ne s'actualise pas automatiquement avec le temps. Après que d'autres clients ont modifié la structure, vous pouvez actualiser manuellement l'arborescence des objets.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

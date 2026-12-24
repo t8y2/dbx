@@ -11611,6 +11611,8 @@ export default withEnglishFallback({
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    sidebarKeepMetadataSnapshot: "Mantieni la cache dei metadati della barra laterale",
+    sidebarKeepMetadataSnapshotDescription: "L'elenco degli oggetti salvato non viene aggiornato automaticamente con il passare del tempo. Dopo che altri client hanno modificato la struttura, puoi aggiornare manualmente l'albero degli oggetti.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

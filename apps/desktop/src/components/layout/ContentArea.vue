@@ -840,6 +840,7 @@ async function copySelectedResultSql(items: ResultSetItem[]) {
   const runId = tab.activeResultRunId;
   const databaseType = activeEffectiveDatabaseType.value;
   const identifierQuote = connectionStore.connectionIdentifierQuote(activeResultConnectionId.value);
+  const compatibilityMode = activeResultConnection.value?.database_info?.compatibilityMode;
   const extractorOptions = JSON.parse(JSON.stringify(settingsStore.editorSettings.dataGridExtractorOptions));
   extractorOptions.sql.includeDatabaseName = settingsStore.editorSettings.generateSqlIncludeDatabaseName;
   const isCurrent = () => props.activeTab === tab && tab.activeResultRunId === runId && tab.resultViewGeneration === generation && items.every((item) => (tab.results ?? [tab.result]).includes(item.result));
@@ -848,7 +849,7 @@ async function copySelectedResultSql(items: ResultSetItem[]) {
     let bytes = 0;
     for (const item of items) {
       const metadata = await queryStore.resolveResultMetadataForBatch(tab.id, item.result);
-      const request = batchResultInsertRequest(item.result, metadata, databaseType, identifierQuote, extractorOptions);
+      const request = batchResultInsertRequest(item.result, metadata, databaseType, identifierQuote, extractorOptions, compatibilityMode);
       if (!request) throw new Error(t("tabs.batchCopyUnsupportedResult", { name: item.label || t("tabs.resultN", { n: item.n }) }));
       if (!request.rows.length) continue;
       const extraction = await api.extractDataGridSelection(request);

@@ -1092,6 +1092,32 @@ fn kingbase_sqlserver_bit_extractors_use_numeric_flags_for_values_and_keys() {
     payload["tableMeta"]["columns"] = json!(null);
     let request = serde_json::from_value(payload.clone()).unwrap();
     assert!(extract_data_grid_selection(request).unwrap().text.contains("VALUES (0, 1, NULL)"));
+    // A projected cell and the unselected row key must use their own result types.
+    payload["selectedColumnIndexes"] = json!([1]);
+    payload["rows"] = json!([["0", "1", null]]);
+    payload["columns"][0]["dataType"] = json!("sys.bit");
+    let extract = |id: &str, request: &Value| {
+        let mut request = request.clone();
+        request["extractor"] = json!(id);
+        extract_data_grid_selection(serde_json::from_value(request).unwrap()).unwrap().text
+    };
+    let clause = extract("where-clause", &payload);
+    let cells = extract("sql-select", &payload);
+    payload["selectionKind"] = json!("rows");
+    let row = extract("sql-select", &payload);
+    assert_eq!(clause, r#""b" = 1"#);
+    assert_eq!(cells, r#"SELECT * FROM "flags" WHERE "b" = 1;"#);
+    assert_eq!(row, r#"SELECT * FROM "flags" WHERE "a" = 0;"#);
+    payload["tableMeta"] = json!(null);
+    payload["selectionKind"] = json!("cells");
+    assert_eq!(extract("where-clause", &payload), r#""b" = 1"#);
+    payload["selectionKind"] = json!("rows");
+    payload["tableMeta"] = json!({"tableName": "flags", "primaryKeys": ["a"]});
+    payload["tableMeta"]["columns"] = json!([{"name":"a", "data_type":"varchar"}]);
+    assert!(extract("sql-select", &payload).contains(r#""a" = '0'"#));
+    payload["tableMeta"]["columns"] = json!(null);
+    payload["compatibilityMode"] = json!("pg");
+    assert!(extract("sql-select", &payload).contains(r#""a" = '0'"#));
     payload["compatibilityMod"] = json!("sqlserver");
     assert!(serde_json::from_value::<DataGridExtractRequest>(payload).is_err());
 }

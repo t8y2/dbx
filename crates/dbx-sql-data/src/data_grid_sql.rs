@@ -165,6 +165,15 @@ pub(crate) struct GridLiteralContext<'a> {
     pub(crate) compatibility_mode: Option<&'a str>,
 }
 
+impl GridLiteralContext<'_> {
+    pub(crate) fn is_kingbase_flag(self, database_type: Option<DatabaseType>, data_type: &str) -> bool {
+        let ty = data_type.trim();
+        database_type == Some(DatabaseType::Kingbase)
+            && self.compatibility_mode.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("sqlserver"))
+            && (ty.eq_ignore_ascii_case("bit") || ty.eq_ignore_ascii_case("sys.bit"))
+    }
+}
+
 impl DataGridSaveStatementOptions {
     fn literal_context(&self) -> GridLiteralContext<'_> {
         GridLiteralContext {
@@ -2907,15 +2916,21 @@ fn copy_column_info(
     if let Some(info) = unique_column_info_match(database_type, column_info, column) {
         return Some(info.clone());
     }
-    fallback_type.map(|data_type| DataGridColumnInfo {
-        name: column.to_string(),
-        data_type: data_type.to_string(),
-        is_nullable: true,
-        is_primary_key: false,
-        column_default: None,
-        extra: None,
-        collation: None,
-    })
+    fallback_type.map(|data_type| DataGridColumnInfo::from_result_type(column, data_type))
+}
+
+impl DataGridColumnInfo {
+    pub(crate) fn from_result_type(column: &str, data_type: &str) -> Self {
+        Self {
+            name: column.to_string(),
+            data_type: data_type.to_string(),
+            is_nullable: true,
+            is_primary_key: false,
+            column_default: None,
+            extra: None,
+            collation: None,
+        }
+    }
 }
 
 fn data_grid_save_execution_schema(
@@ -3129,12 +3144,7 @@ pub(crate) fn format_grid_sql_literal_with_context(
     // Kingbase's SQL Server flag type is sys.bit (format_type returns just
     // `bit`). A bit-string literal instead has type pg_catalog.bit, which
     // cannot be assigned to or compared with that flag.
-    let kingbase_flag = database_type == Some(DatabaseType::Kingbase)
-        && context.compatibility_mode.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("sqlserver"))
-        && column_info.is_some_and(|column| {
-            let ty = column.data_type.trim();
-            ty.eq_ignore_ascii_case("bit") || ty.eq_ignore_ascii_case("sys.bit")
-        });
+    let kingbase_flag = column_info.is_some_and(|column| context.is_kingbase_flag(database_type, &column.data_type));
     if is_kingbase_bit_literal_column(database_type, column_info) {
         if let Some(bits) = kingbase_bit_digits(value) {
             return match bits {

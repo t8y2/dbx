@@ -18,6 +18,7 @@ use crate::sql_dialect::uses_single_row_insert_statements;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::Write;
 
@@ -25,6 +26,23 @@ use std::io::Write;
 mod identifiers;
 
 impl ExtractContext<'_> {
+    // Row SELECT may use a key outside the selection. Look at the actual
+    // predicate column, not its position in the selected columns.
+    fn predicate_info<'a>(
+        &self,
+        info: Option<&'a DataGridColumnInfo>,
+        column: &super::DataGridExtractColumn,
+    ) -> Option<Cow<'a, DataGridColumnInfo>> {
+        if let Some(info) = info {
+            return Some(Cow::Borrowed(info));
+        }
+        let ty = column.data_type.as_deref()?;
+        self.literal_context().is_kingbase_flag(self.request.database_type, ty).then(|| {
+            let name = column.source_name.as_deref().unwrap_or(&column.display_name);
+            Cow::Owned(DataGridColumnInfo::from_result_type(name, ty))
+        })
+    }
+
     fn literal_context(&self) -> GridLiteralContext<'_> {
         GridLiteralContext {
             identifier_quote: self.request.identifier_quote.as_deref(),
@@ -771,6 +789,12 @@ pub(super) fn write_where_clause(
             "WHERE-clause extraction is not supported for this database type.",
         ));
     }
+    let predicate_info: Vec<_> = context
+        .selected_columns
+        .iter()
+        .zip(&context.selected_column_info)
+        .map(|(column, info)| context.predicate_info(*info, column))
+        .collect();
     for (row_index, row) in context.request.rows.iter().enumerate() {
         if row_index > 0 {
             write_bytes(output, b" OR ")?;
@@ -791,7 +815,7 @@ pub(super) fn write_where_clause(
                 context.request.database_type,
                 source_name,
                 value,
-                context.selected_column_info[column_index],
+                predicate_info[column_index].as_deref(),
                 true,
                 context.literal_context(),
             );
@@ -904,7 +928,7 @@ pub(super) fn write_sql_select(
             context.request.database_type,
             source_name,
             value,
-            column_info,
+            context.predicate_info(column_info, column).as_deref(),
             true,
             context.literal_context(),
         ));

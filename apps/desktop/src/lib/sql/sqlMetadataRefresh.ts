@@ -99,6 +99,27 @@ function isTemporaryObjectDdl(statement: string): boolean {
   return EXPLICIT_TEMP_OBJECT_DDL_RE.test(statement) || SQLSERVER_TEMP_TABLE_DDL_RE.test(statement);
 }
 
+const TABLE_DDL_NAME_RE =
+  /\b(?:CREATE|ALTER|DROP|RENAME)\s+(?:OR\s+REPLACE\s+)?(?:(?:GLOBAL|LOCAL)\s+)?(?:TEMP(?:ORARY)?\s+)?TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?((?:"[^"]+"|`[^`]+`|\[[^\]]+\]|##?[A-Za-z_][\w$#]*|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|##?[A-Za-z_][\w$#]*|[A-Za-z_][\w$]*))*)/i;
+
+export function sqlTableDdlInvalidationNames(sql: string): string[] {
+  const names: string[] = [];
+  const seen = new Set<string>();
+  for (const statement of splitSqlMetadataStatements(sql)) {
+    if (!OBJECT_DDL_RE.test(statement) && !isTemporaryObjectDdl(statement) && !/\b(?:CREATE|ALTER|DROP|RENAME)\s+TABLE\b/i.test(statement)) continue;
+    const match = statement.match(TABLE_DDL_NAME_RE);
+    const qualified = match?.[1];
+    if (!qualified) continue;
+    const table = unquoteIdentifier(qualified.split(".").pop()?.trim() ?? "");
+    if (!table) continue;
+    const key = table.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(table);
+  }
+  return names;
+}
+
 export function sqlMetadataRefreshTarget(sql: string, activeSchema?: string): SqlMetadataRefreshTarget {
   const statements = splitSqlMetadataStatements(sql);
   if (statements.some((stmt) => DATABASE_DDL_RE.test(stmt))) return { scope: "connection" };

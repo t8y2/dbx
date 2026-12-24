@@ -211,8 +211,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     listCompletionColumnsForEditor,
     listCompletionTablesWithLatencyBudget,
     allowsOnDemandQualifiedTableCompletion,
-    completionPrefixCacheKey,
-    cachePrefixColumns,
+    cacheLoadedCompletionColumns,
+    cacheLoadedPrefixColumns,
   } = completionMetadata;
   const { clearBatchColumnSelectionSession, prepareBatchColumnSelectionSession, batchColumnSelectionAllSelected, isBatchColumnSelectionAction, toggleAllBatchColumnSelection, applyBatchColumnSelection, batchColumnSelectionMarkerForItem, cacheBatchColumnSelectionOption } = options.batchSelection;
   const COMPLETION_DEBOUNCE_DELAY_MS = options.debounceDelayMs;
@@ -1711,13 +1711,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!onDemandOnlyColumns && completionContext.insertTable) {
       const insertTable = insertCompletionTable(completionContext);
       const target = insertCompletionMetadataTarget(insertTable, scope);
-      const insertCacheKey = completionCacheKey(insertTable, scope);
       const hadCachedColumns = !!getCachedColumnsForTable(insertTable, scope);
       const refreshEpoch = completionEpoch;
       void refreshCompletionColumnsForEditor(connectionId, target.database, insertTable.name, target.schema, target.catalog, insertTable)
         .then((columns) => {
           if (refreshEpoch !== completionEpoch || !columns.length) return;
-          completionMetadata.cachedColumnsByTable.set(insertCacheKey, columns);
+          cacheLoadedCompletionColumns(insertTable, scope, columns);
           if (!hadCachedColumns) {
             void refreshActiveSqlCompletion(fullDoc, position, completionContext);
           }
@@ -1735,7 +1734,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         void refreshCompletionColumnsForEditor(connectionId, target.database, qualifiedCacheTable.name, target.schema, target.catalog, qualifiedCacheTable)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
-              completionMetadata.cachedColumnsByTable.set(qualifiedColumnCacheKey, columns);
+              cacheLoadedCompletionColumns(qualifiedCacheTable, scope, columns);
               void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
@@ -1766,8 +1765,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         void refreshCompletionColumnsForEditor(connectionId, target.database, resolvedRef.name, target.schema, target.catalog, resolvedRef)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
-              completionMetadata.cachedColumnsByTable.set(cacheKey, columns);
-              if (rawCacheKey !== cacheKey) completionMetadata.cachedColumnsByTable.set(rawCacheKey, columns);
+              cacheLoadedCompletionColumns(resolvedRef, scope, columns);
+              if (rawCacheKey !== cacheKey) cacheLoadedCompletionColumns(refTable, scope, columns);
               void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
@@ -2138,7 +2137,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           if (refTable.columns && refTable.columns.length > 0) return;
           const cacheKey = completionCacheKey(refTable, scope);
           const prefixCompletion = hasQualifiedColumnPrefix ? completionContext.prefix : undefined;
-          const prefixCacheKey = prefixCompletion ? completionPrefixCacheKey(refTable, scope, prefixCompletion) : undefined;
           if (prefixCompletion ? lookupCachedPrefixColumns(refTable, scope, prefixCompletion) : getCachedColumnsForTable(refTable, scope)) return;
           try {
             const target = completionMetadataTarget(refTable, scope);
@@ -2146,8 +2144,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             const columns = await listCompletionColumnsForEditor(props.connectionId!, target.database, refTable.name, target.schema, target.catalog, refTable, prefixCompletion);
             if (epoch !== completionEpoch) return;
             if (columns.length === 0) return;
-            if (prefixCacheKey) cachePrefixColumns(prefixCacheKey, columns);
-            else completionMetadata.cachedColumnsByTable.set(cacheKey, columns);
+            if (prefixCompletion) cacheLoadedPrefixColumns(refTable, scope, prefixCompletion, columns);
+            else cacheLoadedCompletionColumns(refTable, scope, columns);
           } catch (e) {
             console.error(`[DBX] Failed to load columns for ${cacheKey}:`, e);
           }

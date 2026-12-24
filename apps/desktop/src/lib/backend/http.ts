@@ -1510,8 +1510,8 @@ export function prepareOracleTypeEvolution(input: OracleTypeEvolutionRequest): P
   return post("/api/schema/oracle-type-evolution", input);
 }
 
-export async function getColumns(connectionId: string, database: string, schema: string, table: string, catalog?: string, clientSessionId?: string, currentSchema?: string, exactIdentity?: boolean): Promise<ColumnInfo[]> {
-  return get(`/api/schema/columns?${qs({ connection_id: connectionId, database, schema, table, catalog, client_session_id: clientSessionId, current_schema: currentSchema, exact_identity: exactIdentity || undefined })}`);
+export async function getColumns(connectionId: string, database: string, schema: string, table: string, catalog?: string, clientSessionId?: string, currentSchema?: string, exactIdentity?: boolean, sessionObjects?: boolean): Promise<ColumnInfo[]> {
+  return get(`/api/schema/columns?${qs({ connection_id: connectionId, database, schema, table, catalog, client_session_id: clientSessionId, current_schema: currentSchema, exact_identity: exactIdentity || undefined, session_objects: sessionObjects || undefined })}`);
 }
 
 export async function getTableMetadataBatch(request: import("./tauri").TableMetadataBatchRequest): Promise<import("./tauri").TableMetadataBatchEntry[]> {

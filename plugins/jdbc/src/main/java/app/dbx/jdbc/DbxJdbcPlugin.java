@@ -5157,6 +5157,9 @@ public final class DbxJdbcPlugin {
         try (Statement statement = conn.createStatement(); ResultSet rs = statement.executeQuery("SHOW FULL COLUMNS FROM " + target)) {
             int fieldIndex = resultSetColumnIndex(rs, "Field");
             int typeIndex = resultSetColumnIndex(rs, "Type");
+            int nullIndex = resultSetColumnIndex(rs, "Null");
+            int keyIndex = resultSetColumnIndex(rs, "Key");
+            int defaultIndex = resultSetColumnIndex(rs, "Default");
             int extraIndex = resultSetColumnIndex(rs, "Extra");
             int commentIndex = resultSetColumnIndex(rs, "Comment");
             if (fieldIndex <= 0) {
@@ -5168,6 +5171,22 @@ public final class DbxJdbcPlugin {
                     ObjectNode item = columnNode(result, name);
                     if (typeIndex > 0) {
                         putNullablePreferValue(item, "data_type", rs.getString(typeIndex));
+                    }
+                    // Catalog metadata hides MySQL temporary tables, so this fallback
+                    // may create the column node. Rust ColumnInfo requires these fields.
+                    if (!item.hasNonNull("data_type")) {
+                        item.put("data_type", "");
+                    }
+                    if (!item.has("is_nullable")) {
+                        String nullable = nullIndex > 0 ? rs.getString(nullIndex) : null;
+                        item.put("is_nullable", nullable == null || !"NO".equalsIgnoreCase(nullable));
+                    }
+                    if (defaultIndex > 0 && !item.has("column_default")) {
+                        putNullable(item, "column_default", emptyToNull(rs.getString(defaultIndex)));
+                    }
+                    if (!item.has("is_primary_key")) {
+                        String key = keyIndex > 0 ? rs.getString(keyIndex) : null;
+                        item.put("is_primary_key", "PRI".equalsIgnoreCase(key));
                     }
                     if (extraIndex > 0) {
                         putNullablePreferValue(item, "extra", rs.getString(extraIndex));

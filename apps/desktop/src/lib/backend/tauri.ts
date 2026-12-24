@@ -2240,7 +2240,7 @@ export function verifyOracleTypeData(input: OracleTypeDataRequest): Promise<Orac
 export function prepareOracleTypeEvolution(input: OracleTypeEvolutionRequest): Promise<OracleTypeEvolutionManifest> {
   return invoke("prepare_oracle_type_evolution", { input });
 }
-export async function getColumns(connectionId: string, database: string, schema: string, table: string, catalog?: string, clientSessionId?: string, currentSchema?: string, exactIdentity?: boolean): Promise<ColumnInfo[]> {
+export async function getColumns(connectionId: string, database: string, schema: string, table: string, catalog?: string, clientSessionId?: string, currentSchema?: string, exactIdentity?: boolean, sessionObjects?: boolean): Promise<ColumnInfo[]> {
   return invoke("get_columns", {
     connectionId,
     database,
@@ -2250,6 +2250,7 @@ export async function getColumns(connectionId: string, database: string, schema:
     clientSessionId,
     currentSchema,
     ...(exactIdentity ? { exactIdentity: true } : {}),
+    ...(sessionObjects ? { sessionObjects: true } : {}),
   });
 }
 

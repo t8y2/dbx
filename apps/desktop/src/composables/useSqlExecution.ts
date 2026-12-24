@@ -16,7 +16,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { agentProtocolQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { supportsConnectionLevelSqlExecution } from "@/lib/connection/connectionLevelDatabaseBootstrap";
 import { classifySqlActivityKind } from "@/lib/history/historyActivityKind";
-import { sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
+import { sqlMetadataRefreshTarget, sqlTableDdlInvalidationNames } from "@/lib/sql/sqlMetadataRefresh";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { defaultViewForResult, statementRunsWithoutResultGrid } from "@/lib/query/queryResultDefaultView";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
@@ -828,6 +828,11 @@ export function useSqlExecution(deps: {
       affected_rows: success ? currentTab.result?.affected_rows : undefined,
     });
     if (success) {
+      if (currentTab.database) {
+        for (const tableName of sqlTableDdlInvalidationNames(sql)) {
+          connectionStore.invalidateCompletionTableCache(currentTab.connectionId, currentTab.database, tableName, currentTab.schema);
+        }
+      }
       const refreshTarget = sqlMetadataRefreshTarget(sql, currentTab.schema);
       if (refreshTarget.scope === "connection") {
         connectionStore.invalidateMetadataCache(currentTab.connectionId);
@@ -1130,6 +1135,11 @@ export function useSqlExecution(deps: {
           affected_rows: success ? latest.result?.affected_rows : undefined,
         });
         if (success) {
+          if (executionTab.database) {
+            for (const tableName of sqlTableDdlInvalidationNames(sql)) {
+              connectionStore.invalidateCompletionTableCache(executionTab.connectionId, executionTab.database, tableName, executionTab.schema);
+            }
+          }
           const refreshTarget = sqlMetadataRefreshTarget(sql, executionTab.schema);
           if (refreshTarget.scope === "connection") {
             connectionStore.invalidateMetadataCache(executionTab.connectionId);

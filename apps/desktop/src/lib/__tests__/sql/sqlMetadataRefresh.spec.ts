@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createIndexTable, sqlMetadataRefreshTarget } from "@/lib/sql/sqlMetadataRefresh";
+import { createIndexTable, sqlMetadataRefreshTarget, sqlTableDdlInvalidationNames } from "@/lib/sql/sqlMetadataRefresh";
 
 describe("sqlMetadataRefreshTarget", () => {
   it.each([
@@ -36,6 +36,14 @@ describe("sqlMetadataRefreshTarget", () => {
   it("extracts schema from CREATE INDEX variants", () => {
     expect(sqlMetadataRefreshTarget("CREATE NONCLUSTERED INDEX ix_orders ON [sales].[orders] ([created_at])", "dbo")).toEqual({ scope: "database", schema: "sales" });
     expect(sqlMetadataRefreshTarget("CREATE FULLTEXT INDEX `ft_body` ON `blog`.`posts` (`body`)", "default")).toEqual({ scope: "database", schema: "blog" });
+  });
+});
+
+describe("sqlTableDdlInvalidationNames", () => {
+  it("extracts temporary table names for completion cache invalidation", () => {
+    expect(sqlTableDdlInvalidationNames("CREATE TEMPORARY TABLE tmp_live (id int);")).toEqual(["tmp_live"]);
+    expect(sqlTableDdlInvalidationNames("DROP TABLE #stage; ALTER TABLE ##global_stage ADD note int;")).toEqual(["#stage", "##global_stage"]);
+    expect(sqlTableDdlInvalidationNames("CREATE TEMP TABLE tmp_pg (id int); DROP TABLE tmp_pg;")).toEqual(["tmp_pg"]);
   });
 });
 

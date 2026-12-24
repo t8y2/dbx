@@ -10279,6 +10279,32 @@ pub async fn get_columns_core_for_session_in_context(
     .await
 }
 
+/// Load columns for a session-local object from the existing query-tab workload pool.
+/// Ordinary completion metadata stays on the non-session metadata pool.
+pub async fn get_session_object_columns_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    client_session_id: Option<&str>,
+) -> Result<Vec<db::ColumnInfo>, String> {
+    let Some(session_id) = client_session_id.map(str::trim).filter(|session_id| !session_id.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let Some((pool_key, pool)) =
+        state.existing_workload_pool_for_session(connection_id, Some(database), Some(session_id)).await
+    else {
+        return Ok(Vec::new());
+    };
+
+    if let PoolKind::Sqlite(sqlite_pool) = pool {
+        return db::sqlite::get_columns_including_temp(&sqlite_pool, schema, table).await.map(deduplicate_column_infos);
+    }
+
+    get_columns_core_for_existing_pool(state, connection_id, database, schema, table, &pool_key).await
+}
+
 async fn get_columns_core_for_session_inner(
     state: &AppState,
     connection_id: &str,

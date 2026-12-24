@@ -1382,6 +1382,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn get_columns_including_temp_reads_temp_tables_after_main_miss() {
+        let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
+        execute_query(&pool, "CREATE TEMP TABLE tmp_session (id INTEGER, amount INTEGER)").await.expect("create temp");
+
+        let main_columns = get_columns(&pool, "main", "tmp_session").await.expect("main lookup");
+        assert!(main_columns.is_empty());
+
+        let columns = get_columns_including_temp(&pool, "main", "tmp_session").await.expect("temp lookup");
+        assert_eq!(columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), vec!["id", "amount"]);
+    }
+
+    #[tokio::test]
     async fn get_columns_marks_ef_core_style_autoincrement_primary_key() {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(
@@ -1778,6 +1790,22 @@ pub async fn get_columns(pool: &SqliteHandle, schema: &str, table: &str) -> Resu
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Session temp tables live in `temp`, while ordinary metadata reads default to `main`.
+pub async fn get_columns_including_temp(
+    pool: &SqliteHandle,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
+    let columns = get_columns(pool, schema, table).await?;
+    if !columns.is_empty() || schema.eq_ignore_ascii_case("temp") {
+        return Ok(columns);
+    }
+    match get_columns(pool, "temp", table).await {
+        Ok(temp_columns) => Ok(temp_columns),
+        Err(_) => Ok(columns),
+    }
 }
 
 pub async fn completion_assistant_search(

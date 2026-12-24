@@ -29,6 +29,7 @@ pub struct SchemaQuery {
     pub apply_visible_filter: Option<bool>,
     pub client_session_id: Option<String>,
     pub current_schema: Option<String>,
+    pub session_objects: Option<bool>,
     pub include_postgres_access: Option<bool>,
     pub portable: Option<bool>,
     pub execution_id: Option<String>,
@@ -652,6 +653,19 @@ pub async fn list_columns(
     let database = q.database.as_deref().unwrap_or("");
     let schema = q.schema.as_deref().unwrap_or("");
     let table = q.table.as_deref().unwrap_or("");
+    if q.session_objects.unwrap_or(false) {
+        let result = dbx_core::schema::get_session_object_columns_core(
+            &state.app,
+            &q.connection_id,
+            database,
+            schema,
+            table,
+            q.client_session_id.as_deref(),
+        )
+        .await
+        .map_err(AppError::from)?;
+        return Ok(Json(serde_json::to_value(result).map_err(|error| AppError::from(error.to_string()))?));
+    }
     // Exact reads revalidate the current process contract and never reuse a
     // persisted ordinary/synonym-resolved snapshot as an editing baseline.
     if q.exact_identity.unwrap_or(false) {

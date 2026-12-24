@@ -2198,6 +2198,7 @@ const { sqlErrorDecorationRange, sqlSemanticDecorationRanges, reconfigureDiagnos
       usesOracleSessionCompletionColumns,
       findExactSemanticDiagnosticTable,
       completionCacheKey,
+      getCachedColumnsForTable: completionMetadata.getCachedColumnsForTable,
       ensureColumnsForTable,
       isMissingTableMetadataError,
     },

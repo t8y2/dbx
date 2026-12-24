@@ -372,6 +372,35 @@ it("follows a started job until it ends", async () => {
   expect(polls()).toBe(before);
 });
 
+it("shows the finished steps of the current run while the history is open", async () => {
+  const { host, openTab, tick } = await followed([{ running: true }]);
+  await openTab("历史记录");
+  const past = detail("A").runs[0]!;
+  const step = (id: number, name: string) => ({ ...past.steps[0]!, instance_id: id, step_id: id - 9, step_name: name, status: "succeeded" as const });
+  const current = (...steps: ReturnType<typeof step>[]) => ({ instance_id: steps[steps.length - 1]!.instance_id, status: "in_progress" as const, started_at: "2026-12-23 10:00:00", duration_seconds: null, message: null, steps });
+  const answer = (runs: SqlServerAgentJobDetail["runs"], running = true) =>
+    vi.mocked(api.getSqlServerAgentJob).mockImplementation(async (_connection, id, rows) => detail(id, { job: job(id, { running, last_run_at: running ? "2026-12-21 23:00:00" : "2026-12-23 10:00:00" }), runs, history_row_limit: rows }));
+  const shown = () => [...host.querySelectorAll("[data-agent-run]")].map((element) => element.textContent!);
+
+  answer([current(step(10, "extract")), past]);
+  await tick();
+  expect(shown()).toHaveLength(2);
+  expect(shown()[0]).toContain("正在运行");
+  host.querySelector<HTMLElement>("[data-agent-run] button")!.click();
+  await nextTick();
+  expect(shown()[0]).toContain("extract");
+
+  // It stays open although its id changes, also when it ends.
+  answer([current(step(10, "extract"), step(11, "transform")), past]);
+  await tick();
+  expect(shown()[0]).toContain("transform");
+  answer([{ ...current(step(10, "extract"), step(11, "transform")), instance_id: 12, status: "succeeded" }, past], false);
+  await tick();
+  expect(shown()).toHaveLength(2);
+  expect(shown()[0]).toContain("transform");
+  expect(shown()[0]).toContain("成功");
+});
+
 it("notices a run that was over before the first look", async () => {
   const { tick, polls } = await followed([{ last_run_at: "2026-12-23 10:00:00" }]);
   await tick();

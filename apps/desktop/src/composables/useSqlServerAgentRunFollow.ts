@@ -1,6 +1,6 @@
 import { onScopeDispose } from "vue";
 import * as api from "@/lib/backend/api";
-import type { SqlServerAgentJob } from "@/lib/sqlserver/sqlServerAgentJobs";
+import type { SqlServerAgentJobDetail } from "@/lib/sqlserver/sqlServerAgentJobs";
 
 /** The Agent starts a job on its own, so for a moment the job is neither running nor finished. */
 const START_GRACE_MS = 20_000;
@@ -21,7 +21,14 @@ function pollDelay(elapsed: number): number {
 }
 
 /** Reads the state of running jobs until they end or the page is closed. */
-export function useSqlServerAgentRunFollow(options: { connectionId: () => string; onJob: (job: SqlServerAgentJob) => void; onFinished: () => void; onError: (error: unknown) => void }) {
+export function useSqlServerAgentRunFollow(options: {
+  connectionId: () => string;
+  /** How much of the history to read with the state; 1 when nobody looks at it. */
+  historyRows: (jobId: string) => number;
+  onDetail: (detail: SqlServerAgentJobDetail) => void;
+  onFinished: () => void;
+  onError: (error: unknown) => void;
+}) {
   const followed = new Map<string, Followed>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let polling = false;
@@ -45,12 +52,13 @@ export function useSqlServerAgentRunFollow(options: { connectionId: () => string
     let finished = false;
     for (const [jobId, item] of followed) {
       try {
-        const { job } = await api.getSqlServerAgentJob(options.connectionId(), jobId, 1);
+        const detail = await api.getSqlServerAgentJob(options.connectionId(), jobId, options.historyRows(jobId));
+        const { job } = detail;
         if (disposed) return;
         // Started again while this request was running.
         if (followed.get(jobId) !== item) continue;
         item.failures = 0;
-        options.onJob(job);
+        options.onDetail(detail);
         if (job.running) item.running = true;
         else if (item.running || job.last_run_at !== item.lastRunAt || Date.now() - item.since > START_GRACE_MS) {
           followed.delete(jobId);

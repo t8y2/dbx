@@ -114,9 +114,13 @@ const readOnlyReason = computed(() => {
 });
 const { follow } = useSqlServerAgentRunFollow({
   connectionId: () => props.connection.id,
-  onJob: (job) => {
+  historyRows: (jobId) => (detailTab.value === "history" && detail.value?.job.job_id === jobId ? detail.value.history_row_limit : 1),
+  onDetail: (next) => {
+    const { job } = next;
     jobs.value = jobs.value.map((item) => (item.job_id === job.job_id ? job : item));
-    if (detail.value?.job.job_id === job.job_id) detail.value = { ...detail.value, job };
+    const shown = detail.value;
+    // Finished steps appear while the run goes on, but only a history as long as the shown one may replace it.
+    if (shown?.job.job_id === job.job_id) showDetail(next.history_row_limit === shown.history_row_limit ? next : { ...shown, job });
     connectionStore.updateSqlServerAgentJob(props.connection.id, job);
   },
   onFinished: () => void connectionStore.refreshSqlServerAgentJobs(props.connection.id),
@@ -137,6 +141,14 @@ function jobStatus(job: SqlServerAgentJob): SqlServerAgentRunStatus | null {
   return job.running ? "in_progress" : job.last_run_status;
 }
 
+function showDetail(next: SqlServerAgentJobDetail) {
+  const [before] = detail.value?.runs ?? [];
+  const [newest] = next.runs;
+  // Until a run has ended it is identified by its newest step, so its id changes with every step.
+  if (before?.status === "in_progress" && newest && expandedRuns.value.has(before.instance_id)) expandedRuns.value = new Set([...expandedRuns.value, newest.instance_id]);
+  detail.value = next;
+}
+
 async function loadDetail(historyRows = SQLSERVER_AGENT_HISTORY_ROWS) {
   const jobId = selectedJobId.value;
   const request = ++detailRequest;
@@ -155,7 +167,7 @@ async function loadDetail(historyRows = SQLSERVER_AGENT_HISTORY_ROWS) {
     if (request !== detailRequest) return;
     // Open the newest run the first time, so its steps are visible without a click.
     if (!detail.value && result.runs[0]) expandedRuns.value = new Set([result.runs[0].instance_id]);
-    detail.value = result;
+    showDetail(result);
     const started = takeSqlServerAgentJobStarted(props.connection.id, jobId);
     if (started || result.job.running) follow(jobId, started);
   } catch (error) {

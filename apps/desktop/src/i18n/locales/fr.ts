@@ -12373,6 +12373,8 @@ export default withEnglishFallback({
     searchFontStack: "Rechercher ou saisir des polices, séparées par des virgules",
     queryResultsOnRight: "Afficher les résultats de requête à droite",
     queryResultsOnRightDescription: "Afficher les résultats de requête à droite de l'éditeur SQL. Lorsque cette option est désactivée, les afficher sous l'éditeur.",
+    colorizeConnectionSidebar: "Colorer l’arrière-plan de la barre latérale selon la couleur de la connexion",
+    colorizeConnectionSidebarDescription: "Afficher la couleur de la configuration de connexion dans la barre latérale. Les couleurs des onglets et des groupes personnalisés sont configurables indépendamment.",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

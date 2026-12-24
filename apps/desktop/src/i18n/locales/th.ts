@@ -13569,6 +13569,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    colorizeConnectionSidebar: "แยกสีพื้นหลังแถบด้านข้างตามสีการเชื่อมต่อ",
+    colorizeConnectionSidebarDescription: "แสดงสีของการกำหนดค่าการเชื่อมต่อในแถบด้านข้าง สีแท็บและสีกลุ่มที่กำหนดเองจะตั้งค่าแยกกัน",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

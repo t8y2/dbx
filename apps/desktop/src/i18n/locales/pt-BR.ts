@@ -12009,6 +12009,8 @@ export default withEnglishFallback({
     searchFontStack: "Pesquise ou insira fontes, separadas por vírgulas",
     queryResultsOnRight: "Exibir resultados da consulta à direita",
     queryResultsOnRightDescription: "Exibir os resultados da consulta à direita do editor SQL. Quando desativado, exibir abaixo do editor.",
+    colorizeConnectionSidebar: "Colorir o fundo da barra lateral pela cor da conexão",
+    colorizeConnectionSidebarDescription: "Exibir a cor da configuração de conexão na barra lateral. As cores das abas e dos grupos personalizados são configuradas separadamente.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

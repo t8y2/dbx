@@ -10888,6 +10888,8 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    colorizeConnectionSidebar: "Koloruj tło paska bocznego według koloru połączenia",
+    colorizeConnectionSidebarDescription: "Wyświetlaj w pasku bocznym kolor konfiguracji połączenia. Kolory kart i niestandardowych grup są ustawiane osobno.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

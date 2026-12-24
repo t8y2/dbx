@@ -9994,6 +9994,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    colorizeConnectionSidebar: "Yan panelin fonunu bağlantı rənginə görə fərqləndir",
+    colorizeConnectionSidebarDescription: "Yan paneldə bağlantı konfiqurasiyasının rəngini göstər. Tab rəngi və xüsusi qrup rəngi ayrıca təyin olunur.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

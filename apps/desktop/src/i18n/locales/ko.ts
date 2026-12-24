@@ -11712,6 +11712,8 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    colorizeConnectionSidebar: "연결 색상별로 사이드바 배경 구분",
+    colorizeConnectionSidebarDescription: "사이드바에 연결 구성의 색상을 표시합니다. 탭 색상과 사용자 지정 그룹 색상은 별도로 설정됩니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

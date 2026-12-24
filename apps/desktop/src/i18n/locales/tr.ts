@@ -9888,6 +9888,8 @@ export default withEnglishFallback({
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
+    colorizeConnectionSidebar: "Kenar çubuğu arka planını bağlantı rengine göre renklendir",
+    colorizeConnectionSidebarDescription: "Bağlantı yapılandırmasının rengini kenar çubuğunda göster. Sekme rengi ve özel grup rengi ayrı olarak ayarlanır.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

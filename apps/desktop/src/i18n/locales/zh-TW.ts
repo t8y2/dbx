@@ -10704,6 +10704,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "非空（NOT NULL）欄",
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
+    colorizeConnectionSidebar: "依連線顏色區分側邊欄背景",
+    colorizeConnectionSidebarDescription: "在側邊欄顯示連線設定的顏色。分頁顏色和自訂群組顏色為獨立設定。",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

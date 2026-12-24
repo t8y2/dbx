@@ -12031,6 +12031,8 @@ export default withEnglishFallback({
     searchFontStack: "フォントを検索または入力、カンマ区切り",
     queryResultsOnRight: "クエリ結果を右側に表示",
     queryResultsOnRightDescription: "クエリ結果を SQL エディタの右側に表示します。オフにするとエディタの下に表示されます。",
+    colorizeConnectionSidebar: "接続カラーでサイドバーの背景を色分けする",
+    colorizeConnectionSidebarDescription: "サイドバーに接続設定の色を表示します。タブの色とカスタムグループの色は個別に設定されます。",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

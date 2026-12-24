@@ -11608,6 +11608,8 @@ export default withEnglishFallback({
     searchFontStack: "Cerca o inserisci font, separati da virgola",
     queryResultsOnRight: "Mostra i risultati delle query a destra",
     queryResultsOnRightDescription: "Mostra i risultati delle query a destra dell'editor SQL. Se disattivato, vengono visualizzati sotto l'editor.",
+    colorizeConnectionSidebar: "Colora lo sfondo della barra laterale in base al colore della connessione",
+    colorizeConnectionSidebarDescription: "Mostra nella barra laterale il colore della configurazione della connessione. I colori delle schede e dei gruppi personalizzati vengono impostati separatamente.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

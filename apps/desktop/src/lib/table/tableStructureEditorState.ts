@@ -639,7 +639,11 @@ const DATA_TYPE_OPTION_ALIASES: Partial<Record<DatabaseType, string>> = {
 
 export function getDataTypeOptions(dbType: DatabaseType | undefined, dynamicOptions: readonly string[] = [], productVersion?: string): string[] {
   const key = dbType ? (DATA_TYPE_OPTION_ALIASES[dbType] ?? dbType) : "";
-  const fallback = DATA_TYPE_OPTIONS[key] ?? [];
+  const baseTypes = DATA_TYPE_OPTIONS[key] ?? [];
+  // VERSION() reports TiDB's release after the MySQL compatibility version.
+  const tidbVersion = dbType === "mysql" ? /(?:^|-)tidb-v(\d+)\.(\d+)\b/i.exec(productVersion?.trim() ?? "") : null;
+  const supportsTiDbVector = tidbVersion && (Number(tidbVersion[1]) > 8 || (tidbVersion[1] === "8" && Number(tidbVersion[2]) >= 4));
+  const fallback = supportsTiDbVector ? [...baseTypes, "vector"] : baseTypes;
   // MySQL-protocol/JDBC metadata may advertise MySQL types for StarRocks.
   // Keep its editor choices native instead of reintroducing UNSIGNED/TIMESTAMP.
   if (dbType === "starrocks") return getStarRocksCapabilities(productVersion).dataTypes;

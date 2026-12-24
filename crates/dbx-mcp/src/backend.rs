@@ -11,6 +11,7 @@ use dbx_core::{
     agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
     connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
+    document_ops::CollectionInfo,
     history::HistoryEntry,
     mcp_policy::{connection_group_paths, McpConnectionGroupPath},
     models::connection::{ConnectionConfig, DatabaseType},
@@ -567,6 +568,12 @@ pub trait DbxBackend: Send + Sync {
         let _ = (path, body);
         Err(DBX_NOT_RUNNING_MESSAGE.to_string())
     }
+    /// Best-effort hint that schema-changing SQL executed, so a running
+    /// desktop UI can drop its in-memory object metadata/DDL caches and
+    /// refresh the visible tree. Headless and Web backends ignore it.
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        let _ = (connection_id, database, sql);
+    }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
         Err("SQL_BLOCKED: Desktop approval is unavailable for this MCP backend.".to_string())
@@ -854,6 +861,27 @@ impl WebBackend {
             let details = response.text().await.unwrap_or_default();
             return Err(format!("API request {path} failed: {status} {details}"));
         }
+    }
+
+    async fn list_mongo_collections(&self, connection_id: &str, database: &str) -> Result<Vec<CollectionInfo>, String> {
+        let values: Vec<Value> = self
+            .request(
+                reqwest::Method::POST,
+                "/api/mongo/list-collections",
+                Some(json!({ "connectionId": connection_id, "database": database })),
+            )
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid collection list response: {error}"))?;
+        Ok(values
+            .iter()
+            .filter_map(|value| {
+                let name = value.as_str().or_else(|| value.get("name").and_then(Value::as_str))?;
+                let kind = value.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
+                Some(CollectionInfo { name: name.to_owned(), kind, ..CollectionInfo::default() })
+            })
+            .collect())
     }
 
     async fn ensure_connected(&self, connection: &ConnectionConfig) -> Result<(), String> {
@@ -2018,6 +2046,24 @@ impl DbxBackend for LocalBackend {
             Err(response.text().await.unwrap_or_else(|_| "DBX bridge request failed.".to_string()))
         }
     }
+
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        // Persisted object caches were already invalidated by the core query
+        // path; the desktop renderer still holds in-memory copies. Never delay
+        // or fail the MCP result when no desktop bridge is listening.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.bridge_request(
+                "/metadata-changed",
+                json!({
+                    "connection_id": connection_id,
+                    "database": database,
+                    "sql": sql,
+                }),
+            ),
+        )
+        .await;
+    }
 }
 
 #[async_trait]
@@ -2458,31 +2504,16 @@ impl DbxBackend for WebBackend {
     ) -> Result<Vec<TableInfo>, String> {
         self.ensure_connected(connection).await?;
         if connection.db_type == DatabaseType::MongoDb {
-            let values: Vec<Value> = self
-                .request(
-                    reqwest::Method::POST,
-                    "/api/mongo/list-collections",
-                    Some(json!({ "connectionId": connection.id, "database": database })),
-                )
-                .await?
-                .json()
-                .await
-                .map_err(|error| format!("Invalid collection list response: {error}"))?;
-            return Ok(values
+            let collections = self.list_mongo_collections(&connection.id, database).await?;
+            return Ok(collections
                 .into_iter()
-                .filter_map(|value| {
-                    let name = value
-                        .as_str()
-                        .map(ToOwned::to_owned)
-                        .or_else(|| value.get("name").and_then(Value::as_str).map(ToOwned::to_owned))?;
-                    Some(TableInfo {
-                        name,
-                        table_type: "COLLECTION".to_string(),
-                        valid: None,
-                        comment: None,
-                        parent_schema: None,
-                        parent_name: None,
-                    })
+                .map(|collection| TableInfo {
+                    name: collection.name,
+                    table_type: "COLLECTION".to_string(),
+                    valid: None,
+                    comment: None,
+                    parent_schema: None,
+                    parent_name: None,
                 })
                 .collect());
         }
@@ -2715,6 +2746,10 @@ impl DbxBackend for WebBackend {
                     .await
                     .map_err(|error| format!("Invalid MongoDB listDatabases response: {error}"))?;
                 dbx_core::mongo_ops::mongo_show_databases_query_result(result.documents, 100)
+            }
+            MongoCommand::ShowCollections => {
+                let collections = self.list_mongo_collections(connection_id, database).await?;
+                Ok(dbx_core::mongo_ops::mongo_show_collections_query_result(collections, 100))
             }
             MongoCommand::RunCommand { .. } => {
                 Err("MongoDB runCommand is not available through the DBX MCP backend".to_string())

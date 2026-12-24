@@ -9,14 +9,11 @@ if [[ -n $tag && $tag != "v$version" ]]; then
   exit 1
 fi
 
-# Beta and stable assets can coexist after promotion. Keep their checksums distinct.
-sums="dist/dbx-kylin_${version}_SHA256SUMS.txt"
 assets=("dist/dbx-kylin_${version}_amd64.deb" "dist/dbx-kylin_${version}_arm64.deb")
 for asset in "${assets[@]}"; do test -s "$asset"; done
 
 if [[ $version == *-beta.* ]]; then
-  cat dist/SHA256SUMS-amd64.txt dist/SHA256SUMS-aarch64.txt > "$sums"
-  gh release upload "${tag:?missing beta tag}" "${assets[@]}" "$sums" --repo "$repo" --clobber
+  gh release upload "${tag:?missing beta tag}" "${assets[@]}" --repo "$repo" --clobber
   exit 0
 fi
 
@@ -36,7 +33,6 @@ fi
 names=$(gh release view kylin-stable --repo "$repo" --json assets --jq '.assets[].name')
 pending=()
 feeds=()
-: > "$sums"
 for arch in amd64 arm64; do
   file="latest-$arch.json"
   if grep -Fxq "$file" <<<"$names"; then
@@ -47,29 +43,24 @@ for arch in amd64 arm64; do
       exit 0
     fi
     if [[ $version == "$old" ]]; then
-      # A partially published release needs the original checksums.
-      digest=$(jq -er '.manifest | fromjson | .sha256' "previous/$file")
-      printf '%s  dbx-kylin_%s_%s.deb\n' "$digest" "$version" "$arch" >> "$sums"
       continue
     fi
   fi
   asset="dist/dbx-kylin_${version}_${arch}.deb"
   pending+=("$asset")
   feeds+=("feed/$file")
-  (cd dist && sha256sum "${asset##*/}") >> "$sums"
 done
 if [[ ${#pending[@]} == 0 ]]; then
   echo "Kylin $version is already published"
   exit 0
 fi
-pending+=("$sums")
 if [[ -n $tag ]]; then
   gh release upload "$tag" "${pending[@]}" --repo "$repo" --clobber
 fi
 if ! gh release view "$mirror" --repo "$repo" >/dev/null 2>&1; then
   gh release create "$mirror" --repo "$repo" --target "$sha" --latest=false \
     --title "DBX 麒麟/UOS 兼容包 $mirror" \
-    --notes "GTK3 + WebKitGTK 4.0 兼容构建（glibc 2.28 基线），包含 amd64 / arm64 DEB 和 SHA256 校验文件。"
+    --notes "GTK3 + WebKitGTK 4.0 兼容构建（glibc 2.28 基线），包含 amd64 / arm64 DEB。"
 fi
 gh release upload "$mirror" "${pending[@]}" --repo "$repo" --clobber
 gh release upload kylin-stable "${feeds[@]}" --repo "$repo" --clobber

@@ -140,10 +140,10 @@ import {
 } from "@/lib/database/jdbcDialect";
 import { frontendDeadlineForConnection, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
-import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
+import { createResultCounts } from "./query/resultCounts";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
 import { prepareBatchQueryPagination, type BatchQueryPaginationPlan } from "@/lib/query/batchQueryPagination";
-import { clearLegacySortBaseline, appendLocalSortOrder } from "@/lib/query/results/resultOrder";
+import { appendLocalSortOrder, captureLocalResultSort, clearLegacySortBaseline, sortResultRows } from "@/lib/query/results/resultOrder";
 import { mysqlTablePageBaseSql } from "@/lib/table/tableDataPageProbe";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
 import { appendIndexedResultCells, appendLargeValueCells, canUseTableDataLargeValuePreview, supportsTableDataLargeValuePreview, tableDataLargeValuePreviewOptions, TABLE_DATA_RESULT_MAX_BYTES } from "@/lib/dataGrid/dataGridLargeValues";
@@ -216,6 +216,7 @@ import type { MultiDbExecutionTarget } from "@/types/sqlExecution";
 
 const QUERY_SURFACE_ACTIVATION_EVENT = "dbx:activate-query-surface";
 export const QUERY_TAB_REVEAL_EVENT = "dbx:reveal-query-tab";
+export const QUERY_TAB_GROUP_SELECT_EVENT = "dbx:select-query-tab-group";
 
 const ORACLE_LIKE_METADATA_TYPES = new Set<string>(["oracle", "dameng", "oceanbase-oracle"]);
 const ORACLE_DEFERRED_LOB_TYPES = new Set<string>(["CLOB", "NCLOB", "BLOB", "BFILE", "XMLTYPE", "SYS.XMLTYPE"]);
@@ -1704,7 +1705,6 @@ export const useQueryStore = defineStore("query", () => {
   const savedSqlEditorPositionTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingTabSessionResets = new Map<string, Promise<void>>();
   const pendingResultRunRestores = new Map<string, string>();
-  const pendingQueryTotalCounts = new Map<string, { key: string; promise: Promise<void> }>();
   const multiDbExecutionWorkers = new Map<string, QueryTab>();
   const multiDbExecutionWorkerScopes = new Map<string, Set<string>>();
   let detachedHandoffRevision = 0;
@@ -2052,11 +2052,12 @@ export const useQueryStore = defineStore("query", () => {
 
   async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false) {
     if (!tab?.connectionId) return;
+    const { connectionId, database } = tab;
     damengSessionSchemas.delete(toRaw(tab));
     const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
     const clientSessionIds = [...new Set([tabClientSessionId(tab), ...BACKGROUND_CLIENT_SESSION_SUFFIXES.map((suffix) => tabClientSessionId(tab, suffix)), tab.explainClientSessionId].filter((sessionId): sessionId is string => !!sessionId))];
     for (const clientSessionId of clientSessionIds) {
-      await closeClientSessionId(tab.connectionId, tab.database, clientSessionId, catalog, { tabId: tab.id }, throwOnError);
+      await closeClientSessionId(connectionId, database, clientSessionId, catalog, { tabId: tab.id }, throwOnError);
     }
   }
 
@@ -2090,6 +2091,7 @@ export const useQueryStore = defineStore("query", () => {
     clearResultPayload,
     clearResultRunSnapshots,
     restorePendingResultRun,
+    selection: resultSelection,
     setActiveResultRun,
     toggleResultRunPinned,
     renameResultRun,
@@ -2118,6 +2120,7 @@ export const useQueryStore = defineStore("query", () => {
     multiDbExecutionWorkers,
     closeResultSession,
     pendingResultRunRestores,
+    transferResultCount: (from, to, generation) => transferResultCount(from, to, generation),
     isVisible: (id) => id === activeTabId.value || groups.value.some((group) => group.activeTabId === id),
   });
 
@@ -5632,7 +5635,7 @@ export const useQueryStore = defineStore("query", () => {
 
       clearInvalidDataTabSortState(tab, tableMeta.columns);
       const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : tableMeta.primaryKeys;
-      const sortOrder = tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
+      const sortOrder = tab.resultSortMode !== "local" && tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
       const orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;
       const limit = tab.resultPageLimit ?? tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize);
       const offset = tab.resultPageOffset ?? 0;
@@ -5673,6 +5676,7 @@ export const useQueryStore = defineStore("query", () => {
         pagination: { limit, offset },
         preserveResultDuringExecution: true,
         publicationOrigin: "refresh" as const,
+        reapplyLocalSort: !orderBy?.trim() ? captureLocalResultSort(tab) : undefined,
       };
       let refreshExecuteError: unknown = undefined;
       let refreshExecutePublished: boolean | undefined;
@@ -7707,188 +7711,15 @@ export const useQueryStore = defineStore("query", () => {
     })();
   }
 
-  function setQueryTotalRowCountIfCurrent(tabId: string, executionId: string, result: QueryResult, totalRowCount: number | undefined) {
-    const current = tabs.value.find((t) => t.id === tabId);
-    if (!current || (current.mode !== "query" && current.mode !== "data")) return;
-    if (current.executionId !== executionId && current.result !== result) return;
-    current.resultTotalRowCount = totalRowCount;
-    current.resultTotalRowCountLoading = false;
-    if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-  }
-
-  type TotalRowCountSqlTarget = { sql: string; schema?: string };
-
-  function countQueryTotalRowsInBackground(options: {
-    tabId: string;
-    connectionId: string;
-    database: string;
-    schema?: string;
-    catalog?: string;
-    countSql?: string;
-    countSqlTarget?: () => Promise<TotalRowCountSqlTarget | undefined>;
-    result: QueryResult;
-    pageLimit?: number;
-    pageOffset?: number;
-    useAgentResultSession?: boolean;
-    executionId: string;
-    traceId: string;
-    elapsed: () => string;
-    timeoutSecs: number;
-    txnSessionId?: string;
-    preserveTotalRowCountDuringExecution?: boolean;
-  }) {
-    const resultRowCount = options.result.rows.length;
-    if (resultRowCount <= 0) {
-      setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-      return;
-    }
-    const exactIncompletePageTotal = exactTotalFromIncompletePage(options.result, options.pageLimit, options.pageOffset, options.useAgentResultSession);
-    if (typeof exactIncompletePageTotal === "number") {
-      setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, exactIncompletePageTotal);
-      return;
-    }
-
-    // A full page was returned, so more rows may exist and determining the true
-    // total requires a potentially expensive COUNT(*) over the user's query.
-    // Only run it automatically when the user opted in; otherwise leave the
-    // total unknown and let them trigger it on demand from the result grid
-    // (matches DBeaver's default of not counting large result sets).
-    if (!useSettingsStore().editorSettings.autoCalculateTotalRows) {
-      setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-      return;
-    }
-
-    const countExecutionId = `${options.executionId}:count`;
-    const countKey = options.countSql ? [options.connectionId, options.database, options.schema ?? "", options.catalog ?? "", options.countSql].join("\u0000") : undefined;
-    const pendingCount = pendingQueryTotalCounts.get(options.tabId);
-    if (countKey && options.preserveTotalRowCountDuringExecution && pendingCount?.key === countKey) return;
-    // The promise's own branches compare themselves with the pending entry for this
-    // tab, so they need a reference that exists before the async body can run.
-    const countHandle: { promise?: Promise<void> } = {};
-    const countPromise = (async () => {
-      let isolatedClientSessionId: string | undefined;
-      let countTargetSql: string | undefined;
-      try {
-        const countTarget = options.countSql ? { sql: options.countSql, schema: options.schema } : await options.countSqlTarget?.();
-        countTargetSql = countTarget?.sql;
-        if (!countTarget?.sql) {
-          setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-          return;
-        }
-        queryExecutionLog("info", "count:start", { traceId: options.traceId, elapsed: options.elapsed() });
-        let countResult: QueryResult | undefined;
-        if (options.txnSessionId) {
-          const txnResults = await api.executeInManualTransaction(options.txnSessionId, countTarget.sql, options.database, countTarget.schema, 1);
-          countResult = txnResults.find((result) => result.columns.length > 0) ?? txnResults[txnResults.length - 1];
-        } else {
-          const connection = useConnectionStore().getConfig(options.connectionId);
-          const databaseType = effectiveDatabaseTypeForConnection(connection);
-          const usesQuerySession = sqlServerCountUsesLocalTempTable(databaseType, countTarget.sql);
-          const clientSessionId = usesQuerySession ? tabClientSessionId({ id: options.tabId }) : tabClientSessionId({ id: options.tabId }, "count");
-          if (!usesQuerySession) isolatedClientSessionId = clientSessionId;
-          countResult = await api.executeQuery(options.connectionId, options.database, countTarget.sql, countTarget.schema, countExecutionId, {
-            clientSessionId,
-            catalog: options.catalog,
-            timeoutSecs: options.timeoutSecs,
-          });
-        }
-        const total = Number(countResult?.rows?.[0]?.[0] ?? 0);
-        if (!Number.isFinite(total) || total < 0) {
-          const current = tabs.value.find((tab) => tab.id === options.tabId);
-          const pendingEntry = countKey ? pendingQueryTotalCounts.get(options.tabId) : undefined;
-          if (countKey && pendingEntry?.promise !== countHandle.promise) return;
-          if (pendingEntry?.promise === countHandle.promise && countTargetSql && current?.resultCountSql === countTargetSql) {
-            current.resultTotalRowCount = undefined;
-            current.resultTotalRowCountLoading = false;
-          } else {
-            setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-          }
-          return;
-        }
-        // COUNT describes all matching rows; the configured result limit only
-        // constrains how many of them pagination may load and retain.
-        const current = tabs.value.find((tab) => tab.id === options.tabId);
-        const pendingEntry = countKey ? pendingQueryTotalCounts.get(options.tabId) : undefined;
-        if (countKey && pendingEntry?.promise !== countHandle.promise) return;
-        // Match on the counted statement, not just the tab: a page whose countSql
-        // changed must not publish the previous statement's total.
-        if (pendingEntry?.promise === countHandle.promise && !!countTarget.sql && current?.resultCountSql === countTarget.sql) {
-          current.resultTotalRowCount = total;
-          current.resultTotalRowCountLoading = false;
-          if (activeResultRunOwnsDisplayedResult(current)) syncActiveResultRunFromDisplayed(current);
-        } else {
-          setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, total);
-        }
-        queryExecutionLog("info", "count:done", {
-          traceId: options.traceId,
-          total,
-          elapsed: options.elapsed(),
-        });
-      } catch (error) {
-        const current = tabs.value.find((tab) => tab.id === options.tabId);
-        const pendingEntry = countKey ? pendingQueryTotalCounts.get(options.tabId) : undefined;
-        if (countKey && pendingEntry?.promise !== countHandle.promise) return;
-        if (pendingEntry?.promise === countHandle.promise && countTargetSql && current?.resultCountSql === countTargetSql) {
-          current.resultTotalRowCount = undefined;
-          current.resultTotalRowCountLoading = false;
-        } else {
-          setQueryTotalRowCountIfCurrent(options.tabId, options.executionId, options.result, undefined);
-        }
-        queryExecutionLog("warn", "count:error", {
-          traceId: options.traceId,
-          elapsed: options.elapsed(),
-          error,
-        });
-      } finally {
-        if (isolatedClientSessionId) {
-          void closeClientSessionId(options.connectionId, options.database, isolatedClientSessionId, options.catalog, { tabId: options.tabId });
-        }
-      }
-    })();
-    countHandle.promise = countPromise;
-    if (countKey) {
-      pendingQueryTotalCounts.set(options.tabId, { key: countKey, promise: countPromise });
-      const clearPendingCount = () => {
-        if (pendingQueryTotalCounts.get(options.tabId)?.promise === countHandle.promise) pendingQueryTotalCounts.delete(options.tabId);
-      };
-      void countPromise.then(clearPendingCount, clearPendingCount);
-    }
-  }
-
-  async function countTabResultRows(id: string): Promise<number | undefined> {
-    const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab?.resultCountSql) return undefined;
-
-    const target = queryResultExecutionLocation(tab);
-    const connection = useConnectionStore().getConfig(target.connectionId);
-    const databaseType = effectiveDatabaseTypeForConnection(connection);
-    let countResult: QueryResult | undefined;
-    let isolatedClientSessionId: string | undefined;
-
-    try {
-      if (tab.autoCommit === false && tab.txnSessionId) {
-        const txnResults = await api.executeInManualTransaction(tab.txnSessionId, tab.resultCountSql, target.database, target.schema, 1);
-        countResult = txnResults.find((result) => result.columns.length > 0) ?? txnResults[txnResults.length - 1];
-      } else {
-        const usesQuerySession = sqlServerCountUsesLocalTempTable(databaseType, tab.resultCountSql);
-        const clientSessionId = usesQuerySession ? tabClientSessionId(tab) : tabClientSessionId(tab, "count");
-        if (!usesQuerySession) isolatedClientSessionId = clientSessionId;
-        countResult = await api.executeQuery(target.connectionId, target.database, tab.resultCountSql, target.schema, undefined, {
-          clientSessionId,
-          catalog: target.catalog,
-          maxRows: 1,
-          timeoutSecs: queryTimeoutSecsForConnection(connection, useSettingsStore().editorSettings.globalQueryTimeoutSecs),
-        });
-      }
-
-      const total = Number(countResult?.rows?.[0]?.[0]);
-      return Number.isFinite(total) && total >= 0 ? total : undefined;
-    } finally {
-      if (isolatedClientSessionId) {
-        void closeClientSessionId(target.connectionId, target.database, isolatedClientSessionId, target.catalog, { tabId: tab.id });
-      }
-    }
-  }
+  const { countTabResultRows, countQueryTotalRowsInBackground, transferResultCount } = createResultCounts({
+    findExecutionTab,
+    targetEpoch: manualTransactionTargetEpoch,
+    queryResultExecutionLocation,
+    syncActiveResultRunFromDisplayed,
+    tabClientSessionId,
+    closeClientSessionId,
+    queryExecutionLog,
+  });
 
   async function executeTabSql(
     id: string,
@@ -7910,6 +7741,8 @@ export const useQueryStore = defineStore("query", () => {
       appendResult?: { maxRows: number };
       /** Logical-result publication origin for the view-snapshot cache. */
       publicationOrigin?: ResultPublicationOrigin;
+      /** Keep the requested page sort across publication and locator fallback. */
+      reapplyLocalSort?: ReturnType<typeof captureLocalResultSort>;
       mongoSafety?: MongoAggregateSafetyOptions;
       preserveResultDuringExecution?: boolean;
       preserveTotalRowCountDuringExecution?: boolean;
@@ -7982,15 +7815,20 @@ export const useQueryStore = defineStore("query", () => {
       const preparationId = uuid();
       const preparation = beginExecution(tab, preparationId);
       pendingResultRunPreparations.set(tab, preparationId);
-      const isCurrent = () => !!preparation.current() && pendingResultRunPreparations.get(tab) === preparationId;
+      const action = resultSelection.begin(tab, () => {
+        if (!preparation.current() || pendingResultRunPreparations.get(tab) !== preparationId) return false;
+        // A result pinned or closed during the read is no longer a reusable
+        // target. A real cache miss on an open slot may still create a new run.
+        return !reuseResultRun || !!tab.resultRuns?.some((run) => run.id === resultRunToRestore && !run.pinned);
+      });
       let prepared = false;
       try {
-        const restored = await setActiveResultRun(id, resultRunToRestore, { isCurrent });
-        if (!isCurrent()) return false;
+        const restored = await action.select(resultRunToRestore);
+        if (!action.current()) return false;
         if (reuseResultRun) captureResultRun = !restored;
         prepared = true;
       } catch (error) {
-        if (!isCurrent()) return false;
+        if (!action.current()) return false;
         throw error;
       } finally {
         if (pendingResultRunPreparations.get(tab) === preparationId) {
@@ -8013,9 +7851,55 @@ export const useQueryStore = defineStore("query", () => {
     // QueryLoadingState display the live elapsed execution timer (issue #12749).
     const preserveQueryResultDuringExecution = tab.mode === "query" && !!tab.result && !isQueryExecutionErrorResult(tab.result) && !captureResultRun;
     const preserveResultDuringExecution = batchResume !== undefined || (options?.preserveResultDuringExecution === true && (!tab.result || !isQueryExecutionErrorResult(tab.result))) || captureAutoSavedResultRun || refreshActiveResultRun || preserveQueryResultDuringExecution;
+    function assignFetchedResults(current: QueryTab, results: QueryResult[], activeIndex?: number) {
+      const resultIndex = activeIndex ?? 0;
+      const result = results[resultIndex];
+      let sort = options?.reapplyLocalSort;
+      // A sort changed while the request was in flight takes precedence. Locator
+      // retries can still use the requested sort after the failed result replaces it.
+      if (sort && current.result && !isQueryExecutionErrorResult(current.result)) {
+        sort = captureLocalResultSort(current);
+      }
+      clearLegacySortBaseline(current);
+      if (sort && result && !isQueryExecutionErrorResult(result)) {
+        const columnIndex = result.columns[sort.columnIndex] === sort.column ? sort.columnIndex : result.columns.indexOf(sort.column);
+        if (columnIndex >= 0 && !result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
+          const sorted = sortResultRows(toRaw(result), current, sort.column, columnIndex, sort.direction);
+          const damengSchema = damengResultSchemas.get(toRaw(result));
+          if (damengSchema) damengResultSchemas.set(sorted, damengSchema);
+          results[resultIndex] = markQueryResultRowsRaw(sorted);
+        }
+      }
+      current.results = activeIndex === undefined ? undefined : results;
+      current.activeResultIndex = activeIndex;
+      current.result = results[resultIndex];
+      if (current.resultSortMode === "local" || current.result?.local_sort) applyLocalSortView(current);
+    }
+
+    function assignAppendedResult(current: QueryTab, previous: QueryResult, segment: QueryResult, maxRows: number) {
+      const appended = appendQueryResultSegment(previous, segment, maxRows);
+      const clearLocalSort = current.resultSortMode === "local" && appended.rows.length > previous.rows.length;
+      if (clearLocalSort) {
+        // Existing row positions remain stable, but the added segment is unsorted.
+        appended.local_sort = undefined;
+        clearLegacySortBaseline(current);
+      }
+      const damengSchema = damengResultSchemas.get(toRaw(previous));
+      if (damengSchema) damengResultSchemas.set(toRaw(appended), damengSchema);
+      const activeIndex = current.activeResultIndex;
+      if (current.results && activeIndex !== undefined && activeIndex >= 0 && activeIndex < current.results.length) {
+        const updatedGroup = current.results.slice();
+        updatedGroup[activeIndex] = appended;
+        current.results = updatedGroup;
+      }
+      current.result = appended;
+      if (clearLocalSort) applyLocalSortView(current);
+    }
+
     const updateActiveResultRun = !!tab.activeResultRunId && preserveResultDuringExecution;
     const resumedExecutionTarget = batchResume?.batch.executionTarget;
     const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
+    resultSelection.invalidate(tab);
     const execution = beginExecution(tab, executionId, executionConnectionId, !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null, tab.queryExecutionStartedAt ?? Date.now());
     // The run this execution updates in place, locked before any await. Completion
     // must not write into a different run the user switched to mid-execution.
@@ -8038,7 +7922,9 @@ export const useQueryStore = defineStore("query", () => {
       });
     }
     tab.lastExecutedSql = sql;
-    clearLegacySortBaseline(tab);
+    if (!preserveResultDuringExecution || (!options?.appendResult && !options?.retainDisplayedResult)) {
+      clearLegacySortBaseline(tab);
+    }
     if (captureResultRun && tab.result && !tab.activeResultRunId) {
       captureDisplayedResultRun(tab, previousDisplayedSql);
     }
@@ -8055,9 +7941,9 @@ export const useQueryStore = defineStore("query", () => {
     if (!updateActiveResultRun) {
       tab.activeResultRunId = undefined;
     }
+    const previousCountGeneration = options?.preserveTotalRowCountDuringExecution && tab.resultTotalRowCountLoading ? tab.resultViewGeneration : undefined;
     if (!options?.preserveTotalRowCountDuringExecution) {
       tab.resultTotalRowCount = undefined;
-      pendingQueryTotalCounts.delete(id);
     }
     tab.resultTotalRowCountLoading = false;
     const previousResultSessionClose = closeResultSession(tab, options?.pagination?.sessionId);
@@ -8070,6 +7956,7 @@ export const useQueryStore = defineStore("query", () => {
       tabId: id,
       mode: tab.mode,
       sourceTraceId: options?.sourceTraceId,
+      reapplyLocalSort: !!options?.reapplyLocalSort,
       sqlLength: sql.length,
     });
     let queryBaseSql = options?.resultBaseSql ?? sql;
@@ -8231,7 +8118,7 @@ export const useQueryStore = defineStore("query", () => {
             (rows) => {
               const current = execution.current();
               if (!current) return;
-              current.result = markQueryResultRowsRaw(
+              const result = markQueryResultRowsRaw(
                 annotateQueryResultSource(
                   {
                     columns: ["MONITOR"],
@@ -8243,8 +8130,7 @@ export const useQueryStore = defineStore("query", () => {
                   "MONITOR",
                 ),
               );
-              current.results = undefined;
-              current.activeResultIndex = undefined;
+              assignFetchedResults(current, [result]);
               current.queryEditabilityReason = undefined;
               current.queryWriteTargets = undefined;
               current.tableMeta = undefined;
@@ -8306,13 +8192,9 @@ export const useQueryStore = defineStore("query", () => {
           if (allResults.length > 1) {
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
-            current.results = allResults;
-            current.activeResultIndex = resultIndex;
-            current.result = allResults[resultIndex];
+            assignFetchedResults(current, allResults, resultIndex);
           } else {
-            current.results = undefined;
-            current.activeResultIndex = undefined;
-            current.result = allResults[0];
+            assignFetchedResults(current, allResults);
           }
           // Redis command batches always replace the visible result.
           publishResultGeneration(current, options?.publicationOrigin ?? "execute");
@@ -8497,6 +8379,26 @@ export const useQueryStore = defineStore("query", () => {
                   databaseCount: queryResult.affected_rows,
                   elapsed: elapsed(),
                 });
+                break;
+              }
+              case "showCollections": {
+                const entries = await commandTiming.run(api.mongoListCollections, executionConnectionId, currentDatabase);
+                const collections = entries.filter(({ kind }) => kind !== "bucket");
+                const rows = collections.slice(0, agentProtocolQueryResultMaxRows(mongoResultMaxRows)).map(({ name }) => [name]);
+                const truncated = rows.length < collections.length;
+                allResults.push(
+                  markQueryResultRowsRaw(
+                    annotateMongoResult({
+                      columns: ["name"],
+                      rows,
+                      affected_rows: collections.length,
+                      execution_time_ms: Math.max(0, Math.round(performance.now() - commandStartedAt)),
+                      truncated,
+                      has_more: truncated,
+                    }),
+                  ),
+                );
+                mongoEditTarget = undefined;
                 break;
               }
               case "countDocuments": {
@@ -8766,28 +8668,19 @@ export const useQueryStore = defineStore("query", () => {
             if (findPageState!.pageOffset !== current.result!.rows.length) {
               throw new Error("Ignoring a stale MongoDB result segment whose offset no longer matches the loaded rows");
             }
-            const appendedResult = appendQueryResultSegment(current.result!, allResults[0]!, options!.appendResult!.maxRows);
-            if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
-              current.results = activeGroupResults.slice();
-              current.results[activeGroupIndex] = appendedResult;
-            }
-            current.result = appendedResult;
+            assignAppendedResult(current, current.result!, allResults[0]!, options!.appendResult!.maxRows);
           } else if (shouldReplaceActiveResultInGroup) {
-            current.results = activeGroupResults.slice();
-            current.results[activeGroupIndex] = allResults[0];
-            current.result = allResults[0];
+            const updatedGroup = activeGroupResults.slice();
+            updatedGroup[activeGroupIndex] = allResults[0];
+            assignFetchedResults(current, updatedGroup, activeGroupIndex);
           } else if (allResults.length > 1) {
             // Open grouped output on the first non-error result when possible so
             // mixed success/error batches land on the most useful table first.
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
-            current.results = allResults;
-            current.activeResultIndex = resultIndex;
-            current.result = allResults[resultIndex];
+            assignFetchedResults(current, allResults, resultIndex);
           } else {
-            current.results = undefined;
-            current.activeResultIndex = undefined;
-            current.result = allResults[0];
+            assignFetchedResults(current, allResults);
           }
           if (!captureResultRun && previousDisplayedResults.some(Boolean)) {
             releaseReplacedResultLargeValues(current, ...previousDisplayedResults);
@@ -9596,38 +9489,25 @@ export const useQueryStore = defineStore("query", () => {
           const mergedResults = mergeBatchQueryResults(batchResume.previousResults, results);
           const preferredResult = results.find((result) => isQueryExecutionErrorResult(result)) ?? results[results.length - 1] ?? mergedResults[mergedResults.length - 1];
           const resultIndex = preferredResult ? mergedResults.indexOf(preferredResult) : 0;
-          current.results = mergedResults.length > 1 ? mergedResults : undefined;
-          current.activeResultIndex = mergedResults.length > 1 ? Math.max(0, resultIndex) : undefined;
-          current.result = mergedResults[Math.max(0, resultIndex)];
+          assignFetchedResults(current, mergedResults, mergedResults.length > 1 ? Math.max(0, resultIndex) : undefined);
         } else if (shouldAppendResult) {
           if (results.length !== 1) throw new Error("Expected one result while loading the next segment");
           if (options.pagination?.offset !== current.result!.rows.length) {
             throw new Error("Ignoring a stale result segment whose offset no longer matches the loaded rows");
           }
-          const appendedResult = appendQueryResultSegment(current.result!, results[0]!, options.appendResult!.maxRows);
-          const damengSchema = damengResultSchemas.get(toRaw(current.result!));
-          if (damengSchema) damengResultSchemas.set(toRaw(appendedResult), damengSchema);
-          if (Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length) {
-            current.results = activeGroupResults.slice();
-            current.results[activeGroupIndex] = appendedResult;
-          }
-          current.result = appendedResult;
+          assignAppendedResult(current, current.result!, results[0]!, options.appendResult!.maxRows);
         } else if (shouldReplaceActiveResultInGroup) {
           results[0]!.statement_index = current.result?.statement_index ?? results[0]!.statement_index;
-          current.results = activeGroupResults.slice();
-          current.results[activeGroupIndex] = results[0];
-          current.result = results[0];
+          const updatedGroup = activeGroupResults.slice();
+          updatedGroup[activeGroupIndex] = results[0];
+          assignFetchedResults(current, updatedGroup, activeGroupIndex);
         } else if (results.length > 1) {
           const errorResultIndex = results.findIndex((result) => isQueryExecutionErrorResult(result));
           const activeResultIndex = results.findIndex((result) => result.columns.length > 0);
           const resultIndex = errorResultIndex >= 0 ? errorResultIndex : (preservedResultIndex(results, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0));
-          current.results = results;
-          current.activeResultIndex = resultIndex;
-          current.result = results[resultIndex];
+          assignFetchedResults(current, results, resultIndex);
         } else {
-          current.results = undefined;
-          current.activeResultIndex = undefined;
-          current.result = results[0];
+          assignFetchedResults(current, results);
         }
         if (!captureResultRun && previousDisplayedResults.some(Boolean)) {
           releaseReplacedResultLargeValues(current, ...previousDisplayedResults);
@@ -9763,8 +9643,9 @@ export const useQueryStore = defineStore("query", () => {
           syncDisplayedResultRun(current, queryBaseSql, captureResultRun);
         }
         if (!batchPagination && !options?.appendResult && !resultLimitReached && !totalRowCountResolved && (current.mode === "query" || current.mode === "data") && current.result) {
-          countQueryTotalRowsInBackground({
-            tabId: id,
+          void countQueryTotalRowsInBackground({
+            tab: current,
+            worker: multiDbExecutionWorkers.has(id),
             connectionId: executionConnectionId,
             database: executionDatabase,
             schema: executionSchema,
@@ -9776,16 +9657,13 @@ export const useQueryStore = defineStore("query", () => {
                   schema: undefined,
                 })
               : undefined,
-            result: current.result,
-            pageLimit,
-            pageOffset,
-            useAgentResultSession,
+            exactIncompletePageTotal,
             executionId,
             traceId,
             elapsed,
             timeoutSecs: queryTimeoutSecs,
             txnSessionId: current.autoCommit === false ? current.txnSessionId : undefined,
-            preserveTotalRowCountDuringExecution: options?.preserveTotalRowCountDuringExecution,
+            previousCountGeneration,
           });
         }
         traceResultFrame(id, current.resultViewGeneration, traceId, performance.now() - startedAt);
@@ -9872,13 +9750,11 @@ export const useQueryStore = defineStore("query", () => {
         const previousDisplayedResults = [current.result, ...(current.results ?? [])];
         const shouldReplaceActiveResultInGroup = options?.replaceActiveResultInGroup === true && Array.isArray(activeGroupResults) && typeof activeGroupIndex === "number" && activeGroupIndex >= 0 && activeGroupIndex < activeGroupResults.length;
         if (shouldReplaceActiveResultInGroup) {
-          current.results = activeGroupResults.slice();
-          current.results[activeGroupIndex] = errorResult;
-          current.result = errorResult;
+          const updatedGroup = activeGroupResults.slice();
+          updatedGroup[activeGroupIndex] = errorResult;
+          assignFetchedResults(current, updatedGroup, activeGroupIndex);
         } else {
-          current.result = errorResult;
-          current.results = undefined;
-          current.activeResultIndex = undefined;
+          assignFetchedResults(current, [errorResult]);
         }
         if (!captureResultRun && !refreshActiveResultRun && previousDisplayedResults.some(Boolean)) {
           // A failed in-place refresh keeps the retained run's previous dataset, so
@@ -10159,6 +10035,7 @@ export const useQueryStore = defineStore("query", () => {
   function setActiveResultIndex(id: string, index: number) {
     const tab = findExecutionTab(id);
     if (!tab?.results || index < 0 || index >= tab.results.length) return;
+    resultSelection.invalidate(tab);
     const previousPage = tab.result?.sqlPage;
     tab.activeResultIndex = index;
     tab.result = tab.results[index];
@@ -10194,18 +10071,6 @@ export const useQueryStore = defineStore("query", () => {
       const connection = useConnectionStore().getConfig(tab.connectionId);
       const executionDatabase = tab.database;
       analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
-    }
-  }
-
-  function notifyConnectionMayBeLost() {
-    const stuck = tabs.value.filter((t) => t.isExecuting);
-    if (stuck.length > 0) {
-      const connStore = useConnectionStore();
-      stuck.forEach((tab) => {
-        const error = new Error(t("editor.connectionMayBeLost"));
-        setErrorResult(tab.id, error);
-        connStore.markConnectionLost(tab.connectionId, error);
-      });
     }
   }
 
@@ -10277,8 +10142,10 @@ export const useQueryStore = defineStore("query", () => {
     if (tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount) return;
     if (tab.resultCacheKey) {
       const { resultCacheKey, resultViewGeneration, result, results } = tab;
-      const snapshot = await readTabResultSnapshot(resultCacheKey);
-      if (!tabs.value.includes(tab) || !tab.resultEvicted || tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.resultCacheKey !== resultCacheKey || tab.resultViewGeneration !== resultViewGeneration || tab.result !== result || tab.results !== results) return;
+      const current = resultSelection.observe(tab);
+      if (!current()) return;
+      const snapshot = await readTabResultSnapshot(resultCacheKey, tab);
+      if (!current() || !tab.resultEvicted || tab.isExecuting || tab.hasPendingDataEditorDraft || tab.pendingDataChangeCount || tab.resultCacheKey !== resultCacheKey || tab.resultViewGeneration !== resultViewGeneration || tab.result !== result || tab.results !== results) return;
       const restored = restoreCachedResultPayload(tab, snapshot);
       if (restored) return;
       tab.resultCacheState = "missing";
@@ -10312,24 +10179,48 @@ export const useQueryStore = defineStore("query", () => {
     return fetchCapturedTabResultForExport(tab, onProgress, probeRowLimit);
   }
 
-  function captureTabResultForExport(id: string) {
+  function captureTabResultForExport(id: string, batchResult?: QueryResult) {
     const source = tabs.value.find((tab) => tab.id === id);
     if (!source?.result) return undefined;
+    const location = queryResultExecutionLocation(source);
+    const connStore = useConnectionStore();
+    if (batchResult) {
+      // Never fall back to the editor or replay an entire script to fill a sheet.
+      if (source.mode !== "query" || !source.results?.includes(batchResult) || !batchResult.sourceStatement?.trim() || exportTxnSessionId(source) || source.autoCommitOpenTransaction || batchResult.manual_transaction_session_id) return undefined;
+      const run = source.resultRuns?.find((entry) => entry.id === source.activeResultRunId);
+      const batch = source.batchSqlExecution;
+      if (batch?.executionTarget && batch.executionId === batchResult.sourceExecutionId) Object.assign(location, batch.executionTarget);
+      else if (run?.connectionId && !activeResultExecutionTarget(id) && run.connectionId !== location.connectionId) return undefined;
+      const databaseType = effectiveDatabaseTypeForConnection(connStore.getConfig(location.connectionId));
+      const damengSchema = damengResultSchemas.get(toRaw(batchResult));
+      if (damengSchema) location.schema = damengSchema.schema;
+      for (const previous of source.results) {
+        if (previous === batchResult) break;
+        if (!previous.execution_error && previous.sourceStatement) location.database = useDatabaseFromStatement(previous.sourceStatement, databaseType) ?? location.database;
+      }
+      const sql = (source.result === batchResult && source.resultSortedSql) || batchResult.sourceStatement;
+      const assessment = classifySqlRisk(databaseType === "mysql" ? stripMysqlClientDisplayCommand(sql) : sql, { dialect: databaseType });
+      if (assessment.risk !== "read" || assessment.statements.length !== 1 || !["select", "with"].includes(assessment.statements[0]?.firstKeyword ?? "")) return undefined;
+    }
     const tab: QueryTab = {
       ...source,
-      result: cloneTabDraft(source.result),
-      tableMeta: source.tableMeta ? cloneTabDraft(source.tableMeta) : undefined,
-      queryAnalysis: source.queryAnalysis ? cloneTabDraft(source.queryAnalysis) : undefined,
+      // A batch reader always starts at offset zero. Keep only its own query
+      // metadata, never the active sheet's rows, sort, count or page state.
+      result: batchResult ? { ...batchResult, rows: [] } : cloneTabDraft(source.result),
+      resultSortedSql: !batchResult || source.result === batchResult ? source.resultSortedSql : undefined,
+      resultPageLimit: batchResult ? batchResult.sqlPage?.limit : source.resultPageLimit,
+      resultTotalRowCount: batchResult ? undefined : source.resultTotalRowCount,
+      tableMeta: !batchResult && source.tableMeta ? cloneTabDraft(source.tableMeta) : undefined,
+      queryAnalysis: !batchResult && source.queryAnalysis ? cloneTabDraft(source.queryAnalysis) : undefined,
     };
-    const location = { ...queryResultExecutionLocation(source) };
     const settings = { ...settingsStore.editorSettings };
-    const connStore = useConnectionStore();
     const config = connStore.getConfig(location.connectionId);
     const fingerprint = config ? connectionConfigFingerprint(config) : undefined;
     const txnSessionId = exportTxnSessionId(source);
     const transactionEpoch = manualTransactionTargetEpoch(source);
     const capture = {
       location,
+      batch: !!batchResult,
       settings,
       clientSessionId: `${tabClientSessionId(tab, "export")}:${uuid()}`,
       assertCurrent() {
@@ -10362,7 +10253,7 @@ export const useQueryStore = defineStore("query", () => {
     tab: QueryTab,
     onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void,
     probeRowLimit = false,
-    capture?: { location: ReturnType<typeof queryResultExecutionLocation>; settings: typeof settingsStore.editorSettings; clientSessionId: string; assertCurrent: () => void; control?: ExportReadControl },
+    capture?: { location: ReturnType<typeof queryResultExecutionLocation>; batch: boolean; settings: typeof settingsStore.editorSettings; clientSessionId: string; assertCurrent: () => void; control?: ExportReadControl },
   ): Promise<QueryResult | undefined> {
     if (!tab.result) return undefined;
     const settings = capture?.settings ?? settingsStore.editorSettings;
@@ -10560,6 +10451,7 @@ export const useQueryStore = defineStore("query", () => {
     // can use another session and see a different table behind a temporary name.
     // Appended segments retain resultPageOffset=0, so inspect their last page.
     const sourceSnapshotComplete =
+      !capture?.batch &&
       sourceResult.has_more === false &&
       sourceResult.page_has_more !== true &&
       !sourceResult.truncated &&
@@ -10635,7 +10527,7 @@ export const useQueryStore = defineStore("query", () => {
     const exportSettings = settings;
     // Database transfers read one extra row to distinguish a complete result at
     // the limit from a partial export, without relying on a cached COUNT.
-    const exportRowLimit = exportSettings.exportRowLimitEnabled ? exportSettings.exportRowLimit + (probeRowLimit ? 1 : 0) : Number.POSITIVE_INFINITY;
+    const exportRowLimit = exportSettings.exportRowLimitEnabled ? exportSettings.exportRowLimit + (probeRowLimit || capture?.batch ? 1 : 0) : Number.POSITIVE_INFINITY;
 
     if (effectiveDbType === "mongodb") {
       let mongoCommand;
@@ -10768,6 +10660,7 @@ export const useQueryStore = defineStore("query", () => {
         sessionId = nextSessionId;
         results.forEach(validateResult);
         check();
+        if (capture?.batch && results.length !== 1) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         if (probeRowLimit && (result.execution_error || result.server_message || result.large_value_cells?.length)) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         if ((probeRowLimit || capture) && columns.length > 0 && (result.columns.length !== columns.length || result.columns.some((column, index) => column !== columns[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
         if ((probeRowLimit || capture) && columnTypes.length > 0 && result.column_types?.length && (columnTypes.length !== result.column_types.length || result.column_types.some((type, index) => type !== columnTypes[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
@@ -10782,7 +10675,7 @@ export const useQueryStore = defineStore("query", () => {
         rows.push(...result.rows);
         executionTimeMs += result.execution_time_ms ?? 0;
         onProgress?.({ rowsExported: rows.length, totalRows });
-        const shouldFetchNextPage = plan.useAgentResultSession ? result.has_more === true : result.rows.length >= plan.pageLimit || (probeRowLimit && result.has_more === true);
+        const shouldFetchNextPage = plan.useAgentResultSession ? result.has_more === true : result.rows.length >= plan.pageLimit || ((probeRowLimit || capture?.batch) && result.has_more === true);
         if (!shouldFetchNextPage || rows.length >= exportRowLimit) break;
         offset += result.rows.length;
       }
@@ -10808,6 +10701,7 @@ export const useQueryStore = defineStore("query", () => {
       }
     }
 
+    if (capture?.batch && exportSettings.exportRowLimitEnabled && rows.length > exportSettings.exportRowLimit) throw new Error(i18n.global.t("grid.exportDatabaseRowLimit", { limit: exportSettings.exportRowLimit }));
     if (capture && incomplete) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
     return resultForTransfer({
       columns: columns.length ? columns : sourceResult.columns,
@@ -10835,10 +10729,9 @@ export const useQueryStore = defineStore("query", () => {
     const fingerprint = originalConfig ? connectionConfigFingerprint(originalConfig) : undefined;
     const settings = { ...useSettingsStore().editorSettings };
     const baseSql = queryResultBaseSql(tab);
-    const resultStatementIndex = sourceResult.statement_index;
+    const resultStatementIndex = sourceResult.statement_index ?? 0;
     const batchSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
     const sourceStatement = sourceResult.sourceStatement;
-    const truncated = sourceResult.truncated;
     const sourceTotalRows = tab.resultTotalRowCount;
     const exportClientSessionPrefix = tabClientSessionId(tab, "export");
     const sourceClientSessionId = tab.resultClientSessionId ?? tabClientSessionId(tab);
@@ -10864,11 +10757,17 @@ export const useQueryStore = defineStore("query", () => {
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);
       const executableSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(sql) : sql;
       const queryBaseSql = effectiveDbType === "mysql" ? stripMysqlClientDisplayCommand(baseSql) : baseSql;
-      // The export runs on its own session, so replay earlier statements of the batch: PostgreSQL
-      // temp tables, MySQL user variables (#13111). The backend keeps only side-effect-free ones.
-      const replaysBatchSetup = effectiveDbType === "postgres" || effectiveDbType === "mysql";
-      const batchStatements = replaysBatchSetup && truncated === true && Number.isInteger(resultStatementIndex) && resultStatementIndex! > 0 ? splitSqlStatementRanges(batchSql, effectiveDbType) : [];
-      const setupSql = batchStatements[resultStatementIndex!]?.sql === sourceStatement ? batchStatements.slice(0, resultStatementIndex).map((statement) => statement.sql) : undefined;
+      // SQL pagination can return a full page without setting driver truncation.
+      // The backend filters the original batch prefix for supported MySQL
+      // variable assignments or PostgreSQL temporary-table setup.
+      const replaysBatchSetup = effectiveDbType === "mysql" || effectiveDbType === "postgres";
+      let setupSql: string[] | undefined;
+      if (replaysBatchSetup && sourceStatement && Number.isInteger(resultStatementIndex) && resultStatementIndex > 0) {
+        const batchStatements = splitSqlStatementRanges(batchSql, effectiveDbType);
+        if (batchStatements[resultStatementIndex]?.sql === sourceStatement) {
+          setupSql = batchStatements.slice(0, resultStatementIndex).map((statement) => statement.sql);
+        }
+      }
       const rowLimit = settings.exportRowLimitEnabled ? settings.exportRowLimit : null;
       const totalRows = typeof sourceTotalRows === "number" ? (rowLimit === null ? sourceTotalRows : Math.min(sourceTotalRows, rowLimit)) : null;
       const clientSessionId = `${exportClientSessionPrefix}:${options.exportId}`;
@@ -11279,6 +11178,5 @@ export const useQueryStore = defineStore("query", () => {
     exportQuerySqlDirect,
     applyQueryMetadataPatch,
     getResourceLifecycleDiagnostics: () => resourceLifecycleDiagnostics(tabs.value),
-    notifyConnectionMayBeLost,
   };
 });

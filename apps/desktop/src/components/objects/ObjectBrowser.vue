@@ -64,10 +64,12 @@ import {
   Play,
   Package,
   PanelRight,
+  Plus,
   RefreshCw,
   RotateCcw,
   Scissors,
   Search,
+  ScanSearch,
   ScrollText,
   ShieldCheck,
   Sparkles,
@@ -91,7 +93,7 @@ import ToolbarOverflowMenu from "@/components/ui/ToolbarOverflowMenu.vue";
 import { useToolbarOverflow } from "@/composables/useToolbarOverflow";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ObjectNameLabel from "@/components/objects/ObjectNameLabel.vue";
-import ObjectQuickLocate from "@/components/objects/ObjectQuickLocate.vue";
+import { useObjectQuickLocate } from "@/composables/useObjectQuickLocate";
 import { createSidebarHighlightMatcher } from "@/lib/sidebar/sidebarSearch";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import ProcedureExecutionDialog from "@/components/objects/ProcedureExecutionDialog.vue";
@@ -182,6 +184,7 @@ import {
 import { confirmOracleTriggerPlan } from "@/lib/database/oracleTriggerActions";
 import OracleTriggerStatus from "@/components/objects/OracleTriggerStatus.vue";
 import ObjectSourceDialog from "@/components/objects/ObjectSourceDialog.vue";
+import SundbSequenceDialog from "@/components/objects/SundbSequenceDialog.vue";
 import PostgresSequenceDialog from "@/components/objects/PostgresSequenceDialog.vue";
 import { assertSourceIdentity, beginSourceSave, captureSourceIdentity, freezeSourceIdentities, renewSourceIdentity, type SourceIdentitySnapshot } from "@/lib/table/objectSourceIdentity";
 import { buildRenameObjectSql, supportsObjectRename } from "@/lib/table/objectRenameSql";
@@ -243,6 +246,7 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { exactOracleTriggerMetadata, oracleTriggerObjectReadOptions, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { tablePageRowAnchorKey } from "@/lib/table/tableTree";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
@@ -362,35 +366,40 @@ const refreshTooltip = computed(() => {
 const firebirdManagerOpen = ref(false);
 const schemas = ref<string[]>([]);
 const selectedSchema = ref<string | undefined>(props.schema);
-const postgresSequenceOpen = ref(false);
-type PostgresSequenceTarget = { connectionId: string; database: string; schema: string; name: string; catalog?: string; browserSchema?: string };
-const postgresSequenceTarget = shallowRef<PostgresSequenceTarget>();
-function postgresSequenceTargetForRow(row: ObjectBrowserRow): PostgresSequenceTarget | undefined {
+const sequenceOpen = ref(false);
+type SequenceTarget = { dbType: "postgres" | "sundb"; connectionId: string; database: string; schema: string; name: string; catalog?: string; browserSchema?: string };
+const sequenceTargetState = shallowRef<SequenceTarget>();
+function sequenceTargetForRow(row: ObjectBrowserRow): SequenceTarget | undefined {
+  if (props.connection.db_type === "sundb" && row.type === "SEQUENCE" && (row.schema || selectedSchema.value)) {
+    return { dbType: "sundb", connectionId: props.connection.id, database: props.database, schema: row.schema || selectedSchema.value!, name: row.name, catalog: props.catalog, browserSchema: selectedSchema.value };
+  }
   const identity = row.postgresSequenceIdentity;
   const schema = identity?.schema ?? selectedSchema.value;
   if (props.connection.db_type !== "postgres" || row.type !== "SEQUENCE" || !identity || !schema) return;
-  return { connectionId: props.connection.id, database: props.database, schema, name: identity.name, catalog: props.catalog, browserSchema: selectedSchema.value };
+  return { dbType: "postgres", connectionId: props.connection.id, database: props.database, schema, name: identity.name, catalog: props.catalog, browserSchema: selectedSchema.value };
 }
-function openPostgresSequence(target: PostgresSequenceTarget | undefined) {
-  if (!target || props.connection.db_type !== "postgres" || target.connectionId !== props.connection.id || target.database !== props.database || target.catalog !== props.catalog || target.browserSchema !== selectedSchema.value) return;
-  postgresSequenceTarget.value = target;
-  postgresSequenceOpen.value = true;
+const sequenceDdl = ref(false);
+function openSequence(target: SequenceTarget | undefined, ddl = false) {
+  if (!target || target.dbType !== props.connection.db_type || target.connectionId !== props.connection.id || target.database !== props.database || target.catalog !== props.catalog || target.browserSchema !== selectedSchema.value) return;
+  sequenceDdl.value = ddl;
+  sequenceTargetState.value = target;
+  sequenceOpen.value = true;
 }
 watch(
   [() => props.connection.id, () => props.connection.db_type, () => props.database, () => props.catalog, selectedSchema],
   () => {
-    postgresSequenceOpen.value = false;
+    sequenceOpen.value = false;
   },
   { flush: "sync" },
 );
-watch(postgresSequenceOpen, (open) => {
-  if (!open) postgresSequenceTarget.value = undefined;
+watch(sequenceOpen, (open) => {
+  if (!open) sequenceTargetState.value = undefined;
 });
 onDeactivated(() => {
-  postgresSequenceOpen.value = false;
+  sequenceOpen.value = false;
 });
-async function refreshPostgresSequence() {
-  const target = postgresSequenceTarget.value;
+async function refreshSequence() {
+  const target = sequenceTargetState.value;
   if (!target) return;
   const scope = { connectionId: target.connectionId, database: target.database, schema: target.schema, tableName: target.name };
   try {
@@ -433,9 +442,8 @@ let objectBrowserUnmounted = false;
 const rows = ref<ObjectBrowserRow[]>([]);
 const rootRef = ref<HTMLElement>();
 const search = ref(props.initialSearchQuery ?? "");
-const quickLocateQuery = ref("");
 const quickLocateHighlight = computed(() => {
-  const query = quickLocateQuery.value.trim();
+  const query = quickLocate.query.value.trim();
   return query ? createSidebarHighlightMatcher(query, { matchMode: "fuzzy" }) : undefined;
 });
 /**
@@ -1783,6 +1791,10 @@ function executeRowAction(row: ObjectBrowserRow, action: ObjectBrowserRowAction)
       emit("openTable", { tableName: row.name, schema: row.schema, tableType: objectBrowserOpenTableType(row), catalog: props.catalog, comment: row.comment });
       break;
     case "open-source":
+      if (row.type === "SEQUENCE" && props.connection.db_type === "sundb" && (row.schema || selectedSchema.value)) {
+        openSequence(sequenceTargetForRow(row));
+        break;
+      }
       void (row.type === "EVENT" ? openEventEditor(row) : openSource(row));
       break;
     case "open-source-tab":
@@ -5054,7 +5066,7 @@ async function fetchAllObjectRowsForCopy(): Promise<ObjectBrowserRow[]> {
     packages: ["PACKAGE", "PACKAGE_BODY"],
     types: ["TYPE", "TYPE_BODY"],
   };
-  const queryTypes = copySupportsSchemaIndexes && copyObjectFilter === "all" ? sidebarObjectKindsForDatabase(copyEffectiveDatabaseType).filter((type) => type !== "INDEX") : undefined;
+  const queryTypes = (copySupportsSchemaIndexes || copyEffectiveDatabaseType === "sundb") && copyObjectFilter === "all" ? sidebarObjectKindsForDatabase(copyEffectiveDatabaseType).filter((type) => type !== "INDEX") : undefined;
   const requestedTypes = queryTypes ?? objectTypes[copyObjectFilter];
   const filter = copySearch || undefined;
   const readOptions = oracleTriggerObjectReadOptions(copyConnection, requestedTypes, copyCatalog);
@@ -5285,6 +5297,20 @@ function scrollObjectRowIntoView(itemIndex: number) {
   if (nextScrollTop === null) return;
   applyObjectBrowserScrollTop(nextScrollTop);
   if (scroller && !(scroller instanceof HTMLElement)) scroller.updateVisibleItems?.(false);
+}
+
+const quickLocate = useObjectQuickLocate(filteredRows, locateBrowserObject);
+const { active: quickLocateActive, query: quickLocateQuery, status: quickLocateStatus } = quickLocate;
+const visibleSearchInput = computed({
+  get: () => (quickLocateActive.value ? quickLocateQuery.value : search.value),
+  set: (value: string) => {
+    if (quickLocateActive.value) quickLocateQuery.value = value;
+    else search.value = value;
+  },
+});
+function toggleQuickLocate() {
+  quickLocate.toggle();
+  getSearchInput()?.focus();
 }
 
 function locateBrowserObject(id: string) {
@@ -6377,7 +6403,7 @@ async function loadObjectPage(append: boolean, options?: { preserveExistingRows?
   const filter = search.value.trim();
   const typeFilter = objectFilter.value;
   const exactIdentity = exactIndexList.value;
-  const queryTypes = supportsSchemaIndexes.value && typeFilter === "all" ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
+  const queryTypes = (supportsSchemaIndexes.value || effectiveDatabaseType.value === "sundb") && typeFilter === "all" ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
   const objectTypes: Partial<Record<ObjectFilter, (SidebarObjectKind | "EVENT")[]>> = {
     tables: ["TABLE"],
     views: ["VIEW"],
@@ -6458,7 +6484,7 @@ async function loadObjectPage(append: boolean, options?: { preserveExistingRows?
 async function loadSqlObjectBrowserRows(request: ObjectBrowserRowsLoadHandle, details = false) {
   // Schema indexes use their dedicated exact, server-paged filter. Mixing an
   // unbounded exact subset into the legacy all view defeats both contracts.
-  const types = supportsSchemaIndexes.value ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
+  const types = supportsSchemaIndexes.value || effectiveDatabaseType.value === "sundb" ? sidebarObjectKindsForDatabase(effectiveDatabaseType.value).filter((type) => type !== "INDEX") : undefined;
   const readOptions = usesLightweightMysqlBrowser(props.connection) ? { lightweight: !details } : oracleTriggerObjectReadOptions(props.connection, types, request.scope.catalog);
   const readKey = JSON.stringify([createObjectBrowserRowsCacheWriteToken(request.scope), types, readOptions]);
   const objects: ObjectInfo[] = await shareObjectBrowserRead(readKey, () => {
@@ -6911,6 +6937,7 @@ function focusSearch(target: Element | null = null): boolean {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
+  if (quickLocate.onKeydown(event)) return;
   if (!isCancelSearchShortcut(event)) return;
   event.preventDefault();
   clearObjectSearch();
@@ -6992,6 +7019,28 @@ watch(
   },
   { immediate: true },
 );
+
+const workspaceContextMenu = ref<InstanceType<typeof CustomContextMenu>>();
+
+function objectWorkspaceMenuItems(): ContextMenuItem[] {
+  const items: ContextMenuItem[] = [{ label: t("grid.refresh"), action: refresh, icon: RefreshCw, disabled: loadingObjects.value }];
+  const schema = selectedSchema.value;
+  const type = tableStructureDatabaseType.value;
+  if ((objectFilter.value === "tables" || objectFilter.value === "all") && !connectionIsEffectivelyReadOnly(props.connection) && hasTableStructureDatabaseContext(type, props.database, schema) && getTableStructureCapabilities(type, props.connection.db_type).createTable) {
+    items.push({
+      label: t("contextMenu.createTable"),
+      icon: Plus,
+      action: () => queryStore.openTableStructure(props.connection.id, props.database, schema, "", undefined, undefined, props.catalog),
+    });
+  }
+  return items;
+}
+
+function onObjectWorkspaceContextMenu(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest(".object-browser-scroller, .object-browser-grid-wrapper, [data-object-workspace-empty]") || target.closest("input, textarea, button, [contenteditable]")) return;
+  workspaceContextMenu.value?.onContextMenu(event);
+}
 
 // ---- CustomContextMenu helpers ----
 watch(() => props.propertyRequest?.requestId, openRequestedProperties, { immediate: true, flush: "post" });
@@ -7282,14 +7331,18 @@ function getEventMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 }
 
 function getPackageMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
-  const sequenceTarget = postgresSequenceTargetForRow(item);
+  const sequenceTarget = sequenceTargetForRow(item);
   const useBatchActions = supportsBatchTableActions.value && isSelectedBatchTableContext(item);
   return [
-    ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
+    ...((props.connection.db_type === "postgres" || props.connection.db_type === "sundb") && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
     ...((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (item.type === "PACKAGE" || item.type === "PACKAGE_BODY") ? [{ label: t("objects.packageSaveAsTitle"), action: () => requestPackageSaveAs(item), icon: CopyPlus }] : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
-    { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
-    { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+    ...(sequenceTarget && props.connection.db_type === "sundb"
+      ? [{ label: t("contextMenu.viewSource"), action: () => openSequence(sequenceTarget, true), icon: Code2 }]
+      : [
+          { sidebarActionId: "contextMenu.editObject" as const, label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
+          { sidebarActionId: "contextMenu.viewSource" as const, label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+        ]),
     ...(item.type === "SEQUENCE"
       ? [
           { label: "", separator: true },
@@ -7416,7 +7469,25 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     @confirm="cloneDialog.confirm"
   />
   <FirebirdObjectManager v-if="effectiveDatabaseType === 'firebird'" v-model:open="firebirdManagerOpen" :connection-id="connection.id" :database="database" />
-  <PostgresSequenceDialog v-if="postgresSequenceTarget" v-model:open="postgresSequenceOpen" :connection-id="postgresSequenceTarget.connectionId" :database="postgresSequenceTarget.database" :schema="postgresSequenceTarget.schema" :name="postgresSequenceTarget.name" @saved="refreshPostgresSequence" />
+  <SundbSequenceDialog
+    v-if="sequenceTargetState && props.connection.db_type === 'sundb'"
+    v-model:open="sequenceOpen"
+    :connection-id="sequenceTargetState.connectionId"
+    :database="sequenceTargetState.database"
+    :schema="sequenceTargetState.schema"
+    :name="sequenceTargetState.name"
+    :initial-ddl="sequenceDdl"
+    @saved="refreshSequence"
+  />
+  <PostgresSequenceDialog
+    v-else-if="sequenceTargetState && props.connection.db_type === 'postgres'"
+    v-model:open="sequenceOpen"
+    :connection-id="sequenceTargetState.connectionId"
+    :database="sequenceTargetState.database"
+    :schema="sequenceTargetState.schema"
+    :name="sequenceTargetState.name"
+    @saved="refreshSequence"
+  />
   <ObjectSourceDialog
     v-if="triggerCreateContext"
     :key="JSON.stringify(triggerCreateContext)"
@@ -7453,12 +7524,12 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       }
     "
   />
-  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown">
+  <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown" @contextmenu="onObjectWorkspaceContextMenu">
+    <CustomContextMenu ref="workspaceContextMenu" :items="objectWorkspaceMenuItems" />
     <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <div v-if="!isEventEditor" ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <Button v-if="effectiveDatabaseType === 'firebird'" variant="outline" size="sm" @click="firebirdManagerOpen = true">{{ t("tree.firebirdObjectManager") }}</Button>
-      <Button v-if="canCreateSchemaIndex" data-create-schema-index variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" @click="createSchemaIndex"> <CopyPlus class="h-3.5 w-3.5" />{{ t("structureEditor.addIndex") }} </Button>
-      <Button v-if="oracleInvalidObjectsSupported" variant="ghost" size="sm" class="h-7 gap-1.5 px-2 text-xs" @click="setOracleInvalidObjectsOpen(true)">{{ t("processList.oracleInvalidObjects.title") }}</Button>
+      <Button v-if="oracleInvalidObjectsSupported" variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="setOracleInvalidObjectsOpen(true)">{{ t("processList.oracleInvalidObjects.title") }}</Button>
       <div class="flex min-w-12 items-center gap-2" :class="{ 'shrink-0': showDatabaseChip }">
         <span class="max-w-[14rem] min-w-0 truncate rounded border border-border bg-muted/50 px-2 py-0.5 text-xs font-medium" :title="selectedSchema || props.database">
           {{ selectedSchema || props.database }}
@@ -7470,13 +7541,32 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </div>
       <div class="flex flex-1 items-center gap-2">
         <div class="relative min-w-[12rem] flex-1">
-          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input v-model="search" data-object-search-input class="h-7 pl-8 pr-6 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @keydown="onSearchKeydown" />
-          <button v-if="search" type="button" class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
+          <button
+            type="button"
+            class="absolute left-1 top-1/2 flex h-5 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+            :title="t('common.quickLocateByName') + ' (' + quickLocate.title + ')'"
+            :aria-label="t('common.quickLocateByName')"
+            :aria-pressed="quickLocateActive"
+            @mousedown.prevent
+            @click="toggleQuickLocate"
+          >
+            <ScanSearch v-if="quickLocateActive" class="h-3.5 w-3.5 text-primary" />
+            <Search v-else class="h-3.5 w-3.5" />
+          </button>
+          <Input
+            v-model="visibleSearchInput"
+            data-object-search-input
+            class="h-7 pl-8 pr-6 text-xs"
+            :class="{ 'pr-14': quickLocateActive }"
+            :placeholder="quickLocateActive ? t('common.quickLocatePlaceholder') : isMongodb ? t('objects.searchCollections') : t('objects.search')"
+            @keydown="onSearchKeydown"
+            @blur="quickLocate.stop"
+          />
+          <span v-if="quickLocateActive" role="status" class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums text-muted-foreground">{{ quickLocateStatus }}</span>
+          <button v-else-if="search" type="button" class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
             <X class="h-3 w-3" />
           </button>
         </div>
-        <ObjectQuickLocate v-model="quickLocateQuery" :items="filteredRows" @locate="locateBrowserObject" />
         <div v-if="showObjectFilter && showInlineObjectFilter" data-object-filter-chips class="flex h-7 shrink-0 items-center rounded border bg-muted/20 p-0.5">
           <button
             v-for="filter in objectFilters"
@@ -7507,6 +7597,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         content-class="w-56"
         @update:model-value="onSchemaChange"
       />
+      <Button v-if="canCreateSchemaIndex && objectFilter === 'indexes'" data-create-schema-index variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" @click="createSchemaIndex"> <CopyPlus class="h-3.5 w-3.5" />{{ t("structureEditor.addIndex") }} </Button>
       <Button v-if="canCreateOracleTrigger && objectFilter === 'triggers'" variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="openCreateOracleTrigger">{{ t("contextMenu.createTrigger") }}</Button>
       <!-- Sort selector -->
       <div v-if="showInlineSortAndView && !usesServerObjectPaging" class="flex h-7 shrink-0 items-center rounded border bg-muted/20 p-0.5">
@@ -7768,7 +7859,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     <div v-else-if="error && !isSchemaIndexInfo" class="flex flex-1 items-center justify-center px-6 text-center text-sm text-destructive">
       {{ error }}
     </div>
-    <div v-else-if="filteredRows.length === 0 && !isEventEditor && !isSchemaIndexInfo && !(usesServerObjectPaging && hasMoreObjects)" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+    <div v-else-if="filteredRows.length === 0 && !isEventEditor && !isSchemaIndexInfo && !(usesServerObjectPaging && hasMoreObjects)" class="flex flex-1 items-center justify-center text-sm text-muted-foreground" data-object-workspace-empty>
       {{ t("objects.empty") }}
     </div>
     <div v-else class="flex min-h-0 min-w-0 flex-1" :class="{ 'event-editor-layout': isEventEditor }">
@@ -8339,7 +8430,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               </div>
             </div>
           </div>
-          <div v-else-if="tableInfoTab === 'columns'" data-table-info-columns class="flex-1 min-h-0 overflow-auto" tabindex="0" @keydown="onTableInfoColumnsKeydown" @copy="onTableInfoColumnsCopy">
+          <div v-else-if="tableInfoTab === 'columns'" data-table-info-columns class="table-info-columns flex-1 min-h-0 overflow-auto" tabindex="0" @keydown="onTableInfoColumnsKeydown" @copy="onTableInfoColumnsCopy">
             <div v-if="tableColumnsLoading" class="h-full flex items-center justify-center">
               <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
             </div>
@@ -8379,18 +8470,20 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                     :data-table-info-column="column.name"
                     class="border-b cursor-default outline-none"
                     :class="selectedTableInfoColumns.includes(column.name) || isOpen ? 'bg-primary/15' : 'hover:bg-gray-200 dark:hover:bg-gray-800/30'"
-                    :title="column.name"
+                    :title="column.comment ? `${column.name}\n${column.comment}` : column.name"
                     @click="toggleTableInfoColumnSelection(column.name, $event)"
                     @contextmenu="onTableInfoColumnContextMenu(column.name, $event, onContextMenu)"
                   >
                     <td class="px-3 py-2 text-muted-foreground w-8">{{ index + 1 }}</td>
-                    <td class="px-3 py-2 font-medium">
-                      <span class="inline-flex items-center gap-1.5">
-                        <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-                        {{ column.name }}
-                      </span>
-                      <div v-if="column.comment" class="mt-0.5 text-[11px] text-muted-foreground truncate">
-                        {{ column.comment }}
+                    <td class="table-info-column-name px-3 py-2 font-medium">
+                      <div class="table-info-column-label">
+                        <span class="inline-flex items-center gap-1.5">
+                          <KeyRound v-if="column.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
+                          <span class="min-w-0">{{ column.name }}</span>
+                        </span>
+                        <div v-if="column.comment" class="table-info-column-comment mt-0.5 truncate text-[11px] text-muted-foreground">
+                          {{ column.comment }}
+                        </div>
                       </div>
                     </td>
                     <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">{{ tableInfoColumnType(column.data_type) }}</td>

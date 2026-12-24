@@ -588,24 +588,24 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         const syntaxStartCount = nextDiagnostics.length;
         hasSyntaxDiagnostics = syntaxDiagnostics.length > 0;
         appendUniqueSqlSemanticDiagnostics(nextDiagnostics, syntaxDiagnostics);
-        const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze);
+        const { analysis, recoveryDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze, props.databaseType);
         if (runId !== semanticDiagnosticRunId) return;
-        if (keywordDiagnostic) {
+        if (recoveryDiagnostic) {
           nextDiagnostics.splice(syntaxStartCount);
-          appendUniqueSqlSemanticDiagnostics(nextDiagnostics, offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql));
+          appendUniqueSqlSemanticDiagnostics(nextDiagnostics, offsetSqlSemanticDiagnostics([recoveryDiagnostic], range, sql));
           hasSyntaxDiagnostics = true;
         }
 
         const semanticCursor = Math.max(0, Math.min(currentView.state.selection.main.head - range.from, range.sql.length));
         const semanticModel =
-          SEMANTIC_SQL_COMPLETION_ENABLED && !backgroundAnalysis && !keywordDiagnostic
+          SEMANTIC_SQL_COMPLETION_ENABLED && !backgroundAnalysis && !recoveryDiagnostic
             ? buildSqlSemanticModel(analysisSql, semanticCursor, {
                 databaseType: props.databaseType,
                 dialect: sqlBehaviorDialect(),
               })
             : null;
         const semanticAnalysis =
-          SEMANTIC_SQL_COMPLETION_ENABLED && backgroundAnalysis && !keywordDiagnostic
+          SEMANTIC_SQL_COMPLETION_ENABLED && backgroundAnalysis && !recoveryDiagnostic
             ? (await diagnosticAnalysisWorker.analyze({ sql: analysisSql, cursor: semanticCursor, databaseType: props.databaseType, dialect: sqlBehaviorDialect(), visibleRanges: [], referenceAnalysis: analysis }))?.referenceAnalysis
             : semanticModel
               ? mergeSqlSemanticReferenceAnalysis(analysis, semanticModel)
@@ -711,6 +711,10 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     const ranges = sqlSemanticDiagnosticRangesForViewport(sql, [{ from: 0, to: sql.length }], props.databaseType, props.databaseType === "sqlserver" ? undefined : runtime.executableStatementRangeCache?.ranges, sqlStatementParameterOptions(), MAX_SQL_UNKNOWN_OBJECT_STATEMENTS);
     if (ranges.length === 0) return [];
 
+    // The routine-specific checker owns MySQL routine bodies. The reference
+    // parser cannot distinguish their valid statements from syntax errors.
+    const mysqlRoutineRanges = props.databaseType === "mysql" && supportsMysqlRoutineSyntaxDiagnostics(sqlDriverProfile.value) ? analyzeMysqlRoutineSyntax(sql, runtime.executableStatementRangeCache?.ranges).routineRanges : [];
+
     const metadataEpoch = `${resolveSqlDialectId({ databaseType: props.databaseType, dialect: sqlBehaviorDialect() })}|${props.connectionId}|${props.database}|${props.schema ?? ""}|${props.databaseType}|${semanticDiagnosticRunId}|${metadata.cachedColumnsByTable.size}:${metadata.loadedColumnsByTable.size}|${JSON.stringify(sqlStatementParameterOptions())}`;
 
     const spans: SqlUnknownObjectSpan[] = [];
@@ -719,6 +723,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     let columnMetadataLoads = 0;
 
     for (const range of ranges) {
+      if (mysqlRoutineRanges.some((routineRange) => rangesOverlap(routineRange, range))) continue;
       const memoKey = sqlUnknownObjectMemoKey(range, metadataEpoch);
       const cachedSpans = sqlUnknownObjectSpanMemo.get(memoKey);
       if (cachedSpans) {
@@ -745,11 +750,11 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
           const offsetRange = sqlTextSpanToRange(sql, diagnostic.span);
           if (offsetRange) statementSpans.push(offsetRange);
         }
-        const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze);
+        const { analysis, recoveryDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze, props.databaseType);
         if (currentView.state.doc !== doc) return [];
-        if (keywordDiagnostic) {
+        if (recoveryDiagnostic) {
           statementSpans.splice(syntaxSpanStart);
-          const [diagnostic] = offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql);
+          const [diagnostic] = offsetSqlSemanticDiagnostics([recoveryDiagnostic], range, sql);
           const offsetRange = sqlTextSpanToRange(sql, diagnostic.span);
           if (offsetRange) statementSpans.push(offsetRange);
           hasSyntaxDiagnostics = true;
@@ -757,7 +762,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
 
         const semanticCursor = Math.max(0, Math.min(currentView.state.selection.main.head - range.from, range.sql.length));
         const semanticModel =
-          SEMANTIC_SQL_COMPLETION_ENABLED && !keywordDiagnostic
+          SEMANTIC_SQL_COMPLETION_ENABLED && !recoveryDiagnostic
             ? buildSqlSemanticModel(analysisSql, semanticCursor, {
                 databaseType: props.databaseType,
                 dialect: sqlBehaviorDialect(),

@@ -166,6 +166,26 @@ class PlDebugLifecycleTest {
     }
 
     @Test
+    void abortDuringFailedDebuggerSetupDoesNotConfirmCancellation() throws Exception {
+        try (Fixture jdbc = new Fixture()) {
+            var original = new java.util.concurrent.atomic.AtomicReference<PlDebugSession>();
+            jdbc.initialized = original::set;
+            jdbc.onTimeoutBehaviourRead = () -> original.get().requestAbort();
+            jdbc.nativeTimeoutBehaviour = 1;
+
+            SQLException failure = assertThrows(SQLException.class, jdbc::start);
+            assertTrue(failure.getMessage().contains("timeout behaviour"));
+            var status = original.get().snapshot();
+            assertEquals(0, jdbc.targetExecutions.get());
+            assertEquals(false, status.get("targetDispatched"));
+            assertEquals(true, status.get("cancelRequested"));
+            assertEquals("not_started", status.get("executionOutcome"));
+            assertEquals(false, status.get("cancelConfirmed"));
+            assertEquals(true, status.get("executionStopped"));
+        }
+    }
+
+    @Test
     void failedTimeoutDisableNeverDispatchesAndRetainsOriginalResources() throws Exception {
         try (Fixture jdbc = new Fixture()) {
             jdbc.networkTimeout = 120000;
@@ -182,6 +202,47 @@ class PlDebugLifecycleTest {
             assertFalse(jdbc.events.contains("target.close"));
             assertFalse(jdbc.events.contains("debuggee.rollback"));
             assertFalse(jdbc.events.contains("debuggee.close"));
+        }
+    }
+
+    @Test
+    void abortDuringTimeoutSetupOnlyConfirmsCancellationWhenSetupSucceeds() throws Exception {
+        for (boolean disableFails : new boolean[] {true, false}) {
+            try (Fixture jdbc = new Fixture()) {
+                jdbc.networkTimeout = 120000;
+                jdbc.failTimeoutDisable = disableFails;
+                var original = new java.util.concurrent.atomic.AtomicReference<PlDebugSession>();
+                jdbc.initialized = original::set;
+                jdbc.onTimeoutDisable = () -> original.get().requestAbort();
+
+                assertThrows(Exception.class, jdbc::start);
+                jdbc.targetWorker.submit(() -> {}).get(2, TimeUnit.SECONDS);
+                var status = original.get().snapshot();
+                assertEquals(false, status.get("targetDispatched"));
+                assertEquals(0, jdbc.targetExecutions.get());
+                assertEquals(true, status.get("cancelRequested"));
+                assertEquals(disableFails ? "not_started" : "cancelled", status.get("executionOutcome"));
+                assertEquals(!disableFails, status.get("cancelConfirmed"));
+            }
+        }
+    }
+
+    @Test
+    void failedStatementClosePreservesConfirmedPreDispatchCancellation() throws Exception {
+        try (Fixture jdbc = new Fixture()) {
+            var original = new java.util.concurrent.atomic.AtomicReference<PlDebugSession>();
+            jdbc.initialized = original::set;
+            jdbc.onTargetPrepare = () -> original.get().requestAbort();
+            jdbc.targetCloseFailure = new SQLException("target close failed");
+
+            assertThrows(Exception.class, jdbc::start);
+            jdbc.targetWorker.submit(() -> {}).get(2, TimeUnit.SECONDS);
+            var status = original.get().snapshot();
+            assertEquals(false, status.get("targetDispatched"));
+            assertEquals(0, jdbc.targetExecutions.get());
+            assertEquals("cancelled", status.get("executionOutcome"));
+            assertEquals(true, status.get("cancelConfirmed"));
+            assertEquals("target close failed", status.get("error"));
         }
     }
 
@@ -587,7 +648,10 @@ class PlDebugLifecycleTest {
         boolean failPrivateTimeoutRestore;
         int timeoutDisables;
         int timeoutRestores;
-        final CountDownLatch timeoutDisableFailed = new CountDownLatch(1);
+        Runnable onTimeoutDisable;
+        Runnable onTargetPrepare;
+        SQLException targetCloseFailure;
+        final CountDownLatch dispatchPrevented = new CountDownLatch(1);
         java.util.function.Consumer<PlDebugSession> initialized = session -> {};
         boolean holdTimeoutRestore;
         final CountDownLatch timeoutRestoreEntered = new CountDownLatch(1);
@@ -617,6 +681,7 @@ class PlDebugLifecycleTest {
         boolean controllerStateFailure;
         int nativeTimeoutResult = 120;
         int nativeTimeoutBehaviour;
+        Runnable onTimeoutBehaviourRead;
         volatile boolean longContinue;
         volatile boolean controlFailure;
         volatile boolean attachFailure;
@@ -662,9 +727,10 @@ class PlDebugLifecycleTest {
                         assertTrue(debuggee, "controller timeout must remain unchanged");
                         if ((int) args[1] == 0 && ++timeoutDisables == 2 && failPrivateTimeoutDisable) throw new SQLException("private disable acknowledgement lost");
                         if ((int) args[1] != 0 && ++timeoutRestores == 2 && failPrivateTimeoutRestore) throw new SQLException("private restore acknowledgement lost");
-                        if ((int) args[1] == 0 && failTimeoutDisable) {
-                            timeoutDisableFailed.countDown();
-                            throw new SQLException("disable acknowledgement lost");
+                        if ((int) args[1] == 0) {
+                            if (onTimeoutDisable != null) onTimeoutDisable.run();
+                            if (failTimeoutDisable || onTimeoutDisable != null) dispatchPrevented.countDown();
+                            if (failTimeoutDisable) throw new SQLException("disable acknowledgement lost");
                         }
                         if ((int) args[1] != 0 && holdTimeoutRestore) {
                             timeoutRestoreEntered.countDown();
@@ -736,6 +802,10 @@ class PlDebugLifecycleTest {
                 });
             }
             boolean target = debuggee && statement.contains("SAVEPOINT DBX_PD_");
+            if (target && onTargetPrepare != null) {
+                onTargetPrepare.run();
+                dispatchPrevented.countDown();
+            }
             if (target) {
                 var marker = java.util.regex.Pattern.compile("(DBX_[A-Z0-9]+_ROOT_TOKEN) CONSTANT VARCHAR2\\(32\\) := '([^']+)'").matcher(statement);
                 if (marker.find()) { rootTokenName = marker.group(1); rootToken = marker.group(2); }
@@ -751,7 +821,13 @@ class PlDebugLifecycleTest {
             int[] queryTimeout = {0};
             return proxy(CallableStatement.class, (method, args) -> {
                 switch (method.getName()) {
-                    case "close": if (target) events.add("target.close"); if (cleanup) events.add("cleanup.close"); return null;
+                    case "close":
+                        if (target) {
+                            events.add("target.close");
+                            if (targetCloseFailure != null) throw targetCloseFailure;
+                        }
+                        if (cleanup) events.add("cleanup.close");
+                        return null;
                     case "setQueryTimeout": queryTimeout[0] = (int) args[0]; if (control) controlTimeouts.add((int) args[0]); return null;
                     case "setInt", "setString": bindings.put((int) args[0], args[1]); return null;
                     case "cancel":
@@ -780,9 +856,9 @@ class PlDebugLifecycleTest {
                             if (holdCleanup) assertTrue(allowCleanup.await(5, TimeUnit.SECONDS));
                         } else if (control) {
                             if (synchronize) {
-                                if (failTimeoutDisable) {
-                                    assertTrue(timeoutDisableFailed.await(2, TimeUnit.SECONDS));
-                                    throw new SQLException("no target dispatched after timeout configuration failure");
+                                if (failTimeoutDisable || onTimeoutDisable != null || onTargetPrepare != null) {
+                                    assertTrue(dispatchPrevented.await(2, TimeUnit.SECONDS));
+                                    throw new SQLException("no target dispatched during setup");
                                 }
                                 assertTrue(targetEntered.await(2, TimeUnit.SECONDS));
                             } else {
@@ -816,7 +892,10 @@ class PlDebugLifecycleTest {
                         return null;
                     case "getInt":
                         if (statement.contains("SYS.DBMS_DEBUG.SET_TIMEOUT(?)")) return nativeTimeoutResult;
-                        if (statement.contains("SYS.DBMS_DEBUG.GET_TIMEOUT_BEHAVIOUR()")) return nativeTimeoutBehaviour;
+                        if (statement.contains("SYS.DBMS_DEBUG.GET_TIMEOUT_BEHAVIOUR()")) {
+                            if (onTimeoutBehaviourRead != null) onTimeoutBehaviourRead.run();
+                            return nativeTimeoutBehaviour;
+                        }
                         if (assignment) return setValueResult;
                         int index = (int) args[0];
                         if (target || cleanup) return index == 3 ? -1 : target && index == 1 ? capturedError : 0;

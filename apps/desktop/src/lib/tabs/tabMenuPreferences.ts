@@ -15,6 +15,7 @@ export const TAB_MENU_ACTIONS = {
   pin: ["contextMenu.pinTab", "top"],
   saveAll: ["contextMenu.saveAllTabs", "top"],
   reopen: ["contextMenu.reopenClosedTab", "top"],
+  recentTabs: ["tabs.recentTabsTitle", "top"],
   recentTables: ["tabs.recentTablesTitle", "top"],
   close: ["contextMenu.closeTab", "top"],
   closeOthers: ["contextMenu.closeOtherTabs", "group"],

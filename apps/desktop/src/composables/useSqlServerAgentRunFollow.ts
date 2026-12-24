@@ -14,7 +14,7 @@ interface Followed {
   lastRunAt?: string | null;
   running: boolean;
   failures: number;
-  /** Newest run in the history before this one ended; 0 without any. */
+  /** Newest run in the history before this one ended; 0 without any, unknown when it was over at the first look. */
   newestRun?: number;
   /** Looks for the outcome since the run ended. */
   outcomeChecks: number;
@@ -28,7 +28,9 @@ function isOver(item: Followed, { job }: SqlServerAgentJobDetail): boolean {
 
 function hasOutcome(item: Followed, detail: SqlServerAgentJobDetail): boolean {
   const [newest] = detail.runs;
-  return !!newest && newest.status !== "unknown" && newest.status !== "in_progress" && newest.instance_id !== item.newestRun;
+  if (!newest || newest.status === "unknown" || newest.status === "in_progress") return false;
+  // Without a known newest run, the previous one is recognised by its start.
+  return item.newestRun === undefined ? newest.started_at !== item.lastRunAt : newest.instance_id !== item.newestRun;
 }
 
 /** Quick at first, then slower, because a job can run for hours. */

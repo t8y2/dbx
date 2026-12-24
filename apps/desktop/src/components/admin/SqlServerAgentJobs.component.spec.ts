@@ -338,7 +338,8 @@ it("returns to the overview after the job was deleted", async () => {
 });
 
 /** Mounts with real timers, then takes over the clock. */
-async function followed(states: (Partial<SqlServerAgentJob> & { runs?: SqlServerAgentJobDetail["runs"] })[]) {
+async function followed(states: (Partial<SqlServerAgentJob> & { runs?: SqlServerAgentJobDetail["runs"] })[], first?: SqlServerAgentJobDetail) {
+  if (first) vi.mocked(api.getSqlServerAgentJob).mockResolvedValue(first);
   noteSqlServerAgentJobStarted("c", "A", "2026-12-21 23:00:00");
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
   const page = await mount({ jobId: "A" });
@@ -358,7 +359,7 @@ async function followed(states: (Partial<SqlServerAgentJob> & { runs?: SqlServer
 }
 
 /** The newest run in the history after the followed one has ended. */
-const ended = (status: SqlServerAgentJobDetail["runs"][number]["status"] = "failed") => ({ last_run_at: "2026-12-23 10:00:00", runs: [{ ...detail("A").runs[0]!, instance_id: 99, status }] });
+const ended = (status: SqlServerAgentJobDetail["runs"][number]["status"] = "failed") => ({ last_run_at: "2026-12-23 10:00:00", runs: [{ ...detail("A").runs[0]!, instance_id: 99, status, started_at: "2026-12-23 10:00:00" }] });
 
 it("follows a started job until it ends", async () => {
   // The Agent needs a moment before it reports the job as running.
@@ -434,6 +435,26 @@ it.each([
   expect(mocks.refresh).toHaveBeenCalledOnce();
   await tick(60_000);
   expect(polls()).toBe(4);
+});
+
+it("waits for a late outcome of a run that was over when the page read it first", async () => {
+  // The history still ends with the previous run, which has an outcome of its own.
+  const late = { last_run_at: "2026-12-23 10:00:00" };
+  const { tick, polls } = await followed([late, ended()], detail("A", { job: job("A", late) }));
+  await tick();
+  expect(mocks.refresh).not.toHaveBeenCalled();
+  await tick();
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  await tick(60_000);
+  expect(polls()).toBe(2);
+});
+
+it("accepts an outcome that was there when the page read it first", async () => {
+  const over = ended();
+  const { tick, polls } = await followed([over], detail("A", { job: job("A", { last_run_at: over.last_run_at }), runs: over.runs }));
+  await tick();
+  expect(mocks.refresh).toHaveBeenCalledOnce();
+  expect(polls()).toBe(1);
 });
 
 it("looks for the outcome soon after a long run, and gives up on an interrupted one", async () => {

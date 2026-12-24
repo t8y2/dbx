@@ -1146,20 +1146,59 @@ fn sql_in_list_honors_kingbase_bit_literals() {
 }
 
 #[test]
+fn kingbase_sqlserver_mixed_native_bits_and_flags_keep_distinct_literals() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": "sqlserver",
+        "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName":"native", "sourceName":"native", "sourceIndex":0, "dataType":"BIT"},
+            {"displayName":"flag", "sourceName":"flag", "sourceIndex":1, "dataType":"sys.bit"}
+        ],
+        "selectedColumnIndexes":[0,1], "rows":[["1", "1"]],
+        "tableMeta":{"tableName":"flags", "primaryKeys":["native"]}
+    });
+    for columns in [
+        json!([{"name":"native", "data_type":"pg_catalog.bit(1)"}, {"name":"flag", "data_type":"sys.bit"}]),
+        json!(null),
+        json!([]),
+    ] {
+        payload["tableMeta"]["columns"] = columns;
+        for (id, expected) in [
+            ("sql-inserts", "VALUES (b'1', 1)"),
+            ("sql-in-list", "((b'1', 1))"),
+            ("sql-updates", r#"SET "flag" = 1 WHERE "native" = b'1'"#),
+            ("sql-deletes", r#"WHERE "native" = b'1'"#),
+            ("sql-deletes-inserts", r#"WHERE "native" = b'1'"#),
+            ("where-clause", r#""native" = b'1' AND "flag" = 1"#),
+            ("sql-select", r#""native" = b'1' AND "flag" = 1"#),
+        ] {
+            payload["extractor"] = json!(id);
+            let sql = extract_data_grid_selection(serde_json::from_value(payload.clone()).unwrap()).unwrap().text;
+            assert!(sql.contains(expected), "{id}: {sql}");
+        }
+    }
+    payload["tableMeta"] = json!(null);
+    payload["extractor"] = json!("sql-in-list");
+    payload["rows"] = json!([[false, false], [null, null]]);
+    let sql = extract_data_grid_selection(serde_json::from_value(payload).unwrap()).unwrap().text;
+    assert_eq!(sql, "((b'0', 0), (NULL, NULL))");
+}
+
+#[test]
 fn kingbase_sqlserver_bit_extractors_use_numeric_flags_for_values_and_keys() {
     let mut payload = json!({
         "version": 1, "databaseType": "kingbase", "compatibilityMode": " SQLServer ",
         "extractor": "sql-inserts", "selectionKind": "cells", "identifierQuote": "\"",
         "columns": [
-            {"displayName": "a", "sourceName": "a", "sourceIndex": 0, "dataType": "bit"},
-            {"displayName": "b", "sourceName": "b", "sourceIndex": 1, "dataType": "bit"},
-            {"displayName": "c", "sourceName": "c", "sourceIndex": 2, "dataType": "bit"}
+            {"displayName": "a", "sourceName": "a", "sourceIndex": 0, "dataType": "sys.bit"},
+            {"displayName": "b", "sourceName": "b", "sourceIndex": 1, "dataType": "sys.bit"},
+            {"displayName": "c", "sourceName": "c", "sourceIndex": 2, "dataType": "sys.bit"}
         ],
         "selectedColumnIndexes": [0, 1, 2], "rows": [[false, "1", null]],
         "tableMeta": {"tableName": "flags", "primaryKeys": ["a"], "columns": [
             {"name": "a", "data_type": "sys.bit", "is_nullable": false, "is_primary_key": true},
-            {"name": "b", "data_type": "bit", "is_nullable": true},
-            {"name": "c", "data_type": "bit", "is_nullable": true}
+            {"name": "b", "data_type": "sys.bit", "is_nullable": true},
+            {"name": "c", "data_type": "sys.bit", "is_nullable": true}
         ]}
     });
     for (extractor, expected) in [
@@ -1183,7 +1222,6 @@ fn kingbase_sqlserver_bit_extractors_use_numeric_flags_for_values_and_keys() {
     // A projected cell and the unselected row key must use their own result types.
     payload["selectedColumnIndexes"] = json!([1]);
     payload["rows"] = json!([["0", "1", null]]);
-    payload["columns"][0]["dataType"] = json!("sys.bit");
     let extract = |id: &str, request: &Value| {
         let mut request = request.clone();
         request["extractor"] = json!(id);
@@ -1217,8 +1255,8 @@ fn kingbase_sqlserver_result_flags_cover_lists_assignments_and_unselected_keys()
         "selectionKind": "cells", "identifierQuote": "\"",
         "columns": [
             {"displayName":"a", "sourceName":"a", "sourceIndex":0, "dataType":"sys.bit"},
-            {"displayName":"b", "sourceName":"b", "sourceIndex":1, "dataType":"bit"},
-            {"displayName":"c", "sourceName":"c", "sourceIndex":2, "dataType":"bit"}
+            {"displayName":"b", "sourceName":"b", "sourceIndex":1, "dataType":"sys.bit"},
+            {"displayName":"c", "sourceName":"c", "sourceIndex":2, "dataType":"sys.bit"}
         ],
         "tableMeta": {"tableName":"flags", "primaryKeys":["a"], "columns":null}
     });
@@ -1249,7 +1287,7 @@ fn kingbase_sqlserver_result_flags_cover_lists_assignments_and_unselected_keys()
     assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = 1 WHERE "a" = '0';"#);
     payload["tableMeta"]["columns"] = json!([]);
     payload["columns"][1]["dataType"] = json!("pg_catalog.bit");
-    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = 0;"#);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = b'1' WHERE "a" = 0;"#);
     payload["compatibilityMode"] = json!("pg");
     assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
     payload["compatibilityMode"] = json!(null);
@@ -1257,7 +1295,7 @@ fn kingbase_sqlserver_result_flags_cover_lists_assignments_and_unselected_keys()
     payload["compatibilityMode"] = json!("sqlserver");
     payload["columns"][2]["sourceName"] = json!("A");
     payload["columns"][2]["dataType"] = json!("varchar");
-    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = b'1' WHERE "a" = '0';"#);
     payload["tableMeta"] = json!(null);
     payload["extractor"] = json!("sql-in-list");
     payload["selectedColumnIndexes"] = json!([0]);

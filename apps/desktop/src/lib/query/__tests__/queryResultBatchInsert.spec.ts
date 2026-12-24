@@ -30,8 +30,10 @@ describe("batch result INSERT requests", () => {
     expect(request?.rows).toEqual([["1"]]);
     expect(batchResultInsertRequest(result, meta, "mysql", "`", options, "sqlserver")?.compatibilityMode).toBeUndefined();
     expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "pg")?.columns[0]?.dataType).toBeUndefined();
-    result.column_types = ["int", "pg_catalog.bit"];
-    expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "sqlserver")?.columns[0]?.dataType).toBeUndefined();
+    for (const type of ["BIT", "pg_catalog.bit", "sys.bit"]) {
+      result.column_types = ["int", type];
+      expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "sqlserver")?.columns[0]?.dataType).toBe(type);
+    }
   });
 
   it("derives SELECT * columns from table metadata", () => {

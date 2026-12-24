@@ -35,7 +35,7 @@ export function batchResultInsertRequest(result: QueryResult, metadata: QueryMet
     tableMeta,
     columns: indexes.map((index, ordinal) => {
       const type = flagTypes?.[index]?.trim();
-      return { displayName: result.columns[index], sourceName: mapping[index], sourceIndex: ordinal, dataType: type && /^(sys\.)?bit$/i.test(type) ? type : undefined };
+      return { displayName: result.columns[index], sourceName: mapping[index], sourceIndex: ordinal, dataType: type && /^((sys|pg_catalog)\.)?bit$/i.test(type) ? type : undefined };
     }),
     selectedColumnIndexes: indexes.map((_, index) => index),
     rows: result.rows.map((row) => indexes.map((index) => row[index])),

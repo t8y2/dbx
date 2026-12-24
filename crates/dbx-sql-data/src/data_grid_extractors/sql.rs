@@ -31,15 +31,19 @@ impl ExtractContext<'_> {
         info: Option<&'a DataGridColumnInfo>,
         column: &super::DataGridExtractColumn,
     ) -> Option<Cow<'a, DataGridColumnInfo>> {
-        info.map(Cow::Borrowed).or_else(|| self.result_flag_info(column).map(Cow::Owned))
+        info.map(Cow::Borrowed).or_else(|| self.result_bit_info(column).map(Cow::Owned))
     }
 
-    fn result_flag_info(&self, column: &super::DataGridExtractColumn) -> Option<DataGridColumnInfo> {
-        let ty = column.data_type.as_deref()?;
-        self.literal_context().is_kingbase_flag(self.request.database_type, ty).then(|| {
-            let name = column.source_name.as_deref().unwrap_or(&column.display_name);
-            DataGridColumnInfo::from_result_type(name, ty)
-        })
+    fn result_bit_info(&self, column: &super::DataGridExtractColumn) -> Option<DataGridColumnInfo> {
+        if !self.literal_context().is_kingbase_sqlserver(self.request.database_type) {
+            return None;
+        }
+        let ty = column.data_type.as_deref()?.trim();
+        if !["bit", "sys.bit", "pg_catalog.bit"].iter().any(|name| ty.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        let name = column.source_name.as_deref().unwrap_or(&column.display_name);
+        Some(DataGridColumnInfo::from_result_type(name, ty))
     }
 
     fn selected_literal_info(&self) -> Vec<Option<Cow<'_, DataGridColumnInfo>>> {
@@ -54,7 +58,7 @@ impl ExtractContext<'_> {
     // weren't selected. Don't infer a type for ambiguous or already known names.
     fn key_statement_meta<'a>(&self, table: &'a DataGridTableMeta) -> Cow<'a, DataGridTableMeta> {
         let mut meta = Cow::Borrowed(table);
-        if self.request.database_type != Some(DatabaseType::Kingbase) {
+        if !self.literal_context().is_kingbase_sqlserver(self.request.database_type) {
             return meta;
         }
         let mut candidates = HashMap::new();
@@ -66,7 +70,7 @@ impl ExtractContext<'_> {
             candidates.remove(&normalize_name(&info.name));
         }
         for column in candidates.into_values().flatten() {
-            if let Some(info) = self.result_flag_info(column) {
+            if let Some(info) = self.result_bit_info(column) {
                 meta.to_mut().columns.get_or_insert_with(Vec::new).push(info);
             }
         }

@@ -909,6 +909,21 @@ func (s *server) queryRowsWithMessages(sqlText string, schema string, timeoutSec
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
+	// The pool can replace its physical connection during a session. Bind the
+	// resolved type to the connection that will return these rows (paged or not).
+	if s.mode.sysBitOID != 0 {
+		err = conn.Raw(func(raw any) error {
+			if typed, ok := raw.(interface{ SetSysBitOID(uint32) }); ok {
+				typed.SetSysBitOID(s.mode.sysBitOID)
+			}
+			return nil
+		})
+		if err != nil {
+			s.releaseConn(conn)
+			s.endOperation(cancel)
+			return nil, nil, nil, nil, nil, err
+		}
+	}
 	messages, restore, err := captureQueryMessages(conn)
 	if err != nil {
 		s.releaseConn(conn)
@@ -2091,7 +2106,7 @@ func isKingbaseBitType(columnTypeName string) bool {
 		return false
 	}
 	switch normalized {
-	case "BIT", "VARBIT", "BITVARYING":
+	case "BIT", "SYS.BIT", "VARBIT", "BITVARYING":
 		return true
 	}
 	return strings.HasPrefix(normalized, "BIT(") || strings.HasPrefix(normalized, "VARBIT(") || strings.HasPrefix(normalized, "BITVARYING(")

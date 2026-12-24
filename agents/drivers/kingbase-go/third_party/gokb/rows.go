@@ -74,9 +74,19 @@ func (rs *rows) ColumnTypeScanType(index int) reflect.Type {
 	return rs.colTyps[index].Type()
 }
 
-// ColumnTypeDatabaseTypeName return the database system type name.
+// SetSysBitOID associates the catalog-resolved SQL Server flag with this
+// connection only. The native bit-string type always keeps its driver name.
+func (cn *conn) SetSysBitOID(id uint32) {
+	cn.sysBitOID = oid.Oid(id)
+}
+
+// ColumnTypeDatabaseTypeName returns the database system type name.
 func (rs *rows) ColumnTypeDatabaseTypeName(index int) string {
-	return rs.colTyps[index].Name()
+	field := rs.colTyps[index]
+	if field.OID != 0 && field.OID != oid.T_bit && rs.cn != nil && field.OID == rs.cn.sysBitOID {
+		return "sys.bit"
+	}
+	return field.Name()
 }
 
 // ColumnTypeLength returns the length of the column type if the column is a

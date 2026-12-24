@@ -166,11 +166,9 @@ pub(crate) struct GridLiteralContext<'a> {
 }
 
 impl GridLiteralContext<'_> {
-    pub(crate) fn is_kingbase_flag(self, database_type: Option<DatabaseType>, data_type: &str) -> bool {
-        let ty = data_type.trim();
+    pub(crate) fn is_kingbase_sqlserver(self, database_type: Option<DatabaseType>) -> bool {
         database_type == Some(DatabaseType::Kingbase)
             && self.compatibility_mode.is_some_and(|mode| mode.trim().eq_ignore_ascii_case("sqlserver"))
-            && (ty.eq_ignore_ascii_case("bit") || ty.eq_ignore_ascii_case("sys.bit"))
     }
 }
 
@@ -3148,10 +3146,10 @@ pub(crate) fn format_grid_sql_literal_with_context(
         return "NULL".to_string();
     }
     let identifier_quote = context.identifier_quote;
-    // Kingbase's SQL Server flag type is sys.bit (format_type returns just
-    // `bit`). A bit-string literal instead has type pg_catalog.bit, which
-    // cannot be assigned to or compared with that flag.
-    let kingbase_flag = column_info.is_some_and(|column| context.is_kingbase_flag(database_type, &column.data_type));
+    // The native bit-string OID also reports BIT in SQL Server mode. Only
+    // positive sys.bit identity from the agent authorizes a numeric literal.
+    let kingbase_flag = context.is_kingbase_sqlserver(database_type)
+        && column_info.is_some_and(|column| column.data_type.trim().eq_ignore_ascii_case("sys.bit"));
     if is_kingbase_bit_literal_column(database_type, column_info) {
         if let Some(bits) = kingbase_bit_digits(value) {
             return match bits {
@@ -8405,6 +8403,7 @@ mod tests {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::SapHana),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -8455,6 +8454,7 @@ mod tests {
         let unqualified = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::SapHana),
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: Some(DataGridTableMeta {
                 catalog: None,
                 database: None,
@@ -10497,6 +10497,7 @@ mod tests {
             let options = DataGridSaveStatementOptions {
                 database_type: Some(database_type),
                 identifier_quote: None,
+                compatibility_mode: None,
                 server_version: None,
                 table_meta: DataGridTableMeta {
                     catalog: None,
@@ -13645,16 +13646,16 @@ mod tests {
             (json!("2"), "'2'"),
             (serde_json::from_str("1.0000000000000000001").unwrap(), "1.0000000000000000001"),
         ] {
-            for (ty, quote) in [("bit", "\""), (" SYS.BIT ", "`")] {
+            for (ty, quote) in [("sys.bit", "\""), (" SYS.BIT ", "`")] {
                 let sql = insert(Some(" SqlServer "), Some(ty), value.clone(), quote);
                 assert!(sql.ends_with(&format!("VALUES ({expected});")), "{sql}");
             }
         }
-        for ty in ["pg_catalog.bit", "bit(1)", "bit varying", "bit(3)", "bitn"] {
+        for ty in ["bit", "BIT", "pg_catalog.bit", "bit(1)", "bit varying", "bit(3)", "bitn"] {
             assert!(insert(Some("sqlserver"), Some(ty), json!("1"), "\"").contains("b'1'"), "{ty}");
         }
         for mode in [None, Some("pg"), Some("mysql"), Some("oracle"), Some("unknown")] {
-            assert!(insert(mode, Some("bit"), json!("1"), "\"").contains("b'1'"));
+            assert!(insert(mode, Some("sys.bit"), json!("1"), "\"").contains("b'1'"));
         }
         for ty in [None, Some("varchar")] {
             assert!(insert(Some("sqlserver"), ty, json!("0"), "\"").contains("VALUES ('0')"));
@@ -13667,7 +13668,7 @@ mod tests {
             "databaseType": "kingbase", "compatibilityMode": "sqlserver", "identifierQuote": "\"",
             "columns": ["id", "flag"], "rows": [[7, "1"]], "dirtyRows": [[0, [[1, false]]]],
             "newRows": [[8, 1]], "tableMeta": {"tableName": "flags", "primaryKeys": ["id"],
-                "columns": [column("id", "int", false, None), column("flag", "bit", true, None)]}
+                "columns": [column("id", "int", false, None), column("flag", "sys.bit", true, None)]}
         });
         let result = prepare_data_grid_save(serde_json::from_value(options.clone()).unwrap());
         assert_eq!(

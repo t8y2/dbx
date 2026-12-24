@@ -116,6 +116,8 @@ func (d defaultDialer) DialContext(ctx context.Context, network, address string)
 }
 
 type conn struct {
+	// Database-local type identity; never mutate the shared oid.TypeName map.
+	sysBitOID oid.Oid
 	c         net.Conn
 	buf       *bufio.Reader
 	namei     int

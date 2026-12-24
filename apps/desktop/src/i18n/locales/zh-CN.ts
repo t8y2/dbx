@@ -15298,7 +15298,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "重新检查后，当前数据与密钥已满足启动条件，可以进入 DBX。但未收到完整的重置成功结果，请保留备份并检查受影响的凭据。",
     recoveryTitle: "无法读取已保存的凭据",
-    recoveryIntro: "数据迁移已完成，但当前无法获取原加密密钥。连接配置仍在，已保存的密码等凭据暂时无法读取。",
+    recoveryIntro: "当前无法读取已保存的凭据。连接配置仍在，无需重新迁移。",
+    openTemporary: "打开临时工作区",
+    temporaryHint: "在独立窗口手动连接或打开 SQL 文件。退出临时工作区后将清理其中的数据，请将需要保留的文件另存到其他目录。",
+    temporaryNotice: "临时工作区 · 退出后清理本地数据",
+    temporaryFailed: "临时工作区启动或清理失败，请检查系统临时目录。",
     encryptedRecordCountLabel: "受影响的加密记录：",
     encryptedRecordHint: "一条加密记录可能包含多个凭据，记录数量不等于密码数量。",
     recoveryAccount: "更换过系统账户或设备？请回到原账户、原设备尝试打开 DBX。",

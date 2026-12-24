@@ -15347,7 +15347,11 @@ export default {
   migration: {
     resetReadyAfterFailure: "The latest check confirms that the data and key are ready, so you can enter DBX. A complete reset success result was not received. Keep the backup and check the affected credentials.",
     recoveryTitle: "Saved credentials cannot be read",
-    recoveryIntro: "Data migration is complete, but the original encryption key is unavailable. Connection settings remain; saved passwords and other credentials cannot currently be read.",
+    recoveryIntro: "Saved credentials cannot be read. Connection settings are intact. No migration is needed.",
+    openTemporary: "Open temporary workspace",
+    temporaryHint: "Connect manually or open SQL files in a separate window. The temporary profile is removed on exit. Save files you want to keep outside it.",
+    temporaryNotice: "Temporary workspace · Local data is cleared on exit",
+    temporaryFailed: "Could not start or clean up the temporary workspace. Check the system temporary directory.",
     encryptedRecordCountLabel: "Affected encrypted records:",
     encryptedRecordHint: "One encrypted record may contain multiple credentials; this is not a password count.",
     recoveryAccount: "Changed system accounts or devices? Try opening DBX with the original account on the original device.",

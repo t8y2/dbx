@@ -14280,7 +14280,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "重新檢查後，目前資料與金鑰已符合啟動條件，可以進入 DBX。但未收到完整的重設成功結果，請保留備份並檢查受影響的憑證。",
     recoveryTitle: "無法讀取已儲存的憑證",
-    recoveryIntro: "資料遷移已完成，但目前無法取得原加密金鑰。連線設定仍在，已儲存的密碼等憑證暫時無法讀取。",
+    recoveryIntro: "目前無法讀取已儲存的認證資料。連線設定仍在，無需重新移轉。",
+    openTemporary: "開啟暫時工作區",
+    temporaryHint: "在獨立視窗手動連線或開啟 SQL 檔案。離開後將清除暫時工作區的資料，請將需要保留的檔案另存至其他目錄。",
+    temporaryNotice: "暫時工作區 · 離開後清除本機資料",
+    temporaryFailed: "暫時工作區啟動或清理失敗，請檢查系統暫存目錄。",
     encryptedRecordCountLabel: "受影響的加密記錄：",
     encryptedRecordHint: "一筆加密記錄可能包含多項憑證，記錄數量不等於密碼數量。",
     recoveryAccount: "更換過系統帳戶或裝置？請回到原帳戶、原裝置嘗試開啟 DBX。",

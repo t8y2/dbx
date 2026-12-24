@@ -102,6 +102,12 @@ export function tableVGroupScopeKey(scope: TableVGroupScope): string | null {
   return parts.join("\u0000");
 }
 
+/** Groups made before SQL Server functions were split into two folders are stored for the flat folder. */
+export function flatFunctionVGroupScopeKey(scope: TableVGroupScope): string | null {
+  if (scope.objectType !== "table_valued_functions" && scope.objectType !== "scalar_functions") return null;
+  return tableVGroupScopeKey({ ...scope, objectType: "functions" });
+}
+
 const TABLE_VGROUP_NODE_ID_PREFIX = "table-vgroup:";
 
 const TABLE_VGROUP_LAYOUT_VERSION = 1;
@@ -1030,6 +1036,26 @@ export function collectTableTreeNames(nodes: readonly TreeNode[], kind: TableVGr
   };
   walk(nodes);
   return names;
+}
+
+/**
+ * The part of a flat functions layout that belongs to one of the split folders.
+ * `names` must be the complete list of that folder. A group whose members all
+ * live in the other folder is left out; one that was already empty is kept.
+ */
+export function splitFunctionVGroupLayout(layout: TableVGroupLayout, names: ReadonlySet<string>): TableVGroupLayout {
+  const keptGroupIds = new Set<string>();
+  const split = (entries: TableVGroupOrderEntry[]): TableVGroupOrderEntry[] =>
+    entries.flatMap((entry): TableVGroupOrderEntry[] => {
+      if (entry.type === "table") return names.has(entry.name) ? [{ ...entry }] : [];
+      const members = entryChildren(entry);
+      const children = split(members);
+      if (members.length && !children.length) return [];
+      keptGroupIds.add(entry.id);
+      return [{ type: "group", id: entry.id, children }];
+    });
+  const order = split(layout.order);
+  return { enabled: layout.enabled, version: layout.version, groups: layout.groups.filter((group) => keptGroupIds.has(group.id)), order };
 }
 
 /**

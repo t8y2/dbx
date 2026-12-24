@@ -69,6 +69,7 @@ import {
   emptyTableVGroupLayout,
   findTableVGroupContainerNode,
   hasTableTreeLoadMore,
+  flatFunctionVGroupScopeKey,
   hasTableVGroupEntries,
   isTableVGroupContainerNode,
   missingTableVGroupMemberNames,
@@ -79,6 +80,7 @@ import {
   renameTableVGroup as renameTableVGroupOp,
   resolveTableVGroupScopeFromNode,
   setTableVGroupsEnabled as setTableVGroupsEnabledOp,
+  splitFunctionVGroupLayout,
   stripTableVGroupsFromChildren,
   tableVGroupKindOfContainerNode,
   tableVGroupPathForTable as tableVGroupPathForTableOp,
@@ -1860,7 +1862,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (shouldApplyVGroups) {
       const vgroupResolved = resolveTableVGroupScope(parent);
       if (vgroupResolved) {
-        children = applyTableVGroupsToChildren(children, tableVGroupLayouts.value[vgroupResolved.scopeKey], vgroupResolved.scope);
+        children = applyTableVGroupsToChildren(children, storedTableVGroupLayout(vgroupResolved.scope, vgroupResolved.scopeKey), vgroupResolved.scope);
       }
     } else if (children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       children = stripTableVGroupsFromChildren(children);
@@ -8518,6 +8520,12 @@ export const useConnectionStore = defineStore("connection", () => {
     return scopeKey ? { scope, scopeKey } : null;
   }
 
+  /** Until a split function folder has a layout of its own, it shows the groups of the former flat folder. */
+  function storedTableVGroupLayout(scope: TableVGroupScope, scopeKey: string): TableVGroupLayout | undefined {
+    const flatKey = tableVGroupLayouts.value[scopeKey] ? null : flatFunctionVGroupScopeKey(scope);
+    return tableVGroupLayouts.value[flatKey ?? scopeKey];
+  }
+
   /** 立即落盘全部待写布局（清防抖计时器与脏集合）：initFromDisk 等整体覆盖内存布局的
    *  路径必须先调用，否则窗口内 ≤300ms 的分组编辑会被旧快照静默回滚。 */
   async function flushTableVGroupPersist(): Promise<void> {
@@ -8564,7 +8572,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (parent?.children && !isDatabaseVGroupContainer(parent) && parent.children.some((child) => child.type === "group-tables" || isTreeGroupNodeType(child.type))) {
       parent.children = stripTableVGroupsFromChildren(parent.children);
     }
-    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), tableVGroupLayouts.value[scopeKey], scope);
+    container.children = applyTableVGroupsToChildren(stripTableVGroupsFromChildren(container.children), storedTableVGroupLayout(scope, scopeKey), scope);
   }
 
   async function loadMissingTableVGroupMembers(node: TreeNode, children: TreeNode[], load: TreeNodeLoadHandle, querySchema: string, effectiveSchema?: string, searchFilter?: string, tableNameFilter?: TableNameFilter): Promise<TreeNode[]> {
@@ -8622,11 +8630,12 @@ export const useConnectionStore = defineStore("connection", () => {
     const kind = tableVGroupKindOfContainerNode(parent);
     if (!kind || !completeTableList) return;
     const resolved = resolveTableVGroupScope(parent);
-    const layout = resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined;
+    const layout = resolved ? storedTableVGroupLayout(resolved.scope, resolved.scopeKey) : undefined;
     if (!resolved || !hasTableVGroupEntries(layout)) return;
     if (hasTableTreeLoadMore(children)) return;
     const keepNames = collectTableTreeNames(stripTableVGroupsFromChildren(children), kind);
-    const next = pruneTableVGroupMembersOp(layout, keepNames);
+    const inherited = !tableVGroupLayouts.value[resolved.scopeKey];
+    const next = inherited ? splitFunctionVGroupLayout(layout, keepNames) : pruneTableVGroupMembersOp(layout, keepNames);
     if (next === layout) return;
     updateTableVGroupLayout(resolved.scope, resolved.scopeKey, next);
   }
@@ -8643,7 +8652,7 @@ export const useConnectionStore = defineStore("connection", () => {
   function updateTableVGroupLayoutFor(scope: TableVGroupScope, transform: (layout: TableVGroupLayout) => TableVGroupLayout, tableName?: string, rowType?: string) {
     const resolved = resolveTableVGroupScope(scope);
     if (!resolved) return;
-    const current = tableVGroupLayouts.value[resolved.scopeKey];
+    const current = storedTableVGroupLayout(resolved.scope, resolved.scopeKey);
     if (!current) return;
     updateTableVGroupLayout(resolved.scope, resolved.scopeKey, transform(current), tableName, rowType);
   }
@@ -9714,12 +9723,12 @@ export const useConnectionStore = defineStore("connection", () => {
     resolveTableVGroupScope,
     tableVGroupLayoutFor(scope: TableVGroupScope) {
       const resolved = resolveTableVGroupScope(scope);
-      return resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined;
+      return resolved ? storedTableVGroupLayout(resolved.scope, resolved.scopeKey) : undefined;
     },
     createTableVGroup(scope: TableVGroupScope, name: string, parentGroupId?: string | null) {
       const resolved = resolveTableVGroupScope(scope);
       if (!resolved) return null;
-      const result = createTableVGroupOp(tableVGroupLayouts.value[resolved.scopeKey] ?? emptyTableVGroupLayout(), name, parentGroupId);
+      const result = createTableVGroupOp(storedTableVGroupLayout(resolved.scope, resolved.scopeKey) ?? emptyTableVGroupLayout(), name, parentGroupId);
       updateTableVGroupLayout(resolved.scope, resolved.scopeKey, result.layout);
       return result.groupId;
     },
@@ -9753,7 +9762,7 @@ export const useConnectionStore = defineStore("connection", () => {
     },
     tableVGroupPathForTable(scope: TableVGroupScope, tableName: string, rowType?: string) {
       const resolved = resolveTableVGroupScope(scope);
-      return tableVGroupPathForTableOp(resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined, tableName, rowType);
+      return tableVGroupPathForTableOp(resolved ? storedTableVGroupLayout(resolved.scope, resolved.scopeKey) : undefined, tableName, rowType);
     },
   };
 });

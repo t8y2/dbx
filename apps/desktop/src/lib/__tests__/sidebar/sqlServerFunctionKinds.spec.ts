@@ -1,7 +1,9 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { collectSidebarRemoteSearchResults } from "@/lib/sidebar/sidebarRemoteSearch";
-import type { ConnectionConfig, ObjectInfo, TreeNode } from "@/types/database";
+import { sidebarObjectNameFilterKeysForKind } from "@/lib/sidebar/sidebarObjectNameFilter";
+import { tableVGroupScopeKey } from "@/lib/table/tableVGroup";
+import type { ConnectionConfig, ObjectInfo, TableVGroupLayout, TreeNode } from "@/types/database";
 
 const functionObjects: ObjectInfo[] = [
   { name: "fn_split", object_type: "FUNCTION_TABLE_VALUED", schema: "dbo" },
@@ -17,9 +19,9 @@ function installLocalStorage() {
   });
 }
 
-async function openSchema(options?: { schemaNodeType?: TreeNode["type"]; driverProfile?: string }) {
+async function openSchema(options?: { schemaNodeType?: TreeNode["type"]; driverProfile?: string; objects?: ObjectInfo[] }) {
   // Mirrors the backend: only the requested kinds come back.
-  const listObjects = vi.fn(async (_connectionId: string, _database: string, _schema: string, objectTypes: string[]) => functionObjects.filter((object) => objectTypes.includes(object.object_type)));
+  const listObjects = vi.fn(async (_connectionId: string, _database: string, _schema: string, objectTypes: string[]) => (options?.objects ?? functionObjects).filter((object) => objectTypes.includes(object.object_type)));
   vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
   vi.doMock("@/lib/backend/api", () => ({
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
@@ -31,6 +33,7 @@ async function openSchema(options?: { schemaNodeType?: TreeNode["type"]; driverP
     saveSchemaCache: vi.fn().mockResolvedValue(undefined),
     saveConnections: vi.fn().mockResolvedValue(undefined),
     saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    saveTableVGroups: vi.fn().mockResolvedValue(undefined),
   }));
 
   const { useConnectionStore } = await import("@/stores/connectionStore");
@@ -111,6 +114,49 @@ describe("SQL Server function kinds", () => {
     for (const nodeKind of ["group-table-valued-functions", "group-scalar-functions", "group-functions"]) {
       expect(store.tableNameFilterForScope({ ...scope, nodeKind })?.includePatterns).toEqual(["fn_a%"]);
     }
+  });
+
+  it("offers a filter saved for other functions as a source to copy", async () => {
+    const { store, container } = await openSchema();
+    const other = store.tableNameFilterScopeKey({ connectionId: "mssql", database: "other", schema: "dbo", nodeKind: "group-functions" });
+    const procedures = store.tableNameFilterScopeKey({ connectionId: "mssql", database: "other", schema: "dbo", nodeKind: "group-procedures" });
+
+    expect(sidebarObjectNameFilterKeysForKind([other, procedures], container().type)).toEqual([other]);
+  });
+
+  it("carries the groups of the former flat folder over to the folder of their members", async () => {
+    const { store, folder } = await openSchema({ objects: [...functionObjects, { name: "fn_list", object_type: "FUNCTION_TABLE_VALUED", schema: "dbo" }] });
+    const flatKey = tableVGroupScopeKey({ connectionId: "mssql", database: "app", schema: "dbo", objectType: "functions" })!;
+    const flat: TableVGroupLayout = {
+      version: 1,
+      groups: ["both", "tables only", "unused"].map((name) => ({ id: name, name, collapsed: false })),
+      order: [
+        {
+          type: "group",
+          id: "both",
+          children: [
+            { type: "table", name: "fn_split" },
+            { type: "table", name: "fn_age" },
+          ],
+        },
+        { type: "group", id: "tables only", children: [{ type: "table", name: "fn_list" }] },
+        { type: "group", id: "unused", children: [] },
+      ],
+    };
+    store.tableVGroupLayouts = { [flatKey]: flat };
+
+    await store.loadTreeNodeChildren(folder("group-table-valued-functions"));
+    await store.loadTreeNodeChildren(folder("group-scalar-functions"));
+
+    expect(names(folder("group-table-valued-functions"))).toEqual(["both", "tables only", "unused"]);
+    expect(names(folder("group-scalar-functions"))).toEqual(["both", "unused"]);
+    expect(names(folder("group-scalar-functions").children![0])).toEqual(["fn_age"]);
+    expect(store.tableVGroupLayouts[flatKey]).toEqual(flat);
+
+    // Deleting a carried-over group must not bring it back from the old layout.
+    store.deleteTableVGroups(folder("group-scalar-functions"), ["both", "unused"]);
+    await store.loadTreeNodeChildren(folder("group-scalar-functions"), { force: true });
+    expect(names(folder("group-scalar-functions"))).toEqual(["fn_age"]);
   });
 
   it.each([{ schemaNodeType: "linked-server-schema" as const }, { driverProfile: "sqlserver-legacy" }])("keeps one flat functions group for %o", async (options) => {

@@ -112,7 +112,7 @@ import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksD
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
-import { parseSidebarObjectNameFilterScopeKey } from "@/lib/sidebar/sidebarObjectNameFilter";
+import { parseSidebarObjectNameFilterScopeKey, sidebarObjectNameFilterKeysForKind } from "@/lib/sidebar/sidebarObjectNameFilter";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import { cancelPendingSidebarDataOpen, runSidebarDataOpenImmediately, type SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
@@ -2945,11 +2945,11 @@ const tableNameFilterSources = computed(() => {
   const target = sidebarTableNameFilterTarget.value;
   const targetKey = target && tableNameFilterScopeForNode(target);
   if (!target || !targetKey) return [];
-  return Object.keys(store.sidebarTableNameFilters)
+  return sidebarObjectNameFilterKeysForKind(Object.keys(store.sidebarTableNameFilters), target.type)
     .flatMap((key) => {
       if (key === targetKey) return [];
       const parts = parseSidebarObjectNameFilterScopeKey(key);
-      if (!parts || parts.kind !== target.type) return [];
+      if (!parts) return [];
       const connection = store.getConfig(parts.connectionId);
       if (!connection) return [];
       const label = [connection.name, parts.catalog, parts.database, parts.schema].filter(Boolean).join(" / ");

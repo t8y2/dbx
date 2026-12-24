@@ -20,6 +20,12 @@ export function supportsSidebarObjectNameFilter(node: SidebarObjectNameFilterTar
   return node.parentType !== "package" && sidebarObjectNameFilterGroupTypes.has(node.type);
 }
 
+/** The saved filters another folder of the same kind can copy from. */
+export function sidebarObjectNameFilterKeysForKind(keys: readonly string[], nodeKind: string): string[] {
+  const kind = tableNameFilterNodeKind(nodeKind);
+  return keys.filter((key) => parseSidebarObjectNameFilterScopeKey(key)?.kind === kind);
+}
+
 /** Read the five URI-encoded parts used by connectionStore.tableNameFilterScopeKey. */
 export function parseSidebarObjectNameFilterScopeKey(key: string) {
   const parts = key.split(":");

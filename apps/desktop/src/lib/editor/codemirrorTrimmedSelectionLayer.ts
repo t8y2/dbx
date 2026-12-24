@@ -1,4 +1,4 @@
-import { layer, RectangleMarker, type EditorView } from "@codemirror/view";
+import { layer, RectangleMarker, type EditorView, type ViewUpdate } from "@codemirror/view";
 
 const FALLBACK_EMPTY_SELECTION_WIDTH = 8;
 const END_OF_LINE_PADDING = 3;
@@ -190,7 +190,7 @@ const CACHED_BLOCK_TOLERANCE = 0.5;
  */
 const MAX_CACHED_SELECTION_LINES = 20_000;
 
-export function trimmedSelectionLayer() {
+export function trimmedSelectionLayer(inlineGeometryChanged?: (update: ViewUpdate) => boolean) {
   // Rectangles are produced in layer coordinates, which are measured from the
   // scroll container's content origin, so they do not move while the viewport
   // scrolls — only the layer's own offset does. A line that is wholly selected
@@ -290,8 +290,11 @@ export function trimmedSelectionLayer() {
       // can move a line's own rectangle — an edit (which also re-keys lines), a
       // re-measure after a font, theme or width change — is caught either here
       // or by the block and geometry checks in `markers` above.
-      if (update.docChanged) wholeLineRects.clear();
-      return update.docChanged || update.selectionSet || update.viewportChanged || update.geometryChanged;
+      // Inline widgets can also change the width of a single line without
+      // changing its block dimensions or the editor's overall content width.
+      const invalidateLineRects = update.docChanged || (inlineGeometryChanged?.(update) ?? false);
+      if (invalidateLineRects) wholeLineRects.clear();
+      return invalidateLineRects || update.selectionSet || update.viewportChanged || update.geometryChanged;
     },
   });
 }

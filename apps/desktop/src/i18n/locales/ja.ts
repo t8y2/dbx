@@ -7397,6 +7397,11 @@ export default withEnglishFallback({
     partitionGroupWriteHint: "列挙ルールはテーブルとともに保存されます。データグリッドで行を追加すると、空のパーティション値が入力されます。一致しない値は OTHER に分類されます。",
     partitionConfiguredRange: "範囲パーティション",
     partitionRangeWriteHint: "範囲ルールはテーブルとともに保存されます。データグリッドで行を追加すると、空のパーティション値が入力されます。範囲は下限を含み、上限は含みません。一致しない値は OTHER に分類されます。",
+    copyColumnsSelectAllNew: "新規フィールドをすべて選択",
+    copyColumnsClearNewSelection: "新規フィールドの選択を解除",
+    copyColumnsCurrentType: "現在の型：{type}",
+    copyColumnsSyncType: "型を同期",
+    copyColumnsApplyWithTypes: "{add} 個のフィールドを追加、{sync} 個の型を同期",
   },
   diagram: {
     addTables: "テーブルを追加",

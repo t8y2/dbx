@@ -5483,6 +5483,11 @@ export default withEnglishFallback({
     identitySeed: "Başlangıç",
     identityIncrement: "Artış",
     sqlServerIdentityTypeHint: "SQL Server identity yalnızca tinyint, smallint, int, bigint ve ölçeği 0 olan decimal/numeric türlerini destekler",
+    copyColumnsSelectAllNew: "Tüm yeni alanları seç",
+    copyColumnsClearNewSelection: "Yeni alanların seçimini kaldır",
+    copyColumnsCurrentType: "Geçerli tür: {type}",
+    copyColumnsSyncType: "Türü senkronize et",
+    copyColumnsApplyWithTypes: "{add} yeni alan ekle, {sync} türü senkronize et",
   },
   diagram: {
     addTables: "Tablo ekle",

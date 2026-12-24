@@ -7268,6 +7268,11 @@ export default withEnglishFallback({
     partitionGroupWriteHint: "열거형 규칙은 테이블과 함께 저장됩니다. 데이터 그리드에서 새 행을 추가할 때 빈 파티션 값이 입력되며, 일치하지 않는 값은 OTHER에 속합니다.",
     partitionConfiguredRange: "범위 파티션",
     partitionRangeWriteHint: "범위 규칙은 테이블과 함께 저장됩니다. 데이터 그리드에서 새 행을 추가할 때 빈 파티션 값이 입력됩니다. 범위는 하한을 포함하고 상한은 포함하지 않으며, 일치하지 않는 값은 OTHER에 속합니다.",
+    copyColumnsSelectAllNew: "새 필드 모두 선택",
+    copyColumnsClearNewSelection: "새 필드 선택 해제",
+    copyColumnsCurrentType: "현재 유형: {type}",
+    copyColumnsSyncType: "유형 동기화",
+    copyColumnsApplyWithTypes: "{add}개 필드 추가, {sync}개 유형 동기화",
   },
   diagram: {
     addTables: "테이블 추가",

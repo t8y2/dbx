@@ -8019,6 +8019,11 @@ export default withEnglishFallback({
     partitionGroupWriteHint: "กฎ ENUM จะถูกบันทึกไปพร้อมกับตาราง เมื่อเพิ่มแถวในกริดข้อมูล ระบบจะกรอกค่าพาร์ติชันที่ว่างเปล่า และค่าที่ไม่ตรงกันจะถูกจัดให้อยู่ใน OTHER",
     partitionConfiguredRange: "พาร์ติชันตามช่วง",
     partitionRangeWriteHint: "กฎช่วงจะถูกบันทึกพร้อมกับตาราง เมื่อเพิ่มแถวในกริดข้อมูล ระบบจะเติมค่าพาร์ติชันที่ว่างอยู่ ช่วงจะรวมค่าขอบเขตล่างแต่ไม่รวมค่าขอบเขตบน และค่าที่ไม่ตรงกับช่วงใดจะถูกจัดอยู่ใน OTHER",
+    copyColumnsSelectAllNew: "เลือกฟิลด์ใหม่ทั้งหมด",
+    copyColumnsClearNewSelection: "ยกเลิกการเลือกฟิลด์ใหม่",
+    copyColumnsCurrentType: "ประเภทปัจจุบัน: {type}",
+    copyColumnsSyncType: "ซิงค์ประเภท",
+    copyColumnsApplyWithTypes: "เพิ่ม {add} ฟิลด์ และซิงค์ {sync} ประเภท",
   },
   diagram: {
     addTables: "เพิ่มตาราง",

@@ -6268,6 +6268,11 @@ export default withEnglishFallback({
     identitySeed: "Wartość początkowa (Seed)",
     identityIncrement: "Przyrost",
     sqlServerIdentityTypeHint: "Kolumny Identity w SQL Server obsługują tylko tinyint, smallint, int, bigint oraz decimal/numeric ze skalą 0",
+    copyColumnsSelectAllNew: "Zaznacz wszystkie nowe pola",
+    copyColumnsClearNewSelection: "Odznacz nowe pola",
+    copyColumnsCurrentType: "Bieżący typ: {type}",
+    copyColumnsSyncType: "Typ synchronizacji",
+    copyColumnsApplyWithTypes: "Dodaj {add} pól, zsynchronizuj {sync} typów",
   },
   diagram: {
     addTables: "Dodaj tabele",

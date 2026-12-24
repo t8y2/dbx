@@ -6247,6 +6247,11 @@ export default withEnglishFallback({
     identitySeed: "Seed",
     identityIncrement: "Increment",
     sqlServerIdentityTypeHint: "Identity SQL Server hanya mendukung tinyint, smallint, int, bigint, dan decimal/numeric dengan skala 0",
+    copyColumnsSelectAllNew: "Pilih semua kolom baru",
+    copyColumnsClearNewSelection: "Batalkan pilihan kolom baru",
+    copyColumnsCurrentType: "Tipe saat ini: {type}",
+    copyColumnsSyncType: "Sinkronkan tipe",
+    copyColumnsApplyWithTypes: "Tambah {add} kolom, sinkronkan {sync} tipe",
   },
   diagram: {
     addTables: "Tambah tabel",

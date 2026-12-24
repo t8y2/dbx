@@ -5579,6 +5579,11 @@ export default withEnglishFallback({
     identitySeed: "Başlanğıc dəyər",
     identityIncrement: "Artım",
     sqlServerIdentityTypeHint: "SQL Server identifikatoru yalnız tinyint, smallint, int, bigint və kəsr hissəsində 0 rəqəm olan decimal/numeric növlərini dəstəkləyir",
+    copyColumnsSelectAllNew: "Bütün yeni sahələri seç",
+    copyColumnsClearNewSelection: "Yeni sahələrin seçimini ləğv et",
+    copyColumnsCurrentType: "Cari növ: {type}",
+    copyColumnsSyncType: "Növləri sinxronlaşdır",
+    copyColumnsApplyWithTypes: "{add} sahə əlavə et, {sync} növü sinxronlaşdır",
   },
   diagram: {
     addTables: "Cədvəllər əlavə et",

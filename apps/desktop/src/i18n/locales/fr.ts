@@ -7403,6 +7403,11 @@ export default withEnglishFallback({
     hideCommonColumns: "Masquer les champs communs",
     hideCommonColumnsDescription: "Filtre cette liste de champs par nom. La structure de la table et le SQL généré restent inchangés.",
     resetCommonColumnFilter: "Réinitialiser aux champs prédéfinis",
+    copyColumnsSelectAllNew: "Sélectionner tous les nouveaux champs",
+    copyColumnsClearNewSelection: "Désélectionner les nouveaux champs",
+    copyColumnsCurrentType: "Type actuel : {type}",
+    copyColumnsSyncType: "Synchroniser le type",
+    copyColumnsApplyWithTypes: "Ajouter {add} champs et synchroniser {sync} types",
   },
   diagram: {
     title: "Diagramme des relations",

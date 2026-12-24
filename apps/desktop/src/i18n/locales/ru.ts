@@ -7763,6 +7763,11 @@ export default withEnglishFallback({
     partitionGroupWriteHint: "Правила перечисления сохраняются вместе с таблицей. При добавлении строки в сетке данных пустые значения секционирования будут заполнены; несовпадающие значения относятся к OTHER.",
     partitionConfiguredRange: "Секционирование по диапазону",
     partitionRangeWriteHint: "Правила диапазона сохраняются вместе с таблицей. При добавлении строки в сетке данных пустые значения секционирования будут заполнены. Диапазон включает нижнюю границу, но не включает верхнюю; несовпадающие значения относятся к OTHER.",
+    copyColumnsSelectAllNew: "Выбрать все новые поля",
+    copyColumnsClearNewSelection: "Отменить выбор новых полей",
+    copyColumnsCurrentType: "Текущий тип: {type}",
+    copyColumnsSyncType: "Тип синхронизации",
+    copyColumnsApplyWithTypes: "Добавить {add} полей, синхронизировать {sync} типов",
   },
   diagram: {
     addTables: "Добавить таблицы",

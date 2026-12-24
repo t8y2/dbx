@@ -43,6 +43,21 @@ pub struct SavedSqlFile {
     pub updated_at: String,
 }
 
+/// A library reassignment never needs to carry the SQL text across IPC.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSqlTargetUpdate {
+    pub id: String,
+    pub connection_id: String,
+    pub folder_id: Option<String>,
+    pub database: String,
+    pub catalog: Option<String>,
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub order_index: i64,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedSqlLibrary {

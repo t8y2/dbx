@@ -1,5 +1,6 @@
 import { ref, shallowRef } from "vue";
 import type { DatabaseType, TreeNode } from "@/types/database";
+import type { SidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { PasteTableMode } from "@/lib/table/tableClipboard";
 import { fallbackCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
@@ -16,8 +17,21 @@ export const fallbackCreateDatabaseCharset = fallbackCreateDatabaseCharsetMetada
 
 export const sidebarTreeDialogOwner = shallowRef<symbol | null>(null);
 export const sidebarDangerTarget = shallowRef<TreeNode | null>(null);
+export interface PendingSidebarTableMutation {
+  target: SidebarActionTarget;
+  /** Partition ancestors captured at dispatch so sidebar reloads cannot drop intermediate links. */
+  ancestors?: readonly SidebarActionTarget[];
+  /** Partition descendants captured at dispatch so sidebar reloads cannot drop descendant links/schemas. */
+  descendants?: readonly SidebarActionTarget[];
+  /** "running": query promise is still unsettled; "reconcile": indeterminate outcome (timeout/cancel/disconnect) awaiting user reconciliation. */
+  phase: "running" | "reconcile";
+}
+
 export const sidebarDangerRunningExecutionId = ref<string>("");
 export const sidebarDangerRunningCancel = ref<(() => void | Promise<void>) | null>(null);
+export const sidebarDangerRunningDismiss = ref<(() => void) | null>(null);
+/** Dispatched table mutations whose database outcome is still in flight or timed out awaiting reconciliation, keyed by executionId. */
+export const pendingSidebarTableMutations = new Map<string, PendingSidebarTableMutation>();
 export const sidebarFormTarget = shallowRef<TreeNode | null>(null);
 export const connectionDeleteTargetSnapshot = ref<ConnectionDeleteTarget[]>([]);
 export const connectionGroupDeleteTargetSnapshot = ref<ConnectionGroupDeleteTarget[]>([]);
@@ -303,6 +317,8 @@ export function resetSidebarTreeDialogState() {
   sidebarFormTarget.value = null;
   sidebarDangerRunningExecutionId.value = "";
   sidebarDangerRunningCancel.value = null;
+  sidebarDangerRunningDismiss.value = null;
+  pendingSidebarTableMutations.clear();
   connectionDeleteTargetSnapshot.value = [];
   connectionGroupDeleteTargetSnapshot.value = [];
   deleteConnectionsWithGroup.value = false;

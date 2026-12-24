@@ -723,7 +723,9 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     };
     owner.prefetch = load()
       .catch(() => {})
-      .finally(() => { owner.prefetch = undefined; });
+      .finally(() => {
+        owner.prefetch = undefined;
+      });
     return owner.prefetch;
   }
 

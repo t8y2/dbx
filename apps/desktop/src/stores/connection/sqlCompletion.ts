@@ -2155,16 +2155,17 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
     const raw = completionColumnsCache.value[cacheKey];
     const projection = projectedColumns.get(raw);
-    const columns = projection && projection.table === completionTable && projection.schema === completionSchema
-      ? projection.columns
-      : raw.map((column) => ({
-          name: column.name,
-          table: completionTable,
-          schema: completionSchema,
-          dataType: column.data_type,
-          isNullable: column.is_nullable,
-          comment: column.comment,
-        }));
+    const columns =
+      projection && projection.table === completionTable && projection.schema === completionSchema
+        ? projection.columns
+        : raw.map((column) => ({
+            name: column.name,
+            table: completionTable,
+            schema: completionSchema,
+            dataType: column.data_type,
+            isNullable: column.is_nullable,
+            comment: column.comment,
+          }));
     projectedColumns.set(raw, { table: completionTable, schema: completionSchema, columns });
     if (!usesCurrentSchema) {
       indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, context);

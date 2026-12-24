@@ -1,5 +1,5 @@
 import type { DialectOptions } from "sql-formatter/dist/esm/dialect.js";
-import type { SqlFormatterParamTypes, SqlFormatterSettings } from "../sqlFormatterConfig";
+import { sqlFormatterOptions, type SqlFormatterSettings } from "../sqlFormatterConfig";
 import { parseDataGripAst } from "./ast";
 import { buildDataGripBlockTree, countDataGripBlocks } from "./blocks";
 import { printDataGripBlockTree } from "./printer";
@@ -21,13 +21,17 @@ export interface DataGripFormatRequest {
   dialect: DataGripDialect;
   dialectOptions: DialectOptions;
   settings: SqlFormatterSettings;
-  paramTypes: SqlFormatterParamTypes | null;
 }
 
 export async function formatDataGripSql(request: DataGripFormatRequest): Promise<DataGripFormatResult> {
   if (request.sql.length > MAX_DATAGRIP_INPUT_CHARS) throw new DataGripFormatBudgetError(`DataGrip formatting is limited to ${MAX_DATAGRIP_INPUT_CHARS} characters per request.`);
   const started = performance.now();
-  const ast = await parseDataGripAst(request.sql, request.dialectOptions, request.paramTypes);
+  // The rest of the formatter receives the normalized option set (named ":"
+  // and "@" parameters, positional "?", and the DBX ${}/#{} placeholders), so
+  // the DataGrip engine must parse with the same parameter rules instead of the
+  // raw null/partial settings value, which rejected ":id" placeholders.
+  const paramTypes = sqlFormatterOptions(request.settings).paramTypes;
+  const ast = await parseDataGripAst(request.sql, request.dialectOptions, paramTypes);
   if (ast.nodeCount > MAX_DATAGRIP_AST_NODES) throw new DataGripFormatBudgetError(`DataGrip formatting is limited to ${MAX_DATAGRIP_AST_NODES} AST nodes per request.`);
   const settings = resolveDataGripLayoutSettings(request.dialect, request.settings);
   const tree = buildDataGripBlockTree(ast.statements, settings);

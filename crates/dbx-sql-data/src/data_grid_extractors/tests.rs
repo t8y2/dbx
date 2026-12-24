@@ -1123,6 +1123,60 @@ fn kingbase_sqlserver_bit_extractors_use_numeric_flags_for_values_and_keys() {
 }
 
 #[test]
+fn kingbase_sqlserver_result_flags_cover_lists_assignments_and_unselected_keys() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": "sqlserver",
+        "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName":"a", "sourceName":"a", "sourceIndex":0, "dataType":"sys.bit"},
+            {"displayName":"b", "sourceName":"b", "sourceIndex":1, "dataType":"bit"},
+            {"displayName":"c", "sourceName":"c", "sourceIndex":2, "dataType":"bit"}
+        ],
+        "tableMeta": {"tableName":"flags", "primaryKeys":["a"], "columns":null}
+    });
+    for row in [json!(["0", "1", null]), json!([false, true, null]), json!([0, 1, null])] {
+        payload["rows"] = json!([row]);
+        for (id, expected) in [
+            ("sql-in-list", "((0, 1, NULL))"),
+            ("sql-updates", r#"UPDATE "flags" SET "b" = 1, "c" = NULL WHERE "a" = 0;"#),
+            ("sql-deletes", r#"DELETE FROM "flags" WHERE "a" = 0;"#),
+            ("sql-deletes-inserts", "DELETE FROM \"flags\" WHERE \"a\" = 0;\nINSERT INTO \"flags\" (\"a\", \"b\", \"c\") VALUES (0, 1, NULL);"),
+        ] {
+            payload["extractor"] = json!(id);
+            payload["selectedColumnIndexes"] = if matches!(id, "sql-updates" | "sql-deletes") { json!([1, 2]) } else { json!([0, 1, 2]) };
+            let request = serde_json::from_value(payload.clone()).unwrap();
+            let sql = extract_data_grid_selection(request).unwrap().text;
+            assert_eq!(sql, expected, "{id}: {row}");
+        }
+    }
+
+    payload["rows"] = json!([["0", "1", null]]);
+    payload["extractor"] = json!("sql-updates");
+    payload["selectedColumnIndexes"] = json!([1]);
+    payload["columns"][0]["displayName"] = json!("key_alias");
+    payload["columns"][1]["displayName"] = json!("flag_alias");
+    let extract =
+        |request: &Value| extract_data_grid_selection(serde_json::from_value(request.clone()).unwrap()).unwrap().text;
+    payload["tableMeta"]["columns"] = json!([{"name":"a", "data_type":"varchar"}]);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = 1 WHERE "a" = '0';"#);
+    payload["tableMeta"]["columns"] = json!([]);
+    payload["columns"][1]["dataType"] = json!("pg_catalog.bit");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = 0;"#);
+    payload["compatibilityMode"] = json!("pg");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["compatibilityMode"] = json!(null);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["compatibilityMode"] = json!("sqlserver");
+    payload["columns"][2]["sourceName"] = json!("A");
+    payload["columns"][2]["dataType"] = json!("varchar");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["tableMeta"] = json!(null);
+    payload["extractor"] = json!("sql-in-list");
+    payload["selectedColumnIndexes"] = json!([0]);
+    assert_eq!(extract(&payload), "(0)");
+}
+
+#[test]
 fn preserves_duplicate_json_columns_without_overwriting_values() {
     let mut request = request(DataGridExtractorId::Json);
     request.columns[1].display_name = "id".to_string();

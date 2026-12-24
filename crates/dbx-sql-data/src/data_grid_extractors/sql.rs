@@ -26,21 +26,51 @@ use std::io::Write;
 mod identifiers;
 
 impl ExtractContext<'_> {
-    // Row SELECT may use a key outside the selection. Look at the actual
-    // predicate column, not its position in the selected columns.
-    fn predicate_info<'a>(
+    fn literal_info<'a>(
         &self,
         info: Option<&'a DataGridColumnInfo>,
         column: &super::DataGridExtractColumn,
     ) -> Option<Cow<'a, DataGridColumnInfo>> {
-        if let Some(info) = info {
-            return Some(Cow::Borrowed(info));
-        }
+        info.map(Cow::Borrowed).or_else(|| self.result_flag_info(column).map(Cow::Owned))
+    }
+
+    fn result_flag_info(&self, column: &super::DataGridExtractColumn) -> Option<DataGridColumnInfo> {
         let ty = column.data_type.as_deref()?;
         self.literal_context().is_kingbase_flag(self.request.database_type, ty).then(|| {
             let name = column.source_name.as_deref().unwrap_or(&column.display_name);
-            Cow::Owned(DataGridColumnInfo::from_result_type(name, ty))
+            DataGridColumnInfo::from_result_type(name, ty)
         })
+    }
+
+    fn selected_literal_info(&self) -> Vec<Option<Cow<'_, DataGridColumnInfo>>> {
+        self.selected_columns
+            .iter()
+            .zip(&self.selected_column_info)
+            .map(|(column, info)| self.literal_info(*info, column))
+            .collect()
+    }
+
+    // UPDATE and DELETE look up columns by source name, including keys that
+    // weren't selected. Don't infer a type for ambiguous or already known names.
+    fn key_statement_meta<'a>(&self, table: &'a DataGridTableMeta) -> Cow<'a, DataGridTableMeta> {
+        let mut meta = Cow::Borrowed(table);
+        if self.request.database_type != Some(DatabaseType::Kingbase) {
+            return meta;
+        }
+        let mut candidates = HashMap::new();
+        for column in &self.request.columns {
+            let name = normalize_name(column.source_name.as_deref().unwrap_or(&column.display_name));
+            candidates.entry(name).and_modify(|entry| *entry = None).or_insert(Some(column));
+        }
+        for info in table.columns.iter().flatten() {
+            candidates.remove(&normalize_name(&info.name));
+        }
+        for column in candidates.into_values().flatten() {
+            if let Some(info) = self.result_flag_info(column) {
+                meta.to_mut().columns.get_or_insert_with(Vec::new).push(info);
+            }
+        }
+        meta
     }
 
     fn literal_context(&self) -> GridLiteralContext<'_> {
@@ -57,6 +87,7 @@ pub(super) fn write_sql_in_list(
 ) -> Result<(), DataGridExtractError> {
     write_bytes(output, b"(")?;
     let mut seen_rows = HashMap::<Vec<u8>, ()>::new();
+    let literal_info = context.selected_literal_info();
     let mut has_output = false;
     let spatial_columns: HashMap<usize, Option<u32>> = context
         .request
@@ -76,7 +107,7 @@ pub(super) fn write_sql_in_list(
                 tuple.extend_from_slice(b", ");
             }
             let value = &row[*source_index];
-            let info = context.selected_column_info[column_index];
+            let info = literal_info[column_index].as_deref();
             let spatial_srid = context
                 .request
                 .spatial_values
@@ -251,7 +282,7 @@ pub(super) fn write_sql_updates(
         database_type: context.request.database_type,
         identifier_quote: context.request.identifier_quote.clone(),
         compatibility_mode: context.request.compatibility_mode.clone(),
-        table_meta: table_meta.clone(),
+        table_meta: context.key_statement_meta(table_meta).into_owned(),
         columns: data.columns,
         source_columns: Some(data.source_columns),
         rows: data.rows,
@@ -312,7 +343,8 @@ pub(super) fn write_sql_deletes(
         primary_key_indices.push((primary_key.as_str(), col.source_index));
     }
 
-    let column_info = table_meta.columns.as_deref().unwrap_or(&[]);
+    let key_meta = context.key_statement_meta(table_meta);
+    let column_info = key_meta.columns.as_deref().unwrap_or(&[]);
     let primary_key_info: Vec<Option<&DataGridColumnInfo>> =
         primary_key_indices.iter().map(|(pk_name, _)| column_info_for(column_info, pk_name)).collect();
     let table = data_grid_generated_table_name(
@@ -489,7 +521,8 @@ pub(super) fn write_sql_deletes_inserts(
         )
     };
 
-    let column_info = table_meta.columns.as_deref().unwrap_or(&[]);
+    let key_meta = context.key_statement_meta(table_meta);
+    let column_info = key_meta.columns.as_deref().unwrap_or(&[]);
     let primary_key_info: Vec<Option<&DataGridColumnInfo>> =
         primary_key_indices.iter().map(|(pk_name, _)| column_info_for(column_info, pk_name)).collect();
 
@@ -789,12 +822,7 @@ pub(super) fn write_where_clause(
             "WHERE-clause extraction is not supported for this database type.",
         ));
     }
-    let predicate_info: Vec<_> = context
-        .selected_columns
-        .iter()
-        .zip(&context.selected_column_info)
-        .map(|(column, info)| context.predicate_info(*info, column))
-        .collect();
+    let predicate_info = context.selected_literal_info();
     for (row_index, row) in context.request.rows.iter().enumerate() {
         if row_index > 0 {
             write_bytes(output, b" OR ")?;
@@ -928,7 +956,7 @@ pub(super) fn write_sql_select(
             context.request.database_type,
             source_name,
             value,
-            context.predicate_info(column_info, column).as_deref(),
+            context.literal_info(column_info, column).as_deref(),
             true,
             context.literal_context(),
         ));

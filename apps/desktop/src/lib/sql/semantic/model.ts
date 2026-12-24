@@ -1,4 +1,4 @@
-import { sqlSemanticDialectFor, type SqlSemanticDialectAdapter } from "@/lib/sql/semantic/dialect";
+import { SQL_SEMANTIC_DIALECTS, sqlSemanticDialectFor, type SqlSemanticDialectAdapter } from "@/lib/sql/semantic/dialect";
 import { findActiveSqlStatementSpan, isSuppressedSqlSemanticContext, tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import { resolveSqlStatementWindow } from "@/lib/sql/sqlStatementWindow";
 import type {
@@ -71,6 +71,8 @@ const TABLE_FUNCTION_INTRODUCERS = new Set(["from", "join", "straight_join", "ap
 const TOP_LEVEL_STATEMENT_WORDS = new Set(["select", "insert", "delete", "merge", "create", "alter", "drop", "truncate", "call", "exec", "execute", "grant", "revoke"]);
 const SQLSERVER_DEFAULT_SCHEMA = "dbo";
 const SQLSERVER_UPDATE_STATISTICS_SCOPES = new Set(["all", "index", "table"]);
+const UPDATE_LEADING_MODIFIERS = new Set(["low_priority", "ignore", "only"]);
+const SQLITE_UPDATE_CONFLICT_ACTIONS = new Set(["abort", "fail", "ignore", "replace", "rollback"]);
 // CTE navigation enrichment (body projection origins + body row sources) is best-effort; on very
 // large statements it is skipped entirely so click/hover parsing stays cheap.
 const CTE_ENRICHMENT_STATEMENT_TOKEN_LIMIT = 20_000;
@@ -177,6 +179,40 @@ function sqlServerMaintenanceTableTarget(tokens: readonly SqlSemanticToken[], ta
   return target;
 }
 
+function skipUpdateTargetModifiers(tokens: readonly SqlSemanticToken[], target: number, introducer: string, dialect: SqlSemanticDialectAdapter): number {
+  let cursor = sqlServerMaintenanceTableTarget(tokens, target, introducer, dialect);
+  if (introducer !== "update" || cursor !== target) return cursor;
+  while (cursor < tokens.length) {
+    const token = tokens[cursor];
+    if (!token || token.kind !== "word") break;
+    const next = tokens[cursor + 1];
+    if (UPDATE_LEADING_MODIFIERS.has(token.normalized) && next && !(next.kind === "word" && CLAUSE_BOUNDARIES.has(next.normalized))) {
+      cursor += 1;
+      continue;
+    }
+    if (token.normalized === "or" && next?.kind === "word" && SQLITE_UPDATE_CONFLICT_ACTIONS.has(next.normalized) && tokens[cursor + 2] && !(tokens[cursor + 2]?.kind === "word" && CLAUSE_BOUNDARIES.has(tokens[cursor + 2]!.normalized))) {
+      cursor += 2;
+      continue;
+    }
+    if (dialect.id === "sqlserver" && token.normalized === "top") {
+      let afterTop = cursor;
+      if (next?.text === "(") {
+        const close = findMatchingParenToken(tokens, cursor + 1);
+        if (close > cursor + 1) afterTop = close + 1;
+      } else if (next?.kind === "number") {
+        afterTop = cursor + 2;
+      }
+      if (afterTop > cursor) {
+        if (tokens[afterTop]?.kind === "word" && tokens[afterTop]?.normalized === "percent") afterTop += 1;
+        cursor = afterTop;
+        continue;
+      }
+    }
+    break;
+  }
+  return cursor;
+}
+
 function updateIntroducesMutationTarget(tokens: readonly SqlSemanticToken[], updateIndex: number): boolean {
   const update = tokens[updateIndex];
   if (update?.kind !== "word" || update.normalized !== "update") return false;
@@ -221,16 +257,17 @@ function collectTableAndSchemaSpans(tokens: readonly SqlSemanticToken[], dialect
       continue;
     }
     const commaContinuesTableList = item.text === "," && commaContinuesTableListByDepth.get(item.depth) === true;
+    const isUpdateMutation = item.kind === "word" && item.normalized === "update" && updateIntroducesMutationTarget(tokens, index);
     if (item.kind === "word") {
-      if (item.normalized === "from") commaContinuesTableListByDepth.set(item.depth, true);
+      if (item.normalized === "from" || isUpdateMutation) commaContinuesTableListByDepth.set(item.depth, true);
       else if (item.normalized === "select" || item.normalized === "join" || TABLE_INTRODUCERS.has(item.normalized) || CLAUSE_BOUNDARIES.has(item.normalized)) commaContinuesTableListByDepth.set(item.depth, false);
     }
-    const introduced = item?.kind === "word" && TABLE_INTRODUCERS.has(item.normalized) && (item.normalized !== "update" || updateIntroducesMutationTarget(tokens, index));
+    const introduced = item?.kind === "word" && TABLE_INTRODUCERS.has(item.normalized) && (item.normalized !== "update" || isUpdateMutation);
     if (!introduced && !commaContinuesTableList) continue;
 
     let target = index + 1;
     while (TABLE_TARGET_MODIFIERS.has(tokens[target]?.normalized ?? "")) target += 1;
-    target = sqlServerMaintenanceTableTarget(tokens, target, item?.normalized ?? "", dialect);
+    target = skipUpdateTargetModifiers(tokens, target, item?.normalized ?? "", dialect);
     if (tokens[target]?.text === "(" || isBracedPlaceholderStart(tokens, target)) continue;
 
     const qualified = readQualifiedName(tokens, target, dialect);
@@ -693,7 +730,7 @@ function cteBodyProjectionShape(dialect: SqlSemanticDialectAdapter, group: reado
  * CTE-body counterpart of parseSelectProjections that keeps stars and per-projection spans
  * instead of flattening everything to bare column names.
  */
-function parseCteBodyProjectionShapes(state: ParseState, bodyTokens: readonly SqlSemanticToken[]): { outputs: SqlSemanticCteOutputColumn[]; stars: SqlSemanticCteStar[] } {
+function parseCteBodyProjectionShapes(dialect: SqlSemanticDialectAdapter, bodyTokens: readonly SqlSemanticToken[]): { outputs: SqlSemanticCteOutputColumn[]; stars: SqlSemanticCteStar[] } {
   const outputs: SqlSemanticCteOutputColumn[] = [];
   const stars: SqlSemanticCteStar[] = [];
   const baseDepth = bodyTokens.reduce((min, item) => Math.min(min, item.depth), Number.POSITIVE_INFINITY);
@@ -705,7 +742,7 @@ function parseCteBodyProjectionShapes(state: ParseState, bodyTokens: readonly Sq
   if (fromIndex < 0) fromIndex = bodyTokens.length;
   const projectionTokens = bodyTokens.slice(selectIndex + 1, fromIndex);
   for (const group of splitTopLevelByComma(projectionTokens)) {
-    const shape = cteBodyProjectionShape(state.dialect, group);
+    const shape = cteBodyProjectionShape(dialect, group);
     if (shape?.output) outputs.push(shape.output);
     if (shape?.star) stars.push(shape.star);
   }
@@ -778,7 +815,7 @@ function parseCteSources(state: ParseState): SqlSemanticRowSource[] {
     let cteStars: SqlSemanticCteStar[] | undefined;
     let bodySources: SqlSemanticRowSource[] | undefined;
     if (enrich && bodyTokens.length <= CTE_ENRICHMENT_BODY_TOKEN_LIMIT) {
-      const shapes = parseCteBodyProjectionShapes(state, bodyTokens);
+      const shapes = parseCteBodyProjectionShapes(state.dialect, bodyTokens);
       cteStars = shapes.stars;
       if (explicitColumns.length > 0) {
         // Explicit `WITH c(a,b)` names win; body projection origins are inherited positionally
@@ -908,7 +945,7 @@ function parseSubquerySource(state: ParseState, openIndex: number, introducer: s
   // view. Derived tables outside CTE bodies stay metadata-free (the common path stays cheap).
   let body: Pick<SqlSemanticRowSource, "cteOutputs" | "cteStars" | "bodySources"> = {};
   if (state.enrichDerivedTables && bodyTokens.length <= CTE_ENRICHMENT_BODY_TOKEN_LIMIT) {
-    const shapes = parseCteBodyProjectionShapes(state, bodyTokens);
+    const shapes = parseCteBodyProjectionShapes(state.dialect, bodyTokens);
     body = {
       // Outer column aliases rename the outputs so `x.a` resolves; tracing stays on the body side.
       cteOutputs: applyDerivedTableColumnAliases(shapes.outputs, shapes.stars, alias.columns),
@@ -1070,16 +1107,20 @@ function parseDorisLateralView(state: ParseState, index: number, sourceIndex: nu
 
 function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIndexOffset = 0): SqlSemanticRowSource[] {
   const sources: SqlSemanticRowSource[] = [];
-  let inSelectFromClause = false;
+  let inCommaTableClause = false;
   for (let index = 0; index < state.tokens.length; index += 1) {
     const item = state.tokens[index];
     if (!item) continue;
     if (item.depth !== sourceDepth) continue;
+    const isUpdateMutation = item.kind === "word" && item.normalized === "update" && updateIntroducesMutationTarget(state.tokens, index);
     if (item.kind === "word") {
-      if (state.statement.kind === "select" && item.normalized === "from") inSelectFromClause = true;
-      else if (inSelectFromClause && FROM_CLAUSE_BOUNDARIES.has(item.normalized)) inSelectFromClause = false;
+      if (((state.statement.kind === "select" || state.statement.kind === "update" || state.statement.kind === "delete") && item.normalized === "from") || isUpdateMutation) {
+        inCommaTableClause = true;
+      } else if (inCommaTableClause && FROM_CLAUSE_BOUNDARIES.has(item.normalized)) {
+        inCommaTableClause = false;
+      }
     }
-    if (inSelectFromClause && item.text === ",") {
+    if (inCommaTableClause && item.text === ",") {
       const parsed = parseRowSourceList(state, index + 1, "from", sourceIndexOffset + sources.length);
       if (parsed) {
         sources.push(...parsed.sources);
@@ -1090,13 +1131,16 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
     if (item.kind !== "word") continue;
     const normalized = item.normalized;
     if (!TABLE_INTRODUCERS.has(normalized)) continue;
-    if (normalized === "update" && !updateIntroducesMutationTarget(state.tokens, index)) continue;
+    if (normalized === "update" && !isUpdateMutation) continue;
     if (JOIN_MODIFIERS.has(normalized)) continue;
     let target = index + 1;
     while (JOIN_MODIFIERS.has(state.tokens[target]?.normalized ?? "")) target += 1;
-    target = sqlServerMaintenanceTableTarget(state.tokens, target, normalized, state.dialect);
+    target = skipUpdateTargetModifiers(state.tokens, target, normalized, state.dialect);
+    // Only the first table directly after UPDATE is the mutation target; subsequent
+    // comma-joined tables in MySQL multi-table UPDATE behave as aliasable joined sources.
+    let sourceIntroducer = normalized;
     for (;;) {
-      const parsed = parseRowSourceList(state, target, normalized, sourceIndexOffset + sources.length);
+      const parsed = parseRowSourceList(state, target, sourceIntroducer, sourceIndexOffset + sources.length);
       if (!parsed) break;
       sources.push(...parsed.sources);
       index = parsed.nextIndex - 1;
@@ -1114,6 +1158,7 @@ function parseRowSourcesAtDepth(state: ParseState, sourceDepth: number, sourceIn
 
       const separator = state.tokens[afterSources];
       if ((normalized !== "from" && normalized !== "update" && normalized !== "using") || separator?.text !== "," || separator.depth !== sourceDepth) break;
+      if (sourceIntroducer === "update") sourceIntroducer = "from";
       target = afterSources + 1;
     }
   }
@@ -1456,10 +1501,71 @@ function buildScope(statement: SqlSemanticStatement, rowSources: SqlSemanticRowS
   };
 }
 
+function projectionAliasesVisibleAt(tokens: readonly SqlSemanticToken[], cursor: number, depth: number, dialect: SqlSemanticDialectAdapter): boolean {
+  const clauses = clauseSpans(tokens.filter((token) => token.depth === depth && token.span.end <= cursor));
+  const lastStart = Math.max(...Object.values(clauses).map((span) => span.start));
+  const activeClause = (["where", "groupBy", "having", "orderBy"] as const).find((clause) => clauses[clause]?.start === lastStart);
+  return activeClause !== undefined && dialect.projectionAliasVisibility[activeClause];
+}
+
+/** Resolve a named derived-table projection on demand for Ctrl/Cmd+click. */
+export function findDerivedTableColumnNavigation(model: SqlSemanticModel, name: string, quoted: boolean): { target: SqlSemanticSpan; source: SqlSemanticSpan } | null {
+  const { qualifierParts, targetSourceId, kind } = model.cursorIntent;
+  if (kind === "suppressed" || qualifierParts.length > 1) return null;
+  const tokens = significantTokens(model.tokens).filter((token) => token.span.start >= model.statement.span.start && token.span.end <= model.statement.span.end);
+  const ranges = querySourceRanges(tokens, model.cursor);
+  let visibleSources = model.rowSources.filter((source) => !source.id.startsWith("cte:"));
+  if (!qualifierParts.length) {
+    // The model includes enclosing blocks and may include later set branches. Only sources
+    // declared in the cursor's own branch count toward an unqualified column's uniqueness.
+    const block = ranges.find(({ endIndex }) => !tokens[endIndex] || model.cursor < tokens[endIndex].span.start);
+    if (!block) return null;
+    const blockTokens = tokens.slice(block.startIndex, block.endIndex);
+    const nextBranch = blockTokens.findIndex((token) => token.depth === block.depth && token.kind === "word" && SET_OPERATORS.has(token.normalized));
+    const branchTokens = nextBranch < 0 ? blockTokens : blockTokens.slice(0, nextBranch);
+    const declarationStarts = new Set(branchTokens.filter((token) => token.depth === block.depth).map((token) => token.span.start));
+    visibleSources = visibleSources.filter((source) => declarationStarts.has(source.sourceSpan.start));
+  }
+  const source = qualifierParts.length ? visibleSources.find((item) => item.id === targetSourceId) : visibleSources.length === 1 ? visibleSources[0] : undefined;
+  if (source?.kind !== "subquery") return null;
+  if (model.cursor >= source.sourceSpan.start && model.cursor <= source.sourceSpan.end) return null;
+
+  const openIndex = tokens.findIndex((token) => token.span.start === source.sourceSpan.start);
+  const closeIndex = findMatchingParenToken(tokens, openIndex);
+  if (closeIndex < 0) return null;
+  const sourceDepth = tokens[openIndex]!.depth;
+  const range = ranges.find((item) => item.depth === sourceDepth && item.startIndex < openIndex && item.endIndex > openIndex);
+  if (!range || tokens.slice(range.startIndex, openIndex).some((token) => token.depth === sourceDepth && token.kind === "word" && SET_OPERATORS.has(token.normalized))) return null;
+
+  const dialect = SQL_SEMANTIC_DIALECTS[model.dialectId] ?? sqlSemanticDialectFor({ databaseType: model.databaseType });
+  // These dialects keep identifier spelling for metadata lookup, but unquoted
+  // column labels can be referenced with a different case in this SQL block.
+  const columnDialect = dialect.id === "mysql" || dialect.id === "sqlserver" || dialect.id === "sqlite" ? { ...dialect, normalizeIdentifier: (identifier: string, quoted?: boolean) => (quoted ? identifier : identifier.toLowerCase()) } : dialect;
+  const columnName = columnDialect.normalizeIdentifier(name, quoted);
+  if (!qualifierParts.length) {
+    const aliasesVisible = projectionAliasesVisibleAt(tokens.slice(range.startIndex, range.endIndex), model.cursor, range.depth, dialect);
+    const isProjectionAlias = parseSelectProjections(tokens.slice(range.startIndex, openIndex), columnDialect).some((projection) => {
+      const alias = projection.aliasSpan;
+      return projection.alias === columnName && alias !== undefined && (aliasesVisible || (model.cursor >= alias.start && model.cursor <= alias.end));
+    });
+    if (isProjectionAlias) return null;
+  }
+
+  const aliases = aliasAfter(tokens, closeIndex + 1, columnDialect).columns;
+  const body = tokens.slice(openIndex + 1, closeIndex);
+  // A set expression exposes the output names of its first SELECT.
+  const firstSetOperator = body.findIndex((token) => token.depth === sourceDepth + 1 && token.kind === "word" && SET_OPERATORS.has(token.normalized));
+  const projection = parseCteBodyProjectionShapes(columnDialect, firstSetOperator < 0 ? body : body.slice(0, firstSetOperator));
+  if (aliases?.length && (projection.stars.length || aliases.length !== projection.outputs.length)) return null;
+  const columns = applyDerivedTableColumnAliases(projection.outputs, projection.stars, aliases);
+  const matches = columns.filter((column) => column.name === columnName);
+  return matches.length === 1 ? { target: matches[0]!.jumpSpan, source: source.sourceSpan } : null;
+}
+
 export function buildSqlSemanticModel(sql: string, cursor: number, options: SqlSemanticBuildOptions = {}): SqlSemanticModel {
   const safeCursor = Math.max(0, Math.min(cursor, sql.length));
   const dialect = sqlSemanticDialectFor(options);
-  const window = resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialect.id, options.parameterOptions);
+  const window = options.cursorSyntax?.cursor === safeCursor ? options.cursorSyntax.window : resolveSqlStatementWindow(sql, safeCursor, options.editorState, dialect.id, options.parameterOptions);
   const windowSql = sql.slice(window.from, window.to);
   const windowCursor = safeCursor - window.from;
   const localTokens = tokenizeSqlSemantic(windowSql, dialect.id, { parameterOptions: options.parameterOptions });

@@ -245,3 +245,55 @@ test("result snapshots encode as binary columnar payloads and decode back to row
   assert.equal(decoded?.result?.sourceStatement, "select id, name, active from public.users");
   assert.equal(decoded?.cachedAt, snapshot.cachedAt);
 });
+
+test("cached and archived results keep display metadata while omitting live handles", () => {
+  const metadata = {
+    hidden_column_indexes: [1],
+    local_hidden_column_keys: ["name"],
+    column_sortables: [false, true],
+    total_is_exact: false,
+    graph_data: {
+      nodes: [{ id: "n", labels: ["Person"], properties: [] }],
+      edges: [],
+      cells: [{ row: 0, column: 0, kind: "vertex", nodeIds: ["n"], edgeIds: [] }],
+    },
+  };
+  const result: QueryResult = { ...structuredClone(metadata), columns: ["name", "__DBX_PK_0"], rows: [["Ada", 1]], affected_rows: 1, execution_time_ms: 1, session_id: "cursor", manual_transaction_session_id: "txn" };
+  const run = { id: "run", title: "Run", sequence: 1, sql: "select 1", createdAt: 1, result, results: [result] };
+  const snapshot = buildTabResultSnapshot(queryTab({ result, results: [result], resultRuns: [run] }))!;
+  result.graph_data!.nodes[0].labels.push("Changed");
+  result.hidden_column_indexes!.pop();
+  result.local_hidden_column_keys!.pop();
+  result.column_sortables![0] = true;
+  for (const shareResults of [false, true]) {
+    const decoded = decodeTabResultSnapshot(encodeTabResultSnapshot(snapshot, { shareResults }))!;
+    for (const restored of [decoded.result, decoded.results?.[0], decoded.resultRuns?.[0].result, decoded.resultRuns?.[0].results?.[0]]) {
+      assert.ok(restored);
+      for (const key of Object.keys(metadata) as (keyof typeof metadata)[]) assert.deepEqual(restored[key], metadata[key], key);
+      assert.equal(restored.session_id, undefined);
+      assert.equal(restored.manual_transaction_session_id, undefined);
+    }
+  }
+});
+
+test("snapshot codec rejects inconsistent local sort indexes", () => {
+  for (const order of [[1, 1], [0, 2], [-1, 0], [0], [0, 0.5]]) {
+    const result: QueryResult = { columns: ["id"], rows: [[1], [2]], affected_rows: 2, execution_time_ms: 0, local_sort: { column: "id", columnIndex: 0, direction: "asc", order } };
+    const bytes = encodeTabResultSnapshot({ cachedAt: 1, result });
+    assert.equal(decodeTabResultSnapshot(bytes), undefined);
+  }
+});
+
+test("direct encoding strips live session handles on nested runs", () => {
+  const result: QueryResult = { columns: ["id"], rows: [[1]], affected_rows: 1, execution_time_ms: 0, session_id: "live" };
+  for (const shareResults of [false, true]) {
+    const bytes = encodeTabResultSnapshot({ cachedAt: 1, result, resultRuns: [{ id: "run", title: "first", sql: "select 1", createdAt: 1, sequence: 1, resultSessionId: "session", resultClientSessionId: "client", result, results: [result] }] }, { shareResults });
+    const run = decodeTabResultSnapshot(bytes)?.resultRuns?.[0];
+    assert.ok(run?.result && run.results);
+    assert.equal(run.resultSessionId, undefined);
+    assert.equal(run.resultClientSessionId, undefined);
+    assert.equal(run.result.session_id, undefined);
+    assert.equal(run.results[0].session_id, undefined);
+    if (shareResults) assert.equal(run.result, run.results[0]);
+  }
+});

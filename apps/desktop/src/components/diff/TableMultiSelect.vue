@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type { ObjectIconKind } from "@/components/icons/objectIcons";
+import ObjectIcon from "@/components/icons/ObjectIcon.vue";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Input } from "@/components/ui/input";
@@ -16,6 +18,8 @@ const props = withDefaults(
   defineProps<{
     /** All available table names. */
     tables: string[];
+    objectKind?: ObjectIconKind;
+    kindForItem?: (key: string) => ObjectIconKind;
     /** Optional display labels for opaque selection keys. */
     labels?: Record<string, string>;
     /** Plain text to search when display labels escape identifier characters. */
@@ -30,6 +34,8 @@ const props = withDefaults(
     searchable?: boolean;
     /** Text shown when `tables` is empty. */
     emptyText?: string;
+    /** Use a taller list when the picker is embedded in a full-width panel. */
+    expanded?: boolean;
     disabled?: boolean;
   }>(),
   {
@@ -86,11 +92,11 @@ function toggleSelectAll() {
     <div v-if="tables.length === 0" class="py-3 text-center text-xs text-muted-foreground">
       {{ emptyText || t("tableMultiSelect.noTables") }}
     </div>
-    <div v-else class="max-h-40 overflow-auto rounded border">
+    <div v-else class="overflow-auto rounded border" :class="expanded ? 'max-h-[min(45vh,28rem)]' : 'max-h-40'">
       <button v-for="table in filteredTables" :key="table" type="button" :data-table-name="table" :disabled="disabled" class="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-muted/50 disabled:opacity-50" @click="toggle(table)">
         <CheckSquare v-if="selectedSet.has(table)" class="h-3.5 w-3.5 shrink-0 text-primary" />
         <Square v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />
-        <span class="truncate" :title="labels?.[table] ?? table">{{ labels?.[table] ?? table }}</span>
+        <ObjectIcon :kind="kindForItem?.(table) ?? objectKind ?? 'TABLE'" /><span class="truncate" :title="labels?.[table] ?? table">{{ labels?.[table] ?? table }}</span>
       </button>
     </div>
   </div>

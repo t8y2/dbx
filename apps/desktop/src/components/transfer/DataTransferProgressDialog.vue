@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { AlertCircle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minimize2, RotateCcw, X, XCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { formatDataTransferDuration, useExportTracker, canReexecuteDataTransferTask, type ExportTask } from "@/composables/useExportTracker";
+import { dataTransferTableNumber, formatDataTransferDuration, useExportTracker, canReexecuteDataTransferTask, type ExportTask } from "@/composables/useExportTracker";
 import { reexecuteDataTransferTask } from "@/composables/useDialogSources";
 import { translateBackendError } from "@/i18n/backend-errors";
 import SchemaDiffDeployStep from "@/components/diff/SchemaDiffDeployStep.vue";
@@ -68,11 +68,6 @@ function formatLogTime(at: number): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
-const progressPercent = computed(() => {
-  if (props.task.status === "Done") return 100;
-  if (!props.task.totalTables) return 0;
-  return Math.min(95, Math.round(((props.task.tableIndex ?? 0) / props.task.totalTables) * 100));
-});
 const elapsed = computed(() => {
   const startedAt = props.task.startedAt ?? currentTime.value;
   return formatDataTransferDuration((props.task.finishedAt ?? currentTime.value) - startedAt);
@@ -155,12 +150,15 @@ onBeforeUnmount(() => {
 
         <div class="space-y-1.5">
           <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-            <div v-if="task.totalTables" class="h-full rounded-full transition-[width] duration-300" :class="task.status === 'Done' ? 'bg-green-500' : 'bg-primary'" :style="{ width: `${progressPercent}%` }" />
+            <div v-if="task.overallPercent !== undefined" class="h-full rounded-full transition-[width] duration-300" :class="task.status === 'Done' ? 'bg-green-500' : 'bg-primary'" :style="{ width: `${task.overallPercent}%` }" />
             <div v-else-if="isActive" class="export-progress-indeterminate h-full rounded-full bg-primary" />
           </div>
           <div class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span class="truncate">{{ task.currentTable || task.tableName }}</span>
-            <span v-if="!packageDeployment || task.totalTables" class="shrink-0 tabular-nums">{{ task.tableIndex ?? 0 }} / {{ task.totalTables ?? 0 }} · {{ task.rowsExported.toLocaleString() }} {{ t("exportProgress.rowsShort") }}</span>
+            <span class="truncate" :title="task.currentTable || task.tableName">{{ task.currentTable || task.tableName }}</span>
+            <span v-if="task.totalTables" class="shrink-0 tabular-nums">{{ t("exportProgress.tablesCount", { current: dataTransferTableNumber(task), total: task.totalTables }) }}</span>
+          </div>
+          <div v-if="task.currentTable && (!packageDeployment || task.totalTables)" class="text-xs tabular-nums text-muted-foreground">
+            {{ task.rowsExported.toLocaleString() }}<template v-if="task.totalRows"> / {{ task.totalRows.toLocaleString() }}</template> {{ t("exportProgress.rowsShort") }}
           </div>
           <div class="text-xs text-muted-foreground">{{ t("exportProgress.elapsed", { duration: elapsed }) }}</div>
         </div>

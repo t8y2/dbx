@@ -104,7 +104,9 @@ interface UseDataGridExtractorOptions {
   spatialValues?: ComputedRef<QueryResult["spatial_values"] | undefined>;
   canCopySqlInsert: (request: DataGridExtractRequest) => boolean;
   buildMongoInsert: (extractorOptions: DataGridExtractorOptions, rowLimit?: number) => Promise<string | undefined>;
-  buildMongoUpdate?: (request: DataGridExtractRequest, rowLimit?: number) => Promise<string | undefined>;
+  /** Snapshot rows synchronously before the context menu clears its right-click target. */
+  captureMongoUpdateRows?: () => unknown;
+  buildMongoUpdate?: (request: DataGridExtractRequest, rowLimit?: number, capturedRows?: unknown) => Promise<string | undefined>;
   canBuildMongoUpdate?: (request: DataGridExtractRequest) => boolean;
 }
 
@@ -549,10 +551,10 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return resolveDataGridCopyPreference(preference, request.rows.length * columnCount);
   }
 
-  async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number) {
+  async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number, capturedMongoUpdateRows?: unknown) {
     if (options.databaseType.value !== "mongodb") return undefined;
     if (extractor !== "sql-inserts" && extractor !== "sql-updates") return undefined;
-    const text = extractor === "sql-inserts" ? ((await options.buildMongoInsert(request.options, rowLimit)) ?? "") : ((await options.buildMongoUpdate?.(request, rowLimit)) ?? "");
+    const text = extractor === "sql-inserts" ? ((await options.buildMongoInsert(request.options, rowLimit)) ?? "") : ((await options.buildMongoUpdate?.(request, rowLimit, capturedMongoUpdateRows)) ?? "");
     return { text, mimeType: "application/javascript", fileExtension: "js", rowCount: rowLimit ?? request.rows.length, columnCount: request.selectedColumnIndexes.length, warnings: undefined, omittedColumns: undefined };
   }
 
@@ -562,14 +564,17 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     maxRows?: number,
     fullResult?: QueryResult,
     transposedMarkdown?: TransposedMarkdownExport,
+    destination: "clipboard" | "file" = "clipboard",
   ): Promise<ResolvedDataGridExtraction | null> {
     if (options.allowExtractor?.(extractor) === false) return null;
     const initialRequest = buildRequest(extractor, extractorOptions, fullResult, transposedMarkdown);
     if (!initialRequest) return null;
+    const capturedMongoUpdateRows = extractor === "sql-updates" && options.databaseType.value === "mongodb" ? options.captureMongoUpdateRows?.() : undefined;
     const rowLimit = maxRows === undefined ? undefined : Math.min(initialRequest.rows.length, maxRows);
     const request = fullResult ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
-    const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit);
-    const result = mongoResult ?? (await api.extractDataGridSelection(request));
+    const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit, capturedMongoUpdateRows);
+    const extractionRequest = destination === "file" ? { ...request, destination: "file" as const } : request;
+    const result = mongoResult ?? (await api.extractDataGridSelection(extractionRequest));
     if (!result.text && !extractorAllowsEmptyOutput(extractor)) return null;
     return { initialRequest, request, result };
   }

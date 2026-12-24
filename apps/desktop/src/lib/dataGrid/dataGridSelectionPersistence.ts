@@ -1,18 +1,7 @@
-import type { CellPosition } from "@/lib/dataGrid/gridSelection";
-
-type CellValue = string | number | boolean | null;
-
-export interface DataGridSelectionRow {
-  id: number;
-  sourceIndex?: number;
-  isNew?: boolean;
-  isDraft?: boolean;
-}
-
-interface RowIdentityToken {
-  key: string;
-  occurrence: number;
-}
+import type { CellPosition } from "./gridSelection";
+import type { CellValue } from "./cellValue";
+import { captureRowTokens, restoreRowIndexes, rowAt, selectedSourceIndexes, type RowIdentityToken, type SelectionRows } from "./dataGridSelectionRows";
+export type { DataGridSelectionRow } from "./dataGridSelectionRows";
 
 interface ColumnIdentityToken {
   resultName: string;
@@ -31,13 +20,16 @@ export interface PersistedDataGridSelection {
   state: PersistedDataGridSelectionState;
 }
 
-export interface CaptureDataGridSelectionOptions {
+interface SelectionData {
   columns: readonly string[];
   sourceColumns?: readonly (string | undefined)[];
   rows: readonly (readonly CellValue[])[];
-  primaryKeys: readonly string[];
   visibleColumnIndexes: readonly number[];
-  displayItems: readonly DataGridSelectionRow[];
+  displayItems: SelectionRows;
+}
+
+export interface CaptureDataGridSelectionOptions extends SelectionData {
+  primaryKeys: readonly string[];
   selectedRowIds: ReadonlySet<number>;
   selectedColumnIndexes: ReadonlySet<number>;
   selectedCellKeys: ReadonlySet<string>;
@@ -53,13 +45,8 @@ export type RestoredDataGridSelection =
   | { kind: "range"; anchor: CellPosition; focus: CellPosition; selectingAll: boolean; scrollRowIndex: number }
   | { kind: "cells"; cellKeys: Set<string>; scrollRowIndex: number };
 
-export interface RestoreDataGridSelectionOptions {
+export interface RestoreDataGridSelectionOptions extends SelectionData {
   snapshot: PersistedDataGridSelection;
-  columns: readonly string[];
-  sourceColumns?: readonly (string | undefined)[];
-  rows: readonly (readonly CellValue[])[];
-  visibleColumnIndexes: readonly number[];
-  displayItems: readonly DataGridSelectionRow[];
 }
 
 function normalizeColumnName(value: string | undefined): string {
@@ -79,33 +66,6 @@ function identityColumnIndexes(columns: readonly string[], sourceColumns: readon
     return columns.findIndex((column, index) => !normalizeColumnName(sourceColumns?.[index]) && normalizeColumnName(column) === target);
   });
   return indexes.every((index) => index >= 0) ? indexes : null;
-}
-
-function serializeCellValue(value: CellValue): string {
-  if (value === null) return "null";
-  if (typeof value === "string") return `string:${value.length}:${value}`;
-  if (typeof value === "boolean") return value ? "boolean:1" : "boolean:0";
-  if (Number.isNaN(value)) return "number:NaN";
-  if (Object.is(value, -0)) return "number:-0";
-  return `number:${String(value)}`;
-}
-
-function rowIdentityKey(row: readonly CellValue[], indexes: readonly number[]): string {
-  return indexes.map((index) => serializeCellValue(row[index] ?? null)).join("\u0000");
-}
-
-function buildRowTokens(rows: readonly (readonly CellValue[])[], indexes: readonly number[]): RowIdentityToken[] {
-  const occurrences = new Map<string, number>();
-  return rows.map((row) => {
-    const key = rowIdentityKey(row, indexes);
-    const occurrence = occurrences.get(key) ?? 0;
-    occurrences.set(key, occurrence + 1);
-    return { key, occurrence };
-  });
-}
-
-function rowTokenKey(token: RowIdentityToken): string {
-  return `${token.key}\u0003${token.occurrence}`;
 }
 
 function buildColumnTokens(columns: readonly string[], sourceColumns: readonly (string | undefined)[] | undefined): ColumnIdentityToken[] {
@@ -148,39 +108,47 @@ export function captureDataGridSelection(options: CaptureDataGridSelectionOption
     return columns.length > 0 ? { identity, state: { kind: "columns", columns } } : null;
   }
 
-  const rowTokens = buildRowTokens(options.rows, keyIndexes ?? options.columns.map((_, index) => index));
-  const displayRowToken = (displayRowIndex: number): RowIdentityToken | undefined => {
-    const sourceIndex = options.displayItems[displayRowIndex]?.sourceIndex;
-    return sourceIndex === undefined ? undefined : rowTokens[sourceIndex];
-  };
+  const indexes = keyIndexes ?? options.columns.map((_, index) => index);
+  const sourceAt = (displayIndex: number) => rowAt(options.displayItems, displayIndex)?.sourceIndex;
   const visibleColumnToken = (visibleColumnIndex: number): ColumnIdentityToken | undefined => {
     const actualColumnIndex = options.visibleColumnIndexes[visibleColumnIndex];
     return actualColumnIndex === undefined ? undefined : columnTokens[actualColumnIndex];
   };
 
   if (options.selectedRowIds.size > 0) {
-    const rows = options.displayItems
-      .filter((item) => options.selectedRowIds.has(item.id) && item.sourceIndex !== undefined)
-      .map((item) => rowTokens[item.sourceIndex!])
-      .filter((token): token is RowIdentityToken => !!token);
-    if (rows.length === 0) return null;
-    const anchorSourceIndex = options.lastClickedRowIndex === null || options.lastClickedRowIndex === undefined ? undefined : options.displayItems[options.lastClickedRowIndex]?.sourceIndex;
-    return { identity, state: { kind: "rows", rows, anchorRow: anchorSourceIndex === undefined ? undefined : rowTokens[anchorSourceIndex] } };
+    const sources = selectedSourceIndexes(options.displayItems, options.selectedRowIds);
+    if (!sources.length) return null;
+    const anchor = options.lastClickedRowIndex == null ? undefined : sourceAt(options.lastClickedRowIndex);
+    const tokens = captureRowTokens(options.rows, indexes, anchor === undefined ? sources : [...sources, anchor]);
+    const rows = sources.map((index) => tokens.get(index)).filter((token): token is RowIdentityToken => !!token);
+    if (!rows.length) return null;
+    return { identity, state: { kind: "rows", rows, anchorRow: anchor === undefined ? undefined : tokens.get(anchor) } };
   }
 
   if (options.selectedCellKeys.size > 0) {
-    const cells = [...options.selectedCellKeys]
-      .map(parseCellKey)
-      .filter((cell): cell is CellPosition => !!cell)
-      .map((cell) => ({ row: displayRowToken(cell.rowIndex), column: visibleColumnToken(cell.colIndex) }))
-      .filter((cell): cell is { row: RowIdentityToken; column: ColumnIdentityToken } => !!cell.row && !!cell.column);
+    const positions = [...options.selectedCellKeys].map(parseCellKey).filter((cell): cell is CellPosition => !!cell);
+    const tokens = captureRowTokens(
+      options.rows,
+      indexes,
+      positions.map((cell) => sourceAt(cell.rowIndex)),
+    );
+    const cells = positions.flatMap((cell) => {
+      const source = sourceAt(cell.rowIndex);
+      const row = source === undefined ? undefined : tokens.get(source);
+      const column = visibleColumnToken(cell.colIndex);
+      return row && column ? [{ row, column }] : [];
+    });
     return cells.length > 0 ? { identity, state: { kind: "cells", cells } } : null;
   }
 
   if (options.selectionAnchor && options.selectionFocus) {
-    const anchorRow = displayRowToken(options.selectionAnchor.rowIndex);
+    const anchor = sourceAt(options.selectionAnchor.rowIndex);
+    const focus = sourceAt(options.selectionFocus.rowIndex);
+    if (anchor === undefined || focus === undefined) return null;
+    const tokens = captureRowTokens(options.rows, indexes, [anchor, focus]);
+    const anchorRow = tokens.get(anchor);
+    const focusRow = tokens.get(focus);
     const anchorColumn = visibleColumnToken(options.selectionAnchor.colIndex);
-    const focusRow = displayRowToken(options.selectionFocus.rowIndex);
     const focusColumn = visibleColumnToken(options.selectionFocus.colIndex);
     if (!anchorRow || !anchorColumn || !focusRow || !focusColumn) return null;
     return {
@@ -221,22 +189,27 @@ export function restoreDataGridSelection(options: RestoreDataGridSelectionOption
         : null;
   if (!identityIndexes) return null;
 
-  const rowTokens = buildRowTokens(options.rows, identityIndexes);
-  const sourceIndexByToken = new Map(rowTokens.map((token, sourceIndex) => [rowTokenKey(token), sourceIndex]));
-  const displayRowIndexBySourceIndex = new Map<number, number>();
-  options.displayItems.forEach((item, displayRowIndex) => {
-    if (item.sourceIndex !== undefined) displayRowIndexBySourceIndex.set(item.sourceIndex, displayRowIndex);
-  });
-  const displayRowIndex = (token: RowIdentityToken): number | undefined => {
-    const sourceIndex = sourceIndexByToken.get(rowTokenKey(token));
-    return sourceIndex === undefined ? undefined : displayRowIndexBySourceIndex.get(sourceIndex);
-  };
+  if (state.kind === "range" && state.selectingAll && options.displayItems.length > 0 && options.visibleColumnIndexes.length > 0) {
+    return {
+      kind: "range",
+      anchor: { rowIndex: 0, colIndex: 0 },
+      focus: { rowIndex: options.displayItems.length - 1, colIndex: options.visibleColumnIndexes.length - 1 },
+      selectingAll: true,
+      scrollRowIndex: 0,
+    };
+  }
+
+  let targets: RowIdentityToken[];
+  if (state.kind === "range") targets = [state.anchor.row, state.focus.row];
+  else if (state.kind === "cells") targets = state.cells.map((cell) => cell.row);
+  else targets = state.anchorRow ? [...state.rows, state.anchorRow] : state.rows;
+  const displayRowIndex = restoreRowIndexes(options.rows, identityIndexes, options.displayItems, targets);
 
   if (state.kind === "rows") {
     const restoredRows = state.rows
       .map((token) => displayRowIndex(token))
       .filter((index): index is number => index !== undefined)
-      .map((index) => ({ index, id: options.displayItems[index]!.id }));
+      .map((index) => ({ index, id: rowAt(options.displayItems, index)!.id }));
     if (restoredRows.length === 0) return null;
     return {
       kind: "rows",
@@ -247,15 +220,6 @@ export function restoreDataGridSelection(options: RestoreDataGridSelectionOption
   }
 
   if (state.kind === "range") {
-    if (state.selectingAll && options.displayItems.length > 0 && options.visibleColumnIndexes.length > 0) {
-      return {
-        kind: "range",
-        anchor: { rowIndex: 0, colIndex: 0 },
-        focus: { rowIndex: options.displayItems.length - 1, colIndex: options.visibleColumnIndexes.length - 1 },
-        selectingAll: true,
-        scrollRowIndex: 0,
-      };
-    }
     const anchorRow = displayRowIndex(state.anchor.row);
     const anchorColumn = visibleColumnIndex(state.anchor.column);
     const focusRow = displayRowIndex(state.focus.row);

@@ -748,6 +748,30 @@ class H2MetadataBehaviorTest extends JdbcMetadataBehaviorTest {
     }
 
     @Test
+    void constrainedMetadataPagesInEveryCompatibilityMode() {
+        MetadataListConstraints secondTable = new MetadataListConstraints(null, 1, 1, List.of("TABLE"));
+        for (String profile : List.of("h2-v1", "h2-v2", "h2-v3")) {
+            for (String mode : List.of("REGULAR", "Oracle", "MSSQLServer", "Derby")) {
+                String label = profile + " " + mode;
+                ConnectParams params = new ConnectParams("", 0, "mem:paging;MODE=" + mode, "sa", "", "", "", false);
+                params.setDriver_profile(profile);
+                H2Agent agent = new H2Agent();
+                agent.connect(params);
+                try {
+                    agent.executeQuery("CREATE TABLE TABLE_A (ID INT)", null, new ExecuteQueryOptions());
+                    agent.executeQuery("CREATE TABLE TABLE_B (ID INT)", null, new ExecuteQueryOptions());
+                    List<TableInfo> tables = agent.queryConstrainedTables("PUBLIC", secondTable);
+                    Assertions.assertEquals(List.of("TABLE_B"), tables.stream().map(TableInfo::getName).toList(), label);
+                    List<ObjectInfo> objects = agent.queryConstrainedObjects("PUBLIC", secondTable);
+                    Assertions.assertEquals(List.of("TABLE_B"), objects.stream().map(ObjectInfo::getName).toList(), label);
+                } finally {
+                    agent.disconnect();
+                }
+            }
+        }
+    }
+
+    @Test
     void constrainedTableMetadataFiltersTypesAndPages() {
         withAgent("dbx-agent-h2-constrained-metadata", agent -> {
             for (String sql : metadataFixtureSql()) {

@@ -359,6 +359,7 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   }
 
   type ResultRunCaptureOptions = {
+    pending?: QueryResultRun;
     reuseResultCacheKey?: boolean;
     title?: string;
     multiDbExecution?: MultiDbResultRunExecution;
@@ -368,11 +369,11 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   function captureDisplayedResultRun(tab: QueryTab, sql: string, createdAt = Date.now(), options: ResultRunCaptureOptions = {}) {
     if (tab.mode !== "query" || !tab.result) return;
     selection.invalidate(tab);
-    const sequence = nextResultRunSequence(tab);
+    const sequence = options.pending?.sequence ?? nextResultRunSequence(tab);
     // 批次级来源：非活动批次的 payload 会被回收，结果标签命名需要独立保存来源
     const primaryResult = tab.results?.[0] ?? tab.result;
     const run: QueryResultRun = {
-      id: uuid(),
+      id: options.pending?.id ?? uuid(),
       connectionId: tab.connectionId,
       title: options.title ?? `Run ${sequence}`,
       customTitle: !!options.title,
@@ -466,7 +467,9 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
   function syncDisplayedResultRun(tab: QueryTab, sql: string, captureNewRun = false, options: ResultRunCaptureOptions = {}) {
     if (tab.mode !== "query" || !tab.result) return;
     if (captureNewRun) {
-      captureDisplayedResultRun(tab, sql, Date.now(), { ...options, reuseResultCacheKey: false });
+      const pending = tab.pendingResultRun;
+      tab.pendingResultRun = undefined;
+      captureDisplayedResultRun(tab, sql, pending?.createdAt, { ...options, pending, reuseResultCacheKey: false });
     } else if (tab.activeResultRunId) {
       syncActiveResultRunFromDisplayed(tab, sql);
     } else if (tab.resultAutoSave) {

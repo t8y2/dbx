@@ -5,6 +5,8 @@ import { createPinia, setActivePinia } from "pinia";
 import * as api from "@/lib/backend/api";
 import { useQueryStore } from "../queryStore";
 import { useConnectionStore } from "../connectionStore";
+import { resultRunItems } from "@/lib/tabs/tabPresentation";
+import * as cache from "@/lib/tabs/tabResultCache";
 
 vi.mock("@/lib/diagram/explainPlan", async (load) => ({ ...(await load<typeof import("@/lib/diagram/explainPlan")>()), buildExplainSql: vi.fn() }));
 vi.mock("@/lib/backend/api", async (load) => ({
@@ -66,6 +68,77 @@ describe("query execution ownership", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
+  async function startNewResultTab(autoSave = false) {
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    const { store, id, tab } = setupSql();
+    useConnectionStore().connections[0]!.query_timeout_secs = 30;
+    const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
+    tab.resultAutoSave = autoSave;
+    tab.result = result(1);
+    tab.resultBaseSql = "SELECT 1 AS n";
+    const pending = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const running = store.executeTabSql(id, "SELECT 2 AS n", { openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.executeMulti).toHaveBeenCalledOnce();
+    return { store, id, tab, result, pending, running };
+  }
+
+  it.each([false, true])("opens the requested result tab before its rows arrive (auto-save %s)", async (autoSave) => {
+    const { store, id, tab, result, pending, running } = await startNewResultTab(autoSave);
+    const [previous, active] = resultRunItems(tab);
+    expect(previous?.active).toBe(false);
+    expect(active).toMatchObject({ active: true, pending: true, sequence: 2 });
+    expect(tab.resultRuns).toHaveLength(1);
+    expect(tab.result).toBeUndefined();
+    expect(await store.setActiveResultRun(id, previous!.id)).toBe(true);
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(await store.setActiveResultRun(id, active!.id)).toBe(true);
+    expect(tab.result).toBeUndefined();
+    pending.resolve([result(2)]);
+    await running;
+    expect(tab.activeResultRunId).toBe(active!.id);
+    expect(resultRunItems(tab).some((run) => run.pending)).toBe(false);
+    expect(tab.resultRuns?.map((run) => run.result?.rows)).toEqual([[[1]], [[2]]]);
+  });
+
+  it("uses the pending tab for an execution error without overwriting the previous result", async () => {
+    const { tab, pending, running } = await startNewResultTab();
+    const active = resultRunItems(tab)[1]!;
+    pending.reject(new Error("query failed"));
+    await running;
+    expect(tab.activeResultRunId).toBe(active.id);
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.resultRuns?.[0]?.result?.rows).toEqual([[1]]);
+    expect(resultRunItems(tab)).toHaveLength(2);
+  });
+
+  it("drops the pending tab on cancellation and ignores a late response", async () => {
+    const { store, id, tab, result, pending, running } = await startNewResultTab();
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    await store.cancelTabExecution(id);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(api.cancelQuery).toHaveBeenCalledOnce();
+    expect(resultRunItems(tab)).toMatchObject([{ active: true, sequence: 1 }]);
+    pending.resolve([result(2)]);
+    await running;
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(resultRunItems(tab)).toHaveLength(1);
+  });
+
+  it("shows the first result tab immediately and leaves no empty tab after a target switch", async () => {
+    const { store, id, tab } = setupSql();
+    const pending = deferred<ReturnType<typeof emptyResult>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
+    const running = store.executeCurrentSql("SELECT 1", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resultRunItems(tab)).toMatchObject([{ active: true, pending: true, sequence: 1 }]);
+    store.updateConnection(id, "other", "db");
+    pending.resolve([emptyResult()]);
+    await running;
+    expect(resultRunItems(tab)).toEqual([]);
+  });
+
   it.each(["ack", "timeout", "failure"])("settles only the cancelled multi-database worker on %s", async (mode) => {
     const { store, id, tab } = setup();
     const workerId = store.createMultiDbExecutionWorker(id, { connectionId: "worker", database: "other" }, "scope")!;

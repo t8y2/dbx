@@ -401,6 +401,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeManagementDraft: mode === "query" ? restoreOracleTypeManagementDraft(tab.typeManagementDraft) : undefined,
         typeSourceEditing: false,
         executingResultRunId: undefined,
+        pendingResultRun: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),

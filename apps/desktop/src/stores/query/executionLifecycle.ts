@@ -72,6 +72,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     tab.isCancelling = false;
     tab.executionId = undefined;
     tab.executingResultRunId = undefined;
+    tab.pendingResultRun = undefined;
     tab.queryExecutionStartedAt = undefined;
   }
 
@@ -89,6 +90,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       if (settleTimer !== undefined) clearTimeout(settleTimer);
       if (active.get(tab) !== run) return;
       active.delete(tab);
+      if (tab.pendingResultRun?.id === executionId) tab.pendingResultRun = undefined;
       if (pendingResultRunPreparations.get(tab) === executionId) pendingResultRunPreparations.delete(tab);
       pendingResultRunRestores.delete(executionId);
       clearLiveBatchSqlExecution(tab, executionId);

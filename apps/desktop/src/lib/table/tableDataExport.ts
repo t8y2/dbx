@@ -8,6 +8,11 @@ export function supportsExportReadBatches(databaseType?: DatabaseType): boolean 
   return databaseType !== "victoriametrics";
 }
 
+// Counting a MySQL view can execute the entire join before the first export row.
+export function skipMySqlViewExportCount(databaseType: DatabaseType | undefined, tableType?: string): boolean {
+  return databaseType === "mysql" && tableType?.trim().toUpperCase() === "VIEW";
+}
+
 export interface TableDataExportCursorPageOptions {
   maxRows: number;
   fetchSize: number;

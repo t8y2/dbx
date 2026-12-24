@@ -1270,7 +1270,30 @@ async fn try_export_native_table_stream(
     let cancelled = cancellation.cancelled.as_ref();
     let cancel_token = &cancellation.token;
     let mut rows_exported = 0_u64;
-    let progress_interval = batch_size.max(1) as u64;
+    let mut last_progress_rows = 0;
+    let mut last_progress_at = std::time::Instant::now();
+    let emit_running = |rows_exported| {
+        on_progress(TableExportProgress {
+            export_id: request.export_id.clone(),
+            table_name: request.table_name.clone(),
+            rows_exported,
+            total_rows,
+            status: ExportStatus::Running,
+            error_message: None,
+        });
+    };
+    let mut report_progress = |rows_exported| {
+        if crate::query_result_export::should_emit_stream_progress(
+            rows_exported,
+            last_progress_rows,
+            batch_size as u64,
+            last_progress_at.elapsed(),
+        ) {
+            emit_running(rows_exported);
+            last_progress_rows = rows_exported;
+            last_progress_at = std::time::Instant::now();
+        }
+    };
 
     let stream_result = match request.format.to_lowercase().as_str() {
         "csv" => {
@@ -1312,16 +1335,7 @@ async fn try_export_native_table_stream(
                         csv_null_literal(&request.null_literal),
                     )?;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1362,16 +1376,7 @@ async fn try_export_native_table_stream(
                         csv_null_literal(&request.null_literal),
                     )?;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1415,16 +1420,7 @@ async fn try_export_native_table_stream(
                     );
                     writer.write_row(formatted.as_ref()).map_err(|e| format!("Failed to write XLSX row: {e}"))?;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1469,16 +1465,7 @@ async fn try_export_native_table_stream(
                     write_json_row_object(&mut file, col_names, formatted.as_ref())?;
                     is_first_row = false;
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1519,16 +1506,7 @@ async fn try_export_native_table_stream(
                         wrote_rows = true;
                     }
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1594,16 +1572,7 @@ async fn try_export_native_table_stream(
                         flush_pending(&mut file, &mut pending_rows)?;
                     }
                     rows_exported += 1;
-                    if rows_exported.is_multiple_of(progress_interval) {
-                        on_progress(TableExportProgress {
-                            export_id: request.export_id.clone(),
-                            table_name: request.table_name.clone(),
-                            rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error_message: None,
-                        });
-                    }
+                    report_progress(rows_exported);
                     Ok(())
                 },
             )
@@ -1623,15 +1592,8 @@ async fn try_export_native_table_stream(
     match stream_result {
         Ok(false) => Ok(false),
         Ok(true) => {
-            if !rows_exported.is_multiple_of(progress_interval) {
-                on_progress(TableExportProgress {
-                    export_id: request.export_id.clone(),
-                    table_name: request.table_name.clone(),
-                    rows_exported,
-                    total_rows,
-                    status: ExportStatus::Running,
-                    error_message: None,
-                });
+            if rows_exported > last_progress_rows {
+                emit_running(rows_exported);
             }
             on_progress(TableExportProgress {
                 export_id: request.export_id.clone(),

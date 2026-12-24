@@ -61,6 +61,11 @@ interface ExecutionContext {
   clearLiveBatchSqlExecution: (tab: QueryTab, executionId: string) => void;
 }
 
+interface ExecutionOptions {
+  preserveResult?: (tab: QueryTab) => boolean;
+  onPageCancel?: () => void;
+}
+
 export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restorePendingResultRun, pendingResultRunRestores, releaseReplacedResultLargeValues, finishBatchSqlExecution, failBatchSqlExecution, clearLiveBatchSqlExecution }: ExecutionContext) {
   const redisMonitors = new Map<string, () => void>();
   const pendingResultRunPreparations = new WeakMap<QueryTab, string>();
@@ -77,7 +82,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
 
   // A target switch invalidates publication immediately. Only the owner of the
   // running slot can clear its flags, including when the old target is gone.
-  function track(tab: QueryTab, executionId: string, connectionId: string, onPageCancel?: () => void) {
+  function track(tab: QueryTab, executionId: string, connectionId: string, { preserveResult, onPageCancel }: ExecutionOptions = {}) {
     const epoch = targetEpoch(tab);
     const cancelCount = tab.cancelRequestCount ?? 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,7 +124,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
         failBatchSqlExecution(tab, executionId, error, false);
       }
       finishBatchSqlExecution(tab, executionId, status === "acknowledged");
-      if (!onPageCancel && !restorePendingResultRun(tab, executionId) && status !== "missing") {
+      if (!onPageCancel && !restorePendingResultRun(tab, executionId) && status !== "missing" && !preserveResult?.(tab)) {
         publishError(tab, status === "failed" ? error : new Error("Query canceled"));
       }
       finish();
@@ -139,10 +144,10 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     return run;
   }
 
-  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now(), onPageCancel?: () => void) {
+  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now(), options?: ExecutionOptions) {
     // Transfer the slot without emitting a transient idle state to synchronous watchers.
     active.get(tab)?.retire();
-    const run = track(tab, executionId, connectionId, onPageCancel);
+    const run = track(tab, executionId, connectionId, options);
     tab.isExecuting = true;
     tab.isCancelling = false;
     tab.executingResultRunId = runId;

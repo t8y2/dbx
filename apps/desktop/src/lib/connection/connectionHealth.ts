@@ -1,4 +1,4 @@
-import { manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
+import { LEGACY_BACKEND_ERROR_CODE, manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
 
 const CONNECTION_ERROR_PATTERNS = [
   "connection reset",
@@ -64,6 +64,18 @@ export function shouldMarkDisconnected(error: unknown, { includeTimeoutSignals =
     (includeTimeoutSignals && CONNECTION_TIMEOUT_PATTERNS.some((pattern) => message.includes(pattern))) ||
     hasConnectionOsError(message, includeTimeoutSignals)
   );
+}
+
+// Losing the reply to one query does not necessarily invalidate the whole connection.
+const NATIVE_QUERY_INTERRUPTION_PATTERNS = ["duckdb worker process exited", "duckdb worker process was killed", "lost connection to mysql server during query", "mysql server has gone away"];
+
+export function isQueryConnectionInterruption(error: unknown, backendError = normalizeBackendError(error)): boolean {
+  if (shouldMarkDisconnected(error)) return true;
+  if (backendError && backendError.code !== LEGACY_BACKEND_ERROR_CODE) return false;
+  const detail = (backendError?.detail ?? staleConnectionMessage(error)).toLowerCase();
+  const code = backendError?.diagnostics?.adapterCode ?? detail;
+  if (code === "duckdb_worker_exited" || code === "duckdb_worker_killed") return true;
+  return NATIVE_QUERY_INTERRUPTION_PATTERNS.some((pattern) => detail.includes(pattern));
 }
 
 function hasConnectionOsError(message: string, includeTimeoutSignals: boolean): boolean {

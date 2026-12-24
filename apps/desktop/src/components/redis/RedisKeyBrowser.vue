@@ -2623,12 +2623,14 @@ function openTransfer(mode: TransferMode, key?: string) {
 }
 
 function transferMenuItems(key: string): ContextMenuItem[] {
-  return transferActions.filter(({ mode }) => mode !== "restore").map(({ mode, icon }) => ({
-    label: t("redisTransfer." + mode),
-    icon,
-    disabled: () => selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value),
-    action: () => openTransfer(mode, key),
-  }));
+  return transferActions
+    .filter(({ mode }) => mode !== "restore")
+    .map(({ mode, icon }) => ({
+      label: t("redisTransfer." + mode),
+      icon,
+      disabled: () => selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value),
+      action: () => openTransfer(mode, key),
+    }));
 }
 
 function afterTransfer(databases: number[]) {
@@ -4483,18 +4485,10 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               <span v-if="selectionSummary.hasUnloadedKeys && checkedKeys.size === 0" class="redis-unloaded-hint truncate text-[11px] text-muted-foreground" :title="selectionBarToggleTitle">{{ t("redis.unloadedKeysHint") }}</span>
               <DropdownMenu v-if="checkedKeys.size">
                 <DropdownMenuTrigger as-child>
-                  <Button variant="ghost" size="sm" class="h-5 shrink-0 gap-1 px-1.5 text-xs" :disabled="selectionBusy" :title="t('redisTransfer.menu')" data-redis-transfer-menu>
-                    <ArrowRightLeft class="size-3.5" />{{ t("redisTransfer.menu") }}
-                  </Button>
+                  <Button variant="ghost" size="sm" class="h-5 shrink-0 gap-1 px-1.5 text-xs" :disabled="selectionBusy" :title="t('redisTransfer.menu')" data-redis-transfer-menu> <ArrowRightLeft class="size-3.5" />{{ t("redisTransfer.menu") }} </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" class="w-max min-w-44">
-                  <DropdownMenuItem
-                    v-for="item in transferActions"
-                    :key="item.mode"
-                    :data-transfer-action="item.mode"
-                    :disabled="item.mode !== 'export' && isReadOnlyConnection"
-                    @select="openTransfer(item.mode)"
-                  >
+                  <DropdownMenuItem v-for="item in transferActions" :key="item.mode" :data-transfer-action="item.mode" :disabled="item.mode !== 'export' && isReadOnlyConnection" @select="openTransfer(item.mode)">
                     <component :is="item.icon" class="size-4" />{{ t("redisTransfer." + item.mode) }}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -4879,17 +4873,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
       @confirm="applyDangerAction"
     />
 
-    <RedisTransferDialog
-      v-if="transfer"
-      :connection-id="connectionId"
-      :db="db"
-      :aliases="connectionStore.getConfig(connectionId)?.redis_database_aliases"
-      :mode="transfer.mode"
-      :key-raws="transfer.keys"
-      :read-only="isReadOnlyConnection"
-      @close="transfer = undefined"
-      @changed="afterTransfer"
-    />
+    <RedisTransferDialog v-if="transfer" :connection-id="connectionId" :db="db" :aliases="connectionStore.getConfig(connectionId)?.redis_database_aliases" :mode="transfer.mode" :key-raws="transfer.keys" :read-only="isReadOnlyConnection" @close="transfer = undefined" @changed="afterTransfer" />
 
     <Dialog :open="showBatchExpiryDialog" @update:open="onBatchExpiryDialogOpenChange">
       <DialogContent class="sm:max-w-[420px]">

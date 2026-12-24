@@ -394,7 +394,11 @@ it("shows the finished steps of the current run while the history is open", asyn
   answer([current(step(10, "extract"), step(11, "transform")), past]);
   await tick();
   expect(shown()[0]).toContain("transform");
+  // The Agent reports the job as stopped before it writes the outcome.
+  answer([{ ...current(step(10, "extract"), step(11, "transform")), status: "unknown" }, past], false);
+  await tick();
   answer([{ ...current(step(10, "extract"), step(11, "transform")), instance_id: 12, status: "succeeded" }, past], false);
+  sqlServerAgentJobsRevision.c = (sqlServerAgentJobsRevision.c ?? 0) + 1;
   await tick();
   expect(shown()).toHaveLength(2);
   expect(shown()[0]).toContain("transform");

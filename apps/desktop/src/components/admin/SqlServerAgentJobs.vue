@@ -144,8 +144,9 @@ function jobStatus(job: SqlServerAgentJob): SqlServerAgentRunStatus | null {
 function showDetail(next: SqlServerAgentJobDetail) {
   const [before] = detail.value?.runs ?? [];
   const [newest] = next.runs;
-  // Until a run has ended it is identified by its newest step, so its id changes with every step.
-  if (before?.status === "in_progress" && newest && expandedRuns.value.has(before.instance_id)) expandedRuns.value = new Set([...expandedRuns.value, newest.instance_id]);
+  // Until its outcome is written, shortly after the job has stopped, a run is identified by its newest step.
+  const unfinished = before?.status === "in_progress" || before?.status === "unknown";
+  if (unfinished && newest && expandedRuns.value.has(before.instance_id)) expandedRuns.value = new Set([...expandedRuns.value, newest.instance_id]);
   detail.value = next;
 }
 

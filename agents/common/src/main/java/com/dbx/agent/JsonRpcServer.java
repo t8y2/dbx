@@ -761,12 +761,16 @@ public final class JsonRpcServer {
                     throw new IllegalArgumentException("BLOB bound statement text fields must be strings");
                 }
             }
-            if (!item.has("blobParameters") || !item.get("blobParameters").isJsonArray()) {
-                throw new IllegalArgumentException("BLOB parameters must be an array of hexadecimal strings");
+            boolean hasBlobParameters = item.has("blobParameters") && item.get("blobParameters").isJsonArray();
+            boolean hasScalarParameters = item.has("parameters") && item.get("parameters").isJsonArray();
+            if (!hasBlobParameters && !hasScalarParameters) {
+                throw new IllegalArgumentException("Bound parameters must be a BLOB or scalar parameter array");
             }
-            for (com.google.gson.JsonElement value : item.getAsJsonArray("blobParameters")) {
-                if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
-                    throw new IllegalArgumentException("BLOB parameter must be a hexadecimal string");
+            if (hasBlobParameters) {
+                for (com.google.gson.JsonElement value : item.getAsJsonArray("blobParameters")) {
+                    if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
+                        throw new IllegalArgumentException("BLOB parameter must be a hexadecimal string");
+                    }
                 }
             }
         }

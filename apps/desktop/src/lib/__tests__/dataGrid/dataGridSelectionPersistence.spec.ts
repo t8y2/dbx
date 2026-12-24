@@ -1,3 +1,4 @@
+import { createGridRowModel } from "@/lib/dataGrid/gridDisplayRows";
 import { describe, expect, it } from "vitest";
 import { captureDataGridSelection, restoreDataGridSelection, type CaptureDataGridSelectionOptions } from "@/lib/dataGrid/dataGridSelectionPersistence";
 
@@ -268,5 +269,83 @@ describe("data grid selection persistence", () => {
       }),
     ).toBeNull();
     expect(restore(fallbackSnapshot, { columns: ["id", "name"], rows: [[2, "Grace"]], visibleColumnIndexes: [0, 1], displayItems: [{ id: 0, sourceIndex: 0 }] })).toBeNull();
+  });
+});
+
+describe("selection work on large results", () => {
+  it("skips unrelated wide cells and stops after reaching the last requested row", () => {
+    let nonKeyReads = 0;
+    let lastRead = -1;
+    const columns = Array.from({ length: 100 }, (_, i) => String(i));
+    const rows = Array.from({ length: 1_000 }, (_, i) => {
+      const row = [i];
+      Object.defineProperty(row, 0, {
+        get() {
+          lastRead = i;
+          return i;
+        },
+      });
+      Object.defineProperty(row, 99, {
+        get() {
+          nonKeyReads++;
+          return i;
+        },
+      });
+      return row;
+    });
+    const displayItems = rows.map((_, id) => ({ id, sourceIndex: id }));
+    const opts = baseOptions({ columns, rows, displayItems, primaryKeys: [], visibleColumnIndexes: [99], selectionAnchor: { rowIndex: 30, colIndex: 0 }, selectionFocus: { rowIndex: 70, colIndex: 0 } });
+    const snapshot = captureDataGridSelection(opts)!;
+    expect(lastRead).toBeLessThanOrEqual(70);
+    expect(nonKeyReads).toBeLessThanOrEqual(4);
+    nonKeyReads = 0;
+    const result = restoreDataGridSelection({ ...opts, snapshot });
+    expect(result).toMatchObject({ kind: "range", anchor: { rowIndex: 30 }, focus: { rowIndex: 70 } });
+    expect(lastRead).toBeLessThanOrEqual(70);
+    expect(nonKeyReads).toBe(2);
+  });
+
+  it("restores select-all after shape validation without reading data cells", () => {
+    const snapshot = captureDataGridSelection(baseOptions({ selectionAnchor: { rowIndex: 0, colIndex: 0 }, selectionFocus: { rowIndex: 2, colIndex: 2 }, selectingAll: true }))!;
+    const rows = [[1], [2], [3]];
+    Object.defineProperty(rows[0], 0, {
+      get() {
+        throw new Error("unexpected row read");
+      },
+    });
+    expect(restore(snapshot, { rows })).toMatchObject({ kind: "range", selectingAll: true, focus: { rowIndex: 2, colIndex: 2 } });
+  });
+
+  it("uses full source occurrence order even with hidden duplicates, pending rows and a draft", () => {
+    const rows = [
+      [1, "x"],
+      [2, "y"],
+      [1, "x"],
+      [1, "x"],
+      [3, "z"],
+    ];
+    const view = (source: number[]) => createGridRowModel({ source, filter: "all", statusAt: () => "clean", newRowCount: 1, newRowMeta: [], draftRowId: -99 });
+    const displayItems = view([3, 1, 2]);
+    const options = baseOptions({ rows, displayItems, selectedRowIds: new Set([2, -1, 3, -99]), lastClickedRowIndex: 1 });
+    const snapshot = captureDataGridSelection(options)!;
+    expect(snapshot.state).toMatchObject({ kind: "rows", rows: [{ occurrence: 2 }, { occurrence: 1 }], anchorRow: { key: "number:2" } });
+    expect(restoreDataGridSelection({ ...options, displayItems: view([2, 0, 1, 3]), snapshot })).toEqual({ kind: "rows", rowIds: [3, 2], anchorRowIndex: 2, scrollRowIndex: 3 });
+    expect(restoreDataGridSelection({ ...options, displayItems: view([0, 1]), snapshot })).toBeNull();
+  });
+
+  it("keeps typed identities, embedded separators, repeated cells and sparse visibility", () => {
+    const rows = [
+      ["a\0b", NaN],
+      ["a\0b", -0],
+      ["a\0b", 0],
+      ["a\0b", NaN],
+      [null, false],
+      ["null", false],
+    ];
+    const displayItems = rows.map((_, id) => ({ id, sourceIndex: id }));
+    const opts = baseOptions({ rows, columns: ["a", "b"], visibleColumnIndexes: [0, 1], primaryKeys: [], displayItems, selectedCellKeys: new Set(["1:0", "2:0", "3:0", "3:1", "4:1", "5:1"]) });
+    const snapshot = captureDataGridSelection(opts)!;
+    const restored = restoreDataGridSelection({ ...opts, rows: [...rows].reverse(), snapshot });
+    expect(restored).toEqual({ kind: "cells", cellKeys: new Set(["4:0", "3:0", "5:0", "5:1", "1:1", "0:1"]), scrollRowIndex: 0 });
   });
 });

@@ -903,6 +903,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/columns", get(routes::schema::list_columns))
         .route("/plugin/table-metadata", post(routes::schema::get_plugin_table_metadata))
         .route("/schema/all-columns", get(routes::schema::get_all_columns))
+        .route("/schema/schema-diff-metadata", post(routes::schema::get_schema_diff_metadata_batch))
         .route("/schema/data-types", get(routes::schema::list_data_types))
         .route("/schema/indexes", get(routes::schema::list_indexes))
         .route("/schema/reference-key-columns", get(routes::schema::list_reference_key_columns))
@@ -1477,6 +1478,7 @@ async fn serve() -> Result<(), String> {
             "/saved-sql/{id}",
             get(routes::saved_sql::load_saved_sql_file).delete(routes::saved_sql::delete_saved_sql_file),
         )
+        .route("/saved-sql/files/targets", post(routes::saved_sql::update_saved_sql_targets))
         .route("/saved-sql/{id}/default-content", post(routes::saved_sql::save_default_query_content))
         .route("/saved-sql/folders", post(routes::saved_sql::save_saved_sql_folder))
         .route("/saved-sql/folders/{id}", delete(routes::saved_sql::delete_saved_sql_folder))

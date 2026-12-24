@@ -71,7 +71,7 @@ interface ConnectionLifecycleOptions {
   clearSidebarStorageCaches: (id: string, database?: string) => void;
   clearPrimaryVisibleObjectNames: (id: string) => void;
   clearConnectionIdentifierQuote: (id: string) => void;
-  invalidateCompletionCache: (id: string, database?: string) => void;
+  invalidateCompletionCache: (id: string, database?: string, options?: { preservePersisted?: boolean }) => void;
   forgetPagedTreeLists: (id: string) => void;
   clearLoadedChildrenCache: (prefix: string, options?: { deletePersisted?: boolean }) => void;
   invalidateSidebarTableSearchIndexesForConnection: (id: string, options: { preservePersisted: boolean }) => Promise<void>;
@@ -764,7 +764,7 @@ export function createConnectionLifecycle({
     clearConnectionIdentifierQuote(connectionId);
     clearConnectionPoolState(connectionId);
     if (activeConnectionId.value === connectionId) activeConnectionId.value = null;
-    invalidateCompletionCache(connectionId);
+    invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
     await invalidateObjectDdlCache({ connectionId });
     await disconnectRequest;
     return true;
@@ -981,7 +981,7 @@ export function createConnectionLifecycle({
     if (activeConnectionId.value === connectionId) {
       activeConnectionId.value = null;
     }
-    invalidateCompletionCache(connectionId);
+    invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
     invalidateObjectBrowserRowsCache({ connectionId });
     await invalidateSidebarTableSearchIndexesForConnection(connectionId, { preservePersisted: true });
     if (!isExpectedConfigCurrent()) return;

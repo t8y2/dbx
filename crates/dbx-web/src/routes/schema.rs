@@ -68,6 +68,14 @@ pub struct DatabaseStorageRequest {
     pub databases: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct SchemaDiffMetadataBatchRequest {
+    pub connection_id: String,
+    pub database: String,
+    pub schema: String,
+    pub tables: Vec<String>,
+}
+
 pub async fn list_databases(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
@@ -732,6 +740,23 @@ pub async fn get_all_columns(
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+pub async fn get_schema_diff_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<SchemaDiffMetadataBatchRequest>,
+) -> Result<Json<dbx_core::schema::SchemaDiffTableMetadataBatch>, AppError> {
+    let result = dbx_core::schema::get_schema_diff_metadata_batch_core(
+        &state.app,
+        &request.connection_id,
+        &request.database,
+        &request.schema,
+        &request.tables,
+        None,
+    )
+    .await
+    .map_err(AppError::from)?;
+    Ok(Json(result))
 }
 
 pub async fn list_data_types(

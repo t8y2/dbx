@@ -4,6 +4,11 @@ import { buildTableSelectSql } from "@/lib/table/tableSelectSql.ts";
 export const TABLE_DATA_EXPORT_PAGE_SIZE = 10_000;
 export const TABLE_DATA_EXPORT_MAX_ROWS = 2_147_483_647;
 
+// Counting a MySQL view can execute the entire join before the first export row.
+export function skipMySqlViewExportCount(databaseType: DatabaseType | undefined, tableType?: string): boolean {
+  return databaseType === "mysql" && tableType?.trim().toUpperCase() === "VIEW";
+}
+
 export interface TableDataExportCursorPageOptions {
   maxRows: number;
   fetchSize: number;

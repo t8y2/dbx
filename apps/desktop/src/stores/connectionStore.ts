@@ -1557,7 +1557,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearSidebarStorageCaches,
     clearPrimaryVisibleObjectNames,
     clearConnectionIdentifierQuote,
-    invalidateCompletionCache: (id, database) => invalidateCompletionCache(id, database),
+    invalidateCompletionCache: (id, database, options) => invalidateCompletionCache(id, database, options),
     forgetPagedTreeLists,
     clearLoadedChildrenCache,
     invalidateSidebarTableSearchIndexesForConnection,
@@ -1571,6 +1571,9 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     invalidateCompletionCache,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
+    deletePersistedCompletionForConnection,
     indexCompletionTables,
     tableInfosToCompletionTables,
     listMongoCompletionFields,
@@ -3887,8 +3890,11 @@ export const useConnectionStore = defineStore("connection", () => {
         : markPackageNodesExpandable(buildSimpleObjectTreeNodes({ nodeId: node.id, connectionId, database: node.database!, schema: effectiveSchema, catalog: node.catalog, objects, databaseType: effectiveDatabaseTypeForConnection(config) }));
       return children.map((child) => ({ ...child, catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema }));
     };
+    let published: TreeNode[] | undefined;
     const publish = () => {
-      if (!signal.aborted) onProgress?.(childrenFromObjects());
+      if (signal.aborted || !onProgress) return;
+      published = childrenFromObjects();
+      onProgress(published);
     };
     const completeDirectory = requestGroups.some((request) => request.exactIdentity && request.objectTypes.length > 0) ? undefined : completeRelationalDirectoryObjects(node, objectTypes);
     if (completeDirectory) {
@@ -3946,20 +3952,20 @@ export const useConnectionStore = defineStore("connection", () => {
       let offset = 0;
       let refreshFromStart = false;
 
-      // Publish consecutive cached pages immediately. A stale page remains useful
-      // as the first paint. Any cached snapshot is then revalidated from zero so
-      // a fresh-but-incomplete cache cannot hide objects added outside the app.
+      // All cached pages are read synchronously. Project the complete prefix once
+      // before the first await instead of sorting and building every prefix.
+      // Revalidate from zero even on a fresh but incomplete cache hit.
       while (!signal.aborted && connectedIds.value.has(connectionId)) {
         const cached = cachedMetadataPage(pageScope(offset));
         if (!cached) break;
         refreshFromStart = true;
         objects.push(...(cached.value as ObjectInfo[]));
-        publish();
         if (cached.stale || cached.value.length < pageSize) break;
         offset += cached.value.length;
       }
 
       if (refreshFromStart) {
+        publish();
         objects.splice(groupStart);
         offset = 0;
       }
@@ -3973,7 +3979,8 @@ export const useConnectionStore = defineStore("connection", () => {
       }
     }
     if (signal.aborted || !connectedIds.value.has(connectionId)) return [];
-    return childrenFromObjects();
+    // Every successful live page, including an empty one, publishes its snapshot.
+    return published ?? childrenFromObjects();
   }
 
   async function loadPagedSimpleTableChildren(options: {
@@ -5442,6 +5449,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // Cache cleanup is best effort; the connection has already been removed.
         }
         await deleteSchemaCachePrefixBestEffort(quickOpenMetadataCacheKey(connectionId));
+        await deletePersistedCompletionForConnection(connectionId);
       }),
     );
   }
@@ -6307,7 +6315,7 @@ export const useConnectionStore = defineStore("connection", () => {
       node.children = [];
       clearLoadedChildrenCache(node.id);
     }
-    invalidateCompletionCache(connectionId, database);
+    invalidateCompletionCache(connectionId, database, { preservePersisted: true });
     clearSidebarStorageCaches(connectionId, database);
     invalidateObjectBrowserRowsCache({ connectionId, database });
     // 数据库级生命周期边界：与连接级断开一致，数据标签页的元数据 freshness
@@ -11075,6 +11083,8 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionCache,
     invalidateCompletionTableCache,
     completionCacheRevision,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
     acquireEditorCompletionCache: editorCompletionCaches.acquire,
     invalidateMetadataCache,
     invalidateOracleTriggerLists,

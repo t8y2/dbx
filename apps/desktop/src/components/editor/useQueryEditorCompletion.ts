@@ -24,7 +24,6 @@ import {
   sqlWhitespaceCompletionContext,
   shouldChainSqlCompletionAfterAccept,
   extractCteDefinitions,
-  type SqlCompletionReferencedTable,
 } from "@/lib/sql/sqlCompletion";
 import { originForSqlCompletionProvider, originForTypedSqlCompletionStart, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerFacts, type SqlCompletionTriggerOrigin } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import { excludedCompletionLabelSet, filterExcludedCompletions } from "@/lib/editor/excludedCompletions";
@@ -1622,8 +1621,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const insertTable = insertCompletionTable(completionContext);
       const target = insertCompletionMetadataTarget(insertTable, scope);
       const insertKey = completionCacheKey(insertTable, scope);
-      const insertColumns = getCachedColumnsForTable(insertTable, scope) ?? lookupFullCompletionColumns(insertTable, target, scope);
-      if (insertColumns.length > 0) {
+      const insertColumns = getCachedColumnsForTable(insertTable, scope, target);
+      if (insertColumns?.length) {
         columnsByTable.set(insertKey, insertColumns);
       }
     }
@@ -1642,10 +1641,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           target && completionContext.prefix.length >= 2 && (props.databaseType === "postgres" || props.databaseType === "mysql")
             ? connectionStore.lookupLocalCompletionColumnsByPrefix(props.connectionId, target.database, qualifiedColumnTarget.name, target.schema, completionContext.prefix, target.catalog, completionColumnRequestContext(qualifiedCacheTable))
             : [];
-        const localColumns = prefixColumns.length > 0 ? prefixColumns : lookupFullCompletionColumns(qualifiedCacheTable, target, scope);
-        if (localColumns.length > 0) {
-          columnsByTable.set(cacheKey, localColumns);
-        }
+        if (prefixColumns.length > 0) columnsByTable.set(cacheKey, prefixColumns);
       }
     }
 
@@ -1689,10 +1685,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const target = completionMetadataTarget(refTable, scope);
       const refColumnContext = completionColumnRequestContext(refTable);
       const prefixColumns = target && prefixCompletion ? connectionStore.lookupLocalCompletionColumnsByPrefix(props.connectionId, target.database, refTable.name, target.schema, prefixCompletion, target.catalog, refColumnContext) : [];
-      const localColumns = prefixColumns.length > 0 ? prefixColumns : lookupFullCompletionColumns(refTable, target, scope);
-      if (localColumns.length > 0) {
-        columnsByTable.set(cacheKey, localColumns);
-      }
+      if (prefixColumns.length > 0) columnsByTable.set(cacheKey, prefixColumns);
       const foreignKeyTarget = completionForeignKeyTarget(refTable, scope);
       const localForeignKeys = foreignKeyTarget ? connectionStore.lookupLocalCompletionForeignKeys(props.connectionId, foreignKeyTarget.database, foreignKeyTarget.name, foreignKeyTarget.schema, foreignKeyTarget.catalog) : [];
       if (localForeignKeys.length > 0) {
@@ -1740,15 +1733,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     });
 
     return buildSqlCompletionResult(items, completionContext, fullDoc, position, scope);
-  }
-
-  function lookupFullCompletionColumns(table: Pick<SqlCompletionReferencedTable, "name" | "schema" | "nameQuoted" | "schemaQuoted">, target: ReturnType<typeof completionMetadataTarget>, scope: CompletionMetadataScope): SqlCompletionColumn[] {
-    if (!props.connectionId || !target) return [];
-    // A bare Oracle reference can reuse only the worksheet's resolved owner.
-    // Keep an unresolved reference on the session path, where synonyms resolve normally.
-    const schema = isOracleCompletionDatabase(props.databaseType) ? (table.schema ?? scope.schema) : target.schema;
-    if (isOracleCompletionDatabase(props.databaseType) && !schema) return [];
-    return connectionStore.lookupLocalCompletionColumns(props.connectionId, target.database, table.name, schema, target.catalog, completionColumnRequestContext(table, scope));
   }
 
   function scheduleCompletionMetadataRefresh(completionContext: ReturnType<typeof getSqlCompletionContext>, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay, onRemote: CompletionRemoteObserver) {
@@ -1841,7 +1825,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const insertTable = insertCompletionTable(completionContext);
       const target = insertCompletionMetadataTarget(insertTable, scope);
       const insertCacheKey = completionCacheKey(insertTable, scope);
-      const hadCachedColumns = localSchemaIncludesReference(localSchema, insertTable, scope) || !!getCachedColumnsForTable(insertTable, scope) || lookupFullCompletionColumns(insertTable, target, scope).length > 0;
+      const hadCachedColumns = localSchemaIncludesReference(localSchema, insertTable, scope) || !!getCachedColumnsForTable(insertTable, scope, target);
       if (!hadCachedColumns)
         void refreshCompletionColumnsForEditor(connectionId, target.database, insertTable.name, target.schema, target.catalog, insertTable, onRemote, scope)
           .then((columns) => {
@@ -1858,7 +1842,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const qualifiedColumnCacheKey = qualifiedCacheTable ? completionCacheKey(qualifiedCacheTable, scope) : undefined;
     if (!onDemandOnlyColumns && qualifiedCacheTable && qualifiedColumnCacheKey && !getCachedColumnsForTable(qualifiedCacheTable, scope)) {
       const target = completionMetadataTarget(qualifiedCacheTable, scope);
-      if (target && !localSchemaIncludesReference(localSchema, qualifiedCacheTable, scope) && lookupFullCompletionColumns(qualifiedCacheTable, target, scope).length === 0) {
+      if (target && !localSchemaIncludesReference(localSchema, qualifiedCacheTable, scope)) {
         void refreshCompletionColumnsForEditor(connectionId, target.database, qualifiedCacheTable.name, target.schema, target.catalog, qualifiedCacheTable, onRemote, scope)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
@@ -1887,8 +1871,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         if (cacheKey === qualifiedColumnCacheKey) continue;
         if (getCachedColumnsForTable(resolvedRef, scope)) continue;
         const target = completionMetadataTarget(resolvedRef, scope);
-        if (!target || lookupFullCompletionColumns(refTable, completionMetadataTarget(refTable, scope), scope).length > 0) continue;
         const rawCacheKey = completionCacheKey(refTable, scope);
+        if (!target || (rawCacheKey !== cacheKey && getCachedColumnsForTable(refTable, scope))) continue;
         void refreshCompletionColumnsForEditor(connectionId, target.database, resolvedRef.name, target.schema, target.catalog, resolvedRef, onRemote, scope)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {

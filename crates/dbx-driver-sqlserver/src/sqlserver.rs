@@ -3934,13 +3934,7 @@ fn sqlserver_computed_column_clause(definition: &str, is_persisted: bool) -> Opt
     Some(if is_persisted { format!("AS {expression} PERSISTED") } else { format!("AS {expression}") })
 }
 
-fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
-    let table_name = sqlserver_nstring_literal(table);
-    let schema_filter = sqlserver_object_schema_name_predicate(schema, table, "s.name");
-    // COLUMNPROPERTY keeps hidden/generated flags separate and returns NULL on
-    // SQL Server versions that do not expose a newer property.
-    format!(
-        "SELECT c.name AS COLUMN_NAME, \
+const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          ty.name AS DATA_TYPE, \
          CASE WHEN c.is_nullable = 1 THEN 'YES' ELSE 'NO' END AS IS_NULLABLE, \
          dc.definition AS COLUMN_DEFAULT, \
@@ -3964,7 +3958,15 @@ fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')) AS IS_HIDDEN, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')) AS GENERATED_ALWAYS_TYPE, \
          cc.definition AS COMPUTED_DEFINITION, \
-         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED \
+         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED";
+
+fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
+    let table_name = sqlserver_nstring_literal(table);
+    let schema_filter = sqlserver_object_schema_name_predicate(schema, table, "s.name");
+    // COLUMNPROPERTY keeps hidden/generated flags separate and returns NULL on
+    // SQL Server versions that do not expose a newer property.
+    format!(
+        "SELECT {SQLSERVER_COLUMN_METADATA_SELECT} \
          FROM sys.objects o \
          JOIN sys.schemas s ON s.schema_id = o.schema_id \
          JOIN sys.columns c ON c.object_id = o.object_id \
@@ -3996,34 +3998,7 @@ pub async fn list_indexes(client: &mut SqlServerClient, schema: &str, table: &st
     };
     Ok(rows
         .chunk_by(|a, b| a.get::<i32, _>("index_id") == b.get::<i32, _>("index_id"))
-        .map(|group| {
-            let row = &group[0];
-            let (columns, key_directions, included_columns) = sqlserver_index_columns(group.iter().filter_map(|row| {
-                Some((
-                    row.get::<&str, _>("column_name")?,
-                    row.get::<bool, _>("is_included_column").unwrap_or(false),
-                    row.get::<bool, _>("is_descending_key").unwrap_or(false),
-                ))
-            }));
-            IndexInfo {
-                owner: None,
-                key_directions,
-                visibility: None,
-                key_metadata_complete: false,
-                name: row.get::<&str, _>("name").unwrap_or("").to_string(),
-                columns,
-                is_unique: row.get::<bool, _>("is_unique").unwrap_or(false),
-                is_primary: row.get::<bool, _>("is_primary_key").unwrap_or(false),
-                filter: row.get::<&str, _>("filter_definition").map(str::to_string),
-                index_type: row.get::<&str, _>("type_desc").map(str::to_string),
-                included_columns,
-                comment: row.get::<&str, _>("index_comment").filter(|s| !s.is_empty()).map(str::to_string),
-                key_is_expression: Vec::new(),
-                column_opclasses: vec![],
-                key_options: Vec::new(),
-                constraint_backed: false,
-            }
-        })
+        .map(sqlserver_index_info_from_rows)
         .collect())
 }
 
@@ -4102,18 +4077,7 @@ pub async fn list_foreign_keys(
     let sql = sqlserver_foreign_keys_sql(schema, table);
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| ForeignKeyInfo {
-            name: row.get::<&str, _>(0).unwrap_or("").to_string(),
-            column: row.get::<&str, _>(1).unwrap_or("").to_string(),
-            ref_schema: Some(row.get::<&str, _>(2).unwrap_or("").to_string()),
-            ref_table: row.get::<&str, _>(3).unwrap_or("").to_string(),
-            ref_column: row.get::<&str, _>(4).unwrap_or("").to_string(),
-            on_update: sqlserver_referential_action_from_row(row, 6),
-            on_delete: sqlserver_referential_action_from_row(row, 5),
-        })
-        .collect())
+    Ok(rows.iter().map(sqlserver_foreign_key_info_from_row).collect())
 }
 
 fn sqlserver_foreign_keys_sql(schema: &str, table: &str) -> String {
@@ -4202,23 +4166,7 @@ pub async fn list_triggers(
     let sql = sqlserver_triggers_sql(schema, table);
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| TriggerInfo {
-            name: row.get::<&str, _>(0).unwrap_or("").to_string(),
-            event: row.get::<&str, _>(1).unwrap_or("").to_string(),
-            timing: row.get::<&str, _>(2).unwrap_or("AFTER").to_string(),
-            level: None,
-            condition: None,
-            language: None,
-            enabled: row.get::<bool, _>(4),
-            valid: None,
-            comment: None,
-            created_at: None,
-            oracle_metadata: None,
-            statement: row.get::<&str, _>(3).map(str::to_string),
-        })
-        .collect())
+    Ok(rows.iter().map(sqlserver_trigger_info_from_row).collect())
 }
 
 fn sqlserver_triggers_sql(schema: &str, table: &str) -> String {
@@ -4237,6 +4185,321 @@ fn sqlserver_triggers_sql(schema: &str, table: &str) -> String {
          WHERE t.parent_id = {object_id} \
          ORDER BY t.name"
     )
+}
+
+// ---------------------------------------------------------------------------
+// Batched schema-diff metadata
+//
+// A schema comparison reads columns, indexes, foreign keys and triggers for
+// every table it compares. The per-table readers above cost four serial round
+// trips per table, and SQL Server's metadata gate admits one in-flight request
+// per (connection, database), so a 300-table compare pays ~2400 serialized
+// round trips (#14405). The `*_for_tables` readers below resolve the same
+// metadata for a whole table list in one query per category per chunk, with
+// the table name appended as an extra trailing column so rows can be regrouped
+// per table.
+// ---------------------------------------------------------------------------
+
+/// Tables resolved per query when batching schema-diff metadata. Keeps the
+/// generated `IN (...)` list bounded no matter how many tables a schema holds.
+pub const SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY: usize = 200;
+
+fn sqlserver_batch_metadata_chunks(tables: &[String]) -> Vec<&[String]> {
+    if tables.len() <= SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY {
+        return vec![tables];
+    }
+    tables.chunks(SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY).collect()
+}
+
+/// The escaped `N'...'` literal list for a batched `IN (...)` predicate.
+fn sqlserver_batch_table_name_literals(tables: &[String]) -> String {
+    tables.iter().map(|table| sqlserver_nstring_literal(table)).collect::<Vec<_>>().join(", ")
+}
+
+/// Finds the requested-table key a returned row belongs to. SQL Server's
+/// default collations compare object names case-insensitively, so a row can
+/// come back spelled differently from the requested name; map it back onto the
+/// caller's key instead of dropping it.
+fn sqlserver_batch_table_key<V>(result: &std::collections::HashMap<String, V>, table_name: &str) -> Option<String> {
+    if result.contains_key(table_name) {
+        return Some(table_name.to_string());
+    }
+    let needle = table_name.to_lowercase();
+    result.keys().find(|name| name.to_lowercase() == needle).cloned()
+}
+
+pub async fn get_columns_for_tables(
+    client: &mut SqlServerClient,
+    schema: &str,
+    tables: &[String],
+) -> Result<std::collections::HashMap<String, Vec<ColumnInfo>>, String> {
+    let mut result: std::collections::HashMap<String, Vec<ColumnInfo>> =
+        tables.iter().map(|name| (name.clone(), Vec::new())).collect();
+    for chunk in sqlserver_batch_metadata_chunks(tables) {
+        let sql = sqlserver_columns_sql_for_tables(schema, chunk);
+        let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+        let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
+        for row in &rows {
+            let Some(table_name) = row.get::<&str, _>(17).map(str::to_string) else { continue };
+            let Some(key) = sqlserver_batch_table_key(&result, &table_name) else { continue };
+            if let Some(bucket) = result.get_mut(&key) {
+                bucket.push(sqlserver_column_metadata_from_row(row).column);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Same SELECT list and joins as [`sqlserver_columns_sql`], with the table name
+/// appended as the trailing column (index 17) and the single-table predicate
+/// widened to an `IN (...)` list over the chunk.
+fn sqlserver_columns_sql_for_tables(schema: &str, tables: &[String]) -> String {
+    let schema_filter = sqlserver_schema_name_predicate(schema, "s.name");
+    format!(
+        "SELECT {SQLSERVER_COLUMN_METADATA_SELECT}, \
+         o.name AS TABLE_NAME \
+         FROM sys.objects o \
+         JOIN sys.schemas s ON s.schema_id = o.schema_id \
+         JOIN sys.columns c ON c.object_id = o.object_id \
+         JOIN sys.types ty ON ty.user_type_id = c.user_type_id \
+         LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id \
+         LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
+         LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id \
+         LEFT JOIN ( \
+           SELECT ic.object_id, ic.column_id \
+           FROM sys.indexes i \
+           JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+           WHERE i.is_primary_key = 1 \
+         ) pk ON pk.object_id = c.object_id AND pk.column_id = c.column_id \
+         OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.class = 1 AND ep.major_id = c.object_id AND ep.minor_id = c.column_id AND ep.name = N'MS_Description') ep \
+         WHERE {schema_filter} AND o.name IN ({tables}) AND o.type IN ('U','V') \
+         ORDER BY o.name, c.column_id",
+        tables = sqlserver_batch_table_name_literals(tables),
+    )
+}
+
+pub async fn list_indexes_for_tables(
+    client: &mut SqlServerClient,
+    schema: &str,
+    tables: &[String],
+) -> Result<std::collections::HashMap<String, Vec<IndexInfo>>, String> {
+    let mut result: std::collections::HashMap<String, Vec<IndexInfo>> =
+        tables.iter().map(|name| (name.clone(), Vec::new())).collect();
+    for chunk in sqlserver_batch_metadata_chunks(tables) {
+        let sql = sqlserver_indexes_sql_for_tables(schema, chunk);
+        let rows = match sqlserver_index_rows(client, &sql).await {
+            Ok(rows) => rows,
+            Err(error) if sqlserver_filter_definition_missing(&error) => {
+                sqlserver_index_rows(client, &sqlserver_legacy_indexes_sql_for_tables(schema, chunk))
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        for group in rows.chunk_by(|left, right| {
+            left.get::<i32, _>("object_id") == right.get::<i32, _>("object_id")
+                && left.get::<i32, _>("index_id") == right.get::<i32, _>("index_id")
+        }) {
+            let Some(table_name) = group[0].get::<&str, _>("TABLE_NAME") else { continue };
+            let Some(key) = sqlserver_batch_table_key(&result, table_name) else { continue };
+            if let Some(bucket) = result.get_mut(&key) {
+                bucket.push(sqlserver_index_info_from_rows(group));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Batched variant of [`sqlserver_indexes_sql`]: the per-table
+/// `i.object_id = {object_id}` predicate becomes a join through `sys.objects`
+/// over the chunk, with the table name used to route the rows.
+fn sqlserver_indexes_sql_for_tables(schema: &str, tables: &[String]) -> String {
+    sqlserver_indexes_sql_for_tables_with_filter_definition(schema, tables, true)
+}
+
+fn sqlserver_legacy_indexes_sql_for_tables(schema: &str, tables: &[String]) -> String {
+    sqlserver_indexes_sql_for_tables_with_filter_definition(schema, tables, false)
+}
+
+fn sqlserver_indexes_sql_for_tables_with_filter_definition(
+    schema: &str,
+    tables: &[String],
+    include_filter_definition: bool,
+) -> String {
+    let filter_definition = if include_filter_definition {
+        "i.filter_definition"
+    } else {
+        "CAST(NULL AS NVARCHAR(MAX)) AS filter_definition"
+    };
+    let unfiltered_predicate = if include_filter_definition { " AND i.has_filter = 0" } else { "" };
+    let schema_filter = sqlserver_schema_name_predicate(schema, "s.name");
+    format!(
+        "SELECT i.index_id, i.name, c.name AS column_name, ic.is_included_column, ic.is_descending_key, \
+         CAST(CASE WHEN i.is_unique = 1 AND i.is_disabled = 0 AND i.is_hypothetical = 0{unfiltered_predicate} THEN 1 ELSE 0 END AS bit) AS is_unique, i.is_primary_key, i.type_desc, \
+         {filter_definition}, ep.value AS index_comment, i.object_id, OBJECT_NAME(i.object_id) AS TABLE_NAME \
+         FROM sys.indexes i \
+         JOIN sys.objects o ON o.object_id = i.object_id \
+         JOIN sys.schemas s ON s.schema_id = o.schema_id \
+         LEFT JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id \
+         LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id \
+         OUTER APPLY (SELECT CAST(ep.value AS NVARCHAR(MAX)) AS value FROM sys.extended_properties ep WHERE ep.major_id = i.object_id AND ep.minor_id = i.index_id AND ep.name = N'MS_Description' AND ep.class = 7) ep \
+         WHERE {schema_filter} AND o.name IN ({tables}) AND o.type IN ('U','V') AND i.name IS NOT NULL \
+         ORDER BY o.name, i.object_id, i.name, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id",
+        unfiltered_predicate = unfiltered_predicate,
+        filter_definition = filter_definition,
+        schema_filter = schema_filter,
+        tables = sqlserver_batch_table_name_literals(tables),
+    )
+}
+
+pub async fn list_foreign_keys_for_tables(
+    client: &mut SqlServerClient,
+    schema: &str,
+    tables: &[String],
+) -> Result<std::collections::HashMap<String, Vec<ForeignKeyInfo>>, String> {
+    let mut result: std::collections::HashMap<String, Vec<ForeignKeyInfo>> =
+        tables.iter().map(|name| (name.clone(), Vec::new())).collect();
+    for chunk in sqlserver_batch_metadata_chunks(tables) {
+        let sql = sqlserver_foreign_keys_sql_for_tables(schema, chunk);
+        let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+        let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
+        for row in &rows {
+            let Some(table_name) = row.get::<&str, _>(7).map(str::to_string) else { continue };
+            let Some(key) = sqlserver_batch_table_key(&result, &table_name) else { continue };
+            if let Some(bucket) = result.get_mut(&key) {
+                bucket.push(sqlserver_foreign_key_info_from_row(row));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Batched variant of [`sqlserver_foreign_keys_sql`]: the per-table
+/// `fk.parent_object_id = OBJECT_ID(...)` predicate becomes a join through the
+/// parent table and its schema, and the table name rides along as index 7.
+fn sqlserver_foreign_keys_sql_for_tables(schema: &str, tables: &[String]) -> String {
+    let schema_filter = sqlserver_schema_name_predicate(schema, "ps.name");
+    format!(
+        "SELECT fk.name, c.name, SCHEMA_NAME(rt.schema_id), rt.name, rc.name, \
+         fk.delete_referential_action, fk.update_referential_action, pt.name \
+         FROM sys.foreign_keys fk \
+         JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id \
+         JOIN sys.tables pt ON fk.parent_object_id = pt.object_id \
+         JOIN sys.schemas ps ON ps.schema_id = pt.schema_id \
+         JOIN sys.columns c ON fkc.parent_object_id = c.object_id AND fkc.parent_column_id = c.column_id \
+         JOIN sys.tables rt ON fkc.referenced_object_id = rt.object_id \
+         JOIN sys.columns rc ON fkc.referenced_object_id = rc.object_id AND fkc.referenced_column_id = rc.column_id \
+         WHERE {schema_filter} AND pt.name IN ({tables}) \
+         ORDER BY pt.name, fk.name, fkc.constraint_column_id",
+        schema_filter = schema_filter,
+        tables = sqlserver_batch_table_name_literals(tables),
+    )
+}
+
+pub async fn list_triggers_for_tables(
+    client: &mut SqlServerClient,
+    schema: &str,
+    tables: &[String],
+) -> Result<std::collections::HashMap<String, Vec<TriggerInfo>>, String> {
+    let mut result: std::collections::HashMap<String, Vec<TriggerInfo>> =
+        tables.iter().map(|name| (name.clone(), Vec::new())).collect();
+    for chunk in sqlserver_batch_metadata_chunks(tables) {
+        let sql = sqlserver_triggers_sql_for_tables(schema, chunk);
+        let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
+        let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
+        for row in &rows {
+            let Some(table_name) = row.get::<&str, _>(5).map(str::to_string) else { continue };
+            let Some(key) = sqlserver_batch_table_key(&result, &table_name) else { continue };
+            if let Some(bucket) = result.get_mut(&key) {
+                bucket.push(sqlserver_trigger_info_from_row(row));
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// Batched variant of [`sqlserver_triggers_sql`]: the per-table
+/// `t.parent_id = OBJECT_ID(...)` predicate becomes a join through the parent
+/// table or view and its schema, with the parent name at index 5.
+fn sqlserver_triggers_sql_for_tables(schema: &str, tables: &[String]) -> String {
+    let schema_filter = sqlserver_schema_name_predicate(schema, "ps.name");
+    format!(
+        "SELECT t.name, \
+         STUFF((SELECT ', ' + te2.type_desc \
+                FROM sys.trigger_events te2 \
+                WHERE te2.object_id = t.object_id \
+                ORDER BY te2.type_desc \
+                FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), \
+         CASE WHEN t.is_instead_of_trigger = 1 THEN 'INSTEAD OF' ELSE 'AFTER' END, \
+         OBJECT_DEFINITION(t.object_id), \
+         CASE WHEN t.is_disabled = 1 THEN CAST(0 AS bit) ELSE CAST(1 AS bit) END, \
+         pt.name \
+         FROM sys.triggers t \
+         JOIN sys.objects pt ON t.parent_id = pt.object_id \
+         JOIN sys.schemas ps ON ps.schema_id = pt.schema_id \
+         WHERE {schema_filter} AND pt.name IN ({tables}) AND pt.type IN ('U','V') \
+         ORDER BY pt.name, t.name",
+        schema_filter = schema_filter,
+        tables = sqlserver_batch_table_name_literals(tables),
+    )
+}
+
+fn sqlserver_index_info_from_rows(group: &[Row]) -> IndexInfo {
+    let row = &group[0];
+    let (columns, key_directions, included_columns) = sqlserver_index_columns(group.iter().filter_map(|row| {
+        Some((
+            row.get::<&str, _>("column_name")?,
+            row.get::<bool, _>("is_included_column").unwrap_or(false),
+            row.get::<bool, _>("is_descending_key").unwrap_or(false),
+        ))
+    }));
+    IndexInfo {
+        owner: None,
+        key_directions,
+        visibility: None,
+        key_metadata_complete: false,
+        name: row.get::<&str, _>("name").unwrap_or("").to_string(),
+        columns,
+        is_unique: row.get::<bool, _>("is_unique").unwrap_or(false),
+        is_primary: row.get::<bool, _>("is_primary_key").unwrap_or(false),
+        filter: row.get::<&str, _>("filter_definition").map(str::to_string),
+        index_type: row.get::<&str, _>("type_desc").map(str::to_string),
+        included_columns,
+        comment: row.get::<&str, _>("index_comment").filter(|s| !s.is_empty()).map(str::to_string),
+        key_is_expression: Vec::new(),
+        column_opclasses: vec![],
+        key_options: Vec::new(),
+        constraint_backed: false,
+    }
+}
+
+fn sqlserver_foreign_key_info_from_row(row: &Row) -> ForeignKeyInfo {
+    ForeignKeyInfo {
+        name: row.get::<&str, _>(0).unwrap_or("").to_string(),
+        column: row.get::<&str, _>(1).unwrap_or("").to_string(),
+        ref_schema: Some(row.get::<&str, _>(2).unwrap_or("").to_string()),
+        ref_table: row.get::<&str, _>(3).unwrap_or("").to_string(),
+        ref_column: row.get::<&str, _>(4).unwrap_or("").to_string(),
+        on_update: sqlserver_referential_action_from_row(row, 6),
+        on_delete: sqlserver_referential_action_from_row(row, 5),
+    }
+}
+
+fn sqlserver_trigger_info_from_row(row: &Row) -> TriggerInfo {
+    TriggerInfo {
+        name: row.get::<&str, _>(0).unwrap_or("").to_string(),
+        event: row.get::<&str, _>(1).unwrap_or("").to_string(),
+        timing: row.get::<&str, _>(2).unwrap_or("AFTER").to_string(),
+        level: None,
+        condition: None,
+        language: None,
+        enabled: row.get::<bool, _>(4),
+        valid: None,
+        comment: None,
+        created_at: None,
+        oracle_metadata: None,
+        statement: row.get::<&str, _>(3).map(str::to_string),
+    }
 }
 
 pub async fn list_constraints(
@@ -5330,20 +5593,24 @@ mod tests {
         push_sqlserver_ordered_events, query_result_with_server_messages, query_result_with_server_messages_metadata,
         requires_simple_query_batch, restore_sqlserver_blank_column_names, restore_sqlserver_legacy_probe_output_names,
         restore_sqlserver_spatial_column_types, restore_sqlserver_unsafe_column_types, server_messages_query_result,
-        sqlserver_batch_can_use_execute, sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_columns_sql,
+        sqlserver_batch_can_use_execute, sqlserver_batch_metadata_chunks, sqlserver_batch_table_key,
+        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_columns_sql, sqlserver_columns_sql_for_tables,
         sqlserver_completion_assistant_sql, sqlserver_computed_column_clause, sqlserver_constraints_sql,
         sqlserver_dml_output_returns_rows, sqlserver_done_trace_event, sqlserver_filter_definition_error,
-        sqlserver_foreign_keys_sql, sqlserver_hidden_schema_names, sqlserver_indexes_sql, sqlserver_legacy_indexes_sql,
-        sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce, sqlserver_legacy_wildcard_metadata_query,
-        sqlserver_list_objects_sql, sqlserver_list_schemas_sql, sqlserver_list_tables_sql, sqlserver_narrow_i32,
-        sqlserver_probe_explicit_alias, sqlserver_query_messages, sqlserver_query_transport_for_engine_edition,
-        sqlserver_query_transport_for_request, sqlserver_referential_action, sqlserver_schema_name_predicate,
-        sqlserver_spatial_marker, sqlserver_split_name_list, sqlserver_supports_session_database_switch,
-        sqlserver_synonym_target_sql, sqlserver_table_comment_sql, sqlserver_table_objects_sql,
-        sqlserver_temporal_metadata_sql, sqlserver_triggers_sql, sqlserver_visible_object_predicate,
+        sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables, sqlserver_hidden_schema_names,
+        sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables, sqlserver_legacy_indexes_sql,
+        sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce,
+        sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql, sqlserver_list_schemas_sql,
+        sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias, sqlserver_query_messages,
+        sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
+        sqlserver_referential_action, sqlserver_schema_name_predicate, sqlserver_spatial_marker,
+        sqlserver_split_name_list, sqlserver_supports_session_database_switch, sqlserver_synonym_target_sql,
+        sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
+        sqlserver_triggers_sql, sqlserver_triggers_sql_for_tables, sqlserver_visible_object_predicate,
         strip_dbx_sqlserver_row_number_column, SqlServerDescribedColumn, SqlServerProbeOutputNameOverride,
         SqlServerQueryTransport, SqlServerRestoredColumn, SqlServerResultSet, SqlServerSpatialColumn,
-        SqlServerTdsEvent, SQLSERVER_COMPLETION_CONTEXT_SQL, SQLSERVER_RESULT_TYPE_PROBE_SQL,
+        SqlServerTdsEvent, SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY, SQLSERVER_COMPLETION_CONTEXT_SQL,
+        SQLSERVER_RESULT_TYPE_PROBE_SQL,
     };
     use crate::types::{
         CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest, QueryResult,
@@ -7118,6 +7385,85 @@ mod tests {
         assert!(sql.contains("sys.foreign_keys fk"));
         assert!(sql.contains("OBJECT_ID(QUOTENAME(N'd''bo') + N'.' + QUOTENAME(N't''able'))"));
         assert!(sql.contains("ORDER BY fk.name, fkc.constraint_column_id"));
+    }
+
+    #[test]
+    fn sqlserver_columns_sql_for_tables_appends_table_name_and_escapes_names() {
+        let sql = sqlserver_columns_sql_for_tables("dbo", &["orders".to_string(), "t'able".to_string()]);
+
+        assert!(sql.contains("o.name AS TABLE_NAME"));
+        assert!(sql.contains("IN (N'orders', N't''able')"));
+        assert!(sql.contains("s.name = N'dbo'"));
+        assert!(sql.contains("ORDER BY o.name, c.column_id"));
+    }
+
+    #[test]
+    fn sqlserver_columns_sql_for_tables_falls_back_to_the_default_schema() {
+        let sql = sqlserver_columns_sql_for_tables("", &["orders".to_string()]);
+
+        assert!(sql.contains("COALESCE((SELECT default_schema.name"));
+        // The per-table reader resolves the empty schema per object; the batched
+        // reader resolves it once through the default-schema fallback instead.
+        assert!(!sql.contains("OBJECT_SCHEMA_NAME(OBJECT_ID"));
+    }
+
+    #[test]
+    fn sqlserver_indexes_sql_for_tables_resolves_tables_through_sys_objects() {
+        let sql = sqlserver_indexes_sql_for_tables("dbo", &["orders".to_string()]);
+
+        assert!(sql.contains("JOIN sys.objects o ON o.object_id = i.object_id"));
+        assert!(sql.contains("OBJECT_NAME(i.object_id) AS TABLE_NAME"));
+        assert!(sql.contains("o.name IN (N'orders')"));
+        assert!(sql.contains("i.has_filter = 0"));
+    }
+
+    #[test]
+    fn sqlserver_legacy_indexes_sql_for_tables_omits_filter_columns() {
+        let sql = sqlserver_legacy_indexes_sql_for_tables("dbo", &["orders".to_string()]);
+
+        assert!(!sql.contains("i.filter_definition"));
+        assert!(!sql.contains("i.has_filter"));
+        assert!(sql.contains("CAST(NULL AS NVARCHAR(MAX)) AS filter_definition"));
+    }
+
+    #[test]
+    fn sqlserver_foreign_keys_and_triggers_sql_for_tables_join_the_parent_table() {
+        let tables = &["orders".to_string()];
+
+        let fk_sql = sqlserver_foreign_keys_sql_for_tables("dbo", tables);
+        assert!(fk_sql.contains("fk.update_referential_action, pt.name"));
+        assert!(fk_sql.contains("JOIN sys.tables pt ON fk.parent_object_id = pt.object_id"));
+        assert!(fk_sql.contains("pt.name IN (N'orders')"));
+        assert!(fk_sql.contains("ORDER BY pt.name, fk.name, fkc.constraint_column_id"));
+
+        let trigger_sql = sqlserver_triggers_sql_for_tables("dbo", tables);
+        assert!(trigger_sql.contains("JOIN sys.objects pt ON t.parent_id = pt.object_id"));
+        assert!(trigger_sql.contains("pt.name IN (N'orders')"));
+        assert!(trigger_sql.contains("pt.type IN ('U','V')"));
+        assert!(trigger_sql.contains("ORDER BY pt.name, t.name"));
+    }
+
+    #[test]
+    fn sqlserver_batch_metadata_chunks_keep_queries_bounded() {
+        let tables: Vec<String> = (0..450).map(|index| format!("t{index}")).collect();
+        let chunks = sqlserver_batch_metadata_chunks(&tables);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].len(), SQLSERVER_BATCH_METADATA_TABLES_PER_QUERY);
+        assert_eq!(chunks[2].len(), 50);
+
+        let single = vec!["only".to_string()];
+        let small = sqlserver_batch_metadata_chunks(&single);
+        assert_eq!(small.len(), 1);
+        assert_eq!(small[0].len(), 1);
+    }
+
+    #[test]
+    fn sqlserver_batch_table_key_maps_case_insensitive_rows_back() {
+        let mut result: std::collections::HashMap<String, Vec<()>> = std::collections::HashMap::new();
+        result.insert("Orders".to_string(), Vec::new());
+        assert_eq!(sqlserver_batch_table_key(&result, "Orders").as_deref(), Some("Orders"));
+        assert_eq!(sqlserver_batch_table_key(&result, "orders").as_deref(), Some("Orders"));
+        assert_eq!(sqlserver_batch_table_key(&result, "missing"), None);
     }
 
     #[test]

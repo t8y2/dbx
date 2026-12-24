@@ -672,7 +672,15 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
   });
 
-  const status = createConnectionStatus(getConfig, (id) => treeNodeLoads.invalidateConnection(id, findConnectionNode(id)));
+  const duckDbTemporaryTableLoads = new Map<string, symbol>();
+  const status = createConnectionStatus(getConfig, (id) => {
+    const node = findConnectionNode(id);
+    treeNodeLoads.invalidateConnection(id, node);
+    duckDbTemporaryTableLoads.delete(id);
+    if (node?.children?.some((child) => child.type === "group-duckdb-temporary-tables")) {
+      node.children = node.children.filter((child) => child.type !== "group-duckdb-temporary-tables");
+    }
+  });
   const { connectionErrorRevision, connectionStateRevision, clearConnectionErrorIfUnchanged, isCurrentConnectionStateRevision, recordConnectionError, setConnectionError, clearConnectionError, supportsXuguTableChildMetadata, connectionErrors, forgetConnectionErrorRevision } = status;
 
   const {
@@ -1590,6 +1598,7 @@ export const useConnectionStore = defineStore("connection", () => {
       node.type === "dameng-job-admin" ||
       node.type === "database-job-admin" ||
       node.type === "group-tablespaces" ||
+      node.type === "group-duckdb-temporary-tables" ||
       node.type === "saved-sql-root"
     );
   }
@@ -2101,7 +2110,8 @@ export const useConnectionStore = defineStore("connection", () => {
     const damengRoleNode = buildDamengRoleNode(connectionId, existingConnectionNode);
     const damengJobAdminNode = buildDamengJobAdminNode(connectionId, existingConnectionNode);
     const xuguTablespacesNode = buildXuguTablespacesNode(connectionId, existingConnectionNode);
-    return [...nonUtilityChildren, buildOracleDatabaseLinksNode(connectionId, existingConnectionNode), buildDatabaseJobAdminNode(connectionId), userAdminNode, xuguUserAdminNode, damengUserNode, damengRoleNode, damengJobAdminNode, xuguTablespacesNode].filter(Boolean) as TreeNode[];
+    const temporaryTables = existingConnectionNode?.children?.find((child) => child.type === "group-duckdb-temporary-tables");
+    return [...nonUtilityChildren, temporaryTables, buildOracleDatabaseLinksNode(connectionId, existingConnectionNode), buildDatabaseJobAdminNode(connectionId), userAdminNode, xuguUserAdminNode, damengUserNode, damengRoleNode, damengJobAdminNode, xuguTablespacesNode].filter(Boolean) as TreeNode[];
   }
 
   function withSavedSqlRoot(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
@@ -5093,6 +5103,42 @@ export const useConnectionStore = defineStore("connection", () => {
     );
   }
 
+  async function refreshDuckDbTemporaryTables(connectionId: string): Promise<void> {
+    if (!isTauriRuntime() || getConfig(connectionId)?.db_type !== "duckdb" || !connectedIds.value.has(connectionId)) return;
+    const request = Symbol();
+    duckDbTemporaryTableLoads.set(connectionId, request);
+    const isCurrent = () => duckDbTemporaryTableLoads.get(connectionId) === request && connectedIds.value.has(connectionId);
+    try {
+      const tables = await api.listTables(connectionId, "temp", "main");
+      if (!isCurrent()) return;
+      const connection = findConnectionNode(connectionId);
+      if (!connection) return;
+      const groupId = `${connection.id}:__duckdb_temporary_tables`;
+      const previous = connection.children?.find((child) => child.type === "group-duckdb-temporary-tables");
+      // Engine snapshots for export jobs live in the same catalog. Keep these
+      // implementation tables out of the navigation tree.
+      const names = sortSidebarNames(tables.filter((table) => table.table_type === "LOCAL TEMPORARY" && !/^__dbx_export_[a-f0-9]{32}$/i.test(table.name)).map((table) => table.name));
+      if (!previous && !names.length) return;
+      const children = (connection.children ?? []).filter((child) => child.type !== "group-duckdb-temporary-tables");
+      if (names.length) {
+        children.push({
+          id: groupId,
+          label: "tree.duckDbTemporaryTables",
+          type: "group-duckdb-temporary-tables",
+          connectionId,
+          isExpanded: previous?.isExpanded ?? true,
+          children: names.map((name) => ({ id: `${groupId}:${encodeURIComponent(name)}`, type: "duckdb-temporary-table", label: name, connectionId })),
+        });
+      }
+      connection.children = children;
+      console.debug("[DBX][duckdb:temporary-tables]", { connectionId, count: names.length });
+    } catch (error) {
+      if (isCurrent()) console.debug("[DBX][duckdb:temporary-tables:failed]", { connectionId, error });
+    } finally {
+      if (duckDbTemporaryTableLoads.get(connectionId) === request) duckDbTemporaryTableLoads.delete(connectionId);
+    }
+  }
+
   async function loadDatabases(connectionId: string, options?: LoadTreeOptions) {
     if (options?.force) {
       // Single-database engines keep their schemas under the connection root, so
@@ -5131,6 +5177,7 @@ export const useConnectionStore = defineStore("connection", () => {
             load = reclaimTreeNodeLoad(load, node);
           }
           const config = getConfig(connectionId);
+          if (config?.db_type === "duckdb" && !searchFilter) void refreshDuckDbTemporaryTables(connectionId);
           if (useCachedChildren(node, options, load)) {
             scheduleMissingPrimaryVisibleObjectNamesRefresh(connectionId, config, options);
             return;
@@ -9468,6 +9515,7 @@ export const useConnectionStore = defineStore("connection", () => {
     setBeforeConnectHandler,
     initFromDisk,
     loadDatabases,
+    refreshDuckDbTemporaryTables,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
     sidebarTableSizeBytes,

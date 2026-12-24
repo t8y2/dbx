@@ -46,6 +46,7 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "load-more",
   "extension",
   "datafile",
+  "duckdb-temporary-table",
 ]);
 
 // Controls stay viewport-sized. Names, including connections and groups, may

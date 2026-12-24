@@ -429,6 +429,8 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "type-member":
       return { icon: Columns3, colorClass: "text-muted-foreground" };
     case "group-tables":
+    case "group-duckdb-temporary-tables":
+    case "duckdb-temporary-table":
       return objectIcons.TABLE;
     case "group-dolt-system-tables":
       return { icon: Table, colorClass: "text-slate-500" };

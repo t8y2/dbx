@@ -1142,7 +1142,7 @@ async function toggle(requestId = beginNavigationRequest()) {
     return;
   }
 
-  if (node.type === "group-partitions") {
+  if (node.type === "group-partitions" || node.type === "group-duckdb-temporary-tables") {
     node.isExpanded = !node.isExpanded;
     if (!node.isExpanded) collapseSubtreeDescendants(node);
     emitNodeToggled(node, wasExpanded);
@@ -9842,6 +9842,7 @@ const sidebarMenuFactories: readonly SidebarMenuFactory[] = [buildConnectionSide
 
 function treeItemMenuItems(): ContextMenuItem[] {
   const node = activeNode.value;
+  if (node.type === "group-duckdb-temporary-tables" || node.type === "duckdb-temporary-table") return [];
   const viewClipboardItem = viewClipboardMenuItem(node);
   const items: ContextMenuItem[] = viewClipboardItem ? [viewClipboardItem] : [];
   const batchDropCount = selectedBatchDropTargets().length;

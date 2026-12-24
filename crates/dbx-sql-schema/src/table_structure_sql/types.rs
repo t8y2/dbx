@@ -336,6 +336,15 @@ pub struct TableStructureSqlOptions {
     /// a string literal). Omitted or `None` preserves the dialect's static quote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identifier_quote: Option<String>,
+    /// Optional ordered primary-key constraints on the draft's active
+    /// `is_primary_key` columns (draft column names). When present, primary-key
+    /// DDL lists the key columns in this order and a pure reorder of the same
+    /// members against the introspected PRIMARY index order is treated as a
+    /// key change. Legacy callers omit it and keep the historical table-order
+    /// generation and membership-only diff. The list must name exactly the
+    /// active primary-key columns once each; otherwise the plan is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_columns: Option<Vec<String>>,
     /// Optional constraint name for a **newly created** primary key. Empty or
     /// `None` keeps the anonymous `PRIMARY KEY (...)` form and lets the server
     /// auto-name the constraint. Only applied when the draft adds a primary key

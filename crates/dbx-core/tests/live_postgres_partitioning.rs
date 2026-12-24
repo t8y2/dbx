@@ -326,6 +326,7 @@ async fn live_postgres_create_partitioned_table_executes() {
         identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
+        primary_key_columns: None,
         primary_key_change: None,
         oracle_foreign_key_changes: None,
         oracle_constraint_changes: None,

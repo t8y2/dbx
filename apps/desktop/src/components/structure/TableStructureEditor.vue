@@ -266,6 +266,7 @@ import {
   foldCreatedTableName,
   draftColumnNameForSql,
 } from "@/lib/table/tableStructureEditorState";
+import { adoptPrimaryKeyOrderOnBaselineChange, createPrimaryKeyColumnIdMapper, movePrimaryKeyOrderId, orderedPrimaryKeyColumns, originalPrimaryKeyOrderIds, reconcilePrimaryKeyOrderIds, sameColumnIdList } from "@/lib/table/tableStructurePrimaryKeyOrder";
 import { CREATE_DATABASE_CHARSET_OPTIONS, createDatabaseCollationOptionsForCharset, normalizeCreateDatabaseCharsetKey, parseCreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import type { CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import * as api from "@/lib/backend/api";
@@ -760,7 +761,75 @@ let copySourceColumnsRequestId = 0;
 let copySourceTableSearchTimer: ReturnType<typeof setTimeout> | undefined;
 const indexes = ref<EditableStructureIndex[]>([]);
 const indexColumnSort = ref<StructureIndexColumnSort | null>(null);
-const displayedIndexes = computed(() => (indexColumnSort.value ? sortStructureIndexesByColumns(indexes.value, indexColumnSort.value) : indexes.value));
+// Ordered primary-key column draft ids (#17603). Key membership stays on
+// `column.isPrimaryKey`; this list only records the key's column order so the
+// generated `PRIMARY KEY (...)` follows the user's configuration instead of the
+// table's physical column order.
+const primaryKeyOrderIds = ref<string[]>([]);
+let primaryKeyOrderBaseline: string[] = [];
+const primaryKeyMembershipIds = computed(() => columns.value.filter((column) => column.isPrimaryKey && !column.markedForDrop).map((column) => column.id));
+watch(
+  primaryKeyMembershipIds,
+  () => {
+    const next = reconcilePrimaryKeyOrderIds(columns.value, primaryKeyOrderIds.value);
+    if (!sameColumnIdList(next, primaryKeyOrderIds.value)) primaryKeyOrderIds.value = next;
+  },
+  { flush: "sync" },
+);
+const originalPrimaryKeyOrder = computed(() => originalPrimaryKeyOrderIds(columns.value, indexes.value));
+watch(
+  originalPrimaryKeyOrder,
+  (original) => {
+    const previous = primaryKeyOrderBaseline;
+    primaryKeyOrderBaseline = [...original];
+    if (sameColumnIdList(previous, original)) return;
+    // Rebase the draft key order when the persisted order becomes available or
+    // changes (late PRIMARY metadata, post-save refresh): membership-only edits
+    // merge onto the new baseline, an explicit user reorder is kept.
+    const next = adoptPrimaryKeyOrderOnBaselineChange(columns.value, primaryKeyOrderIds.value, previous, original);
+    if (!sameColumnIdList(next, primaryKeyOrderIds.value)) primaryKeyOrderIds.value = next;
+  },
+  { flush: "sync" },
+);
+const orderedPrimaryKeyCols = computed(() => orderedPrimaryKeyColumns(columns.value, primaryKeyOrderIds.value));
+const primaryKeyColumnNames = computed(() => orderedPrimaryKeyCols.value.map((column) => column.name));
+const primaryKeyOrderChanged = computed(() => !sameColumnIdList(reconcilePrimaryKeyOrderIds(columns.value, primaryKeyOrderIds.value), originalPrimaryKeyOrder.value));
+function replaceColumnsFromMetadata(nextColumns: EditableStructureColumn[]) {
+  const previousColumns = columns.value;
+  if (primaryKeyOrderIds.value.length || primaryKeyOrderBaseline.length) {
+    // Column draft ids are derived from the column name, so renames and newly
+    // persisted columns get new ids on metadata refresh. Translate the key order
+    // (and its baseline) before swapping the columns so the sync watchers do not
+    // treat the id churn as a membership edit and reorder the key.
+    const mapIds = createPrimaryKeyColumnIdMapper(previousColumns, nextColumns);
+    primaryKeyOrderIds.value = mapIds(primaryKeyOrderIds.value);
+    primaryKeyOrderBaseline = mapIds(primaryKeyOrderBaseline);
+  }
+  columns.value = nextColumns;
+}
+function draftPrimaryKeyIndexRow(): EditableStructureIndex {
+  return {
+    id: "draft-primary-key",
+    name: "PRIMARY",
+    columns: [...primaryKeyColumnNames.value],
+    nameEdited: true,
+    isUnique: true,
+    isPrimary: true,
+    filter: "",
+    indexType: "BTREE",
+    includedColumns: [],
+    columnOpclasses: [],
+    comment: "",
+    markedForDrop: false,
+  };
+}
+const displayedIndexes = computed(() => {
+  // Without introspected index metadata (create mode, or a table whose driver
+  // reports no PRIMARY entry) still show the key row once key columns exist so
+  // their order can be reviewed and adjusted.
+  const source = indexes.value.some((index) => index.isPrimary) || !primaryKeyColumnNames.value.length ? indexes.value : [draftPrimaryKeyIndexRow(), ...indexes.value];
+  return indexColumnSort.value ? sortStructureIndexesByColumns(source, indexColumnSort.value) : source;
+});
 
 function toggleIndexColumnSort() {
   indexColumnSort.value = indexColumnSort.value === "asc" ? "desc" : indexColumnSort.value === "desc" ? null : "asc";
@@ -1453,9 +1522,13 @@ function triggerChanged(trigger: EditableStructureTrigger): boolean {
 }
 
 function captureStructureRefreshScope(): TableStructureRefreshScope {
+  const primaryKeyOrderEdited = primaryKeyOrderChanged.value;
+  const primaryKeyColumnRenamed = columns.value.some((column) => (column.isPrimaryKey || column.original?.is_primary_key) && !!column.original && column.name !== column.original.name);
   return {
-    columns: columns.value.some(columnChanged) || !!pendingStarRocksSort.value,
-    indexes: indexes.value.some(indexChanged),
+    columns: columns.value.some(columnChanged) || primaryKeyOrderEdited || !!pendingStarRocksSort.value,
+    // The persisted key column order and names live in the PRIMARY index metadata,
+    // so a key reorder or key-column rename must reload the indexes facet after save.
+    indexes: indexes.value.some(indexChanged) || primaryKeyOrderEdited || primaryKeyColumnRenamed,
     foreignKeys: foreignKeys.value.some(foreignKeyChanged),
     // Constraints have no editable draft of their own, but column/index/FK
     // saves can change what constraints exist (e.g. toggling a primary key),
@@ -2425,19 +2498,14 @@ function columnIndexIndicators(column: EditableStructureColumn): { kind: Structu
   const memberships = columnIndexes(column);
   return indexKindOrder.flatMap((kind) => {
     const titles = memberships.filter((index) => structureIndexKind(index) === kind).map(indexTitle);
-    if (kind === "primary" && column.isPrimaryKey)
-      titles.unshift(
-        `PRIMARY (${columns.value
-          .filter((item) => item.isPrimaryKey && !item.markedForDrop)
-          .map((item) => item.name)
-          .join(", ")})`,
-      );
+    if (kind === "primary" && column.isPrimaryKey) titles.unshift(`PRIMARY (${primaryKeyColumnNames.value.join(", ")})`);
     return titles.length ? [{ kind, title: titles.join("\n") }] : [];
   });
 }
 
 function indexTitle(index: EditableStructureIndex): string {
-  return `${index.isPrimary ? "PRIMARY" : index.isUnique ? "UNIQUE" : index.indexType || "INDEX"} ${index.name} (${index.columns.join(", ")})`;
+  const columnText = index.isPrimary ? primaryKeyColumnNames.value.join(", ") : index.columns.join(", ");
+  return `${index.isPrimary ? "PRIMARY" : index.isUnique ? "UNIQUE" : index.indexType || "INDEX"} ${index.name} (${columnText})`;
 }
 
 function columnIndexTitle(column: EditableStructureColumn): string {
@@ -3340,6 +3408,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     originalTableOwner: originalTableOwner.value,
     columns: cloneDraftValue(columns.value),
     indexes: cloneDraftValue(indexes.value),
+    primaryKeyOrder: [...primaryKeyOrderIds.value],
     foreignKeys: cloneDraftValue(foreignKeys.value),
     constraints: cloneDraftValue(constraints.value),
     existingPrimaryKey: existingPrimaryKeyDraft.value ? cloneDraftValue(existingPrimaryKeyDraft.value) : undefined,
@@ -3460,6 +3529,10 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   // status): restored new-index Concurrent choices that became illegal are
   // normalized away with the same fail-closed invalidation as a probe failure.
   normalizeConcurrentIndexDraftsForCurrentAvailability();
+  const restoredPrimaryKeyOrder = originalPrimaryKeyOrderIds(columns.value, indexes.value);
+  // Drafts written before #17603 have no saved key order: adopt the persisted one.
+  primaryKeyOrderIds.value = Array.isArray(draft.primaryKeyOrder) ? reconcilePrimaryKeyOrderIds(columns.value, draft.primaryKeyOrder) : [...restoredPrimaryKeyOrder];
+  primaryKeyOrderBaseline = [...restoredPrimaryKeyOrder];
   foreignKeys.value = cloneDraftValue(draft.foreignKeys || []);
   constraints.value = cloneDraftValue(draft.constraints || []);
   existingPrimaryKeyDraft.value = draft.existingPrimaryKey ? cloneDraftValue(draft.existingPrimaryKey) : undefined;
@@ -3806,34 +3879,39 @@ async function ensureStructureIdentifierQuote(): Promise<string | undefined> {
 
 function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
   const identifierQuote = structureIdentifierQuote();
+  // User-entered names are normalized here so the preview and the executed
+  // batch agree: MySQL rejects identifiers that end with a space (ERROR 1166),
+  // while a metadata name the user never touched keeps its exact spelling.
+  const normalizedColumns = columns.value.map((column) => {
+    const normalized = {
+      ...column,
+      name: draftColumnNameForSql(column.name, column.original?.name),
+      // Do not let a draft created by an older build submit properties that the
+      // current database cannot represent (notably PostgreSQL-style identity on openGauss).
+      ...(showExtendedProperties.value ? {} : { extra: {} }),
+    };
+    // MySQL generated columns cannot carry DEFAULT / AUTO_INCREMENT /
+    // ON UPDATE CURRENT_TIMESTAMP; drop them from the payload only while the
+    // generated attribute is active, so unchecking "virtual" leaves the
+    // draft (and the diff) exactly as the user last saw it.
+    if (isMysqlGeneratedActive(column) && normalized.extra) {
+      const { autoIncrement: _autoIncrement, onUpdateCurrentTimestamp: _onUpdate, ...restExtra } = normalized.extra;
+      normalized.extra = restExtra;
+      normalized.defaultValue = "";
+    }
+    return normalized;
+  });
+  const sqlNameByColumnId = new Map(columns.value.map((column, index) => [column.id, normalizedColumns[index]!.name]));
+  // Explicit key order: the ordered key column names in the same spelling as
+  // the payload columns above, so Rust can match them against the key members.
+  const primaryKeyColumns = orderedPrimaryKeyCols.value.map((column) => sqlNameByColumnId.get(column.id) ?? "");
   return {
     databaseType: databaseType.value,
     driverProfile: connection.value?.driver_profile,
     ...(identifierQuote !== undefined ? { identifierQuote } : {}),
     schema: props.schema,
     tableName: isCreateMode.value ? newTableName.value.trim() : props.tableName || "",
-    // User-entered names are normalized here so the preview and the executed
-    // batch agree: MySQL rejects identifiers that end with a space (ERROR 1166),
-    // while a metadata name the user never touched keeps its exact spelling.
-    columns: columns.value.map((column) => {
-      const normalized = {
-        ...column,
-        name: draftColumnNameForSql(column.name, column.original?.name),
-        // Do not let a draft created by an older build submit properties that the
-        // current database cannot represent (notably PostgreSQL-style identity on openGauss).
-        ...(showExtendedProperties.value ? {} : { extra: {} }),
-      };
-      // MySQL generated columns cannot carry DEFAULT / AUTO_INCREMENT /
-      // ON UPDATE CURRENT_TIMESTAMP; drop them from the payload only while the
-      // generated attribute is active, so unchecking "virtual" leaves the
-      // draft (and the diff) exactly as the user last saw it.
-      if (isMysqlGeneratedActive(column) && normalized.extra) {
-        const { autoIncrement: _autoIncrement, onUpdateCurrentTimestamp: _onUpdate, ...restExtra } = normalized.extra;
-        normalized.extra = restExtra;
-        normalized.defaultValue = "";
-      }
-      return normalized;
-    }),
+    columns: normalizedColumns,
     indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value),
     foreignKeys: foreignKeys.value,
     triggers: triggers.value.map((trigger) => {
@@ -3857,6 +3935,7 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
     foreignTable: isForeignTable.value,
     isGaussdbMMode: connection.value?.driver_profile?.toLowerCase() === "gaussdb-m",
     primaryKeyName: willCreateNewPrimaryKey.value ? primaryKeyName.value.trim() || undefined : undefined,
+    primaryKeyColumns: primaryKeyColumns.length ? primaryKeyColumns : undefined,
     primaryKeyChange: existingPrimaryKeyChanged.value ? cloneDraftValue(existingPrimaryKeyDraft.value) : undefined,
     oracleConstraintChanges: oracleConstraintChanged.value && oracleConstraintDraft.value ? [cloneDraftValue(oracleConstraintDraft.value)] : undefined,
   };
@@ -4785,7 +4864,7 @@ async function loadStructure(
       if (!retainOracleColumns) {
         const nextColumnDrafts = createColumnDrafts(nextColumns, databaseType.value);
         const hydratedColumnDrafts = supportsCharacterLengthUnits.value && options.characterLengthUnitsAfterSave ? restoreCharacterLengthUnitsAfterSave(databaseType.value, nextColumnDrafts, options.characterLengthUnitsAfterSave) : nextColumnDrafts;
-        columns.value = applyStoredLocalColumnOrder(hydratedColumnDrafts);
+        replaceColumnsFromMetadata(applyStoredLocalColumnOrder(hydratedColumnDrafts));
       }
       appliedColumnsSignature = JSON.stringify(nextColumns);
       loadedMetadataFacets.add("columns");
@@ -5053,7 +5132,7 @@ async function revalidateCachedStructureMetadata(loadRequestId: number, scope: {
     let applied = false;
     const nextColumns = columnsResult.status === "fulfilled" ? columnsResult.value?.value : undefined;
     if (nextColumns && !captureStructureRefreshScope().columns && JSON.stringify(nextColumns) !== appliedColumnsSignature) {
-      columns.value = applyStoredLocalColumnOrder(createColumnDrafts(nextColumns, databaseType.value));
+      replaceColumnsFromMetadata(applyStoredLocalColumnOrder(createColumnDrafts(nextColumns, databaseType.value)));
       scheduleSqlPreviewRefresh();
       applied = true;
     }
@@ -6042,7 +6121,8 @@ function onColumnSearchKeydown(event: KeyboardEvent) {
 
 function indexMatchesSearch(index: EditableStructureIndex, searchQuery = indexSearchText.value.trim().toLowerCase()): boolean {
   if (!searchQuery) return false;
-  return [index.name, toColumnNames(index.columns), index.includedColumns.join(", "), index.indexType, index.filter, index.comment].some((value) =>
+  const columnText = toColumnNames(index.isPrimary ? primaryKeyColumnNames.value : index.columns);
+  return [index.name, columnText, index.includedColumns.join(", "), index.indexType, index.filter, index.comment].some((value) =>
     String(value ?? "")
       .toLowerCase()
       .includes(searchQuery),
@@ -6332,6 +6412,7 @@ function setColumnsPrimaryKey(targets: EditableStructureColumn[]) {
     column.isPrimaryKey = true;
     column.isNullable = false;
   }
+  appendPrimaryKeyOrderIds(targets);
   sqlPreviewCollapsed.value = false;
 }
 
@@ -6589,6 +6670,65 @@ const defaultIndexColumnOptions = computed(() => {
     return { name, dataType: column?.dataType ?? "", disabled: false };
   });
 });
+
+const primaryKeyColumnPickerOptions = computed(() => {
+  const options = defaultIndexColumnOptions.value.map((option) => {
+    const column = activeColumnByName.value.get(option.name);
+    return { ...option, disabled: !column || isPrimaryKeyDisabled(column) };
+  });
+  // Keep selected key names visible even when a draft name is temporarily blank
+  // or not part of the active option list.
+  const known = new Set(options.map((option) => option.name));
+  const missingSelected = primaryKeyColumnNames.value.filter((name) => !!name.trim() && !known.has(name));
+  return missingSelected.length ? [...options, ...missingSelected.map((name) => ({ name, dataType: activeColumnByName.value.get(name)?.dataType ?? "", disabled: false }))] : options;
+});
+
+function appendPrimaryKeyOrderIds(targets: readonly EditableStructureColumn[]) {
+  const order = [...primaryKeyOrderIds.value];
+  for (const column of targets) {
+    if (!order.includes(column.id)) order.push(column.id);
+  }
+  primaryKeyOrderIds.value = order;
+}
+
+function primaryKeyColumnByName(name: string): EditableStructureColumn | undefined {
+  return activeColumnByName.value.get(name);
+}
+
+const canEditPrimaryKeyColumns = computed(() => {
+  if (loading.value || saving.value || indexesLoading.value || secondaryMetadataErrors.value.indexes) return false;
+  if (isCreatingForeignTable.value || !columnEditorControls.value.primaryKey) return false;
+  if (!tableMetadataCapabilities.value.indexes) return false;
+  if (!isCreateMode.value && !loadedMetadataFacets.has("indexes")) return false;
+  if (isCreateMode.value) return structureCapabilities.value.createTable;
+  const hasOriginalPrimaryKey = columns.value.some((column) => column.original?.is_primary_key);
+  return hasOriginalPrimaryKey ? structureCapabilities.value.alterPrimaryKey : structureCapabilities.value.addPrimaryKey;
+});
+
+function togglePrimaryKeyColumnByName(name: string) {
+  const column = primaryKeyColumnByName(name);
+  if (!column || !canEditPrimaryKeyColumns.value) return;
+  if (column.isPrimaryKey) {
+    if (isPrimaryKeyDisabled(column)) return;
+    column.isPrimaryKey = false;
+    sqlPreviewCollapsed.value = false;
+    return;
+  }
+  if (isPrimaryKeyDisabled(column) || !canUseColumnIndexActions([column])) return;
+  column.isPrimaryKey = true;
+  column.isNullable = false;
+  appendPrimaryKeyOrderIds([column]);
+  sqlPreviewCollapsed.value = false;
+}
+
+function movePrimaryKeyColumnByName(name: string, direction: -1 | 1) {
+  const column = primaryKeyColumnByName(name);
+  if (!column || !canEditPrimaryKeyColumns.value) return;
+  const next = movePrimaryKeyOrderId(reconcilePrimaryKeyOrderIds(columns.value, primaryKeyOrderIds.value), column.id, direction);
+  if (!next) return;
+  primaryKeyOrderIds.value = next;
+  sqlPreviewCollapsed.value = false;
+}
 
 function indexColumnPickerOptions(index: EditableStructureIndex, included = false) {
   const selected = included ? index.includedColumns : index.columns;
@@ -8266,7 +8406,7 @@ async function onStarRocksAlterCompleted() {
     const formatted = await formatStructureDdl(ddlResult.ddl);
     // Editing while the fetch is in flight must preserve the new draft.
     if (requestId !== structureLoadRequestId || target !== JSON.stringify([props.connectionId, props.database, props.tableName, props.schema, props.catalog]) || saving.value || loading.value || starrocksDraftDirty.value) return;
-    columns.value = applyStoredLocalColumnOrder(createColumnDrafts(nextColumns, databaseType.value));
+    replaceColumnsFromMetadata(applyStoredLocalColumnOrder(createColumnDrafts(nextColumns, databaseType.value)));
     starrocksAlterContext.value = starRocksAlterOptionsFromDdl(ddlResult.ddl, connection.value?.database_info?.productVersion);
     starrocksSortColumns.value = [...(starrocksAlterContext.value.sortColumns ?? [])];
     rawDdlContent.value = formatted;
@@ -8808,6 +8948,7 @@ watch(
     oracleConstraintDraft,
     columns,
     indexes,
+    primaryKeyOrderIds,
     foreignKeys,
     triggers,
     partitionOperations,
@@ -10238,7 +10379,7 @@ watch(
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="(index, rowIndex) in displayedIndexes" :key="index.id" :class="indexRowClass(index)" :data-index-row-id="index.id" :data-new-index-row="!index.original ? 'true' : undefined" :data-index-row-index="rowIndex">
+                <tr v-for="(index, rowIndex) in displayedIndexes" :key="index.id" :class="indexRowClass(index)" :data-index-row-id="index.id" :data-new-index-row="!index.original && !index.isPrimary ? 'true' : undefined" :data-index-row-index="rowIndex">
                   <td :class="[structureCellClass, 'structure-index-name']">
                     <div class="flex min-w-0 items-center gap-1">
                       <LightTooltip :text="indexKindHint(structureIndexKind(index))" side="top" :side-offset="6" :delay="150">
@@ -10281,8 +10422,25 @@ watch(
                     </div>
                   </td>
                   <td :class="[structureCellClass, 'overflow-hidden']">
+                    <template v-if="index.isPrimary">
+                      <StructureIndexColumnPicker
+                        v-if="canEditPrimaryKeyColumns"
+                        :reorderable="true"
+                        :selected="primaryKeyColumnNames"
+                        :options="primaryKeyColumnPickerOptions"
+                        :placeholder="t('structureEditor.primaryKey')"
+                        :trigger-class="structureControlClass"
+                        @toggle="togglePrimaryKeyColumnByName"
+                        @move="movePrimaryKeyColumnByName"
+                      >
+                        <template #type="{ column }">
+                          <span :class="[structureDataTypeToneClass(column.dataType), 'structure-data-type-option']">{{ column.dataType }}</span>
+                        </template>
+                      </StructureIndexColumnPicker>
+                      <span v-else class="text-[length:var(--structure-font-size)] text-muted-foreground">{{ toColumnNames(primaryKeyColumnNames) }}</span>
+                    </template>
                     <StructureIndexColumnPicker
-                      v-if="canEditIndexDraft(index)"
+                      v-else-if="canEditIndexDraft(index)"
                       :reorderable="databaseType === 'mysql'"
                       :selected="index.columns"
                       :options="indexColumnPickerOptions(index)"

@@ -1,12 +1,22 @@
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use objc2::rc::autoreleasepool;
+#[cfg(target_os = "macos")]
+use objc2::runtime::ProtocolObject;
+#[cfg(target_os = "macos")]
+use objc2_app_kit::NSPasteboard;
+#[cfg(target_os = "macos")]
+use objc2_foundation::{NSArray, NSURL};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::{HashMap, HashSet},
     io::ErrorKind,
 };
 
 use sha2::{Digest, Sha256};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use dbx_core::connection::AppState;
 use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
@@ -32,6 +42,19 @@ pub struct SavedSqlSyncEntry {
 pub struct SavedSqlSyncRequest {
     pub target_dir: String,
     pub entries: Vec<SavedSqlSyncEntry>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSqlClipboardFile {
+    pub file_name: String,
+    pub sql: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSqlClipboardRequest {
+    pub files: Vec<SavedSqlClipboardFile>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -131,6 +154,291 @@ pub async fn open_saved_sql_storage_dir(
 
     #[cfg(not(target_os = "macos"))]
     open_path(&target_dir)
+}
+
+#[tauri::command]
+pub async fn copy_saved_sql_files_to_clipboard(
+    app: AppHandle,
+    request: SavedSqlClipboardRequest,
+) -> Result<(), String> {
+    if request.files.is_empty() {
+        return Err("No SQL files selected".to_string());
+    }
+
+    let paths = tokio::task::spawn_blocking(move || materialize_saved_sql_clipboard_files(&request.files))
+        .await
+        .map_err(|e| e.to_string())??;
+    write_files_to_system_clipboard(app, paths).await
+}
+
+const MAX_CLIPBOARD_BATCH_DIRS: usize = 5;
+static CLIPBOARD_BATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[tauri::command]
+pub async fn copy_file_paths_to_clipboard(app: AppHandle, paths: Vec<String>) -> Result<(), String> {
+    let file_paths = tokio::task::spawn_blocking(move || validate_clipboard_file_paths(paths))
+        .await
+        .map_err(|e| e.to_string())??;
+    write_files_to_system_clipboard(app, file_paths).await
+}
+
+fn validate_clipboard_file_paths(paths: Vec<String>) -> Result<Vec<PathBuf>, String> {
+    let mut validated = Vec::with_capacity(paths.len());
+    for raw in paths {
+        if raw.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(&raw);
+        if !path.is_absolute() || path.components().any(|component| matches!(component, Component::ParentDir)) {
+            return Err(format!("Invalid file path: {}", path.display()));
+        }
+        if !path.is_file() {
+            return Err(format!("File does not exist: {}", path.display()));
+        }
+        validated.push(path);
+    }
+    if validated.is_empty() {
+        return Err("No files selected".to_string());
+    }
+    Ok(validated)
+}
+
+fn materialize_saved_sql_clipboard_files(files: &[SavedSqlClipboardFile]) -> Result<Vec<PathBuf>, String> {
+    let cache_root = dirs::cache_dir()
+        .ok_or_else(|| "Unable to determine the application cache directory".to_string())?
+        .join("dbx")
+        .join("sql-clipboard");
+    std::fs::create_dir_all(&cache_root).map_err(|e| e.to_string())?;
+
+    let timestamp_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let seq = CLIPBOARD_BATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+    let batch_dir = cache_root.join(format!("{timestamp_ms:020}-{seq:06}"));
+    std::fs::create_dir_all(&batch_dir).map_err(|e| e.to_string())?;
+
+    let mut paths = Vec::with_capacity(files.len());
+    let mut used = HashSet::new();
+    for file in files {
+        let base = ensure_sql_extension(&sanitize_file_segment(&file.file_name));
+        let mut name = base.clone();
+        let stem = Path::new(&base).file_stem().and_then(|value| value.to_str()).unwrap_or("query");
+        let mut index = 2;
+        while !used.insert(name.to_lowercase()) {
+            name = format!("{} ({}).sql", stem, index);
+            index += 1;
+        }
+        let path = batch_dir.join(name);
+        std::fs::write(&path, file.sql.as_bytes()).map_err(|e| e.to_string())?;
+        paths.push(path);
+    }
+
+    prune_old_clipboard_batches(&cache_root);
+    Ok(paths)
+}
+
+fn prune_old_clipboard_batches(cache_root: &Path) {
+    let Ok(entries) = std::fs::read_dir(cache_root) else {
+        return;
+    };
+    let mut batch_dirs = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            batch_dirs.push(path);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("sql") {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    if batch_dirs.len() <= MAX_CLIPBOARD_BATCH_DIRS {
+        return;
+    }
+    batch_dirs.sort_by(|left, right| left.file_name().cmp(&right.file_name()));
+    let remove_count = batch_dirs.len().saturating_sub(MAX_CLIPBOARD_BATCH_DIRS);
+    for stale_dir in batch_dirs.into_iter().take(remove_count) {
+        let _ = std::fs::remove_dir_all(stale_dir);
+    }
+}
+
+async fn write_files_to_system_clipboard(app: AppHandle, paths: Vec<PathBuf>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(write_files_to_macos_pasteboard(&paths));
+        })
+        .map_err(|e| format!("Failed to schedule macOS clipboard update: {e}"))?;
+        return rx.await.map_err(|_| "macOS clipboard update was cancelled".to_string())?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        return tokio::task::spawn_blocking(move || write_files_to_windows_clipboard(&paths))
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(write_files_to_linux_clipboard(&paths));
+        })
+        .map_err(|e| format!("Failed to schedule Linux clipboard update: {e}"))?;
+        return rx.await.map_err(|_| "Linux clipboard update was cancelled".to_string())?;
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = (&app, paths);
+        Err("File clipboard is not supported on this platform".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_files_to_macos_pasteboard(paths: &[PathBuf]) -> Result<(), String> {
+    autoreleasepool(|_| {
+        let objects = paths
+            .iter()
+            .map(|path| {
+                NSURL::from_file_path(path)
+                    .map(ProtocolObject::from_retained)
+                    .ok_or_else(|| format!("Invalid SQL file path: {}", path.display()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let objects = NSArray::from_retained_slice(&objects);
+        let pasteboard = NSPasteboard::generalPasteboard();
+        pasteboard.clearContents();
+        let written = unsafe { pasteboard.writeObjects(&objects) };
+        if !written {
+            return Err("macOS rejected the SQL file clipboard contents".to_string());
+        }
+        Ok(())
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn write_files_to_windows_clipboard(paths: &[PathBuf]) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GlobalFree, POINT};
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT};
+    use windows_sys::Win32::System::Ole::CF_HDROP;
+    use windows_sys::Win32::UI::Shell::DROPFILES;
+
+    let mut wide_paths: Vec<u16> = Vec::new();
+    for path in paths {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let raw = resolved.to_string_lossy();
+        let normalized = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{unc}")
+        } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            stripped.to_string()
+        } else {
+            raw.into_owned()
+        }
+        .replace('/', "\\");
+        wide_paths.extend(OsStr::new(&normalized).encode_wide());
+        wide_paths.push(0);
+    }
+    wide_paths.push(0);
+
+    let header_size = std::mem::size_of::<DROPFILES>();
+    let data_bytes = wide_paths.len() * std::mem::size_of::<u16>();
+    let total_bytes = header_size + data_bytes;
+
+    unsafe {
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(std::ptr::null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        if !opened {
+            return Err("Failed to open Windows clipboard".to_string());
+        }
+
+        if EmptyClipboard() == 0 {
+            CloseClipboard();
+            return Err("Failed to clear Windows clipboard".to_string());
+        }
+
+        let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes);
+        if hmem.is_null() {
+            CloseClipboard();
+            return Err("Failed to allocate Windows clipboard memory".to_string());
+        }
+
+        let locked = GlobalLock(hmem);
+        if locked.is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return Err("Failed to lock Windows clipboard memory".to_string());
+        }
+
+        let header = DROPFILES { pFiles: header_size as u32, pt: POINT { x: 0, y: 0 }, fNC: 0, fWide: 1 };
+        std::ptr::copy_nonoverlapping(&header as *const DROPFILES as *const u8, locked as *mut u8, header_size);
+        std::ptr::copy_nonoverlapping(
+            wide_paths.as_ptr() as *const u8,
+            (locked as *mut u8).add(header_size),
+            data_bytes,
+        );
+        GlobalUnlock(hmem);
+
+        if SetClipboardData(CF_HDROP as u32, hmem).is_null() {
+            GlobalFree(hmem);
+            CloseClipboard();
+            return Err("Windows rejected the file clipboard contents".to_string());
+        }
+
+        CloseClipboard();
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_files_to_linux_clipboard(paths: &[PathBuf]) -> Result<(), String> {
+    use percent_encoding::{percent_encode, AsciiSet, NON_ALPHANUMERIC};
+    use std::os::unix::ffi::OsStrExt;
+
+    const FILE_URI_PATH_ENCODE_SET: &AsciiSet =
+        &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+
+    let mut uris = Vec::with_capacity(paths.len());
+    for path in paths {
+        let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+        let encoded = percent_encode(resolved.as_os_str().as_bytes(), FILE_URI_PATH_ENCODE_SET).to_string();
+        uris.push(format!("file://{encoded}"));
+    }
+
+    let gnome_payload = format!("copy\n{}", uris.join("\n"));
+    let uri_list_payload = format!("{}\r\n", uris.join("\r\n"));
+
+    let display = gtk::gdk::Display::default().ok_or_else(|| "Unable to access Linux display clipboard".to_string())?;
+    let clipboard = gtk::Clipboard::for_display(&display, &gtk::gdk::SELECTION_CLIPBOARD);
+    let targets = [
+        gtk::TargetEntry::new("x-special/gnome-copied-files", gtk::TargetFlags::empty(), 0),
+        gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 1),
+    ];
+
+    let ok = clipboard.set_with_data(&targets, move |_, selection_data, info| match info {
+        0 => {
+            let atom = gtk::gdk::Atom::intern("x-special/gnome-copied-files");
+            selection_data.set(&atom, 8, gnome_payload.as_bytes());
+        }
+        _ => {
+            let atom = gtk::gdk::Atom::intern("text/uri-list");
+            selection_data.set(&atom, 8, uri_list_payload.as_bytes());
+        }
+    });
+    if !ok {
+        return Err("Linux clipboard rejected the file contents".to_string());
+    }
+    clipboard.set_can_store(&targets);
+    clipboard.store();
+    Ok(())
 }
 
 #[tauri::command]

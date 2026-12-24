@@ -320,6 +320,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, CONNECTION_URL_COPY_WITH_PASSWORD_FORMATS, connectionUrlCopyFormats, type ConnectionUrlCopyFormat } from "@/lib/connection/connectionUrlBuilder";
 import { rankSavedSqlHistory, type SavedSqlHistoryScope } from "@/lib/savedSql/savedSqlHistory";
 import { savedSqlClipboardFileIds, savedSqlPasteTargetForNode } from "@/lib/savedSql/savedSqlClipboard";
+import { copySavedSqlFilesToSystemClipboard, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
 import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { flattenTree } from "@/composables/useFlatTree";
@@ -2257,17 +2258,17 @@ async function copySavedSqlFiles() {
   const fileIds = savedSqlClipboardFileIds(nodes);
   if (fileIds.length === 0) return;
   connectionStore.treeClipboard = { kind: "saved-sql-copy", fileIds };
+  let copiedCount = 0;
   try {
-    await copyToClipboard(
-      nodes
-        .filter((node) => node.type === "saved-sql-file" && !!node.savedSqlId)
-        .map(copyNameForTreeNode)
-        .join("\n"),
-    );
-  } catch {
-    /* Internal SQL clipboard remains usable when the system clipboard is unavailable. */
+    const files = (await Promise.all(fileIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+    if (files.length === 0) return;
+    copiedCount = files.length;
+    await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    return;
   }
-  toast(t("savedSql.copied", { count: fileIds.length }), 2000);
+  toast(t("savedSql.copied", { count: copiedCount }), 2000);
 }
 
 async function exportSavedSqlFile() {
@@ -3421,18 +3422,19 @@ async function copySelectedNames() {
   }
   const savedSqlFileIds = savedSqlClipboardFileIds(nodes);
   if (savedSqlFileIds.length > 0) {
+    markFileClipboardCopyHandled();
     connectionStore.treeClipboard = { kind: "saved-sql-copy", fileIds: savedSqlFileIds };
+    let copiedCount = 0;
     try {
-      await copyToClipboard(
-        nodes
-          .filter((node) => node.type === "saved-sql-file" && !!node.savedSqlId)
-          .map(copyNameForTreeNode)
-          .join("\n"),
-      );
-    } catch {
-      /* Internal SQL clipboard remains usable when the system clipboard is unavailable. */
+      const files = (await Promise.all(savedSqlFileIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+      if (files.length === 0) return;
+      copiedCount = files.length;
+      await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+    } catch (error) {
+      toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+      return;
     }
-    toast(t("savedSql.copied", { count: savedSqlFileIds.length }), 2000);
+    toast(t("savedSql.copied", { count: copiedCount }), 2000);
     return;
   }
   updateTreeClipboardForNodes(nodes);

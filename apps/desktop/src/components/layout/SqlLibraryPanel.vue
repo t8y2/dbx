@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -54,7 +54,8 @@ import { findSqlTodoComments } from "@/lib/savedSql/sqlTodoSearch";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { copyToClipboard } from "@/lib/common/clipboard";
+import { copySavedSqlFilesToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
+import { isCopySidebarSelectionShortcut, isPasteSidebarSelectionShortcut } from "@/lib/editor/keyboardShortcuts";
 import * as api from "@/lib/backend/api";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { useSavedSqlStore, type SavedSqlFileSortMode, type SavedSqlFolderSortMode } from "@/stores/savedSqlStore";
@@ -1235,6 +1236,7 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
     selectRangeTo(currentIndex);
+    focusLibraryTree();
   } else if (selectionIntent === "toggle") {
     // Toggle selection
     event.preventDefault();
@@ -1247,12 +1249,17 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
     }
     selectedFileIds.value = next;
     lastClickedItemIndex.value = currentIndex;
+    focusLibraryTree();
   } else {
     // A plain click exits batch selection and makes this the single active item.
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
     setActiveItem(file.id, "file");
-    if (openMode.value === "single" && !repeatedClick) void openFile(file);
+    if (openMode.value === "single" && !repeatedClick) {
+      void openFile(file);
+    } else {
+      focusLibraryTree();
+    }
   }
 }
 
@@ -1278,6 +1285,7 @@ function handleFolderClick(folder: SavedSqlFolder, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
     selectRangeTo(currentIndex);
+    focusLibraryTree();
   } else if (selectionIntent === "toggle") {
     // Toggle selection
     event.preventDefault();
@@ -1290,11 +1298,13 @@ function handleFolderClick(folder: SavedSqlFolder, event: MouseEvent) {
     }
     selectedFolderIds.value = next;
     lastClickedItemIndex.value = currentIndex;
+    focusLibraryTree();
   } else {
     // A plain click exits batch selection and makes this the single active item.
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
     setActiveItem(folder.id, "folder");
+    focusLibraryTree();
     if (openMode.value === "single" && !repeatedClick) toggleFolder(folder.id);
   }
 }
@@ -1340,21 +1350,119 @@ function pasteTargetForLibraryContext(target: SavedSqlFolder | SavedSqlFile | "p
   };
 }
 
+const pointerInsideLibraryTree = ref(false);
+let lastLibraryPasteAt = 0;
+
+const shortcutCopyFile = computed(() => settingsStore.editorSettings.shortcuts.copySidebarSelection);
+const shortcutPasteFile = computed(() => settingsStore.editorSettings.shortcuts.pasteSidebarSelection);
+
+function focusLibraryTree() {
+  if (renamingTarget.value) return;
+  window.getSelection()?.removeAllRanges();
+  libraryTree.value?.focus({ preventScroll: true });
+}
+
+function selectedCopyableFileIds(): string[] {
+  const visibleFileIds = new Set(allSelectableItems.value.filter((item) => item.type === "file").map((item) => item.id));
+  const visibleFolderIds = new Set(allSelectableItems.value.filter((item) => item.type === "folder").map((item) => item.id));
+  if (hasSelection.value) {
+    return [
+      ...new Set([
+        ...Array.from(selectedFileIds.value).filter((id) => visibleFileIds.has(id)),
+        ...Array.from(selectedFolderIds.value)
+          .filter((folderId) => visibleFolderIds.has(folderId))
+          .flatMap((folderId) => allFilesInFolderBranch(folderId).map((f) => f.id)),
+      ]),
+    ];
+  }
+  if (activeItemType.value === "file" && activeItemId.value && visibleFileIds.has(activeItemId.value)) {
+    return [activeItemId.value];
+  }
+  return [];
+}
+
+function activePasteTarget(): SavedSqlFolder | SavedSqlFile | "panel" {
+  if (activeItemType.value === "folder" && activeItemId.value) {
+    return savedSqlStore.allFolders.find((folder) => folder.id === activeItemId.value) ?? "panel";
+  }
+  if (activeItemType.value === "file" && activeItemId.value) {
+    return savedSqlStore.getFile(activeItemId.value) ?? "panel";
+  }
+  return "panel";
+}
+
+function isLibraryClipboardActive(): boolean {
+  const tree = libraryTree.value;
+  if (!tree || tree.offsetParent === null) return false;
+  if (renamingTarget.value || showDeleteConfirm.value || showBatchDeleteConfirm.value || showChangeTargetDialog.value || interactionSettingsOpen.value) return false;
+  if (window.getSelection()?.toString()) return false;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest("input, textarea, select, [contenteditable='true'], .cm-content, [role='dialog'], [role='alertdialog']")) {
+    return false;
+  }
+  if (active instanceof Node && tree.contains(active)) return true;
+  return pointerInsideLibraryTree.value && (!active || active === document.body);
+}
+
+function onWindowLibraryKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || !isLibraryClipboardActive()) return;
+  if (isCopySidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts)) {
+    const fileIds = selectedCopyableFileIds();
+    if (fileIds.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    markFileClipboardCopyHandled();
+    void copyLibraryFiles(fileIds);
+    return;
+  }
+  if (isPasteSidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts)) {
+    if (connectionStore.treeClipboard?.kind !== "saved-sql-copy" || connectionStore.treeClipboard.fileIds.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    lastLibraryPasteAt = Date.now();
+    void pasteLibraryFiles(activePasteTarget());
+  }
+}
+
+function onWindowLibraryCopy(event: ClipboardEvent) {
+  if (event.defaultPrevented || !isLibraryClipboardActive()) return;
+  const fileIds = selectedCopyableFileIds();
+  if (fileIds.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (isRecentFileClipboardCopy()) return;
+  markFileClipboardCopyHandled();
+  void copyLibraryFiles(fileIds);
+}
+
+function onWindowLibraryPaste(event: ClipboardEvent) {
+  if (event.defaultPrevented || !isLibraryClipboardActive()) return;
+  if (connectionStore.treeClipboard?.kind !== "saved-sql-copy" || connectionStore.treeClipboard.fileIds.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  const now = Date.now();
+  if (now - lastLibraryPasteAt < 150) return;
+  lastLibraryPasteAt = now;
+  void pasteLibraryFiles(activePasteTarget());
+}
+
 async function copyLibraryFiles(fileIds: readonly string[]) {
   const uniqueIds = [...new Set(fileIds)].filter((id) => !!savedSqlStore.getFile(id));
   if (uniqueIds.length === 0) return;
   connectionStore.treeClipboard = { kind: "saved-sql-copy", fileIds: uniqueIds };
+  let copiedCount = 0;
   try {
-    await copyToClipboard(
-      uniqueIds
-        .map((id) => savedSqlStore.getFile(id)?.name)
-        .filter(Boolean)
-        .join("\n"),
-    );
-  } catch {
-    // The internal clipboard remains available when the system clipboard is denied.
+    const files = (await Promise.all(uniqueIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+    if (files.length === 0) return;
+    copiedCount = files.length;
+    await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    return;
   }
-  toast(t("savedSql.copied", { count: uniqueIds.length }), 2000);
+  toast(t("savedSql.copied", { count: copiedCount }), 2000);
 }
 
 async function pasteLibraryFiles(target: SavedSqlFolder | SavedSqlFile | "panel") {
@@ -1446,6 +1554,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
         label: t("savedSql.copyFile"),
         action: () => copyLibraryFiles(selectedFiles),
         icon: Copy,
+        shortcut: shortcutCopyFile.value,
         visible: selectedFiles.length > 0,
       },
       {
@@ -1483,6 +1592,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
         label: t("savedSql.pasteFile"),
         action: () => pasteLibraryFiles("panel"),
         icon: Clipboard,
+        shortcut: shortcutPasteFile.value,
         disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy",
       },
       { label: t("sqlLibrary.importDirectory"), action: () => importDirectoryIntoLibrary(), icon: Download },
@@ -1544,11 +1654,12 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
         disabled: !hasCurrentSavedSqlExecutionTarget.value,
       },
       { label: t("sqlLibrary.changeTarget", { count: 1 }), action: () => openChangeTarget([target.id]), icon: ArrowRightLeft },
-      { label: t("savedSql.copyFile"), action: () => copyLibraryFiles([target.id]), icon: Copy },
+      { label: t("savedSql.copyFile"), action: () => copyLibraryFiles([target.id]), icon: Copy, shortcut: shortcutCopyFile.value },
       {
         label: t("savedSql.pasteFile"),
         action: () => pasteLibraryFiles(target),
         icon: Clipboard,
+        shortcut: shortcutPasteFile.value,
         disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy",
       },
       { label: t("sqlLibrary.exportFile"), action: () => exportSingleFile(target), icon: Upload },
@@ -1574,6 +1685,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
       label: t("savedSql.pasteFile"),
       action: () => pasteLibraryFiles(target),
       icon: Clipboard,
+      shortcut: shortcutPasteFile.value,
       disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy",
     },
     {
@@ -1835,7 +1947,16 @@ function onDragInterrupted() {
   resetDragState();
 }
 
+onMounted(() => {
+  window.addEventListener("keydown", onWindowLibraryKeydown, true);
+  window.addEventListener("copy", onWindowLibraryCopy, true);
+  window.addEventListener("paste", onWindowLibraryPaste, true);
+});
+
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onWindowLibraryKeydown, true);
+  window.removeEventListener("copy", onWindowLibraryCopy, true);
+  window.removeEventListener("paste", onWindowLibraryPaste, true);
   clearSuppressedClick();
   cancelPendingRenameBlur();
   resetDragState();
@@ -1990,7 +2111,7 @@ defineExpose({
       </p>
     </div>
 
-    <div ref="libraryTree" class="min-h-0 flex-1 overflow-y-auto py-1">
+    <div ref="libraryTree" tabindex="0" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false">
       <CustomContextMenu :items="contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div

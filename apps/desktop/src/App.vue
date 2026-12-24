@@ -1474,10 +1474,13 @@ const toolbarHasUpdateAvailable = computed(() =>
     jdbcUpdateAvailable: toolbarJdbcUpdateAvailable.value,
     mcpUpdateAvailable: toolbarMcpUpdateAvailable.value,
     pluginUpdateCount: componentUpdates.pluginUpdateCount.value,
+    driverUpdateNotificationsEnabled: settingsStore.editorSettings.driverUpdateNotificationsEnabled,
     componentUpdatesRunning: componentUpdates.updating.value,
   }),
 );
-const showDriverStoreUpdateBadge = computed(() => driverStoreUpdateBadgeCount(settingsStore.editorSettings.autoUpdateDrivers, settingsStore.editorSettings.autoUpdateJdbc, toolbarDriverUpdateCount.value, toolbarJdbcUpdateAvailable.value));
+const showDriverStoreUpdateBadge = computed(() =>
+  driverStoreUpdateBadgeCount(settingsStore.editorSettings.autoUpdateDrivers, settingsStore.editorSettings.autoUpdateJdbc, toolbarDriverUpdateCount.value, toolbarJdbcUpdateAvailable.value, settingsStore.editorSettings.driverUpdateNotificationsEnabled),
+);
 const showMcpSettingsUpdateBadge = computed(() => showMcpUpdateBadge(settingsStore.editorSettings.autoUpdateMcp, toolbarMcpUpdateAvailable.value));
 const manualCheckingAllUpdates = ref(false);
 const checkingAllUpdates = computed(() => manualCheckingAllUpdates.value || checkingUpdates.value || componentUpdates.loading.value);

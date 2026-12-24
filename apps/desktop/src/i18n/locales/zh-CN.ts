@@ -11294,6 +11294,8 @@ export default withEnglishFallback({
     updatesDescription: "在一个页面集中管理 DBX、数据库驱动、JDBC、MCP 服务和插件的更新。",
     autoUpdateApp: "自动更新 DBX",
     autoUpdateAppDescription: "在后台下载新的 DBX 版本，重启和安装时机仍由你决定。",
+    driverUpdateNotifications: "提醒驱动更新",
+    driverUpdateNotificationsDescription: "在驱动或 JDBC 组件有新版本时显示提示。关闭后仍可手动查看和安装更新。",
     autoUpdateDrivers: "自动更新数据库驱动",
     autoUpdateDriversDescription: "DBX 重启后，在没有活动连接阻塞时安装可用的驱动更新。",
     autoUpdateJdbc: "自动更新 JDBC",

@@ -1996,6 +1996,28 @@ COMMENT = '测试';`;
     expect(rangeSqlTexts(executableStatementRanges(sql, "mysql"))).toEqual([sql.slice(0, -1)]);
   });
 
+  it.each(['ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table\nPROPERTIES ("swap" = "true");', "ALTER TABLE demo.target_table\nREPLACE WITH TABLE staging_table;", "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);"])(
+    "keeps Doris ALTER TABLE replace clauses with the statement: %s",
+    (ddl) => {
+      const sql = `SELECT 1;\n${ddl}\nSELECT 2;`;
+
+      expect(statementRangeAtCursor(sql, indexOf(sql, "REPLACE"), "doris")?.sql.trim()).toBe(ddl.slice(0, -1));
+      expect(rangeSqlTexts(executableStatementRanges(sql, "doris"))).toEqual(["SELECT 1", ddl.slice(0, -1), "SELECT 2"]);
+    },
+  );
+
+  it("keeps StarRocks ALTER TABLE replace partition clauses with the statement", () => {
+    const sql = "ALTER TABLE t\nREPLACE PARTITION (p1) WITH TEMPORARY PARTITION (tp1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "starrocks"))).toEqual([sql.slice(0, -1)]);
+  });
+
+  it("keeps REPLACE INTO separate from a preceding Doris alter statement", () => {
+    const sql = "ALTER TABLE t ADD COLUMN c INT\nREPLACE INTO t VALUES (1);";
+
+    expect(rangeSqlTexts(executableStatementRanges(sql, "doris"))).toEqual(["ALTER TABLE t ADD COLUMN c INT", "REPLACE INTO t VALUES (1)"]);
+  });
+
   it("keeps standalone truncate table statements separate from preceding alter statements", () => {
     const sql = "ALTER TABLE events ADD COLUMN source varchar(100)\nTRUNCATE TABLE events;";
 

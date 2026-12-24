@@ -4,6 +4,9 @@ import { useI18n } from "vue-i18n";
 import { ArrowRightToLine } from "@lucide/vue";
 import type { EditorView } from "@codemirror/view";
 import { currentEditorLineNumber, resolveEditorGotoLine } from "@/lib/editor/editorGotoLine";
+import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { normalizeShortcutSettings } from "@/lib/editor/shortcutRegistry";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 const props = defineProps<{
   view: EditorView | null;
@@ -15,6 +18,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const settingsStore = useSettingsStore();
 
 const gotoLineVisible = ref(false);
 const gotoLineInput = ref("");
@@ -77,6 +81,12 @@ function onGotoLineKeydown(event: KeyboardEvent) {
   if (event.key === "Escape") {
     event.preventDefault();
     closeGotoLine();
+    return;
+  }
+  // 面板打开时再按一次快捷键，CodeMirror 收不到事件；放行的话 WebView 会打开自带的查找栏（Ctrl+G = 查找下一个）。
+  if (matchesShortcut(event, normalizeShortcutSettings(settingsStore.editorSettings.shortcuts).gotoLine)) {
+    event.preventDefault();
+    focusInput();
     return;
   }
   if (gotoLineError.value) gotoLineError.value = "";

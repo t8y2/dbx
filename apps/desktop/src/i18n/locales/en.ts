@@ -1,3 +1,4 @@
+import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -759,6 +760,7 @@ export default {
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "Base",
@@ -13029,6 +13031,7 @@ export default {
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Operating System",
     supportInfoArchitecture: "Architecture",
+    supportInfoDesktopEnvironment: "Desktop Environment",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Database Types",
     supportInfoLocalDriverVersions: "Local Driver Versions",

@@ -11796,6 +11796,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "オペレーティングシステム",
     supportInfoArchitecture: "アーキテクチャ",
+    supportInfoDesktopEnvironment: "デスクトップ環境",
     supportInfoUnknown: "不明",
     settingsTransferTitle: "設定のインポートとエクスポート",
     settingsTransferDescription: "アプリ設定をファイルにエクスポートして設定をバックアップしたり、バックアップファイルから設定を復元できます。",

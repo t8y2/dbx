@@ -464,9 +464,9 @@ fn primary_key_columns_mismatch_warning() -> String {
 /// entries: a stale, partial or loosely matched list is refused instead of
 /// silently emitting a different key order. Without an explicit list the
 /// historical table-order behaviour is preserved.
-pub(super) fn ordered_primary_key_columns<'a>(
-    options: &'a TableStructureSqlOptions,
-) -> Result<Vec<&'a EditableStructureColumn>, String> {
+pub(super) fn ordered_primary_key_columns(
+    options: &TableStructureSqlOptions,
+) -> Result<Vec<&EditableStructureColumn>, String> {
     let members: Vec<&EditableStructureColumn> =
         options.columns.iter().filter(|column| appears_in_add_primary_key(column)).collect();
     let Some(order) = explicit_primary_key_order(options) else {
@@ -498,7 +498,7 @@ pub(super) fn ordered_primary_key_columns<'a>(
 /// real key order. Prefers the introspected PRIMARY index columns (ordered by
 /// the server); falls back to the original table positions when no usable
 /// primary index metadata is present, matching the legacy table order.
-fn original_primary_key_order_ids<'a>(options: &'a TableStructureSqlOptions) -> Vec<&'a str> {
+fn original_primary_key_order_ids(options: &TableStructureSqlOptions) -> Vec<&str> {
     let original_pk_columns: Vec<&EditableStructureColumn> =
         options.columns.iter().filter(|column| was_primary_key_column(column)).collect();
     if original_pk_columns.is_empty() {

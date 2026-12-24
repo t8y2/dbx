@@ -261,6 +261,7 @@ export const buildOracleTypeManagementSql = forward("buildOracleTypeManagementSq
 export const verifyOracleTypeData = forward("verifyOracleTypeData");
 export const prepareOracleTypeEvolution = forward("prepareOracleTypeEvolution");
 export const getColumns = forward("getColumns");
+export const getTableMetadataBatch = forward("getTableMetadataBatch");
 export const getPluginTableMetadata = forward("getPluginTableMetadata");
 export const getAllColumns = forward("getAllColumns");
 export const getSqlServerColumnMetadata = forward("getSqlServerColumnMetadata");
@@ -649,6 +650,7 @@ export const sortTablesByFkDependency = forward("sortTablesByFkDependency");
 // Table File Import
 export const previewTableImportFile = forward("previewTableImportFile");
 export const previewTableImportWriteSql = forward("previewTableImportWriteSql");
+export const previewTableImportCreateSql = forward("previewTableImportCreateSql");
 export const importTableFile = forward("importTableFile");
 export const cancelTableImport = forward("cancelTableImport");
 export const releaseTableImportSource = forward("releaseTableImportSource");
@@ -1272,6 +1274,7 @@ export type {
   TableImportTextEncoding,
   TableImportColumnMapping,
   TableImportParseOptions,
+  TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
   TableImportSqlPreviewRequest,
   TableImportPreview,
@@ -1323,6 +1326,7 @@ export const mqttListTopics = forward("mqttListTopics");
 export const mqttListSavedTopicConfigs = forward("mqttListSavedTopicConfigs");
 export const mqttGetTopicTree = forward("mqttGetTopicTree");
 export const mqttGetMessages = forward("mqttGetMessages");
+export const mqttMessageRetentionMinutes = forward("mqttMessageRetentionMinutes");
 export const mqttClearMessages = forward("mqttClearMessages");
 export const mqttDeleteMessage = forward("mqttDeleteMessage");
 

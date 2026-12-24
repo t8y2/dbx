@@ -1,12 +1,13 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { rustAgents } from "./ci-config.mjs";
 
 export function lockfileManifests(plan) {
   return [
     ...(plan.rust ? ["Cargo.toml"] : []),
     ...plan.agent_rust.include.map(({ driver }) => {
-      if (!["duckdb", "tdengine", "cnosdb"].includes(driver)) throw new Error(`Unknown native Rust driver: ${driver}`);
+      if (!rustAgents.includes(driver)) throw new Error(`Unknown native Rust driver: ${driver}`);
       return `agents/drivers/${driver}/Cargo.toml`;
     }),
   ];

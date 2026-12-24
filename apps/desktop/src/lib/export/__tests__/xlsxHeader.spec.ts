@@ -1,5 +1,6 @@
+import { DEFAULT_DATA_GRID_FONT_FAMILY, LEGACY_PROPORTIONAL_FONT_MAP, cssFontFamilyForName } from "@/lib/app/appFonts";
 import { describe, expect, it } from "vitest";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows } from "../xlsxHeader";
+import { gridXlsxFontFamily, xlsxGridStyleArguments, buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows } from "../xlsxHeader";
 
 describe("xlsxHeader", () => {
   it("builds comment-only and combined header overrides", () => {
@@ -29,5 +30,23 @@ describe("xlsxHeader", () => {
     expect(xlsxHeaderUsesCommentRows("name")).toBe(false);
     expect(xlsxHeaderUsesCommentRows("comment")).toBe(false);
     expect(xlsxHeaderUsesCommentRows("name-comment")).toBe(false);
+  });
+});
+
+describe("XLSX grid fonts", () => {
+  it("keeps the workbook default for current, legacy and system defaults", () => {
+    for (const stack of [undefined, "", DEFAULT_DATA_GRID_FONT_FAMILY, ...Object.keys(LEGACY_PROPORTIONAL_FONT_MAP), "system-ui, sans-serif"]) {
+      expect(gridXlsxFontFamily(stack)).toBeUndefined();
+    }
+    expect(xlsxGridStyleArguments(false)).toEqual([]);
+  });
+
+  it("preserves custom names without shifting the bigint option", () => {
+    const name = "O'Reilly, 宋体";
+    const family = gridXlsxFontFamily(cssFontFamilyForName(name));
+    expect(family).toBe(name);
+    expect(gridXlsxFontFamily('"A, B", serif')).toBe("A, B");
+    expect(xlsxGridStyleArguments(undefined, family)).toEqual([undefined, name]);
+    expect(xlsxGridStyleArguments(true, family)).toEqual([true, name]);
   });
 });

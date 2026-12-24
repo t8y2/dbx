@@ -367,12 +367,26 @@ export function documentFieldPathTreeFromDocuments(documents: readonly Record<st
   return finalizeDocumentFieldPathNodes(rootNodes);
 }
 
+export function walkDocumentFieldPaths(nodes: readonly DocumentFieldPathNode[], visit: (node: DocumentFieldPathNode, depth: number) => void, shouldDescend?: (node: DocumentFieldPathNode) => boolean): void {
+  const stack = [{ nodes, index: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame.index >= frame.nodes.length) {
+      stack.pop();
+      continue;
+    }
+
+    const node = frame.nodes[frame.index++];
+    visit(node, stack.length - 1);
+    if (node.children.length > 0 && (!shouldDescend || shouldDescend(node))) {
+      stack.push({ nodes: node.children, index: 0 });
+    }
+  }
+}
+
 export function flattenDocumentFieldPathTree(nodes: readonly DocumentFieldPathNode[]): DocumentFieldPathNode[] {
   const flattened: DocumentFieldPathNode[] = [];
-  for (const node of nodes) {
-    flattened.push(node);
-    flattened.push(...flattenDocumentFieldPathTree(node.children));
-  }
+  walkDocumentFieldPaths(nodes, (node) => flattened.push(node));
   return flattened;
 }
 

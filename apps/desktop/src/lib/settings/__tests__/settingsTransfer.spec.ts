@@ -71,6 +71,17 @@ describe("settingsTransfer", () => {
     for (const invalid of [0, 99, 2001, 500.5, "500", null]) expect(parseSettingsTransferFile(fileWith({ sidebarHoverDelay: invalid })).ok).toBe(false);
   });
 
+  it("round-trips duplicateTabTitleMode values including none and rejects invalid values", () => {
+    for (const mode of ["ordinal", "connection", "none"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, duplicateTabTitleMode: mode }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.duplicateTabTitleMode).toBe(mode);
+      expect(transferCategoryForKey("duplicateTabTitleMode")).toBe("navigation");
+    }
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: "hidden" })).ok).toBe(false);
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: false })).ok).toBe(false);
+  });
+
   it("does not export or reactivate the retired global user visibility setting", () => {
     const text = serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarShowUserAdmin: false });
     expect(JSON.parse(text).settings.editor).not.toHaveProperty("sidebarShowUserAdmin");

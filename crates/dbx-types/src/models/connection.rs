@@ -284,6 +284,9 @@ pub struct ConnectionConfig {
     /// Schema changes (CREATE/ALTER/DROP/TRUNCATE) are never bounded by it.
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    /// Zero keeps independent sessions. A positive limit shares one pool across tabs.
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -777,6 +780,19 @@ pub enum ProxyType {
 
 include!(concat!(env!("OUT_DIR"), "/database_type.rs"));
 
+impl DatabaseType {
+    /// Profiles that share PostgreSQL's catalog and SQL semantics. Other
+    /// engines may use the same wire protocol with different dialects.
+    pub fn is_native_postgres_profile(self, driver_profile: Option<&str>) -> bool {
+        self == Self::Postgres
+            && driver_profile.is_none_or(|profile| {
+                profile.is_empty()
+                    || profile.eq_ignore_ascii_case("postgres")
+                    || profile.eq_ignore_ascii_case("polardb-postgres")
+            })
+    }
+}
+
 /// A dialect fact that is safe to retain on a connection response after its URL is redacted.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
@@ -878,6 +894,8 @@ struct ConnectionConfigData {
     pub query_timeout_secs: u64,
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -1003,6 +1021,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
+            mysql_connection_limit: data.mysql_connection_limit,
             idle_disconnect_secs: data.idle_disconnect_secs,
             keepalive_interval_secs: data.keepalive_interval_secs,
             ssl: data.ssl,
@@ -2175,6 +2194,10 @@ fn mysql_url_params_tls_disabled(params: Option<&str>) -> bool {
         || (!has_native_tls_param && mysql_jdbc_tls_mode(Some(params)) == Some(MysqlJdbcTlsMode::Disabled))
 }
 
+pub fn is_mysql_tls_server_name_param(param: &str) -> bool {
+    url_param_key_is(param, "tlsServerName")
+}
+
 fn mysql_url_params_require_tls(params: Option<&str>) -> bool {
     let params = params.unwrap_or("").trim().trim_start_matches('?');
     let has_native_tls_param = params.split('&').any(|part| {
@@ -2182,6 +2205,9 @@ fn mysql_url_params_require_tls(params: Option<&str>) -> bool {
     });
     let native_requires_tls = params.split('&').any(|part| {
         let part = part.trim();
+        if is_mysql_tls_server_name_param(part) {
+            return true;
+        }
         if part.is_empty() {
             return false;
         }
@@ -2350,11 +2376,18 @@ fn normalize_mysql_url_params(value: &str, force_tls: bool, accept_invalid_certs
                 && !url_param_key_is(part, "require_ssl")
         });
         parts.insert(0, "require_ssl=true".to_string());
-        if accept_invalid_certs && !parts.iter().any(|part| url_param_key_is(part, "verify_ca")) {
-            parts.push("verify_ca=false".to_string());
-        }
-        if !parts.iter().any(|part| url_param_key_is(part, "verify_identity")) {
-            parts.push("verify_identity=false".to_string());
+        if parts.iter().any(|part| is_mysql_tls_server_name_param(part)) {
+            // An explicit server identity for a TCP forward always requires verified TLS.
+            parts.retain(|part| !url_param_key_is(part, "verify_ca") && !url_param_key_is(part, "verify_identity"));
+            parts.push("verify_ca=true".to_string());
+            parts.push("verify_identity=true".to_string());
+        } else {
+            if accept_invalid_certs && !parts.iter().any(|part| url_param_key_is(part, "verify_ca")) {
+                parts.push("verify_ca=false".to_string());
+            }
+            if !parts.iter().any(|part| url_param_key_is(part, "verify_identity")) {
+                parts.push("verify_identity=false".to_string());
+            }
         }
     } else if !parts.iter().any(|part| {
         url_param_key_is(part, "ssl-mode") || url_param_key_is(part, "sslmode") || url_param_key_is(part, "require_ssl")
@@ -3712,6 +3745,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
             keepalive_interval_secs: super::default_keepalive_interval_secs(),
             ssl: false,
@@ -4114,11 +4148,14 @@ mod tests {
         }))
         .unwrap();
 
+        assert_eq!(config.mysql_connection_limit, 0);
         assert_eq!(config.idle_disconnect_secs, 0);
         // 显式配置后能正常往返，且不影响并存的 idle_timeout_secs。
         let mut value = serde_json::to_value(&config).unwrap();
+        value["mysql_connection_limit"] = serde_json::json!(1);
         value["idle_disconnect_secs"] = serde_json::json!(120);
         let configured: ConnectionConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(configured.mysql_connection_limit, 1);
         assert_eq!(configured.idle_disconnect_secs, 120);
         assert_eq!(configured.idle_timeout_secs, super::default_idle_timeout_secs());
     }
@@ -4938,6 +4975,24 @@ mod tests {
             config.connection_url(),
             "mysql://root:secret@10.1.2.3:2883/test?require_ssl=true&verify_identity=false&charset=utf8mb4"
         );
+    }
+
+    #[test]
+    fn mysql_forwarded_tls_pins_the_server_identity_and_keeps_the_forward_address() {
+        let mut config = mysql_config("root", "secret", Some("test"));
+        config.host = "127.0.0.1".to_string();
+        config.port = 13306;
+        for params in [
+            "tlsServerName=gateway.example.com",
+            "ssl-mode=preferred&tlsServerName=gateway.example.com&verify_ca=false&verify_identity=false",
+        ] {
+            config.url_params = Some(params.to_string());
+            assert!(config.mysql_uses_tls());
+            assert_eq!(
+                config.connection_url(),
+                "mysql://root:secret@127.0.0.1:13306/test?require_ssl=true&tlsServerName=gateway.example.com&verify_ca=true&verify_identity=true&charset=utf8mb4"
+            );
+        }
     }
 
     #[test]

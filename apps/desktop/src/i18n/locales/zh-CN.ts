@@ -10800,6 +10800,13 @@ export default withEnglishFallback({
     noTables: "没有可用表",
   },
   dataCompare: {
+    rowFilters: "行筛选",
+    noRowFilter: "全部行",
+    filterOperator: "比较运算符",
+    filterValue: "比较值",
+    filterEndValue: "范围结束值",
+    compareOnlyScope: "视图和筛选后的比较只展示差异，该范围的结果无法同步。",
+    viewNeedsTarget: "请选择一张已有的表或视图作为比较目标。",
     configSelect: "选择或保存配置",
     configNew: "保存为新配置",
     configRename: "重命名配置",

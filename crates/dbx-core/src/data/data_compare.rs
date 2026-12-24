@@ -6,7 +6,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::connection::AppState;
-use crate::data_grid_sql::{format_grid_sql_literal as format_data_grid_sql_literal, DataGridColumnInfo};
+use crate::data_grid_sql::{
+    build_data_grid_context_filter_condition, format_grid_sql_literal as format_data_grid_sql_literal,
+    DataGridColumnInfo, DataGridContextFilterConditionOptions, DataGridContextFilterMode,
+};
 use crate::models::connection::DatabaseType;
 use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
@@ -99,6 +102,28 @@ pub struct DataCompareFromTablesOptions {
     pub sampling_strategy: Option<SamplingStrategy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_checksum: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCompareRowFilter {
+    pub column_name: String,
+    pub mode: DataGridContextFilterMode,
+    pub value: Option<String>,
+    pub end_value: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DataCompareFromTablesRequest {
+    #[serde(flatten)]
+    pub tables: DataCompareFromTablesOptions,
+    #[serde(default)]
+    pub source_filters: Vec<DataCompareRowFilter>,
+    #[serde(default)]
+    pub target_filters: Vec<DataCompareRowFilter>,
+    #[serde(default)]
+    pub compare_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -386,8 +411,25 @@ fn compare_table_schema(database_type: DatabaseType, database: &str, schema: Str
 
 pub async fn prepare_data_compare_from_tables(
     state: &AppState,
-    mut options: DataCompareFromTablesOptions,
+    options: DataCompareFromTablesOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
+    prepare_data_compare_selection(
+        state,
+        DataCompareFromTablesRequest {
+            tables: options,
+            source_filters: Vec::new(),
+            target_filters: Vec::new(),
+            compare_only: false,
+        },
+    )
+    .await
+}
+
+pub async fn prepare_data_compare_selection(
+    state: &AppState,
+    request: DataCompareFromTablesRequest,
+) -> Result<DataCompareFromTablesPreparation, String> {
+    let DataCompareFromTablesRequest { tables: mut options, source_filters, target_filters, compare_only } = request;
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
@@ -396,10 +438,31 @@ pub async fn prepare_data_compare_from_tables(
     options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
 
-    let source_count_sql =
-        build_count_table_sql(Some(source_database_type), Some(&options.source_schema), &options.source_table);
-    let target_count_sql =
-        build_count_table_sql(Some(target_database_type), Some(&options.target_schema), &options.target_table);
+    let (source_condition, target_condition) = tokio::try_join!(
+        compare_filter_condition(
+            state,
+            &options.source_connection_id,
+            &options.source_database,
+            &options.source_schema,
+            &options.source_table,
+            source_database_type,
+            source_filters,
+        ),
+        compare_filter_condition(
+            state,
+            &options.target_connection_id,
+            &options.target_database,
+            &options.target_schema,
+            &options.target_table,
+            target_database_type,
+            target_filters,
+        ),
+    )?;
+    let source_relation = CompareRelation { name: &options.source_table, condition: &source_condition };
+    let target_relation = CompareRelation { name: &options.target_table, condition: &target_condition };
+    let compare_only = compare_only || !source_condition.is_empty() || !target_condition.is_empty();
+    let source_count_sql = source_relation.count_sql(source_database_type, &options.source_schema);
+    let target_count_sql = target_relation.count_sql(target_database_type, &options.target_schema);
 
     let (source_count_result, target_count_result) = tokio::try_join!(
         execute_sql_statement_with_options(
@@ -426,7 +489,13 @@ pub async fn prepare_data_compare_from_tables(
 
     let threshold = options.degradation_threshold.clone().unwrap_or_default();
     let degradation_level = should_degrade(source_row_count, target_row_count, &threshold);
-    let sampling_strategy = options.sampling_strategy.clone().unwrap_or(SamplingStrategy::Hybrid);
+    // TABLESAMPLE applies to base tables. Use the same ordered sampling on both
+    // sides when either relation is a view or a filtered subquery.
+    let sampling_strategy = if compare_only {
+        SamplingStrategy::ExtremeValues
+    } else {
+        options.sampling_strategy.clone().unwrap_or(SamplingStrategy::Hybrid)
+    };
     let enable_checksum = options.enable_checksum.unwrap_or(true);
 
     // Cross-database comparison matches columns case-insensitively, so `columns` holds
@@ -447,7 +516,7 @@ pub async fn prepare_data_compare_from_tables(
                         &options.source_connection_id,
                         &options.source_database,
                         &options.source_schema,
-                        &options.source_table,
+                        source_relation,
                         &source_column_names,
                         &source_key_columns,
                         source_database_type,
@@ -460,7 +529,7 @@ pub async fn prepare_data_compare_from_tables(
                         &options.target_connection_id,
                         &options.target_database,
                         &options.target_schema,
-                        &options.target_table,
+                        target_relation,
                         &options.columns,
                         &options.key_columns,
                         target_database_type,
@@ -480,7 +549,7 @@ pub async fn prepare_data_compare_from_tables(
                         &options.source_connection_id,
                         &options.source_database,
                         &options.source_schema,
-                        &options.source_table,
+                        source_relation,
                         &source_column_names,
                         &source_key_columns,
                         source_database_type,
@@ -492,7 +561,7 @@ pub async fn prepare_data_compare_from_tables(
                         &options.target_connection_id,
                         &options.target_database,
                         &options.target_schema,
-                        &options.target_table,
+                        target_relation,
                         &options.columns,
                         &options.key_columns,
                         target_database_type,
@@ -516,7 +585,11 @@ pub async fn prepare_data_compare_from_tables(
             }
         };
 
-    let sync_eligible = matches!(degradation_level, DegradationLevel::Full) && !source_truncated && !target_truncated;
+    let sync_eligible =
+        !compare_only && matches!(degradation_level, DegradationLevel::Full) && !source_truncated && !target_truncated;
+    log::debug!(
+        "[data-compare] source_rows={source_row_count} target_rows={target_row_count} level={degradation_level} sync_eligible={sync_eligible}"
+    );
 
     let target_columns = get_columns_core(
         state,
@@ -625,7 +698,7 @@ pub async fn prepare_data_compare_missing_target(
         &options.source_connection_id,
         &options.source_database,
         &options.source_schema,
-        &options.source_table,
+        options.source_table.as_str(),
         &column_names,
         &options.key_columns,
         source_database_type,
@@ -1312,20 +1385,84 @@ fn aligned_source_key_columns(columns: &[String], source_columns: &[String], key
         .collect()
 }
 
-fn build_data_compare_select_sql(
+async fn compare_filter_condition(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    database_type: DatabaseType,
+    filters: Vec<DataCompareRowFilter>,
+) -> Result<String, String> {
+    if filters.is_empty() {
+        return Ok(String::new());
+    }
+    let columns = get_columns_core(state, connection_id, database, schema, table).await?;
+    let mut conditions = Vec::with_capacity(filters.len());
+    for filter in filters {
+        let column = columns
+            .iter()
+            .find(|column| column.name == filter.column_name)
+            .ok_or_else(|| format!("Unknown data comparison filter column: {}", filter.column_name))?;
+        let condition = build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+            database_type: Some(database_type),
+            identifier_quote: None,
+            column_name: column.name.clone(),
+            mode: filter.mode,
+            value: filter.value.map_or(Value::Null, Value::String),
+            values: Vec::new(),
+            end_value: filter.end_value.map(Value::String),
+            column_info: Some(data_grid_column_info(column.clone())),
+        })
+        .ok_or_else(|| "Unsupported data comparison filter".to_string())?;
+        conditions.push(format!("({condition})"));
+    }
+    Ok(conditions.join(" AND "))
+}
+
+#[derive(Clone, Copy)]
+struct CompareRelation<'a> {
+    name: &'a str,
+    condition: &'a str,
+}
+
+impl<'a> From<&'a str> for CompareRelation<'a> {
+    fn from(name: &'a str) -> Self {
+        Self { name, condition: "" }
+    }
+}
+
+impl CompareRelation<'_> {
+    fn sql(self, database_type: DatabaseType, schema: &str, iris_data_read: bool) -> String {
+        let table = if iris_data_read && database_type == DatabaseType::Iris {
+            table_data_qualified_table_name(Some(database_type), Some(schema), self.name, None)
+        } else {
+            qualified_table_name(Some(database_type), Some(schema), self.name)
+        };
+        if self.condition.is_empty() {
+            return table;
+        }
+        format!("(SELECT * FROM {table} WHERE {}) dbx_compare_filtered", self.condition)
+    }
+
+    fn count_sql(self, database_type: DatabaseType, schema: &str) -> String {
+        if self.condition.is_empty() {
+            return build_count_table_sql(Some(database_type), Some(schema), self.name);
+        }
+        format!("SELECT COUNT(*) AS row_count FROM {}", self.sql(database_type, schema, true))
+    }
+}
+
+fn build_data_compare_select_sql<'a>(
     database_type: DatabaseType,
     schema: &str,
-    table_name: &str,
+    relation: impl Into<CompareRelation<'a>>,
     columns: &[String],
     key_columns: &[String],
     row_limit: usize,
     offset: usize,
 ) -> String {
-    let table = if database_type == DatabaseType::Iris {
-        table_data_qualified_table_name(Some(database_type), Some(schema), table_name, None)
-    } else {
-        qualified_table_name(Some(database_type), Some(schema), table_name)
-    };
+    let table = relation.into().sql(database_type, schema, true);
     let quote_column = |column: &str| {
         if database_type == DatabaseType::Iris {
             quote_iris_identifier(column, None)
@@ -1468,12 +1605,12 @@ fn build_rownum_data_compare_select_sql(
 /// `expected_rows` is the table's counted size; when a keyset read ends with a different
 /// number of rows (NULL or non-unique keys, a key literal that does not round-trip), the
 /// table is re-read with offset paging so the result is never silently incomplete.
-async fn fetch_compare_rows(
+async fn fetch_compare_rows<'a>(
     state: &AppState,
     connection_id: &str,
     database: &str,
     schema: &str,
-    table_name: &str,
+    relation: impl Into<CompareRelation<'a>>,
     columns: &[String],
     key_columns: &[String],
     database_type: DatabaseType,
@@ -1481,6 +1618,7 @@ async fn fetch_compare_rows(
     row_budget: usize,
     expected_rows: u64,
 ) -> Result<Vec<Vec<Value>>, String> {
+    let relation = relation.into();
     if let Some(key_indexes) = keyset_key_indexes(database_type, columns, key_columns) {
         // A keyset page error (e.g. a key column whose rendered text literal does
         // not implicitly cast in a `>` predicate, such as PostgreSQL money/bytea)
@@ -1491,7 +1629,7 @@ async fn fetch_compare_rows(
             connection_id,
             database,
             schema,
-            table_name,
+            relation,
             columns,
             key_columns,
             &key_indexes,
@@ -1504,7 +1642,8 @@ async fn fetch_compare_rows(
             Ok(rows) => rows,
             Err(error) => {
                 log::warn!(
-                    "[data-compare:keyset-fallback] database_type={database_type:?} table={table_name} error={error}"
+                    "[data-compare:keyset-fallback] database_type={database_type:?} table={} error={error}",
+                    relation.name
                 );
                 None
             }
@@ -1522,7 +1661,7 @@ async fn fetch_compare_rows(
         connection_id,
         database,
         schema,
-        table_name,
+        relation,
         columns,
         key_columns,
         database_type,
@@ -1540,7 +1679,7 @@ async fn fetch_compare_rows_by_offset(
     connection_id: &str,
     database: &str,
     schema: &str,
-    table_name: &str,
+    relation: CompareRelation<'_>,
     columns: &[String],
     key_columns: &[String],
     database_type: DatabaseType,
@@ -1552,7 +1691,7 @@ async fn fetch_compare_rows_by_offset(
     while rows.len() < row_budget {
         let batch_size = fetch_batch_size.min(row_budget - rows.len());
         let sql =
-            build_data_compare_select_sql(database_type, schema, table_name, columns, key_columns, batch_size, offset);
+            build_data_compare_select_sql(database_type, schema, relation, columns, key_columns, batch_size, offset);
         let result = execute_sql_statement_with_options(
             state,
             connection_id,
@@ -1585,7 +1724,7 @@ async fn fetch_compare_rows_by_key(
     connection_id: &str,
     database: &str,
     schema: &str,
-    table_name: &str,
+    relation: CompareRelation<'_>,
     columns: &[String],
     key_columns: &[String],
     key_indexes: &[usize],
@@ -1601,7 +1740,7 @@ async fn fetch_compare_rows_by_key(
         let sql = build_keyset_data_compare_select_sql(
             database_type,
             schema,
-            table_name,
+            relation,
             columns,
             key_columns,
             batch_size,
@@ -1656,16 +1795,16 @@ fn keyset_boundary_literals(database_type: DatabaseType, row: &[Value], key_inde
 }
 
 /// Builds one keyset page: rows ordered by key, strictly after the `after` key literals.
-fn build_keyset_data_compare_select_sql(
+fn build_keyset_data_compare_select_sql<'a>(
     database_type: DatabaseType,
     schema: &str,
-    table_name: &str,
+    relation: impl Into<CompareRelation<'a>>,
     columns: &[String],
     key_columns: &[String],
     row_limit: usize,
     after: Option<&[String]>,
 ) -> String {
-    let table = qualified_table_name(Some(database_type), Some(schema), table_name);
+    let table = relation.into().sql(database_type, schema, false);
     let quote_column = |column: &str| quote_table_identifier(Some(database_type), column);
     let select_columns = columns.iter().map(|column| quote_column(column)).collect::<Vec<_>>().join(", ");
     let quoted_keys = key_columns.iter().map(|column| quote_column(column)).collect::<Vec<_>>();
@@ -1997,16 +2136,16 @@ fn dedupe_sampled_rows(rows: Vec<Vec<Value>>) -> Vec<Vec<Value>> {
     sampled_rows
 }
 
-fn build_sampling_select_sql(
+fn build_sampling_select_sql<'a>(
     database_type: DatabaseType,
     schema: &str,
-    table_name: &str,
+    relation: impl Into<CompareRelation<'a>>,
     columns: &[String],
     key_columns: &[String],
     strategy: &SamplingStrategy,
     sample_size: usize,
 ) -> String {
-    let table = qualified_table_name(Some(database_type), Some(schema), table_name);
+    let table = relation.into().sql(database_type, schema, false);
     let select_columns = if columns.is_empty() {
         "*".to_string()
     } else {
@@ -2177,7 +2316,7 @@ async fn fetch_sampled_compare_rows(
     connection_id: &str,
     database: &str,
     schema: &str,
-    table_name: &str,
+    relation: CompareRelation<'_>,
     columns: &[String],
     key_columns: &[String],
     database_type: DatabaseType,
@@ -2188,7 +2327,7 @@ async fn fetch_sampled_compare_rows(
         return Ok(Vec::new());
     }
 
-    let sql = build_sampling_select_sql(database_type, schema, table_name, columns, key_columns, strategy, sample_size);
+    let sql = build_sampling_select_sql(database_type, schema, relation, columns, key_columns, strategy, sample_size);
 
     let result = execute_sql_statement_with_options(
         state,

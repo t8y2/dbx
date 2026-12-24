@@ -1404,6 +1404,7 @@ dependencies = [
  "mysql_async",
  "percent-encoding",
  "rust_decimal",
+ "rustls 0.23.42",
  "serde_json",
  "sqlparser",
  "tokio",

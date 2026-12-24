@@ -9,6 +9,7 @@ export type DictionaryTemplateId = "standard" | "detailed" | "compact" | "catalo
 
 export const DICTIONARY_EXPORT_FORMATS = {
   pdf: { label: "PDF", mimeType: "application/pdf" },
+  docx: { label: "Word (.docx)", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
   md: { label: "Markdown", mimeType: "text/markdown;charset=utf-8" },
   xlsx: { label: "Excel (.xlsx)", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
 } as const;
@@ -169,9 +170,10 @@ export function appendTimestampToFileName(path: string, now = new Date()): strin
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
   const base = slash >= 0 ? path.slice(slash + 1) : path;
-  const extension = /\.(?:pdf|md|xlsx)$/i.exec(base);
-  const stem = extension ? base.slice(0, extension.index) : base;
-  const ext = extension?.[0] ?? ".pdf";
+  const extensionStart = base.lastIndexOf(".");
+  const extension = extensionStart >= 0 && Object.prototype.hasOwnProperty.call(DICTIONARY_EXPORT_FORMATS, base.slice(extensionStart + 1).toLowerCase()) ? base.slice(extensionStart) : "";
+  const stem = extension ? base.slice(0, extensionStart) : base;
+  const ext = extension || ".pdf";
   if (/_\d{14}$/.test(stem)) return `${dir}${stem}${ext}`;
   return `${dir}${stem}_${stamp}${ext}`;
 }

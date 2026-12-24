@@ -8825,6 +8825,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Różnice wyeksportowane: {path}",
     sideBySideDiff: "Porównanie obok siebie",
     noRowOnSide: "Brak rekordów",
+    rowFilters: "Filtry wierszy",
+    noRowFilter: "Wszystkie wiersze",
+    filterOperator: "Operator porównania",
+    filterValue: "Wartość porównania",
+    filterEndValue: "Wartość końcowa zakresu",
+    compareOnlyScope: "Porównanie widoków i porównanie po filtrowaniu pokazuje tylko różnice; wyników w tym zakresie nie można zsynchronizować.",
+    viewNeedsTarget: "Wybierz istniejącą tabelę lub widok jako cel porównania.",
   },
   settings: {
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",

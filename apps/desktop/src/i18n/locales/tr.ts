@@ -7911,6 +7911,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
     sideBySideDiff: "Yan yana karşılaştırma",
     noRowOnSide: "Kayıt yok",
+    rowFilters: "Satır filtreleri",
+    noRowFilter: "Tüm satırlar",
+    filterOperator: "Karşılaştırma operatörü",
+    filterValue: "Karşılaştırma değeri",
+    filterEndValue: "Aralık bitiş değeri",
+    compareOnlyScope: "Görünüm ve filtre uygulanmış karşılaştırma yalnızca farkları gösterir; bu aralıktaki sonuçlar senkronize edilemez.",
+    viewNeedsTarget: "Lütfen karşılaştırma hedefi olarak mevcut bir tablo veya görünüm seçin.",
   },
   settings: {
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",

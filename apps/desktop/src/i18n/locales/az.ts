@@ -8027,6 +8027,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
     sideBySideDiff: "Yan-yana müqayisə",
     noRowOnSide: "Qeyd yoxdur",
+    rowFilters: "Sətir filtrləri",
+    noRowFilter: "Bütün sətirlər",
+    filterOperator: "Müqayisə operatoru",
+    filterValue: "Müqayisə dəyəri",
+    filterEndValue: "Aralığın son dəyəri",
+    compareOnlyScope: "Görünüş və filtrdən sonrakı müqayisə yalnız fərqləri göstərir; bu əhatədəki nəticələr sinxronlaşdırıla bilməz.",
+    viewNeedsTarget: "Müqayisə hədəfi olaraq mövcud cədvəl və ya görünüş seçin.",
   },
   settings: {
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",

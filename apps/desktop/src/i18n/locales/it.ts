@@ -9477,6 +9477,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "Differenze esportate: {path}",
     sideBySideDiff: "Confronto affiancato",
     noRowOnSide: "Nessun record",
+    rowFilters: "Filtri di riga",
+    noRowFilter: "Tutte le righe",
+    filterOperator: "Operatore di confronto",
+    filterValue: "Valore di confronto",
+    filterEndValue: "Valore finale dell'intervallo",
+    compareOnlyScope: "Il confronto su viste e dati filtrati mostra solo le differenze; i risultati di questo ambito non possono essere sincronizzati.",
+    viewNeedsTarget: "Seleziona una tabella o vista esistente come destinazione del confronto.",
   },
   settings: {
     snippetsImport: "Importa",

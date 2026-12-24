@@ -8578,6 +8578,13 @@ export default withEnglishFallback({
     exportDiffKind: "差異類型",
     exportChangedFields: "變更明細",
     exportDiffSuccess: "差異匯出成功：{path}",
+    rowFilters: "列篩選",
+    noRowFilter: "全部列",
+    filterOperator: "比較運算子",
+    filterValue: "比較值",
+    filterEndValue: "範圍結束值",
+    compareOnlyScope: "檢視和篩選後的比較只顯示差異，該範圍的結果無法同步。",
+    viewNeedsTarget: "請選擇一個現有的資料表或檢視作為比較目標。",
   },
   settings: {
     snippetsImport: "匯入",

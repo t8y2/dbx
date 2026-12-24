@@ -9876,6 +9876,13 @@ export default withEnglishFallback({
     exportDiffSuccess: "差分のエクスポートが完了しました: {path}",
     sideBySideDiff: "左右比較",
     noRowOnSide: "レコードなし",
+    rowFilters: "行フィルター",
+    noRowFilter: "すべての行",
+    filterOperator: "比較演算子",
+    filterValue: "比較値",
+    filterEndValue: "範囲の終了値",
+    compareOnlyScope: "ビューおよびフィルター適用後の比較では差異のみが表示され、この範囲の結果は同期できません。",
+    viewNeedsTarget: "比較対象として既存のテーブルまたはビューを選択してください。",
   },
   settings: {
     snippetsImport: "インポート",

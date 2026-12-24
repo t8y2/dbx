@@ -10145,6 +10145,13 @@ export default withEnglishFallback({
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
     sideBySideDiff: "Comparaison côte à côte",
     noRowOnSide: "Aucun enregistrement",
+    rowFilters: "Filtres de lignes",
+    noRowFilter: "Toutes les lignes",
+    filterOperator: "Opérateur de comparaison",
+    filterValue: "Valeur de comparaison",
+    filterEndValue: "Valeur de fin de plage",
+    compareOnlyScope: "La comparaison de vues et après filtrage affiche uniquement les différences ; les résultats de cette portée ne peuvent pas être synchronisés.",
+    viewNeedsTarget: "Veuillez sélectionner une table ou une vue existante comme cible de comparaison.",
   },
   settings: {
     historyRetentionLimit: "Conservation de l'historique des requêtes",

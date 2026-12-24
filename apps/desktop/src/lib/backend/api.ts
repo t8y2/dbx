@@ -738,6 +738,7 @@ export const redisJsonSet = forward("redisJsonSet");
 export const redisCheckJsonModule = forward("redisCheckJsonModule");
 export const redisSetTtl = forward("redisSetTtl");
 export const redisSetExpireAt = forward("redisSetExpireAt");
+export const redisTransferKeys = forward("redisTransferKeys", false);
 export const redisSetKeysTtl = forward("redisSetKeysTtl");
 export const redisSetKeysExpireAt = forward("redisSetKeysExpireAt");
 export const redisDeleteKeys = forward("redisDeleteKeys");
@@ -1182,6 +1183,8 @@ export type {
   RedisKeyInfo,
   RedisKeyMetadata,
   RedisKeysExpiryResult,
+  RedisTransfer,
+  RedisTransferResult,
   RedisListItem,
   RedisSetItem,
   RedisStreamConsumer,

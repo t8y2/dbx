@@ -1,3 +1,4 @@
+import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { menuCustomizationZhCN as menuCustomization } from "./menuCustomizationMessages";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
@@ -706,6 +707,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "基础类型",
@@ -2554,6 +2556,9 @@ export default withEnglishFallback({
     idleTimeout: "空闲超时（秒）",
     manualTransactionTimeout: "事务空闲超时（秒）",
     manualTransactionTimeoutHint: "手动事务在此时长内没有执行任何语句时将自动回滚，范围 {min}–{max} 秒。",
+    mysqlConnectionLimitShort: "用于减少本机访问数据库时产生的端口数量。",
+    mysqlConnectionLimit: "最大连接数",
+    mysqlConnectionLimitHint: "遇到深信服等安全设备告警时，建议设置为 3 或更小值。连接数达到上限后，并发查询会等待。修改后需重新连接生效。",
     idleTimeoutHint: "仅 MySQL 系与 MongoDB 生效：回收连接池内的空闲物理连接，不改变连接状态（仍显示为已连接）。",
     idleDisconnect: "空闲自动断开（秒）",
     idleDisconnectHint: "0 表示不启用。连接在此秒数内无任何查询活动时自动关闭其连接池；与上方「空闲超时」不同，后者只回收连接池内的空闲物理连接。",
@@ -2975,7 +2980,15 @@ export default withEnglishFallback({
     searchResults: "搜索编号、名称或 SQL",
     exportSelectedResultsXlsx: "导出 XLSX",
     batchLoadedRowsOnly: "仅使用已加载行及原始值，不重新执行查询。",
-    batchIncompleteResult: "未加载完整",
+    batchResultSet: "结果集",
+    batchLoadedRowCount: "已加载行数",
+    batchExportScope: "XLSX 导出范围",
+    batchExportLoadedRows: "仅已加载行（{rows} 行）",
+    batchExportAllRows: "全部行",
+    batchExportLoadedHint: "将导出 {count} 个结果集，共 {rows} 行，无需重新查询。",
+    batchExportAllRowsHint: "将导出所选 {count} 个结果集的全部行，其中 {queries} 个需要重新查询。",
+    batchExportEmpty: "请选择要导出的结果集。",
+    batchExportUnavailable: "无法完整导出「{name}」。请先加载全部行再试。",
     batchCopyUnsupportedResult: "{name}：无法确认安全的单表 INSERT 映射，或存在未加载的完整单元格值。本次未复制。",
     batchResultsChanged: "生成期间结果已变更，本次未复制，请重新选择结果集。",
     batchResultActions: "批量操作",
@@ -13009,6 +13022,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web 端",
     supportInfoOperatingSystem: "操作系统",
     supportInfoArchitecture: "系统架构",
+    supportInfoDesktopEnvironment: "桌面环境",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "数据库类型",
     supportInfoLocalDriverVersions: "本地驱动版本",

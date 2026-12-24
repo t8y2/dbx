@@ -813,8 +813,9 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         const isOraclePlSql = typeof resolvedOraclePlSqlStatementEnd === "number";
         const isSapHanaScriptBlock = isSapHanaScriptBlockDatabase(databaseType) && statementStart !== -1 && startsWithSapHanaScriptBlock(sql.slice(statementStart, i), databaseType);
         const isFirebirdRoutineBlock = isFirebirdRoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithFirebirdRoutineBlock(sql.slice(statementStart, i));
+        const isSqliteTriggerBlock = isSqliteTriggerBlockDatabase(databaseType) && statementStart !== -1 && startsWithSqliteTriggerBlock(sql.slice(statementStart, i));
         const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && db2RoutineBlockStartsUpTo(i);
-        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isDb2RoutineBlock) {
+        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isSqliteTriggerBlock || isDb2RoutineBlock) {
           markContent(i);
           if (isOraclePlSql && i + 1 < resolvedOraclePlSqlStatementEnd) {
             i += 1;
@@ -825,6 +826,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
             continue;
           }
           if (isFirebirdRoutineBlock && !firebirdRoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
+            i += 1;
+            continue;
+          }
+          if (isSqliteTriggerBlock && !sqliteTriggerBlockIsComplete(sql.slice(statementStart, i + 1))) {
             i += 1;
             continue;
           }
@@ -973,6 +978,7 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) return [statement];
   if (isSapHanaScriptBlockStatement(statement.sql, databaseType)) return [statement];
   if (isFirebirdRoutineBlockStatement(statement.sql, databaseType)) return [statement];
+  if (isSqliteTriggerBlockDatabase(databaseType) && startsWithSqliteTriggerBlock(statement.sql)) return [statement];
   if (isDb2RoutineBlockStatement(statement.sql, databaseType)) return [statement];
   // Routine bodies contain top-level-looking SET/INSERT/SELECT lines that are not independent statements.
   if (isMysqlRoutineBlockDatabase(databaseType) && startsWithMysqlRoutineBlock(statement.sql, parameterOptions, databaseType)) return [statement];
@@ -2380,6 +2386,10 @@ function isFirebirdRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "firebird";
 }
 
+function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
+  return databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
+}
+
 function isFirebirdRoutineBlockStatement(sql: string, databaseType?: DatabaseType): boolean {
   return isFirebirdRoutineBlockDatabase(databaseType) && startsWithFirebirdRoutineBlock(sql);
 }
@@ -2833,8 +2843,25 @@ function startsWithFirebirdRoutineBlock(sql: string): boolean {
 }
 
 function firebirdRoutineBlockIsComplete(sql: string): boolean {
-  if (!startsWithFirebirdRoutineBlock(sql)) return false;
+  return startsWithFirebirdRoutineBlock(sql) && beginEndBlockIsClosed(sql);
+}
 
+/** SQLite `CREATE [TEMP | TEMPORARY] TRIGGER ...`; its body is `BEGIN ... END`. */
+function startsWithSqliteTriggerBlock(sql: string): boolean {
+  const [first, second, third] = oraclePlSqlWords(sql);
+  if (first !== "CREATE") return false;
+  return second === "TRIGGER" || ((second === "TEMP" || second === "TEMPORARY") && third === "TRIGGER");
+}
+
+function sqliteTriggerBlockIsComplete(sql: string): boolean {
+  // Match sqlite3_complete(): a WHEN expression may end with CASE ... END just before BEGIN.
+  const tokens = oraclePlSqlTokens(sql, undefined, true);
+  const n = tokens.length;
+  return tokens[n - 3]?.kind === "semicolon" && tokens[n - 2]?.value === "END" && tokens[n - 1]?.kind === "semicolon";
+}
+
+/** Whether a Firebird BEGIN ... END body (including CASE expressions) has closed. */
+function beginEndBlockIsClosed(sql: string): boolean {
   const tokens = oraclePlSqlTokens(sql);
   let blockDepth = 0;
   let caseDepth = 0;
@@ -3203,7 +3230,7 @@ function oraclePlSqlWordValues(tokens: readonly OraclePlSqlToken[]): string[] {
   return tokens.filter((token) => token.kind === "word").map((token) => token.value);
 }
 
-function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSqlToken[] {
+function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType, sqliteQuotes = false): OraclePlSqlToken[] {
   const tokens: OraclePlSqlToken[] = [];
   let state: QuoteState | "lineComment" = "none";
   let i = 0;
@@ -3260,6 +3287,17 @@ function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSq
     }
     if (ch === '"') {
       state = "double";
+      i += 1;
+      continue;
+    }
+    if (sqliteQuotes && ch === "[") {
+      const close = sql.indexOf("]", i + 1);
+      i = close === -1 ? sql.length : close + 1;
+      continue;
+    }
+    if (sqliteQuotes && ch === "`") {
+      i += 1;
+      while (i < sql.length && (sql[i] !== "`" || sql[i + 1] === "`")) i += sql[i] === "`" ? 2 : 1;
       i += 1;
       continue;
     }

@@ -405,6 +405,7 @@ const createTablePreviewRequest = computed<api.TableImportCreateTablePreviewRequ
   if (!open.value || wizardStep.value !== "review" || targetMode.value !== "create" || !props.prefillConnectionId || !targetTableName.value || !preview.value || !mappingValidation.value.valid) return null;
   return {
     connectionId: props.prefillConnectionId,
+    database: props.prefillDatabase || "",
     schema: targetSchema.value,
     table: targetTableName.value,
     sourceColumns: preview.value.columns,

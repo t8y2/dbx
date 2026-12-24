@@ -1,3 +1,4 @@
+import { redisTransferZhTW as redisTransfer } from "./redisTransfer";
 import { menuCustomization } from "./menuCustomization.zh-TW";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhTW as tableCopyTask } from "./tableCopyTask";
@@ -547,6 +548,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "基礎型別",
@@ -1952,6 +1954,9 @@ export default withEnglishFallback({
     idleTimeout: "閒置逾時（秒）",
     manualTransactionTimeout: "交易閒置逾時（秒）",
     manualTransactionTimeoutHint: "手動交易在此時間內未執行任何語句時將自動回滾，範圍 {min}–{max} 秒。",
+    mysqlConnectionLimitShort: "用於減少本機存取資料庫時產生的連線埠數量。",
+    mysqlConnectionLimit: "最大連線數",
+    mysqlConnectionLimitHint: "0 沿用預設策略。1–100 讓所有分頁與中繼資料查詢共用連線集區，1 為單一連線，3 為低並行。重新連線後生效。共用時暫存表與工作階段變數不跨執行保留，請使用手動交易。交易期間會占用一條連線。",
     idleTimeoutHint: "僅 MySQL 系與 MongoDB 生效：回收連線集區內的閒置實體連線，不改變連線狀態（仍顯示為已連線）。",
     idleDisconnect: "閒置自動斷開（秒）",
     idleDisconnectHint: "連線在此秒數內無任何查詢活動時自動關閉其連線集區；與上方「閒置逾時」不同，後者只回收連線集區內的閒置實體連線。",
@@ -2728,7 +2733,15 @@ export default withEnglishFallback({
     searchResults: "搜尋編號、名稱或 SQL",
     exportSelectedResultsXlsx: "匯出 XLSX",
     batchLoadedRowsOnly: "僅使用已載入的資料列與原始值，不會重新執行查詢。",
-    batchIncompleteResult: "不完整",
+    batchResultSet: "結果集",
+    batchLoadedRowCount: "已載入列數",
+    batchExportScope: "XLSX 匯出範圍",
+    batchExportLoadedRows: "僅已載入的列（{rows} 列）",
+    batchExportAllRows: "所有列",
+    batchExportLoadedHint: "將匯出 {count} 個結果集，共 {rows} 列，無需重新查詢。",
+    batchExportAllRowsHint: "將匯出所選 {count} 個結果集的所有列，其中 {queries} 個需要重新查詢。",
+    batchExportEmpty: "請選擇要匯出的結果集。",
+    batchExportUnavailable: "無法完整匯出「{name}」。請先載入所有資料列再試。",
     batchCopyUnsupportedResult: "{name}：無法確認安全的單表 INSERT 對應，或尚未載入完整的儲存格值。未複製任何內容。",
     batchResultsChanged: "產生期間結果已變更。未複製任何內容；請重新選取結果。",
     batchResultActions: "批次操作",
@@ -9874,6 +9887,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web 端",
     supportInfoOperatingSystem: "作業系統",
     supportInfoArchitecture: "系統架構",
+    supportInfoDesktopEnvironment: "桌面環境",
     supportInfoUnknown: "未知",
     settingsTransferTitle: "設定匯入與匯出",
     settingsTransferDescription: "將應用程式設定匯出至檔案進行設定備份，或從備份檔案還原設定。",

@@ -48,6 +48,7 @@ fn sqlite_config(id: &str, path: &str) -> ConnectionConfig {
         write_timeout_secs: 0,
         idle_timeout_secs: 60,
         manual_transaction_timeout_secs: 300,
+        mysql_connection_limit: 0,
         idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,
         ssl: false,

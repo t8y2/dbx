@@ -208,6 +208,7 @@ pub struct MySqlPool {
     /// streaming paths do not fall back to a compile-time constant (#12908).
     checkout_timeout: Duration,
     stateless_http_tunnel: bool,
+    shared_across_tabs: bool,
 }
 
 impl MySqlPool {
@@ -236,6 +237,7 @@ impl MySqlPool {
             metadata_capabilities: Default::default(),
             checkout_timeout: checkout_timeout.max(Duration::from_secs(1)),
             stateless_http_tunnel: false,
+            shared_across_tabs: false,
         }
     }
 
@@ -260,7 +262,19 @@ impl MySqlPool {
     /// session state (temporary tables, user variables, selected catalog)
     /// survives across executions in the same tab.
     pub fn is_client_session_pool(&self) -> bool {
-        self.max_connections == 1 && !self.stateless_http_tunnel
+        self.max_connections == 1 && !self.stateless_http_tunnel && !self.shared_across_tabs
+    }
+
+    pub fn shared_across_tabs(&self) -> bool {
+        self.shared_across_tabs
+    }
+
+    pub fn share_across_tabs(&mut self) -> Result<(), String> {
+        if !self.opts.pool_opts().reset_connection() {
+            return Err("Shared MySQL connections require session reset support. Set the connection limit to 0 to use independent sessions.".to_string());
+        }
+        self.shared_across_tabs = true;
+        Ok(())
     }
 
     /// Navicat PHP tunnels open a new MySQL session for every HTTP request.
@@ -2333,10 +2347,14 @@ enum MySqlResetMode {
     Disabled,
 }
 
+/// The legacy pool API reserves 1 for a pinned, stateful tab. Use this
+/// value for a one-slot shared pool, including during reset capability probes.
+pub const SHARED_SINGLE_CONNECTION: usize = 0;
+
 impl MySqlResetMode {
     fn reset_connection(self, max_connections: usize) -> bool {
         match self {
-            Self::Auto => max_connections > 1,
+            Self::Auto => max_connections != 1,
             Self::Disabled => false,
         }
     }
@@ -3043,16 +3061,14 @@ fn create_pool_with_reset_mode_and_resolved_ips(
         mysql_async::Opts::from_url(&mysql_async_url(&tls_url.url)).map_err(|e| format!("Invalid MySQL URL: {e}"))?;
     let tcp_host = mysql_async_tcp_host(opts.ip_or_hostname()).to_string();
     let base_ssl_opts = opts.ssl_opts().cloned();
+    let reset_connection = reset_mode.reset_connection(max_connections);
     let max_connections = max_connections.max(1);
-    // Single-connection pools (max_connections == 1) are client session pools that
-    // must preserve session state (e.g. TEMPORARY TABLEs) across queries.
-    // Disable COM_RESET_CONNECTION for these pools (and for proxies that reject it).
     let inactive_ttl =
         idle_timeout_secs.filter(|&s| s >= 30).map(Duration::from_secs).unwrap_or(Duration::from_secs(300));
     let pool_opts = mysql_async::PoolOpts::new()
         .with_constraints(mysql_async::PoolConstraints::new(1, max_connections).unwrap())
         .with_inactive_connection_ttl(inactive_ttl)
-        .with_reset_connection(reset_mode.reset_connection(max_connections));
+        .with_reset_connection(reset_connection);
     let setup_queries = match (setup_database, setup_mode) {
         (Some(database), MySqlSetupMode::Standard) => {
             mysql_setup_queries_for_database(url, Some(database), extra_setup_queries)

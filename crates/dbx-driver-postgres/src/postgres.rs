@@ -81,11 +81,193 @@ pub fn gaussdb_identifier_quote_for_compatibility_mode(compatibility_mode: &str)
     }
 }
 
+struct DiscardPostgresClientOnAbort {
+    client: Option<deadpool_postgres::Object>,
+    cancel_context: Option<PostgresCancelContext>,
+}
+
+impl DiscardPostgresClientOnAbort {
+    fn new(client: deadpool_postgres::Object, cancel_context: Option<PostgresCancelContext>) -> Self {
+        Self { client: Some(client), cancel_context }
+    }
+
+    fn as_ref(&self) -> &deadpool_postgres::Object {
+        self.client.as_ref().expect("active PostgreSQL client")
+    }
+
+    fn recycle(mut self) {
+        drop(self.client.take());
+    }
+}
+
+impl Drop for DiscardPostgresClientOnAbort {
+    fn drop(&mut self) {
+        if let Some(client) = self.client.take() {
+            // Take the object out of the pool so a timed-out or cancelled query
+            // never recycles a busy backend connection behind an active statement.
+            let raw = deadpool_postgres::Object::take(client);
+            let cancel_token = raw.cancel_token();
+            let cancel_context = self.cancel_context.take();
+            tokio::spawn(async move {
+                cancel_postgres_query(cancel_token, cancel_context.as_ref(), Duration::from_secs(2)).await;
+                drop(raw);
+            });
+        }
+    }
+}
+
 pub async fn opengauss_compatibility_mode(pool: &Pool) -> Result<Option<String>, String> {
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
-    let client = &EncodingClient::new(&client);
-    let row = postgres_query_one_cached(client, GAUSSDB_COMPATIBILITY_SQL, &[]).await.map_err(pg_error_to_string)?;
-    Ok(row.try_get::<_, Option<String>>(0).ok().flatten().filter(|value| !value.trim().is_empty()))
+    opengauss_compatibility_mode_with_timeout_and_cancel_context(pool, Some(super::connection_timeout()), None).await
+}
+
+pub async fn opengauss_compatibility_mode_with_timeout(
+    pool: &Pool,
+    timeout: Option<Duration>,
+) -> Result<Option<String>, String> {
+    opengauss_compatibility_mode_with_timeout_and_cancel_context(pool, timeout, None).await
+}
+
+pub async fn opengauss_compatibility_mode_with_timeout_and_cancel_context(
+    pool: &Pool,
+    timeout: Option<Duration>,
+    cancel_context: Option<PostgresCancelContext>,
+) -> Result<Option<String>, String> {
+    let run = async {
+        let checkout_timeout = timeout.unwrap_or_else(super::connection_timeout);
+        let client = checkout_postgres_client_classified(pool, None, checkout_timeout)
+            .await
+            .map_err(|error| error.to_string())?;
+        let guard = DiscardPostgresClientOnAbort::new(client, cancel_context);
+        let encoding_client = EncodingClient::new(guard.as_ref());
+        let row = match postgres_query_one_cached(&encoding_client, GAUSSDB_COMPATIBILITY_SQL, &[]).await {
+            Ok(row) => {
+                guard.recycle();
+                row
+            }
+            Err(err) => {
+                if err.as_db_error().is_some() {
+                    guard.recycle();
+                }
+                return Err(pg_error_to_string_plain(err));
+            }
+        };
+        let mode = row.try_get::<_, Option<String>>(0).map_err(pg_error_to_string_plain)?;
+        Ok(mode.filter(|value| !value.trim().is_empty()))
+    };
+    match timeout {
+        Some(limit) => tokio::time::timeout(limit, run)
+            .await
+            .map_err(|_| format!("openGauss compatibility probe timed out after {}s", limit.as_secs()))?,
+        None => run.await,
+    }
+}
+
+/// Runs the openGauss routine-definition transfer query (`(pg_get_functiondef(p.oid)).definition`),
+/// falling back to `fallback_sql` (`pg_get_functiondef(p.oid)`) only when the server reports a
+/// structured PostgreSQL return-type / composite-field SQLSTATE (`42809` or `42703`) regardless of
+/// server message localization. Both queries track streaming row progress under an inactivity
+/// timeout budget so large routine catalogs that stream steadily do not hit a wall-clock timeout.
+pub async fn query_opengauss_transfer_routines(
+    pool: &Pool,
+    primary_sql: &str,
+    fallback_sql: &str,
+    timeout: Option<Duration>,
+    cancel_context: Option<PostgresCancelContext>,
+) -> Result<QueryResult, String> {
+    enum PrimaryRoutineOutcome {
+        Complete(Box<QueryResult>),
+        FallbackToText,
+        DbError(String),
+        TransportError(String),
+    }
+
+    let checkout_timeout = timeout.unwrap_or_else(super::connection_timeout);
+    let client =
+        checkout_postgres_client_classified(pool, None, checkout_timeout).await.map_err(|error| error.to_string())?;
+    let guard = DiscardPostgresClientOnAbort::new(client, cancel_context);
+    let encoding_client = EncodingClient::new(guard.as_ref());
+    let start = Instant::now();
+    let row_limit = query_result_row_limit(None);
+    let timeout_error =
+        format!("openGauss routine query timed out after {}s", timeout.map_or(0, |limit| limit.as_secs()));
+
+    let primary_clock = Arc::new(StreamProgressClock::new());
+    let primary_clock_ref = primary_clock.clone();
+    let primary_outcome = await_stream_with_progress_timeout(
+        async {
+            match execute_select_prepared(
+                &encoding_client,
+                primary_sql,
+                start,
+                row_limit,
+                Some(&primary_clock_ref),
+                false,
+            )
+            .await
+            {
+                Ok(outcome) => finish_prepared_select(
+                    &encoding_client,
+                    primary_sql,
+                    start,
+                    row_limit,
+                    outcome,
+                    Some(&primary_clock_ref),
+                )
+                .await
+                .map(|result| PrimaryRoutineOutcome::Complete(Box::new(result))),
+                Err(err)
+                    if err.as_db_error().is_some_and(|db_err| matches!(db_err.code().code(), "42809" | "42703")) =>
+                {
+                    Ok(PrimaryRoutineOutcome::FallbackToText)
+                }
+                Err(err) if err.as_db_error().is_some() => {
+                    Ok(PrimaryRoutineOutcome::DbError(pg_error_to_string_plain(err)))
+                }
+                Err(err) => Ok(PrimaryRoutineOutcome::TransportError(pg_error_to_string_plain(err))),
+            }
+        },
+        timeout,
+        primary_clock,
+        None,
+        timeout_error.clone(),
+    )
+    .await?;
+
+    match primary_outcome {
+        PrimaryRoutineOutcome::Complete(result) => {
+            guard.recycle();
+            Ok(*result)
+        }
+        PrimaryRoutineOutcome::DbError(error) => {
+            guard.recycle();
+            Err(error)
+        }
+        PrimaryRoutineOutcome::TransportError(error) => Err(error),
+        PrimaryRoutineOutcome::FallbackToText => {
+            let fallback_clock = Arc::new(StreamProgressClock::new());
+            let fallback_clock_ref = fallback_clock.clone();
+            let result = await_stream_with_progress_timeout(
+                async {
+                    execute_select_query_with_progress(
+                        &encoding_client,
+                        fallback_sql,
+                        start,
+                        row_limit,
+                        Some(&fallback_clock_ref),
+                        false,
+                    )
+                    .await
+                },
+                timeout,
+                fallback_clock,
+                None,
+                timeout_error,
+            )
+            .await?;
+            guard.recycle();
+            Ok(result)
+        }
+    }
 }
 
 pub async fn opengauss_is_oracle_compatible(pool: &Pool) -> Result<bool, String> {
@@ -2914,6 +3096,35 @@ fn postgres_client_keys() -> &'static Mutex<PostgresClientKeys> {
     KEYS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Startup database name requested for each physical connection, keyed by its
+/// `StatementCache` pointer (same lifecycle guard as `postgres_client_keys` and
+/// `text_encoding`). Used to detect database-remapping proxies like PgBouncer
+/// where `current_database()` returns the backend physical name instead of the
+/// exposed virtual pool alias.
+type PostgresConfiguredDatabases = HashMap<usize, (Weak<deadpool_postgres::StatementCache>, String)>;
+
+fn postgres_configured_databases() -> &'static Mutex<PostgresConfiguredDatabases> {
+    static DATABASES: OnceLock<Mutex<PostgresConfiguredDatabases>> = OnceLock::new();
+    DATABASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_postgres_configured_database(client: &deadpool_postgres::ClientWrapper, database: &str) {
+    let cache = &client.statement_cache;
+    let mut databases = postgres_configured_databases().lock().unwrap_or_else(|error| error.into_inner());
+    databases.retain(|_, (weak, _)| weak.strong_count() > 0);
+    databases.insert(Arc::as_ptr(cache) as usize, (Arc::downgrade(cache), database.to_string()));
+}
+
+fn postgres_configured_database_for_client(client: &deadpool_postgres::Client) -> Option<String> {
+    let cache = &client.statement_cache;
+    postgres_configured_databases()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&(Arc::as_ptr(cache) as usize))
+        .filter(|(weak, _)| weak.ptr_eq(&Arc::downgrade(cache)))
+        .map(|(_, database)| database.clone())
+}
+
 /// Establishes connections like deadpool's `ConfigConnectImpl`, but drives
 /// each connection with a task that captures `NoticeResponse` messages
 /// (`RAISE NOTICE`/`WARNING`, etc.) into a per-backend buffer instead of
@@ -3386,9 +3597,11 @@ async fn connect_postgres_pool_attempt(
                 mgr_config,
             )
         };
+        let configured_database = pg_config.get_dbname().filter(|name| !name.trim().is_empty()).map(str::to_string);
         let text_encoding = postgres_url.text_encoding;
         let pool = Pool::builder(mgr)
             .post_create(deadpool_postgres::Hook::async_fn(move |client, _| {
+                let configured_database = configured_database.clone();
                 Box::pin(async move {
                     if let Some(encoding) = text_encoding {
                         let row = client
@@ -3415,6 +3628,9 @@ async fn connect_postgres_pool_attempt(
                             ));
                         }
                         crate::text_encoding::register(client, encoding);
+                    }
+                    if let Some(database) = configured_database.as_deref() {
+                        register_postgres_configured_database(client, database);
                     }
                     Ok(())
                 })
@@ -4158,8 +4374,145 @@ fn validate_postgres_ssl_paths(url: &str) -> Result<(), String> {
     postgres_connection_url(url).map(|_| ())
 }
 
+/// How PostgreSQL database enumeration compares the startup database name
+/// against backend `current_database()` to detect virtual pool aliases
+/// (such as PgBouncer `[databases]` mappings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostgresDatabaseAliasMode {
+    /// Exact match (standard PostgreSQL startup database semantics).
+    Exact,
+    /// ASCII case-insensitive match for engines that fold unquoted startup
+    /// database names to lowercase (Redshift).
+    AsciiCaseInsensitive,
+    /// Keep raw `pg_database` entries without collapsing to the startup name
+    /// (e.g. QuestDB, which ignores the startup database name).
+    Disabled,
+}
+
+fn postgres_database_names_match(left: &str, right: &str, alias_mode: PostgresDatabaseAliasMode) -> bool {
+    match alias_mode {
+        PostgresDatabaseAliasMode::Exact => left == right,
+        PostgresDatabaseAliasMode::AsciiCaseInsensitive => left.eq_ignore_ascii_case(right),
+        PostgresDatabaseAliasMode::Disabled => true,
+    }
+}
+
+fn configured_database_for_alias_mode(
+    client: &deadpool_postgres::Client,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Option<String> {
+    match alias_mode {
+        PostgresDatabaseAliasMode::Disabled => None,
+        PostgresDatabaseAliasMode::Exact | PostgresDatabaseAliasMode::AsciiCaseInsensitive => {
+            postgres_configured_database_for_client(client)
+        }
+    }
+}
+
+fn is_postgres_insufficient_privilege_error(error: &PgError) -> bool {
+    error.as_db_error().is_some_and(|db_error| db_error.code().code() == "42501")
+}
+
+// The legacy SQL omits current_database(). Retrying other server errors
+// can undo a cancellation and misattribute a physical database to an alias.
+fn is_missing_current_database_function(error: &PgError) -> bool {
+    error.as_db_error().is_some_and(|db_error| {
+        db_error.code().code() == "42883" && db_error.message().to_ascii_lowercase().contains("current_database")
+    })
+}
+
+fn current_database_from_rows(rows: &[Row], col: usize) -> Option<String> {
+    rows.first().map(|row| pg_row_try_string(row, col)).filter(|value| !value.trim().is_empty())
+}
+
+fn resolve_postgres_database_list(
+    mut databases: Vec<DatabaseInfo>,
+    configured_database: Option<&str>,
+    current_database: Option<&str>,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Vec<DatabaseInfo> {
+    if alias_mode == PostgresDatabaseAliasMode::Disabled {
+        return databases;
+    }
+    let Some(configured) = configured_database.filter(|name| !name.trim().is_empty()) else {
+        return databases;
+    };
+    let current = current_database.filter(|name| !name.trim().is_empty());
+
+    // When `current_database()` differs from the startup database name, a proxy
+    // such as PgBouncer remapped the virtual alias to another physical backend
+    // database. Physical backend names from `pg_database` fail with
+    // `no such database` when dialed through the proxy, so expose only the
+    // configured alias while keeping the backing database's catalog metadata.
+    if let Some(actual) = current {
+        if !postgres_database_names_match(actual, configured, alias_mode) {
+            let mut aliased = databases
+                .into_iter()
+                .find(|db| postgres_database_names_match(&db.name, actual, alias_mode))
+                .unwrap_or_default();
+            aliased.name = configured.to_string();
+            return vec![aliased];
+        }
+    }
+
+    let has_configured = databases.iter().any(|db| postgres_database_names_match(&db.name, configured, alias_mode));
+    if !has_configured {
+        if current.is_none() || databases.is_empty() {
+            return vec![DatabaseInfo { name: configured.to_string(), ..Default::default() }];
+        }
+        databases.push(DatabaseInfo { name: configured.to_string(), ..Default::default() });
+        databases.sort_by(|left, right| left.name.cmp(&right.name));
+    }
+
+    databases
+}
+
+fn resolve_postgres_database_storage(
+    entries: Vec<DatabaseStorageInfo>,
+    requested_names: &[String],
+    configured_database: Option<&str>,
+    current_database: Option<&str>,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Vec<DatabaseStorageInfo> {
+    if alias_mode == PostgresDatabaseAliasMode::Disabled {
+        return entries;
+    }
+    if let (Some(configured), Some(actual)) = (
+        configured_database.filter(|name| !name.trim().is_empty()),
+        current_database.filter(|name| !name.trim().is_empty()),
+    ) {
+        if !postgres_database_names_match(actual, configured, alias_mode) {
+            let Some(requested_alias) =
+                requested_names.iter().find(|name| postgres_database_names_match(name, configured, alias_mode))
+            else {
+                return Vec::new();
+            };
+            return entries
+                .into_iter()
+                .find(|entry| postgres_database_names_match(&entry.name, actual, alias_mode))
+                .map(|mut entry| {
+                    entry.name = requested_alias.clone();
+                    vec![entry]
+                })
+                .unwrap_or_default();
+        }
+    }
+
+    entries
+        .into_iter()
+        .filter(|entry| requested_names.iter().any(|name| postgres_database_names_match(name, &entry.name, alias_mode)))
+        .collect()
+}
+
 fn list_databases_sql() -> &'static str {
     "SELECT datname \
+     FROM pg_database \
+     WHERE datallowconn = true \
+     ORDER BY datname"
+}
+
+fn list_databases_with_current_sql() -> &'static str {
+    "SELECT datname, current_database() \
      FROM pg_database \
      WHERE datallowconn = true \
      ORDER BY datname"
@@ -4172,10 +4525,18 @@ fn list_opengauss_databases_sql() -> &'static str {
      ORDER BY datname"
 }
 
-fn database_metadata_sql(shared_comments: bool) -> String {
+fn list_opengauss_databases_with_current_sql() -> &'static str {
+    "SELECT datname, datcompatibility::text, current_database() \
+     FROM pg_catalog.pg_database \
+     WHERE datallowconn = true \
+     ORDER BY datname"
+}
+
+fn database_metadata_sql_inner(shared_comments: bool, include_current_database: bool) -> String {
     // Database comments are shared objects on PostgreSQL and openGauss, but
     // other PG-protocol servers must keep their existing catalog query.
     let comment_function = if shared_comments { "shobj_description" } else { "obj_description" };
+    let current_database = if include_current_database { ", current_database()" } else { "" };
     format!(
         "SELECT d.datname, \
             CASE \
@@ -4189,11 +4550,19 @@ fn database_metadata_sql(shared_comments: bool) -> String {
               ELSE NULL \
             END AS size_bytes, \
             {comment_function}(d.oid, 'pg_database') AS comment, \
-            pg_encoding_to_char(d.encoding) AS default_charset \
+            pg_encoding_to_char(d.encoding) AS default_charset{current_database} \
      FROM pg_database d \
      WHERE datallowconn = true \
      ORDER BY d.datname"
     )
+}
+
+fn database_metadata_sql(shared_comments: bool) -> String {
+    database_metadata_sql_inner(shared_comments, false)
+}
+
+fn database_metadata_with_current_sql(shared_comments: bool) -> String {
+    database_metadata_sql_inner(shared_comments, true)
 }
 
 fn database_storage_sql() -> &'static str {
@@ -4214,28 +4583,120 @@ fn database_storage_sql() -> &'static str {
      ORDER BY d.datname"
 }
 
-pub async fn list_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
-    let client = &EncodingClient::new(&client);
-    let rows = postgres_query_cached(client, list_databases_sql(), &[]).await.map_err(pg_error_to_string)?;
+fn database_storage_with_current_sql() -> &'static str {
+    "SELECT d.datname, \
+            CASE \
+              WHEN has_database_privilege(d.datname, 'CONNECT') \
+                OR COALESCE(( \
+                  SELECT pg_has_role(current_user, r.oid, 'MEMBER') \
+                  FROM pg_roles r \
+                  WHERE r.rolname = 'pg_read_all_stats' \
+                ), false) \
+              THEN pg_database_size(d.oid) \
+              ELSE NULL \
+            END AS size_bytes, \
+            current_database() \
+     FROM pg_database d \
+     WHERE d.datallowconn = true \
+       AND (d.datname = ANY($1::text[]) OR d.datname = current_database()) \
+     ORDER BY d.datname"
+}
 
-    Ok(rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect())
+fn database_metadata_info_from_row(row: &Row) -> DatabaseInfo {
+    DatabaseInfo {
+        name: pg_row_try_string(row, 0),
+        size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+        comment: row.try_get::<_, Option<String>>(2).ok().flatten().filter(|value| !value.trim().is_empty()),
+        default_charset: row.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty()),
+        ..Default::default()
+    }
+}
+
+fn opengauss_database_info_from_row(row: &Row) -> DatabaseInfo {
+    DatabaseInfo {
+        name: pg_row_try_string(row, 0),
+        compatibility_mode: row.try_get::<_, Option<String>>(1).ok().flatten().filter(|value| !value.trim().is_empty()),
+        ..Default::default()
+    }
+}
+
+async fn list_databases_on_client(
+    client: &deadpool_postgres::Client,
+    configured_database: Option<&str>,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseInfo>, PgError> {
+    let Some(configured) = configured_database else {
+        let rows = postgres_query_cached(client, list_databases_sql(), &[]).await?;
+        return Ok(rows
+            .iter()
+            .map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() })
+            .collect());
+    };
+
+    match postgres_query_cached(client, list_databases_with_current_sql(), &[]).await {
+        Ok(rows) => {
+            let current_db = current_database_from_rows(&rows, 1);
+            let databases =
+                rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect();
+            Ok(resolve_postgres_database_list(databases, Some(configured), current_db.as_deref(), alias_mode))
+        }
+        Err(primary_error) if is_postgres_insufficient_privilege_error(&primary_error) => {
+            log::warn!(
+                "[postgres][list_databases] pg_database permission denied; falling back to configured database '{configured}'"
+            );
+            Ok(vec![DatabaseInfo { name: configured.to_string(), ..Default::default() }])
+        }
+        Err(primary_error) if is_missing_current_database_function(&primary_error) => {
+            let rows = postgres_query_cached(client, list_databases_sql(), &[]).await?;
+            let databases =
+                rows.iter().map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() }).collect();
+            Ok(resolve_postgres_database_list(databases, Some(configured), None, alias_mode))
+        }
+        Err(primary_error) => Err(primary_error),
+    }
+}
+
+pub async fn list_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
+    list_databases_with_alias_mode(pool, PostgresDatabaseAliasMode::Exact).await
+}
+
+pub async fn list_databases_with_alias_mode(
+    pool: &Pool,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseInfo>, String> {
+    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, alias_mode);
+    let client = &EncodingClient::new(&client);
+    list_databases_on_client(client, configured_database.as_deref(), alias_mode).await.map_err(pg_error_to_string)
 }
 
 pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, PostgresDatabaseAliasMode::Exact);
     let client = &EncodingClient::new(&client);
-    let rows = match postgres_query_cached(client, list_opengauss_databases_sql(), &[]).await {
+    let primary_sql = if configured_database.is_some() {
+        list_opengauss_databases_with_current_sql()
+    } else {
+        list_opengauss_databases_sql()
+    };
+    let rows = match postgres_query_cached(client, primary_sql, &[]).await {
         Ok(rows) => rows,
-        Err(primary_error) => {
+        Err(primary_error) if is_postgres_insufficient_privilege_error(&primary_error) => {
+            if let Some(configured) = configured_database {
+                log::warn!(
+                    "[postgres][list_opengauss_databases] pg_database permission denied; falling back to configured database '{configured}'"
+                );
+                return Ok(vec![DatabaseInfo { name: configured, ..Default::default() }]);
+            }
+            return Err(pg_error_to_string(primary_error));
+        }
+        Err(primary_error)
+            if is_missing_current_database_function(&primary_error)
+                || is_missing_opengauss_column(&primary_error, "datcompatibility") =>
+        {
             let primary_error = pg_error_to_string(primary_error);
-            return postgres_query_cached(client, list_databases_sql(), &[])
+            return list_databases_on_client(client, configured_database.as_deref(), PostgresDatabaseAliasMode::Exact)
                 .await
-                .map(|rows| {
-                    rows.iter()
-                        .map(|row| DatabaseInfo { name: pg_row_try_string(row, 0), ..Default::default() })
-                        .collect()
-                })
                 .map_err(|fallback_error| {
                     let fallback_error = pg_error_to_string(fallback_error);
                     format!(
@@ -4243,57 +4704,123 @@ pub async fn list_opengauss_databases(pool: &Pool) -> Result<Vec<DatabaseInfo>, 
                     )
                 });
         }
+        Err(primary_error) => return Err(pg_error_to_string(primary_error)),
     };
-    Ok(rows
-        .iter()
-        .map(|row| DatabaseInfo {
-            name: pg_row_try_string(row, 0),
-            compatibility_mode: row
-                .try_get::<_, Option<String>>(1)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
-            ..Default::default()
-        })
-        .collect())
+    let current_db = configured_database.as_ref().and_then(|_| current_database_from_rows(&rows, 2));
+    let databases = rows.iter().map(opengauss_database_info_from_row).collect();
+    Ok(resolve_postgres_database_list(
+        databases,
+        configured_database.as_deref(),
+        current_db.as_deref(),
+        PostgresDatabaseAliasMode::Exact,
+    ))
 }
 
 pub async fn list_database_metadata(pool: &Pool, shared_comments: bool) -> Result<Vec<DatabaseInfo>, String> {
+    list_database_metadata_with_alias_mode(pool, shared_comments, PostgresDatabaseAliasMode::Exact).await
+}
+
+pub async fn list_database_metadata_with_alias_mode(
+    pool: &Pool,
+    shared_comments: bool,
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseInfo>, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, alias_mode);
     let client = &EncodingClient::new(&client);
-    let sql = database_metadata_sql(shared_comments);
-    let rows = postgres_query_cached(client, &sql, &[]).await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| DatabaseInfo {
-            name: pg_row_try_string(row, 0),
-            size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
-            comment: row.try_get::<_, Option<String>>(2).ok().flatten().filter(|value| !value.trim().is_empty()),
-            default_charset: row
-                .try_get::<_, Option<String>>(3)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
-            ..Default::default()
-        })
-        .collect())
+    let Some(configured) = configured_database else {
+        let sql = database_metadata_sql(shared_comments);
+        let rows = postgres_query_cached(client, &sql, &[]).await.map_err(pg_error_to_string)?;
+        return Ok(rows.iter().map(database_metadata_info_from_row).collect());
+    };
+
+    let sql = database_metadata_with_current_sql(shared_comments);
+    match postgres_query_cached(client, &sql, &[]).await {
+        Ok(rows) => {
+            let current_db = current_database_from_rows(&rows, 4);
+            let databases = rows.iter().map(database_metadata_info_from_row).collect();
+            Ok(resolve_postgres_database_list(databases, Some(&configured), current_db.as_deref(), alias_mode))
+        }
+        Err(primary_error) if is_postgres_insufficient_privilege_error(&primary_error) => {
+            log::warn!(
+                "[postgres][list_database_metadata] pg_database permission denied; falling back to configured database '{configured}'"
+            );
+            Ok(vec![DatabaseInfo { name: configured, ..Default::default() }])
+        }
+        Err(primary_error) if is_missing_current_database_function(&primary_error) => {
+            let fallback_sql = database_metadata_sql(shared_comments);
+            let rows = postgres_query_cached(client, &fallback_sql, &[]).await.map_err(pg_error_to_string)?;
+            let databases = rows.iter().map(database_metadata_info_from_row).collect();
+            Ok(resolve_postgres_database_list(databases, Some(&configured), None, alias_mode))
+        }
+        Err(primary_error) => Err(pg_error_to_string(primary_error)),
+    }
 }
 
 pub async fn list_database_storage(pool: &Pool, database_names: &[String]) -> Result<Vec<DatabaseStorageInfo>, String> {
+    list_database_storage_with_alias_mode(pool, database_names, PostgresDatabaseAliasMode::Exact).await
+}
+
+pub async fn list_database_storage_with_alias_mode(
+    pool: &Pool,
+    database_names: &[String],
+    alias_mode: PostgresDatabaseAliasMode,
+) -> Result<Vec<DatabaseStorageInfo>, String> {
     if database_names.is_empty() {
         return Ok(Vec::new());
     }
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
+    let configured_database = configured_database_for_alias_mode(&client, alias_mode);
     let client = &EncodingClient::new(&client);
-    let rows =
-        postgres_query_cached(client, database_storage_sql(), &[&database_names]).await.map_err(|e| e.to_string())?;
-    Ok(rows
-        .iter()
-        .map(|row| DatabaseStorageInfo {
-            name: pg_row_try_string(row, 0),
-            size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
-        })
-        .collect())
+    let requests_configured = configured_database.as_deref().is_some_and(|configured| {
+        database_names.iter().any(|name| postgres_database_names_match(name, configured, alias_mode))
+    });
+    if !requests_configured {
+        let rows = postgres_query_cached(client, database_storage_sql(), &[&database_names])
+            .await
+            .map_err(pg_error_to_string)?;
+        return Ok(rows
+            .iter()
+            .map(|row| DatabaseStorageInfo {
+                name: pg_row_try_string(row, 0),
+                size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+            })
+            .collect());
+    }
+
+    let configured = configured_database.as_deref();
+    match postgres_query_cached(client, database_storage_with_current_sql(), &[&database_names]).await {
+        Ok(rows) => {
+            let current_db = current_database_from_rows(&rows, 2);
+            let entries = rows
+                .iter()
+                .map(|row| DatabaseStorageInfo {
+                    name: pg_row_try_string(row, 0),
+                    size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+                })
+                .collect();
+            Ok(resolve_postgres_database_storage(
+                entries,
+                database_names,
+                configured,
+                current_db.as_deref(),
+                alias_mode,
+            ))
+        }
+        Err(primary_error) if is_missing_current_database_function(&primary_error) => {
+            let rows = postgres_query_cached(client, database_storage_sql(), &[&database_names])
+                .await
+                .map_err(pg_error_to_string)?;
+            Ok(rows
+                .iter()
+                .map(|row| DatabaseStorageInfo {
+                    name: pg_row_try_string(row, 0),
+                    size_bytes: row.try_get::<_, Option<i64>>(1).ok().flatten(),
+                })
+                .collect())
+        }
+        Err(primary_error) => Err(pg_error_to_string(primary_error)),
+    }
 }
 
 pub async fn list_tables(pool: &Pool, schema: &str) -> Result<Vec<TableInfo>, String> {
@@ -6770,7 +7297,7 @@ pub async fn list_opengauss_constraints(pool: &Pool, schema: &str, table: &str) 
     let client = &EncodingClient::new(&client);
     let rows = match postgres_query_cached(client, opengauss_constraints_sql(true), &[&schema, &table]).await {
         Ok(rows) => rows,
-        Err(error) if is_missing_opengauss_constraint_column(&error, "convalidated") => {
+        Err(error) if is_missing_opengauss_column(&error, "convalidated") => {
             log::debug!(
                 "[opengauss][constraints] convalidated unavailable; defaulting valid=true: {}",
                 pg_error_to_string(error)
@@ -6922,7 +7449,7 @@ fn pg_row_try_optional_text(row: &impl ValueRow, idx: usize) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn is_missing_opengauss_constraint_column(error: &PgError, column: &str) -> bool {
+fn is_missing_opengauss_column(error: &PgError, column: &str) -> bool {
     error.as_db_error().is_some_and(|db_error| {
         db_error.code().code() == "42703" && db_error.message().to_ascii_lowercase().contains(column)
     })
@@ -21238,6 +21765,585 @@ cat >&3"#,
         assert_eq!(list_nodes[0].bound, Some(PgPartitionBound::Default));
         assert_eq!(list_nodes[0].bound_definition.as_deref(), Some("DEFAULT"));
     }
+
+    async fn spawn_mock_pg_probe_server(
+        withhold_identity_on_conn: usize,
+        withhold_compat_on_conn: usize,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut conn_index = 0usize;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut len_bytes = [0u8; 4];
+                if socket.read_exact(&mut len_bytes).await.is_err() {
+                    continue;
+                }
+                let startup_len = u32::from_be_bytes(len_bytes) as usize;
+                if startup_len < 4 {
+                    continue;
+                }
+                let mut startup_body = vec![0u8; startup_len - 4];
+                if socket.read_exact(&mut startup_body).await.is_err() {
+                    continue;
+                }
+                // Ignore PostgreSQL CancelRequest packets (code 80877102).
+                if startup_len == 16 && startup_body.len() >= 4 && startup_body[..4] == 80877102u32.to_be_bytes() {
+                    continue;
+                }
+                conn_index += 1;
+                let this_conn = conn_index;
+                tokio::spawn(async move {
+                    // AuthenticationOk + BackendKeyData + ReadyForQuery('I')
+                    let mut ready = Vec::new();
+                    ready.push(b'R');
+                    ready.extend_from_slice(&8u32.to_be_bytes());
+                    ready.extend_from_slice(&0u32.to_be_bytes());
+                    ready.push(b'K');
+                    ready.extend_from_slice(&12u32.to_be_bytes());
+                    ready.extend_from_slice(&(this_conn as i32).to_be_bytes());
+                    ready.extend_from_slice(&42i32.to_be_bytes());
+                    ready.push(b'Z');
+                    ready.extend_from_slice(&5u32.to_be_bytes());
+                    ready.push(b'I');
+                    if socket.write_all(&ready).await.is_err() {
+                        return;
+                    }
+
+                    let mut statements: HashMap<String, String> = HashMap::new();
+                    loop {
+                        let mut parsed_stmt: Option<String> = None;
+                        let mut described_stmt: Option<String> = None;
+                        let mut executed_stmt: Option<String> = None;
+                        let mut simple_sql: Option<String> = None;
+                        loop {
+                            let mut header = [0u8; 5];
+                            if socket.read_exact(&mut header).await.is_err() {
+                                return;
+                            }
+                            let tag = header[0];
+                            if tag == b'X' {
+                                return;
+                            }
+                            let msg_len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+                            let mut body = vec![0u8; msg_len.saturating_sub(4)];
+                            if !body.is_empty() && socket.read_exact(&mut body).await.is_err() {
+                                return;
+                            }
+                            match tag {
+                                b'Q' => {
+                                    simple_sql = Some(
+                                        String::from_utf8_lossy(body.split(|b| *b == 0).next().unwrap_or(&[]))
+                                            .into_owned(),
+                                    );
+                                    break;
+                                }
+                                b'P' => {
+                                    let mut parts = body.split(|b| *b == 0);
+                                    let name = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
+                                    let sql = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
+                                    statements.insert(name.clone(), sql);
+                                    parsed_stmt = Some(name);
+                                }
+                                b'D' => {
+                                    let name = String::from_utf8_lossy(
+                                        body.get(1..).unwrap_or(&[]).split(|b| *b == 0).next().unwrap_or(&[]),
+                                    )
+                                    .into_owned();
+                                    described_stmt = Some(name);
+                                }
+                                b'B' => {
+                                    let mut parts = body.split(|b| *b == 0);
+                                    let _portal = parts.next();
+                                    let name = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
+                                    executed_stmt = Some(name);
+                                }
+                                b'E' => {}
+                                b'S' => break,
+                                _ => {}
+                            }
+                        }
+
+                        let active_sql = simple_sql
+                            .clone()
+                            .or_else(|| executed_stmt.as_ref().and_then(|n| statements.get(n)).cloned())
+                            .or_else(|| described_stmt.as_ref().and_then(|n| statements.get(n)).cloned())
+                            .or_else(|| parsed_stmt.as_ref().and_then(|n| statements.get(n)).cloned())
+                            .unwrap_or_default();
+
+                        if this_conn == withhold_identity_on_conn && active_sql.contains("pg_backend_pid") {
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            return;
+                        }
+                        if this_conn == withhold_compat_on_conn
+                            && executed_stmt.is_some()
+                            && active_sql.contains("datcompatibility")
+                        {
+                            tokio::time::sleep(Duration::from_secs(30)).await;
+                            return;
+                        }
+
+                        let push_row_desc = |response: &mut Vec<u8>, col_count: usize| {
+                            let mut payload = Vec::new();
+                            payload.extend_from_slice(&(col_count as i16).to_be_bytes());
+                            for idx in 0..col_count {
+                                payload.extend_from_slice(format!("c{idx}\0").as_bytes());
+                                payload.extend_from_slice(&0i32.to_be_bytes());
+                                payload.extend_from_slice(&0i16.to_be_bytes());
+                                payload.extend_from_slice(&25i32.to_be_bytes());
+                                payload.extend_from_slice(&(-1i16).to_be_bytes());
+                                payload.extend_from_slice(&(-1i32).to_be_bytes());
+                                payload.extend_from_slice(&0i16.to_be_bytes());
+                            }
+                            response.push(b'T');
+                            response.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                            response.extend_from_slice(&payload);
+                        };
+                        let push_row = |response: &mut Vec<u8>, cells: &[&str]| {
+                            let mut payload = Vec::new();
+                            payload.extend_from_slice(&(cells.len() as i16).to_be_bytes());
+                            for cell in cells {
+                                payload.extend_from_slice(&(cell.len() as i32).to_be_bytes());
+                                payload.extend_from_slice(cell.as_bytes());
+                            }
+                            response.push(b'D');
+                            response.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                            response.extend_from_slice(&payload);
+                            let tag = b"SELECT 1\0";
+                            response.push(b'C');
+                            response.extend_from_slice(&((tag.len() + 4) as u32).to_be_bytes());
+                            response.extend_from_slice(tag);
+                        };
+
+                        let mut response = Vec::new();
+                        if simple_sql.is_some() {
+                            push_row_desc(&mut response, 1);
+                            push_row(&mut response, &["1"]);
+                        } else if executed_stmt.is_some() {
+                            if parsed_stmt.is_some() {
+                                response.push(b'1');
+                                response.extend_from_slice(&4u32.to_be_bytes());
+                            }
+                            response.push(b'2');
+                            response.extend_from_slice(&4u32.to_be_bytes());
+                            if active_sql.contains("pg_backend_pid") {
+                                if described_stmt.is_some() {
+                                    push_row_desc(&mut response, 3);
+                                }
+                                push_row(&mut response, &["100", "127.0.0.1", "5432"]);
+                            } else if active_sql.contains("datcompatibility") {
+                                if described_stmt.is_some() {
+                                    push_row_desc(&mut response, 1);
+                                }
+                                push_row(&mut response, &["B"]);
+                            } else {
+                                if described_stmt.is_some() {
+                                    push_row_desc(&mut response, 1);
+                                }
+                                push_row(&mut response, &["1"]);
+                            }
+                        } else if described_stmt.is_some() || parsed_stmt.is_some() {
+                            let col_count = if active_sql.contains("pg_backend_pid") { 3 } else { 1 };
+                            response.push(b'1');
+                            response.extend_from_slice(&4u32.to_be_bytes());
+                            response.push(b't');
+                            response.extend_from_slice(&6u32.to_be_bytes());
+                            response.extend_from_slice(&0i16.to_be_bytes());
+                            push_row_desc(&mut response, col_count);
+                        }
+                        response.push(b'Z');
+                        response.extend_from_slice(&5u32.to_be_bytes());
+                        response.push(b'I');
+                        if socket.write_all(&response).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn opengauss_compatibility_probe_applies_single_deadline_to_identity_checkout_and_discards_aborted_client() {
+        // #6a: Server withholding the initial pg_backend_pid() identity query during pool
+        // connection creation must time out under the single probe deadline rather than hanging.
+        let (port_identity, server_identity) = spawn_mock_pg_probe_server(1, 0).await;
+        let pg_config = tokio_postgres::Config::from_str(&format!(
+            "postgres://postgres@127.0.0.1:{port_identity}/b_db?sslmode=disable"
+        ))
+        .unwrap();
+        let mgr = deadpool_postgres::Manager::from_connect(
+            pg_config,
+            NoticeCapturingConnect { tls: NoTls },
+            ManagerConfig { recycling_method: RecyclingMethod::Fast },
+        );
+        let pool_identity = Pool::builder(mgr).max_size(1).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
+        let started = Instant::now();
+        let err = opengauss_compatibility_mode_with_timeout(&pool_identity, Some(Duration::from_millis(250)))
+            .await
+            .expect_err("withheld pg_backend_pid() must time out");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "checkout + probe must share one short deadline, elapsed={:?}",
+            started.elapsed()
+        );
+        server_identity.abort();
+
+        // #6b: On an existing pool whose first connection already opened (connect ran pg_backend_pid),
+        // opengauss_compatibility_mode_with_timeout does not trigger an unbounded checkout identity query
+        // even if a subsequent pg_backend_pid() on that connection would hang, and still bounds any
+        // newly created connection under the single deadline.
+        let (port_existing, server_existing) = spawn_mock_pg_probe_server(2, 0).await;
+        let pool_existing = connect_with_optional_local_timezone_with_max_connections(
+            &format!("postgres://postgres@127.0.0.1:{port_existing}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+            None,
+            2,
+        )
+        .await
+        .unwrap();
+        // Hold conn #1 so the probe must open conn #2 whose pg_backend_pid() hangs.
+        let _held = pool_existing.get().await.unwrap();
+        let started = Instant::now();
+        let err = opengauss_compatibility_mode_with_timeout(&pool_existing, Some(Duration::from_millis(250)))
+            .await
+            .expect_err("withheld pg_backend_pid() on second connection must time out");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(3), "elapsed={:?}", started.elapsed());
+        server_existing.abort();
+
+        // #12: On a single-connection pool, timing out or cancelling a compatibility probe must
+        // discard the abandoned client instead of recycling it behind the hung server query.
+        let (port_retry, server_retry) = spawn_mock_pg_probe_server(0, 1).await;
+        let pool_retry = connect_with_optional_local_timezone_with_max_connections(
+            &format!("postgres://postgres@127.0.0.1:{port_retry}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+            None,
+            1,
+        )
+        .await
+        .unwrap();
+        let err = opengauss_compatibility_mode_with_timeout(&pool_retry, Some(Duration::from_millis(250)))
+            .await
+            .expect_err("hung datcompatibility on conn #1 must time out");
+        assert!(err.contains("timed out"), "{err}");
+        // Retry immediately on the SAME single-connection pool: conn #1 was discarded so conn #2 succeeds.
+        let mode = opengauss_compatibility_mode_with_timeout(&pool_retry, Some(Duration::from_secs(2)))
+            .await
+            .expect("retry after discarding aborted client must succeed");
+        assert_eq!(mode.as_deref(), Some("B"));
+        server_retry.abort();
+
+        // Also verify explicit caller cancellation (dropping the probe future mid-query) discards the client.
+        let (port_cancel, server_cancel) = spawn_mock_pg_probe_server(0, 1).await;
+        let pool_cancel = connect_with_optional_local_timezone_with_max_connections(
+            &format!("postgres://postgres@127.0.0.1:{port_cancel}/b_db?sslmode=disable"),
+            Duration::from_secs(5),
+            None,
+            1,
+        )
+        .await
+        .unwrap();
+        let cancelled = tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(150)) => true,
+            _ = opengauss_compatibility_mode_with_timeout(&pool_cancel, Some(Duration::from_secs(10))) => false,
+        };
+        assert!(cancelled, "probe future should be cancelled while server withholds response");
+        let mode = opengauss_compatibility_mode_with_timeout(&pool_cancel, Some(Duration::from_secs(2)))
+            .await
+            .expect("retry after cancelled probe must open fresh connection and succeed");
+        assert_eq!(mode.as_deref(), Some("B"));
+        server_cancel.abort();
+    }
+
+    #[tokio::test]
+    async fn opengauss_transfer_routines_use_inactivity_timeout_for_primary_and_fallback_streams() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        async fn spawn_slow_stream_server(fail_primary_with_42809: bool) -> (u16, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let task = tokio::spawn(async move {
+                while let Ok((mut socket, _)) = listener.accept().await {
+                    let mut len_bytes = [0u8; 4];
+                    if socket.read_exact(&mut len_bytes).await.is_err() {
+                        continue;
+                    }
+                    let startup_len = u32::from_be_bytes(len_bytes) as usize;
+                    if startup_len < 4 {
+                        continue;
+                    }
+                    let mut startup_body = vec![0u8; startup_len - 4];
+                    if socket.read_exact(&mut startup_body).await.is_err() {
+                        continue;
+                    }
+                    if startup_len == 16 && startup_body.len() >= 4 && startup_body[..4] == 80877102u32.to_be_bytes() {
+                        continue;
+                    }
+                    tokio::spawn(async move {
+                        let mut ready = Vec::new();
+                        ready.push(b'R');
+                        ready.extend_from_slice(&8u32.to_be_bytes());
+                        ready.extend_from_slice(&0u32.to_be_bytes());
+                        ready.push(b'Z');
+                        ready.extend_from_slice(&5u32.to_be_bytes());
+                        ready.push(b'I');
+                        if socket.write_all(&ready).await.is_err() {
+                            return;
+                        }
+                        let mut statements: HashMap<String, String> = HashMap::new();
+                        loop {
+                            let mut parsed_stmt: Option<String> = None;
+                            let mut described_stmt: Option<String> = None;
+                            let mut executed_stmt: Option<String> = None;
+                            loop {
+                                let mut header = [0u8; 5];
+                                if socket.read_exact(&mut header).await.is_err() {
+                                    return;
+                                }
+                                let tag = header[0];
+                                if tag == b'X' {
+                                    return;
+                                }
+                                let msg_len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+                                let mut body = vec![0u8; msg_len.saturating_sub(4)];
+                                if !body.is_empty() && socket.read_exact(&mut body).await.is_err() {
+                                    return;
+                                }
+                                match tag {
+                                    b'P' => {
+                                        let mut parts = body.split(|b| *b == 0);
+                                        let name = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
+                                        let sql = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
+                                        statements.insert(name.clone(), sql);
+                                        parsed_stmt = Some(name);
+                                    }
+                                    b'D' => {
+                                        let name = String::from_utf8_lossy(
+                                            body.get(1..).unwrap_or(&[]).split(|b| *b == 0).next().unwrap_or(&[]),
+                                        )
+                                        .into_owned();
+                                        described_stmt = Some(name);
+                                    }
+                                    b'B' => {
+                                        let mut parts = body.split(|b| *b == 0);
+                                        let _portal = parts.next();
+                                        let name = String::from_utf8_lossy(parts.next().unwrap_or(&[])).into_owned();
+                                        executed_stmt = Some(name);
+                                    }
+                                    b'S' => break,
+                                    _ => {}
+                                }
+                            }
+                            let active_sql = executed_stmt
+                                .as_ref()
+                                .and_then(|n| statements.get(n))
+                                .or_else(|| described_stmt.as_ref().and_then(|n| statements.get(n)))
+                                .or_else(|| parsed_stmt.as_ref().and_then(|n| statements.get(n)))
+                                .cloned()
+                                .unwrap_or_default();
+                            let push_row_desc = |buf: &mut Vec<u8>, cols: usize| {
+                                let mut payload = Vec::new();
+                                payload.extend_from_slice(&(cols as i16).to_be_bytes());
+                                for idx in 0..cols {
+                                    payload.extend_from_slice(format!("c{idx}\0").as_bytes());
+                                    payload.extend_from_slice(&0i32.to_be_bytes());
+                                    payload.extend_from_slice(&0i16.to_be_bytes());
+                                    payload.extend_from_slice(&25i32.to_be_bytes());
+                                    payload.extend_from_slice(&(-1i16).to_be_bytes());
+                                    payload.extend_from_slice(&(-1i32).to_be_bytes());
+                                    payload.extend_from_slice(&0i16.to_be_bytes());
+                                }
+                                buf.push(b'T');
+                                buf.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                                buf.extend_from_slice(&payload);
+                            };
+                            let is_primary = active_sql.contains(".definition");
+                            if executed_stmt.is_none() {
+                                let mut resp = Vec::new();
+                                if fail_primary_with_42809 && is_primary {
+                                    let mut payload = Vec::new();
+                                    payload.push(b'S');
+                                    payload.extend_from_slice(b"ERROR\0");
+                                    payload.push(b'C');
+                                    payload.extend_from_slice(b"42809\0");
+                                    payload.push(b'M');
+                                    payload.extend_from_slice(b"type text is not composite\0");
+                                    payload.push(0);
+                                    resp.push(b'E');
+                                    resp.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                                    resp.extend_from_slice(&payload);
+                                } else {
+                                    resp.push(b'1');
+                                    resp.extend_from_slice(&4u32.to_be_bytes());
+                                    resp.push(b't');
+                                    resp.extend_from_slice(&6u32.to_be_bytes());
+                                    resp.extend_from_slice(&0i16.to_be_bytes());
+                                    push_row_desc(&mut resp, 3);
+                                }
+                                resp.push(b'Z');
+                                resp.extend_from_slice(&5u32.to_be_bytes());
+                                resp.push(b'I');
+                                if socket.write_all(&resp).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            if active_sql.contains("pg_backend_pid") {
+                                let mut resp = Vec::new();
+                                resp.push(b'2');
+                                resp.extend_from_slice(&4u32.to_be_bytes());
+                                let mut payload = Vec::new();
+                                payload.extend_from_slice(&3i16.to_be_bytes());
+                                for cell in ["1", "127.0.0.1", "5432"] {
+                                    payload.extend_from_slice(&(cell.len() as i32).to_be_bytes());
+                                    payload.extend_from_slice(cell.as_bytes());
+                                }
+                                resp.push(b'D');
+                                resp.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                                resp.extend_from_slice(&payload);
+                                resp.push(b'C');
+                                resp.extend_from_slice(&13u32.to_be_bytes());
+                                resp.extend_from_slice(b"SELECT 1\0");
+                                resp.push(b'Z');
+                                resp.extend_from_slice(&5u32.to_be_bytes());
+                                resp.push(b'I');
+                                if socket.write_all(&resp).await.is_err() {
+                                    return;
+                                }
+                                continue;
+                            }
+                            // Stream 7 rows spaced 300ms apart (~2.1s total) so a 1s inactivity timeout succeeds.
+                            let mut head = Vec::new();
+                            head.push(b'2');
+                            head.extend_from_slice(&4u32.to_be_bytes());
+                            if socket.write_all(&head).await.is_err() {
+                                return;
+                            }
+                            for idx in 0..7 {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                let name = format!("fn_{idx}");
+                                let ddl = format!(
+                                    "CREATE FUNCTION fn_{idx}() RETURNS int LANGUAGE sql AS $$ SELECT {idx}; $$;"
+                                );
+                                let mut payload = Vec::new();
+                                payload.extend_from_slice(&3i16.to_be_bytes());
+                                for cell in [name.as_str(), "FUNCTION", ddl.as_str()] {
+                                    payload.extend_from_slice(&(cell.len() as i32).to_be_bytes());
+                                    payload.extend_from_slice(cell.as_bytes());
+                                }
+                                let mut row_msg = Vec::new();
+                                row_msg.push(b'D');
+                                row_msg.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                                row_msg.extend_from_slice(&payload);
+                                if socket.write_all(&row_msg).await.is_err() || socket.flush().await.is_err() {
+                                    return;
+                                }
+                            }
+                            let mut tail = Vec::new();
+                            let tag = b"SELECT 7\0";
+                            tail.push(b'C');
+                            tail.extend_from_slice(&((tag.len() + 4) as u32).to_be_bytes());
+                            tail.extend_from_slice(tag);
+                            tail.push(b'Z');
+                            tail.extend_from_slice(&5u32.to_be_bytes());
+                            tail.push(b'I');
+                            if socket.write_all(&tail).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            (port, task)
+        }
+
+        for fail_primary in [false, true] {
+            let (port, server) = spawn_slow_stream_server(fail_primary).await;
+            let pool = connect_with_optional_local_timezone_with_max_connections(
+                &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+                Duration::from_secs(5),
+                None,
+                1,
+            )
+            .await
+            .unwrap();
+            let started = Instant::now();
+            let res = query_opengauss_transfer_routines(
+                &pool,
+                "SELECT p.proname, 'FUNCTION', (pg_get_functiondef(p.oid)).definition FROM pg_proc p",
+                "SELECT p.proname, 'FUNCTION', pg_get_functiondef(p.oid) FROM pg_proc p",
+                Some(Duration::from_secs(1)),
+                None,
+            )
+            .await
+            .expect("2s steady row stream (300ms/row) must survive 1s inactivity timeout");
+            assert_eq!(res.rows.len(), 7);
+            assert!(
+                started.elapsed() >= Duration::from_millis(1800),
+                "expected total duration > 1s timeout, elapsed={:?}",
+                started.elapsed()
+            );
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn opengauss_abort_guard_sends_tls_cancel_request_under_sslmode_require() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (acceptor, _) = tls12_rsa_certificate_acceptor("ECDHE-RSA-AES128-GCM-SHA256");
+        let server_acceptor = acceptor.clone();
+
+        let server = tokio::spawn(async move {
+            let (main_socket, _) = listener.accept().await.unwrap();
+            let mut main_tls = accept_tls12_with_acceptor(main_socket, &server_acceptor).await.unwrap();
+            authenticate_tls12_postgres(&mut main_tls).await;
+
+            // Keep reading on main_tls while the client sends datcompatibility, withholding any reply.
+            let reader = tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                let _ = main_tls.read(&mut buf).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+
+            // Expect the abort guard to connect over TLS and deliver the 16-byte PostgreSQL CancelRequest.
+            let (cancel_socket, _) = listener.accept().await.unwrap();
+            let mut cancel_tls = accept_tls12_with_acceptor(cancel_socket, &server_acceptor).await.unwrap();
+            let mut cancel_request = [0_u8; 16];
+            cancel_tls.read_exact(&mut cancel_request).await.unwrap();
+            assert_eq!(u32::from_be_bytes(cancel_request[0..4].try_into().unwrap()), 16);
+            assert_eq!(u32::from_be_bytes(cancel_request[4..8].try_into().unwrap()), 80_877_102);
+            assert_eq!(u32::from_be_bytes(cancel_request[8..12].try_into().unwrap()), 1);
+            assert_eq!(u32::from_be_bytes(cancel_request[12..16].try_into().unwrap()), 2);
+            reader.abort();
+        });
+
+        let url = format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=require");
+        let pool = connect_with_optional_local_timezone_with_max_connections(&url, Duration::from_secs(3), None, 1)
+            .await
+            .unwrap();
+        let cancel_context =
+            build_postgres_cancel_context(&url).expect("sslmode=require must build TLS cancel context");
+
+        let err = opengauss_compatibility_mode_with_timeout_and_cancel_context(
+            &pool,
+            Some(Duration::from_millis(250)),
+            Some(cancel_context),
+        )
+        .await
+        .expect_err("hung TLS compatibility probe must time out");
+        assert!(err.contains("timed out"), "{err}");
+
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .expect("TLS cancel server must receive CancelRequest over TLS")
+            .unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -21247,3 +22353,7 @@ mod text_encoding_tests;
 #[cfg(test)]
 #[path = "opengauss_sequence_relkind_tests.rs"]
 mod opengauss_sequence_relkind_tests;
+
+#[cfg(test)]
+#[path = "postgres_virtual_database_tests.rs"]
+mod virtual_database_tests;

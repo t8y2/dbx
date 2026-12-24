@@ -327,6 +327,14 @@ function parseInsertClause(sql: string, tokens: readonly SqlSemanticToken[], spa
     index = hintList.nextIndex;
   }
 
+  // A partition spec sits between the target table and its column list:
+  // Hive `PARTITION (dt = '...')` static partitions and MySQL partition selection.
+  if (tokens[index]?.normalized === "partition" && tokens[index + 1]?.text === "(") {
+    const closeIndex = findClosingParenIndex(tokens, index + 1);
+    if (closeIndex < 0) return null;
+    index = closeIndex + 1;
+  }
+
   // Optional alias between table and column list / VALUES / SELECT
   if (tokenIsIdentifier(tokens[index]) && tokens[index]?.normalized !== "values" && tokens[index]?.normalized !== "select" && tokens[index]?.normalized !== "default") {
     const maybeAs = tokens[index];

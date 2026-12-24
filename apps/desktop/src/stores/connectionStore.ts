@@ -793,7 +793,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearSidebarStorageCaches,
     clearPrimaryVisibleObjectNames,
     clearConnectionIdentifierQuote,
-    invalidateCompletionCache: (id, database) => invalidateCompletionCache(id, database),
+    invalidateCompletionCache: (id, database, options) => invalidateCompletionCache(id, database, options),
     forgetPagedTreeLists,
     clearLoadedChildrenCache,
     invalidateSidebarTableSearchIndexesForConnection,
@@ -807,6 +807,9 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     invalidateCompletionCache,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
+    deletePersistedCompletionForConnection,
     indexCompletionTables,
     tableInfosToCompletionTables,
     listMongoCompletionFields,
@@ -4255,6 +4258,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // Cache cleanup is best effort; the connection has already been removed.
         }
         await deleteSchemaCachePrefixBestEffort(quickOpenMetadataCacheKey(connectionId));
+        await deletePersistedCompletionForConnection(connectionId);
       }),
     );
   }
@@ -4967,7 +4971,7 @@ export const useConnectionStore = defineStore("connection", () => {
       node.children = [];
       clearLoadedChildrenCache(node.id);
     }
-    invalidateCompletionCache(connectionId, database);
+    invalidateCompletionCache(connectionId, database, { preservePersisted: true });
     clearSidebarStorageCaches(connectionId, database);
     invalidateObjectBrowserRowsCache({ connectionId, database });
     // 数据库级生命周期边界：与连接级断开一致，数据标签页的元数据 freshness
@@ -9550,6 +9554,8 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionCache,
     invalidateCompletionTableCache,
     completionCacheRevision,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
     acquireEditorCompletionCache: editorCompletionCaches.acquire,
     invalidateMetadataCache,
     invalidateOracleTriggerLists,

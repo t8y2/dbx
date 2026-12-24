@@ -13,6 +13,7 @@ import { requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/
 import { isSchemaAware, isSingleDatabase, supportsDatabaseSchemaQualifier } from "@/lib/database/databaseFeatureSupport";
 import { metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { usesLocalOnlyEditorCompletionMetadata, usesOnDemandOnlyEditorColumnMetadata } from "@/lib/metadata/completionMetadataPolicy";
+import { COMPLETION_TABLE_PREFETCH_LIMIT } from "@/lib/metadata/completionCachePersistence";
 import * as api from "@/lib/backend/api";
 import { isSqlVirtualTableReference } from "@/lib/sql/semantic/diagnostics";
 import type { SqlCompletionColumn, SqlCompletionObject, SqlCompletionReferencedTable, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
@@ -321,6 +322,20 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     const exactKey = completionCacheKey(table, scope);
     const exact = cache.value.cachedColumnsByTable.get(exactKey);
     if (exact) return exact;
+    // Background revalidation writes into the connection store's completion
+    // index. Use it when this editor tab has no local array yet, so another
+    // tab's refresh can seed this one without an extra round trip.
+    if (props.connectionId && props.database != null) {
+      const target = completionMetadataTarget(table, scope);
+      if (target && !usesOracleSessionCompletionColumns(target.schema) && !(props.databaseType === "oceanbase-oracle" && !table.schema)) {
+        const indexed = connectionStore.lookupLocalCompletionColumns(props.connectionId, target.database, table.name, target.schema, target.catalog, completionColumnRequestContext(table));
+        if (indexed.length > 0) {
+          cache.value.cachedColumnsByTable.set(exactKey, indexed);
+          cache.value.loadedColumnsByTable.add(exactKey.toLowerCase());
+          return indexed;
+        }
+      }
+    }
     if (props.databaseType !== "dameng" || table.nameQuoted || table.schemaQuoted) return undefined;
     const normalizedExactKey = exactKey.toLowerCase();
     for (const [key, columns] of cache.value.cachedColumnsByTable.entries()) {
@@ -687,13 +702,24 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     if (owner.prefetch) return owner.prefetch;
     if (owner.warmed && owner.cachedTables.length) return;
     const { connectionId, database, schema, catalog } = props;
+    const requestRevision = connectionStore.completionCacheRevision(connectionId, database);
+    const live = () => owner.users > 0 && !owner.invalidated.value && requestRevision === connectionStore.completionCacheRevision(connectionId, database);
     const load = async () => {
       void connectionStore.refreshCompletionSchemas(connectionId, database).catch(() => {});
-      const tables = await connectionStore.listCompletionTables(connectionId, database, "", Math.max(MAX_COMPLETION_TABLES, 500), database ? schema : undefined, false, schema, catalog, { activateConnection: false });
-      if (!owner.users || owner.invalidated.value || !tables.length) return;
+      const persistedPromise = typeof connectionStore.loadPersistedCompletionTables === "function" ? connectionStore.loadPersistedCompletionTables(connectionId, database, schema, catalog).catch(() => null) : Promise.resolve(null);
+      const tablesPromise = connectionStore.listCompletionTables(connectionId, database, "", COMPLETION_TABLE_PREFETCH_LIMIT, database ? schema : undefined, false, schema, catalog, { activateConnection: false }).catch(() => [] as SqlCompletionTable[]);
+      const persisted = await persistedPromise;
+      if (!live()) return;
+      if (persisted?.tables.length) {
+        const scopedTables = persisted.tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+        owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
+      }
+      const tables = await tablesPromise;
+      if (!live() || !tables.length) return;
       owner.warmed = true;
       const scopedTables = tables.map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
       owner.cachedTables = mergeCompletionTables(owner.cachedTables, scopedTables);
+      if (typeof connectionStore.savePersistedCompletionTables === "function") connectionStore.savePersistedCompletionTables(connectionId, database, schema, catalog, scopedTables, tables.length < COMPLETION_TABLE_PREFETCH_LIMIT);
     };
     owner.prefetch = load()
       .catch(() => {})

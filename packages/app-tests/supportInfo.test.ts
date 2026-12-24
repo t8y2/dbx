@@ -11,6 +11,7 @@ const labels: AppSupportInfoLabels = {
   runtimeWeb: "Web",
   operatingSystem: "Operating System",
   architecture: "Architecture",
+  desktopEnvironment: "Desktop Environment",
   userAgent: "User agent",
   databaseTypes: "Database types",
   localDriverVersions: "Drivers",
@@ -49,6 +50,57 @@ test("formats support info clipboard text in stable issue-friendly order", () =>
   };
 
   assert.equal(formatAppSupportInfoForClipboard(info, labels), ["DBX Version: v0.5.50", "Runtime: Desktop", "Operating System: macOS 15.5", "Architecture: aarch64"].join("\n"));
+});
+
+test("copies the Linux desktop alongside the existing diagnostics without adding a settings card", () => {
+  const info: AppSupportInfo = {
+    appVersion: "0.6.82",
+    runtime: "desktop",
+    osName: "Ubuntu 26.04.1 LTS",
+    osVersion: "26.04",
+    arch: "x86_64",
+    desktopEnvironment: "GNOME",
+    userAgent: "WebKit",
+  };
+  assert.equal(buildAppSupportInfoRows(info, labels).length, 4);
+  assert.equal(
+    formatAppSupportInfoForClipboard(info, labels),
+    [
+      "DBX Version: v0.6.82",
+      "Runtime: Desktop",
+      "Operating System: Ubuntu 26.04.1 LTS",
+      "Architecture: x86_64",
+      "Desktop Environment: GNOME",
+      "User agent: WebKit",
+    ].join("\n"),
+  );
+});
+
+test("uses the localized fallback for an undetected desktop and omits the field on web", () => {
+  const info: AppSupportInfo = { appVersion: "0.6.82", runtime: "desktop", osName: "Linux", arch: "x86_64" };
+  const zh = { ...labels, desktopEnvironment: "桌面环境", unknown: "未知" };
+  assert.match(formatAppSupportInfoForClipboard({ ...info, desktopEnvironment: null }, zh), /桌面环境: 未知$/);
+  assert.doesNotMatch(formatAppSupportInfoForClipboard({ ...info, runtime: "web", desktopEnvironment: "GNOME" }, zh), /桌面环境/);
+});
+
+test.each([
+  ["Ubuntu 26.04.1 LTS", "26.04", "Ubuntu 26.04.1 LTS"],
+  ["Debian GNU/Linux 12 (bookworm)", "12", "Debian GNU/Linux 12 (bookworm)"],
+  ["Debian GNU/Linux 12 (bookworm)", "12 (bookworm)", "Debian GNU/Linux 12 (bookworm)"],
+  ["Fedora Linux 43 (Workstation Edition)", "43", "Fedora Linux 43 (Workstation Edition)"],
+  ["Alpine Linux v3.21", "3.21", "Alpine Linux v3.21"],
+  ["Alpine Linux v3.21", "3.21.3", "Alpine Linux v3.21"],
+  ["Example Linux v2.1", "v2.1", "Example Linux v2.1"],
+  ["Arch Linux", null, "Arch Linux"],
+  ["openSUSE Leap", "15.6", "openSUSE Leap 15.6"],
+  ["Example Linux 142", "42", "Example Linux 142 42"],
+  ["Example Linux 4", "4.10", "Example Linux 4 4.10"],
+  ["Example Linux 4.10", "4.1", "Example Linux 4.10 4.1"],
+  ["Example Linux 4.1", "4.10", "Example Linux 4.1 4.10"],
+])("shows the release once in both settings and copied support info for %s with version %s", (osName, osVersion, expected) => {
+  const info: AppSupportInfo = { appVersion: "0.6.82", runtime: "desktop", osName, osVersion, arch: "x86_64" };
+  assert.equal(buildAppSupportInfoRows(info, labels).find((row) => row.key === "operatingSystem")?.value, expected);
+  assert.ok(formatAppSupportInfoForClipboard(info, labels).split("\n").includes(`Operating System: ${expected}`));
 });
 
 test("maps Windows kernel build to its marketing name", () => {

@@ -10,7 +10,7 @@ import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { normalizeSqlExecutionTarget, sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { SavedSqlFile, SavedSqlFolder, SavedSqlLibrary } from "@/types/database";
+import type { SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate } from "@/types/database";
 
 const LEGACY_STORAGE_KEY = "dbx-saved-sql-library";
 
@@ -225,7 +225,7 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
   let initFromStoragePromise: Promise<void> | null = null;
   const pendingFolderCreates = new Map<string, Promise<SavedSqlFolder>>();
   const fileTargetRevisions = new Map<string, number>();
-  const pendingFileTargetSaves = new Map<string, Promise<SavedSqlFile | undefined>>();
+  const pendingFileTargetSaves = new Map<string, Promise<unknown>>();
   const persistedFileTargets = new Map<string, PersistedSavedSqlFileTarget>();
   const persistedFileTargetNameReleases = new Map<string, () => void>();
   const pendingNamesByScope = new Map<string, Map<string, PendingSavedSqlName>>();
@@ -339,6 +339,10 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
   const deletingFiles = new Set<string>();
   function enqueueFileWrite<T>(id: string, write: () => Promise<T>): Promise<T> {
     const pending = (fileWrites.get(id) ?? Promise.resolve()).catch(() => undefined).then(write);
+    return trackFileWrite(id, pending);
+  }
+
+  function trackFileWrite<T>(id: string, pending: Promise<T>) {
     fileWrites.set(id, pending);
     const cleanup = () => {
       if (fileWrites.get(id) === pending) fileWrites.delete(id);
@@ -442,11 +446,11 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     await syncToLocalDirectory();
   }
 
-  function reserveFileName(file: SavedSqlNameScope, options: { allowExisting?: boolean } = {}): () => void {
+  function reserveFileName(file: SavedSqlNameScope, options: { allowExisting?: boolean; occupied?: ReadonlySet<string> } = {}): () => void {
     const scopeKey = savedSqlNameScopeKey(file);
     const nameKey = savedSqlNameKey(file.name);
     if (!options.allowExisting) {
-      const persistedConflict = files.value.some((candidate) => candidate.id !== file.id && savedSqlNameScopeKey(candidate) === scopeKey && savedSqlNameKey(candidate.name) === nameKey);
+      const persistedConflict = options.occupied?.has(savedSqlNameIdentity(file)) ?? files.value.some((candidate) => candidate.id !== file.id && savedSqlNameScopeKey(candidate) === scopeKey && savedSqlNameKey(candidate.name) === nameKey);
       if (persistedConflict) throw savedSqlNameConflict(file);
     }
 
@@ -502,8 +506,11 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     if (existing.sqlLoaded !== false) return existing;
 
     const loaded = await api.loadSavedSqlFile(id);
-    if (!loaded) return existing;
-    const hydrated = { ...normalizeSavedSqlFile(loaded), sqlLoaded: true };
+    const current = getFile(id);
+    if (!loaded || !current || current.sqlLoaded !== false) return current;
+    // A read that overlaps reassignment must not restore stale metadata.
+    const metadata = current !== existing || pendingFileTargetSaves.has(id) ? current : normalizeSavedSqlFile(loaded);
+    const hydrated = { ...metadata, sql: loaded.sql, sqlLoaded: true };
     files.value = files.value.map((file) => (file.id === id ? hydrated : file));
     bumpVersion();
     return hydrated;
@@ -729,6 +736,11 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
         }
       });
 
+    trackTargetSave(id, save);
+    return save;
+  }
+
+  function trackTargetSave(id: string, save: Promise<unknown>) {
     pendingFileTargetSaves.set(id, save);
     const cleanup = () => {
       if (pendingFileTargetSaves.get(id) !== save) return;
@@ -738,7 +750,49 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
       persistedFileTargetNameReleases.delete(id);
     };
     void save.then(cleanup, cleanup);
-    return save;
+  }
+
+  // A batch shares one storage write across the selected files. Register
+  // it on both queues before publishing the new tree, so later edits and
+  // deletes wait for the commit and a superseding target can still roll back.
+  async function saveTargetBatch(changes: Map<string, SavedSqlTargetUpdate>, errors: Map<string, unknown>) {
+    const updates = [...changes.values()];
+    const write: Promise<void> = Promise.resolve().then(async () => {
+      try {
+        const results = await api.updateSavedSqlTargets(updates);
+        if (results.length !== updates.length) throw new Error("Incomplete SQL target update result");
+        results.forEach((error, index) => {
+          if (error !== null) errors.set(updates[index].id, new Error(error));
+        });
+      } catch (error) {
+        for (const { id } of updates) errors.set(id, error);
+      }
+
+      const rollbacks = new Map<string, PersistedSavedSqlFileTarget>();
+      for (const update of updates) {
+        const { id } = update;
+        if (pendingFileTargetSaves.get(id) !== write) {
+          // A later edit owns the live value. Its failure must restore the
+          // *committed* target, which may now be this one.
+          const current = getFile(id);
+          if (current && !errors.has(id)) setPersistedFileTarget({ ...current, ...update });
+        } else if (errors.has(id)) {
+          const previous = persistedFileTargets.get(id);
+          if (previous) rollbacks.set(id, previous);
+        }
+      }
+      if (rollbacks.size) {
+        files.value = files.value.map((file) => (rollbacks.has(file.id) ? { ...file, ...rollbacks.get(file.id) } : file));
+        bumpVersion({ tree: true });
+      }
+    });
+    for (const { id } of updates) {
+      trackFileWrite(id, write);
+      trackTargetSave(id, write);
+    }
+    files.value = files.value.map((file) => (changes.has(file.id) ? { ...file, ...changes.get(file.id) } : file));
+    bumpVersion({ tree: true });
+    await write;
   }
 
   async function updateFilesExecutionTarget(fileIds: readonly string[], target: SavedSqlBatchTargetSelection): Promise<SavedSqlBatchTargetResult> {
@@ -751,38 +805,81 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     if (!targetConnection || !targetCapabilities || (targetCapabilities.databaseRequired && !target.database)) return { succeeded: [], updated: [], failures: [] };
     const normalizedTarget = normalizeSqlExecutionTarget(targetConnection, target);
 
-    const selectedFiles = uniqueFileIds.map((id) => getFile(id)).filter((file): file is SavedSqlFile => Boolean(file));
-    if (selectedFiles.length === 0) return { succeeded: [], updated: [], failures: [] };
-
+    // Inspect the latest committed names and destinations after earlier
+    // writes. A newer queued operation can replace a promise while we wait.
+    while (true) {
+      const pending = uniqueFileIds.flatMap((id) => [fileWrites.get(id), pendingFileTargetSaves.get(id)]).filter(Boolean);
+      if (!pending.length) break;
+      await Promise.allSettled(pending);
+    }
+    const filesById = new Map(files.value.map((file) => [file.id, file]));
+    const folderById = new Map(folders.value.map((folder) => [folder.id, folder]));
+    const occupied = new Set(files.value.map(savedSqlNameIdentity));
+    const selectedFiles = uniqueFileIds.map((id) => filesById.get(id)).filter((file): file is SavedSqlFile => Boolean(file));
     let nextUnfiledOrder = maxOrderIndex(files.value.filter((file) => !file.folderId)) + 1;
+    const changes = new Map<string, SavedSqlTargetUpdate>();
+    const defaults = new Map<string, SavedSqlTargetUpdate>();
+    const errors = new Map<string, unknown>();
+    const releaseNames: Array<() => void> = [];
+    const timestamp = nowIso();
+
+    try {
+      for (const file of selectedFiles) {
+        const folder = file.folderId ? folderById.get(file.folderId) : undefined;
+        const { target, folderId } = savedSqlBatchReassignment(file, folder, normalizedTarget);
+        const orderIndex = file.folderId && !folderId ? nextUnfiledOrder++ : file.orderIndex;
+        const change = { ...target, id: file.id, folderId, orderIndex, updatedAt: timestamp };
+        const candidate = { ...file, ...change };
+        const nameChanged = savedSqlNameIdentity(file) !== savedSqlNameIdentity(candidate);
+        if (!nameChanged && file.schema === candidate.schema && file.orderIndex === orderIndex) continue;
+        if (deletingFiles.has(file.id)) {
+          errors.set(file.id, new Error("SQL file is being deleted"));
+          continue;
+        }
+        if (file.isDefaultQuery) {
+          defaults.set(file.id, change);
+          continue;
+        }
+        try {
+          if (nameChanged) releaseNames.push(reserveFileName(candidate, { occupied }));
+          setPersistedFileTarget(file);
+          changes.set(file.id, change);
+        } catch (error) {
+          errors.set(file.id, error);
+        }
+      }
+      if (changes.size) await saveTargetBatch(changes, errors);
+    } finally {
+      for (const release of releaseNames) release();
+    }
+
     const succeeded: SavedSqlFile[] = [];
     const updated: SavedSqlFile[] = [];
     const failures: SavedSqlBatchTargetFailure[] = [];
-
+    const latest = new Map(files.value.map((file) => [file.id, file]));
     for (const file of selectedFiles) {
-      const folder = file.folderId ? folders.value.find((candidate) => candidate.id === file.folderId) : undefined;
-      const reassignment = savedSqlBatchReassignment(file, folder, normalizedTarget);
-      const leavesFolder = !!file.folderId && !reassignment.folderId;
-      const orderIndex = leavesFolder ? nextUnfiledOrder++ : file.orderIndex;
-      const targetChanged =
-        file.connectionId !== reassignment.target.connectionId ||
-        normalizedCatalog(file.catalog) !== normalizedCatalog(reassignment.target.catalog) ||
-        file.database !== reassignment.target.database ||
-        file.schema !== reassignment.target.schema ||
-        file.folderId !== reassignment.folderId ||
-        file.orderIndex !== orderIndex;
-
       try {
-        const saved = await updateFileExecutionTarget(file.id, reassignment.target, {
-          folderId: reassignment.folderId,
-          metadataOnly: true,
-          orderIndex,
-          updateFolder: true,
-          syncLocalDirectory: false,
-        });
+        if (errors.has(file.id)) throw errors.get(file.id);
+        // A database-scoped default is copied on reassignment, never moved.
+        const defaultChange = defaults.get(file.id);
+        let saved = latest.get(file.id);
+        if (defaultChange) {
+          const { connectionId, database, catalog, schema, folderId, orderIndex } = defaultChange;
+          saved = await updateFileExecutionTarget(
+            file.id,
+            { connectionId, database, catalog, schema },
+            {
+              folderId,
+              orderIndex,
+              updateFolder: true,
+              metadataOnly: true,
+              syncLocalDirectory: false,
+            },
+          );
+        }
         if (!saved) continue;
         succeeded.push(saved);
-        if (targetChanged) updated.push(saved);
+        if (changes.has(file.id) || defaultChange) updated.push(saved);
       } catch (error) {
         failures.push({ fileId: file.id, fileName: file.name, error });
       }
@@ -803,7 +900,14 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
     return { succeeded, updated, failures };
   }
 
+  // These metadata writes include the file's destination. Snapshot it only
+  // after a pending move has either committed or restored the original.
+  async function waitForTargetSave(id: string) {
+    while (pendingFileTargetSaves.has(id)) await pendingFileTargetSaves.get(id)?.catch(() => undefined);
+  }
+
   async function renameFile(id: string, name: string) {
+    if (pendingFileTargetSaves.has(id)) await waitForTargetSave(id);
     const existing = getFile(id);
     if (!existing) return;
     const normalizedName = ensureSqlExtension(name);
@@ -861,6 +965,7 @@ export const useSavedSqlStore = defineStore("savedSql", () => {
   }
 
   async function recordFileUsage(id: string) {
+    if (pendingFileTargetSaves.has(id)) await waitForTargetSave(id);
     const existing = getFile(id);
     if (!existing) return;
     try {

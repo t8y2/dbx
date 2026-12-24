@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 71);
+        assert_eq!(COMMANDS.len(), 76);
         assert!(handles("list_databases"));
         assert!(handles("list_doris_partitions"));
         assert!(handles("list_table_children"));
@@ -138,6 +138,11 @@ mod tests {
             "build_oracle_type_management_sql",
             "verify_oracle_type_data",
             "prepare_oracle_type_evolution",
+            "get_sqlserver_agent_info",
+            "list_sqlserver_agent_jobs",
+            "get_sqlserver_agent_job",
+            "list_sqlserver_agent_history",
+            "get_sqlserver_agent_run_steps",
         ] {
             assert!(handles(command), "{command}");
         }

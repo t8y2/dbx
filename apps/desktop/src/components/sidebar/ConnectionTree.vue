@@ -91,6 +91,7 @@ import { createFlatTreeIndex, flatTreeRowsChanged, getSidebarTreeRowHeight, SIDE
 import { sidebarTreeIconSize } from "@/lib/sidebar/connectionBadge";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { createSidebarTreeRuntime, sidebarTreeRuntimeKey, type SidebarTreeRuntimeHostInstance } from "@/lib/sidebar/sidebarTreeRuntime";
+import { createSidebarContextMenuOpener } from "@/lib/sidebar/sidebarContextMenuOpener";
 import { createSidebarPasteHandlerRegistry } from "@/lib/sidebar/sidebarPasteHandlerRegistry";
 import { insertSidebarTableSearchControls, isSidebarTableSearchControlNode, parentHasSearchableTableList, resolveLocalTableSearchParent, sidebarSearchableObjectGroupTypes, tableSearchControlId } from "@/lib/sidebar/sidebarTableSearchControl";
 import { createSidebarTableSearchDebouncer, scheduleExclusiveSidebarTableSearchDebounce } from "@/lib/sidebar/sidebarTableSearchIndex";
@@ -197,7 +198,7 @@ const plainTreeScrollerRef = ref<HTMLElement | null>(null);
 const treeScrollShellRef = ref<HTMLElement | null>(null);
 const sidebarScrollbarTrackRef = ref<HTMLElement | null>(null);
 const sidebarHorizontalScrollbarTrackRef = ref<HTMLElement | null>(null);
-const sidebarContextMenuRef = ref<{ close: () => void } | null>(null);
+const sidebarContextMenuRef = ref<{ close: () => void; updateItems: (items: ContextMenuItem[]) => void; isOpen: () => boolean } | null>(null);
 const sidebarContextMenuItems = ref<ContextMenuItem[]>([]);
 const { presentMenu, SidebarMenuPreferencesDialog, sidebarMenuPreferencesOpen, sidebarMenuPreferences } = useSidebarMenuPresentation();
 const emit = defineEmits<{
@@ -2663,33 +2664,25 @@ function handleTreeNodeToggled(node: TreeNode, expanded: boolean) {
   if (restorePinnedFocus) void focusSidebarTreeNode(node.id);
 }
 
-let contextMenuRequest = 0;
+const openSidebarContextMenuWithPlugins = createSidebarContextMenuOpener({
+  build: (node) => sidebarTreeRuntime.buildContextMenu(node),
+  resolve: (node, items) => sidebarTreeRuntime.resolveContextMenu(node, items),
+  present: (items, node) => presentMenu(items, node.type),
+});
+
 function openSidebarContextMenu(event: MouseEvent, node: TreeNode, openContextMenu: (event: MouseEvent, itemsOverride?: ContextMenuItem[]) => void) {
   event.preventDefault();
   event.stopPropagation();
-  const request = ++contextMenuRequest;
-  const items = sidebarTreeRuntime.buildContextMenu(node);
-  const resolved = sidebarTreeRuntime.resolveContextMenu(node, items);
-  const show = (menuItems: ContextMenuItem[]) => {
-    if (request !== contextMenuRequest) return;
-    menuItems = presentMenu(menuItems, node.type);
-    sidebarContextMenuTarget.value = createSidebarActionTarget(node);
-    sidebarContextMenuItems.value = menuItems;
+  openSidebarContextMenuWithPlugins.open(event, node, {
+    setItems: (menuItems) => {
+      sidebarContextMenuTarget.value = createSidebarActionTarget(node);
+      sidebarContextMenuItems.value = menuItems;
+    },
     // Pass the current row's resolved menu atomically, including async plugin items.
-    openContextMenu(event, menuItems);
-  };
-  if (resolved instanceof Promise) {
-    const cancelPending = () => {
-      contextMenuRequest += 1;
-    };
-    document.addEventListener("pointerdown", cancelPending, { capture: true, once: true });
-    void resolved
-      .then(show)
-      .catch(() => show(items))
-      .finally(() => {
-        document.removeEventListener("pointerdown", cancelPending, true);
-      });
-  } else show(resolved);
+    open: (openEvent, menuItems) => openContextMenu(openEvent, menuItems),
+    update: (menuItems) => sidebarContextMenuRef.value?.updateItems(menuItems),
+    isOpen: () => sidebarContextMenuRef.value?.isOpen() ?? false,
+  });
 }
 
 function updateSidebarTreeItemDialogController(controller: Record<string, any> | null) {
@@ -3559,6 +3552,7 @@ onUnmounted(() => {
   window.removeEventListener("storage", refreshSidebarDatabaseAliases);
   sidebarLayoutMonitor.dispose();
   sidebarTreeRuntime.dispose();
+  openSidebarContextMenuWithPlugins.dispose();
   sidebarActionGeneration += 1;
   sidebarContextMenuTarget.value = null;
   sidebarContextMenuItems.value = [];

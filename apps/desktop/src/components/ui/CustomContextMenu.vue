@@ -76,7 +76,23 @@ function close() {
   emit("close");
 }
 
-defineExpose({ close, menuRef, subRef, onContextMenu });
+function isOpen(): boolean {
+  return show.value;
+}
+
+/** Replace the items of the open menu in place, keeping its position and target. */
+function updateItems(items: ContextMenuItem[]) {
+  if (!show.value || items.length === 0) return;
+  // Inserted entries shift row indexes, so drop any open submenu and its hover
+  // bookkeeping instead of re-anchoring it on a different row's children.
+  hoveredRow = null;
+  subAnchorRect = null;
+  closeSubmenu();
+  activeItems.value = items;
+  nextTick(adjustMenuPosition);
+}
+
+defineExpose({ close, menuRef, subRef, onContextMenu, updateItems, isOpen });
 
 function onPointerDownOutside(e: PointerEvent) {
   // Only respond to primary (left) button presses. This avoids a macOS
@@ -180,17 +196,23 @@ function adjustMenuPosition() {
 function runItemAction(item: ContextMenuItem) {
   const revision = menuRevision;
   const result = item.action?.() as unknown;
-  if (item.closeOnSelect !== false || !item.refreshItems) return;
+  const fallbackRefresh = item.refreshItems;
+  if (item.closeOnSelect !== false || !fallbackRefresh) return;
+  const actionId = item.sidebarActionId;
   const refresh = () => {
     if (!show.value || revision !== menuRevision) return;
     hoveredRow = null;
     subAnchorRect = null;
     closeSubmenu();
-    activeItems.value = item.refreshItems!();
+    // The open menu may have been updated while the action ran (async plugin
+    // items); refresh from the current row with the same action id so that
+    // rebuild keeps the merged items instead of the closure's stale snapshot.
+    const current = actionId ? activeItems.value.find((candidate) => candidate.sidebarActionId === actionId) : undefined;
+    activeItems.value = (current?.refreshItems ?? fallbackRefresh)();
     nextTick(() => {
       if (!show.value || revision !== menuRevision) return;
       adjustMenuPosition();
-      const button = [...(menuRef.value?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((entry) => entry.dataset.menuAction === item.sidebarActionId);
+      const button = [...(menuRef.value?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((entry) => entry.dataset.menuAction === actionId);
       button?.focus({ preventScroll: true });
       button?.scrollIntoView?.({ block: "nearest" });
     });

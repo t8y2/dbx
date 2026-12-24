@@ -179,6 +179,7 @@ import type {
   JdbcMavenBundleInfo,
   JdbcPluginStatus,
   SavedSqlFile,
+  SavedSqlTargetUpdate,
   SavedSqlFolder,
   SavedSqlLibrary,
   SshConfigHostEntry,
@@ -3841,6 +3842,12 @@ export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile
   const saved = await invoke<SavedSqlFile>("save_saved_sql_file", { file });
   await notifySavedSqlLibraryChanged();
   return saved;
+}
+
+export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
+  const errors = await invoke<(string | null)[]>("update_saved_sql_targets", { updates });
+  if (errors.some((error) => error === null)) await notifySavedSqlLibraryChanged();
+  return errors;
 }
 
 export async function saveDefaultQueryContent(id: string, sql: string, updatedAt: string): Promise<void> {

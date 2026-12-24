@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use tauri::State;
 
 use dbx_core::connection::AppState;
-use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+use dbx_core::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
 
 #[derive(Clone)]
 pub struct SavedSqlStorageState {
@@ -92,6 +92,14 @@ pub async fn delete_saved_sql_folder(state: State<'_, Arc<AppState>>, id: String
 pub async fn save_saved_sql_file(state: State<'_, Arc<AppState>>, file: SavedSqlFile) -> Result<SavedSqlFile, String> {
     state.storage.save_saved_sql_file(&file).await?;
     Ok(file)
+}
+
+#[tauri::command]
+pub async fn update_saved_sql_targets(
+    state: State<'_, Arc<AppState>>,
+    updates: Vec<SavedSqlTargetUpdate>,
+) -> Result<Vec<Option<String>>, String> {
+    state.storage.update_saved_sql_targets(updates).await
 }
 
 #[tauri::command]

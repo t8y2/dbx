@@ -235,6 +235,14 @@ function handlePageInputKeydown(event: KeyboardEvent) {
     <Loader2 class="w-3 h-3 shrink-0 text-muted-foreground" :class="loading ? 'animate-spin' : 'invisible'" aria-hidden="true" />
     <template v-if="paginationEnabled && (infiniteScrollEnabled || loadAllRowsActive || infiniteScrollAllLoaded)">
       <span v-if="infiniteScrollAllLoaded" class="text-xs text-muted-foreground shrink-0">{{ t("grid.allLoaded") }}</span>
+      <Tooltip v-else-if="infiniteScrollEnabled && !loadAllRowsActive && canGoNextPage">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-5 w-5 shrink-0" :disabled="loading" :aria-label="t('grid.appendNextPage')" @click="emit('nextPage')">
+            <ChevronDown class="h-3 w-3" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{{ t("grid.appendNextPage") }}</TooltipContent>
+      </Tooltip>
     </template>
     <template v-if="paginationEnabled && !infiniteScrollEnabled && !loadAllRowsActive">
       <span v-if="totalPages !== undefined" class="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums" data-pagination-total-pages>{{ t("grid.totalPages", { count: totalPages }) }}</span>

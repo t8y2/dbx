@@ -387,6 +387,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.tabMaxWidthUnlimited", "settings.tabMaxWidthCompact", "settings.tabMaxWidthMedium", "settings.tabMaxWidthStandard", "settings.tabMaxWidthWide"],
   },
   {
+    id: "appearance-connection-sidebar-colors",
+    category: "appearance",
+    titleKey: "settings.colorizeConnectionSidebar",
+    descriptionKey: "settings.colorizeConnectionSidebarDescription",
+    targetId: "appearance-connection-sidebar-colors",
+  },
+  {
     id: "appearance-connection-tab-colors",
     category: "appearance",
     titleKey: "settings.colorizeConnectionTabs",

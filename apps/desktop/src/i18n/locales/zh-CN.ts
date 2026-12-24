@@ -11219,6 +11219,8 @@ export default withEnglishFallback({
     tabWrapMaxRows: "标签页最多平铺行数",
     crossWindowTabDragPreview: "跨窗口标签拖动预览",
     crossWindowTabDragPreviewDescription: "启用后可将标签拖入其他 DBX 窗口或拖出为新窗口；关闭后停用该测试功能。",
+    colorizeConnectionSidebar: "按连接颜色区分侧栏背景",
+    colorizeConnectionSidebarDescription: "在侧栏显示连接配置的颜色。标签页颜色和自定义分组颜色独立设置。",
     colorizeConnectionTabs: "按连接颜色区分标签页",
     colorizeConnectionTabsDescription: "使用连接配置的颜色显示编辑器标签页。",
     colorizeConnectionTabsScope: "标签页颜色应用范围",

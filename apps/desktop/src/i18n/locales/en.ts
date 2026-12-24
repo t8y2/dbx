@@ -11263,6 +11263,8 @@ export default {
     tabWrapMaxRows: "Maximum wrapped tab rows",
     crossWindowTabDragPreview: "Cross-window tab drag preview",
     crossWindowTabDragPreviewDescription: "When enabled, tabs can be dragged into another DBX window or out into a new window. Disable it to turn off this experimental feature.",
+    colorizeConnectionSidebar: "Color sidebar rows by connection",
+    colorizeConnectionSidebarDescription: "Use the connection color for sidebar rows. Tab colors and custom group colors are independent.",
     colorizeConnectionTabs: "Color tabs by connection",
     colorizeConnectionTabsDescription: "Use each connection’s configured color for editor tabs.",
     colorizeConnectionTabsScope: "Tab color scope",

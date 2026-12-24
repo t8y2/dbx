@@ -76,6 +76,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabWrapMaxRows",
   "tabPlacement",
   "queryResultsOnRight",
+  "colorizeConnectionSidebar",
   "colorizeConnectionTabs",
   "colorizeConnectionTabsScope",
   "tabGroupMode",

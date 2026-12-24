@@ -22,6 +22,7 @@ import { snapshotExportSelection, assertSnapshotXlsxCellLengths } from "@/lib/da
 import { tryStartExclusiveActivation, type ActionActivationGuard } from "@/lib/connection/actionActivation";
 import { clipboardLineEndings, copyRichTextToClipboard, copyToClipboard } from "@/lib/common/clipboard";
 import { clearDataGridClipboardCopy, rememberDataGridClipboardCopy } from "@/lib/dataGrid/dataGridClipboard";
+import { skipMySqlViewExportCount } from "@/lib/table/tableDataExport";
 import { buildDataGridCopyInsertStatement, type DataGridColumnInfo, type DataGridCopyInsertMode, type DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { formatSqlInsert, formatTsv } from "@/lib/export/exportFormats";
 import { showSqlInsertModeDialog, type SqlExportColumnSelection, type SqlExportOptions, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
@@ -2712,7 +2713,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       ...sqlExportPrimaryKeyOptions(format),
       whereInput: whereInput.value,
       orderBy: orderBy.value,
-      skipCount: false,
+      skipCount: skipMySqlViewExportCount(databaseType.value, meta.tableType),
       batchSize: exportBatchSize.value,
       rowLimit: editorSettings.exportRowLimitEnabled ? editorSettings.exportRowLimit : null,
       dateTimeFormat: editorSettings.globalDateTimeExportFormat || undefined,

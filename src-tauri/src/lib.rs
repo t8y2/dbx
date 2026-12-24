@@ -21,6 +21,7 @@ mod startup_recovery;
 #[cfg(all(not(target_os = "windows"), not(test)))]
 #[path = "startup_recovery_noop.rs"]
 mod startup_recovery;
+mod temporary_workspace;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
@@ -2191,7 +2192,16 @@ pub fn run() {
         return;
     }
 
-    let context = tauri::generate_context!();
+    if temporary_workspace::run_supervisor_if_requested() {
+        return;
+    }
+    let temporary = temporary_workspace::active();
+    let mut context = tauri::generate_context!();
+    if temporary {
+        for window in &mut context.config_mut().app.windows {
+            window.incognito = true;
+        }
+    }
     #[cfg(target_os = "windows")]
     webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
 
@@ -2458,12 +2468,14 @@ pub fn run() {
             let t = Instant::now();
             append_startup_probe(format!("opening storage file=dbx.db data_dir_mode={data_dir_mode}"));
             let storage = tauri::async_runtime::block_on(async {
-                let mut s = Storage::open_unmigrated(&db_path)
-                    .await
-                    .expect("Failed to open storage")
+                let mut s = Storage::open_unmigrated(&db_path).await.expect("Failed to open storage");
+                if temporary {
+                    return s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+                }
+                s = s
+                    .with_secret_key_policy(data_dir_resolution.desktop_secret_key_policy())
                     .with_desktop_credential_recovery();
                 if portable_mode {
-                    s = s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
                     match s.prepare_portable_secret_key().await {
                         Ok(true) => append_startup_probe("portable key copied from the platform credential store"),
                         Ok(false) => {}
@@ -2605,27 +2617,31 @@ pub fn run() {
             commands::plugins::install_host_observation_bridge(app.handle(), state.clone());
             commands::connection::install_connection_liveness_bridge(app.handle(), state.clone());
             commands::connection::install_connection_idle_closed_bridge(app.handle(), state.clone());
-            let app_identifier = app.config().identifier.clone();
-            let backups = tauri::async_runtime::block_on(async {
-                background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
-            });
-            match backups {
-                Ok(backups) => {
-                    if let Err(error) = backups.resume() {
-                        log::error!("[database-backup] background registration failed: {error}");
+            if !temporary {
+                let app_identifier = app.config().identifier.clone();
+                let backups = tauri::async_runtime::block_on(async {
+                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
+                });
+                match backups {
+                    Ok(backups) => {
+                        if let Err(error) = backups.resume() {
+                            log::error!("[database-backup] background registration failed: {error}");
+                        }
+                        app.manage(backups);
                     }
-                    app.manage(backups);
+                    Err(error) => log::error!("[database-backup] worker startup failed: {error}"),
                 }
-                Err(error) => log::error!("[database-backup] worker startup failed: {error}"),
             }
             let mcp_http_server = Arc::new(commands::mcp_http_server::McpHttpServerState::new(data_dir.clone()));
             app.manage(mcp_http_server.clone());
-            let mcp_http_state = state.clone();
-            let mcp_gate = migration_gate.clone();
-            tauri::async_runtime::spawn(async move {
-                mcp_gate.wait().await;
-                commands::mcp_http_server::start_if_enabled(mcp_http_state, mcp_http_server).await;
-            });
+            if !temporary {
+                let mcp_http_state = state.clone();
+                let mcp_gate = migration_gate.clone();
+                tauri::async_runtime::spawn(async move {
+                    mcp_gate.wait().await;
+                    commands::mcp_http_server::start_if_enabled(mcp_http_state, mcp_http_server).await;
+                });
+            }
             app.manage(commands::redis_pubsub_server::start_pubsub_server(state.clone()));
             app.manage(commands::saved_sql::SavedSqlStorageState { data_dir: data_dir.clone() });
             app.manage(commands::external_sql::ExternalSqlOpenState::default());
@@ -2648,13 +2664,15 @@ pub fn run() {
             let startup_plugin_install_links = commands::deep_link::plugin_install_deep_links_from_args(&startup_args);
             open_plugin_install_deep_links(app.handle(), startup_plugin_install_links);
 
-            let app_handle = app.handle().clone();
-            #[cfg(target_os = "windows")]
-            tauri::async_runtime::spawn_blocking(commands::mcp::cleanup_mcp_installation_temp_files);
-            tauri::async_runtime::spawn(async move {
-                migration_gate.wait().await;
-                commands::mcp_bridge::start(app_handle, state, data_dir);
-            });
+            if !temporary {
+                let app_handle = app.handle().clone();
+                #[cfg(target_os = "windows")]
+                tauri::async_runtime::spawn_blocking(commands::mcp::cleanup_mcp_installation_temp_files);
+                tauri::async_runtime::spawn(async move {
+                    migration_gate.wait().await;
+                    commands::mcp_bridge::start(app_handle, state, data_dir);
+                });
+            }
             eprintln!("[STARTUP] setup complete in {:?} (total {:?})", setup_start.elapsed(), startup_begin.elapsed());
             append_startup_probe(format!(
                 "setup tasks complete in {:?} total {:?}",
@@ -2903,6 +2921,7 @@ pub fn run() {
             commands::support_info::get_app_support_info,
             commands::cloud_sync::webdav_sync_test,
             commands::cloud_sync::migration_status,
+            temporary_workspace::open_temporary_workspace,
             commands::cloud_sync::migration_start,
             commands::cloud_sync::migration_retry,
             commands::cloud_sync::migration_cleanup_backups,
@@ -3340,6 +3359,7 @@ pub fn run() {
             commands::saved_sql::save_saved_sql_folder,
             commands::saved_sql::delete_saved_sql_folder,
             commands::saved_sql::save_saved_sql_file,
+            commands::saved_sql::update_saved_sql_targets,
             commands::saved_sql::save_default_query_content,
             commands::saved_sql::delete_saved_sql_file,
             commands::saved_sql::saved_sql_storage_dir,

@@ -170,6 +170,7 @@ impl BackupService {
                 destination_directory: directory.to_string_lossy().into_owned(),
                 trigger: "manual".into(),
                 source: IMPORTED_SOURCE.into(),
+                desktop_fallback: false,
                 status: "success".into(),
                 started_at: started_at.map(|time| time.to_rfc3339()).unwrap_or_else(|| now.clone()),
                 completed_at: Some(now),

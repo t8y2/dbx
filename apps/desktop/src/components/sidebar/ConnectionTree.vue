@@ -648,7 +648,9 @@ function restoreTableSearchInput(focusRestore: TableSearchFocusRestore) {
 
 const userAdminVisibility = computed(() => sidebarUserAdminVisibility(store.treeNodes, store.getConfig, store.connections));
 const displayedTreeNodes = computed(() => sortConnectionListForDisplay(orderSidebarConnectionUtilitiesForDisplay(userAdminVisibility.value.nodes), settingsStore.editorSettings.sidebarConnectionSortMode));
-const localTableSearchResults = ref<Record<string, TableInfo[] | null>>({});
+// Refreshes, invalidations and comment updates replace the snapshot. Tracking
+// every field of every indexed table makes a search depend on the entire catalog.
+const localTableSearchResults = shallowRef<Record<string, TableInfo[] | null>>({});
 const localTableSearchScopes = new Map<string, SidebarRegexScopeIdentity>();
 const localTableCommentUpdates = createSidebarTableCommentUpdates();
 const localTableSearchRequestRevisions = new Map<string, number>();

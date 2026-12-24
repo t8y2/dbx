@@ -788,7 +788,7 @@ fn write_text_export_rows<W: Write>(
     file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
 }
 
-fn should_emit_stream_progress(
+pub(super) fn should_emit_stream_progress(
     rows_exported: u64,
     last_progress_rows: u64,
     row_interval: u64,
@@ -1240,6 +1240,75 @@ pub async fn export_query_result_with_cleanup(
     crate::table_export::ExportCompletion { result, cleanup }
 }
 
+// A MaxCompute SET value is a JDBC property, so an unquoted value can contain
+// pattern characters such as .*_SUCCESS$. Keep the property name and statement
+// boundary constrained before forwarding the setting to the export connection.
+fn maxcompute_export_setup_sql(setup_sql: &[String]) -> Result<Vec<&str>, String> {
+    static SET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:\s+|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*/])*\*+/)*(set)(?:\s|$)")
+            .expect("valid MaxCompute SET prefix")
+    });
+    static ASSIGNMENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^set\s+odps(?:\.[a-z0-9_]+)+\s*=\s*(?:[a-z0-9_./*+?$^(){}\[\]|:-]+|'(?:[^'\\;\r\n]|'')*')$",
+        )
+        .expect("valid MaxCompute SET assignment")
+    });
+    let mut assignments = Vec::new();
+    for sql in setup_sql {
+        let Some(keyword) = SET.captures(sql).and_then(|captures| captures.get(1)) else { continue };
+        let statement = sql[keyword.start()..].trim_end();
+        let assignment = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+        if assignment.contains(';')
+            || assignment.chars().any(|ch| ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r')
+            || crate::sql::split_sql_statements_for_database(statement, DatabaseType::Jdbc).len() != 1
+            || !ASSIGNMENT.is_match(assignment)
+        {
+            return Err("Unsupported MaxCompute export setup. Use one SET odps.* assignment per statement.".into());
+        }
+        assignments.push(assignment);
+    }
+    Ok(assignments)
+}
+
+async fn replay_maxcompute_export_setup(
+    state: &AppState,
+    request: &QueryResultExportRequest,
+    cancel_token: Option<CancellationToken>,
+) -> Result<(), String> {
+    if request.setup_sql.is_empty() || request.client_session_id.as_deref().is_none_or(|id| id.trim().is_empty()) {
+        return Ok(());
+    }
+    let is_maxcompute = state.configs.read().await.get(&request.connection_id).is_some_and(|config| {
+        config.db_type == DatabaseType::Jdbc
+            && config
+                .connection_string
+                .as_deref()
+                .is_some_and(|url| url.trim().get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:odps:")))
+    });
+    if is_maxcompute {
+        for sql in maxcompute_export_setup_sql(&request.setup_sql)? {
+            execute_sql_statement_with_options(
+                state,
+                &request.connection_id,
+                &request.database,
+                sql,
+                request.schema.as_deref(),
+                cancel_token.clone(),
+                QueryExecutionOptions {
+                    client_session_id: request.client_session_id.clone(),
+                    catalog: request.catalog.clone(),
+                    execution_id: request.execution_id.clone(),
+                    timeout_secs: request.timeout_secs,
+                    ..Default::default()
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn export_query_result_core_inner(
     state: &AppState,
     request: &QueryResultExportRequest,
@@ -1396,6 +1465,10 @@ async fn export_query_result_core_inner(
         use_agent_cursor,
     ) {
         return Err(error.to_string());
+    }
+
+    if txn_session_id.is_none() {
+        Box::pin(replay_maxcompute_export_setup(state, request, cancel_token.clone())).await?;
     }
 
     let mut json_writer =
@@ -2733,6 +2806,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn maxcompute_export_replays_only_odps_setting_assignments_in_batch_order() {
+        let setup = [
+            "-- Enable full scans for the export\nSET odps.sql.allow.fullscan = true;",
+            "SELECT 1",
+            "set odps.sql.timezone = 'Asia/Shanghai'",
+            "/* Skip the success marker */ SET odps.sql.unstructured.file.pattern.black.list=.*_SUCCESS$;",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            maxcompute_export_setup_sql(&setup).unwrap(),
+            [
+                "SET odps.sql.allow.fullscan = true",
+                "set odps.sql.timezone = 'Asia/Shanghai'",
+                "SET odps.sql.unstructured.file.pattern.black.list=.*_SUCCESS$",
+            ]
+        );
+    }
+
+    #[test]
+    fn maxcompute_export_rejects_unsupported_or_multiple_setup_statements() {
+        for statement in [
+            "SET unrelated = 1",
+            "SET odps.sql.allow.fullscan",
+            "SET odps.sql.allow.fullscan =",
+            "SET odps.sql.allow.fullscan = false; SELECT 1",
+            "SET odps.sql.timezone = 'Asia;Shanghai'",
+            "SET odps.sql.timezone = 'Asia/Shanghai'\nSELECT 1",
+        ] {
+            assert!(maxcompute_export_setup_sql(&[statement.to_string()]).is_err(), "{statement}");
+        }
+    }
+
+    #[test]
     fn query_sql_export_primary_key_modes_distinguish_generated_and_manual_keys() {
         let keys = vec!["id".to_string(), "stat_date".to_string()];
         let columns = vec!["id".to_string(), "stat_date".to_string()];
@@ -3959,7 +4065,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_stream_progress_is_throttled() {
+    fn native_stream_progress_is_throttled() {
         assert!(!should_emit_stream_progress(19_999, 0, 20_000, Duration::from_millis(100)));
         assert!(should_emit_stream_progress(20_000, 0, 20_000, Duration::from_millis(100)));
         assert!(should_emit_stream_progress(10, 0, 20_000, STREAM_PROGRESS_TIME_INTERVAL));

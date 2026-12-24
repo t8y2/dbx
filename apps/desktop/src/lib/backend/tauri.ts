@@ -641,6 +641,7 @@ export interface AppSupportInfo {
   osVersion?: string | null;
   arch: string;
   userAgent?: string;
+  kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];
   localDriverVersions?: Array<{ dbType: string; version: string }>;
   aiProviders?: string[];
@@ -2250,6 +2251,21 @@ export async function getColumns(connectionId: string, database: string, schema:
     currentSchema,
     ...(exactIdentity ? { exactIdentity: true } : {}),
   });
+}
+
+export interface TableMetadataBatchRequest {
+  connectionId: string;
+  database: string;
+  tables: { schema: string; name: string }[];
+}
+export interface TableMetadataBatchEntry {
+  table: { schema: string; name: string };
+  columns: ColumnInfo[];
+  indexes: IndexInfo[];
+  foreignKeys: ForeignKeyInfo[];
+}
+export async function getTableMetadataBatch(request: TableMetadataBatchRequest): Promise<TableMetadataBatchEntry[]> {
+  return invoke("get_table_metadata_batch", { request });
 }
 
 export async function getPluginTableMetadata(request: PluginTableMetadataRequest): Promise<PluginTableMetadata> {
@@ -6640,6 +6656,15 @@ export interface TableImportPreviewRequest {
   previewLimit?: number | null;
 }
 
+export interface TableImportCreateTablePreviewRequest {
+  connectionId: string;
+  database?: string | null;
+  schema: string;
+  table: string;
+  sourceColumns: string[];
+  mappings: TableImportColumnMapping[];
+}
+
 export interface TableImportPreview {
   fileName: string;
   filePath: string;
@@ -6728,6 +6753,10 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return invoke("preview_table_import_create_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {
@@ -7083,6 +7112,7 @@ export interface TableExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -7172,6 +7202,7 @@ export interface QueryResultExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7466,6 +7497,7 @@ export async function exportQueryResultXlsx(
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7480,6 +7512,7 @@ export async function exportQueryResultXlsx(
       dateTimeFormat,
       headerCommentRows,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }
@@ -7499,6 +7532,7 @@ export async function exportQueryResultsXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7507,6 +7541,7 @@ export async function exportQueryResultsXlsx(
       autoFilter,
       dateTimeFormat,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }

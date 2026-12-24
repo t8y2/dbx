@@ -1,4 +1,4 @@
-use dbx_core::xlsx_export::{build_xlsx_workbook_multi_with_options, XlsxWorksheetData};
+use dbx_core::xlsx_export::{build_xlsx_workbook_multi_with_font_family, XlsxWorksheetData};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -28,6 +28,7 @@ pub struct QueryResultXlsxExportRequest {
     /// of falling back to the `yyyy-mm-dd hh:mm:ss` default.
     #[serde(default)]
     pub date_time_format: Option<String>,
+    pub font_family: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -39,6 +40,7 @@ pub struct QueryResultsXlsxExportRequest {
     pub auto_filter: Option<bool>,
     #[serde(default)]
     pub date_time_format: Option<String>,
+    pub font_family: Option<String>,
     #[serde(default)]
     pub bigint_as_text: bool,
 }
@@ -60,11 +62,12 @@ pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> 
         if !data.numeric_column_right_align {
             data.numeric_column_right_align = false;
         }
-        let workbook = build_xlsx_workbook_multi_with_options(
+        let workbook = build_xlsx_workbook_multi_with_font_family(
             &[data],
             request.auto_filter.unwrap_or(true),
             request.date_time_format.as_deref(),
             request.bigint_as_text,
+            request.font_family.as_deref(),
         )?;
         std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
     })
@@ -75,11 +78,12 @@ pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> 
 #[tauri::command]
 pub async fn export_query_results_xlsx(request: QueryResultsXlsxExportRequest) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let workbook = build_xlsx_workbook_multi_with_options(
+        let workbook = build_xlsx_workbook_multi_with_font_family(
             &request.worksheets,
             request.auto_filter.unwrap_or(true),
             request.date_time_format.as_deref(),
             request.bigint_as_text,
+            request.font_family.as_deref(),
         )?;
         std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
     })

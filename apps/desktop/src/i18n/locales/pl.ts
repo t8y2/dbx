@@ -2279,6 +2279,9 @@ export default withEnglishFallback({
     resetGroup: "Resetuj",
     settingsSaveFailed: "Nie udało się zapisać ustawień kart: {message}",
     recentTabsTitle: "Ostatnie karty",
+    compareSelectedResults: "Porównaj wybrane wyniki",
+    compareResultsTitle: "Porównanie zestawów wyników",
+    compareResultsLoadedOnly: "Wyświetlaj tylko załadowane wiersze.",
   },
   databaseBrowser: {
     search: "Szukaj baz danych...",

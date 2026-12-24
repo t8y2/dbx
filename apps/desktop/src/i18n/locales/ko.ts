@@ -2753,6 +2753,9 @@ export default withEnglishFallback({
     recentTableOpen: "열림",
     recentTableClosed: "최근에 닫음",
     recentTabsTitle: "최근 탭",
+    compareSelectedResults: "선택한 결과 비교",
+    compareResultsTitle: "결과 집합 비교",
+    compareResultsLoadedOnly: "로드된 행만 표시합니다.",
   },
   databaseBrowser: {
     search: "데이터베이스 검색...",

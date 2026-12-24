@@ -2800,6 +2800,9 @@ export default withEnglishFallback({
     sqlTruncatedOnRestore: "{count} onglet(s) contenaient un SQL plus grand que la limite de restauration de session, seule la première partie a été conservée. Le texte complet a été enregistré dans :\n{detail}",
     ungroupedTabs: "Non groupés",
     recentTabsTitle: "Onglets récents",
+    compareSelectedResults: "Comparer les résultats sélectionnés",
+    compareResultsTitle: "Comparaison des jeux de résultats",
+    compareResultsLoadedOnly: "Afficher uniquement les lignes chargées.",
   },
   databaseBrowser: {
     search: "Rechercher des bases de données...",

@@ -2992,6 +2992,9 @@ export default withEnglishFallback({
     recentTableOpen: "เปิดแล้ว",
     recentTableClosed: "ปิดล่าสุด",
     recentTabsTitle: "แท็บล่าสุด",
+    compareSelectedResults: "เปรียบเทียบผลลัพธ์ที่เลือก",
+    compareResultsTitle: "เปรียบเทียบชุดผลลัพธ์",
+    compareResultsLoadedOnly: "แสดงเฉพาะแถวที่โหลดแล้ว",
   },
   databaseBrowser: {
     search: "ค้นหาฐานข้อมูล...",

@@ -2931,6 +2931,9 @@ export default withEnglishFallback({
     maximizeWindow: "Maximizar",
     closeWindow: "Fechar",
     recentTabsTitle: "Abas recentes",
+    compareSelectedResults: "Comparar resultados selecionados",
+    compareResultsTitle: "Comparação de conjuntos de resultados",
+    compareResultsLoadedOnly: "Exibir apenas as linhas carregadas.",
   },
   executionSummary: {
     empty: "Nenhum resumo",

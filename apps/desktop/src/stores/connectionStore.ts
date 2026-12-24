@@ -750,7 +750,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
   });
 
-  const { clearSidebarStorageCaches, loadSidebarDatabaseStorage, loadSidebarTableStorage } = createSidebarStorage({
+  const { clearSidebarStorageCaches, loadSidebarDatabaseStorage, loadSidebarTableStorage, sidebarTableSizeBytes } = createSidebarStorage({
     settingsStore,
     connectedIds,
     getConfig,
@@ -1472,6 +1472,7 @@ export const useConnectionStore = defineStore("connection", () => {
       query_timeout_inherit: queryTimeoutInherit,
       write_timeout_secs: writeTimeoutInherit ? settingsStore.editorSettings.globalWriteTimeoutSecs : normalizeWriteTimeoutSecs(config.write_timeout_secs),
       write_timeout_inherit: writeTimeoutInherit,
+      mysql_connection_limit: config.mysql_connection_limit ?? 0,
       idle_timeout_secs: config.idle_timeout_secs ?? 60,
       manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
       // 空闲自动断开默认不启用（0），落盘时同样补默认值。
@@ -1641,7 +1642,7 @@ export const useConnectionStore = defineStore("connection", () => {
   // recurse into raw objects, its `meta` too), mirroring the markRaw() treatment
   // queryStore already applies to result rows. Containers stay reactive so their
   // children / isExpanded / isLoading mutations still drive the UI.
-  const LEAF_TREE_NODE_TYPES = new Set<TreeNode["type"]>(["column", "index", "fkey", "trigger", "event", "type-member"]);
+  const LEAF_TREE_NODE_TYPES = new Set<TreeNode["type"]>(["column", "index", "fkey", "trigger", "constraint", "event", "type-member"]);
 
   function markRawLeafTreeNodes(nodes: TreeNode[]): TreeNode[] {
     for (const node of nodes) {
@@ -2151,6 +2152,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
+    // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
+    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
       // Older caches contain unrestricted objects and children without schemas.
       // Keep catalog-only JDBC caches and recognized dialects on their old keys.
@@ -5939,9 +5942,9 @@ export const useConnectionStore = defineStore("connection", () => {
           if (useCachedChildren(node, options, load)) return;
           const config = getConfig(connectionId);
           const showSystemSchemas = config?.show_system_schemas === true;
-          // schemas-v5 invalidates cached children created before the public
-          // synonym scope was placed after all real schemas.
-          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" ? "schemas-v5" : "schemas-v3");
+          // Invalidate children cached before Xugu's public synonym ordering
+          // or before Kingbase schema nodes included comments.
+          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" || config?.db_type === "kingbase" ? "schemas-v5" : "schemas-v3");
           const cacheKey = schemaCacheKey(connectionId, database, cacheVersion, showSystemSchemas ? "show-system" : "hide-system");
           if (!options?.force) {
             const cached = await loadPersistedTreeChildren(node, cacheKey, load);
@@ -7427,20 +7430,6 @@ export const useConnectionStore = defineStore("connection", () => {
       const isXugu = effectiveDbType === "xugu";
       const supportsXuguChildMetadata = isXugu && node.type === "table" && (await supportsXuguTableChildMetadata());
       load = reclaimTreeNodeLoad(load, node);
-      if (supportsXuguChildMetadata) {
-        children.push({
-          id: `${parentId}:__constraints`,
-          label: "tree.constraints",
-          type: "group-constraints",
-          connectionId,
-          database,
-          schema,
-          catalog,
-          tableName: table,
-          isExpanded: false,
-          children: [],
-        });
-      }
       const isMongoView = node.type === "mongo-collection" && mongoCollectionKindFromNode(node) === "view";
       if ((node.type === "table" || node.type === "mongo-collection") && !isMongoView && !parseSqlServerLinkedSchema(schema)) {
         if (metadataCapabilities.indexes && !isXugu) {
@@ -7467,6 +7456,20 @@ export const useConnectionStore = defineStore("connection", () => {
             id: `${parentId}:__fkeys`,
             label: "tree.foreignKeys",
             type: "group-fkeys",
+            connectionId,
+            database,
+            schema,
+            catalog,
+            tableName: table,
+            isExpanded: false,
+            children: [],
+          });
+        }
+        if (metadataCapabilities.constraints || supportsXuguChildMetadata) {
+          children.push({
+            id: `${parentId}:__constraints`,
+            label: "tree.constraints",
+            type: "group-constraints",
             connectionId,
             database,
             schema,
@@ -9533,6 +9536,7 @@ export const useConnectionStore = defineStore("connection", () => {
     loadDatabases,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
+    sidebarTableSizeBytes,
     loadRedisDatabases,
     refreshRedisDbKeyCounts,
     loadEtcdRoot,

@@ -568,6 +568,12 @@ pub trait DbxBackend: Send + Sync {
         let _ = (path, body);
         Err(DBX_NOT_RUNNING_MESSAGE.to_string())
     }
+    /// Best-effort hint that schema-changing SQL executed, so a running
+    /// desktop UI can drop its in-memory object metadata/DDL caches and
+    /// refresh the visible tree. Headless and Web backends ignore it.
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        let _ = (connection_id, database, sql);
+    }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
         Err("SQL_BLOCKED: Desktop approval is unavailable for this MCP backend.".to_string())
@@ -2039,6 +2045,24 @@ impl DbxBackend for LocalBackend {
         } else {
             Err(response.text().await.unwrap_or_else(|_| "DBX bridge request failed.".to_string()))
         }
+    }
+
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        // Persisted object caches were already invalidated by the core query
+        // path; the desktop renderer still holds in-memory copies. Never delay
+        // or fail the MCP result when no desktop bridge is listening.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.bridge_request(
+                "/metadata-changed",
+                json!({
+                    "connection_id": connection_id,
+                    "database": database,
+                    "sql": sql,
+                }),
+            ),
+        )
+        .await;
     }
 }
 

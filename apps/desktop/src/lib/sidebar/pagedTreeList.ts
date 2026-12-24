@@ -51,14 +51,14 @@ export function showMorePagedTreeList(list: PagedTreeList, pageSize: number): Pa
  * refresh never hides them) plus at most `searchLimit` search hits. Returns
  * `list` itself when nothing changed.
  */
-export function revealPagedTreeList(list: PagedTreeList, keep: (node: TreeNode) => boolean, matches: ((label: string) => boolean) | null, searchLimit: number): PagedTreeList {
+export function revealPagedTreeList(list: PagedTreeList, keep: (node: TreeNode) => boolean, matches: ((label: string, node: TreeNode) => boolean) | null, searchLimit: number): PagedTreeList {
   const revealed = new Set<string>();
   let hits = 0;
   for (let index = list.shown; index < list.nodes.length; index++) {
     const node = list.nodes[index];
     if (keep(node)) {
       revealed.add(node.id);
-    } else if (matches && hits < searchLimit && matches(node.label)) {
+    } else if (matches && hits < searchLimit && matches(node.label, node)) {
       revealed.add(node.id);
       hits++;
     }

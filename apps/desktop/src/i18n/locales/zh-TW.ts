@@ -5199,6 +5199,8 @@ export default withEnglishFallback({
     compileObjectFailedTitle: "檢視編譯失敗",
     compileObjectFailedMessage: "檢視「{name}」編譯失敗：\n{message}",
     openConnection: "開啟連線",
+    reconnectConnection: "重新連線",
+    reconnectConnectionConfirm: "重新連線「{name}」？這會替換目前的資料庫工作階段並回復尚未提交的交易，已開啟的查詢分頁和 SQL 草稿會保留。",
     closeConnection: "關閉連線",
     closeSelectedConnections: "關閉選取的 {count} 個連線",
     closeDatabaseConnection: "關閉資料庫連線",

@@ -5684,6 +5684,8 @@ export default {
     batchCloseTabs: "Close multiple tabs",
     copyTabName: "Copy Tab Name",
     openConnection: "Open Connection",
+    reconnectConnection: "Reconnect",
+    reconnectConnectionConfirm: "Reconnect {name}? This replaces the database session and rolls back uncommitted transactions. Open query tabs and their SQL are kept.",
     closeConnection: "Close Connection",
     closeSelectedConnections: "Close Selected {count} Connections",
     closeDatabaseConnection: "Close Database Connection",

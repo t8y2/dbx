@@ -5603,6 +5603,8 @@ export default withEnglishFallback({
     batchCloseTabs: "批量关闭",
     copyTabName: "复制标签页名称",
     openConnection: "打开连接",
+    reconnectConnection: "重新连接",
+    reconnectConnectionConfirm: "重新连接「{name}」？这会替换当前数据库会话并回滚未提交的事务，已打开的查询标签页和 SQL 草稿会保留。",
     closeConnection: "关闭连接",
     closeSelectedConnections: "关闭选中的 {count} 个连接",
     closeDatabaseConnection: "关闭数据库连接",

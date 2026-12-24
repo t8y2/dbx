@@ -203,9 +203,11 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     watch([() => structurePreviewDdlPreferences.value.includeDdlStorage, () => structurePreviewDdlPreferences.value.separateDdlIndexes, () => structurePreviewDdlPreferences.value.compactDdlSql], ([includeStorage, separateIndexes]) => {
       if (!showStructurePreviewDialog.value || !structureTargets.length) return;
       // Opening the dialog also seeds the switches. Compare with the request already in flight.
-      const storageSourceChanged = includeStorage !== requestedPreferences.includeDdlStorage && structureTargets.some((target) => target.type === "table" && effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId)) === "oracle");
-      if (storageSourceChanged || separateIndexes !== requestedPreferences.separateDdlIndexes) {
-        void loadStructurePreview(structureTargets, storageSourceChanged);
+      const storageChanged = includeStorage !== requestedPreferences.includeDdlStorage;
+      const indexesChanged = separateIndexes !== requestedPreferences.separateDdlIndexes;
+      const reloadOracleTable = (storageChanged || indexesChanged) && structureTargets.some((target) => target.type === "table" && effectiveDatabaseTypeForConnection(connectionStore.getConfig(target.connectionId)) === "oracle");
+      if (reloadOracleTable || indexesChanged) {
+        void loadStructurePreview(structureTargets, reloadOracleTable);
       } else if (structureSource.length) {
         renderStructurePreview();
       }
@@ -216,7 +218,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     await loadStructurePreview(structureExportTargets());
   }
 
-  async function loadStructurePreview(targets: ReturnType<typeof structureExportTargets>, storageSourceChanged = false) {
+  async function loadStructurePreview(targets: ReturnType<typeof structureExportTargets>, reloadOracleTable = false) {
     if (!targets.length) return;
     const sameTargets =
       targets.length === structureTargets.length &&
@@ -233,7 +235,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const requestSource: typeof structureSource = [];
     isLoadingStructurePreview.value = true;
     structurePreviewError.value = "";
-    if (!sameTargets || storageSourceChanged) {
+    if (!sameTargets || reloadOracleTable) {
       structurePreviewSql.value = "";
       structureSource = [];
     }
@@ -257,7 +259,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       renderStructurePreview();
     } catch (error: any) {
       if (requestId !== structureRequestId) return;
-      if (!storageSourceChanged && requestSource.length) {
+      if (!reloadOracleTable && requestSource.length) {
         structureSource = requestSource;
         renderStructurePreview();
       }

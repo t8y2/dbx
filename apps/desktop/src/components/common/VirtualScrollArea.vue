@@ -3,6 +3,7 @@ import { nextTick, onMounted, onUnmounted, ref } from "vue";
 
 const props = defineProps<{
   scrollerClass?: string;
+  workspaceScrollbar?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,6 +49,10 @@ function applyThumbStyles() {
 function updateMetrics(emitResize = false) {
   const element = scroller.value;
   if (!element) return;
+  if (props.workspaceScrollbar) {
+    if (emitResize) emit("resize", element);
+    return;
+  }
   const maxScrollLeft = Math.max(0, element.scrollWidth - element.clientWidth);
   const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
   hasHorizontalOverflow.value = maxScrollLeft > 1;
@@ -171,13 +176,13 @@ onUnmounted(() => {
 
 <template>
   <div class="virtual-scroll-area">
-    <div ref="scroller" class="dolt-scroll-area-scroller" :class="props.scrollerClass" @scroll.passive="onScroll">
+    <div ref="scroller" class="dolt-scroll-area-scroller" :class="[props.scrollerClass, props.workspaceScrollbar ? 'dbx-workspace-scrollbar' : 'dolt-scroll-area-custom-scrollbar']" @scroll.passive="onScroll">
       <slot />
     </div>
-    <div v-if="hasHorizontalOverflow" class="dolt-horizontal-scrollbar" @pointerdown="startDrag('horizontal', $event)">
+    <div v-if="!props.workspaceScrollbar && hasHorizontalOverflow" class="dolt-horizontal-scrollbar" @pointerdown="startDrag('horizontal', $event)">
       <div ref="horizontalThumb" class="dolt-horizontal-scrollbar-thumb" />
     </div>
-    <div v-if="hasVerticalOverflow" class="dolt-vertical-scrollbar" :class="{ 'dolt-vertical-scrollbar-with-horizontal': hasHorizontalOverflow }" @pointerdown="startDrag('vertical', $event)">
+    <div v-if="!props.workspaceScrollbar && hasVerticalOverflow" class="dolt-vertical-scrollbar" :class="{ 'dolt-vertical-scrollbar-with-horizontal': hasHorizontalOverflow }" @pointerdown="startDrag('vertical', $event)">
       <div ref="verticalThumb" class="dolt-vertical-scrollbar-thumb" />
     </div>
   </div>
@@ -199,10 +204,13 @@ onUnmounted(() => {
   flex: 1;
   overflow: auto;
   overscroll-behavior: none;
+}
+
+.dolt-scroll-area-custom-scrollbar {
   scrollbar-width: none;
 }
 
-.dolt-scroll-area-scroller::-webkit-scrollbar {
+.dolt-scroll-area-custom-scrollbar::-webkit-scrollbar {
   display: none;
 }
 

@@ -44,6 +44,7 @@ async function copySide(side: TextDiffSide) {
       </DialogHeader>
 
       <SideBySideTextDiff
+        workspace-scrollbar
         :before-text="snapshot.editorText"
         :after-text="snapshot.clipboardText"
         :before-label="snapshot.selectionOnly ? t('editor.clipboardCompare.selection') : t('editor.clipboardCompare.editor')"

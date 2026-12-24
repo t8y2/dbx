@@ -66,6 +66,7 @@ defineExpose({
   copyActiveResult,
   focusResultGrid,
   focusSqlEditor,
+  focusActiveTabSurface,
   focusSearch: (target: Element | null = null) => {
     const element = commandTargetElement(target);
     const result = resultSurfaceForElement(element);
@@ -360,6 +361,13 @@ function focusSqlEditor(): boolean {
   return withResultFullscreenClosed(() => activeEditorGroup()?.focusSqlEditor() ?? false);
 }
 
+function focusActiveTabSurface(tabId: string): boolean {
+  if (props.contentSuppressed || queryStore.activeTabId !== tabId) return false;
+  ++focusRequest;
+  resultSurfaceForTab(activeQueryTab.value)?.cancelResultGridFocus();
+  return withResultFullscreenClosed(() => queryStore.activeTabId === tabId && (activeEditorGroup()?.focusActiveSurface() ?? false));
+}
+
 // Executing a query reopens the pane belonging to that query (#6193).
 watch(
   () => resultHosts.value.map(({ tab }) => [tab.id, tab.isExecuting, tab.isExplaining] as const),
@@ -532,7 +540,15 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
           @detach-tab="emit('detach-tab', $event)"
         />
       </template>
-      <Splitpanes v-else horizontal class="sql-editor-workspace-split flex-1 min-h-0" :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }" @mousedown.capture="onWorkspaceSplitterStart" @touchstart.capture="onWorkspaceSplitterStart" @resized="onSharedResultResized">
+      <Splitpanes
+        v-else
+        :horizontal="!settingsStore.editorSettings.queryResultsOnRight"
+        class="sql-editor-workspace-split flex-1 min-h-0"
+        :class="{ 'result-pane-collapsed': resultPaneTargetSize === 0 }"
+        @mousedown.capture="onWorkspaceSplitterStart"
+        @touchstart.capture="onWorkspaceSplitterStart"
+        @resized="onSharedResultResized"
+      >
         <Pane class="min-h-0 min-w-0" :size="editorPaneSize" :min-size="100 - SHARED_RESULT_PANE_MAX_SIZE">
           <Splitpanes
             :horizontal="queryStore.orientation === 'horizontal'"
@@ -587,7 +603,7 @@ function handleFocusErrorOffset(tabId: string, offset: number): boolean {
             </Pane>
           </Splitpanes>
         </Pane>
-        <Pane class="min-h-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
+        <Pane class="min-h-0 min-w-0" :size="resultPaneTargetSize" :min-size="resultPaneTargetSize > 0 ? SHARED_RESULT_PANE_MIN_SIZE : 0" :max-size="SHARED_RESULT_PANE_MAX_SIZE">
           <div :ref="(target) => setResultTarget(SHARED_RESULT_HOST, target)" class="h-full min-h-0" />
         </Pane>
       </Splitpanes>

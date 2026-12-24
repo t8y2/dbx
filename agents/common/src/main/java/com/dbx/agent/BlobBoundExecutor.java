@@ -6,6 +6,9 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.sql.Savepoint;
 import java.sql.SQLException;
+import java.math.BigDecimal;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonPrimitive;
 import java.sql.SQLTransientConnectionException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -135,20 +138,29 @@ public final class BlobBoundExecutor {
         try (BoundResources resources = new BoundResources()) {
             operation.checkCancelled();
             JdbcSchemaSwitcher.apply(conn, schema, setSchemaSql, resetSchemaSql);
+            if (statements.stream().allMatch(bound -> !bound.parameters().isEmpty() && bound.blobParameters().isEmpty())
+                && statements.stream().map(BlobBoundStatement::sql).distinct().count() == 1) {
+                return executeScalarParameterBatch(conn, statements, timeoutSecs, operation, configurer);
+            }
             for (BlobBoundStatement bound : statements) {
                 operation.checkCancelled();
                 String sql = JdbcExecutor.trimSql(bound.sql());
-                Statement statement = bound.blobParameters().isEmpty() ? conn.createStatement()
+                Statement statement = bound.blobParameters().isEmpty() && bound.parameters().isEmpty() ? conn.createStatement()
                     : isAnonymousBlock(sql) ? conn.prepareCall(sql) : conn.prepareStatement(sql);
                 resources.statements.add(executor.trackStatement(statement));
                 statement.setQueryTimeout(timeoutSecs);
                 if (statement instanceof PreparedStatement prepared) {
                     configurer.configure(prepared);
-                    int index = 1;
-                    for (String hex : bound.blobParameters()) {
-                        InputStream stream = new HexStream(hex);
-                        resources.streams.add(stream);
-                        prepared.setBlob(index++, stream, (long) hex.length() / 2);
+                    if (!bound.blobParameters().isEmpty()) {
+                        int index = 1;
+                        for (String hex : bound.blobParameters()) {
+                            InputStream stream = new HexStream(hex);
+                            resources.streams.add(stream);
+                            prepared.setBlob(index++, stream, (long) hex.length() / 2);
+                        }
+                    } else {
+                        int index = 1;
+                        for (JsonElement value : bound.parameters()) bindScalar(prepared, index++, value);
                     }
                 }
             }
@@ -163,6 +175,53 @@ public final class BlobBoundExecutor {
                 operation.checkCancelled();
             }
             return affected;
+        }
+    }
+
+    private static long executeScalarParameterBatch(Connection conn, List<BlobBoundStatement> statements,
+        int timeoutSecs, JdbcExecutor.NativeOperation operation, PreparedStatementConfigurer configurer) throws Exception {
+        String sql = JdbcExecutor.trimSql(statements.get(0).sql());
+        try (PreparedStatement prepared = conn.prepareStatement(sql)) {
+            JdbcExecutor.TrackedStatement<Statement> tracked = JdbcExecutor.current().trackStatement(prepared);
+            try {
+                prepared.setQueryTimeout(timeoutSecs);
+                configurer.configure(prepared);
+                for (BlobBoundStatement bound : statements) {
+                    operation.checkCancelled();
+                    int index = 1;
+                    for (JsonElement value : bound.parameters()) bindScalar(prepared, index++, value);
+                    prepared.addBatch();
+                }
+                operation.checkCancelled();
+                int[] counts = prepared.executeBatch();
+                long affected = 0;
+                for (int count : counts) {
+                    if (count == Statement.SUCCESS_NO_INFO) affected++;
+                    else if (count >= 0) affected += count;
+                }
+                return affected;
+            } finally {
+                tracked.close();
+            }
+        }
+    }
+
+    private static void bindScalar(PreparedStatement statement, int index, JsonElement value) throws SQLException {
+        if (value == null || value.isJsonNull()) {
+            statement.setObject(index, null);
+            return;
+        }
+        if (value.isJsonArray() || value.isJsonObject()) {
+            statement.setString(index, value.toString());
+            return;
+        }
+        JsonPrimitive primitive = value.getAsJsonPrimitive();
+        if (primitive.isBoolean()) {
+            statement.setBoolean(index, primitive.getAsBoolean());
+        } else if (primitive.isNumber()) {
+            statement.setBigDecimal(index, new BigDecimal(primitive.getAsString()));
+        } else {
+            statement.setString(index, primitive.getAsString());
         }
     }
 

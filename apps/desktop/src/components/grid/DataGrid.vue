@@ -54,6 +54,7 @@ import {
   ListTree,
   Maximize2,
   RefreshCw,
+  Plus,
   TableProperties,
   Network,
   UserRound,
@@ -139,7 +140,18 @@ import { buildTableSelectSql, normalizeWhereInput, qualifyTableReferencesInSql, 
 import { dataGridExecutedQueryConditions } from "@/lib/dataGrid/dataGridExecutedQuery";
 import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
-import { MONGO_DOCUMENT_GRID_NULL, mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue, mongoDocumentGridInputValue, mongoDocumentGridNumericValue, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
+import {
+  formatMongoPageJson,
+  MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH,
+  MONGO_DOCUMENT_GRID_NULL,
+  mongoDocumentGridClipboardText,
+  mongoDocumentGridDisplayText,
+  mongoDocumentGridEditorText,
+  mongoDocumentGridExternalValue,
+  mongoDocumentGridInputValue,
+  mongoDocumentGridNumericValue,
+  mongoDocumentRelaxedExtendedJson,
+} from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
@@ -417,7 +429,7 @@ import { columnNamesForCopy, formatColumnNamesForCopy, type ColumnNameCopyQuoteS
 import { DATA_GRID_ROW_NUM_WIDTH, dataGridRowNumberColumnWidth, resolveDataGridMaxRowNumber, useDataGridColumnResize } from "@/composables/useDataGridColumnResize";
 import { createDataGridColumnStructureSignature } from "@/lib/dataGrid/dataGridColumnWidthState";
 import { useDataGridColumnLayout, useDataGridColumnLayoutState, type ColumnHeaderReferenceDragController } from "@/composables/useDataGridColumnLayout";
-import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent } from "@/lib/editor/queryEditorTableDrop";
+import { createColumnReferencePayload, createTableReferenceDragEndEvent, createTableReferenceDropEvent, createTableReferenceHoverEvent, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 import { beginTableReferenceDragFeedback, isOverSqlEditorTarget, type TableReferenceDragFeedback } from "@/lib/editor/tableReferenceDragFeedback";
 import { dataGridCanvasDevicePixelSize, useDataGridCanvasRuntime, type DataGridCanvasRuntime } from "@/composables/useDataGridCanvasRuntime";
 import { beginPanelResize, deferUntilPanelResizeEnd, endPanelResize, isPanelResizing } from "@/lib/app/panelResizeState";
@@ -543,7 +555,6 @@ const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
 const FORMATTED_JSON_EDIT_WARNING_COUNT_STORAGE_KEY = "dbx-cell-detail-formatted-json-edit-warning-count";
 const FORMATTED_JSON_EDIT_WARNING_MAX_COUNT = 3;
-const MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH = 256 * 1024;
 let largeValueRuntime: ReturnType<typeof useDataGridLargeValues> | undefined;
 
 function scheduleVisibleLargeValuePreviewHydration(delay = 150) {
@@ -658,6 +669,7 @@ interface DataGridProps {
   connectionId?: string;
   database?: string;
   executionDatabase?: string;
+  errorHint?: { title: string; message: string };
   schema?: string;
   columnLayoutScopeKey?: string;
   context?: "results" | "table-data";
@@ -3753,7 +3765,7 @@ function columnReferenceDragLabel(names: string[]): string {
 }
 
 const columnHeaderReferenceDragController: ColumnHeaderReferenceDragController = {
-  isOverEditorTarget: (clientX, clientY) => isOverSqlEditorTarget(clientX, clientY),
+  isOverEditorTarget: (clientX, clientY) => !!queryControlsRef.value?.conditionEditorAt(clientX, clientY) || isOverSqlEditorTarget(clientX, clientY),
   onEnter(sourceVisibleIndex) {
     const names = columnReferenceDragNames(sourceVisibleIndex);
     if (!names) return null;
@@ -3769,6 +3781,8 @@ const columnHeaderReferenceDragController: ColumnHeaderReferenceDragController =
   onDrop(sourceVisibleIndex, clientX, clientY) {
     const payload = buildColumnReferencePayload(sourceVisibleIndex);
     if (!payload) return false;
+    const conditionEditor = queryControlsRef.value?.conditionEditorAt(clientX, clientY);
+    if (conditionEditor) return conditionEditor.insertColumnReference(tableReferenceInsertText(payload, undefined, { columnNameSeparator: "comma" }));
     window.dispatchEvent(createTableReferenceDropEvent({ payload, clientX, clientY }));
     return true;
   },
@@ -4617,6 +4631,7 @@ const canFetchNextInfiniteScrollSegment = computed(() =>
     allRowsLoaded: allRowsLoaded.value,
   }),
 );
+const canAppendNextPage = computed(() => (props.pageOffset ?? 0) === 0 && canFetchNextInfiniteScrollSegment.value && props.result.rows.length < infiniteScrollMaxRows.value);
 // Editable query results also carry table metadata, but their SQL predicates
 // are not the table browser's whereInput. Never count that table as a fallback.
 const canCountTableRows = computed(() => props.context !== "results" && !!props.tableMeta);
@@ -5557,6 +5572,7 @@ const {
   hasPendingChanges,
   transactionActive,
   isSaving,
+  adoptedSaveChangeCount,
   saveError,
   previewValidationMessage,
   useTransaction,
@@ -6761,8 +6777,10 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
 }));
 const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
 const bulkSaveStatus = computed(() => {
-  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
-  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+  if (!isSaving.value) return "";
+  const adoptedCount = adoptedSaveChangeCount.value;
+  if (!adoptedCount && pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: (adoptedCount || pendingChangeCount.value).toLocaleString() });
 });
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
@@ -8507,6 +8525,13 @@ const activeMongoJsonDocument = computed(() => {
   const item = displayItemAt(selectedCell.rowIndex);
   return item?.sourceIndex === undefined ? undefined : props.result.mongo_documents?.[item.sourceIndex];
 });
+function* visibleMongoDocuments() {
+  const documents = props.result.mongo_documents ?? [];
+  for (const row of displayRowModel.value.rows()) {
+    if ("sourceIndex" in row) yield mongoDocumentRelaxedExtendedJson(documents[row.sourceIndex]);
+  }
+}
+
 function formatMongoJsonPreview(limit = Infinity): string {
   if (!mongoJsonPreviewOpen.value) return "";
   try {
@@ -8514,20 +8539,7 @@ function formatMongoJsonPreview(limit = Infinity): string {
       const document = activeMongoJsonDocument.value;
       return document === undefined ? "" : (JSON.stringify(mongoDocumentRelaxedExtendedJson(document), null, 2) ?? "").slice(0, limit);
     }
-    const documents = props.result.mongo_documents ?? [];
-    const parts = ["["];
-    let length = 1;
-    // Reuse the table's visible row order and stop formatting once the preview is full.
-    for (const row of displayRowModel.value.rows()) {
-      if (!("sourceIndex" in row)) continue;
-      const json = JSON.stringify(mongoDocumentRelaxedExtendedJson(documents[row.sourceIndex]), null, 2);
-      if (json === undefined) continue;
-      const part = `${parts.length > 1 ? ",\n" : "\n"}${json.replace(/^/gm, "  ")}`;
-      parts.push(part.slice(0, limit - length));
-      length += part.length;
-      if (length >= limit) return parts.join("");
-    }
-    return parts.length > 1 ? `${parts.join("")}\n]`.slice(0, limit) : "[]";
+    return formatMongoPageJson(visibleMongoDocuments(), limit);
   } catch {
     return "";
   }
@@ -12663,6 +12675,25 @@ async function cutSelection() {
   }
 }
 
+function selectedStoredRowIndex(): number | undefined {
+  if (hasColumnSelection.value || isSelectingAll.value) return;
+
+  let row: RowItem | undefined;
+  if (hasRowSelection.value) {
+    if (selectedRowIds.value.size !== 1) return;
+    const rowId = selectedRowIds.value.values().next().value;
+    if (rowId !== undefined) row = getRowItem(rowId);
+  } else if (selectedCellKeys.value.size) {
+    const indexes = selectedCellMatrix.value?.rowIndexes;
+    if (indexes?.length === 1) row = displayItemAt(indexes[0]!);
+  } else {
+    const range = selectedRange.value;
+    if (range && range.startRow === range.endRow) row = displayItemAt(range.startRow);
+  }
+
+  return row && !row.isDeleted ? row.sourceIndex : undefined;
+}
+
 function currentSelectedCellPosition() {
   const range = selectedRange.value;
   if (!range) return null;
@@ -16367,6 +16398,7 @@ function focusGrid(): boolean {
 }
 
 defineExpose({
+  visibleSourceIndexes: () => displayRowRefs.value.flatMap((row) => ("sourceIndex" in row ? [row.sourceIndex] : [])),
   focusGrid,
   copyActiveResult,
   exportMenuItems,
@@ -16399,9 +16431,11 @@ defineExpose({
   editSelectedCell,
   selectSingleCell,
   selectRow,
+  selectedStoredRowIndex,
   hasRowSelection,
   displayItems,
   hasPendingChanges,
+  hasPendingDataEditorDraft,
   showDeleteRowConfirm,
   pendingDeleteRowIds,
   openGoToColumn,
@@ -17206,6 +17240,16 @@ function currentGridContextMenuItems(): ContextMenuItem[] {
   return arranged;
 }
 
+function openGridSurfaceContextMenu(event: MouseEvent, openContextMenu: (event: MouseEvent, itemsOverride?: ContextMenuItem[]) => void) {
+  const target = event.target;
+  const blankTableArea = props.context === "table-data" && !contextCell.value && !contextHeaderColumn.value && target instanceof Element && !!target.closest(".data-grid-scroller, .transpose-grid-scroller");
+  if (blankTableArea && canInsertRows.value) {
+    openContextMenu(event, [{ label: t("grid.addRow"), icon: Plus, disabled: isSaving.value, action: addRow }, { label: "", separator: true }, ...currentGridContextMenuItems()]);
+    return;
+  }
+  openContextMenu(event);
+}
+
 function gridSnapshotVisibleColumnIndexes(): number[] {
   if (selectedCellMatrix.value) return selectedCellMatrix.value.columnIndexes.slice();
   if (selectedCellKeys.value.size > 0) {
@@ -17276,7 +17320,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       </div>
     </div>
     <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
-      <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @mousedown="gridScrollbarsRuntime.startRightDrag($event, isTransposeMode ? transposeScrollElement() : undefined)" @contextmenu="onContextMenu">
+      <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @mousedown="gridScrollbarsRuntime.startRightDrag($event, isTransposeMode ? transposeScrollElement() : undefined)" @contextmenu="openGridSurfaceContextMenu($event, onContextMenu)">
         <!-- Search bar -->
         <!-- Leave real vertical space around the 28px controls instead of fitting them against the border. -->
         <div
@@ -17708,7 +17752,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               "
               @hover-suggestion="suggestionIndex = $event"
             />
-            <ErrorBanner v-if="isErrorResult" variant="centered" :message="errorMessage">
+            <ErrorBanner v-if="isErrorResult" variant="centered" :message="errorMessage" :hint="errorHint">
               <template #actions>
                 <slot name="error-actions" :error-message="errorMessage" />
               </template>
@@ -19123,6 +19167,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 ]"
                 @pointerenter="goToColumnSelectedIndex = index"
                 @click="scrollToColumn(column.index)"
+                @contextmenu="onContextMenu($event, [{ label: t('grid.copyColumnName'), action: () => void copyText(column.name), icon: Copy }])"
               >
                 <span class="min-w-0 truncate">{{ column.name }}</span>
                 <span class="shrink-0 font-mono text-[10px] text-muted-foreground">#{{ column.index + 1 }}</span>
@@ -19550,7 +19595,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
-        :can-go-next-page="canGoNextPage"
+        :can-go-next-page="infiniteScrollEnabled ? canAppendNextPage : canGoNextPage"
         :can-jump-last-page="canJumpLastPage"
         @select-page-size="selectPageSizeMenuItem"
         @apply-custom-page-size="applyCustomPageSize"
@@ -19559,7 +19604,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @reset-table-page-size-default="resetTableDefaultPageSize"
         @first-page="firstPage"
         @previous-page="prevPage"
-        @next-page="nextPage"
+        @next-page="infiniteScrollEnabled ? infiniteScrollNextPage() : nextPage()"
         @jump-page="jumpPage"
         @last-page="lastPage"
         @load-all-rows="loadAllRowsAndGoToLast"
@@ -20314,8 +20359,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
   overflow: visible;
 }
 
-[data-grid-root] .data-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded)),
-[data-grid-root] .transpose-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded)) {
+/* Read-only selections can extend beyond a virtual row just like editors. */
+[data-grid-root] .data-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded, textarea[data-readonly-cell-selection])),
+[data-grid-root] .transpose-grid-scroller :deep(.vue-recycle-scroller__item-view:has(.cell-edit-input--expanded, textarea[data-readonly-cell-selection])) {
+  contain: layout style;
   z-index: 80 !important;
   overflow: visible;
 }

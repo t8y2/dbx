@@ -5147,6 +5147,72 @@ test("activating an empty data tab waits for explicit execution", async () => {
   }
 });
 
+test("batch XLSX captures each statement and paginates from zero without changing the active result", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  useConnectionStore().addEphemeralConnection(conn("conn-1"));
+  const store = useQueryStore();
+  const originalFetch = globalThis.fetch;
+  const first = { columns: ["id"], rows: [[3]], affected_rows: 0, execution_time_ms: 1, sourceStatement: "SELECT id FROM a", has_more: false };
+  const second = { ...first, sourceStatement: "SELECT id FROM b", page_has_more: true };
+  const id = store.showExecutedQueryResults("conn-1", "db", "SELECT id FROM a; SELECT id FROM b", [first, second]);
+  const tab = store.tabs.find((item) => item.id === id)!;
+  tab.resultSortedSql = "SELECT id FROM a ORDER BY id";
+  tab.resultPageOffset = 2;
+  tab.resultTotalRowCount = 3;
+  const active = tab.result;
+  const requests: [string, number][] = [];
+  const sessions = new Set<string>();
+  globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}"));
+    if (String(input) === "/api/query/prepare-pagination-plan") {
+      const { sql, pagination } = body.options;
+      requests.push([sql, pagination.offset]);
+      return Response.json({ sqlToExecute: sql + " OFFSET " + pagination.offset, pageLimit: 2, pageOffset: pagination.offset, useAgentResultSession: false });
+    }
+    if (String(input) === "/api/query/execute-multi") {
+      sessions.add(body.clientSessionId);
+      return Response.json([{ ...first, rows: body.sql.endsWith("OFFSET 0") ? [[1], [2]] : [[3]] }]);
+    }
+    if (String(input) === "/api/query/close-client-session") return Response.json(true);
+    return new Response("unexpected request", { status: 500 });
+  });
+  try {
+    const readA = store.captureTabResultForExport(id, tab.results![0]);
+    const readB = store.captureTabResultForExport(id, tab.results![1]);
+    assert.ok(readA && readB);
+    assert.equal(requests.length, 0);
+    assert.deepEqual((await readB())?.rows, [[1], [2], [3]]);
+    assert.deepEqual((await readA())?.rows, [[1], [2], [3]]);
+    assert.deepEqual(requests, [
+      [second.sourceStatement, 0],
+      [second.sourceStatement, 2],
+      [tab.resultSortedSql, 0],
+      [tab.resultSortedSql, 2],
+    ]);
+    assert.equal(sessions.size, 2);
+    assert.equal(tab.result, active);
+    assert.equal(tab.resultPageOffset, 2);
+    assert.deepEqual(tab.result?.rows, [[3]]);
+    useSettingsStore().editorSettings.exportRowLimitEnabled = true;
+    useSettingsStore().editorSettings.exportRowLimit = 2;
+    await assert.rejects(store.captureTabResultForExport(id, tab.results![1])!());
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("batch XLSX refuses to replay a script, write, procedure, or missing source", () => {
+  setActivePinia(createPinia());
+  useConnectionStore().addEphemeralConnection(conn("conn-1"));
+  const store = useQueryStore();
+  const results = ["SELECT 1; SELECT 2", "DELETE FROM t RETURNING id", "CALL p()", undefined].map((sourceStatement) => ({ sourceStatement, columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, truncated: true }));
+  const id = store.showExecutedQueryResults("conn-1", "db", "SELECT 1", results);
+  const tab = store.tabs.find((item) => item.id === id)!;
+  for (const result of tab.results!) assert.equal(store.captureTabResultForExport(id, result), undefined);
+});
+
 test("query result export fetches every paginated page", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
@@ -7549,7 +7615,7 @@ test("buildQueryResultExportRequest uses exportRowLimit when enabled", async () 
   }
 });
 
-test("buildQueryResultExportRequest includes PostgreSQL batch setup for a truncated temporary-table result", async () => {
+test.each([true, false])("buildQueryResultExportRequest includes PostgreSQL temporary-table setup (truncated: %s)", async (truncated) => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
@@ -7570,7 +7636,7 @@ test("buildQueryResultExportRequest includes PostgreSQL batch setup for a trunca
     execution_time_ms: 1,
     statement_index: 2,
     sourceStatement: "SELECT * FROM t1",
-    truncated: true,
+    truncated,
     has_more: false,
   };
 
@@ -7627,6 +7693,18 @@ test("buildQueryResultExportRequest includes MySQL batch setup so user variables
 
     assert.equal(request?.sql, "SELECT * FROM NewTable nt WHERE ID = @ID");
     assert.deepEqual(request?.setupSql, ["SET @ID = '123'"]);
+
+    // A SQL page can be incomplete even when the driver did not truncate the response.
+    const start = "SET @date_start = '2026-11-01 00:00:00'";
+    const end = "set @date_end = '2026-12-01 00:00:00'";
+    const sql = "SELECT id FROM events WHERE occurred_at >= @date_start AND occurred_at < @date_end";
+    tab.resultBaseSql = `/* Report */\n${start};\n${end};\n${sql};`;
+    tab.sql = "SET @date_start = '2027-01-01';";
+    tab.result = { ...tab.result, sourceStatement: sql, statement_index: 2, truncated: false };
+    tab.resultSortedSql = `${sql} ORDER BY id DESC`;
+    const sorted = await store.buildQueryResultExportRequest(tabId, { exportId: "paged", filePath: "paged.xlsx", format: "xlsx" });
+    assert.equal(sorted?.sql, tab.resultSortedSql);
+    assert.deepEqual(sorted?.setupSql, [start, end]);
   } finally {
     globalThis.fetch = originalFetch;
     restoreStorage();

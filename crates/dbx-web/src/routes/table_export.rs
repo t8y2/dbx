@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Response, Sse};
 use axum::Json;
-use dbx_core::table_export::{self, ExportStatus, TableExportProgress, TableExportRequest};
+use dbx_core::table_export::{self, ExportStatus, TableExportInvocation, TableExportProgress};
 use futures::stream::Stream;
 use serde::Deserialize;
 
@@ -23,7 +23,7 @@ use crate::state::{WebExportFile, WebState};
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartExportRequest {
-    pub request: TableExportRequest,
+    pub request: TableExportInvocation,
 }
 
 #[derive(Deserialize)]
@@ -53,7 +53,7 @@ pub async fn start_table_export(
     State(state): State<Arc<WebState>>,
     Json(body): Json<StartExportRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let mut req = body.request;
+    let TableExportInvocation { request: mut req, xlsx_font_family } = body.request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state.app, &req.connection_id, &req.format)
         .await
         .map_err(AppError::from)?;
@@ -94,13 +94,20 @@ pub async fn start_table_export(
     // Exports interleave async fetches with synchronous row formatting and
     // buffered disk writes; run them off the async workers (see spawn_export_task).
     dbx_core::export_runtime::spawn_export_task(async move {
-        let result = table_export::export_table_data_core(&app, &req, |progress| {
-            if matches!(progress.status, ExportStatus::Cancelled) {
-                cancelled_progress.store(true, Ordering::SeqCst);
-            }
-            send_table_export_progress(&tx, &progress);
-        })
-        .await;
+        let result = table_export::export_table_data_with_cleanup(
+            &app,
+            &req,
+            |progress| {
+                if matches!(progress.status, ExportStatus::Cancelled) {
+                    cancelled_progress.store(true, Ordering::SeqCst);
+                }
+                send_table_export_progress(&tx, &progress);
+            },
+            false,
+            xlsx_font_family.as_deref(),
+        )
+        .await
+        .result;
 
         if let Err(e) = result {
             let _ = tokio::fs::remove_file(&req.file_path).await;

@@ -93,3 +93,7 @@ it("exports MaxCompute queries with the settings that precede each query", () =>
     { sql: "SELECT * FROM sales", setupSql: [first, second] },
   ]);
 });
+
+it("routes unsupported MaxCompute settings to backend validation with the following query", () => {
+  expect(planMaxComputeQueryExports(["/* setup */ SET biz_id = report", "SELECT 1"])).toEqual([{ sql: "SELECT 1", setupSql: ["/* setup */ SET biz_id = report"] }]);
+});

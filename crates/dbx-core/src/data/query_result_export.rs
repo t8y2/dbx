@@ -1213,15 +1213,35 @@ pub async fn export_query_result_with_cleanup(
     crate::table_export::ExportCompletion { result, cleanup }
 }
 
-// MaxCompute JDBC stores SET assignments on the connection that executes them.
-fn maxcompute_export_setup_sql(setup_sql: &[String]) -> impl Iterator<Item = &str> {
+// A MaxCompute SET value is a JDBC property, so an unquoted value can contain
+// pattern characters such as .*_SUCCESS$. Keep the property name and statement
+// boundary constrained before forwarding the setting to the export connection.
+fn maxcompute_export_setup_sql(setup_sql: &[String]) -> Result<Vec<&str>, String> {
+    static SET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:\s+|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*/])*\*+/)*(set)(?:\s|$)")
+            .expect("valid MaxCompute SET prefix")
+    });
     static ASSIGNMENT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?ix)^(?:\s+|--[^\r\n]*[\r\n]|/\*(?:[^*]|\*+[^*/])*\*+/)*(set\s+odps(?:\.[a-z0-9_]+)+\s*=\s*(?:[a-z0-9_.+-]+|'(?:[^'\\]|'')*')\s*;?)$",
+            r"(?i)^set\s+odps(?:\.[a-z0-9_]+)+\s*=\s*(?:[a-z0-9_./*+?$^(){}\[\]|:-]+|'(?:[^'\\;\r\n]|'')*')$",
         )
-        .expect("valid MaxCompute SET pattern")
+        .expect("valid MaxCompute SET assignment")
     });
-    setup_sql.iter().filter_map(|sql| ASSIGNMENT.captures(sql.trim())?.get(1).map(|assignment| assignment.as_str()))
+    let mut assignments = Vec::new();
+    for sql in setup_sql {
+        let Some(keyword) = SET.captures(sql).and_then(|captures| captures.get(1)) else { continue };
+        let statement = sql[keyword.start()..].trim_end();
+        let assignment = statement.strip_suffix(';').unwrap_or(statement).trim_end();
+        if assignment.contains(';')
+            || assignment.chars().any(|ch| ch.is_control() && ch != '\t' && ch != '\n' && ch != '\r')
+            || crate::sql::split_sql_statements_for_database(statement, DatabaseType::Jdbc).len() != 1
+            || !ASSIGNMENT.is_match(assignment)
+        {
+            return Err("Unsupported MaxCompute export setup. Use one SET odps.* assignment per statement.".into());
+        }
+        assignments.push(assignment);
+    }
+    Ok(assignments)
 }
 
 async fn replay_maxcompute_export_setup(
@@ -1240,7 +1260,7 @@ async fn replay_maxcompute_export_setup(
                 .is_some_and(|url| url.trim().get(..10).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:odps:")))
     });
     if is_maxcompute {
-        for sql in maxcompute_export_setup_sql(&request.setup_sql) {
+        for sql in maxcompute_export_setup_sql(&request.setup_sql)? {
             execute_sql_statement_with_options(
                 state,
                 &request.connection_id,
@@ -2749,15 +2769,32 @@ mod tests {
         let setup = [
             "-- Enable full scans for the export\nSET odps.sql.allow.fullscan = true;",
             "SELECT 1",
-            "SET odps.sql.allow.fullscan = false; DELETE FROM orders",
             "set odps.sql.timezone = 'Asia/Shanghai'",
-            "SET unrelated = 1",
+            "/* Skip the success marker */ SET odps.sql.unstructured.file.pattern.black.list=.*_SUCCESS$;",
         ]
         .map(str::to_owned);
         assert_eq!(
-            maxcompute_export_setup_sql(&setup).collect::<Vec<_>>(),
-            ["SET odps.sql.allow.fullscan = true;", "set odps.sql.timezone = 'Asia/Shanghai'"]
+            maxcompute_export_setup_sql(&setup).unwrap(),
+            [
+                "SET odps.sql.allow.fullscan = true",
+                "set odps.sql.timezone = 'Asia/Shanghai'",
+                "SET odps.sql.unstructured.file.pattern.black.list=.*_SUCCESS$",
+            ]
         );
+    }
+
+    #[test]
+    fn maxcompute_export_rejects_unsupported_or_multiple_setup_statements() {
+        for statement in [
+            "SET unrelated = 1",
+            "SET odps.sql.allow.fullscan",
+            "SET odps.sql.allow.fullscan =",
+            "SET odps.sql.allow.fullscan = false; SELECT 1",
+            "SET odps.sql.timezone = 'Asia;Shanghai'",
+            "SET odps.sql.timezone = 'Asia/Shanghai'\nSELECT 1",
+        ] {
+            assert!(maxcompute_export_setup_sql(&[statement.to_string()]).is_err(), "{statement}");
+        }
     }
 
     #[test]

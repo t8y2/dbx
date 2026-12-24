@@ -61,7 +61,7 @@ export function planMaxComputeQueryExports(statements: readonly string[]): { sql
   const settings: string[] = [];
   const exports: { sql: string; setupSql: string[] }[] = [];
   for (const sql of statements) {
-    if (/^(?:\s+|--[^\r\n]*[\r\n]|\/\*(?:[^*]|\*+[^*/])*\*+\/)*set\s+odps\./i.test(sql)) settings.push(sql);
+    if (/^(?:\s+|--[^\r\n]*[\r\n]|\/\*(?:[^*]|\*+[^*/])*\*+\/)*set(?=\s|$)/i.test(sql)) settings.push(sql);
     else exports.push({ sql, setupSql: [...settings] });
   }
   return exports;

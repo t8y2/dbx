@@ -1,3 +1,4 @@
+import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -759,6 +760,7 @@ export default {
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "Base",
@@ -1707,7 +1709,7 @@ export default {
     createSqliteFile: "Create SQLite database",
     memoryDatabasePathHint: "Use :memory: to create an in-memory SQLite or DuckDB database.",
     duckdbEngine: "Engine version",
-    duckdbEnginePreviewHint: "Databases created by DuckDB 2.0.1 use the 2.0 storage format, which 1.x cannot open, and some SQL syntax and defaults differ from 1.5.5. Existing database files stay readable.",
+    duckdbEnginePreviewHint: "Databases created by DuckDB 2.0.1 use the 2.0 storage format, which 1.x cannot open, and some SQL syntax and defaults differ from {defaultVersion}. Existing database files stay readable.",
     sqliteCipherKey: "SQLite Encryption Key",
     sqliteCipherKeyPlaceholder: "Leave empty for unencrypted SQLite",
     sqliteExtensions: "SQLite Extensions",
@@ -6112,9 +6114,12 @@ export default {
     duplicateStructureSuccess: 'Table cloned as "{name}"',
     duplicateStructureCommentsUnavailable: "Table structure was cloned, but some source comments could not be read and may not have been copied.",
     tableOperationFailed: "Operation failed: {message}",
-    tableOperationTimedOut: 'The operation on "{name}" is taking longer than expected and has not been cancelled — it may still be running on the database. Check the result later, or click Cancel to stop it. ({message})',
+    tableOperationTimedOut: "Timed out waiting for “{name}”. The operation may still be running in the database. Check the result before retrying. ({message})",
     tableOperationCancelled: 'Operation on "{name}" cancelled',
     tableOperationCancelUnconfirmed: 'The cancel request for "{name}" was not confirmed by the database — the operation may have already finished or may still be running. Check the result to be sure. ({message})',
+    tableOperationOutcomeUnknown: "The operation on “{name}” may still be running in the database. Check the result before retrying.",
+    tableOperationTimeoutReconcileLabel: "I have checked the database state of “{name}”",
+    tableOperationTimeoutReconcileHint: "A previous unconfirmed operation on “{name}” may still be running on the server. Confirm before continuing.",
     tableOperationCancelPending: 'The cancel request for "{name}" has not been confirmed yet — it may still be running on the database. You can try Cancel again, or check back shortly.',
     dangerOperationAlreadyRunning: "Another dangerous operation is still running. Wait for it to finish or cancel it before starting a new one.",
     objectDropRefreshFailed: "Objects were deleted, but refreshing the sidebar failed: {message}",
@@ -13029,6 +13034,7 @@ export default {
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Operating System",
     supportInfoArchitecture: "Architecture",
+    supportInfoDesktopEnvironment: "Desktop Environment",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Database Types",
     supportInfoLocalDriverVersions: "Local Driver Versions",
@@ -13340,6 +13346,7 @@ export default {
     backgroundLoginScope: "Runs while you are signed in. The computer must remain awake.",
     serverRuntime: "The server runs backups even when the browser is closed.",
     workerLastSeen: "Last worker heartbeat: {time}",
+    desktopFallback: "DBX Desktop is running this backup. Keep DBX open until it finishes. Quitting cancels the backup.",
     workerStarting: "Waiting for backup worker",
     serverDestination: "Server backup root: {path}",
     timeZone: "Time zone (IANA)",
@@ -15340,7 +15347,11 @@ export default {
   migration: {
     resetReadyAfterFailure: "The latest check confirms that the data and key are ready, so you can enter DBX. A complete reset success result was not received. Keep the backup and check the affected credentials.",
     recoveryTitle: "Saved credentials cannot be read",
-    recoveryIntro: "Data migration is complete, but the original encryption key is unavailable. Connection settings remain; saved passwords and other credentials cannot currently be read.",
+    recoveryIntro: "Saved credentials cannot be read. Connection settings are intact. No migration is needed.",
+    openTemporary: "Open temporary workspace",
+    temporaryHint: "Connect manually or open SQL files in a separate window. The temporary profile is removed on exit. Save files you want to keep outside it.",
+    temporaryNotice: "Temporary workspace · Local data is cleared on exit",
+    temporaryFailed: "Could not start or clean up the temporary workspace. Check the system temporary directory.",
     encryptedRecordCountLabel: "Affected encrypted records:",
     encryptedRecordHint: "One encrypted record may contain multiple credentials; this is not a password count.",
     recoveryAccount: "Changed system accounts or devices? Try opening DBX with the original account on the original device.",

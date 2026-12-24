@@ -1,3 +1,4 @@
+import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskZhCN as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteZhCN as tableColumnPaste } from "./tableColumnPaste";
@@ -704,6 +705,7 @@ export default withEnglishFallback({
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "基础类型",
@@ -1641,7 +1643,7 @@ export default withEnglishFallback({
     createSqliteFile: "新建 SQLite 数据库",
     memoryDatabasePathHint: "输入 :memory: 可创建 SQLite 或 DuckDB 内存数据库。",
     duckdbEngine: "引擎版本",
-    duckdbEnginePreviewHint: "DuckDB 2.0.1 新建的数据库文件使用 2.0 存储格式，1.x 无法打开；部分 SQL 语法和默认行为也与 1.5.5 不同。已有数据库文件仍可正常读取。",
+    duckdbEnginePreviewHint: "DuckDB 2.0.1 新建的数据库文件使用 2.0 存储格式，1.x 无法打开；部分 SQL 语法和默认行为也与 {defaultVersion} 不同。已有数据库文件仍可正常读取。",
     sqliteCipherKey: "SQLite 加密密码",
     sqliteCipherKeyPlaceholder: "未加密 SQLite 留空",
     sqliteExtensions: "SQLite 扩展库",
@@ -6031,9 +6033,12 @@ export default withEnglishFallback({
     duplicateStructureSuccess: "已克隆为新表「{name}」",
     duplicateStructureCommentsUnavailable: "表结构已克隆，但部分源表注释无法读取，可能未被复制。",
     tableOperationFailed: "操作失败：{message}",
-    tableOperationTimedOut: "「{name}」的操作耗时较长，尚未被取消，可能仍在数据库端继续执行。请稍后自行确认执行结果，或点击「取消」手动终止。（{message}）",
+    tableOperationTimedOut: "等待「{name}」的操作结果超时。操作可能仍在数据库中执行，请核实结果后再重试。（{message}）",
     tableOperationCancelled: "「{name}」的操作已取消",
     tableOperationCancelUnconfirmed: "「{name}」的取消请求未被数据库确认，该操作可能已经完成，也可能仍在继续执行，请自行核实实际结果。（{message}）",
+    tableOperationOutcomeUnknown: "「{name}」的操作可能仍在数据库中执行。请核实结果后再重试。",
+    tableOperationTimeoutReconcileLabel: "我已核实「{name}」在数据库中的实际状态",
+    tableOperationTimeoutReconcileHint: "此前对「{name}」的操作结果未确认，仍可能在服务端执行，确认无冲突后再继续。",
     tableOperationCancelPending: "「{name}」的取消请求尚未得到确认，该操作可能仍在数据库中执行。可以再次点击取消，或稍后再查看结果。",
     dangerOperationAlreadyRunning: "还有一个危险操作正在执行，请等待其完成或取消后再开始新的操作。",
     objectDropRefreshFailed: "对象已删除，但侧边栏刷新失败：{message}",
@@ -12987,6 +12992,7 @@ export default withEnglishFallback({
     supportInfoRuntimeWeb: "Web 端",
     supportInfoOperatingSystem: "操作系统",
     supportInfoArchitecture: "系统架构",
+    supportInfoDesktopEnvironment: "桌面环境",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "数据库类型",
     supportInfoLocalDriverVersions: "本地驱动版本",
@@ -13292,6 +13298,7 @@ export default withEnglishFallback({
     backgroundLoginScope: "后台服务在登录期间运行，计算机须保持唤醒。",
     serverRuntime: "备份由服务器执行，关闭浏览器不影响运行。",
     workerLastSeen: "后台最近响应：{time}",
+    desktopFallback: "桌面端正在接手备份。请保持 DBX 打开，退出会取消本次备份。",
     workerStarting: "等待备份后台启动",
     serverDestination: "服务器备份根目录：{path}",
     timeZone: "时区（IANA）",
@@ -15291,7 +15298,11 @@ export default withEnglishFallback({
   migration: {
     resetReadyAfterFailure: "重新检查后，当前数据与密钥已满足启动条件，可以进入 DBX。但未收到完整的重置成功结果，请保留备份并检查受影响的凭据。",
     recoveryTitle: "无法读取已保存的凭据",
-    recoveryIntro: "数据迁移已完成，但当前无法获取原加密密钥。连接配置仍在，已保存的密码等凭据暂时无法读取。",
+    recoveryIntro: "当前无法读取已保存的凭据。连接配置仍在，无需重新迁移。",
+    openTemporary: "打开临时工作区",
+    temporaryHint: "在独立窗口手动连接或打开 SQL 文件。退出临时工作区后将清理其中的数据，请将需要保留的文件另存到其他目录。",
+    temporaryNotice: "临时工作区 · 退出后清理本地数据",
+    temporaryFailed: "临时工作区启动或清理失败，请检查系统临时目录。",
     encryptedRecordCountLabel: "受影响的加密记录：",
     encryptedRecordHint: "一条加密记录可能包含多个凭据，记录数量不等于密码数量。",
     recoveryAccount: "更换过系统账户或设备？请回到原账户、原设备尝试打开 DBX。",

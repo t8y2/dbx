@@ -2317,6 +2317,7 @@ export interface SqlUnknownQualifier {
 export interface SqlReferenceScope {
   id: number;
   parent_id?: number | null;
+  direct_table_sources_only?: boolean;
 }
 
 export interface SqlReferenceAnalysis {
@@ -3207,6 +3208,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   pendingDataChangeCount?: number;
   /** Ephemeral editor draft that has not yet been applied to the data grid. */
   hasPendingDataEditorDraft?: boolean;
+  /** Ephemeral nested editor draft (e.g. Oracle trigger Full Source dialog) inside a structure tab. */
+  hasPendingNestedDraft?: boolean;
   /** 冷缓存打开表数据时元数据仍在途：行标识未知，编辑/保存必须等待其落地 */
   tableMetaPending?: boolean;
   /** 取消请求单调计数：isCancelling 是瞬态的（取消失败/查询先完成会被清），
@@ -3297,6 +3300,8 @@ export interface SavedSqlFile {
   createdAt: string;
   updatedAt: string;
 }
+
+export type SavedSqlTargetUpdate = Pick<SavedSqlFile, "id" | "connectionId" | "database" | "catalog" | "schema" | "folderId" | "orderIndex" | "updatedAt">;
 
 export interface SavedSqlLibrary {
   folders: SavedSqlFolder[];

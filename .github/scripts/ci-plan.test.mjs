@@ -602,3 +602,26 @@ test("coverage audit rejects lost features, omitted packages, and overlapping gr
   assert.throws(() => assertCoverage(overlap), /wrong packages/);
   assert.deepEqual(parseCoverage("dbx-core v0.1.0 (/fixture)|default,openapi\n"), { "dbx-core": ["default", "openapi"] });
 });
+
+test("GitHub-native gate rejects missing or invalid Windows routing and skipped selected jobs", () => {
+  const needs = results(["docs/README.md"]);
+  const windowsJobs = ["windows-standard-check", "windows-win7-bundle", "duckdb-windows-driver"];
+  for (const job of windowsJobs) {
+    needs[job] = { result: "skipped" };
+    needs.changes.outputs[routedJobs[job]] = "false";
+  }
+  assert.deepEqual(gateFailures(needs, "github-native"), []);
+  for (const job of windowsJobs) {
+    const output = routedJobs[job];
+    delete needs.changes.outputs[output];
+    assert.ok(gateFailures(needs, "github-native").length);
+    for (const value of ["", "invalid", "true"]) {
+      needs.changes.outputs[output] = value;
+      assert.ok(gateFailures(needs, "github-native").length);
+    }
+    needs[job].result = "success";
+    assert.deepEqual(gateFailures(needs, "github-native"), []);
+    needs[job].result = "skipped";
+    needs.changes.outputs[output] = "false";
+  }
+});

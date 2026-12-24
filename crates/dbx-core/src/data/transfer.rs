@@ -37,6 +37,7 @@ mod mysql_local_copy;
 mod mysql_remote_read;
 mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
+pub(crate) mod opengauss;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
 mod overwrite_clear;
@@ -65,11 +66,12 @@ use crate::sql_dialect::type_rewrite::{
 };
 use crate::sql_dialect::{
     build_iris_table_select_sql, normalize_len_params, qualified_transfer_table, quote_transfer_identifier,
-    sqlserver_select_top_clause, transfer_column_identifier,
+    row_limit_clause, sqlserver_select_top_clause, transfer_column_identifier,
 };
 
 static CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashSet::new()));
+static CANCEL_NOTIFY: std::sync::LazyLock<tokio::sync::Notify> = std::sync::LazyLock::new(tokio::sync::Notify::new);
 pub const MAX_TRANSFER_OPERATION_TIMEOUT_SECS: u64 = 3600;
 
 tokio::task_local! {
@@ -727,12 +729,131 @@ pub fn quote_identifier(name: &str, db_type: &DatabaseType) -> String {
     quote_transfer_identifier(name, db_type)
 }
 
+pub(crate) fn is_opengauss_quote_config(db_type: &DatabaseType, driver_profile: Option<&str>) -> bool {
+    *db_type == DatabaseType::OpenGauss
+        || (*db_type == DatabaseType::Postgres
+            && driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case("opengauss")))
+}
+
+pub(super) async fn is_opengauss_quote_target(state: &AppState, connection_id: &str, db_type: &DatabaseType) -> bool {
+    if *db_type == DatabaseType::OpenGauss {
+        return true;
+    }
+    if *db_type != DatabaseType::Postgres {
+        return false;
+    }
+    state
+        .configs
+        .read()
+        .await
+        .get(connection_id)
+        .is_some_and(|config| is_opengauss_quote_config(db_type, config.driver_profile.as_deref()))
+}
+
+/// The selected database can differ from the one used when the connection was
+/// opened. Probe its actual pool, never the connection-wide UI quote cache.
+/// Successful lookups are cached per live pool publication identity so later
+/// transfer steps reuse one probe, while unresolved/null/unsupported modes and
+/// probe failures abort before any destructive write.
+pub(crate) async fn opengauss_pool_identifier_quote(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+) -> Result<Option<String>, String> {
+    opengauss_pool_identifier_quote_for_transfer(state, connection_id, pool_key, db_type, None).await
+}
+
+pub(crate) async fn opengauss_pool_identifier_quote_for_transfer(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+    transfer_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !is_opengauss_quote_target(state, connection_id, db_type).await {
+        return Ok(None);
+    }
+    const MAX_IDENTITY_RETRIES: usize = 3;
+    for _ in 0..MAX_IDENTITY_RETRIES {
+        if let Some(cached) = state.cached_opengauss_pool_quote(pool_key).await {
+            return Ok(Some(cached));
+        }
+        let Some((pool, pool_identity)) = state.postgres_pool_with_identity(pool_key).await else {
+            return Ok(None);
+        };
+        if let Some(id) = transfer_id {
+            if is_cancelled(id).await {
+                return Err("Cancelled".to_string());
+            }
+        }
+        let (_, _, _, query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+        let probe_timeout = match query_timeout_secs {
+            Some(secs) => query_timeout_duration(Some(secs)),
+            None => current_transfer_operation_timeout_secs()
+                .map(|secs| query_timeout_duration(Some(secs)))
+                .unwrap_or(Some(std::time::Duration::from_secs(15))),
+        };
+        let cancel_context = state.get_postgres_cancel_context(pool_key).await;
+        let probe = db::postgres::opengauss_compatibility_mode_with_timeout_and_cancel_context(
+            &pool,
+            probe_timeout,
+            cancel_context,
+        );
+        let mode_result = if let Some(id) = transfer_id {
+            tokio::select! {
+                biased;
+                _ = wait_for_transfer_cancellation(id) => return Err("Cancelled".to_string()),
+                result = probe => result,
+            }
+        } else {
+            probe.await
+        };
+        let mode = mode_result
+            .map_err(|error| format!("Failed to detect openGauss compatibility mode: {error}"))?
+            .ok_or_else(|| {
+                "Failed to detect openGauss compatibility mode: server returned an empty compatibility mode".to_string()
+            })?;
+        let quote = db::postgres::gaussdb_identifier_quote_for_compatibility_mode(&mode).ok_or_else(|| {
+            format!("Failed to detect openGauss compatibility mode: unsupported compatibility mode '{mode}'")
+        })?;
+        let quote = quote.to_string();
+        if state.cache_opengauss_pool_quote(pool_key, &pool_identity, quote.clone()).await {
+            return Ok(Some(quote));
+        }
+        if state.postgres_pool_with_identity(pool_key).await.is_none() {
+            return Err(
+                "Failed to detect openGauss compatibility mode: connection pool closed during compatibility probe"
+                    .to_string(),
+            );
+        }
+    }
+    Err("Failed to detect openGauss compatibility mode: connection pool changed repeatedly during compatibility probe"
+        .to_string())
+}
+
 fn quote_identifier_with_identifier_quote(
     name: &str,
     db_type: &DatabaseType,
     identifier_quote: Option<&str>,
 ) -> String {
+    // Transfer names are raw catalog values, even when the name itself starts
+    // and ends with a delimiter. Keep the transfer default of quoting them.
+    if let (DatabaseType::OpenGauss | DatabaseType::Postgres, Some(quote @ ("`" | "\""))) = (db_type, identifier_quote)
+    {
+        return format!("{quote}{}{quote}", name.replace(quote, &quote.repeat(2)));
+    }
     crate::sql_dialect::quote_table_data_identifier(Some(*db_type), name, identifier_quote)
+}
+
+fn transfer_write_column(name: &str, db_type: &DatabaseType, quote_names: bool, quote: Option<&str>) -> String {
+    if !uses_explicit_identifier_quote(db_type, quote) {
+        return transfer_column_identifier(name, db_type, quote_names);
+    }
+    if !quote_names && transfer_column_identifier(name, db_type, false) == name {
+        return name.to_owned();
+    }
+    quote_identifier_with_identifier_quote(name, db_type, quote)
 }
 
 /// Resolve an optional catalog for external-catalog routing in the transfer
@@ -816,6 +937,10 @@ fn qualified_table_with_identifier_quote(
     catalog: Option<&str>,
     identifier_quote: Option<&str>,
 ) -> String {
+    if matches!(db_type, DatabaseType::OpenGauss | DatabaseType::Postgres) && identifier_quote.is_some() {
+        let quote = |name| quote_identifier_with_identifier_quote(name, db_type, identifier_quote);
+        return if schema.is_empty() { quote(table) } else { format!("{}.{}", quote(schema), quote(table)) };
+    }
     if crate::sql_dialect::uses_connection_identifier_quote(Some(*db_type), identifier_quote) {
         crate::sql_dialect::table_data_qualified_table_name(
             Some(*db_type),
@@ -2133,6 +2258,7 @@ async fn ensure_postgres_transfer_schema_exists(
     target_pool_key: &str,
     target_schema: &str,
     target_db_type: &DatabaseType,
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
     if target_schema.trim().is_empty() {
         return Ok(());
@@ -2145,7 +2271,8 @@ async fn ensure_postgres_transfer_schema_exists(
         return Ok(());
     }
 
-    let create_schema_sql = format!("CREATE SCHEMA {}", quote_identifier(target_schema, target_db_type));
+    let create_schema_sql =
+        format!("CREATE SCHEMA {}", quote_identifier_with_explicit_quote(target_schema, target_db_type, target_quote));
     execute_on_pool(state, target_pool_key, &create_schema_sql)
         .await
         .map_err(|e| format!("Failed to create PostgreSQL target schema: {e}"))?;
@@ -3110,63 +3237,1197 @@ async fn execute_transfer_write_statement(
     }
 }
 
+#[cfg(test)]
 fn rewrite_postgres_search_path(input: &str, source_schema: &str, target_schema: &str) -> String {
-    let quoted_source = quote_identifier(source_schema, &DatabaseType::Postgres);
-    let quoted_target = quote_identifier(target_schema, &DatabaseType::Postgres);
-    let set_re = Regex::new(r#"(?i)(^|[\r\n;]\s*)(SET\s+search_path\s*(?:=|\bTO\b)\s*)([^;\r\n]+)(;?)"#)
-        .expect("valid search_path regex");
+    rewrite_postgres_schema_qualified_references(input, source_schema, target_schema)
+}
 
-    set_re
-        .replace_all(input, |captures: &regex::Captures| {
-            let prefix = &captures[1];
-            let set_clause = &captures[2];
-            let args = &captures[3];
-            let semicolon = &captures[4];
+fn skip_ws_and_sql_comments(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() {
+        if bytes[index].is_ascii_whitespace() {
+            index += 1;
+        } else if bytes[index] == b'-' && bytes.get(index + 1) == Some(&b'-') {
+            index = scan_line_comment(bytes, index);
+        } else if bytes[index] == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            index = scan_block_comment(bytes, index);
+        } else {
+            break;
+        }
+    }
+    index
+}
 
-            let mut replaced_any = false;
-            let parts: Vec<String> = args
-                .split(',')
-                .map(|part| {
-                    let trimmed = part.trim();
-                    if trimmed == source_schema
-                        || trimmed == quoted_source
-                        || trimmed.eq_ignore_ascii_case(source_schema)
-                        || trimmed.trim_matches('"') == source_schema
-                    {
-                        replaced_any = true;
-                        quoted_target.clone()
-                    } else {
-                        trimmed.to_string()
-                    }
-                })
-                .collect();
-
-            if replaced_any {
-                format!("{prefix}{set_clause}{}{semicolon}", parts.join(", "))
-            } else {
-                captures[0].to_string()
+fn skip_ws_and_block_comments_backward(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+            index -= 1;
+        }
+        if index >= 2 && bytes[index - 2] == b'*' && bytes[index - 1] == b'/' {
+            let mut depth = 1usize;
+            let mut cursor = index - 2;
+            while cursor >= 2 && depth > 0 {
+                if bytes[cursor - 2] == b'*' && bytes[cursor - 1] == b'/' {
+                    depth += 1;
+                    cursor -= 2;
+                } else if bytes[cursor - 2] == b'/' && bytes[cursor - 1] == b'*' {
+                    depth -= 1;
+                    cursor -= 2;
+                } else {
+                    cursor -= 1;
+                }
             }
-        })
-        .into_owned()
+            if depth == 0 {
+                index = cursor;
+                continue;
+            }
+        }
+        break;
+    }
+    index
+}
+
+fn preceded_by_keyword_word(bytes: &[u8], end: usize, keyword: &[u8]) -> Option<usize> {
+    let index = skip_ws_and_block_comments_backward(bytes, end);
+    let start = index.checked_sub(keyword.len())?;
+    if bytes[start..index].eq_ignore_ascii_case(keyword) && prefix_is_standalone(bytes, start) {
+        Some(start)
+    } else {
+        None
+    }
+}
+
+fn preceded_by_execute_keyword(bytes: &[u8], end: usize) -> bool {
+    if let Some(exec_start) = preceded_by_keyword_word(bytes, end, b"EXECUTE") {
+        return !preceded_by_dot(bytes, exec_start);
+    }
+    if let Some(imm_start) = preceded_by_keyword_word(bytes, end, b"IMMEDIATE") {
+        if let Some(exec_start) = preceded_by_keyword_word(bytes, imm_start, b"EXECUTE") {
+            return !preceded_by_dot(bytes, exec_start);
+        }
+    }
+    false
+}
+
+/// Returns true when a SQL string or dollar-quoted literal at `start` is the
+/// dynamic command argument to `EXECUTE [IMMEDIATE] <cmd>`, grouped
+/// `EXECUTE [IMMEDIATE] (<cmd>)`, or
+/// `EXECUTE [IMMEDIATE] [pg_catalog.]format(<cmd>, ...)`.
+fn preceded_by_execute_command(bytes: &[u8], start: usize) -> bool {
+    if preceded_by_execute_keyword(bytes, start) {
+        return true;
+    }
+    let mut index = skip_ws_and_block_comments_backward(bytes, start);
+    while index > 0 && bytes[index - 1] == b'(' {
+        let before_paren = index - 1;
+        if preceded_by_execute_keyword(bytes, before_paren) {
+            return true;
+        }
+        if let Some(format_start) = preceded_by_keyword_word(bytes, before_paren, b"FORMAT") {
+            if !preceded_by_dot(bytes, format_start) {
+                return preceded_by_execute_keyword(bytes, format_start);
+            }
+            let dot_pos = skip_ws_and_block_comments_backward(bytes, format_start);
+            if dot_pos > 0 && bytes[dot_pos - 1] == b'.' {
+                if let Some(pg_cat_start) = preceded_by_keyword_word(bytes, dot_pos - 1, b"PG_CATALOG") {
+                    return !preceded_by_dot(bytes, pg_cat_start) && preceded_by_execute_keyword(bytes, pg_cat_start);
+                }
+            }
+            return false;
+        }
+        index = skip_ws_and_block_comments_backward(bytes, before_paren);
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_rewrite_search_path_clause(
+    input: &str,
+    start: usize,
+    effective_source: &str,
+    effective_target: &str,
+    quoted_source: &str,
+    backtick_source: Option<&str>,
+    quoted_target: &str,
+    source_quote: Option<&str>,
+    rewrite_schema: bool,
+    convert_backticks_to_double: bool,
+    convert_double_to_backticks: bool,
+    in_dml_update: bool,
+) -> Option<(String, usize)> {
+    let bytes = input.as_bytes();
+    if start + 3 > bytes.len()
+        || !bytes[start..start + 3].eq_ignore_ascii_case(b"SET")
+        || !prefix_is_standalone(bytes, start)
+        || preceded_by_dot(bytes, start)
+        || bytes.get(start + 3).is_some_and(|byte| is_sql_identifier_byte(*byte))
+    {
+        return None;
+    }
+    let mut pos = skip_ws_and_sql_comments(bytes, start + 3);
+    if pos == start + 3 {
+        return None;
+    }
+    let mut has_scope = false;
+    for scope in [b"LOCAL".as_slice(), b"SESSION".as_slice()] {
+        if pos + scope.len() <= bytes.len()
+            && bytes[pos..pos + scope.len()].eq_ignore_ascii_case(scope)
+            && !bytes.get(pos + scope.len()).is_some_and(|byte| is_sql_identifier_byte(*byte))
+        {
+            let next_pos = skip_ws_and_sql_comments(bytes, pos + scope.len());
+            if next_pos > pos + scope.len() {
+                has_scope = true;
+                pos = next_pos;
+                break;
+            }
+        }
+    }
+    if pos + 11 > bytes.len()
+        || !bytes[pos..pos + 11].eq_ignore_ascii_case(b"SEARCH_PATH")
+        || bytes.get(pos + 11).is_some_and(|byte| is_sql_identifier_byte(*byte))
+    {
+        return None;
+    }
+    pos = skip_ws_and_sql_comments(bytes, pos + 11);
+    let is_to_keyword = if bytes.get(pos) == Some(&b'=') {
+        pos += 1;
+        false
+    } else if pos + 2 <= bytes.len()
+        && bytes[pos..pos + 2].eq_ignore_ascii_case(b"TO")
+        && !bytes.get(pos + 2).is_some_and(|byte| is_sql_identifier_byte(*byte))
+    {
+        let next_pos = skip_ws_and_sql_comments(bytes, pos + 2);
+        if next_pos == pos + 2 {
+            return None;
+        }
+        pos = next_pos;
+        true
+    } else {
+        return None;
+    };
+    if !is_to_keyword && !has_scope && in_dml_update {
+        return None;
+    }
+    pos = skip_ws_and_sql_comments(bytes, pos);
+    let mut rendered = String::new();
+    let mut last_copied = start;
+    let mut changed = false;
+    let mut cursor = pos;
+    loop {
+        if cursor >= bytes.len() {
+            return None;
+        }
+        let item_start = cursor;
+        let (rendered_item, item_end) = match bytes[cursor] {
+            b'\'' => {
+                let end = scan_single_quoted(bytes, cursor, false);
+                if end <= cursor + 1 || bytes[end - 1] != b'\'' {
+                    return None;
+                }
+                let raw = &input[cursor..end];
+                let unescaped = input[cursor + 1..end - 1].replace("''", "'");
+                if rewrite_schema && unescaped == effective_source {
+                    changed = true;
+                    (quote_string_literal(effective_target), end)
+                } else {
+                    (raw.to_string(), end)
+                }
+            }
+            b'"' => {
+                let end = scan_quoted_identifier(bytes, cursor);
+                let after = skip_ws_and_sql_comments(bytes, end);
+                if bytes.get(after) == Some(&b'.') {
+                    return None;
+                }
+                let raw = &input[cursor..end];
+                if rewrite_schema && (raw == quoted_source || unquote_postgres_identifier(raw) == effective_source) {
+                    changed = true;
+                    (quoted_target.to_string(), end)
+                } else if convert_double_to_backticks {
+                    let converted = opengauss::quote_postgres_ddl(raw, Some("`")).into_owned();
+                    if converted != raw {
+                        changed = true;
+                    }
+                    (converted, end)
+                } else {
+                    (raw.to_string(), end)
+                }
+            }
+            b'`' => {
+                let end = scan_quoted_identifier(bytes, cursor);
+                let after = skip_ws_and_sql_comments(bytes, end);
+                if bytes.get(after) == Some(&b'.') {
+                    return None;
+                }
+                let raw = &input[cursor..end];
+                if rewrite_schema
+                    && (backtick_source == Some(raw)
+                        || (source_quote == Some("`") && unquote_postgres_identifier(raw) == effective_source))
+                {
+                    changed = true;
+                    (quoted_target.to_string(), end)
+                } else if convert_backticks_to_double {
+                    let converted = opengauss::normalize_opengauss_ddl(raw).into_owned();
+                    if converted != raw {
+                        changed = true;
+                    }
+                    (converted, end)
+                } else {
+                    (raw.to_string(), end)
+                }
+            }
+            byte if is_sql_identifier_byte(byte) => {
+                let mut end = cursor;
+                while end < bytes.len() && is_sql_identifier_byte(bytes[end]) {
+                    end += 1;
+                }
+                let after = skip_ws_and_sql_comments(bytes, end);
+                if matches!(bytes.get(after), Some(b'.' | b'(')) {
+                    return None;
+                }
+                let raw = &input[item_start..end];
+                if rewrite_schema && postgres_unquoted_name_matches(raw, effective_source) {
+                    changed = true;
+                    (quoted_target.to_string(), end)
+                } else {
+                    (raw.to_string(), end)
+                }
+            }
+            _ => return None,
+        };
+        rendered.push_str(&input[last_copied..item_start]);
+        rendered.push_str(&rendered_item);
+        last_copied = item_end;
+        cursor = item_end;
+
+        let next = skip_ws_and_sql_comments(bytes, cursor);
+        if bytes.get(next) == Some(&b',') {
+            cursor = skip_ws_and_sql_comments(bytes, next + 1);
+        } else {
+            break;
+        }
+    }
+
+    if changed {
+        Some((rendered, cursor))
+    } else {
+        None
+    }
+}
+
+fn preceded_by_dot(bytes: &[u8], start: usize) -> bool {
+    let mut index = start;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    index > 0 && bytes[index - 1] == b'.'
+}
+
+fn is_followed_by_regclass_cast(bytes: &[u8], mut index: usize) -> bool {
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if bytes.get(index..index + 2) != Some(b"::") {
+        return false;
+    }
+    index += 2;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    let rest = &bytes[index..];
+    let after_prefix =
+        if rest.len() >= 11 && rest[..11].eq_ignore_ascii_case(b"pg_catalog.") { &rest[11..] } else { rest };
+    after_prefix.len() >= 8
+        && after_prefix[..8].eq_ignore_ascii_case(b"regclass")
+        && !after_prefix.get(8).is_some_and(|byte| is_sql_identifier_byte(*byte))
+}
+
+fn is_preceded_by_regclass_function_call(bytes: &[u8], quote_pos: usize) -> bool {
+    let mut index = quote_pos;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    if index == 0 || bytes[index - 1] != b'(' {
+        return false;
+    }
+    index -= 1;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    let name_end = index;
+    while index > 0 && is_sql_identifier_byte(bytes[index - 1]) {
+        index -= 1;
+    }
+    let name = &bytes[index..name_end];
+    let is_seq_fn = name.eq_ignore_ascii_case(b"nextval")
+        || name.eq_ignore_ascii_case(b"currval")
+        || name.eq_ignore_ascii_case(b"setval")
+        || name.eq_ignore_ascii_case(b"pg_get_serial_sequence");
+    if !is_seq_fn {
+        return false;
+    }
+    if !preceded_by_dot(bytes, index) {
+        return true;
+    }
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    if index == 0 || bytes[index - 1] != b'.' {
+        return false;
+    }
+    index -= 1;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    let qualifier_end = index;
+    while index > 0 && is_sql_identifier_byte(bytes[index - 1]) {
+        index -= 1;
+    }
+    bytes[index..qualifier_end].eq_ignore_ascii_case(b"pg_catalog") && !preceded_by_dot(bytes, index)
+}
+
+fn preceded_by_as_keyword(bytes: &[u8], start: usize) -> bool {
+    let mut index = start;
+    while index > 0 && bytes[index - 1].is_ascii_whitespace() {
+        index -= 1;
+    }
+    index >= 2 && bytes[index - 2..index].eq_ignore_ascii_case(b"AS") && prefix_is_standalone(bytes, index - 2)
+}
+
+fn routine_body_is_sql_language(sql: &str) -> bool {
+    // Extract LANGUAGE <name> from outer executable SQL (ignoring strings/comments/dollar quotes).
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut seen_language: Option<String> = None;
+    while i < bytes.len() {
+        if let Some(end) = pg_non_code_span_end(sql, i) {
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            i = scan_quoted_identifier(bytes, i);
+            continue;
+        }
+        if i + 8 <= bytes.len()
+            && bytes[i..i + 8].eq_ignore_ascii_case(b"LANGUAGE")
+            && prefix_is_standalone(bytes, i)
+            && !bytes.get(i + 8).is_some_and(|byte| is_sql_identifier_byte(*byte))
+        {
+            let mut j = i + 8;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() {
+                let (lang, next) = match bytes[j] {
+                    b'\'' => {
+                        let end = scan_single_quoted(bytes, j, false);
+                        (sql[j + 1..end.saturating_sub(1)].to_string(), end)
+                    }
+                    b'"' | b'`' => {
+                        let end = scan_quoted_identifier(bytes, j);
+                        (unquote_postgres_identifier(&sql[j..end]), end)
+                    }
+                    _ => {
+                        let mut end = j;
+                        while end < bytes.len() && is_sql_identifier_byte(bytes[end]) {
+                            end += 1;
+                        }
+                        (sql[j..end].to_string(), end)
+                    }
+                };
+                if !lang.is_empty() {
+                    seen_language = Some(lang);
+                }
+                i = next;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    match seen_language.as_deref() {
+        Some(lang) => lang.eq_ignore_ascii_case("sql") || lang.eq_ignore_ascii_case("plpgsql"),
+        None => true,
+    }
+}
+
+fn dollar_quote_tag_end(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'$') {
+        return None;
+    }
+    let mut index = start + 1;
+    if bytes.get(index).is_some_and(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    while bytes.get(index).is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_') {
+        index += 1;
+    }
+    (bytes.get(index) == Some(&b'$')).then_some(index)
+}
+
+// Fold only the unquoted SQL token. A mixed-case catalog name came from
+// a delimited identifier and must never match a bare reference.
+fn postgres_unquoted_name_matches(token: &str, catalog_name: &str) -> bool {
+    token.bytes().map(|byte| byte.to_ascii_lowercase()).eq(catalog_name.bytes())
+}
+
+fn rewrite_regclass_schema_qualifier(
+    inner: &str,
+    effective_source: &str,
+    quoted_source: &str,
+    backtick_source: Option<&str>,
+    quoted_target: &str,
+    source_quote: Option<&str>,
+    convert_backticks_to_double: bool,
+    escape_single_quotes: bool,
+) -> Option<String> {
+    let unescaped: std::borrow::Cow<'_, str> = if escape_single_quotes {
+        std::borrow::Cow::Owned(inner.replace("''", "'"))
+    } else {
+        std::borrow::Cow::Borrowed(inner)
+    };
+    let bytes = unescaped.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    let leading_ws = &unescaped[..pos];
+    let ident_end = match bytes.get(pos).copied()? {
+        b'"' => {
+            let end = scan_quoted_identifier(bytes, pos);
+            let tok = &unescaped[pos..end];
+            if tok != quoted_source && unquote_postgres_identifier(tok) != effective_source {
+                return None;
+            }
+            end
+        }
+        b'`' if source_quote == Some("`") => {
+            let end = scan_quoted_identifier(bytes, pos);
+            let tok = &unescaped[pos..end];
+            if backtick_source != Some(tok) && unquote_postgres_identifier(tok) != effective_source {
+                return None;
+            }
+            end
+        }
+        byte if is_sql_identifier_byte(byte) => {
+            let mut end = pos + 1;
+            while end < bytes.len() && is_sql_identifier_byte(bytes[end]) {
+                end += 1;
+            }
+            let tok = &unescaped[pos..end];
+            if !postgres_unquoted_name_matches(tok, effective_source) {
+                return None;
+            }
+            end
+        }
+        _ => return None,
+    };
+    let mut dot_pos = ident_end;
+    while dot_pos < bytes.len() && bytes[dot_pos].is_ascii_whitespace() {
+        dot_pos += 1;
+    }
+    if bytes.get(dot_pos) != Some(&b'.') {
+        return None;
+    }
+    let mut rest_pos = dot_pos + 1;
+    while rest_pos < bytes.len() && bytes[rest_pos].is_ascii_whitespace() {
+        rest_pos += 1;
+    }
+    let rest = &unescaped[rest_pos..];
+    if rest.is_empty() {
+        return None;
+    }
+    let rest = if convert_backticks_to_double {
+        opengauss::normalize_opengauss_ddl(rest)
+    } else {
+        std::borrow::Cow::Borrowed(rest)
+    };
+    let rewritten = format!("{leading_ws}{quoted_target}.{rest}");
+    Some(if escape_single_quotes { rewritten.replace('\'', "''") } else { rewritten })
+}
+
+fn find_statement_end(input: &str, start: usize) -> usize {
+    let bytes = input.as_bytes();
+    let mut i = start;
+    while i < bytes.len() {
+        if let Some(end) = pg_non_code_span_end(input, i) {
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'`' {
+            i = scan_quoted_identifier(bytes, i);
+            continue;
+        }
+        if bytes[i] == b';' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn is_sql_clause_keyword(word: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "AS",
+        "ON",
+        "USING",
+        "WHERE",
+        "GROUP",
+        "ORDER",
+        "HAVING",
+        "LIMIT",
+        "OFFSET",
+        "FETCH",
+        "FOR",
+        "UNION",
+        "INTERSECT",
+        "EXCEPT",
+        "JOIN",
+        "INNER",
+        "LEFT",
+        "RIGHT",
+        "FULL",
+        "CROSS",
+        "NATURAL",
+        "LATERAL",
+        "ONLY",
+        "SET",
+        "VALUES",
+        "RETURNING",
+        "INTO",
+        "FROM",
+        "SELECT",
+        "WINDOW",
+        "AND",
+        "OR",
+        "NOT",
+        "THEN",
+        "ELSE",
+        "END",
+        "WHEN",
+        "CASE",
+        "WITH",
+        "DO",
+        "CONFLICT",
+        "TABLESAMPLE",
+    ];
+    KEYWORDS.iter().any(|kw| word.eq_ignore_ascii_case(kw))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AliasScanTok<'a> {
+    Word(&'a str),
+    Quoted(&'a str),
+    Dot,
+    Comma,
+    LParen,
+    RParen,
+    Other,
+}
+
+fn alias_token_matches_source(tok: AliasScanTok<'_>, effective_source: &str, source_quote: Option<&str>) -> bool {
+    match tok {
+        AliasScanTok::Word(word) => {
+            !is_sql_clause_keyword(word) && postgres_unquoted_name_matches(word, effective_source)
+        }
+        AliasScanTok::Quoted(raw) if raw.starts_with('"') || (raw.starts_with('`') && source_quote == Some("`")) => {
+            unquote_postgres_identifier(raw) == effective_source
+        }
+        _ => false,
+    }
+}
+
+/// Returns true when `stmt` binds `effective_source` as a table/subquery/CTE
+/// alias or PL/pgSQL loop variable, so unqualified column qualifiers such as
+/// `SELECT src.id FROM audit.orders AS src` must not be rewritten as schema
+/// qualifiers.
+fn statement_binds_source_alias(stmt: &str, effective_source: &str, source_quote: Option<&str>) -> bool {
+    let bytes = stmt.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let byte = bytes[i];
+        if byte.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if byte == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i = scan_line_comment(bytes, i);
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i = scan_block_comment(bytes, i);
+            continue;
+        }
+        if byte == b'"' || byte == b'`' {
+            let end = scan_quoted_identifier(bytes, i);
+            tokens.push(AliasScanTok::Quoted(&stmt[i..end]));
+            i = end;
+            continue;
+        }
+        if let Some(end) = pg_non_code_span_end(stmt, i) {
+            tokens.push(AliasScanTok::Other);
+            i = end;
+            continue;
+        }
+        if is_sql_identifier_byte(byte) {
+            let mut end = i + 1;
+            while end < bytes.len() && is_sql_identifier_byte(bytes[end]) {
+                end += 1;
+            }
+            tokens.push(AliasScanTok::Word(&stmt[i..end]));
+            i = end;
+            continue;
+        }
+        match byte {
+            b'.' => tokens.push(AliasScanTok::Dot),
+            b',' => tokens.push(AliasScanTok::Comma),
+            b'(' => tokens.push(AliasScanTok::LParen),
+            b')' => tokens.push(AliasScanTok::RParen),
+            _ => tokens.push(AliasScanTok::Other),
+        }
+        i += 1;
+    }
+
+    // Track per-parenthesis-depth relation-clause state so subqueries don't clobber outer FROM state.
+    let mut in_rel_stack: Vec<bool> = vec![false];
+    let mut expect_rel_target = false;
+    let mut after_rel_target = false;
+    let mut idx = 0;
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        match tok {
+            AliasScanTok::LParen => {
+                in_rel_stack.push(false);
+                expect_rel_target = false;
+                after_rel_target = false;
+                idx += 1;
+            }
+            AliasScanTok::RParen => {
+                if in_rel_stack.len() > 1 {
+                    in_rel_stack.pop();
+                }
+                let in_rel = *in_rel_stack.last().unwrap_or(&false);
+                expect_rel_target = false;
+                after_rel_target = in_rel;
+                idx += 1;
+            }
+            AliasScanTok::Word(word) if word.eq_ignore_ascii_case("WITH") => {
+                // Scan CTE definitions: WITH [RECURSIVE] <cte> [(cols)] AS (...) [, <cte2> AS (...)]
+                let mut k = idx + 1;
+                if matches!(tokens.get(k), Some(AliasScanTok::Word(w)) if w.eq_ignore_ascii_case("RECURSIVE")) {
+                    k += 1;
+                }
+                if let Some(&cte_tok) = tokens.get(k) {
+                    if alias_token_matches_source(cte_tok, effective_source, source_quote) {
+                        let mut after_cte = k + 1;
+                        if tokens.get(after_cte) == Some(&AliasScanTok::LParen) {
+                            let mut depth = 1usize;
+                            after_cte += 1;
+                            while after_cte < tokens.len() && depth > 0 {
+                                match tokens[after_cte] {
+                                    AliasScanTok::LParen => depth += 1,
+                                    AliasScanTok::RParen => depth -= 1,
+                                    _ => {}
+                                }
+                                after_cte += 1;
+                            }
+                        }
+                        if matches!(tokens.get(after_cte), Some(AliasScanTok::Word(w)) if w.eq_ignore_ascii_case("AS"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                idx += 1;
+            }
+            AliasScanTok::Word(word)
+                if word.eq_ignore_ascii_case("FROM")
+                    || word.eq_ignore_ascii_case("JOIN")
+                    || word.eq_ignore_ascii_case("UPDATE")
+                    || word.eq_ignore_ascii_case("USING") =>
+            {
+                if let Some(top) = in_rel_stack.last_mut() {
+                    *top = true;
+                }
+                expect_rel_target = true;
+                after_rel_target = false;
+                idx += 1;
+                if matches!(tokens.get(idx), Some(AliasScanTok::Word(w)) if w.eq_ignore_ascii_case("ONLY") || w.eq_ignore_ascii_case("LATERAL"))
+                {
+                    idx += 1;
+                }
+            }
+            AliasScanTok::Word(word)
+                if word.eq_ignore_ascii_case("SELECT")
+                    || word.eq_ignore_ascii_case("WHERE")
+                    || word.eq_ignore_ascii_case("ON")
+                    || word.eq_ignore_ascii_case("SET")
+                    || word.eq_ignore_ascii_case("GROUP")
+                    || word.eq_ignore_ascii_case("HAVING")
+                    || word.eq_ignore_ascii_case("ORDER")
+                    || word.eq_ignore_ascii_case("LIMIT")
+                    || word.eq_ignore_ascii_case("OFFSET")
+                    || word.eq_ignore_ascii_case("VALUES")
+                    || word.eq_ignore_ascii_case("RETURNING")
+                    || word.eq_ignore_ascii_case("UNION")
+                    || word.eq_ignore_ascii_case("INTERSECT")
+                    || word.eq_ignore_ascii_case("EXCEPT")
+                    || word.eq_ignore_ascii_case("WINDOW")
+                    || word.eq_ignore_ascii_case("FETCH")
+                    || word.eq_ignore_ascii_case("FOR") =>
+            {
+                if let Some(top) = in_rel_stack.last_mut() {
+                    *top = false;
+                }
+                expect_rel_target = false;
+                after_rel_target = false;
+                idx += 1;
+            }
+            AliasScanTok::Comma => {
+                if *in_rel_stack.last().unwrap_or(&false) {
+                    expect_rel_target = true;
+                    after_rel_target = false;
+                }
+                idx += 1;
+            }
+            AliasScanTok::Word(word) if after_rel_target && word.eq_ignore_ascii_case("AS") => {
+                if let Some(&alias_tok) = tokens.get(idx + 1) {
+                    if alias_token_matches_source(alias_tok, effective_source, source_quote) {
+                        return true;
+                    }
+                    idx += 2;
+                } else {
+                    idx += 1;
+                }
+                after_rel_target = false;
+            }
+            AliasScanTok::Word(_) | AliasScanTok::Quoted(_) if expect_rel_target => {
+                // Consume a qualified relation name (a, a.b, or a.b.c).
+                idx += 1;
+                while tokens.get(idx) == Some(&AliasScanTok::Dot)
+                    && matches!(tokens.get(idx + 1), Some(AliasScanTok::Word(_) | AliasScanTok::Quoted(_)))
+                {
+                    idx += 2;
+                }
+                expect_rel_target = false;
+                after_rel_target = true;
+            }
+            AliasScanTok::Word(_) | AliasScanTok::Quoted(_) if after_rel_target => {
+                if alias_token_matches_source(tok, effective_source, source_quote) {
+                    return true;
+                }
+                after_rel_target = false;
+                idx += 1;
+            }
+            _ => {
+                after_rel_target = false;
+                idx += 1;
+            }
+        }
+    }
+    false
+}
+
+fn is_relation_position_before_schema(bytes: &[u8], start: usize, in_from_list: bool) -> bool {
+    let before = skip_ws_and_block_comments_backward(bytes, start);
+    if before == 0 {
+        return false;
+    }
+    if in_from_list && bytes[before - 1] == b',' {
+        return true;
+    }
+    const RELATION_KEYWORDS: &[&[u8]] =
+        &[b"FROM", b"JOIN", b"UPDATE", b"INTO", b"TABLE", b"TRUNCATE", b"ONLY", b"REFERENCES"];
+    RELATION_KEYWORDS
+        .iter()
+        .any(|kw| preceded_by_keyword_word(bytes, before, kw).is_some_and(|kw_start| !preceded_by_dot(bytes, kw_start)))
+}
+
+fn is_three_part_or_function_call_after_dot(bytes: &[u8], dot_pos: usize) -> bool {
+    let pos = skip_ws_and_sql_comments(bytes, dot_pos + 1);
+    let Some(byte) = bytes.get(pos).copied() else {
+        return false;
+    };
+    let second_end = if byte == b'"' || byte == b'`' {
+        scan_quoted_identifier(bytes, pos)
+    } else if is_sql_identifier_byte(byte) {
+        let mut end = pos + 1;
+        while end < bytes.len() && is_sql_identifier_byte(bytes[end]) {
+            end += 1;
+        }
+        end
+    } else {
+        return false;
+    };
+    let after = skip_ws_and_sql_comments(bytes, second_end);
+    matches!(bytes.get(after), Some(b'.' | b'('))
 }
 
 fn rewrite_postgres_schema_qualified_references(input: &str, source_schema: &str, target_schema: &str) -> String {
+    rewrite_postgres_schema_qualified_references_with_quotes(input, source_schema, target_schema, None, None)
+}
+
+fn rewrite_postgres_schema_qualified_references_with_quotes(
+    input: &str,
+    source_schema: &str,
+    target_schema: &str,
+    source_quote: Option<&str>,
+    target_quote: Option<&str>,
+) -> String {
+    let allow_routine_body_as = routine_body_is_sql_language(input);
+    rewrite_postgres_executable_sql(
+        input,
+        source_schema,
+        target_schema,
+        source_quote,
+        target_quote,
+        allow_routine_body_as,
+    )
+}
+
+fn rewrite_postgres_executable_sql(
+    input: &str,
+    source_schema: &str,
+    target_schema: &str,
+    source_quote: Option<&str>,
+    target_quote: Option<&str>,
+    allow_routine_body_as: bool,
+) -> String {
     let effective_source = if source_schema.trim().is_empty() { "public" } else { source_schema };
     let effective_target = if target_schema.trim().is_empty() { "public" } else { target_schema };
-    if effective_source == effective_target {
+    let rewrite_schema = effective_source != effective_target;
+    let convert_backticks_to_double = source_quote == Some("`") && target_quote != Some("`");
+    let convert_double_to_backticks = source_quote != Some("`") && target_quote == Some("`");
+    if !rewrite_schema && !convert_backticks_to_double && !convert_double_to_backticks {
         return input.to_string();
     }
 
-    let quoted_source = format!("{}.", quote_identifier(effective_source, &DatabaseType::Postgres));
-    let quoted_target = format!("{}.", quote_identifier(effective_target, &DatabaseType::Postgres));
-    let rewritten = input.replace(&quoted_source, &quoted_target);
-    let unquoted_pattern = Regex::new(&format!(r#"(^|[^"\w]){}\."#, regex::escape(effective_source)))
-        .expect("valid postgres schema regex");
-    let rewritten = unquoted_pattern
-        .replace_all(&rewritten, |captures: &regex::Captures| format!("{}{}", &captures[1], quoted_target))
-        .into_owned();
-
-    rewrite_postgres_search_path(&rewritten, effective_source, effective_target)
+    let quoted_source = quote_identifier(effective_source, &DatabaseType::Postgres);
+    let backtick_source = (source_quote == Some("`"))
+        .then(|| quote_identifier_with_identifier_quote(effective_source, &DatabaseType::OpenGauss, Some("`")));
+    let quoted_target = if target_quote == Some("`") {
+        quote_identifier_with_identifier_quote(effective_target, &DatabaseType::OpenGauss, target_quote)
+    } else {
+        quote_identifier(effective_target, &DatabaseType::Postgres)
+    };
+    let regclass_target = quote_identifier(effective_target, &DatabaseType::Postgres);
+    let bytes = input.as_bytes();
+    let mut rendered = String::with_capacity(input.len());
+    let mut in_dml_update = false;
+    let mut in_from_stack: Vec<bool> = vec![false];
+    let mut stmt_end = 0usize;
+    let mut stmt_binds_alias = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if i >= stmt_end {
+            stmt_end = find_statement_end(input, i);
+            stmt_binds_alias =
+                rewrite_schema && statement_binds_source_alias(&input[i..stmt_end], effective_source, source_quote);
+        }
+        let byte = bytes[i];
+        if byte == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            let end = scan_line_comment(bytes, i);
+            rendered.push_str(&input[i..end]);
+            i = end;
+            continue;
+        }
+        if byte == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let end = scan_block_comment(bytes, i);
+            rendered.push_str(&input[i..end]);
+            i = end;
+            continue;
+        }
+        if byte == b';' {
+            in_dml_update = false;
+            in_from_stack.clear();
+            in_from_stack.push(false);
+            rendered.push(';');
+            i += 1;
+            continue;
+        }
+        if byte == b'(' {
+            in_from_stack.push(false);
+            rendered.push('(');
+            i += 1;
+            continue;
+        }
+        if byte == b')' {
+            if in_from_stack.len() > 1 {
+                in_from_stack.pop();
+            }
+            rendered.push(')');
+            i += 1;
+            continue;
+        }
+        if byte == b'$' && prefix_is_standalone(bytes, i) {
+            if let (Some(tag_end), Some(end)) = (dollar_quote_tag_end(bytes, i), scan_dollar_quoted(bytes, i)) {
+                let tag_len = tag_end + 1 - i;
+                let has_closing_tag = end >= i + 2 * tag_len && bytes[end - tag_len..end] == bytes[i..=tag_end];
+                if has_closing_tag {
+                    let body_start = tag_end + 1;
+                    let body_end = end - tag_len;
+                    if (allow_routine_body_as && preceded_by_as_keyword(bytes, i))
+                        || preceded_by_execute_command(bytes, i)
+                    {
+                        rendered.push_str(&input[i..body_start]);
+                        rendered.push_str(&rewrite_postgres_executable_sql(
+                            &input[body_start..body_end],
+                            source_schema,
+                            target_schema,
+                            source_quote,
+                            target_quote,
+                            false,
+                        ));
+                        rendered.push_str(&input[body_end..end]);
+                        i = end;
+                        continue;
+                    }
+                    if is_followed_by_regclass_cast(bytes, end) || is_preceded_by_regclass_function_call(bytes, i) {
+                        let inner = &input[body_start..body_end];
+                        if rewrite_schema {
+                            if let Some(rewritten_inner) = rewrite_regclass_schema_qualifier(
+                                inner,
+                                effective_source,
+                                &quoted_source,
+                                backtick_source.as_deref(),
+                                &regclass_target,
+                                source_quote,
+                                convert_backticks_to_double,
+                                false,
+                            ) {
+                                rendered.push_str(&input[i..body_start]);
+                                rendered.push_str(&rewritten_inner);
+                                rendered.push_str(&input[body_end..end]);
+                                i = end;
+                                continue;
+                            }
+                        } else if convert_backticks_to_double && inner.contains('`') {
+                            rendered.push_str(&input[i..body_start]);
+                            rendered.push_str(&opengauss::normalize_opengauss_ddl(inner));
+                            rendered.push_str(&input[body_end..end]);
+                            i = end;
+                            continue;
+                        }
+                    }
+                }
+                rendered.push_str(&input[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        let single_quote_start = match byte {
+            b'\'' => Some(i),
+            b'E' | b'e' | b'B' | b'b' | b'X' | b'x'
+                if bytes.get(i + 1) == Some(&b'\'') && prefix_is_standalone(bytes, i) =>
+            {
+                Some(i + 1)
+            }
+            b'U' | b'u'
+                if bytes.get(i + 1) == Some(&b'&')
+                    && bytes.get(i + 2) == Some(&b'\'')
+                    && prefix_is_standalone(bytes, i) =>
+            {
+                Some(i + 2)
+            }
+            _ => None,
+        };
+        if let Some(quote_pos) = single_quote_start {
+            let backslash_escapes = matches!(byte, b'E' | b'e' | b'U' | b'u');
+            let end = scan_single_quoted(bytes, quote_pos, backslash_escapes);
+            if byte == b'\'' && end > quote_pos + 1 && bytes[end - 1] == b'\'' {
+                let inner = &input[quote_pos + 1..end - 1];
+                if preceded_by_execute_command(bytes, quote_pos) {
+                    let unescaped = inner.replace("''", "'");
+                    let rewritten = rewrite_postgres_executable_sql(
+                        &unescaped,
+                        source_schema,
+                        target_schema,
+                        source_quote,
+                        target_quote,
+                        false,
+                    );
+                    rendered.push('\'');
+                    rendered.push_str(&rewritten.replace('\'', "''"));
+                    rendered.push('\'');
+                    i = end;
+                    continue;
+                }
+                if is_followed_by_regclass_cast(bytes, end) || is_preceded_by_regclass_function_call(bytes, quote_pos) {
+                    if rewrite_schema {
+                        if let Some(rewritten_inner) = rewrite_regclass_schema_qualifier(
+                            inner,
+                            effective_source,
+                            &quoted_source,
+                            backtick_source.as_deref(),
+                            &regclass_target,
+                            source_quote,
+                            convert_backticks_to_double,
+                            true,
+                        ) {
+                            rendered.push('\'');
+                            rendered.push_str(&rewritten_inner);
+                            rendered.push('\'');
+                            i = end;
+                            continue;
+                        }
+                    } else if convert_backticks_to_double && inner.contains('`') {
+                        rendered.push('\'');
+                        rendered.push_str(&opengauss::normalize_opengauss_ddl(inner));
+                        rendered.push('\'');
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+            rendered.push_str(&input[i..end]);
+            i = end;
+            continue;
+        }
+        let in_from_list = *in_from_stack.last().unwrap_or(&false);
+        if byte == b'"' {
+            let end = scan_quoted_identifier(bytes, i);
+            let should_rewrite_qualifier = rewrite_schema
+                && input[i..end] == quoted_source
+                && bytes.get(end) == Some(&b'.')
+                && !preceded_by_dot(bytes, i)
+                && (!stmt_binds_alias
+                    || is_relation_position_before_schema(bytes, i, in_from_list)
+                    || is_three_part_or_function_call_after_dot(bytes, end));
+            if should_rewrite_qualifier {
+                rendered.push_str(&quoted_target);
+            } else if convert_double_to_backticks {
+                rendered.push_str(&opengauss::quote_postgres_ddl(&input[i..end], Some("`")));
+            } else {
+                rendered.push_str(&input[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        if byte == b'`' {
+            let end = scan_quoted_identifier(bytes, i);
+            let should_rewrite_qualifier = rewrite_schema
+                && backtick_source.as_deref() == Some(&input[i..end])
+                && bytes.get(end) == Some(&b'.')
+                && !preceded_by_dot(bytes, i)
+                && (!stmt_binds_alias
+                    || is_relation_position_before_schema(bytes, i, in_from_list)
+                    || is_three_part_or_function_call_after_dot(bytes, end));
+            if should_rewrite_qualifier {
+                rendered.push_str(&quoted_target);
+            } else if convert_backticks_to_double {
+                rendered.push_str(&opengauss::normalize_opengauss_ddl(&input[i..end]));
+            } else {
+                rendered.push_str(&input[i..end]);
+            }
+            i = end;
+            continue;
+        }
+        if matches!(byte, b'S' | b's') {
+            if let Some((rewritten_clause, end)) = try_rewrite_search_path_clause(
+                input,
+                i,
+                effective_source,
+                effective_target,
+                &quoted_source,
+                backtick_source.as_deref(),
+                &quoted_target,
+                source_quote,
+                rewrite_schema,
+                convert_backticks_to_double,
+                convert_double_to_backticks,
+                in_dml_update,
+            ) {
+                rendered.push_str(&rewritten_clause);
+                i = end;
+                continue;
+            }
+        }
+        if is_sql_identifier_byte(byte) && prefix_is_standalone(bytes, i) {
+            let mut word_end = i + 1;
+            while word_end < bytes.len() && is_sql_identifier_byte(bytes[word_end]) {
+                word_end += 1;
+            }
+            let word = &input[i..word_end];
+            if rewrite_schema
+                && bytes.get(word_end) == Some(&b'.')
+                && postgres_unquoted_name_matches(word, effective_source)
+                && !preceded_by_dot(bytes, i)
+                && (!stmt_binds_alias
+                    || is_relation_position_before_schema(bytes, i, in_from_list)
+                    || is_three_part_or_function_call_after_dot(bytes, word_end))
+            {
+                rendered.push_str(&quoted_target);
+                rendered.push('.');
+                i = word_end + 1;
+                continue;
+            }
+            if !preceded_by_dot(bytes, i) {
+                if word.eq_ignore_ascii_case("UPDATE") {
+                    let after_word = skip_ws_and_sql_comments(bytes, word_end);
+                    let is_ddl_object_name = [b"FUNCTION".as_slice(), b"PROCEDURE", b"TABLE", b"VIEW", b"TRIGGER"]
+                        .iter()
+                        .any(|kw| preceded_by_keyword_word(bytes, i, kw).is_some());
+                    if bytes.get(after_word) != Some(&b'(') && !is_ddl_object_name {
+                        in_dml_update = true;
+                    }
+                } else if word.eq_ignore_ascii_case("BEGIN")
+                    || word.eq_ignore_ascii_case("THEN")
+                    || word.eq_ignore_ascii_case("ELSE")
+                    || word.eq_ignore_ascii_case("LOOP")
+                    || word.eq_ignore_ascii_case("DECLARE")
+                    || word.eq_ignore_ascii_case("EXCEPTION")
+                    || word.eq_ignore_ascii_case("CREATE")
+                    || word.eq_ignore_ascii_case("ALTER")
+                    || word.eq_ignore_ascii_case("DROP")
+                    || word.eq_ignore_ascii_case("SELECT")
+                    || word.eq_ignore_ascii_case("INSERT")
+                    || word.eq_ignore_ascii_case("DELETE")
+                    || word.eq_ignore_ascii_case("RETURN")
+                    || word.eq_ignore_ascii_case("PERFORM")
+                    || word.eq_ignore_ascii_case("RAISE")
+                    || word.eq_ignore_ascii_case("EXECUTE")
+                    || word.eq_ignore_ascii_case("IF")
+                    || word.eq_ignore_ascii_case("END")
+                    || word.eq_ignore_ascii_case("WHERE")
+                    || word.eq_ignore_ascii_case("RETURNING")
+                {
+                    in_dml_update = false;
+                }
+                if word.eq_ignore_ascii_case("FROM") || word.eq_ignore_ascii_case("USING") {
+                    if let Some(top) = in_from_stack.last_mut() {
+                        *top = true;
+                    }
+                } else if word.eq_ignore_ascii_case("SELECT")
+                    || word.eq_ignore_ascii_case("WHERE")
+                    || word.eq_ignore_ascii_case("ON")
+                    || word.eq_ignore_ascii_case("SET")
+                    || word.eq_ignore_ascii_case("GROUP")
+                    || word.eq_ignore_ascii_case("HAVING")
+                    || word.eq_ignore_ascii_case("ORDER")
+                    || word.eq_ignore_ascii_case("LIMIT")
+                    || word.eq_ignore_ascii_case("OFFSET")
+                    || word.eq_ignore_ascii_case("VALUES")
+                    || word.eq_ignore_ascii_case("RETURNING")
+                    || word.eq_ignore_ascii_case("UNION")
+                    || word.eq_ignore_ascii_case("INTERSECT")
+                    || word.eq_ignore_ascii_case("EXCEPT")
+                    || word.eq_ignore_ascii_case("WINDOW")
+                    || word.eq_ignore_ascii_case("FETCH")
+                    || word.eq_ignore_ascii_case("FOR")
+                {
+                    if let Some(top) = in_from_stack.last_mut() {
+                        *top = false;
+                    }
+                }
+            }
+            rendered.push_str(word);
+            i = word_end;
+            continue;
+        }
+        let ch_len = input[i..].chars().next().map_or(1, char::len_utf8);
+        rendered.push_str(&input[i..i + ch_len]);
+        i += ch_len;
+    }
+    rendered
 }
 
 fn postgres_column_type_sql(
@@ -3669,11 +4930,22 @@ fn server_version_num_of(value: &serde_json::Value) -> Option<i32> {
     }
 }
 
+#[cfg(test)]
 fn generate_postgres_index_ddl(
     indexes: &[db::IndexInfo],
     table: &str,
     schema: &str,
     if_not_exists: bool,
+) -> Vec<String> {
+    generate_postgres_index_ddl_with_source_quote(indexes, table, schema, if_not_exists, None)
+}
+
+fn generate_postgres_index_ddl_with_source_quote(
+    indexes: &[db::IndexInfo],
+    table: &str,
+    schema: &str,
+    if_not_exists: bool,
+    source_quote: Option<&str>,
 ) -> Vec<String> {
     let full_table = qualified_table(table, schema, &DatabaseType::Postgres, None);
     let mut statements = Vec::new();
@@ -3696,13 +4968,18 @@ fn generate_postgres_index_ddl(
             .enumerate()
             .map(|(i, column)| {
                 let is_expr = index.key_is_expression.get(i).copied().unwrap_or(false);
+                let normalized_column = if is_expr && source_quote == Some("`") {
+                    opengauss::normalize_opengauss_ddl(column)
+                } else {
+                    std::borrow::Cow::Borrowed(column.as_str())
+                };
                 let opclass = index.column_opclasses.get(i).and_then(|o| o.as_deref());
                 let key_options = index
                     .index_type
                     .as_deref()
                     .filter(|index_type| index_type.eq_ignore_ascii_case("btree"))
                     .and_then(|_| index.key_options.get(i).copied());
-                postgres_index_column_sql(column, is_expr, opclass, key_options)
+                postgres_index_column_sql(&normalized_column, is_expr, opclass, key_options)
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -3726,7 +5003,14 @@ fn generate_postgres_index_ddl(
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .map(|value| format!(" WHERE {value}"))
+            .map(|value| {
+                let normalized = if source_quote == Some("`") {
+                    opengauss::normalize_opengauss_ddl(value)
+                } else {
+                    std::borrow::Cow::Borrowed(value)
+                };
+                format!(" WHERE {normalized}")
+            })
             .unwrap_or_default();
         statements.push(format!(
             "CREATE {unique}INDEX {idempotent}{} ON {full_table}{using_clause} ({columns}){include_clause}{filter_clause}",
@@ -3811,13 +5095,22 @@ async fn restore_postgres_table_schema_objects(
     source_indexes: &[db::IndexInfo],
     source_foreign_keys: &[db::ForeignKeyInfo],
     rebuild: bool,
+    source_quote: Option<&str>,
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
     let index_if_not_exists = !rebuild && target_supports_if_not_exists_ddl(state, target_pool_key).await;
     for index in source_indexes {
-        let statements =
-            generate_postgres_index_ddl(std::slice::from_ref(index), target_table, target_schema, index_if_not_exists);
+        let statements = generate_postgres_index_ddl_with_source_quote(
+            std::slice::from_ref(index),
+            target_table,
+            target_schema,
+            index_if_not_exists,
+            source_quote,
+        );
         for (position, statement) in statements.into_iter().enumerate() {
-            if let Err(error) = execute_on_pool(state, target_pool_key, &statement).await {
+            if let Err(error) =
+                execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&statement, target_quote)).await
+            {
                 // Native CREATE TABLE may have already created the constraint's
                 // index. Only accept the collision if the target table owns it.
                 if rebuild
@@ -3841,7 +5134,7 @@ async fn restore_postgres_table_schema_objects(
     }
     for statement in generate_postgres_foreign_key_ddl(source_foreign_keys, target_table, source_schema, target_schema)
     {
-        execute_on_pool(state, target_pool_key, &statement)
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&statement, target_quote))
             .await
             .map_err(|e| format!("Failed to create PostgreSQL foreign key for {target_table}: {e}"))?;
     }
@@ -4339,13 +5632,18 @@ fn generate_postgres_extension_ddl(extension: &PostgresExtensionSource, target_s
     )
 }
 
-fn generate_postgres_enum_ddl(enum_type: &PostgresEnumSource, target_schema: &str) -> String {
+fn generate_postgres_enum_ddl(
+    enum_type: &PostgresEnumSource,
+    target_schema: &str,
+    target_quote: Option<&str>,
+) -> String {
     let labels = enum_type.labels.iter().map(|label| quote_string_literal(label)).collect::<Vec<_>>().join(", ");
     let create_sql = format!(
         "CREATE TYPE {}.{} AS ENUM ({labels})",
         quote_identifier(target_schema, &DatabaseType::Postgres),
         quote_identifier(&enum_type.type_name, &DatabaseType::Postgres)
     );
+    let create_sql = opengauss::quote_postgres_ddl(&create_sql, target_quote);
     format!(
         "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = {} AND t.typname = {}) THEN {create_sql}; END IF; END $$",
         quote_string_literal(target_schema),
@@ -4353,7 +5651,11 @@ fn generate_postgres_enum_ddl(enum_type: &PostgresEnumSource, target_schema: &st
     )
 }
 
-fn generate_postgres_domain_ddl(domain: &PostgresDomainSource, target_schema: &str) -> String {
+fn generate_postgres_domain_ddl(
+    domain: &PostgresDomainSource,
+    target_schema: &str,
+    target_quote: Option<&str>,
+) -> String {
     let mut create_sql = format!(
         "CREATE DOMAIN {}.{} AS {}",
         quote_identifier(target_schema, &DatabaseType::Postgres),
@@ -4370,6 +5672,7 @@ fn generate_postgres_domain_ddl(domain: &PostgresDomainSource, target_schema: &s
         create_sql.push(' ');
         create_sql.push_str(check);
     }
+    let create_sql = opengauss::quote_postgres_ddl(&create_sql, target_quote);
     format!(
         "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = {} AND t.typname = {}) THEN {}; END IF; END $$",
         quote_string_literal(target_schema),
@@ -4386,28 +5689,51 @@ fn generate_postgres_materialized_view_ddls(view: &PostgresMaterializedViewSourc
     ]
 }
 
+fn unquote_postgres_identifier(part: &str) -> String {
+    let trimmed = part.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|inner| inner.strip_suffix('"')) {
+        return inner.replace("\"\"", "\"");
+    }
+    if let Some(inner) = trimmed.strip_prefix('`').and_then(|inner| inner.strip_suffix('`')) {
+        return inner.replace("``", "`");
+    }
+    trimmed.to_string()
+}
+
+#[cfg(test)]
 fn rewrite_postgres_routine_schema(source: &str, source_schema: &str, target_schema: &str) -> Option<String> {
+    rewrite_postgres_routine_schema_with_quotes(source, source_schema, target_schema, None, None)
+}
+
+fn rewrite_postgres_routine_schema_with_quotes(
+    source: &str,
+    source_schema: &str,
+    target_schema: &str,
+    source_quote: Option<&str>,
+    target_quote: Option<&str>,
+) -> Option<String> {
     let re = Regex::new(
-        r#"(?is)^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE)\s+)((?:"(?:""|[^"])+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|[A-Za-z_][\w$]*))?)"#,
+        r#"(?is)^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE)\s+)((?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)"#,
     )
     .ok()?;
     let captures = re.captures(source)?;
     let full = captures.get(0)?;
     let prefix = captures.get(1)?.as_str();
     let existing_name = captures.get(2)?.as_str();
-    let name_re = Regex::new(r#""(?:""|[^"])+"|[A-Za-z_][\w$]*"#).ok()?;
-    let parts = name_re
-        .find_iter(existing_name)
-        .map(|part| part.as_str().trim().trim_matches('"').replace("\"\"", "\""))
-        .collect::<Vec<_>>();
+    let name_re = Regex::new(r#""(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*"#).ok()?;
+    let parts =
+        name_re.find_iter(existing_name).map(|part| unquote_postgres_identifier(part.as_str())).collect::<Vec<_>>();
     let name = parts.last()?;
-    let replacement = format!(
-        "{}.{}",
-        quote_identifier(target_schema, &DatabaseType::Postgres),
-        quote_identifier(name, &DatabaseType::Postgres)
+    let replacement =
+        qualified_table_with_explicit_quote(name, target_schema, &DatabaseType::Postgres, None, target_quote);
+    let rewritten_tail = rewrite_postgres_schema_qualified_references_with_quotes(
+        &source[full.end()..],
+        source_schema,
+        target_schema,
+        source_quote,
+        target_quote,
     );
-    let rewritten = format!("{}{}{}{}", &source[..full.start()], prefix, replacement, &source[full.end()..]);
-    Some(rewrite_postgres_schema_qualified_references(&rewritten, source_schema, target_schema))
+    Some(format!("{}{}{}{}", &source[..full.start()], prefix, replacement, rewritten_tail))
 }
 
 fn rewrite_postgres_trigger_table_schema(
@@ -4703,7 +6029,9 @@ fn format_postgres_binary_sql_literal(
     db_type: &DatabaseType,
     column_type: Option<&str>,
 ) -> Option<String> {
-    if !matches!(db_type, DatabaseType::Postgres) || !column_type.is_some_and(is_binary_transfer_column_type) {
+    if !matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
+        || !column_type.is_some_and(is_binary_transfer_column_type)
+    {
         return None;
     }
 
@@ -6040,21 +7368,17 @@ impl InsertSqlTemplate {
         let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
         let col_list = columns
             .iter()
-            .map(|column| {
-                if uses_explicit_identifier_quote(db_type, identifier_quote) {
-                    quote_identifier_with_identifier_quote(column, db_type, identifier_quote)
-                } else {
-                    transfer_column_identifier(column, db_type, quote_target_column_names)
-                }
-            })
+            .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
             .collect::<Vec<_>>()
             .join(", ");
-        let overriding =
-            if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres | DatabaseType::H2) {
-                " OVERRIDING SYSTEM VALUE"
-            } else {
-                ""
-            };
+        let overriding = if overrides_postgres_system_values
+            && matches!(db_type, DatabaseType::Postgres | DatabaseType::H2)
+            && !(*db_type == DatabaseType::Postgres && identifier_quote.is_some())
+        {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
         Self {
             standard_prefix: format!("INSERT INTO {full_table} ({col_list}){overriding} VALUES\n"),
             // OceanBase's Oracle mode rejects the comma-separated multi-row VALUES form
@@ -6221,6 +7545,7 @@ pub fn generate_upsert_typed(
         false,
         false,
         true,
+        None,
     )
 }
 
@@ -6233,38 +7558,37 @@ fn generate_insert_ignore_duplicates_from_value_rows(
     catalog: Option<&str>,
     overrides_postgres_system_values: bool,
     quote_target_column_names: bool,
+    identifier_quote: Option<&str>,
 ) -> String {
     if value_rows.is_empty() || columns.is_empty() {
         return String::new();
     }
 
-    let full_table = qualified_table(table, schema, db_type, catalog);
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let col_list = columns
         .iter()
-        .map(|column| transfer_column_identifier(column, db_type, quote_target_column_names))
+        .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
 
-    let overriding = if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres) {
-        " OVERRIDING SYSTEM VALUE"
-    } else {
-        ""
-    };
+    let use_mysql_style_conflict =
+        uses_mysql_style_upsert(db_type) || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
+    let overriding =
+        if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres) && !use_mysql_style_conflict {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
 
     let mut sql = format!("INSERT INTO {full_table} ({col_list}){overriding} VALUES\n{}", value_rows.join(",\n"));
 
-    match db_type {
-        db_type
-            if (is_postgres_transfer_dialect(db_type) && !matches!(db_type, DatabaseType::OpenGauss))
-                || matches!(db_type, DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb) =>
-        {
-            sql.push_str("\nON CONFLICT DO NOTHING");
-        }
-        db_type if uses_mysql_style_upsert(db_type) => {
-            let first_column = transfer_column_identifier(&columns[0], db_type, quote_target_column_names);
-            sql.push_str(&format!("\nON DUPLICATE KEY UPDATE {first_column} = {first_column}"));
-        }
-        _ => {}
+    if use_mysql_style_conflict {
+        let first_column = transfer_write_column(&columns[0], db_type, quote_target_column_names, identifier_quote);
+        sql.push_str(&format!("\nON DUPLICATE KEY UPDATE {first_column} = {first_column}"));
+    } else if is_postgres_transfer_dialect(db_type)
+        || matches!(db_type, DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb)
+    {
+        sql.push_str("\nON CONFLICT DO NOTHING");
     }
 
     sql
@@ -6274,9 +7598,7 @@ fn generate_insert_ignore_duplicates_from_value_rows(
 /// ... VALUES(col)` arm. openGauss belongs here instead of the PostgreSQL
 /// `ON CONFLICT` arm: its INSERT grammar has no `ON CONFLICT` clause, but it
 /// does support `ON DUPLICATE KEY UPDATE` with `VALUES(column_name)` references
-/// (openGauss SQL Reference, INSERT — docs.opengauss.org, 5.1.0). Identifier
-/// quoting inside the arm still follows `db_type`, so openGauss keeps
-/// double-quoted PostgreSQL-style names.
+/// (openGauss SQL Reference, INSERT — docs.opengauss.org, 5.1.0).
 fn uses_mysql_style_upsert(db_type: &DatabaseType) -> bool {
     matches!(db_type, DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::OpenGauss)
 }
@@ -6301,6 +7623,7 @@ fn primary_key_upsert_clause(
     pk_columns: &[String],
     db_type: &DatabaseType,
     quote_target_column_names: bool,
+    identifier_quote: Option<&str>,
 ) -> Result<String, String> {
     if pk_columns.is_empty() {
         return Err("Update-existing import requires target primary-key metadata".to_string());
@@ -6317,35 +7640,38 @@ fn primary_key_upsert_clause(
         return Err("Update-existing import requires at least one mapped non-primary-key column".to_string());
     }
 
-    if (is_postgres_transfer_dialect(db_type) && !matches!(db_type, DatabaseType::OpenGauss))
-        || matches!(db_type, DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb)
-    {
-        let primary_keys = pk_columns
-            .iter()
-            .map(|column| transfer_column_identifier(column, db_type, quote_target_column_names))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let updates = non_pk_columns
-            .iter()
-            .map(|column| {
-                let column = transfer_column_identifier(column, db_type, quote_target_column_names);
-                format!("{column} = EXCLUDED.{column}")
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Ok(format!("\nON CONFLICT ({primary_keys}) DO UPDATE SET {updates}"));
-    }
+    let use_mysql_style_conflict =
+        uses_mysql_style_upsert(db_type) || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
 
-    if uses_mysql_style_upsert(db_type) {
+    if use_mysql_style_conflict {
         let updates = non_pk_columns
             .iter()
             .map(|column| {
-                let column = transfer_column_identifier(column, db_type, quote_target_column_names);
+                let column = transfer_write_column(column, db_type, quote_target_column_names, identifier_quote);
                 format!("{column} = VALUES({column})")
             })
             .collect::<Vec<_>>()
             .join(", ");
         return Ok(format!("\nON DUPLICATE KEY UPDATE {updates}"));
+    }
+
+    if is_postgres_transfer_dialect(db_type)
+        || matches!(db_type, DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb)
+    {
+        let primary_keys = pk_columns
+            .iter()
+            .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let updates = non_pk_columns
+            .iter()
+            .map(|column| {
+                let column = transfer_write_column(column, db_type, quote_target_column_names, identifier_quote);
+                format!("{column} = EXCLUDED.{column}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Ok(format!("\nON CONFLICT ({primary_keys}) DO UPDATE SET {updates}"));
     }
 
     Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()))
@@ -6364,15 +7690,16 @@ fn generate_upsert_typed_for_transfer(
     overrides_postgres_system_values: bool,
     mysql_spatial_markers: bool,
     quote_target_column_names: bool,
+    identifier_quote: Option<&str>,
 ) -> String {
     if rows.is_empty() || pk_columns.is_empty() {
         return String::new();
     }
 
-    let full_table = qualified_table(table, schema, db_type, catalog);
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
     let col_list = columns
         .iter()
-        .map(|column| transfer_column_identifier(column, db_type, quote_target_column_names))
+        .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -6385,16 +7712,39 @@ fn generate_upsert_typed_for_transfer(
         }
     }
 
+    let use_mysql_style_conflict =
+        uses_mysql_style_upsert(db_type) || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
+
     match db_type {
         // openGauss has no ON CONFLICT support; it is routed to the
         // ON DUPLICATE KEY UPDATE arm below instead (uses_mysql_style_upsert).
+        db_type if use_mysql_style_conflict => {
+            let mut sql = format!("INSERT INTO {full_table} ({col_list}) VALUES\n{}", value_rows.join(",\n"));
+            if non_pk_columns.is_empty() {
+                sql.push_str("\nON DUPLICATE KEY UPDATE ");
+                let first_pk =
+                    transfer_write_column(&pk_columns[0], db_type, quote_target_column_names, identifier_quote);
+                sql.push_str(&format!("{first_pk} = {first_pk}"));
+            } else {
+                let update_set = non_pk_columns
+                    .iter()
+                    .map(|c| {
+                        let qc = transfer_write_column(c, db_type, quote_target_column_names, identifier_quote);
+                        format!("{qc} = VALUES({qc})")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                sql.push_str(&format!("\nON DUPLICATE KEY UPDATE {update_set}"));
+            }
+            sql
+        }
         db_type
-            if (is_postgres_transfer_dialect(db_type) && !matches!(db_type, DatabaseType::OpenGauss))
+            if is_postgres_transfer_dialect(db_type)
                 || matches!(db_type, DatabaseType::Sqlite | DatabaseType::CloudflareD1 | DatabaseType::DuckDb) =>
         {
             let pk_list = pk_columns
                 .iter()
-                .map(|column| transfer_column_identifier(column, db_type, quote_target_column_names))
+                .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
                 .collect::<Vec<_>>()
                 .join(", ");
             let overriding = if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres) {
@@ -6410,7 +7760,7 @@ fn generate_upsert_typed_for_transfer(
                 let update_set = non_pk_columns
                     .iter()
                     .map(|c| {
-                        let qc = transfer_column_identifier(c, db_type, quote_target_column_names);
+                        let qc = transfer_write_column(c, db_type, quote_target_column_names, identifier_quote);
                         format!("{qc} = EXCLUDED.{qc}")
                     })
                     .collect::<Vec<_>>()
@@ -6426,25 +7776,6 @@ fn generate_upsert_typed_for_transfer(
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("MERGE INTO {full_table} ({col_list}) KEY ({pk_list}) VALUES\n{}", value_rows.join(",\n"))
-        }
-        db_type if uses_mysql_style_upsert(db_type) => {
-            let mut sql = format!("INSERT INTO {full_table} ({col_list}) VALUES\n{}", value_rows.join(",\n"));
-            if non_pk_columns.is_empty() {
-                sql.push_str("\nON DUPLICATE KEY UPDATE ");
-                let first_pk = transfer_column_identifier(&pk_columns[0], db_type, quote_target_column_names);
-                sql.push_str(&format!("{first_pk} = {first_pk}"));
-            } else {
-                let update_set = non_pk_columns
-                    .iter()
-                    .map(|c| {
-                        let qc = transfer_column_identifier(c, db_type, quote_target_column_names);
-                        format!("{qc} = VALUES({qc})")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                sql.push_str(&format!("\nON DUPLICATE KEY UPDATE {update_set}"));
-            }
-            sql
         }
         DatabaseType::SqlServer => {
             let src_col_list = columns
@@ -6822,7 +8153,7 @@ fn strips_opengauss_table_storage_options(
 }
 
 fn is_sql_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'#')
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'#') || !byte.is_ascii()
 }
 
 fn prefix_is_standalone(bytes: &[u8], start: usize) -> bool {
@@ -6848,11 +8179,11 @@ fn scan_single_quoted(bytes: &[u8], quote: usize, backslash_escapes: bool) -> us
     bytes.len()
 }
 
-fn scan_double_quoted(bytes: &[u8], quote: usize) -> usize {
+fn scan_quoted_identifier(bytes: &[u8], quote: usize) -> usize {
     let mut index = quote + 1;
     while index < bytes.len() {
-        if bytes[index] == b'"' {
-            if bytes.get(index + 1) == Some(&b'"') {
+        if bytes[index] == bytes[quote] {
+            if bytes.get(index + 1) == Some(&bytes[quote]) {
                 index += 2;
                 continue;
             }
@@ -6939,8 +8270,8 @@ fn pg_non_code_span_end(sql: &str, start: usize) -> Option<usize> {
             Some(scan_single_quoted(bytes, start + 1, false))
         }
         b'\'' => Some(scan_single_quoted(bytes, start, false)),
-        b'"' => Some(scan_double_quoted(bytes, start)),
-        b'$' => scan_dollar_quoted(bytes, start),
+        b'"' => Some(scan_quoted_identifier(bytes, start)),
+        b'$' if prefix_is_standalone(bytes, start) => scan_dollar_quoted(bytes, start),
         b'-' if bytes.get(start + 1) == Some(&b'-') => Some(scan_line_comment(bytes, start)),
         b'/' if bytes.get(start + 1) == Some(&b'*') => Some(scan_block_comment(bytes, start)),
         _ => None,
@@ -7575,6 +8906,7 @@ fn generate_transfer_write_sql(
     overrides_postgres_system_values: bool,
     mysql_spatial_markers: bool,
     quote_target_column_names: bool,
+    identifier_quote: Option<&str>,
 ) -> String {
     match mode {
         TransferMode::Upsert => generate_upsert_typed_for_transfer(
@@ -7589,6 +8921,7 @@ fn generate_transfer_write_sql(
             overrides_postgres_system_values,
             mysql_spatial_markers,
             quote_target_column_names,
+            identifier_quote,
         ),
         _ => {
             if rows.is_empty() {
@@ -7602,7 +8935,7 @@ fn generate_transfer_write_sql(
                 catalog,
                 overrides_postgres_system_values,
                 quote_target_column_names,
-                None,
+                identifier_quote,
             );
             template.build(&value_rows_sql(rows, column_types, db_type, mysql_spatial_markers))
         }
@@ -7749,6 +9082,7 @@ pub(crate) fn generate_insert_typed_sql_batches_from_value_rows_with_options(
                 catalog,
                 false,
                 true,
+                identifier_quote,
             )
         } else {
             template.build(value_rows_batch)
@@ -7775,12 +9109,13 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
     catalog: Option<&str>,
     limits: SqlBatchLimits,
     pk_columns: &[String],
+    identifier_quote: Option<&str>,
 ) -> Result<Vec<(String, usize)>, String> {
     if !supports_primary_key_upsert(db_type) {
         return Err(format!("Update-existing import conflict policy is not supported for {}", db_type.as_str()));
     }
 
-    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, true)?;
+    let clause = primary_key_upsert_clause(columns, pk_columns, db_type, true, identifier_quote)?;
     let clause_bytes = sql_text_bytes(&clause, db_type);
     let adjusted_limits = SqlBatchLimits {
         max_rows: limits.max_rows,
@@ -7797,7 +9132,7 @@ pub(crate) fn generate_primary_key_upsert_sql_batches_from_value_rows(
         adjusted_limits,
         false,
         true,
-        None,
+        identifier_quote,
     )?;
 
     batches
@@ -7828,6 +9163,7 @@ fn generate_insert_typed_sql_batches_for_transfer(
     overrides_postgres_system_values: bool,
     mysql_spatial_markers: bool,
     quote_target_column_names: bool,
+    identifier_quote: Option<&str>,
 ) -> Result<Vec<(String, usize)>, String> {
     if rows.is_empty() {
         return Ok(Vec::new());
@@ -7853,7 +9189,7 @@ fn generate_insert_typed_sql_batches_for_transfer(
         limits,
         overrides_postgres_system_values,
         quote_target_column_names,
-        None,
+        identifier_quote,
     )
 }
 
@@ -7981,6 +9317,7 @@ fn generate_transfer_write_sql_batches(
         mysql_spatial_markers,
         true,
         None,
+        None,
     )
 }
 
@@ -7998,6 +9335,7 @@ fn generate_transfer_write_sql_batches_with_column_quoting(
     overrides_postgres_system_values: bool,
     mysql_spatial_markers: bool,
     quote_target_column_names: bool,
+    identifier_quote: Option<&str>,
     hard_sql_bytes: Option<usize>,
 ) -> Result<Vec<String>, String> {
     if rows.is_empty() {
@@ -8018,6 +9356,7 @@ fn generate_transfer_write_sql_batches_with_column_quoting(
             overrides_postgres_system_values,
             mysql_spatial_markers,
             quote_target_column_names,
+            identifier_quote,
         )?
         .into_iter()
         .map(|(sql, _)| sql)
@@ -8048,6 +9387,7 @@ fn generate_transfer_write_sql_batches_with_column_quoting(
             overrides_postgres_system_values,
             mysql_spatial_markers,
             quote_target_column_names,
+            identifier_quote,
         );
 
         while end < rows.len() && end - start < max_rows {
@@ -8064,6 +9404,7 @@ fn generate_transfer_write_sql_batches_with_column_quoting(
                 overrides_postgres_system_values,
                 mysql_spatial_markers,
                 quote_target_column_names,
+                identifier_quote,
             );
             if candidate.len() > batch_sql_bytes && !accepted.is_empty() {
                 break;
@@ -8118,7 +9459,7 @@ pub fn pagination_sql(
             format!("SELECT {col_list} FROM {full_table} LIMIT {offset}, {upper_bound}")
         }
         _ => {
-            format!("SELECT {col_list} FROM {full_table} LIMIT {limit} OFFSET {offset}")
+            format!("SELECT {col_list} FROM {full_table} {}", row_limit_clause(Some(*db_type), limit, Some(offset)))
         }
     }
 }
@@ -8133,9 +9474,29 @@ pub fn pagination_sql_with_order(
     order_by_columns: &[String],
     catalog: Option<&str>,
 ) -> String {
-    let full_table = qualified_table(table, schema, db_type, catalog);
-    let col_list = columns.iter().map(|c| quote_identifier(c, db_type)).collect::<Vec<_>>().join(", ");
-    let order_expression = postgres_order_by_expression(order_by_columns, db_type);
+    transfer_offset_page_sql(columns, table, schema, db_type, offset, limit, order_by_columns, catalog, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transfer_offset_page_sql(
+    columns: &[String],
+    table: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    offset: u64,
+    limit: usize,
+    order_by_columns: &[String],
+    catalog: Option<&str>,
+    identifier_quote: Option<&str>,
+) -> String {
+    let full_table = qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote);
+    let col_list = columns
+        .iter()
+        .map(|c| quote_identifier_with_explicit_quote(c, db_type, identifier_quote))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let order_expression =
+        postgres_order_by_expression_with_identifier_quote(order_by_columns, db_type, identifier_quote);
 
     match db_type {
         DatabaseType::Iris => {
@@ -8172,7 +9533,10 @@ pub fn pagination_sql_with_order(
         }
         _ => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
-            format!("SELECT {col_list} FROM {full_table}{order_by} LIMIT {limit} OFFSET {offset}")
+            format!(
+                "SELECT {col_list} FROM {full_table}{order_by} {}",
+                row_limit_clause(Some(*db_type), limit, Some(offset))
+            )
         }
     }
 }
@@ -8265,7 +9629,10 @@ pub fn pagination_sql_with_filter_order_and_identifier_quote(
         }
         _ => {
             let order_by = order_expression.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
-            format!("SELECT {col_list} FROM {full_table}{where_clause}{order_by} LIMIT {limit} OFFSET {offset}")
+            format!(
+                "SELECT {col_list} FROM {full_table}{where_clause}{order_by} {}",
+                row_limit_clause(Some(*db_type), limit, Some(offset))
+            )
         }
     }
 }
@@ -8405,13 +9772,20 @@ fn transfer_filter_count_sql(
     schema: &str,
     db_type: &DatabaseType,
     catalog: Option<&str>,
-    filter: &TransferTableFilter,
+    filter: Option<&TransferTableFilter>,
+    identifier_quote: Option<&str>,
 ) -> String {
     match filter {
-        TransferTableFilter::Predicate(predicate) => {
-            count_sql_with_where(table, schema, db_type, Some(predicate.as_str()), catalog)
-        }
-        TransferTableFilter::Query(query) => format!("SELECT COUNT(*) FROM ({query}) AS dbx_transfer_src"),
+        Some(TransferTableFilter::Predicate(predicate)) => count_sql_with_where_and_identifier_quote(
+            table,
+            schema,
+            db_type,
+            Some(predicate),
+            catalog,
+            identifier_quote,
+        ),
+        None => count_sql_with_where_and_identifier_quote(table, schema, db_type, None, catalog, identifier_quote),
+        Some(TransferTableFilter::Query(query)) => format!("SELECT COUNT(*) FROM ({query}) AS dbx_transfer_src"),
     }
 }
 
@@ -8432,16 +9806,22 @@ fn transfer_filter_page_sql(
     limit: usize,
     order_by_columns: &[String],
     empty_row_only: bool,
+    identifier_quote: Option<&str>,
 ) -> String {
     let select_list = if empty_row_only {
         "1".to_string()
     } else {
-        columns.iter().map(|column| quote_identifier(column, db_type)).collect::<Vec<_>>().join(", ")
+        columns
+            .iter()
+            .map(|column| quote_identifier_with_explicit_quote(column, db_type, identifier_quote))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let (from_sql, predicate) = match filter {
-        TransferTableFilter::Predicate(predicate) => {
-            (qualified_table(table, schema, db_type, catalog), Some(predicate.trim().to_string()))
-        }
+        TransferTableFilter::Predicate(predicate) => (
+            qualified_table_with_explicit_quote(table, schema, db_type, catalog, identifier_quote),
+            Some(predicate.trim().to_string()),
+        ),
         TransferTableFilter::Query(query) => (format!("({query}) AS dbx_transfer_src"), None),
     };
     let where_clause = match predicate.as_deref() {
@@ -8451,11 +9831,17 @@ fn transfer_filter_page_sql(
     let order_clause = if order_by_columns.is_empty() {
         String::new()
     } else {
-        let columns =
-            order_by_columns.iter().map(|column| quote_identifier(column, db_type)).collect::<Vec<_>>().join(", ");
+        let columns = order_by_columns
+            .iter()
+            .map(|column| quote_identifier_with_explicit_quote(column, db_type, identifier_quote))
+            .collect::<Vec<_>>()
+            .join(", ");
         format!(" ORDER BY {columns}")
     };
-    format!("SELECT {select_list} FROM {from_sql}{where_clause}{order_clause} LIMIT {limit} OFFSET {offset}")
+    format!(
+        "SELECT {select_list} FROM {from_sql}{where_clause}{order_clause} {}",
+        row_limit_clause(Some(*db_type), limit, Some(offset))
+    )
 }
 
 pub fn keyset_pagination_sql(
@@ -8524,7 +9910,10 @@ pub fn keyset_pagination_sql_with_identifier_quote(
             )
         }
         _ => {
-            format!("SELECT {col_list} FROM {full_table}{where_clause} ORDER BY {order} LIMIT {limit}")
+            format!(
+                "SELECT {col_list} FROM {full_table}{where_clause} ORDER BY {order} {}",
+                row_limit_clause(Some(*db_type), limit, None)
+            )
         }
     }
 }
@@ -8858,11 +10247,19 @@ impl PostgresCtidPager {
 
     /// SQL for the next page: the selected columns plus the trailing `ctid` the
     /// caller turns into the next cursor.
-    fn page_sql(&self, columns: &[String], table: &str, schema: &str, limit: usize) -> String {
-        let full_table = qualified_table(table, schema, &DatabaseType::Postgres, None);
+    fn page_sql(
+        &self,
+        columns: &[String],
+        table: &str,
+        schema: &str,
+        limit: usize,
+        source_quote: Option<&str>,
+    ) -> String {
+        let full_table =
+            qualified_table_with_explicit_quote(table, schema, &DatabaseType::Postgres, None, source_quote);
         let mut col_list = columns
             .iter()
-            .map(|column| quote_identifier(column, &DatabaseType::Postgres))
+            .map(|column| quote_identifier_with_explicit_quote(column, &DatabaseType::Postgres, source_quote))
             .collect::<Vec<_>>()
             .join(", ");
         if !col_list.is_empty() {
@@ -9051,23 +10448,29 @@ fn postgres_copy_transfer_sql(
     table: &str,
     source_schema: &str,
     source_db_type: &DatabaseType,
-    source_catalog: Option<&str>,
+    source_quote: Option<&str>,
     target_table: &str,
     target_schema: &str,
     target_db_type: &DatabaseType,
-    target_catalog: Option<&str>,
+    target_quote: Option<&str>,
     quote_target_column_names: bool,
 ) -> (String, String) {
-    let source_col_list = col_names.iter().map(|c| quote_identifier(c, source_db_type)).collect::<Vec<_>>().join(", ");
-    let full_source_table = qualified_table(table, source_schema, source_db_type, source_catalog);
+    let source_col_list = col_names
+        .iter()
+        .map(|c| quote_identifier_with_explicit_quote(c, source_db_type, source_quote))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let full_source_table =
+        qualified_table_with_explicit_quote(table, source_schema, source_db_type, None, source_quote);
     let copy_out = format!("COPY (SELECT {source_col_list} FROM {full_source_table}) TO STDOUT");
 
     let target_col_list = target_col_names
         .iter()
-        .map(|c| transfer_column_identifier(c, target_db_type, quote_target_column_names))
+        .map(|c| transfer_write_column(c, target_db_type, quote_target_column_names, target_quote))
         .collect::<Vec<_>>()
         .join(", ");
-    let full_target_table = qualified_table(target_table, target_schema, target_db_type, target_catalog);
+    let full_target_table =
+        qualified_table_with_explicit_quote(target_table, target_schema, target_db_type, None, target_quote);
     let copy_in = format!("COPY {full_target_table} ({target_col_list}) FROM STDIN");
     (copy_out, copy_in)
 }
@@ -9416,9 +10819,10 @@ async fn execute_transfer_ddl_on_pool(
     pool_key: &str,
     sql: &str,
     db_type: &DatabaseType,
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
     for statement in transfer_ddl_statements(sql, db_type) {
-        execute_on_pool(state, pool_key, &statement).await?;
+        execute_on_pool(state, pool_key, &opengauss::quote_postgres_ddl(&statement, target_quote)).await?;
     }
     Ok(())
 }
@@ -9440,8 +10844,9 @@ async fn execute_transfer_create_table_ddl_on_pool(
     sql: &str,
     db_type: &DatabaseType,
     reused_source_ddl: bool,
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
-    let original_error = match execute_transfer_ddl_on_pool(state, pool_key, sql, db_type).await {
+    let original_error = match execute_transfer_ddl_on_pool(state, pool_key, sql, db_type, target_quote).await {
         Ok(()) => return Ok(()),
         Err(error) => error,
     };
@@ -9460,7 +10865,7 @@ async fn execute_transfer_create_table_ddl_on_pool(
     let unsupported =
         collations.iter().filter(|name| !supported.contains(&name.to_ascii_lowercase())).cloned().collect::<Vec<_>>();
     log::warn!("[transfer] retrying target table DDL without unsupported MySQL collations: {}", unsupported.join(", "));
-    execute_transfer_ddl_on_pool(state, pool_key, &rewritten, db_type)
+    execute_transfer_ddl_on_pool(state, pool_key, &rewritten, db_type, target_quote)
         .await
         .map_err(|error| format!("{original_error}; retry without unsupported MySQL collations failed: {error}"))
 }
@@ -9537,9 +10942,11 @@ async fn execute_postgres_transfer_create_table(
     table: &str,
     schema: &str,
     rebuild: bool,
+    target_quote: Option<&str>,
 ) -> Result<bool, String> {
     for statement in transfer_ddl_statements(ddl, &DatabaseType::Postgres) {
-        if let Err(error) = execute_on_pool(state, pool_key, &statement).await {
+        let rendered = opengauss::quote_postgres_ddl(&statement, target_quote);
+        if let Err(error) = execute_on_pool(state, pool_key, &rendered).await {
             if !rebuild && postgres_create_table_name_collision(&statement, &error, table, schema) {
                 let sql = format!(
                     "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
@@ -10720,9 +12127,15 @@ async fn get_postgres_selected_sequences_for_transfer(
     schema: &str,
     names: &[String],
     has_pg_sequence: bool,
+    source_quote: Option<&str>,
 ) -> Result<Vec<PostgresTransferSequence>, String> {
     let Some(sql) = postgres_selected_sequences_sql(schema, names, has_pg_sequence) else {
         return Ok(Vec::new());
+    };
+    let sql = if has_pg_sequence {
+        std::borrow::Cow::Borrowed(sql.as_str())
+    } else {
+        opengauss::quote_postgres_ddl(&sql, source_quote)
     };
     let mut sequences = execute_on_pool(state, pool_key, &sql)
         .await?
@@ -10748,6 +12161,7 @@ async fn get_postgres_selected_sequences_for_transfer(
             "SELECT last_value::text, is_called::text FROM {}",
             postgres_sequence_qualified_name(schema, &sequence.name)
         );
+        let sql = opengauss::quote_postgres_ddl(&sql, source_quote);
         let row = execute_on_pool(state, pool_key, &sql).await?.rows.into_iter().next();
         if let Some(row) = row {
             sequence.last_value = json_string_cell(&row, 0).or(sequence.last_value.take());
@@ -10800,19 +12214,27 @@ struct PlannedPostgresOwnedSequences {
     owned_sequences: Vec<PostgresOwnedSequence>,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn plan_postgres_owned_sequences_for_transfer(
-    state: &AppState,
-    request: &TransferRequest,
-    table: &str,
-    source_pool_key: &str,
-    target_pool_key: &str,
+struct PostgresOwnedSequenceTransferContext<'a> {
+    table: &'a str,
+    source_pool_key: &'a str,
+    target_pool_key: &'a str,
     pg_compat_transfer: bool,
     preserves_target_table_name: bool,
     target_table_preexisting: bool,
-    capabilities: &PostgresTransferCatalogCapabilities,
+    capabilities: &'a PostgresTransferCatalogCapabilities,
+    source_quote: Option<&'a str>,
+}
+
+async fn plan_postgres_owned_sequences_for_transfer(
+    state: &AppState,
+    request: &TransferRequest,
+    context: &PostgresOwnedSequenceTransferContext<'_>,
 ) -> Result<PlannedPostgresOwnedSequences, String> {
-    if !(request.create_table && pg_compat_transfer && preserves_target_table_name && !target_table_preexisting) {
+    if !(request.create_table
+        && context.pg_compat_transfer
+        && context.preserves_target_table_name
+        && !context.target_table_preexisting)
+    {
         return Ok(PlannedPostgresOwnedSequences {
             create_statements: Vec::new(),
             create_sequences: Vec::new(),
@@ -10820,9 +12242,13 @@ async fn plan_postgres_owned_sequences_for_transfer(
         });
     }
 
-    let owned_sequences =
-        get_postgres_owned_sequences_for_transfer(state, source_pool_key, &request.source_schema, &[table.to_string()])
-            .await?;
+    let owned_sequences = get_postgres_owned_sequences_for_transfer(
+        state,
+        context.source_pool_key,
+        &request.source_schema,
+        &[context.table.to_string()],
+    )
+    .await?;
     if owned_sequences.is_empty() {
         return Ok(PlannedPostgresOwnedSequences {
             create_statements: Vec::new(),
@@ -10834,10 +12260,11 @@ async fn plan_postgres_owned_sequences_for_transfer(
     let sequence_names = owned_sequences.iter().map(|sequence| sequence.name.clone()).collect::<Vec<_>>();
     let definitions = get_postgres_selected_sequences_for_transfer(
         state,
-        source_pool_key,
+        context.source_pool_key,
         &request.source_schema,
         &sequence_names,
-        capabilities.has_pg_sequence,
+        context.capabilities.has_pg_sequence,
+        context.source_quote,
     )
     .await?
     .into_iter()
@@ -10845,14 +12272,14 @@ async fn plan_postgres_owned_sequences_for_transfer(
     .collect::<HashMap<_, _>>();
 
     let existing_sequences =
-        get_postgres_sequence_snapshots_for_transfer(state, target_pool_key, &request.target_schema)
+        get_postgres_sequence_snapshots_for_transfer(state, context.target_pool_key, &request.target_schema)
             .await?
             .into_iter()
             .map(|sequence| (sequence.name.clone(), sequence))
             .collect::<HashMap<_, _>>();
 
-    let sequence_if_not_exists = target_supports_if_not_exists_ddl(state, target_pool_key).await;
-    let sequence_data_type_supported = target_supports_sequence_data_type_ddl(state, target_pool_key).await;
+    let sequence_if_not_exists = target_supports_if_not_exists_ddl(state, context.target_pool_key).await;
+    let sequence_data_type_supported = target_supports_sequence_data_type_ddl(state, context.target_pool_key).await;
     let mut create_statements = Vec::new();
     let mut create_sequences = Vec::new();
     for sequence in &owned_sequences {
@@ -10884,9 +12311,10 @@ async fn execute_planned_postgres_owned_sequences_for_transfer(
     target_pool_key: &str,
     target_table: &str,
     plan: &PlannedPostgresOwnedSequences,
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
     for create_sql in &plan.create_statements {
-        execute_on_pool(state, target_pool_key, create_sql)
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(create_sql, target_quote))
             .await
             .map_err(|e| format!("Failed to create PostgreSQL sequence for {target_table}: {e}"))?;
     }
@@ -10895,32 +12323,22 @@ async fn execute_planned_postgres_owned_sequences_for_transfer(
 
 /// Create owned PostgreSQL sequences before executing reused table DDL because
 /// serial defaults still reference `nextval('...')` in `CREATE TABLE`.
-#[allow(clippy::too_many_arguments)]
 async fn prepare_postgres_owned_sequences_for_transfer(
     state: &AppState,
     request: &TransferRequest,
-    table: &str,
+    context: &PostgresOwnedSequenceTransferContext<'_>,
     target_table: &str,
-    source_pool_key: &str,
-    target_pool_key: &str,
-    pg_compat_transfer: bool,
-    preserves_target_table_name: bool,
-    target_table_preexisting: bool,
-    capabilities: &PostgresTransferCatalogCapabilities,
+    target_quote: Option<&str>,
 ) -> Result<Vec<PostgresOwnedSequence>, String> {
-    let plan = plan_postgres_owned_sequences_for_transfer(
+    let plan = plan_postgres_owned_sequences_for_transfer(state, request, context).await?;
+    execute_planned_postgres_owned_sequences_for_transfer(
         state,
-        request,
-        table,
-        source_pool_key,
-        target_pool_key,
-        pg_compat_transfer,
-        preserves_target_table_name,
-        target_table_preexisting,
-        capabilities,
+        context.target_pool_key,
+        target_table,
+        &plan,
+        target_quote,
     )
     .await?;
-    execute_planned_postgres_owned_sequences_for_transfer(state, target_pool_key, target_table, &plan).await?;
     Ok(plan.owned_sequences)
 }
 
@@ -10943,10 +12361,11 @@ async fn bind_postgres_owned_sequences_for_transfer(
     target_table: &str,
     target_pool_key: &str,
     owned_sequences: &[PostgresOwnedSequence],
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
     for sequence in owned_sequences {
         let owner_sql = postgres_owned_sequence_bind_sql(request, sequence);
-        execute_on_pool(state, target_pool_key, &owner_sql)
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&owner_sql, target_quote))
             .await
             .map_err(|e| format!("Failed to bind PostgreSQL sequence for {target_table}: {e}"))?;
     }
@@ -11982,8 +13401,15 @@ fn postgres_transfer_routine_catalog_sql(has_prokind: bool) -> (&'static str, &'
     }
 }
 
-fn postgres_transfer_routines_sql(schema: &str, has_prokind: bool, has_pg_extension: bool) -> String {
+fn postgres_transfer_routines_sql(
+    schema: &str,
+    has_prokind: bool,
+    has_pg_extension: bool,
+    unwrap_opengauss_record: bool,
+) -> String {
     let (routine_kind, routine_filter) = postgres_transfer_routine_catalog_sql(has_prokind);
+    let definition_expr =
+        if unwrap_opengauss_record { "(pg_get_functiondef(p.oid)).definition" } else { "pg_get_functiondef(p.oid)" };
     let extension_filter = if has_pg_extension {
         " AND NOT EXISTS ( \
              SELECT 1 FROM pg_catalog.pg_depend d \
@@ -11998,7 +13424,7 @@ fn postgres_transfer_routines_sql(schema: &str, has_prokind: bool, has_pg_extens
         ""
     };
     format!(
-        "SELECT p.proname, {routine_kind}, pg_get_functiondef(p.oid) \
+        "SELECT p.proname, {routine_kind}, {definition_expr} \
          FROM pg_catalog.pg_proc p \
          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
          WHERE n.nspname = {schema} AND {routine_filter}{extension_filter} \
@@ -12033,14 +13459,40 @@ fn postgres_transfer_relation_sources_sql(schema: &str, relkind: char, has_pg_ex
     )
 }
 
+fn is_opengauss_functiondef_record_field_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    let mentions_definition = lower.contains("definition");
+    (mentions_definition
+        && (lower.contains("column notation")
+            || lower.contains("not a composite type")
+            || lower.contains("field")
+            || lower.contains("attribute")
+            || lower.contains("sqlstate 42809")
+            || lower.contains("42809")
+            || lower.contains("sqlstate 42703")
+            || lower.contains("42703")
+            || lower.contains("applied to type text")
+            || error.contains("不是复合类型")
+            || error.contains("不存在")))
+        || (lower.contains("pg_get_functiondef") && (lower.contains("42809") || lower.contains("composite")))
+}
+
 async fn get_postgres_schema_object_sources_for_transfer(
     state: &AppState,
+    source_connection_id: &str,
     pool_key: &str,
     schema: &str,
+    source_db_type: &DatabaseType,
     capabilities: &PostgresTransferCatalogCapabilities,
 ) -> Result<Vec<db::ObjectSource>, String> {
     let views_sql = postgres_transfer_relation_sources_sql(schema, 'v', capabilities.has_pg_extension);
-    let routines_sql = postgres_transfer_routines_sql(schema, capabilities.has_prokind, capabilities.has_pg_extension);
+    let unwrap_opengauss_record = is_opengauss_quote_target(state, source_connection_id, source_db_type).await;
+    let routines_sql = postgres_transfer_routines_sql(
+        schema,
+        capabilities.has_prokind,
+        capabilities.has_pg_extension,
+        unwrap_opengauss_record,
+    );
 
     let mut sources = Vec::new();
     for row in execute_on_pool(state, pool_key, &views_sql).await?.rows {
@@ -12060,7 +13512,36 @@ async fn get_postgres_schema_object_sources_for_transfer(
             trigger: None,
         });
     }
-    for row in execute_on_pool(state, pool_key, &routines_sql).await?.rows {
+    let routine_rows = if unwrap_opengauss_record {
+        let fallback_sql =
+            postgres_transfer_routines_sql(schema, capabilities.has_prokind, capabilities.has_pg_extension, false);
+        if let Some(PoolKind::Postgres(pool)) = state.pool_handle(pool_key).await {
+            let (_, _, _, query_timeout_secs) = transfer_pool_context(state, pool_key).await;
+            let routine_timeout =
+                query_timeout_duration(query_timeout_secs.or_else(current_transfer_operation_timeout_secs));
+            let cancel_context = state.get_postgres_cancel_context(pool_key).await;
+            db::postgres::query_opengauss_transfer_routines(
+                &pool,
+                &routines_sql,
+                &fallback_sql,
+                routine_timeout,
+                cancel_context,
+            )
+            .await?
+            .rows
+        } else {
+            match execute_on_pool(state, pool_key, &routines_sql).await {
+                Ok(result) => result.rows,
+                Err(error) if is_opengauss_functiondef_record_field_error(&error) => {
+                    execute_on_pool(state, pool_key, &fallback_sql).await?.rows
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    } else {
+        execute_on_pool(state, pool_key, &routines_sql).await?.rows
+    };
+    for row in routine_rows {
         let Some(name) = json_string_cell(&row, 0) else {
             continue;
         };
@@ -12071,6 +13552,8 @@ async fn get_postgres_schema_object_sources_for_transfer(
         let Some(source) = json_string_cell(&row, 2) else {
             continue;
         };
+        let source =
+            if unwrap_opengauss_record { crate::schema::normalize_routine_object_source(source) } else { source };
         sources.push(db::ObjectSource {
             name,
             object_type: kind,
@@ -12732,6 +14215,56 @@ fn build_postgres_ownership_statement(statement: &PostgresOwnershipStatement, ow
     format!("{}{}", statement.sql_prefix, quote_identifier(owner, &DatabaseType::Postgres))
 }
 
+fn rebuild_rename_table_sql(
+    target_db_type: DatabaseType,
+    target_schema: &str,
+    old_name: &str,
+    new_name: &str,
+    target_quote: Option<&str>,
+) -> Result<String, String> {
+    if matches!(target_db_type, DatabaseType::OpenGauss | DatabaseType::Postgres) && target_quote.is_some() {
+        return Ok(format!(
+            "ALTER TABLE {} RENAME TO {};",
+            qualified_table_with_explicit_quote(old_name, target_schema, &target_db_type, None, target_quote),
+            quote_identifier_with_explicit_quote(new_name, &target_db_type, target_quote)
+        ));
+    }
+    crate::db_admin_sql::build_rename_object_sql(crate::db_admin_sql::RenameObjectSqlOptions {
+        database_type: Some(target_db_type),
+        object_type: crate::db_admin_sql::DatabaseObjectType::Table,
+        schema: if target_schema.is_empty() { None } else { Some(target_schema.to_string()) },
+        old_name: old_name.to_string(),
+        new_name: new_name.to_string(),
+        identifier_quote: None,
+    })
+}
+
+fn rebuild_drop_table_sql(
+    target_db_type: DatabaseType,
+    target_schema: &str,
+    table_name: &str,
+    target_quote: Option<&str>,
+) -> String {
+    if matches!(target_db_type, DatabaseType::OpenGauss | DatabaseType::Postgres) && target_quote.is_some() {
+        return format!(
+            "DROP TABLE {} CASCADE;",
+            qualified_table_with_explicit_quote(table_name, target_schema, &target_db_type, None, target_quote)
+        );
+    }
+    crate::db_admin_sql::build_drop_table_sql(crate::db_admin_sql::TableAdminSqlOptions {
+        foreign_table: false,
+        database_type: Some(target_db_type),
+        schema: if target_schema.is_empty() { None } else { Some(target_schema.to_string()) },
+        table_name: table_name.to_string(),
+        // Rendered for the PostgreSQL family only — `build_drop_table_sql` drops the
+        // keyword everywhere else. The backup-to-backup foreign key graph has already
+        // been broken explicitly, so CASCADE is a narrow safety net for objects that
+        // metadata could not see, not the mechanism the cleanup relies on.
+        cascade: Some(true),
+        identifier_quote: None,
+    })
+}
+
 /// Build the SQL plan preview for a `drop_target_before_create` transfer.
 ///
 /// Pure planning and deliberately lightweight: it resolves target names, derives backup
@@ -12774,6 +14307,14 @@ async fn build_rebuild_preview(
     )
     .await?;
 
+    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.target_connection_id,
+        target_pool_key,
+        target_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
     let mut tables = Vec::with_capacity(resolved.len());
     let mut rename_statements: Vec<String> = Vec::new();
     let mut drop_statements: Vec<String> = Vec::new();
@@ -12786,24 +14327,16 @@ async fn build_rebuild_preview(
                 &format!("{}.{}", request.source_schema, table),
                 target_table,
             )?;
-            let rename_sql =
-                crate::db_admin_sql::build_rename_object_sql(crate::db_admin_sql::RenameObjectSqlOptions {
-                    database_type: Some(*target_db_type),
-                    object_type: crate::db_admin_sql::DatabaseObjectType::Table,
-                    schema: if request.target_schema.is_empty() { None } else { Some(request.target_schema.clone()) },
-                    old_name: target_table.clone(),
-                    new_name: backup.clone(),
-                    identifier_quote: None,
-                })?;
+            let rename_sql = rebuild_rename_table_sql(
+                *target_db_type,
+                &request.target_schema,
+                target_table,
+                &backup,
+                target_quote.as_deref(),
+            )?;
             rename_statements.push(rename_sql);
-            let drop_sql = crate::db_admin_sql::build_drop_table_sql(crate::db_admin_sql::TableAdminSqlOptions {
-                foreign_table: false,
-                database_type: Some(*target_db_type),
-                schema: if request.target_schema.is_empty() { None } else { Some(request.target_schema.clone()) },
-                table_name: backup.clone(),
-                cascade: Some(true),
-                identifier_quote: None,
-            });
+            let drop_sql =
+                rebuild_drop_table_sql(*target_db_type, &request.target_schema, &backup, target_quote.as_deref());
             drop_statements.push(drop_sql);
             Some(backup)
         } else {
@@ -13101,6 +14634,17 @@ pub async fn is_cancelled(transfer_id: &str) -> bool {
 
 pub async fn set_cancelled(transfer_id: &str) {
     CANCELLED.write().await.insert(transfer_id.to_string());
+    CANCEL_NOTIFY.notify_waiters();
+}
+
+async fn wait_for_transfer_cancellation(transfer_id: &str) {
+    loop {
+        let notified = CANCEL_NOTIFY.notified();
+        if is_cancelled(transfer_id).await {
+            return;
+        }
+        notified.await;
+    }
 }
 
 pub async fn clear_cancelled(transfer_id: &str) {
@@ -13318,6 +14862,8 @@ async fn transfer_mongodb_table<F>(
     target_db_type: &DatabaseType,
     source_pool_key: &str,
     target_pool_key: &str,
+    source_quote: Option<&str>,
+    target_quote: Option<&str>,
     mut progress_callback: F,
 ) -> Result<u64, String>
 where
@@ -13432,7 +14978,7 @@ where
                 None
             };
             let sql = if keyset_indexes.is_some() {
-                keyset_pagination_sql(
+                keyset_pagination_sql_with_identifier_quote(
                     &col_names,
                     table,
                     &request.source_schema,
@@ -13440,9 +14986,10 @@ where
                     &primary_key_columns,
                     &keyset_cursor,
                     batch_size,
+                    source_quote,
                 )
             } else {
-                pagination_sql_with_order(
+                transfer_offset_page_sql(
                     &col_names,
                     table,
                     &request.source_schema,
@@ -13451,6 +14998,7 @@ where
                     batch_size,
                     &primary_key_columns,
                     request.source_catalog.as_deref(),
+                    source_quote,
                 )
             };
             // Cap the result at `batch_size` (not the 10k default row limit): the
@@ -13538,7 +15086,9 @@ where
                             request.strip_not_null,
                         );
                         let target_table_created = transfer_create_table_created(
-                            execute_on_pool(state, target_pool_key, &ddl).await.map(|_| ()),
+                            execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&ddl, target_quote))
+                                .await
+                                .map(|_| ()),
                             &format!("Failed to create table from MongoDB collection '{table}'"),
                         )?;
                         if target_table_created {
@@ -13550,7 +15100,13 @@ where
                                 None,
                                 request.quote_target_column_names,
                             ) {
-                                if let Err(e) = execute_on_pool(state, target_pool_key, &stmt).await {
+                                if let Err(e) = execute_on_pool(
+                                    state,
+                                    target_pool_key,
+                                    &opengauss::quote_postgres_ddl(&stmt, target_quote),
+                                )
+                                .await
+                                {
                                     log::warn!(
                                         "[transfer] failed to set MongoDB transfer column comment for {}: {}",
                                         target_table,
@@ -13597,9 +15153,13 @@ where
                         target_db_type,
                         request.target_catalog.as_deref(),
                     );
-                    execute_on_pool(state, target_pool_key, &truncate_sql)
-                        .await
-                        .map_err(|e| format!("Failed to truncate MongoDB transfer target table: {e}"))?;
+                    execute_on_pool(
+                        state,
+                        target_pool_key,
+                        &opengauss::quote_postgres_ddl(&truncate_sql, target_quote),
+                    )
+                    .await
+                    .map_err(|e| format!("Failed to truncate MongoDB transfer target table: {e}"))?;
                 }
 
                 sql_target_prepared = true;
@@ -13624,6 +15184,7 @@ where
                 false,
                 false,
                 request.quote_target_column_names,
+                target_quote,
                 write_hard_limit,
             )?;
             for (statement_index, batch_sql) in write_statements.iter().enumerate() {
@@ -14210,6 +15771,15 @@ where
 
     // Execute the renames. Any failure after the first successful rename leaves retained
     // backups behind; the annotate pass below appends every one of them to the error.
+    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.target_connection_id,
+        target_pool_key,
+        &target_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let target_quote = target_quote.as_deref();
     let mut backup_names: HashMap<String, String> = HashMap::new();
     let rename_pass = async {
         for (i, (table, target_table, backup_name)) in plan.iter().enumerate() {
@@ -14234,15 +15804,13 @@ where
 
             log::info!("[transfer] rename pre-pass: renaming {target_table} to backup {backup_name}");
 
-            let rename_sql =
-                crate::db_admin_sql::build_rename_object_sql(crate::db_admin_sql::RenameObjectSqlOptions {
-                    database_type: Some(target_db_type),
-                    object_type: crate::db_admin_sql::DatabaseObjectType::Table,
-                    schema: if request.target_schema.is_empty() { None } else { Some(request.target_schema.clone()) },
-                    old_name: target_table.clone(),
-                    new_name: backup_name.clone(),
-                    identifier_quote: None,
-                })?;
+            let rename_sql = rebuild_rename_table_sql(
+                target_db_type,
+                &request.target_schema,
+                target_table,
+                backup_name,
+                target_quote,
+            )?;
 
             execute_on_pool(state, target_pool_key, &rename_sql).await.map_err(|e| {
                 format!("Failed to rename target table '{target_table}' to backup '{backup_name}' in pre-pass: {e}")
@@ -14294,6 +15862,7 @@ where
                         quote_identifier(&index.name, &DatabaseType::Postgres),
                         quote_identifier(&backup_index_name, &DatabaseType::Postgres)
                     );
+                    let rename_index_sql = opengauss::quote_postgres_ddl(&rename_index_sql, target_quote);
                     execute_on_pool(state, target_pool_key, &rename_index_sql).await.map_err(|e| {
                         format!(
                             "Failed to rename index '{index_name}' on backup table '{backup_name}' to '{backup_index_name}': {e}",
@@ -14331,6 +15900,7 @@ where
                         quote_identifier(&sequence.name, &DatabaseType::Postgres),
                         quote_identifier(&backup_sequence_name, &DatabaseType::Postgres)
                     );
+                    let rename_sequence_sql = opengauss::quote_postgres_ddl(&rename_sequence_sql, target_quote);
                     execute_on_pool(state, target_pool_key, &rename_sequence_sql).await.map_err(|e| {
                         format!(
                             "Failed to rename sequence '{sequence_name}' on backup table '{backup_name}' to \
@@ -14459,13 +16029,22 @@ async fn create_transfer_target_table(
     pg_compat_transfer: bool,
     preserves_target_table_name: bool,
     capabilities: &PostgresTransferCatalogCapabilities,
+    source_quote: Option<&str>,
+    target_quote: Option<&str>,
 ) -> Result<(), String> {
     if transfer_table_needs_inline_postgres_schema_ensure(source_db_type, target_db_type)
         && !request.target_schema.trim().is_empty()
     {
         // CREATE SCHEMA requires database-level CREATE privilege even with
         // IF NOT EXISTS, so skip it when the target schema is already present.
-        ensure_postgres_transfer_schema_exists(state, target_pool_key, &request.target_schema, target_db_type).await?;
+        ensure_postgres_transfer_schema_exists(
+            state,
+            target_pool_key,
+            &request.target_schema,
+            target_db_type,
+            target_quote,
+        )
+        .await?;
     }
 
     // The pre-pass renamed the target away, so the name is free again. Resetting the
@@ -14483,14 +16062,18 @@ async fn create_transfer_target_table(
     let owned_sequences = prepare_postgres_owned_sequences_for_transfer(
         state,
         request,
-        table,
+        &PostgresOwnedSequenceTransferContext {
+            table,
+            source_pool_key,
+            target_pool_key,
+            pg_compat_transfer,
+            preserves_target_table_name,
+            target_table_preexisting: *target_table_preexisting,
+            capabilities,
+            source_quote,
+        },
         target_table,
-        source_pool_key,
-        target_pool_key,
-        pg_compat_transfer,
-        preserves_target_table_name,
-        *target_table_preexisting,
-        capabilities,
+        target_quote,
     )
     .await?;
     // Shared DDL planning: the same helper the ownership preview uses, so the
@@ -14508,6 +16091,7 @@ async fn create_transfer_target_table(
         columns,
         table_comment,
         known_foreign_keys,
+        source_quote,
     )
     .await?;
     if let Some(frozen) = request
@@ -14542,12 +16126,20 @@ async fn create_transfer_target_table(
             target_table,
             &request.target_schema,
             request.drop_target_before_create,
+            target_quote,
         )
         .await?
     } else {
         transfer_create_table_created(
-            execute_transfer_create_table_ddl_on_pool(state, target_pool_key, &ddl, target_db_type, reused_source_ddl)
-                .await,
+            execute_transfer_create_table_ddl_on_pool(
+                state,
+                target_pool_key,
+                &ddl,
+                target_db_type,
+                reused_source_ddl,
+                target_quote,
+            )
+            .await,
             "Failed to create table",
         )?
     };
@@ -14562,12 +16154,21 @@ async fn create_transfer_target_table(
             request.quote_target_column_names,
         );
         for stmt in &comment_stmts {
-            if let Err(e) = execute_on_pool(state, target_pool_key, stmt).await {
+            if let Err(e) =
+                execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(stmt, target_quote)).await
+            {
                 log::warn!("[transfer] failed to set column comment for {target_table}: {e}");
             }
         }
-        bind_postgres_owned_sequences_for_transfer(state, request, target_table, target_pool_key, &owned_sequences)
-            .await?;
+        bind_postgres_owned_sequences_for_transfer(
+            state,
+            request,
+            target_table,
+            target_pool_key,
+            &owned_sequences,
+            target_quote,
+        )
+        .await?;
     } else {
         // DDL may report the table already exists even when metadata
         // lookup missed it (case/schema differences or localized errors).
@@ -14608,6 +16209,24 @@ where
     if *target_db_type == DatabaseType::Db2 {
         db2::validate_request(request)?;
     }
+    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.source_connection_id,
+        source_pool_key,
+        source_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.target_connection_id,
+        target_pool_key,
+        target_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let target_is_opengauss = is_opengauss_quote_target(state, &request.target_connection_id, target_db_type).await;
+    let (source_quote, target_quote) = (source_quote.as_deref(), target_quote.as_deref());
     if is_mongodb_transfer_type(source_db_type) || is_mongodb_transfer_type(target_db_type) {
         source_count_callback(None);
         return transfer_mongodb_table(
@@ -14619,6 +16238,8 @@ where
             target_db_type,
             source_pool_key,
             target_pool_key,
+            source_quote,
+            target_quote,
             progress_callback,
         )
         .await
@@ -14744,6 +16365,8 @@ where
                     } else {
                         PostgresTransferCatalogCapabilities::default()
                     },
+                    source_quote,
+                    target_quote,
                 )
                 .await
                 {
@@ -14857,16 +16480,14 @@ where
 
     let total_rows = if should_copy_data(&request.content) {
         // Count source rows only for data-bearing transfers.
-        let sql = match table_filter.as_ref() {
-            Some(filter) => transfer_filter_count_sql(
-                table,
-                &request.source_schema,
-                source_db_type,
-                request.source_catalog.as_deref(),
-                filter,
-            ),
-            None => count_sql(table, &request.source_schema, source_db_type, request.source_catalog.as_deref()),
-        };
+        let sql = transfer_filter_count_sql(
+            table,
+            &request.source_schema,
+            source_db_type,
+            request.source_catalog.as_deref(),
+            table_filter.as_ref(),
+            source_quote,
+        );
         match execute_on_pool(state, source_pool_key, &sql).await {
             Ok(result) => result.rows.first().and_then(|r| r.first()).and_then(|v| match v {
                 serde_json::Value::Number(n) => n.as_u64(),
@@ -14929,6 +16550,8 @@ where
             pg_compat_transfer,
             preserves_target_table_name,
             &capabilities,
+            source_quote,
+            target_quote,
         )
         .await?;
     }
@@ -14971,6 +16594,8 @@ where
                 &source_indexes,
                 &source_foreign_keys,
                 request.drop_target_before_create,
+                source_quote,
+                target_quote,
             )
             .await?;
         }
@@ -15156,12 +16781,16 @@ where
     // and is already empty, so TRUNCATE is unnecessary. `target_cleared` means
     // `clear_foreign_key_linked_overwrite_targets` already emptied it children first.
     if request.mode == TransferMode::Overwrite && !request.drop_target_before_create && !target_cleared {
+        if is_cancelled(&request.transfer_id).await {
+            return Err("Cancelled".to_string());
+        }
         let truncate_sql = transfer_clear_table_sql(
             &target_table,
             &request.target_schema,
             target_db_type,
             request.target_catalog.as_deref(),
         );
+        let truncate_sql = opengauss::quote_postgres_ddl(&truncate_sql, target_quote);
         execute_on_pool(state, target_pool_key, &truncate_sql).await.map_err(|e| format!("Failed to truncate: {e}"))?;
     }
 
@@ -15191,7 +16820,8 @@ where
 
     let writes_identity_insert_columns = matches!(target_db_type, DatabaseType::Dameng | DatabaseType::SqlServer)
         && selected_columns_include_identity_columns(&col_names, &target_columns);
-    let overrides_postgres_system_values = matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
+    let overrides_postgres_system_values = !target_is_opengauss
+        && matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
     // Transfer data in batches
     let batch_size = mysql_batch::rows_per_page(
@@ -15297,11 +16927,11 @@ where
             table,
             &request.source_schema,
             source_db_type,
-            request.source_catalog.as_deref(),
+            source_quote,
             &target_table,
             &request.target_schema,
             target_db_type,
-            request.target_catalog.as_deref(),
+            target_quote,
             request.quote_target_column_names,
         );
         let (_, _, _, source_timeout_secs) = transfer_pool_context(state, source_pool_key).await;
@@ -15654,7 +17284,7 @@ where
                 );
                 (execute_on_pool_with_max_rows(state, source_pool_key, &sql, Some(batch_size)).await?, false)
             } else if let Some(pager) = ctid_pager.as_ref() {
-                let sql = pager.page_sql(&col_names, table, &request.source_schema, batch_size);
+                let sql = pager.page_sql(&col_names, table, &request.source_schema, batch_size, source_quote);
                 (execute_on_pool_with_max_rows(state, source_pool_key, &sql, Some(batch_size)).await?, false)
             } else {
                 let sql = if let Some(filter) = table_filter.as_ref() {
@@ -15669,19 +17299,24 @@ where
                         batch_size,
                         &primary_key_columns,
                         default_rows_only,
+                        source_quote,
                     )
                 } else if default_rows_only {
                     // Preserve row multiplicity without reading generated values
                     // (which must never be assigned on the target).
-                    let source_table = qualified_table(
+                    let source_table = qualified_table_with_explicit_quote(
                         table,
                         &request.source_schema,
                         source_db_type,
                         request.source_catalog.as_deref(),
+                        source_quote,
                     );
-                    format!("SELECT 1 FROM {source_table} LIMIT {batch_size} OFFSET {offset}")
+                    format!(
+                        "SELECT 1 FROM {source_table} {}",
+                        row_limit_clause(Some(*source_db_type), batch_size, Some(offset))
+                    )
                 } else if keyset_indexes.is_some() {
-                    keyset_pagination_sql(
+                    keyset_pagination_sql_with_identifier_quote(
                         &col_names,
                         table,
                         &request.source_schema,
@@ -15689,9 +17324,10 @@ where
                         &primary_key_columns,
                         &keyset_cursor,
                         batch_size,
+                        source_quote,
                     )
                 } else {
-                    pagination_sql_with_order(
+                    transfer_offset_page_sql(
                         &col_names,
                         table,
                         &request.source_schema,
@@ -15700,6 +17336,7 @@ where
                         batch_size,
                         &primary_key_columns,
                         request.source_catalog.as_deref(),
+                        source_quote,
                     )
                 };
                 let (sql, mysql_spatial_markers) = if mysql_to_xugu {
@@ -15821,6 +17458,7 @@ where
                         overrides_postgres_system_values,
                         mysql_spatial_markers,
                         request.quote_target_column_names,
+                        target_quote,
                         write_hard_limit,
                     )?
                 };
@@ -15892,7 +17530,7 @@ where
             // Keep it in this task so failure drops the pending read before cleanup
             // and database task-local policies remain in scope.
             let inserted = if compressed_reader.is_some() && keyset_indexes.is_some() && row_count == batch_size {
-                let sql = keyset_pagination_sql(
+                let sql = keyset_pagination_sql_with_identifier_quote(
                     &col_names,
                     table,
                     &request.source_schema,
@@ -15900,6 +17538,7 @@ where
                     &primary_key_columns,
                     &keyset_cursor,
                     batch_size,
+                    source_quote,
                 );
                 let (sql, spatial_markers) =
                     mysql_spatial_transfer_select_sql(sql, &col_names, col_types, source_db_type, target_db_type);
@@ -15997,6 +17636,7 @@ where
     if pg_compat_transfer || syncs_postgres_identity {
         for statement in generate_postgres_sequence_sync_sql(&target_ddl_columns, &target_table, &request.target_schema)
         {
+            let statement = opengauss::quote_postgres_ddl(&statement, target_quote);
             execute_on_pool(state, target_pool_key, &statement)
                 .await
                 .map_err(|e| format!("Failed to sync PostgreSQL sequence for {target_table}: {e}"))?;
@@ -16037,6 +17677,8 @@ where
             &source_indexes,
             &source_foreign_keys,
             request.drop_target_before_create,
+            source_quote,
+            target_quote,
         )
         .await?;
     }
@@ -16155,6 +17797,7 @@ async fn break_backup_foreign_key_graph(
     target_db_type: DatabaseType,
     target_pool_key: &str,
     backup_names: &HashMap<String, String>,
+    target_quote: Option<&str>,
 ) {
     // MySQL family: constraint names were already freed by [`free_backup_foreign_key_names`]
     // when it ran; this re-lists whatever constraints remain (including renamed ones) and
@@ -16208,13 +17851,14 @@ async fn break_backup_foreign_key_graph(
             for name in foreign_keys.iter().map(|fk| fk.name.as_str()).collect::<Vec<_>>() {
                 let drop_fk = format!(
                     "ALTER TABLE {} DROP CONSTRAINT {}",
-                    qualified_table(
+                    qualified_table_with_explicit_quote(
                         backup_table,
                         &request.target_schema,
                         &target_db_type,
-                        request.target_catalog.as_deref()
+                        request.target_catalog.as_deref(),
+                        target_quote,
                     ),
-                    quote_identifier(name, &target_db_type)
+                    quote_identifier_with_explicit_quote(name, &target_db_type, target_quote)
                 );
                 if let Err(error) = execute_on_pool(state, target_pool_key, &drop_fk).await {
                     log::warn!(
@@ -16295,25 +17939,23 @@ pub async fn drop_backup_tables(
     leftovers.sort();
     ordered.extend(leftovers);
 
-    break_backup_foreign_key_graph(state, request, target_db_type, target_pool_key, backup_names).await;
+    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.target_connection_id,
+        target_pool_key,
+        &target_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let target_quote = target_quote.as_deref();
+    break_backup_foreign_key_graph(state, request, target_db_type, target_pool_key, backup_names, target_quote).await;
 
     let mut retained: Vec<String> = Vec::new();
     for table in ordered {
         let Some(backup_name) = backup_names.get(table) else {
             continue;
         };
-        let drop_sql = crate::db_admin_sql::build_drop_table_sql(crate::db_admin_sql::TableAdminSqlOptions {
-            foreign_table: false,
-            database_type: Some(target_db_type),
-            schema: if request.target_schema.is_empty() { None } else { Some(request.target_schema.clone()) },
-            table_name: backup_name.clone(),
-            // Rendered for the PostgreSQL family only — `build_drop_table_sql` drops the
-            // keyword everywhere else. The backup-to-backup foreign key graph has already
-            // been broken explicitly, so CASCADE is a narrow safety net for objects that
-            // metadata could not see, not the mechanism the cleanup relies on.
-            cascade: Some(true),
-            identifier_quote: None,
-        });
+        let drop_sql = rebuild_drop_table_sql(target_db_type, &request.target_schema, backup_name, target_quote);
         match execute_on_pool(state, target_pool_key, &drop_sql).await {
             Ok(_) => log::info!("[transfer] dropped backup table {backup_name}"),
             Err(error) => {
@@ -16520,7 +18162,32 @@ where
         return Ok(());
     }
 
-    ensure_postgres_transfer_schema_exists(state, target_pool_key, &request.target_schema, &target_db_type).await?;
+    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.source_connection_id,
+        source_pool_key,
+        &source_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.target_connection_id,
+        target_pool_key,
+        &target_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let (source_quote, target_quote) = (source_quote.as_deref(), target_quote.as_deref());
+
+    ensure_postgres_transfer_schema_exists(
+        state,
+        target_pool_key,
+        &request.target_schema,
+        &target_db_type,
+        target_quote,
+    )
+    .await?;
     let source_capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
 
     let selection_mode = request.object_selection_mode();
@@ -16584,6 +18251,7 @@ where
         &request.source_schema,
         &selected_sequence_names,
         source_capabilities.has_pg_sequence,
+        source_quote,
     )
     .await?;
     let existing_sequence_names = get_existing_postgres_sequence_names_for_transfer(
@@ -16620,7 +18288,8 @@ where
             error: None,
             terminal: false,
         });
-        execute_on_pool(state, target_pool_key, &generate_postgres_extension_ddl(&extension, &request.target_schema))
+        let extension_sql = generate_postgres_extension_ddl(&extension, &request.target_schema);
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&extension_sql, target_quote))
             .await
             .map_err(|e| format!("Failed to create PostgreSQL extension {}: {e}", extension.extension_name))?;
     }
@@ -16644,9 +18313,13 @@ where
             error: None,
             terminal: false,
         });
-        execute_on_pool(state, target_pool_key, &generate_postgres_enum_ddl(&enum_type, &request.target_schema))
-            .await
-            .map_err(|e| format!("Failed to create PostgreSQL enum {}: {e}", enum_type.type_name))?;
+        execute_on_pool(
+            state,
+            target_pool_key,
+            &generate_postgres_enum_ddl(&enum_type, &request.target_schema, target_quote),
+        )
+        .await
+        .map_err(|e| format!("Failed to create PostgreSQL enum {}: {e}", enum_type.type_name))?;
     }
 
     for domain in domains {
@@ -16668,9 +18341,13 @@ where
             error: None,
             terminal: false,
         });
-        execute_on_pool(state, target_pool_key, &generate_postgres_domain_ddl(&domain, &request.target_schema))
-            .await
-            .map_err(|e| format!("Failed to create PostgreSQL domain {}: {e}", domain.domain_name))?;
+        execute_on_pool(
+            state,
+            target_pool_key,
+            &generate_postgres_domain_ddl(&domain, &request.target_schema, target_quote),
+        )
+        .await
+        .map_err(|e| format!("Failed to create PostgreSQL domain {}: {e}", domain.domain_name))?;
     }
 
     let sequence_if_not_exists = if selected_sequences.is_empty() {
@@ -16702,18 +18379,15 @@ where
             error: None,
             terminal: false,
         });
-        execute_on_pool(
-            state,
-            target_pool_key,
-            &generate_postgres_transfer_sequence_create_ddl(
-                &sequence,
-                &request.target_schema,
-                sequence_if_not_exists,
-                sequence_data_type_supported,
-            ),
-        )
-        .await
-        .map_err(|e| format!("Failed to create PostgreSQL sequence {}: {e}", sequence.name))?;
+        let create_sql = generate_postgres_transfer_sequence_create_ddl(
+            &sequence,
+            &request.target_schema,
+            sequence_if_not_exists,
+            sequence_data_type_supported,
+        );
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&create_sql, target_quote))
+            .await
+            .map_err(|e| format!("Failed to create PostgreSQL sequence {}: {e}", sequence.name))?;
         if let Some(setval_sql) = generate_postgres_transfer_sequence_setval_sql(&sequence, &request.target_schema) {
             execute_on_pool(state, target_pool_key, &setval_sql)
                 .await
@@ -16740,13 +18414,33 @@ where
         return Ok(TransferObjectOutcome::default());
     }
 
+    let source_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.source_connection_id,
+        source_pool_key,
+        &source_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let target_quote = opengauss_pool_identifier_quote_for_transfer(
+        state,
+        &request.target_connection_id,
+        target_pool_key,
+        &target_db_type,
+        Some(&request.transfer_id),
+    )
+    .await?;
+    let (source_quote, target_quote) = (source_quote.as_deref(), target_quote.as_deref());
+
     let catalog_capabilities = postgres_transfer_catalog_capabilities(state, source_pool_key).await?;
     let mut outcome = TransferObjectOutcome::default();
     let object_sources = filter_object_sources_by_selection(
         get_postgres_schema_object_sources_for_transfer(
             state,
+            &request.source_connection_id,
             source_pool_key,
             &request.source_schema,
+            &source_db_type,
             &catalog_capabilities,
         )
         .await?,
@@ -16854,31 +18548,49 @@ where
             terminal: false,
         });
 
+        let is_routine = matches!(object.object_type, db::ObjectSourceKind::Procedure | db::ObjectSourceKind::Function);
+        let native_b_to_b_routine = is_routine && source_quote == Some("`") && target_quote == Some("`");
+        let normalized_source = if source_quote == Some("`") && !native_b_to_b_routine {
+            opengauss::normalize_opengauss_ddl(&object.source)
+        } else {
+            std::borrow::Cow::Borrowed(object.source.as_str())
+        };
         let rewritten_source = match object.object_type {
-            db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView => object.source.clone(),
+            db::ObjectSourceKind::View | db::ObjectSourceKind::MaterializedView => normalized_source.into_owned(),
             db::ObjectSourceKind::Procedure | db::ObjectSourceKind::Function => {
-                rewrite_postgres_routine_schema(&object.source, &request.source_schema, &request.target_schema)
-                    .unwrap_or_else(|| object.source.clone())
+                rewrite_postgres_routine_schema_with_quotes(
+                    &normalized_source,
+                    &request.source_schema,
+                    &request.target_schema,
+                    source_quote,
+                    target_quote,
+                )
+                .unwrap_or_else(|| normalized_source.into_owned())
             }
             db::ObjectSourceKind::Sequence
             | db::ObjectSourceKind::Synonym
             | db::ObjectSourceKind::Job
             | db::ObjectSourceKind::Package
-            | db::ObjectSourceKind::PackageBody => object.source.clone(),
+            | db::ObjectSourceKind::PackageBody => normalized_source.into_owned(),
             db::ObjectSourceKind::Trigger
             | db::ObjectSourceKind::Event
             | db::ObjectSourceKind::Type
-            | db::ObjectSourceKind::TypeBody => object.source.clone(),
+            | db::ObjectSourceKind::TypeBody => normalized_source.into_owned(),
         };
         let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
-            database_type: DatabaseType::Postgres,
+            database_type: target_db_type,
             object_type: object.object_type.clone(),
             schema: Some(request.target_schema.clone()),
             name: object.name.clone(),
             source: rewritten_source,
-            identifier_quote: None,
+            identifier_quote: target_quote.map(str::to_owned),
         })?;
         for statement in statements {
+            let statement = if native_b_to_b_routine {
+                std::borrow::Cow::Borrowed(statement.as_str())
+            } else {
+                opengauss::quote_postgres_ddl(&statement, target_quote)
+            };
             execute_on_pool(state, target_pool_key, &statement)
                 .await
                 .map_err(|e| format!("Failed to create PostgreSQL {:?} {}: {e}", object.object_type, object.name))?;
@@ -16898,6 +18610,14 @@ where
             outcome.skipped.push(format!("MaterializedView:{}", view.view_name));
             continue;
         }
+        let view = if source_quote == Some("`") {
+            PostgresMaterializedViewSource {
+                view_name: view.view_name,
+                source: opengauss::normalize_opengauss_ddl(&view.source).into_owned(),
+            }
+        } else {
+            view
+        };
         for statement in generate_postgres_materialized_view_ddls(&view, &request.target_schema) {
             if is_cancelled(&request.transfer_id).await {
                 return Err("Cancelled".to_string());
@@ -16917,6 +18637,7 @@ where
                 error: None,
                 terminal: false,
             });
+            let statement = opengauss::quote_postgres_ddl(&statement, target_quote);
             execute_on_pool(state, target_pool_key, &statement)
                 .await
                 .map_err(|e| format!("Failed to create PostgreSQL materialized view {}: {e}", view.view_name))?;
@@ -16959,7 +18680,7 @@ where
             "DROP TRIGGER IF EXISTS {} ON {full_table}",
             quote_identifier(&trigger.trigger_name, &DatabaseType::Postgres)
         );
-        execute_on_pool(state, target_pool_key, &drop_sql)
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&drop_sql, target_quote))
             .await
             .map_err(|e| format!("Failed to drop PostgreSQL trigger {}: {e}", trigger.trigger_name))?;
         completed_steps += 1;
@@ -16977,13 +18698,18 @@ where
             error: None,
             terminal: false,
         });
+        let trigger_source = if source_quote == Some("`") {
+            opengauss::normalize_opengauss_ddl(&trigger.source)
+        } else {
+            std::borrow::Cow::Borrowed(trigger.source.as_str())
+        };
         let create_sql = rewrite_postgres_trigger_table_schema(
-            &ensure_sql_statement_terminated(&trigger.source),
+            &ensure_sql_statement_terminated(&trigger_source),
             &request.source_schema,
             &trigger.table_name,
             &request.target_schema,
         );
-        execute_on_pool(state, target_pool_key, &create_sql)
+        execute_on_pool(state, target_pool_key, &opengauss::quote_postgres_ddl(&create_sql, target_quote))
             .await
             .map_err(|e| format!("Failed to create PostgreSQL trigger {}: {e}", trigger.trigger_name))?;
         outcome.transferred.push(format!("Trigger:{}", trigger.trigger_name));
@@ -17008,6 +18734,7 @@ where
             error: None,
             terminal: false,
         });
+        let statement = opengauss::adapt_postgres_ddl(&statement, source_quote, target_quote);
         execute_on_pool(state, target_pool_key, &statement)
             .await
             .map_err(|e| format!("Failed to apply PostgreSQL row security statement: {e}"))?;
@@ -17042,6 +18769,7 @@ where
             &statement.owner
         };
         let ownership_sql = build_postgres_ownership_statement(&statement, ownership_owner);
+        let ownership_sql = opengauss::adapt_postgres_ddl(&ownership_sql, source_quote, target_quote);
         execute_on_pool(state, target_pool_key, &ownership_sql)
             .await
             .map_err(|e| format!("Failed to apply PostgreSQL ownership statement: {e}"))?;
@@ -17066,6 +18794,7 @@ where
             error: None,
             terminal: false,
         });
+        let statement = opengauss::adapt_postgres_ddl(&statement, source_quote, target_quote);
         execute_on_pool(state, target_pool_key, &statement)
             .await
             .map_err(|e| format!("Failed to apply PostgreSQL grant statement: {e}"))?;
@@ -17075,7 +18804,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     async fn fake_transfer_agent_state(
@@ -19914,21 +21643,25 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         #[test]
         fn postgres_transfer_routine_sources_support_legacy_catalogs() {
-            let modern = postgres_transfer_routines_sql("public", true, true);
+            let modern = postgres_transfer_routines_sql("public", true, true, false);
             assert!(modern.contains("CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END"));
             assert!(modern.contains("p.prokind IN ('p','f')"));
             assert!(!modern.contains("p.proisagg"));
+            assert!(modern.contains(", pg_get_functiondef(p.oid) "));
 
-            let legacy = postgres_transfer_routines_sql("public", false, false);
+            let opengauss_record = postgres_transfer_routines_sql("public", true, true, true);
+            assert!(opengauss_record.contains(", (pg_get_functiondef(p.oid)).definition "));
+
+            let legacy = postgres_transfer_routines_sql("public", false, true, false);
             assert!(!legacy.contains("prokind"));
             assert!(legacy.contains("'FUNCTION'"));
             assert!(legacy.contains("NOT p.proisagg"));
             assert!(legacy.contains("NOT p.proiswindow"));
 
-            let no_extension = postgres_transfer_routines_sql("public", false, false);
+            let no_extension = postgres_transfer_routines_sql("public", false, false, false);
             assert!(!no_extension.contains("pg_extension"));
             assert!(no_extension.contains("NOT p.proisagg"));
-            for sql in [modern, postgres_transfer_routines_sql("public", false, true)] {
+            for sql in [modern, opengauss_record, legacy] {
                 assert!(sql.contains("JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid"));
                 assert!(sql.contains("d.classid = 'pg_catalog.pg_proc'::regclass"));
                 assert!(sql.contains("d.objid = p.oid"));
@@ -19940,7 +21673,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         #[test]
         fn postgres_legacy_routine_and_relation_sources_skip_missing_extension_catalog() {
-            let routines = postgres_transfer_routines_sql("public", true, false);
+            let routines = postgres_transfer_routines_sql("public", true, false, false);
             assert!(!routines.contains("pg_extension"));
             assert!(routines.contains("pg_get_functiondef(p.oid)"));
             assert!(routines.contains("p.prokind IN ('p','f')"));
@@ -20334,6 +22067,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             false,
             true,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(sql.len(), 2);
@@ -20719,6 +22453,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 false,
                 true,
                 None,
+                None,
             )
             .unwrap()
             .join("\n");
@@ -20960,6 +22695,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             false,
             false,
             true,
+            None,
         )
         .unwrap();
 
@@ -21505,6 +23241,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             false,
             false,
             false,
+            None,
             None,
         )
         .unwrap();
@@ -23957,6 +25694,25 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn h2_pagination_uses_fetch_first_instead_of_limit() {
+        let columns = [String::from("ID")];
+        let h2 = &DatabaseType::H2;
+
+        assert_eq!(
+            pagination_sql(&columns, "T", "PUBLIC", h2, 0, 2),
+            "SELECT \"ID\" FROM \"PUBLIC\".\"T\" FETCH FIRST 2 ROWS ONLY"
+        );
+        assert_eq!(
+            pagination_sql_with_order(&columns, "T", "PUBLIC", h2, 2, 2, &columns, None),
+            "SELECT \"ID\" FROM \"PUBLIC\".\"T\" ORDER BY \"ID\" OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY"
+        );
+        assert_eq!(
+            keyset_pagination_sql(&columns, "T", "PUBLIC", h2, &columns, &[json!(1)], 2),
+            "SELECT \"ID\" FROM \"PUBLIC\".\"T\" WHERE \"ID\" > 1 ORDER BY \"ID\" ASC FETCH FIRST 2 ROWS ONLY"
+        );
+    }
+
+    #[test]
     fn sqlserver_export_pagination_uses_row_number_subquery() {
         let sql = pagination_sql(
             &[String::from("id"), String::from("name")],
@@ -24382,7 +26138,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         let cols = vec!["id".to_string(), "userName".to_string()];
         let pager = PostgresCtidPager::new(PostgresCtidLayout { total_blocks: 5_000, rows_per_block: 100.0 }, 1000);
 
-        let first = pager.page_sql(&cols, "events", "public", 1000);
+        let first = pager.page_sql(&cols, "events", "public", 1000, None);
         assert_eq!(
             first,
             "SELECT \"id\", \"userName\", ctid::text AS dbx_row_ctid FROM \"public\".\"events\" \
@@ -24395,14 +26151,19 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         let mut pager = pager;
         let mut rows = vec![vec![json!("(7,3)"), json!("(9,5)")]; 1000];
         assert_eq!(pager.advance(&mut rows, 1000), Ok(false));
-        let second = pager.page_sql(&cols, "events", "public", 1000);
+        let second = pager.page_sql(&cols, "events", "public", 1000, None);
         assert!(second.contains("WHERE ctid > '(9,5)'::tid AND ctid < '(10,0)'::tid"), "{second}");
+        let b_mode = pager.page_sql(&cols, "Order.Items", "public", 1000, Some("`"));
+        assert!(
+            b_mode.starts_with("SELECT `id`, `userName`, ctid::text AS dbx_row_ctid FROM `public`.`Order.Items` WHERE"),
+            "{b_mode}"
+        );
     }
 
     #[test]
     fn postgres_ctid_page_sql_handles_row_count_only_transfers() {
         let pager = PostgresCtidPager::new(PostgresCtidLayout { total_blocks: 10, rows_per_block: 1.0 }, 1000);
-        let sql = pager.page_sql(&[], "events", "public", 1000);
+        let sql = pager.page_sql(&[], "events", "public", 1000, None);
         assert!(sql.starts_with("SELECT ctid::text AS dbx_row_ctid FROM"), "{sql}");
     }
 
@@ -24484,6 +26245,2319 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
         assert!(!transfer_copy_fast_path_supported(false, &TransferMode::Append, false));
         // GENERATED ALWAYS identity values need OVERRIDING SYSTEM VALUE.
         assert!(!transfer_copy_fast_path_supported(true, &TransferMode::Append, true));
+    }
+
+    #[test]
+    fn opengauss_b_structure_renders_generated_table_and_comments() {
+        let db = DatabaseType::OpenGauss;
+        let columns = [db::ColumnInfo {
+            column_default: Some(r#"'"public".`literal`'"#.into()),
+            comment: Some(r#"A's "public""#.into()),
+            ..test_column("a`b", "text")
+        }];
+        let ddl = generate_create_table_ddl_with_column_quoting(
+            &columns,
+            "Order.Items",
+            "public",
+            "public",
+            &db,
+            &DatabaseType::Postgres,
+            None,
+            None,
+            true,
+        );
+        let statements = transfer_ddl_statements(&ddl, &db);
+        assert_eq!(statements.len(), 1);
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&statements[0], Some("`")),
+            "CREATE TABLE IF NOT EXISTS `public`.`Order.Items` (\n  `a``b` text DEFAULT '\"public\".`literal`'\n)"
+        );
+        let comments = generate_comment_ddl(&columns, "Order.Items", "public", &db, None);
+        assert_eq!(comments.len(), 1);
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&comments[0], Some("`")),
+            r#"COMMENT ON COLUMN `public`.`Order.Items`.`a``b` IS 'A''s "public"'"#
+        );
+    }
+
+    #[test]
+    fn opengauss_b_copy_quotes_each_endpoint_independently() {
+        let columns = ["a`b".to_string(), "a\"b".to_string()];
+        let b = (DatabaseType::OpenGauss, db::postgres::gaussdb_identifier_quote_for_compatibility_mode("B"));
+        let pg = (DatabaseType::Postgres, None);
+        let copy = |(source, source_quote), (target, target_quote)| {
+            postgres_copy_transfer_sql(
+                &columns,
+                &columns,
+                "Order.Items",
+                "public",
+                &source,
+                source_quote,
+                "Order.Items",
+                "public",
+                &target,
+                target_quote,
+                true,
+            )
+        };
+        let out_b = r#"COPY (SELECT `a``b`, `a"b` FROM `public`.`Order.Items`) TO STDOUT"#;
+        let in_b = r#"COPY `public`.`Order.Items` (`a``b`, `a"b`) FROM STDIN"#;
+        let out_pg = r#"COPY (SELECT "a`b", "a""b" FROM "public"."Order.Items") TO STDOUT"#;
+        let in_pg = r#"COPY "public"."Order.Items" ("a`b", "a""b") FROM STDIN"#;
+        assert_eq!(copy(b, b), (out_b.into(), in_b.into()));
+        for other in [
+            (DatabaseType::OpenGauss, db::postgres::gaussdb_identifier_quote_for_compatibility_mode("A")),
+            (DatabaseType::OpenGauss, db::postgres::gaussdb_identifier_quote_for_compatibility_mode("PG")),
+            pg,
+        ] {
+            assert_eq!(copy(b, other), (out_b.into(), in_pg.into()));
+            assert_eq!(copy(other, b), (out_pg.into(), in_b.into()));
+            assert_eq!(copy(other, other), (out_pg.into(), in_pg.into()));
+        }
+    }
+
+    #[test]
+    fn opengauss_b_source_pages_keep_filters_and_cursor_values_intact() {
+        let db = DatabaseType::OpenGauss;
+        let quote = Some("`");
+        let keys = ["key`1".to_string()];
+        let filter = TransferTableFilter::Predicate(r#"`key``1` <> '"public"'"#.into());
+        assert_eq!(
+            transfer_filter_count_sql("t", "public", &db, None, Some(&filter), quote),
+            r#"SELECT COUNT(*) FROM `public`.`t` WHERE (`key``1` <> '"public"')"#
+        );
+        assert_eq!(
+            transfer_filter_page_sql(&keys, "t", "public", &db, None, &filter, 10, 5, &keys, false, quote),
+            r#"SELECT `key``1` FROM `public`.`t` WHERE (`key``1` <> '"public"') ORDER BY `key``1` LIMIT 5 OFFSET 10"#
+        );
+        assert_eq!(
+            transfer_offset_page_sql(&keys, "t", "public", &db, 0, 5, &keys, None, quote),
+            "SELECT `key``1` FROM `public`.`t` ORDER BY `key``1` LIMIT 5 OFFSET 0"
+        );
+        assert_eq!(
+            keyset_pagination_sql_with_identifier_quote(&keys, "t", "public", &db, &keys, &[json!(7)], 5, quote),
+            "SELECT `key``1` FROM `public`.`t` WHERE `key``1` > 7 ORDER BY `key``1` ASC LIMIT 5"
+        );
+    }
+
+    #[test]
+    fn opengauss_b_upsert_respects_the_column_quote_setting() {
+        let sql = generate_transfer_write_sql_batches_with_column_quoting(
+            &TransferMode::Upsert,
+            &["id".into(), "select".into()],
+            &[None, None],
+            &[vec![json!(1), json!(2)]],
+            "t",
+            "public",
+            &DatabaseType::OpenGauss,
+            &["id".into()],
+            None,
+            false,
+            false,
+            false,
+            Some("`"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sql, ["INSERT INTO `public`.`t` (id, `select`) VALUES\n(1, 2)\nON DUPLICATE KEY UPDATE `select` = VALUES(`select`)"]);
+    }
+
+    #[test]
+    fn opengauss_b_append_quotes_identifiers_without_touching_values() {
+        let sql = generate_transfer_write_sql_batches_with_column_quoting(
+            &TransferMode::Append,
+            &["a`b".into()],
+            &[Some("text".into())],
+            &[vec![serde_json::json!(r#""public""#)]],
+            "Order.Items",
+            "public",
+            &DatabaseType::OpenGauss,
+            &[],
+            None,
+            false,
+            false,
+            true,
+            Some("`"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sql, ["INSERT INTO `public`.`Order.Items` (`a``b`) VALUES\n('\"public\"')"]);
+    }
+
+    #[test]
+    fn opengauss_b_schema_objects_and_rebuild_sql_respect_endpoint_quotes() {
+        let enum_b = generate_postgres_enum_ddl(
+            &PostgresEnumSource { type_name: "status`1".into(), labels: vec!["active".into(), "\"public\"".into()] },
+            "public",
+            Some("`"),
+        );
+        assert!(enum_b.contains(r#"CREATE TYPE `public`.`status``1` AS ENUM ('active', '"public"')"#), "{enum_b}");
+        let domain_b = generate_postgres_domain_ddl(
+            &PostgresDomainSource {
+                domain_name: "email`1".into(),
+                base_type: "text".into(),
+                default_value: Some(r#"'"public"'"#.into()),
+                not_null: true,
+                checks: vec![r#"CHECK ("VALUE" <> '"bad"')"#.into()],
+            },
+            "public",
+            Some("`"),
+        );
+        assert!(
+            domain_b.contains(
+                r#"CREATE DOMAIN `public`.`email``1` AS text DEFAULT '"public"' NOT NULL CHECK (`VALUE` <> '"bad"')"#
+            ),
+            "{domain_b}"
+        );
+
+        let view_stmts = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::OpenGauss,
+            object_type: db::ObjectSourceKind::View,
+            schema: Some("public".into()),
+            name: "Order.View".into(),
+            source: r#"SELECT "a`b", '"public"' FROM "public"."Order.Items""#.into(),
+            identifier_quote: Some("`".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&view_stmts[0], Some("`")),
+            "CREATE OR REPLACE VIEW `public`.`Order.View` AS\nSELECT `a``b`, '\"public\"' FROM `public`.`Order.Items`;"
+        );
+
+        let b_routine = r#"CREATE OR REPLACE FUNCTION `src`.`fn``1`() RETURNS text LANGUAGE plpgsql AS $function$ BEGIN RETURN '"public"'; END; $function$"#;
+        let normalized = opengauss::normalize_opengauss_ddl(b_routine);
+        let rewritten = rewrite_postgres_routine_schema(&normalized, "src", "public").unwrap();
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&rewritten, Some("`")),
+            r#"CREATE OR REPLACE FUNCTION `public`.`fn``1`() RETURNS text LANGUAGE plpgsql AS $function$ BEGIN RETURN '"public"'; END; $function$"#
+        );
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&rewritten, Some("\"")),
+            r#"CREATE OR REPLACE FUNCTION "public"."fn`1"() RETURNS text LANGUAGE plpgsql AS $function$ BEGIN RETURN '"public"'; END; $function$"#
+        );
+
+        let ownership = build_postgres_ownership_statement(
+            &PostgresOwnershipStatement {
+                sql_prefix: r#"ALTER TABLE "public"."Order.Items" OWNER TO "#.into(),
+                owner: "op`1".into(),
+            },
+            "op`1",
+        );
+        assert_eq!(
+            opengauss::adapt_postgres_ddl(&ownership, Some("`"), Some("`")),
+            "ALTER TABLE `public`.`Order.Items` OWNER TO `op``1`"
+        );
+        assert_eq!(
+            opengauss::adapt_postgres_ddl(&ownership, Some("`"), None),
+            r#"ALTER TABLE "public"."Order.Items" OWNER TO "op`1""#
+        );
+
+        let rename_sql =
+            rebuild_rename_table_sql(DatabaseType::OpenGauss, "public", "`t`", "t_bak", Some("`")).unwrap();
+        assert_eq!(rename_sql, "ALTER TABLE `public`.```t``` RENAME TO `t_bak`;");
+        assert_eq!(
+            rebuild_rename_table_sql(DatabaseType::OpenGauss, "public", "Order.Items", "t_bak", Some("\"")).unwrap(),
+            r#"ALTER TABLE "public"."Order.Items" RENAME TO "t_bak";"#
+        );
+        assert_eq!(
+            rebuild_drop_table_sql(DatabaseType::OpenGauss, "public", "`t_bak`", Some("`")),
+            "DROP TABLE `public`.```t_bak``` CASCADE;"
+        );
+        assert_eq!(
+            rebuild_drop_table_sql(DatabaseType::OpenGauss, "public", "Order.Items", Some("\"")),
+            r#"DROP TABLE "public"."Order.Items" CASCADE;"#
+        );
+    }
+
+    #[test]
+    fn opengauss_b_expression_and_partial_index_normalizes_for_postgres_and_b_targets() {
+        let index = db::IndexInfo {
+            name: "idx_expr".into(),
+            columns: vec![r#"lower(`displayName`)"#.into()],
+            key_is_expression: vec![true],
+            is_unique: false,
+            is_primary: false,
+            index_type: Some("btree".into()),
+            filter: Some(r#"(`active` = true AND `note` <> '`keep`')"#.into()),
+            comment: None,
+            owner: None,
+            key_directions: Vec::new(),
+            visibility: None,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            key_metadata_complete: true,
+            included_columns: None,
+            constraint_backed: false,
+        };
+        let pg_stmts = generate_postgres_index_ddl_with_source_quote(
+            std::slice::from_ref(&index),
+            "users",
+            "public",
+            false,
+            Some("`"),
+        );
+        assert_eq!(
+            pg_stmts,
+            vec![
+                r#"CREATE INDEX "idx_expr" ON "public"."users" USING btree (lower("displayName")) WHERE ("active" = true AND "note" <> '`keep`')"#
+            ]
+        );
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&pg_stmts[0], Some("`")),
+            r#"CREATE INDEX `idx_expr` ON `public`.`users` USING btree (lower(`displayName`)) WHERE (`active` = true AND `note` <> '`keep`')"#
+        );
+    }
+
+    #[test]
+    fn opengauss_routine_rewrite_folds_only_unquoted_schema_references() {
+        let routine = r#"CREATE FUNCTION src.refresh() RETURNS void LANGUAGE sql AS $body$
+UPDATE SRC.orders SET id = 1;
+SELECT SRC.id FROM audit.orders AS SRC;
+UPDATE "SRC".orders SET id = 2;
+$body$"#;
+        let moved = rewrite_postgres_routine_schema_with_quotes(routine, "src", "dst", None, Some("`")).unwrap();
+        assert!(moved.contains("UPDATE `dst`.orders SET id = 1"), "{moved}");
+        assert!(moved.contains("SELECT SRC.id FROM audit.orders AS SRC"), "{moved}");
+        assert!(moved.contains("UPDATE `SRC`.orders SET id = 2"), "{moved}");
+
+        let sql = r#"SET search_path = SRC, "Src"; SELECT * FROM Src.orders JOIN "Src".items ON true"#;
+        let moved = rewrite_postgres_schema_qualified_references(sql, "Src", "dst");
+        assert_eq!(moved, r#"SET search_path = SRC, "dst"; SELECT * FROM Src.orders JOIN "dst".items ON true"#);
+    }
+
+    #[test]
+    fn opengauss_b_routine_rewrite_preserves_quoted_names_and_body_literals() {
+        // Routine literally named `"f"` must never collapse to `f()`.
+        let quoted_name_routine = r#"CREATE OR REPLACE FUNCTION `src`.`"f"`() RETURNS text LANGUAGE plpgsql AS $function$ BEGIN INSERT INTO `src`.audit_logs VALUES (1); RETURN 'src.example.com'; -- src.comment
+END; $function$"#;
+        let plain_name_routine = r#"CREATE OR REPLACE FUNCTION `src`.`f`() RETURNS text LANGUAGE plpgsql AS $function$ BEGIN RETURN 'src.plain'; END; $function$"#;
+
+        let norm_quoted = opengauss::normalize_opengauss_ddl(quoted_name_routine);
+        let rewritten_b =
+            rewrite_postgres_routine_schema_with_quotes(&norm_quoted, "src", "dst", Some("`"), Some("`")).unwrap();
+        let final_b = opengauss::quote_postgres_ddl(&rewritten_b, Some("`"));
+        assert!(final_b.starts_with(r#"CREATE OR REPLACE FUNCTION `dst`.`"f"`()"#), "{final_b}");
+        assert!(final_b.contains("INSERT INTO `dst`.audit_logs VALUES (1);"), "{final_b}");
+        assert!(final_b.contains("RETURN 'src.example.com';"), "{final_b}");
+        assert!(final_b.contains("-- src.comment"), "{final_b}");
+
+        let rewritten_pg =
+            rewrite_postgres_routine_schema_with_quotes(&norm_quoted, "src", "dst", Some("`"), None).unwrap();
+        assert!(rewritten_pg.starts_with(r#"CREATE OR REPLACE FUNCTION "dst"."""f"""()"#), "{rewritten_pg}");
+        assert!(rewritten_pg.contains(r#"INSERT INTO "dst".audit_logs VALUES (1);"#), "{rewritten_pg}");
+        assert!(rewritten_pg.contains("RETURN 'src.example.com';"), "{rewritten_pg}");
+
+        let norm_plain = opengauss::normalize_opengauss_ddl(plain_name_routine);
+        let rewritten_plain =
+            rewrite_postgres_routine_schema_with_quotes(&norm_plain, "src", "dst", Some("`"), Some("`")).unwrap();
+        let final_plain = opengauss::quote_postgres_ddl(&rewritten_plain, Some("`"));
+        assert!(final_plain.starts_with("CREATE OR REPLACE FUNCTION `dst`.`f`()"), "{final_plain}");
+        assert!(final_plain.contains("RETURN 'src.plain';"), "{final_plain}");
+        assert_ne!(final_b.lines().next(), final_plain.lines().next());
+    }
+
+    pub(crate) async fn spawn_mock_pg_wire_server<F>(handler: F) -> (u16, tokio::task::JoinHandle<Vec<String>>)
+    where
+        F: Fn(&str) -> Result<Vec<Vec<String>>, (&'static str, &'static str)> + Send + Sync + 'static,
+    {
+        spawn_mock_pg_wire_server_async(move |sql| {
+            let result = handler(&sql);
+            async move { result }
+        })
+        .await
+    }
+
+    pub(crate) async fn spawn_mock_pg_wire_server_async<F, Fut>(
+        handler: F,
+    ) -> (u16, tokio::task::JoinHandle<Vec<String>>)
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Vec<Vec<String>>, (&'static str, &'static str)>> + Send + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handler = Arc::new(handler);
+        let task = tokio::spawn(async move {
+            let mut recorded_sql = Vec::new();
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return recorded_sql;
+            };
+            let mut len_bytes = [0u8; 4];
+            if socket.read_exact(&mut len_bytes).await.is_err() {
+                return recorded_sql;
+            }
+            let startup_len = u32::from_be_bytes(len_bytes) as usize;
+            let mut startup_body = vec![0u8; startup_len.saturating_sub(4)];
+            if !startup_body.is_empty() && socket.read_exact(&mut startup_body).await.is_err() {
+                return recorded_sql;
+            }
+            let mut ready = Vec::new();
+            ready.push(b'R');
+            ready.extend_from_slice(&8u32.to_be_bytes());
+            ready.extend_from_slice(&0u32.to_be_bytes());
+            ready.push(b'Z');
+            ready.extend_from_slice(&5u32.to_be_bytes());
+            ready.push(b'I');
+            if socket.write_all(&ready).await.is_err() {
+                return recorded_sql;
+            }
+
+            let mut statements: HashMap<String, String> = HashMap::new();
+            loop {
+                let mut parsed_stmt: Option<String> = None;
+                let mut described_stmt: Option<String> = None;
+                let mut executed_stmt: Option<String> = None;
+                let mut simple_sql: Option<String> = None;
+                loop {
+                    let mut header = [0u8; 5];
+                    if socket.read_exact(&mut header).await.is_err() {
+                        return recorded_sql;
+                    }
+                    let tag = header[0];
+                    if tag == b'X' {
+                        return recorded_sql;
+                    }
+                    let msg_len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+                    let mut body = vec![0u8; msg_len.saturating_sub(4)];
+                    if !body.is_empty() && socket.read_exact(&mut body).await.is_err() {
+                        return recorded_sql;
+                    }
+                    match tag {
+                        b'Q' => {
+                            let sql = String::from_utf8_lossy(body.strip_suffix(&[0]).unwrap_or(&body)).into_owned();
+                            simple_sql = Some(sql);
+                            break;
+                        }
+                        b'P' => {
+                            let mut parts = body.split(|byte| *byte == 0);
+                            let name = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+                            let sql = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+                            statements.insert(name.clone(), sql);
+                            parsed_stmt = Some(name);
+                        }
+                        b'D' => {
+                            let rest = body.get(1..).unwrap_or_default();
+                            let name = String::from_utf8_lossy(rest.split(|b| *b == 0).next().unwrap_or_default())
+                                .into_owned();
+                            described_stmt = Some(name);
+                        }
+                        b'B' => {
+                            let mut parts = body.split(|byte| *byte == 0);
+                            let _portal = parts.next();
+                            let name = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+                            executed_stmt = Some(name);
+                        }
+                        b'S' => {
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+
+                let push_error = |response: &mut Vec<u8>, code: &str, msg: &str| {
+                    let mut payload = Vec::new();
+                    payload.push(b'S');
+                    payload.extend_from_slice(b"ERROR\0");
+                    payload.push(b'C');
+                    payload.extend_from_slice(code.as_bytes());
+                    payload.push(0);
+                    payload.push(b'M');
+                    payload.extend_from_slice(msg.as_bytes());
+                    payload.push(0);
+                    payload.push(0);
+                    response.push(b'E');
+                    response.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                    response.extend_from_slice(&payload);
+                };
+                let push_row_desc = |response: &mut Vec<u8>, col_count: usize| {
+                    let mut payload = Vec::new();
+                    payload.extend_from_slice(&(col_count as i16).to_be_bytes());
+                    for idx in 0..col_count {
+                        payload.extend_from_slice(format!("c{idx}\0").as_bytes());
+                        payload.extend_from_slice(&0i32.to_be_bytes());
+                        payload.extend_from_slice(&0i16.to_be_bytes());
+                        payload.extend_from_slice(&25i32.to_be_bytes()); // TEXT OID
+                        payload.extend_from_slice(&(-1i16).to_be_bytes());
+                        payload.extend_from_slice(&(-1i32).to_be_bytes());
+                        payload.extend_from_slice(&0i16.to_be_bytes());
+                    }
+                    response.push(b'T');
+                    response.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                    response.extend_from_slice(&payload);
+                };
+                let push_rows = |response: &mut Vec<u8>, rows: &[Vec<String>]| {
+                    for row in rows {
+                        let mut payload = Vec::new();
+                        payload.extend_from_slice(&(row.len() as i16).to_be_bytes());
+                        for cell in row {
+                            if cell == "__PG_NULL__" {
+                                payload.extend_from_slice(&(-1i32).to_be_bytes());
+                            } else {
+                                payload.extend_from_slice(&(cell.len() as i32).to_be_bytes());
+                                payload.extend_from_slice(cell.as_bytes());
+                            }
+                        }
+                        response.push(b'D');
+                        response.extend_from_slice(&((payload.len() + 4) as u32).to_be_bytes());
+                        response.extend_from_slice(&payload);
+                    }
+                    let tag = format!("SELECT {}\0", rows.len());
+                    response.push(b'C');
+                    response.extend_from_slice(&((tag.len() + 4) as u32).to_be_bytes());
+                    response.extend_from_slice(tag.as_bytes());
+                };
+
+                let mut response = Vec::new();
+                if let Some(sql) = simple_sql {
+                    recorded_sql.push(sql.clone());
+                    match handler(sql).await {
+                        Ok(rows) => {
+                            let col_count = rows.first().map_or(1, Vec::len);
+                            push_row_desc(&mut response, col_count);
+                            push_rows(&mut response, &rows);
+                        }
+                        Err((code, msg)) => push_error(&mut response, code, msg),
+                    }
+                } else if let Some(stmt_name) = executed_stmt {
+                    let sql = statements.get(&stmt_name).cloned().unwrap_or_default();
+                    recorded_sql.push(sql.clone());
+                    if parsed_stmt.is_some() {
+                        response.push(b'1');
+                        response.extend_from_slice(&4u32.to_be_bytes());
+                    }
+                    match handler(sql).await {
+                        Ok(rows) => {
+                            response.push(b'2');
+                            response.extend_from_slice(&4u32.to_be_bytes());
+                            if described_stmt.is_some() {
+                                let col_count = rows.first().map_or(1, Vec::len);
+                                push_row_desc(&mut response, col_count);
+                            }
+                            push_rows(&mut response, &rows);
+                        }
+                        Err((code, msg)) => push_error(&mut response, code, msg),
+                    }
+                } else if let Some(stmt_name) = described_stmt.or(parsed_stmt) {
+                    let sql = statements.get(&stmt_name).cloned().unwrap_or_default();
+                    let col_count = if sql.contains("pg_get_functiondef") {
+                        3
+                    } else if sql.contains("pg_get_viewdef")
+                        || sql.contains("pg_attribute")
+                        || sql.contains("information_schema.columns")
+                    {
+                        2
+                    } else if sql.contains("pg_relation_size") {
+                        4
+                    } else if sql.contains("ctid::text") {
+                        2
+                    } else if sql.contains("pg_constraint") {
+                        5
+                    } else {
+                        1
+                    };
+                    let param_count: i16 = if sql.contains("$2") {
+                        2
+                    } else if sql.contains("$1") {
+                        1
+                    } else {
+                        0
+                    };
+                    response.push(b'1');
+                    response.extend_from_slice(&4u32.to_be_bytes());
+                    response.push(b't');
+                    response.extend_from_slice(&(6u32 + (param_count as u32) * 4).to_be_bytes());
+                    response.extend_from_slice(&param_count.to_be_bytes());
+                    for _ in 0..param_count {
+                        response.extend_from_slice(&25i32.to_be_bytes()); // TEXT OID
+                    }
+                    push_row_desc(&mut response, col_count);
+                }
+
+                response.push(b'Z');
+                response.extend_from_slice(&5u32.to_be_bytes());
+                response.push(b'I');
+                if socket.write_all(&response).await.is_err() || socket.flush().await.is_err() {
+                    break;
+                }
+            }
+            recorded_sql
+        });
+        (port, task)
+    }
+
+    #[tokio::test]
+    async fn postgres_connection_with_opengauss_profile_probes_b_mode_and_uses_backticks() {
+        let (port, server) = spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let (state, dir) = test_app_state().await;
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "pg-opengauss-profile",
+            "name": "PG profiled as openGauss",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "pg-opengauss-profile:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        assert!(is_opengauss_quote_config(&DatabaseType::Postgres, Some("opengauss")));
+        assert!(!is_opengauss_quote_config(&DatabaseType::Postgres, None));
+
+        let quote = opengauss_pool_identifier_quote(&state, "pg-opengauss-profile", pool_key, &DatabaseType::Postgres)
+            .await
+            .unwrap();
+        assert_eq!(quote.as_deref(), Some("`"));
+
+        let (copy_out, copy_in) = postgres_copy_transfer_sql(
+            &["a`b".into()],
+            &["a`b".into()],
+            "Order.Items",
+            "public",
+            &DatabaseType::Postgres,
+            quote.as_deref(),
+            "Order.Items",
+            "public",
+            &DatabaseType::Postgres,
+            quote.as_deref(),
+            true,
+        );
+        assert_eq!(copy_out, "COPY (SELECT `a``b` FROM `public`.`Order.Items`) TO STDOUT");
+        assert_eq!(copy_in, "COPY `public`.`Order.Items` (`a``b`) FROM STDIN");
+        assert_eq!(
+            rebuild_drop_table_sql(DatabaseType::Postgres, "public", "`t`", quote.as_deref()),
+            "DROP TABLE `public`.```t``` CASCADE;"
+        );
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(queries.iter().any(|sql| sql.contains("datcompatibility")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_transfer_routines_select_record_definition_field() {
+        let (port, server) = spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("pg_get_viewdef") {
+                Ok(vec![])
+            } else if sql.contains("(pg_get_functiondef(p.oid)).definition") {
+                Ok(vec![vec![
+                    "calc`total".into(),
+                    "FUNCTION".into(),
+                    r#"CREATE OR REPLACE FUNCTION `src`.`calc``total`() RETURNS int LANGUAGE sql AS $function$ SELECT 1; $function$"#.into(),
+                ]])
+            } else if sql.contains("pg_get_functiondef") {
+                Err(("42809", "whole record should not be requested first"))
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let (state, dir) = test_app_state().await;
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-src",
+            "name": "openGauss src",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "og-src:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let sources = get_postgres_schema_object_sources_for_transfer(
+            &state,
+            "og-src",
+            pool_key,
+            "src",
+            &DatabaseType::OpenGauss,
+            &PostgresTransferCatalogCapabilities::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sources.len(), 1);
+        let normalized = opengauss::normalize_opengauss_ddl(&sources[0].source);
+        let rewritten =
+            rewrite_postgres_routine_schema_with_quotes(&normalized, "src", "public", Some("`"), Some("`")).unwrap();
+        assert_eq!(
+            opengauss::quote_postgres_ddl(&rewritten, Some("`")),
+            r#"CREATE OR REPLACE FUNCTION `public`.`calc``total`() RETURNS int LANGUAGE sql AS $function$ SELECT 1; $function$"#
+        );
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(queries.iter().any(|sql| sql.contains("(pg_get_functiondef(p.oid)).definition")));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn overwrite_aborts_before_truncating_target_when_opengauss_source_probe_fails() {
+        let (port, server) = spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Err(("57P01", "compatibility probe failed"))
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let source_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-bad-src",
+            "name": "openGauss failing probe",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let target_db_path = dir.join("target.sqlite");
+        crate::db::sqlite::connect_path_create_if_missing(target_db_path.to_str().unwrap()).await.unwrap();
+        let target_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "sqlite-dst",
+            "name": "SQLite dst",
+            "db_type": "sqlite",
+            "host": target_db_path.to_string_lossy(),
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": null
+        }))
+        .unwrap();
+        let source_pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+
+        let source_pool_key = "og-bad-src:b_db";
+        {
+            let mut configs = state.configs.write().await;
+            configs.insert(source_config.id.clone(), source_config);
+            configs.insert(target_config.id.clone(), target_config);
+        }
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(source_pool_key.into(), PoolKind::Postgres(source_pool));
+            })
+            .await;
+        let target_pool_key = ensure_transfer_pool(&state, "sqlite-dst", "main", None).await.unwrap();
+        execute_on_pool(&state, &target_pool_key, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+            .await
+            .unwrap();
+        execute_on_pool(&state, &target_pool_key, "INSERT INTO items VALUES (1, 'preserved')").await.unwrap();
+
+        let request = TransferRequest {
+            transfer_id: "probe-fail-overwrite".into(),
+            source_connection_id: "og-bad-src".into(),
+            source_database: "b_db".into(),
+            source_schema: "public".into(),
+            source_catalog: None,
+            target_connection_id: "sqlite-dst".into(),
+            target_database: "main".into(),
+            target_schema: String::new(),
+            target_catalog: None,
+            tables: vec!["items".into()],
+            create_table: false,
+            drop_target_before_create: false,
+            drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
+            content: TransferContent::DataOnly,
+            objects: None,
+            mode: TransferMode::Overwrite,
+            target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
+            quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
+            ownership_policy: TransferOwnershipPolicy::Preserve,
+            batch_size: 100,
+            table_filters: HashMap::new(),
+        };
+
+        let error = transfer_table(
+            &state,
+            &request,
+            "items",
+            0,
+            &DatabaseType::OpenGauss,
+            &DatabaseType::Sqlite,
+            source_pool_key,
+            &target_pool_key,
+            &HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await
+        .expect_err("failed source compatibility probe must abort before truncating target");
+        assert!(error.contains("Failed to detect openGauss compatibility mode"), "{error}");
+
+        let remaining = execute_read_on_pool(&state, &target_pool_key, "SELECT name FROM items").await.unwrap();
+        assert_eq!(remaining.rows, vec![vec![json!("preserved")]]);
+
+        drop(state);
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn opengauss_b_routine_body_converts_identifiers_rewrites_implicit_nextval_and_preserves_nested_dollar_quotes() {
+        let src_fn = r#"CREATE OR REPLACE FUNCTION `src`.`load_orders`() RETURNS TABLE(`Id` int, msg text) LANGUAGE sql AS $function$
+SET search_path = src, public;
+SELECT `Id`, $msg$See `src`.orders here; SET search_path = src;$msg$
+FROM `src`.`Orders`
+WHERE `Id` = nextval('src.order_id_seq')
+  AND `Id` <> pg_catalog.currval('"src"."order_id_seq"')
+  AND `Note` <> 'SET search_path = src; src.keep'; -- SET search_path = src;
+$function$"#;
+        let norm = opengauss::normalize_opengauss_ddl(src_fn);
+        let pg_moved = rewrite_postgres_routine_schema_with_quotes(&norm, "src", "dst", Some("`"), None).unwrap();
+        assert!(pg_moved.starts_with(r#"CREATE OR REPLACE FUNCTION "dst"."load_orders"()"#), "{pg_moved}");
+        assert!(pg_moved.contains("SET search_path = \"dst\", public;"), "{pg_moved}");
+        assert!(
+            pg_moved.contains(r#"SELECT "Id", $msg$See `src`.orders here; SET search_path = src;$msg$"#),
+            "{pg_moved}"
+        );
+        assert!(pg_moved.contains(r#"FROM "dst"."Orders""#), "{pg_moved}");
+        assert!(pg_moved.contains(r#"nextval('"dst".order_id_seq')"#), "{pg_moved}");
+        assert!(pg_moved.contains(r#"pg_catalog.currval('"dst"."order_id_seq"')"#), "{pg_moved}");
+        assert!(
+            pg_moved.contains(r#"AND "Note" <> 'SET search_path = src; src.keep'; -- SET search_path = src;"#),
+            "{pg_moved}"
+        );
+
+        // Same-schema B -> PG transfer still converts backtick identifiers inside executable SQL bodies.
+        let same_schema_fn = r#"CREATE OR REPLACE FUNCTION `public`.`read_ids`() RETURNS TABLE(`Id` int) LANGUAGE sql AS $function$ SELECT `Id` FROM `public`.`Orders`; $function$"#;
+        let norm_same = opengauss::normalize_opengauss_ddl(same_schema_fn);
+        let pg_same =
+            rewrite_postgres_routine_schema_with_quotes(&norm_same, "public", "public", Some("`"), None).unwrap();
+        assert_eq!(
+            pg_same,
+            r#"CREATE OR REPLACE FUNCTION "public"."read_ids"() RETURNS TABLE("Id" int) LANGUAGE sql AS $function$ SELECT "Id" FROM "public"."Orders"; $function$"#
+        );
+
+        // Dollar-quoted sequence references, complete SET search_path lists with '$user' and comments,
+        // grouped EXECUTE commands, uppercase folded regclass schemas, alias-bound references, and
+        // UPDATE statements at the start of a routine body are handled accurately.
+        let complex_fn = r#"CREATE OR REPLACE FUNCTION `src`.`dynamic_work`() RETURNS text LANGUAGE plpgsql
+SET search_path TO '$user', 'src', 'public'
+AS $body$
+BEGIN
+  UPDATE cfg SET search_path = 'src';
+  SET LOCAL search_path TO '$user', /* tenant */ src, public;
+  PERFORM nextval($seq$"src"."order_id_seq"$seq$::regclass);
+  PERFORM nextval($seq$SRC.order_id_seq$seq$::regclass);
+  PERFORM nextval($seq$"SRC".order_id_seq$seq$::regclass);
+  PERFORM nextval($seq$src.order_id_seq$seq$);
+  PERFORM nextval($seq$`src`.`order_id_seq`$seq$);
+  EXECUTE $sql$DELETE FROM src.orders WHERE note <> 'src.keep'$sql$;
+  EXECUTE ($sql$DELETE FROM src.orders$sql$);
+  EXECUTE (('DELETE FROM src.orders'));
+  EXECUTE 'SELECT src.id FROM audit.orders AS src';
+  EXECUTE $sql$SELECT src.id FROM audit.orders AS src$sql$;
+  EXECUTE 'SELECT src.id FROM src.orders AS src';
+  EXECUTE 'SELECT src.id FROM audit.orders src WHERE src.id > 0';
+  EXECUTE format($sql$DELETE FROM `src`.`Orders` WHERE `Id` = %L$sql$, 1);
+  RETURN ($msg$See `src`.orders; SET search_path TO '$user', src, public;$msg$);
+END;
+$body$"#;
+        let norm_complex = opengauss::normalize_opengauss_ddl(complex_fn);
+        let rewritten_complex =
+            rewrite_postgres_routine_schema_with_quotes(&norm_complex, "src", "dst", Some("`"), None).unwrap();
+        assert!(rewritten_complex.contains("SET search_path TO '$user', 'dst', 'public'"), "{rewritten_complex}");
+        assert!(
+            rewritten_complex.contains("BEGIN\n  UPDATE cfg SET search_path = 'src';"),
+            "UPDATE at start of routine must preserve stored literal 'src': {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains("SET LOCAL search_path TO '$user', /* tenant */ \"dst\", public;"),
+            "SET search_path with inline comment must rewrite schema and keep comment: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"nextval($seq$"dst"."order_id_seq"$seq$::regclass)"#),
+            "{rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"nextval($seq$"dst".order_id_seq$seq$::regclass)"#),
+            "unquoted uppercase SRC in regclass must fold and rewrite: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"nextval($seq$"SRC".order_id_seq$seq$::regclass)"#),
+            "quoted uppercase \"SRC\" in regclass must not match lowercase src: {rewritten_complex}"
+        );
+        assert!(rewritten_complex.contains(r#"nextval($seq$"dst".order_id_seq$seq$)"#), "{rewritten_complex}");
+        assert!(rewritten_complex.contains(r#"nextval($seq$"dst"."order_id_seq"$seq$)"#), "{rewritten_complex}");
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE $sql$DELETE FROM "dst".orders WHERE note <> 'src.keep'$sql$;"#),
+            "{rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE ($sql$DELETE FROM "dst".orders$sql$);"#),
+            "grouped dollar-quoted EXECUTE must be rewritten: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE (('DELETE FROM "dst".orders'));"#),
+            "grouped single-quoted EXECUTE must be rewritten: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE 'SELECT src.id FROM audit.orders AS src';"#),
+            "alias-bound reference in single-quoted EXECUTE must be preserved: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE $sql$SELECT src.id FROM audit.orders AS src$sql$;"#),
+            "alias-bound reference in dollar-quoted EXECUTE must be preserved: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE 'SELECT src.id FROM "dst".orders AS src';"#),
+            "relation schema should rewrite while alias column reference stays intact: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE 'SELECT src.id FROM audit.orders src WHERE src.id > 0';"#),
+            "implicit table alias references must be preserved: {rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex.contains(r#"EXECUTE format($sql$DELETE FROM "dst"."Orders" WHERE "Id" = %L$sql$, 1);"#),
+            "{rewritten_complex}"
+        );
+        assert!(
+            rewritten_complex
+                .contains(r#"RETURN ($msg$See `src`.orders; SET search_path TO '$user', src, public;$msg$);"#),
+            "grouped non-EXECUTE dollar-quoted message must stay untouched: {rewritten_complex}"
+        );
+    }
+
+    #[test]
+    fn postgres_opengauss_profile_preserves_bytea_decode_and_consistent_column_quoting() {
+        let cols = vec![
+            db::ColumnInfo { is_primary_key: true, ..test_column("OrderId", "integer") },
+            test_column("Payload", "bytea"),
+        ];
+        let col_names = vec!["OrderId".to_string(), "Payload".to_string()];
+        let col_types = vec![Some("integer".to_string()), Some("bytea".to_string())];
+        let rows = vec![vec![json!(1), json!("0x0102")]];
+
+        for (target_quote, expected_table, expected_order_col, expected_payload_col) in [
+            (Some("`"), "`public`.`Orders`", "`OrderId`", "`Payload`"),
+            (Some("\""), "\"public\".\"Orders\"", "\"OrderId\"", "\"Payload\""),
+        ] {
+            let ddl = generate_create_table_ddl_with_column_quoting(
+                &cols,
+                "Orders",
+                "public",
+                "public",
+                &DatabaseType::Postgres,
+                &DatabaseType::Postgres,
+                None,
+                None,
+                false,
+            );
+            let rendered_ddl = opengauss::quote_postgres_ddl(&ddl, target_quote);
+            assert!(rendered_ddl.contains(expected_order_col), "{rendered_ddl}");
+            assert!(rendered_ddl.contains(expected_payload_col), "{rendered_ddl}");
+
+            let (_, copy_in) = postgres_copy_transfer_sql(
+                &col_names,
+                &col_names,
+                "Orders",
+                "public",
+                &DatabaseType::Postgres,
+                target_quote,
+                "Orders",
+                "public",
+                &DatabaseType::Postgres,
+                target_quote,
+                false,
+            );
+            assert_eq!(
+                copy_in,
+                format!("COPY {expected_table} ({expected_order_col}, {expected_payload_col}) FROM STDIN")
+            );
+
+            let insert_batches = generate_transfer_write_sql_batches_with_column_quoting(
+                &TransferMode::Append,
+                &col_names,
+                &col_types,
+                &rows,
+                "Orders",
+                "public",
+                &DatabaseType::Postgres,
+                &["OrderId".into()],
+                None,
+                true,
+                false,
+                false,
+                target_quote,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                insert_batches[0],
+                format!(
+                    "INSERT INTO {expected_table} ({expected_order_col}, {expected_payload_col}) VALUES\n(1, decode('0102', 'hex'))"
+                )
+            );
+            assert!(!insert_batches[0].contains("OVERRIDING SYSTEM VALUE"), "{}", insert_batches[0]);
+
+            let upsert_batches = generate_transfer_write_sql_batches_with_column_quoting(
+                &TransferMode::Upsert,
+                &col_names,
+                &col_types,
+                &rows,
+                "Orders",
+                "public",
+                &DatabaseType::Postgres,
+                &["OrderId".into()],
+                None,
+                true,
+                false,
+                false,
+                target_quote,
+                None,
+            )
+            .unwrap();
+            assert_eq!(
+                upsert_batches[0],
+                format!(
+                    "INSERT INTO {expected_table} ({expected_order_col}, {expected_payload_col}) VALUES\n(1, decode('0102', 'hex'))\nON DUPLICATE KEY UPDATE {expected_payload_col} = VALUES({expected_payload_col})"
+                )
+            );
+        }
+
+        // Native OpenGauss also preserves BYTEA hex decoding.
+        let og_batches = generate_transfer_write_sql_batches_with_column_quoting(
+            &TransferMode::Append,
+            &col_names,
+            &col_types,
+            &rows,
+            "Orders",
+            "public",
+            &DatabaseType::OpenGauss,
+            &[],
+            None,
+            false,
+            false,
+            true,
+            Some("`"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            og_batches[0],
+            "INSERT INTO `public`.`Orders` (`OrderId`, `Payload`) VALUES\n(1, decode('0102', 'hex'))"
+        );
+    }
+
+    #[tokio::test]
+    async fn opengauss_delayed_probe_does_not_cache_under_replacement_pool_identity() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_srv = entered.clone();
+        let release_srv = release.clone();
+        let (port_old, server_old) = spawn_mock_pg_wire_server_async(move |sql| {
+            let entered = entered_srv.clone();
+            let release = release_srv.clone();
+            async move {
+                if sql.contains("datcompatibility") {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(vec![vec!["A".into()]])
+                } else {
+                    Ok(vec![vec!["1".into()]])
+                }
+            }
+        })
+        .await;
+        let (port_new, server_new) = spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if sql.contains("FROM `public`.`orders`") {
+                Ok(vec![vec!["ok".into()]])
+            } else {
+                Err(("42601", "replacement B-mode pool must receive backtick-quoted SQL"))
+            }
+        })
+        .await;
+
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let cfg: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-reconnect",
+            "name": "openGauss reconnect",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port_old,
+            "username": "postgres",
+            "password": "",
+            "database": "app"
+        }))
+        .unwrap();
+        let pool_old = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_old}/app?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_new = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_new}/app?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "og-reconnect:app";
+        state.configs.write().await.insert(cfg.id.clone(), cfg);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool_old));
+            })
+            .await;
+
+        let state_probe = state.clone();
+        let probe_handle = tokio::spawn(async move {
+            opengauss_pool_identifier_quote(&state_probe, "og-reconnect", pool_key, &DatabaseType::OpenGauss).await
+        });
+        entered.notified().await;
+
+        // Replace the A-mode pool with a B-mode pool at the same key while the old probe is in flight.
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool_new));
+            })
+            .await;
+        release.notify_one();
+
+        // The original caller itself must NOT receive the obsolete A-mode quote: it retries against
+        // the replacement pool and receives B-mode "`" so its subsequent query succeeds on pool_new.
+        let resolved_quote = probe_handle.await.unwrap().unwrap();
+        assert_eq!(resolved_quote.as_deref(), Some("`"));
+        assert_eq!(state.cached_opengauss_pool_quote(pool_key).await.as_deref(), Some("`"));
+        let query = format!(
+            "SELECT * FROM {}",
+            qualified_table_with_explicit_quote(
+                "orders",
+                "public",
+                &DatabaseType::OpenGauss,
+                None,
+                resolved_quote.as_deref()
+            )
+        );
+        let result = execute_read_on_pool(&state, pool_key, &query).await.unwrap();
+        assert_eq!(result.rows, vec![vec![json!("ok")]]);
+
+        drop(state);
+        let _ = server_old.await;
+        let _ = server_new.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn postgres_opengauss_profile_upsert_routes_to_on_duplicate_key_update() {
+        let upsert_b = generate_upsert_typed_for_transfer(
+            &["id".into(), "name".into()],
+            &[None, None],
+            &[vec![json!(1), json!("Ada")]],
+            "Order.Items",
+            "public",
+            &DatabaseType::Postgres,
+            &["id".into()],
+            None,
+            true,
+            false,
+            true,
+            Some("`"),
+        );
+        assert_eq!(
+            upsert_b,
+            "INSERT INTO `public`.`Order.Items` (`id`, `name`) VALUES\n(1, 'Ada')\nON DUPLICATE KEY UPDATE `name` = VALUES(`name`)"
+        );
+        assert!(!upsert_b.contains("ON CONFLICT"), "{upsert_b}");
+        assert!(!upsert_b.contains("OVERRIDING SYSTEM VALUE"), "{upsert_b}");
+
+        let skip_b = generate_insert_ignore_duplicates_from_value_rows(
+            &["id".into(), "name".into()],
+            &["(1, 'Ada')".into()],
+            "Order.Items",
+            "public",
+            &DatabaseType::Postgres,
+            None,
+            false,
+            true,
+            Some("`"),
+        );
+        assert_eq!(
+            skip_b,
+            "INSERT INTO `public`.`Order.Items` (`id`, `name`) VALUES\n(1, 'Ada')\nON DUPLICATE KEY UPDATE `id` = `id`"
+        );
+    }
+
+    #[tokio::test]
+    async fn postgres_opengauss_profile_b_mode_create_table_matches_structure_preview() {
+        let (port, server) = spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let (state, dir) = test_app_state().await;
+        let config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "pg-og-ddl",
+            "name": "PG openGauss DDL",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let pool_key = "pg-og-ddl:b_db";
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let target_quote =
+            opengauss_pool_identifier_quote(&state, "pg-og-ddl", pool_key, &DatabaseType::Postgres).await.unwrap();
+        assert_eq!(target_quote.as_deref(), Some("`"));
+        let columns = [test_column("OrderId", "integer"), test_column("DisplayName", "text")];
+        let pg_ddl = generate_create_table_ddl_with_column_quoting(
+            &columns,
+            "Order.Items",
+            "public",
+            "public",
+            &DatabaseType::Postgres,
+            &DatabaseType::Postgres,
+            None,
+            None,
+            true,
+        );
+        let preview_sql = opengauss::quote_postgres_ddl(&pg_ddl, target_quote.as_deref()).into_owned();
+        let created = execute_postgres_transfer_create_table(
+            &state,
+            pool_key,
+            &pg_ddl,
+            "Order.Items",
+            "public",
+            false,
+            target_quote.as_deref(),
+        )
+        .await
+        .unwrap();
+        assert!(created);
+
+        drop(state);
+        let queries = server.await.unwrap();
+        let executed_create = queries
+            .iter()
+            .find(|sql| sql.contains("CREATE TABLE"))
+            .expect("CREATE TABLE statement should have executed");
+        assert_eq!(executed_create.trim_end_matches(';'), preview_sql.trim_end_matches(';'));
+        assert!(executed_create.contains("CREATE TABLE IF NOT EXISTS `public`.`Order.Items`"), "{executed_create}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn overwrite_aborts_when_opengauss_probe_returns_null_or_unknown_mode() {
+        for returned_mode in ["__PG_NULL__", "", "Z"] {
+            let mode_value = returned_mode.to_string();
+            let (port, server) = spawn_mock_pg_wire_server(move |sql| {
+                if sql.contains("datcompatibility") {
+                    Ok(vec![vec![mode_value.clone()]])
+                } else {
+                    Ok(vec![vec!["1".into()]])
+                }
+            })
+            .await;
+            let (state, dir) = test_app_state().await;
+            let state = Arc::new(state);
+            let source_config: ConnectionConfig = serde_json::from_value(json!({
+                "id": "og-unresolved-src",
+                "name": "openGauss unresolved",
+                "db_type": "opengauss",
+                "host": "127.0.0.1",
+                "port": port,
+                "username": "postgres",
+                "password": "",
+                "database": "b_db"
+            }))
+            .unwrap();
+            let target_db_path = dir.join("target.sqlite");
+            crate::db::sqlite::connect_path_create_if_missing(target_db_path.to_str().unwrap()).await.unwrap();
+            let target_config: ConnectionConfig = serde_json::from_value(json!({
+                "id": "sqlite-dst",
+                "name": "SQLite dst",
+                "db_type": "sqlite",
+                "host": target_db_path.to_string_lossy(),
+                "port": 0,
+                "username": "",
+                "password": "",
+                "database": null
+            }))
+            .unwrap();
+            let source_pool = db::postgres::connect(
+                &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+                std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            let source_pool_key = "og-unresolved-src:b_db";
+            {
+                let mut configs = state.configs.write().await;
+                configs.insert(source_config.id.clone(), source_config);
+                configs.insert(target_config.id.clone(), target_config);
+            }
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(source_pool_key.into(), PoolKind::Postgres(source_pool));
+                })
+                .await;
+            let target_pool_key = ensure_transfer_pool(&state, "sqlite-dst", "main", None).await.unwrap();
+            execute_on_pool(&state, &target_pool_key, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+                .await
+                .unwrap();
+            execute_on_pool(&state, &target_pool_key, "INSERT INTO items VALUES (1, 'preserved')").await.unwrap();
+
+            let request = TransferRequest {
+                transfer_id: format!("unresolved-mode-{returned_mode}"),
+                source_connection_id: "og-unresolved-src".into(),
+                source_database: "b_db".into(),
+                source_schema: "public".into(),
+                source_catalog: None,
+                target_connection_id: "sqlite-dst".into(),
+                target_database: "main".into(),
+                target_schema: String::new(),
+                target_catalog: None,
+                tables: vec!["items".into()],
+                create_table: false,
+                drop_target_before_create: false,
+                drop_target_confirmed: false,
+                target_table_names: Default::default(),
+                oracle_packages: None,
+                content: TransferContent::DataOnly,
+                objects: None,
+                mode: TransferMode::Overwrite,
+                target_table_name_case: TransferTableNameCase::Preserve,
+                target_column_name_case: TransferColumnNameCase::Preserve,
+                quote_target_column_names: true,
+                strip_not_null: false,
+                transaction_per_table: false,
+                ownership_policy: TransferOwnershipPolicy::Preserve,
+                batch_size: 100,
+                table_filters: HashMap::new(),
+            };
+
+            let error = transfer_table(
+                &state,
+                &request,
+                "items",
+                0,
+                &DatabaseType::OpenGauss,
+                &DatabaseType::Sqlite,
+                source_pool_key,
+                &target_pool_key,
+                &HashMap::new(),
+                &mut Vec::new(),
+                None,
+                |_| {},
+            )
+            .await
+            .expect_err("null/empty/unknown compatibility mode must abort before truncating target");
+            assert!(error.contains("Failed to detect openGauss compatibility mode"), "{returned_mode}: {error}");
+
+            let remaining = execute_read_on_pool(&state, &target_pool_key, "SELECT name FROM items").await.unwrap();
+            assert_eq!(remaining.rows, vec![vec![json!("preserved")]]);
+
+            drop(state);
+            let _ = server.await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn overwrite_reuses_cached_opengauss_quote_after_linked_targets_cleared() {
+        let probe_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probe_calls_server = probe_calls.clone();
+        let (port, server) = spawn_mock_pg_wire_server(move |sql| {
+            if sql.contains("datcompatibility") {
+                let n = probe_calls_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    Ok(vec![vec!["B".into()]])
+                } else {
+                    Err(("57P01", "post-clear compatibility probe should never run"))
+                }
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let source_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-cached-src",
+            "name": "openGauss cached",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let target_db_path = dir.join("target.sqlite");
+        crate::db::sqlite::connect_path_create_if_missing(target_db_path.to_str().unwrap()).await.unwrap();
+        let target_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "sqlite-dst",
+            "name": "SQLite dst",
+            "db_type": "sqlite",
+            "host": target_db_path.to_string_lossy(),
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": null
+        }))
+        .unwrap();
+        let source_pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        {
+            let mut configs = state.configs.write().await;
+            configs.insert(source_config.id.clone(), source_config);
+            configs.insert(target_config.id.clone(), target_config);
+        }
+        let source_pool_key = "og-cached-src:b_db";
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(source_pool_key.into(), PoolKind::Postgres(source_pool));
+            })
+            .await;
+        let target_pool_key = ensure_transfer_pool(&state, "sqlite-dst", "main", None).await.unwrap();
+        execute_on_pool(&state, &target_pool_key, "PRAGMA foreign_keys = ON").await.unwrap();
+        execute_on_pool(&state, &target_pool_key, "CREATE TABLE parent (id INTEGER PRIMARY KEY)").await.unwrap();
+        execute_on_pool(
+            &state,
+            &target_pool_key,
+            "CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id))",
+        )
+        .await
+        .unwrap();
+        execute_on_pool(&state, &target_pool_key, "INSERT INTO parent VALUES (1)").await.unwrap();
+        execute_on_pool(&state, &target_pool_key, "INSERT INTO child VALUES (10, 1)").await.unwrap();
+
+        let request = TransferRequest {
+            transfer_id: format!("cached-quote-{}", uuid::Uuid::new_v4()),
+            source_connection_id: "og-cached-src".into(),
+            source_database: "b_db".into(),
+            source_schema: "public".into(),
+            source_catalog: None,
+            target_connection_id: "sqlite-dst".into(),
+            target_database: "main".into(),
+            target_schema: "main".into(),
+            target_catalog: None,
+            tables: vec!["parent".into(), "child".into()],
+            create_table: false,
+            drop_target_before_create: false,
+            drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
+            content: TransferContent::DataOnly,
+            objects: None,
+            mode: TransferMode::Overwrite,
+            target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
+            quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
+            ownership_policy: TransferOwnershipPolicy::Preserve,
+            batch_size: 100,
+            table_filters: HashMap::new(),
+        };
+
+        let cleared = clear_foreign_key_linked_overwrite_targets(
+            &state,
+            &request,
+            &request.tables,
+            DatabaseType::Sqlite,
+            &target_pool_key,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cleared.len(), 2);
+
+        // Subsequent quote lookup for the same pool reuses the cached result instead of re-probing.
+        let reused = opengauss_pool_identifier_quote_for_transfer(
+            &state,
+            "og-cached-src",
+            source_pool_key,
+            &DatabaseType::OpenGauss,
+            Some(&request.transfer_id),
+        )
+        .await
+        .unwrap();
+        assert_eq!(reused.as_deref(), Some("`"));
+        assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        drop(state);
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn single_table_overwrite_cancellation_during_opengauss_probe_preserves_target_rows() {
+        let probe_started = Arc::new(tokio::sync::Notify::new());
+        let allow_probe_finish = Arc::new(tokio::sync::Notify::new());
+        let probe_started_server = probe_started.clone();
+        let allow_probe_finish_server = allow_probe_finish.clone();
+
+        let (port, server) = spawn_mock_pg_wire_server_async(move |sql| {
+            let probe_started = probe_started_server.clone();
+            let allow_probe_finish = allow_probe_finish_server.clone();
+            async move {
+                if sql.contains("datcompatibility") {
+                    probe_started.notify_one();
+                    allow_probe_finish.notified().await;
+                    Ok(vec![vec!["B".into()]])
+                } else {
+                    Ok(vec![vec!["1".into()]])
+                }
+            }
+        })
+        .await;
+
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let source_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-single-cancel",
+            "name": "openGauss single cancel",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let target_db_path = dir.join("target.sqlite");
+        crate::db::sqlite::connect_path_create_if_missing(target_db_path.to_str().unwrap()).await.unwrap();
+        let target_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "sqlite-single-dst",
+            "name": "SQLite dst",
+            "db_type": "sqlite",
+            "host": target_db_path.to_string_lossy(),
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": null
+        }))
+        .unwrap();
+        let source_pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let source_pool_key = "og-single-cancel:b_db";
+        {
+            let mut configs = state.configs.write().await;
+            configs.insert(source_config.id.clone(), source_config);
+            configs.insert(target_config.id.clone(), target_config);
+        }
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(source_pool_key.into(), PoolKind::Postgres(source_pool));
+            })
+            .await;
+        let target_pool_key = ensure_transfer_pool(&state, "sqlite-single-dst", "main", None).await.unwrap();
+        execute_on_pool(&state, &target_pool_key, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)")
+            .await
+            .unwrap();
+        execute_on_pool(&state, &target_pool_key, "INSERT INTO items VALUES (1, 'preserved')").await.unwrap();
+
+        let transfer_id = format!("single-overwrite-cancel-{}", uuid::Uuid::new_v4());
+        let request = TransferRequest {
+            transfer_id: transfer_id.clone(),
+            source_connection_id: "og-single-cancel".into(),
+            source_database: "b_db".into(),
+            source_schema: "public".into(),
+            source_catalog: None,
+            target_connection_id: "sqlite-single-dst".into(),
+            target_database: "main".into(),
+            target_schema: String::new(),
+            target_catalog: None,
+            tables: vec!["items".into()],
+            create_table: false,
+            drop_target_before_create: false,
+            drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
+            content: TransferContent::DataOnly,
+            objects: None,
+            mode: TransferMode::Overwrite,
+            target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
+            quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
+            ownership_policy: TransferOwnershipPolicy::Preserve,
+            batch_size: 100,
+            table_filters: HashMap::new(),
+        };
+
+        let state_task = state.clone();
+        let target_pool_task = target_pool_key.clone();
+        let task = tokio::spawn(async move {
+            transfer_table(
+                &state_task,
+                &request,
+                "items",
+                0,
+                &DatabaseType::OpenGauss,
+                &DatabaseType::Sqlite,
+                source_pool_key,
+                &target_pool_task,
+                &HashMap::new(),
+                &mut Vec::new(),
+                None,
+                |_| {},
+            )
+            .await
+        });
+
+        probe_started.notified().await;
+        set_cancelled(&transfer_id).await;
+        allow_probe_finish.notify_one();
+
+        let result = task.await.unwrap();
+        clear_cancelled(&transfer_id).await;
+        assert_eq!(result, Err("Cancelled".to_string()));
+
+        let remaining = execute_read_on_pool(&state, &target_pool_key, "SELECT name FROM items").await.unwrap();
+        assert_eq!(remaining.rows, vec![vec![json!("preserved")]]);
+
+        drop(state);
+        let _ = server.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_preflight_probe_respects_timeout_and_cancellation() {
+        // 1) Hung probe with operation_timeout_secs = Some(1) times out instead of hanging.
+        let (port_timeout, _server_timeout) = spawn_mock_pg_wire_server_async(|sql| async move {
+            if sql.contains("datcompatibility") {
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![vec!["1".into()]])
+        })
+        .await;
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let src_cfg: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-hang-timeout",
+            "name": "openGauss hang timeout",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port_timeout,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let target_db_path = dir.join("target.sqlite");
+        crate::db::sqlite::connect_path_create_if_missing(target_db_path.to_str().unwrap()).await.unwrap();
+        let dst_cfg: ConnectionConfig = serde_json::from_value(json!({
+            "id": "sqlite-dst",
+            "name": "SQLite dst",
+            "db_type": "sqlite",
+            "host": target_db_path.to_string_lossy(),
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": null
+        }))
+        .unwrap();
+        let pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_timeout}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let src_key = "og-hang-timeout:b_db";
+        {
+            let mut configs = state.configs.write().await;
+            configs.insert(src_cfg.id.clone(), src_cfg);
+            configs.insert(dst_cfg.id.clone(), dst_cfg);
+        }
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(src_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+        let dst_key = ensure_transfer_pool(&state, "sqlite-dst", "main", None).await.unwrap();
+
+        let timeout_req = TransferRequest {
+            transfer_id: format!("probe-timeout-{}", uuid::Uuid::new_v4()),
+            source_connection_id: "og-hang-timeout".into(),
+            source_database: "b_db".into(),
+            source_schema: "public".into(),
+            source_catalog: None,
+            target_connection_id: "sqlite-dst".into(),
+            target_database: "main".into(),
+            target_schema: String::new(),
+            target_catalog: None,
+            tables: vec!["items".into()],
+            create_table: false,
+            drop_target_before_create: false,
+            drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
+            content: TransferContent::DataOnly,
+            objects: None,
+            mode: TransferMode::Append,
+            target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
+            quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
+            ownership_policy: TransferOwnershipPolicy::Preserve,
+            batch_size: 100,
+            table_filters: HashMap::new(),
+        };
+        let progress = crate::data::transfer_runner::run_transfer(
+            state.clone(),
+            timeout_req,
+            DatabaseType::OpenGauss,
+            DatabaseType::Sqlite,
+            src_key.into(),
+            dst_key.clone(),
+            None,
+            Some(1),
+            |_| {},
+        )
+        .await;
+        assert!(matches!(progress.status, TransferStatus::Error), "{:?}", progress.status);
+        assert!(
+            progress.error.as_deref().is_some_and(|e| e.contains("timed out")),
+            "expected timeout error: {:?}",
+            progress.error
+        );
+
+        // 2) Hung probe cancelled immediately via set_cancelled returns Cancelled without waiting for timeout.
+        let probe_started = Arc::new(tokio::sync::Notify::new());
+        let probe_started_server = probe_started.clone();
+        let (port_cancel, _server_cancel) = spawn_mock_pg_wire_server_async(move |sql| {
+            let probe_started = probe_started_server.clone();
+            async move {
+                if sql.contains("datcompatibility") {
+                    probe_started.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let cancel_cfg: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-hang-cancel",
+            "name": "openGauss hang cancel",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port_cancel,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let cancel_pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_cancel}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let cancel_key = "og-hang-cancel:b_db";
+        state.configs.write().await.insert(cancel_cfg.id.clone(), cancel_cfg);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(cancel_key.into(), PoolKind::Postgres(cancel_pool));
+            })
+            .await;
+
+        let cancel_id = format!("probe-cancel-{}", uuid::Uuid::new_v4());
+        let cancel_req = TransferRequest {
+            transfer_id: cancel_id.clone(),
+            source_connection_id: "og-hang-cancel".into(),
+            source_database: "b_db".into(),
+            source_schema: "public".into(),
+            source_catalog: None,
+            target_connection_id: "sqlite-dst".into(),
+            target_database: "main".into(),
+            target_schema: String::new(),
+            target_catalog: None,
+            tables: vec!["items".into()],
+            create_table: false,
+            drop_target_before_create: false,
+            drop_target_confirmed: false,
+            target_table_names: Default::default(),
+            oracle_packages: None,
+            content: TransferContent::DataOnly,
+            objects: None,
+            mode: TransferMode::Append,
+            target_table_name_case: TransferTableNameCase::Preserve,
+            target_column_name_case: TransferColumnNameCase::Preserve,
+            quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
+            ownership_policy: TransferOwnershipPolicy::Preserve,
+            batch_size: 100,
+            table_filters: HashMap::new(),
+        };
+        let runner = tokio::spawn(crate::data::transfer_runner::run_transfer(
+            state.clone(),
+            cancel_req,
+            DatabaseType::OpenGauss,
+            DatabaseType::Sqlite,
+            cancel_key.into(),
+            dst_key,
+            None,
+            Some(60),
+            |_| {},
+        ));
+        probe_started.notified().await;
+        set_cancelled(&cancel_id).await;
+        let progress = tokio::time::timeout(std::time::Duration::from_secs(3), runner)
+            .await
+            .expect("cancelled probe must exit promptly")
+            .unwrap();
+        assert!(matches!(progress.status, TransferStatus::Cancelled), "{:?}", progress.status);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn opengauss_transfer_routines_restrict_fallback_and_decode_binary_records() {
+        // 1) Transient error on .definition must NOT trigger text fallback.
+        let (port_transient, server_transient) = spawn_mock_pg_wire_server(|sql| {
+            if sql.contains("pg_get_viewdef") {
+                Ok(vec![])
+            } else if sql.contains("(pg_get_functiondef(p.oid)).definition") {
+                Err(("57P01", "temporary server disconnect"))
+            } else {
+                Ok(vec![vec!["fn".into(), "FUNCTION".into(), "0xdeadbeef".into()]])
+            }
+        })
+        .await;
+        let (state, dir) = test_app_state().await;
+        let cfg_t: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-transient",
+            "name": "openGauss transient",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port_transient,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool_t = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_transient}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        state.configs.write().await.insert(cfg_t.id.clone(), cfg_t);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("og-transient:b_db".into(), PoolKind::Postgres(pool_t));
+            })
+            .await;
+
+        let err = get_postgres_schema_object_sources_for_transfer(
+            &state,
+            "og-transient",
+            "og-transient:b_db",
+            "src",
+            &DatabaseType::OpenGauss,
+            &PostgresTransferCatalogCapabilities::default(),
+        )
+        .await
+        .expect_err("transient error must not fall back to whole record");
+        assert!(err.contains("temporary server disconnect"), "{err}");
+
+        // 2) Return-type mismatch triggers fallback, and an encoded binary record is still decoded to SQL.
+        let ddl =
+            "CREATE OR REPLACE FUNCTION `src`.`calc`() RETURNS int LANGUAGE sql AS $function$ SELECT 1; $function$;";
+        let mut encoded = format!("0x0000000200000017000000040000000400000019{:08x}", ddl.len());
+        for byte in ddl.as_bytes() {
+            use std::fmt::Write;
+            let _ = write!(&mut encoded, "{byte:02x}");
+        }
+        let encoded_reply = encoded.clone();
+        let (port_fallback, server_fallback) = spawn_mock_pg_wire_server(move |sql| {
+            if sql.contains("pg_get_viewdef") {
+                Ok(vec![])
+            } else if sql.contains("(pg_get_functiondef(p.oid)).definition") {
+                Err(("42809", "column notation .definition applied to type text, which is not a composite type"))
+            } else if sql.contains("pg_get_functiondef(p.oid)") {
+                Ok(vec![vec!["calc".into(), "FUNCTION".into(), encoded_reply.clone()]])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let cfg_f: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-fallback",
+            "name": "openGauss fallback",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port_fallback,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool_f = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_fallback}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        state.configs.write().await.insert(cfg_f.id.clone(), cfg_f);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("og-fallback:b_db".into(), PoolKind::Postgres(pool_f));
+            })
+            .await;
+
+        let sources = get_postgres_schema_object_sources_for_transfer(
+            &state,
+            "og-fallback",
+            "og-fallback:b_db",
+            "src",
+            &DatabaseType::OpenGauss,
+            &PostgresTransferCatalogCapabilities::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].source, ddl);
+
+        // 3) Localized (non-English) 42809 error still falls back via structured PostgreSQL SQLSTATE.
+        let localized_ddl =
+            "CREATE OR REPLACE FUNCTION `src`.`localized_calc`() RETURNS int LANGUAGE sql AS $function$ SELECT 7; $function$;";
+        let localized_reply = localized_ddl.to_string();
+        let (port_localized, server_localized) = spawn_mock_pg_wire_server(move |sql| {
+            if sql.contains("pg_get_viewdef") {
+                Ok(vec![])
+            } else if sql.contains("(pg_get_functiondef(p.oid)).definition") {
+                Err(("42809", "Spaltennotation .definition angewendet auf Typ text"))
+            } else if sql.contains("pg_get_functiondef(p.oid)") {
+                Ok(vec![vec!["localized_calc".into(), "FUNCTION".into(), localized_reply.clone()]])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let cfg_l: ConnectionConfig = serde_json::from_value(json!({
+            "id": "og-localized",
+            "name": "openGauss localized",
+            "db_type": "opengauss",
+            "host": "127.0.0.1",
+            "port": port_localized,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let pool_l = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port_localized}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        state.configs.write().await.insert(cfg_l.id.clone(), cfg_l);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("og-localized:b_db".into(), PoolKind::Postgres(pool_l));
+            })
+            .await;
+
+        let localized_sources = get_postgres_schema_object_sources_for_transfer(
+            &state,
+            "og-localized",
+            "og-localized:b_db",
+            "src",
+            &DatabaseType::OpenGauss,
+            &PostgresTransferCatalogCapabilities::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(localized_sources.len(), 1);
+        assert_eq!(localized_sources[0].source, localized_ddl);
+
+        drop(state);
+        let transient_queries = server_transient.await.unwrap();
+        assert_eq!(
+            transient_queries.iter().filter(|sql| sql.contains("pg_get_functiondef")).count(),
+            1,
+            "transient error must not execute fallback query: {transient_queries:?}"
+        );
+        let _ = server_fallback.await;
+        let _ = server_localized.await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn postgres_opengauss_profile_b_mode_ctid_paging_transfers_keyless_heap_to_sqlite() {
+        let (port, server) = spawn_mock_pg_wire_server(|sql| {
+            let trimmed = sql.trim();
+            if trimmed.contains("datcompatibility") {
+                Ok(vec![vec!["B".into()]])
+            } else if trimmed.contains("pg_relation_size") {
+                // total_blocks=10, reltuples=10, relpages=10, eligible=true
+                Ok(vec![vec!["10".into(), "10".into(), "10".into(), "true".into()]])
+            } else if trimmed.contains("COUNT(*)") {
+                assert!(trimmed.contains("FROM `public`.`Keyless.Heap`"), "{trimmed}");
+                Ok(vec![vec!["10".into()]])
+            } else if trimmed.contains("ctid::text") {
+                assert!(trimmed.contains("SELECT `Label`, ctid::text"), "{trimmed}");
+                assert!(trimmed.contains("FROM `public`.`Keyless.Heap`"), "{trimmed}");
+                if trimmed.contains("ctid >= '(0,0)'::tid") {
+                    Ok(vec![vec!["row-1".into(), "(0,1)".into()], vec!["row-2".into(), "(0,2)".into()]])
+                } else if trimmed.contains("ctid > '(0,2)'::tid") {
+                    Ok(vec![vec!["row-3".into(), "(0,3)".into()], vec!["row-4".into(), "(0,4)".into()]])
+                } else if trimmed.contains("ctid > '(0,4)'::tid") {
+                    Ok(vec![vec!["row-5".into(), "(0,5)".into()]])
+                } else {
+                    Ok(vec![])
+                }
+            } else {
+                Ok(vec![])
+            }
+        })
+        .await;
+
+        let (state, dir) = test_app_state().await;
+        let state = Arc::new(state);
+        let source_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "pg-og-ctid",
+            "name": "PG openGauss ctid",
+            "db_type": "postgres",
+            "driver_profile": "opengauss",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "postgres",
+            "password": "",
+            "database": "b_db"
+        }))
+        .unwrap();
+        let target_db_path = dir.join("target.sqlite");
+        crate::db::sqlite::connect_path_create_if_missing(target_db_path.to_str().unwrap()).await.unwrap();
+        let target_config: ConnectionConfig = serde_json::from_value(json!({
+            "id": "sqlite-ctid-dst",
+            "name": "SQLite dst",
+            "db_type": "sqlite",
+            "host": target_db_path.to_string_lossy(),
+            "port": 0,
+            "username": "",
+            "password": "",
+            "database": null
+        }))
+        .unwrap();
+        let source_pool = db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/b_db?sslmode=disable"),
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        let source_pool_key = "pg-og-ctid:b_db";
+        {
+            let mut configs = state.configs.write().await;
+            configs.insert(source_config.id.clone(), source_config);
+            configs.insert(target_config.id.clone(), target_config);
+        }
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(source_pool_key.into(), PoolKind::Postgres(source_pool));
+            })
+            .await;
+        let target_pool_key = ensure_transfer_pool(&state, "sqlite-ctid-dst", "main", None).await.unwrap();
+        execute_on_pool(&state, &target_pool_key, r#"CREATE TABLE "Keyless.Heap" ("Label" TEXT)"#).await.unwrap();
+
+        // Directly verify ctid pager query execution + advancement + SQLite insert end-to-end.
+        let quote = opengauss_pool_identifier_quote(&state, "pg-og-ctid", source_pool_key, &DatabaseType::Postgres)
+            .await
+            .unwrap();
+        assert_eq!(quote.as_deref(), Some("`"));
+        let mut pager = postgres_ctid_pager(&state, source_pool_key, "public", "Keyless.Heap", 2, 10)
+            .await
+            .unwrap()
+            .expect("keyless heap should enable ctid paging");
+        let mut moved = 0usize;
+        loop {
+            let sql = pager.page_sql(&["Label".into()], "Keyless.Heap", "public", 2, quote.as_deref());
+            let mut rows = execute_on_pool_with_max_rows(&state, source_pool_key, &sql, Some(2)).await.unwrap().rows;
+            let finished = pager.advance(&mut rows, 2).unwrap();
+            if !rows.is_empty() {
+                let stmts = generate_transfer_write_sql_batches_with_column_quoting(
+                    &TransferMode::Append,
+                    &["Label".into()],
+                    &[Some("text".into())],
+                    &rows,
+                    "Keyless.Heap",
+                    "",
+                    &DatabaseType::Sqlite,
+                    &[],
+                    None,
+                    false,
+                    false,
+                    true,
+                    None,
+                    None,
+                )
+                .unwrap();
+                for stmt in stmts {
+                    execute_on_pool(&state, &target_pool_key, &stmt).await.unwrap();
+                }
+                moved += rows.len();
+            }
+            if finished {
+                break;
+            }
+        }
+        assert_eq!(moved, 5);
+        let count =
+            execute_read_on_pool(&state, &target_pool_key, r#"SELECT COUNT(*) FROM "Keyless.Heap""#).await.unwrap();
+        assert_eq!(count.rows[0][0], json!(5));
+
+        drop(state);
+        let queries = server.await.unwrap();
+        assert!(
+            queries.iter().any(|sql| sql.contains("ctid::text") && sql.contains("`public`.`Keyless.Heap`")),
+            "{queries:?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL URL via DBX_LIVE_PG_TRANSFER_SOURCE_URL"]
+    async fn live_postgres_executes_transferred_b_mode_routines_sequences_and_nested_dollar_quotes() {
+        let url = std::env::var("DBX_LIVE_PG_TRANSFER_SOURCE_URL").unwrap();
+        let pool = db::postgres::connect(&url, std::time::Duration::from_secs(5)).await.unwrap();
+        let (state, dir) = test_app_state().await;
+        let pool_key = "live-pg-routines:postgres";
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let src = format!("dbx_rt_src_{}", &suffix[..8]);
+        let dst = format!("dbx_rt_dst_{}", &suffix[..8]);
+
+        let test_result = async {
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE SCHEMA "{src}""#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE SCHEMA "{dst}""#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE SEQUENCE "{src}".order_id_seq START 10"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE SEQUENCE "{dst}".order_id_seq START 100"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{dst}"."Orders" ("Id" int)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"INSERT INTO "{dst}"."Orders" ("Id") VALUES (42)"#)).await?;
+
+            // #1: B-mode SQL function referencing backtick column & table transferred to PostgreSQL.
+            let b_select_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`get_order_id`() RETURNS int LANGUAGE sql AS $function$ SELECT `Id` FROM `{src}`.`Orders` LIMIT 1; $function$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&b_select_fn);
+            let pg_select_fn =
+                rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_select_fn).await?;
+            let got_id = execute_read_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."get_order_id"()"#)).await?;
+            assert_eq!(got_id.rows, vec![vec![json!(42)]]);
+
+            // #2: Implicit nextval('<src>.order_id_seq') advances dst sequence, never src sequence.
+            let seq_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`next_order_id`() RETURNS bigint LANGUAGE sql AS $function$ SELECT nextval('{src}.order_id_seq'); $function$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&seq_fn);
+            let pg_seq_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_seq_fn).await?;
+            let got_seq = execute_read_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."next_order_id"()"#)).await?;
+            assert_eq!(got_seq.rows, vec![vec![json!(100)]]);
+            let src_seq =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT is_called FROM "{src}".order_id_seq"#)).await?;
+            assert_eq!(src_seq.rows, vec![vec![json!(false)]]);
+
+            // #10: Nested dollar-quoted string literal returns exact original text after schema move.
+            let expected_msg = format!("See `{src}`.orders here; SET search_path = {src};");
+            let msg_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`banner`() RETURNS text LANGUAGE sql AS $function$ SELECT $msg${expected_msg}$msg$; $function$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&msg_fn);
+            let pg_msg_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_msg_fn).await?;
+            let got_msg = execute_read_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."banner"()"#)).await?;
+            assert_eq!(got_msg.rows, vec![vec![json!(expected_msg)]]);
+
+            // Round-3 #4: Dollar-quoted regclass argument advances dst sequence only (src remains untouched).
+            let dq_seq_fn = format!(
+                r#"CREATE OR REPLACE FUNCTION `{src}`.`next_order_id_dq`() RETURNS bigint LANGUAGE sql AS $function$ SELECT nextval($seq$"{src}"."order_id_seq"$seq$::regclass); $function$"#
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&dq_seq_fn);
+            let pg_dq_seq_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_dq_seq_fn).await?;
+            let got_dq_seq =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."next_order_id_dq"()"#)).await?;
+            assert_eq!(got_dq_seq.rows, vec![vec![json!(101)]]);
+            let src_seq =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT is_called FROM "{src}".order_id_seq"#)).await?;
+            assert_eq!(src_seq.rows, vec![vec![json!(false)]]);
+
+            // Round-3 #5 + Round-4 #9: SET search_path with '$user' and inline comment writes to dst only.
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{src}".items (id int)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{dst}".items (id int)"#)).await?;
+            let sp_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`write_item`() RETURNS void LANGUAGE plpgsql AS $body$ BEGIN SET LOCAL search_path TO '$user', /* tenant */ {src}, public; INSERT INTO items VALUES (99); END; $body$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&sp_fn);
+            let pg_sp_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_sp_fn).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."write_item"()"#)).await?;
+            let src_items =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT COUNT(*) FROM "{src}".items"#)).await?;
+            let dst_items =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT id FROM "{dst}".items"#)).await?;
+            assert_eq!(src_items.rows, vec![vec![json!(0)]]);
+            assert_eq!(dst_items.rows, vec![vec![json!(99)]]);
+
+            // Round-4 #11: Unquoted uppercase SRC in dollar-quoted regclass advances dst only.
+            let src_upper = src.to_ascii_uppercase();
+            let upper_seq_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`next_order_id_upper`() RETURNS bigint LANGUAGE sql AS $function$ SELECT nextval($seq${src_upper}.order_id_seq$seq$::regclass); $function$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&upper_seq_fn);
+            let pg_upper_seq_fn =
+                rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_upper_seq_fn).await?;
+            let got_upper_seq =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."next_order_id_upper"()"#)).await?;
+            assert_eq!(got_upper_seq.rows, vec![vec![json!(102)]]);
+            let src_seq =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT is_called FROM "{src}".order_id_seq"#)).await?;
+            assert_eq!(src_seq.rows, vec![vec![json!(false)]]);
+
+            // Round-3 #9 + Round-4 #10: Direct and grouped dollar-quoted EXECUTE delete dst.orders only.
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{src}".orders (id int)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{dst}".orders (id int)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"INSERT INTO "{src}".orders VALUES (1)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"INSERT INTO "{dst}".orders VALUES (2)"#)).await?;
+            let exec_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`purge_orders`() RETURNS void LANGUAGE plpgsql AS $body$ BEGIN EXECUTE ($sql$DELETE FROM {src}.orders$sql$); END; $body$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&exec_fn);
+            let pg_exec_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_exec_fn).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."purge_orders"()"#)).await?;
+            let src_orders =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT COUNT(*) FROM "{src}".orders"#)).await?;
+            let dst_orders =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT COUNT(*) FROM "{dst}".orders"#)).await?;
+            assert_eq!(src_orders.rows, vec![vec![json!(1)]]);
+            assert_eq!(dst_orders.rows, vec![vec![json!(0)]]);
+
+            // Round-4 #1: UPDATE at start of routine preserves stored literal value '{src}'.
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{dst}".cfg (search_path text)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"INSERT INTO "{dst}".cfg VALUES ('old')"#)).await?;
+            let update_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`store_cfg`() RETURNS void LANGUAGE plpgsql AS $body$ BEGIN UPDATE `{src}`.cfg SET search_path = '{src}'; END; $body$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&update_fn);
+            let pg_update_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            execute_on_pool(&state, pool_key, &pg_update_fn).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."store_cfg"()"#)).await?;
+            let cfg_val =
+                execute_read_on_pool(&state, pool_key, &format!(r#"SELECT search_path FROM "{dst}".cfg"#)).await?;
+            assert_eq!(cfg_val.rows, vec![vec![json!(src)]]);
+
+            // Round-4 #6: Alias-bound references in single-quoted and dollar-quoted EXECUTE stay valid.
+            let audit = format!("dbx_rt_aud_{}", &suffix[..8]);
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE SCHEMA "{audit}""#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"CREATE TABLE "{audit}".orders (id int)"#)).await?;
+            execute_on_pool(&state, pool_key, &format!(r#"INSERT INTO "{audit}".orders VALUES (77)"#)).await?;
+            let alias_fn = format!(
+                "CREATE OR REPLACE FUNCTION `{src}`.`read_alias`() RETURNS int LANGUAGE plpgsql AS $body$ DECLARE a int; b int; BEGIN EXECUTE 'SELECT {src}.id FROM {audit}.orders AS {src}' INTO a; EXECUTE $sql$SELECT {src}.id FROM {audit}.orders AS {src}$sql$ INTO b; RETURN a + b; END; $body$"
+            );
+            let norm = opengauss::normalize_opengauss_ddl(&alias_fn);
+            let pg_alias_fn = rewrite_postgres_routine_schema_with_quotes(&norm, &src, &dst, Some("`"), None).unwrap();
+            let alias_res = async {
+                execute_on_pool(&state, pool_key, &pg_alias_fn).await?;
+                let got_alias =
+                    execute_read_on_pool(&state, pool_key, &format!(r#"SELECT "{dst}"."read_alias"()"#)).await?;
+                assert_eq!(got_alias.rows, vec![vec![json!(154)]]);
+                Ok::<(), String>(())
+            }
+            .await;
+            let _ = execute_on_pool(&state, pool_key, &format!(r#"DROP SCHEMA IF EXISTS "{audit}" CASCADE"#)).await;
+            alias_res?;
+            Ok::<(), String>(())
+        }
+        .await;
+
+        let _ = execute_on_pool(&state, pool_key, &format!(r#"DROP SCHEMA IF EXISTS "{dst}" CASCADE"#)).await;
+        let _ = execute_on_pool(&state, pool_key, &format!(r#"DROP SCHEMA IF EXISTS "{src}" CASCADE"#)).await;
+        let _ = std::fs::remove_dir_all(dir);
+        test_result.unwrap();
     }
 
     #[test]
@@ -25219,6 +29293,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
                 labels: vec!["pending".to_string(), "done".to_string()],
             },
             "archive",
+            None,
         );
         let domain_sql = generate_postgres_domain_ddl(
             &PostgresDomainSource {
@@ -25229,6 +29304,7 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
                 checks: vec!["CHECK ((VALUE ~* '^[^@]+@[^@]+$'::text))".to_string()],
             },
             "archive",
+            None,
         );
 
         assert_eq!(extension_sql, "CREATE EXTENSION IF NOT EXISTS \"pgcrypto\" WITH SCHEMA \"archive\"");
@@ -26393,6 +30469,7 @@ SELECT 1 FROM dual"#
             false,
             false,
             true,
+            None,
             Some(512 * 1024),
         )
         .unwrap();

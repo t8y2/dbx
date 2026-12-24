@@ -100,7 +100,8 @@ function permissionStatements(principal: string, change: SqlServerPermissionChan
     const as = grantor ? ` AS ${quoteSqlServerIdentifier(grantor)}` : "";
     // SQL Server refuses to take back a permission that can be passed on without CASCADE.
     const cascade = before === "grant_with_grant_option" ? " CASCADE" : "";
-    if (state === "deny") return `DENY ${change.permission}${on} TO ${principal}${cascade}${as};`;
+    // After AS, DENY accepts only the owner of the securable; anyone else who granted the permission is refused.
+    if (state === "deny") return `DENY ${change.permission}${on} TO ${principal}${cascade};`;
     if (state === "none") return `REVOKE ${change.permission}${on} FROM ${principal}${cascade}${as};`;
     if (state === "grant" && cascade) return `REVOKE GRANT OPTION FOR ${change.permission}${on} FROM ${principal}${cascade}${as};`;
     return `GRANT ${change.permission}${on} TO ${principal}${state === "grant_with_grant_option" ? " WITH GRANT OPTION" : ""}${as};`;
@@ -109,7 +110,9 @@ function permissionStatements(principal: string, change: SqlServerPermissionChan
     // An excluded column means nothing once the whole object is no longer granted.
     .filter((entry) => entry.state !== "revoke" || change.after === "grant" || change.after === "grant_with_grant_option")
     .map((entry) => write(entry.state === "revoke" ? "none" : entry.state, "none", entry.column, entry.grantor));
-  return [write(change.after, change.before, change.column, change.grantor), ...kept];
+  // DENY replaces only what the owner granted, so a grant by someone else is taken back first.
+  const delegated = change.after === "deny" && change.before !== "none" && change.grantor && change.grantor !== "dbo";
+  return [...(delegated ? [write("none", change.before, change.column, change.grantor)] : []), write(change.after, change.before, change.column, change.grantor), ...kept];
 }
 
 function mappingStatements(login: string, change: SqlServerMappingChange, legacy: boolean): string[] {

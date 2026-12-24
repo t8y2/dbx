@@ -13,7 +13,7 @@ import type { SqlServerMappedUser, SqlServerMappingChange } from "@/lib/sqlserve
 import { sortSqlServerLoginMappings } from "@/lib/sqlserver/sqlServerSecurityProperties";
 import type { SqlServerLoginMapping, SqlServerLoginMappings } from "@/types/sqlServerSecurity";
 
-const props = defineProps<{ connectionId: string; login: string; editable?: boolean }>();
+const props = defineProps<{ connectionId: string; login: string; editable?: boolean; sysadmin?: boolean }>();
 const emit = defineEmits<{
   /** Whether the current login may change the mapping of any database. */
   loaded: [editable: boolean];
@@ -126,6 +126,7 @@ defineExpose({ reload: load });
   <div v-else class="flex h-full flex-col gap-2 *:shrink-0">
     <Input v-model="filter" class="w-full" :placeholder="t('sqlServerSecurity.search')" :aria-label="t('sqlServerSecurity.search')" data-field="filter" @keydown.enter.prevent />
     <p v-if="result?.limited" role="status" class="text-xs text-muted-foreground">{{ t("sqlServerSecurity.notices.limited") }}</p>
+    <p v-if="sysadmin" role="status" class="text-xs text-muted-foreground" data-sysadmin>{{ t("sqlServerSecurity.mappings.sysadmin") }}</p>
     <div class="min-h-28 flex-1 shrink! overflow-auto rounded-md border">
       <table class="w-full text-left text-xs" data-table="mappings">
         <thead class="sticky top-0 bg-muted text-muted-foreground">

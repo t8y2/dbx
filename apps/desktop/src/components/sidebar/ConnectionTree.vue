@@ -2794,7 +2794,7 @@ function openSqlServerSecurityScript(sql: string, database: string) {
 async function handleSqlServerSecurityCreated(name: string) {
   const target = sidebarSqlServerSecurityCreate.value;
   if (!target) return;
-  toast(t("sqlServerSecurity.create.created", { name }), 3000);
+  if (name) toast(t("sqlServerSecurity.create.created", { name }), 3000);
   const folder = sqlServerSecurityFolderFor(target.node, target.object);
   const node = findNodePathById(store.treeNodes, folder.id)?.slice(-1)[0];
   if (!node) return;

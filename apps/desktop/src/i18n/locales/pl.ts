@@ -5106,6 +5106,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Zamapowany",
       database: "Baza danych",
+      sysadmin: "Członkowie roli sysadmin korzystają z każdej bazy danych jako dbo. Mapowania w tym miejscu nie zmieniają ich uprawnień.",
       status: {
         hidden: "Nie wszyscy użytkownicy tej bazy danych są widoczni",
         offline: "Baza danych niedostępna",

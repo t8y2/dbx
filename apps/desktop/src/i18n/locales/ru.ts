@@ -5999,6 +5999,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Сопоставлено",
       database: "База данных",
+      sysadmin: "Участники sysadmin входят в каждую базу данных как dbo. Сопоставления здесь не меняют их разрешений.",
       status: {
         hidden: "Видны не все пользователи этой базы данных",
         offline: "База данных недоступна",

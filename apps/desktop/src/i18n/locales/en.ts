@@ -6365,6 +6365,7 @@ export default {
     mappings: {
       mapped: "Mapped",
       database: "Database",
+      sysadmin: "Members of sysadmin enter every database as dbo. The mappings here do not change what they may do.",
       status: {
         hidden: "Not all users of this database are visible",
         offline: "Database unavailable",

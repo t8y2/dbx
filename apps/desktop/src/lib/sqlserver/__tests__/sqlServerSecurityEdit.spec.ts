@@ -93,6 +93,9 @@ describe("SQL Server security changes", () => {
     expect(change("deny", "none", { grantor: "lead" })).toEqual(["REVOKE SELECT ON OBJECT::[s].[t] FROM [u] AS [lead];"]);
     expect(change("grant_with_grant_option", "grant")).toEqual(["REVOKE GRANT OPTION FOR SELECT ON OBJECT::[s].[t] FROM [u] CASCADE;"]);
     expect(change("grant_with_grant_option", "deny")).toEqual(["DENY SELECT ON OBJECT::[s].[t] TO [u] CASCADE;"]);
+    expect(change("grant", "deny", { grantor: "dbo" })).toEqual(["DENY SELECT ON OBJECT::[s].[t] TO [u];"]);
+    // A delegated grantor cannot be named by DENY.
+    expect(change("grant_with_grant_option", "deny", { grantor: "lead", column: "c" })).toEqual(["REVOKE SELECT ON OBJECT::[s].[t] ([c]) FROM [u] CASCADE AS [lead];", "DENY SELECT ON OBJECT::[s].[t] ([c]) TO [u] CASCADE;"]);
     expect(change("none", "grant", { target: "", permission: "CONNECT" })).toEqual(["GRANT CONNECT TO [u];"]);
   });
 
@@ -106,7 +109,7 @@ describe("SQL Server security changes", () => {
       { target: "OBJECT::[s].[t]", permission: "SELECT", before: "deny", after, keptColumns },
     ];
     const run = (after: "grant" | "none") => build(changes({ kind: "users", name: "u", properties: [], ddl: "" }, {}, { permissions: permissions(after) }));
-    expect(run("grant")).toEqual(["GRANT SELECT ON OBJECT::[s].[t] TO [u];", "DENY SELECT ON OBJECT::[s].[t] ([a]) TO [u] AS [dbo];", "REVOKE SELECT ON OBJECT::[s].[t] ([b]) FROM [u] AS [dbo];", "DENY SELECT ON OBJECT::[s].[t] ([z]) TO [u];"]);
+    expect(run("grant")).toEqual(["GRANT SELECT ON OBJECT::[s].[t] TO [u];", "DENY SELECT ON OBJECT::[s].[t] ([a]) TO [u];", "REVOKE SELECT ON OBJECT::[s].[t] ([b]) FROM [u] AS [dbo];", "DENY SELECT ON OBJECT::[s].[t] ([z]) TO [u];"]);
     expect(run("none")).toHaveLength(3);
   });
 

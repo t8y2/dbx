@@ -6284,6 +6284,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "映射",
       database: "数据库",
+      sysadmin: "sysadmin 成员以 dbo 身份访问所有数据库，此处的映射不影响其权限。",
       status: {
         hidden: "无权查看该数据库的全部用户",
         offline: "数据库不可用",

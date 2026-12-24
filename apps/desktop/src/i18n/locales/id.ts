@@ -5058,6 +5058,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Dipetakan",
       database: "Database",
+      sysadmin: "Anggota sysadmin masuk ke setiap database sebagai dbo. Pemetaan di sini tidak mengubah izin mereka.",
       status: {
         hidden: "Tidak semua pengguna database ini terlihat",
         offline: "Database tidak tersedia",

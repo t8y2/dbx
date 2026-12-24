@@ -5853,6 +5853,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "對應",
       database: "資料庫",
+      sysadmin: "sysadmin 成員以 dbo 身分存取所有資料庫，此處的對應不影響其權限。",
       status: {
         hidden: "無權檢視該資料庫的所有使用者",
         offline: "資料庫無法使用",

@@ -5809,6 +5809,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "매핑됨",
       database: "데이터베이스",
+      sysadmin: "sysadmin 구성원은 모든 데이터베이스에 dbo로 액세스합니다. 여기의 매핑은 권한에 영향을 주지 않습니다.",
       status: {
         hidden: "이 데이터베이스의 모든 사용자를 볼 수 없습니다",
         offline: "데이터베이스를 사용할 수 없음",

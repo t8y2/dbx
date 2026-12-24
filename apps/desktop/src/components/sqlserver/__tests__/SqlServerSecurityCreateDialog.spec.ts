@@ -119,6 +119,62 @@ describe("SqlServerSecurityCreateDialog", () => {
     expect(events.created).not.toHaveBeenCalled();
   });
 
+  describe("before SQL Server 2012", () => {
+    async function failAtRole() {
+      api.executeQuery.mockImplementation(async (_id: string, _database: string, sql: string) => ({ rows: sql.includes("EngineEdition") ? [[3, 10]] : [] }));
+      await open("login");
+      await fillLogin();
+      await click('input[data-name="server_roles_1"]');
+      execute.mockRejectedValueOnce(new Error("DBX_STEP=2 Not allowed (15247)"));
+      await click('[data-action="submit"]');
+    }
+
+    it("lists what took effect and runs only the rest again", async () => {
+      await failAtRole();
+      const message = element('[role="alert"]').textContent!;
+      expect(message).toContain("Not allowed (15247)");
+      expect(message).not.toContain("DBX_STEP");
+      expect(message).toContain("CREATE LOGIN [app_login] WITH PASSWORD = N'******'");
+      expect(message).not.toContain("S3cret");
+      expect(message).not.toContain("sp_addsrvrolemember");
+      expect(events.created.mock.calls).toEqual([[""]]);
+
+      execute.mockResolvedValue(true);
+      let retried: string[] = [];
+      let sent = "";
+      execute.mockImplementationOnce(async (request: any) => {
+        retried = request.buildScript(true).statements;
+        sent = request.buildScript(false).statements.join();
+        return true;
+      });
+      await click('[data-action="submit"]');
+      expect(retried).toEqual(["EXEC sys.sp_addsrvrolemember N'app_login', N'server_roles_1';"]);
+      expect(sent).not.toContain("CREATE LOGIN");
+      expect(events.created).toHaveBeenLastCalledWith("app_login");
+      expect(element("form")).toBeNull();
+    });
+
+    it("is done when the failed statement is taken out", async () => {
+      await failAtRole();
+      await click('input[data-name="server_roles_1"]');
+      await click('[data-action="submit"]');
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(events.created).toHaveBeenLastCalledWith("app_login");
+      expect(element("form")).toBeNull();
+    });
+
+    it("runs everything again after the dialog was closed", async () => {
+      await failAtRole();
+      await click('[data-action="cancel"]');
+      await dialog.show();
+      await flush();
+      await fillLogin();
+      execute.mockResolvedValue(false);
+      await click('[data-action="submit"]');
+      expect(execute.mock.calls[1][0].buildScript(true).statements[0]).toContain("CREATE LOGIN [app_login]");
+    });
+  });
+
   it("stays open when the confirmation is declined", async () => {
     execute.mockResolvedValue(false);
     await open("schema", "app");

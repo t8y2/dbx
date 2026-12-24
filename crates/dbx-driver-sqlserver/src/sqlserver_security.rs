@@ -308,6 +308,9 @@ const USER_AUTHENTICATION_SQL: &str = "SELECT CAST(authentication_type AS int) F
      WHERE type NOT IN ('R', 'A') AND name = @P1";
 const USER_LOGIN_SQL: &str =
     "SELECT CAST(SUSER_SNAME(sid) AS nvarchar(256)) FROM sys.database_principals WHERE name = @P1";
+/// SUSER_SNAME also resolves Windows accounts that have no login on this server.
+const WINDOWS_USER_LOGIN_SQL: &str = "SELECT CAST(l.name AS nvarchar(256)) FROM sys.server_principals l \
+     JOIN sys.database_principals p ON p.sid = l.sid WHERE l.type IN ('U', 'G') AND p.name = @P1";
 const USER_CERTIFICATE_SQL: &str = "SELECT CAST(c.name AS nvarchar(256)) FROM sys.certificates c \
      JOIN sys.database_principals p ON p.sid = c.sid WHERE p.name = @P1";
 const USER_ASYMMETRIC_KEY_SQL: &str = "SELECT CAST(k.name AS nvarchar(256)) FROM sys.asymmetric_keys k \
@@ -473,6 +476,8 @@ struct UserScript<'a> {
     authentication: Option<i32>,
     sid_length: Option<i32>,
     login: Option<&'a str>,
+    /// The Windows account behind the SID, with or without a login.
+    windows_account: Option<&'a str>,
     mapped_object: Option<&'a str>,
     roles: &'a [String],
     major: Option<u32>,
@@ -506,11 +511,23 @@ fn user_ddl(user: &UserScript) -> String {
                 lines.push(format!("CREATE USER {name} WITH {};", options.join(", ")));
             }
             "S" if user.without_login() => lines.push(format!("CREATE USER {name} WITHOUT LOGIN{with_schema};")),
+            // Without FOR LOGIN the user gets the login of the same name, or none when the server has
+            // no such login. This is how Windows users of contained databases are created.
+            "U" | "G"
+                if user.login.is_none()
+                    && user
+                        .windows_account
+                        .map_or(user.name.contains('\\'), |account| account.eq_ignore_ascii_case(user.name)) =>
+            {
+                lines.push(format!("CREATE USER {name}{with_schema};"));
+            }
             "S" | "U" | "G" => {
-                if user.login.is_none() {
+                // A user named differently from its Windows account has to name the account, login or not.
+                let login = user.login.or(user.windows_account);
+                if login.is_none() {
                     lines.push("-- The login of this user could not be resolved; check the name below.".to_string());
                 }
-                let login = quote_name(user.login.unwrap_or(user.name));
+                let login = quote_name(login.unwrap_or(user.name));
                 lines.push(format!("CREATE USER {name} FOR LOGIN {login}{with_schema};"));
             }
             "C" => lines.push(mapped_ddl(&format!("CREATE USER {name} FOR CERTIFICATE"), user.mapped_object)),
@@ -841,9 +858,13 @@ pub async fn get_security_detail(
             };
             let has_login =
                 matches!(type_code.as_str(), "S" | "U" | "G") && authentication != Some(2) && !script.without_login();
-            let login = if has_login { optional_text(client, USER_LOGIN_SQL, name).await? } else { None };
+            let windows = matches!(type_code.as_str(), "U" | "G");
+            let account = if has_login { optional_text(client, USER_LOGIN_SQL, name).await? } else { None };
+            let login =
+                if windows { optional_text(client, WINDOWS_USER_LOGIN_SQL, name).await? } else { account.clone() };
             let roles = names(&fetch_optional(client, DATABASE_MEMBER_OF_SQL, Some(name)).await?);
             script.login = login.as_deref();
+            script.windows_account = if windows { account.as_deref() } else { None };
             script.roles = &roles;
             script.major = product_major(client).await?;
             let access = database_principal_access(client, name).await?;
@@ -956,6 +977,7 @@ mod tests {
             USER_DETAIL_SQL,
             USER_AUTHENTICATION_SQL,
             USER_LOGIN_SQL,
+            WINDOWS_USER_LOGIN_SQL,
             LOGIN_CONNECT_SQL,
             APPLICATION_ROLE_DETAIL_SQL,
             LOGIN_ACCESS_SQL,
@@ -1062,6 +1084,35 @@ mod tests {
         // Before SQL Server 2012 only the SID length tells the two apart.
         assert_eq!(user(None, Some(28), None), "CREATE USER [app] WITHOUT LOGIN WITH DEFAULT_SCHEMA = [dbo];");
         assert!(user(None, Some(16), None).starts_with("-- The login of this user could not be resolved"));
+    }
+
+    #[test]
+    fn windows_users_without_a_login_are_not_scripted_for_one() {
+        let user = |name, type_code, login, windows_account| {
+            user_ddl(&UserScript {
+                name,
+                type_code,
+                default_schema: Some("dbo"),
+                authentication: Some(3),
+                sid_length: Some(28),
+                login,
+                windows_account,
+                ..Default::default()
+            })
+        };
+        let account = Some("CORP\\ann");
+        assert_eq!(
+            user("ann", "U", account, account),
+            "CREATE USER [ann] FOR LOGIN [CORP\\ann] WITH DEFAULT_SCHEMA = [dbo];"
+        );
+        assert_eq!(user("corp\\ann", "U", None, account), "CREATE USER [corp\\ann] WITH DEFAULT_SCHEMA = [dbo];");
+        // The domain may be out of reach; only Windows users can have a backslash in their name.
+        assert_eq!(user("CORP\\team", "G", None, None), "CREATE USER [CORP\\team] WITH DEFAULT_SCHEMA = [dbo];");
+        assert_eq!(
+            user("ann", "U", None, account),
+            "CREATE USER [ann] FOR LOGIN [CORP\\ann] WITH DEFAULT_SCHEMA = [dbo];"
+        );
+        assert!(user("ann", "U", None, None).starts_with("-- The login of this user could not be resolved"));
     }
 
     #[test]

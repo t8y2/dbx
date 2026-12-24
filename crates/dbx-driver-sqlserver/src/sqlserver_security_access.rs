@@ -285,7 +285,10 @@ fn permissions_ddl(principal: &str, items: &[SqlServerSecurable], truncated: boo
                 SqlServerPermissionState::Revoke => ("REVOKE", "FROM", ""),
             };
             let grantor = match permission.grantor.as_deref() {
-                Some(grantor) if grantor != "dbo" => format!(" AS {}", quote_name(grantor)),
+                // DENY accepts only the owner of the securable after AS, and that is who it is recorded for anyway.
+                Some(grantor) if grantor != "dbo" && permission.state != SqlServerPermissionState::Deny => {
+                    format!(" AS {}", quote_name(grantor))
+                }
                 _ => String::new(),
             };
             lines.push(format!("{verb} {}{clause}{column} {to} {principal}{option}{grantor};", permission.permission));
@@ -603,6 +606,7 @@ mod tests {
     fn scripts_every_state_with_quoted_names() {
         let column = PermissionRow { column_id: 2, column: Some("a]b".into()), ..row(1, "UPDATE", "D") };
         let revoked = PermissionRow { column_id: 3, column: Some("c".into()), ..row(1, "SELECT", "R") };
+        let denied = PermissionRow { grantor: Some("owner".into()), ..row(1, "DELETE", "D") };
         let delegated = PermissionRow { grantor: Some("lead".into()), ..row(1, "SELECT", "W") };
         let database =
             PermissionRow { class: 0, id: 0, schema: None, name: Some("app".into()), ..row(0, "CONNECT", "G") };
@@ -617,13 +621,14 @@ mod tests {
             ..row(9, "ALTER", "G")
         };
         let hidden = PermissionRow { schema: None, name: None, ..row(77, "SELECT", "G") };
-        let (items, _) = group_permissions(vec![database, delegated, revoked, column, schema, role, hidden]);
+        let (items, _) = group_permissions(vec![database, delegated, revoked, column, denied, schema, role, hidden]);
         assert_eq!(
             permissions_ddl("o]k", &items, true),
             "GRANT CONNECT TO [o]]k];\n\
              GRANT SELECT ON OBJECT::[sales].[t1] TO [o]]k] WITH GRANT OPTION AS [lead];\n\
              REVOKE SELECT ON OBJECT::[sales].[t1] ([c]) FROM [o]]k];\n\
              DENY UPDATE ON OBJECT::[sales].[t1] ([a]]b]) TO [o]]k];\n\
+             DENY DELETE ON OBJECT::[sales].[t1] TO [o]]k];\n\
              GRANT EXECUTE ON SCHEMA::[sales] TO [o]]k];\n\
              GRANT ALTER ON ROLE::[r] TO [o]]k];\n\
              -- The permissions on securable 77 of class 1 cannot be scripted.\n\

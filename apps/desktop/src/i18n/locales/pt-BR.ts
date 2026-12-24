@@ -6069,6 +6069,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Mapeado",
       database: "Banco de dados",
+      sysadmin: "Os membros de sysadmin acessam todos os bancos de dados como dbo. Os mapeamentos aqui não alteram as permissões deles.",
       status: {
         hidden: "Nem todos os usuários deste banco de dados estão visíveis",
         offline: "Banco de dados indisponível",

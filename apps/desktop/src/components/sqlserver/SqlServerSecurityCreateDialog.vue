@@ -25,9 +25,11 @@ import {
   sqlServerUserTypes,
   type SqlServerSecurityObject,
 } from "@/lib/sqlserver/sqlServerSecurityCreate";
+import { parseSqlServerStepError, sqlServerSecurityChangeScript } from "@/lib/sqlserver/sqlServerSecurityEdit";
 import type { ConnectionConfig } from "@/types/database";
 
 const props = defineProps<{ connection: ConnectionConfig; database?: string; object: SqlServerSecurityObject }>();
+/** `created` comes without a name when only a part took effect. */
 const emit = defineEmits<{ created: [name: string]; script: [sql: string, database: string] }>();
 
 const { t } = useI18n();
@@ -39,6 +41,8 @@ const candidates = ref(emptySqlServerSecurityCandidates());
 const mappingCandidates = reactive<Record<string, SqlServerDatabaseCandidates>>({});
 const mappedDatabase = ref("");
 let serial = 0;
+/** Statements that took effect before an old server stopped halfway. They can hold a password, so they go with it. */
+let applied: string[] = [];
 
 const serverLevel = computed(() => isServerSecurityObject(props.object));
 // Server objects do not depend on a database; master is open to every login.
@@ -71,6 +75,7 @@ function pageLabel(id: string): string {
 function clearPasswords() {
   form.password = "";
   form.confirmPassword = "";
+  applied = [];
 }
 
 function updateOpen(value: boolean) {
@@ -84,6 +89,7 @@ function updateOpen(value: boolean) {
 async function show() {
   const request = ++serial;
   Object.assign(form, emptySqlServerSecurityForm());
+  applied = [];
   candidates.value = emptySqlServerSecurityCandidates();
   for (const key of Object.keys(mappingCandidates)) delete mappingCandidates[key];
   mappedDatabase.value = "";
@@ -109,8 +115,18 @@ async function selectDatabase(name: string) {
   if (request === serial) mappingCandidates[name] = loaded;
 }
 
+/** The statements that still have to run. */
+function pendingScript(maskSecrets: boolean) {
+  const build = (mask: boolean) => buildSqlServerSecurityScript(props.object, form, candidates.value.platform, mask);
+  const { statements, transactional } = build(maskSecrets);
+  if (!applied.length) return { statements, transactional };
+  const actual = build(false).statements;
+  return { statements: statements.filter((_, index) => !applied.includes(actual[index])), transactional };
+}
+
 function buildScript(maskSecrets: boolean) {
-  return buildSqlServerSecurityScript(props.object, form, candidates.value.platform, maskSecrets);
+  const { statements, transactional } = pendingScript(maskSecrets);
+  return sqlServerSecurityChangeScript(statements, transactional === false, maskSecrets);
 }
 
 function openScript() {
@@ -122,22 +138,35 @@ async function submit() {
   if (submitting.value || !canSubmit.value) return;
   const request = serial;
   const name = form.name.trim();
+  const pending = pendingScript(false).statements;
+  const masked = pendingScript(true).statements;
   submitting.value = true;
   error.value = "";
   try {
-    const created = await executeSqlServerCreate({
-      connection: props.connection,
-      database: database.value,
-      buildScript,
-      secrets: usesPassword.value ? [form.password] : [],
-      source: title.value,
-      scope: serverLevel.value ? "connection" : "database",
-    });
+    // Nothing is left when the statement that failed was taken out of the form.
+    const created =
+      !pending.length ||
+      (await executeSqlServerCreate({
+        connection: props.connection,
+        database: database.value,
+        buildScript,
+        secrets: usesPassword.value ? [form.password] : [],
+        source: title.value,
+        scope: serverLevel.value ? "connection" : "database",
+      }));
     if (!created) return;
     emit("created", name);
     if (request === serial) updateOpen(false);
   } catch (cause) {
-    if (request === serial) error.value = cause instanceof Error ? cause.message : String(cause);
+    const failure = parseSqlServerStepError(cause instanceof Error ? cause.message : String(cause));
+    if (request === serial) error.value = failure.message;
+    if (!failure.completed) return;
+    // Without a transaction the first statements are in effect. They are listed and not run again.
+    if (request === serial) {
+      applied.push(...pending.slice(0, failure.completed));
+      error.value = `${failure.message}\n\n${t("sqlServerSecurity.edit.partial")}\n${masked.slice(0, failure.completed).join("\n")}`;
+    }
+    emit("created", "");
   } finally {
     if (request === serial || !open.value) submitting.value = false;
   }

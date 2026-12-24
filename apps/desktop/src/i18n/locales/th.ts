@@ -6173,6 +6173,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "แมปแล้ว",
       database: "ฐานข้อมูล",
+      sysadmin: "สมาชิกของ sysadmin เข้าใช้ทุกฐานข้อมูลในฐานะ dbo การแมปที่นี่ไม่มีผลต่อสิทธิ์ของสมาชิกเหล่านี้",
       status: {
         hidden: "มองไม่เห็นผู้ใช้ทั้งหมดของฐานข้อมูลนี้",
         offline: "ฐานข้อมูลไม่พร้อมใช้งาน",

@@ -4684,6 +4684,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Eşlendi",
       database: "Veritabanı",
+      sysadmin: "sysadmin üyeleri her veritabanına dbo olarak girer. Buradaki eşlemeler izinlerini değiştirmez.",
       status: {
         hidden: "Bu veritabanının tüm kullanıcıları görünmüyor",
         offline: "Veritabanı kullanılamıyor",

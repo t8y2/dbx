@@ -228,6 +228,19 @@ describe("editing SQL Server security objects", () => {
     expect(events.script.mock.calls[0]![0]).toBe("ALTER LOGIN [app_login] WITH PASSWORD = N'******';\nGO\n");
   });
 
+  it("explains the mappings of a sysadmin member and leaves them editable", async () => {
+    api.getSqlServerSecurityDetail.mockResolvedValue(LOGIN_DETAIL);
+    await open(SqlServerSecurityPropertiesDialog, LOGIN);
+    expect(root.querySelector("[data-sysadmin]")).toBeNull();
+    app?.unmount();
+    root.remove();
+    api.getSqlServerSecurityDetail.mockResolvedValue({ ...LOGIN_DETAIL, member_of: ["sysadmin"] });
+    await open(SqlServerSecurityPropertiesDialog, LOGIN);
+    expect(root.querySelector("[data-sysadmin]")).not.toBeNull();
+    await click('[data-map="crm"]');
+    expect(button("submit").disabled).toBe(false);
+  });
+
   it("confirms before a user is dropped and does nothing when declined", async () => {
     api.getSqlServerSecurityDetail.mockResolvedValue(LOGIN_DETAIL);
     await open(SqlServerSecurityPropertiesDialog, LOGIN);
@@ -309,12 +322,7 @@ describe("editing SQL Server security objects", () => {
     await click(box("SELECT", "withGrant"));
     await click('[data-action="submit"]');
     await click("[data-confirm]");
-    expect(executed()).toEqual([
-      "GRANT DELETE ON OBJECT::[sales].[orders] TO [alice];",
-      "GRANT SELECT ON OBJECT::[sales].[orders] TO [alice] WITH GRANT OPTION AS [dbo];",
-      "DENY SELECT ON OBJECT::[sales].[orders] ([price]) TO [alice] AS [dbo];",
-      "DENY SELECT ON OBJECT::[sales].[orders] ([id]) TO [alice];",
-    ]);
+    expect(executed()).toEqual(["GRANT DELETE ON OBJECT::[sales].[orders] TO [alice];", "GRANT SELECT ON OBJECT::[sales].[orders] TO [alice] WITH GRANT OPTION AS [dbo];", "DENY SELECT ON OBJECT::[sales].[orders] ([price]) TO [alice];", "DENY SELECT ON OBJECT::[sales].[orders] ([id]) TO [alice];"]);
   });
 
   it("adds a securable with what is already set on it", async () => {

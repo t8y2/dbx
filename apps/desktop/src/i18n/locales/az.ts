@@ -4712,6 +4712,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Uyğunlaşdırılıb",
       database: "Verilənlər bazası",
+      sysadmin: "sysadmin üzvləri hər verilənlər bazasına dbo kimi daxil olur. Buradakı uyğunlaşdırmalar onların icazələrini dəyişmir.",
       status: {
         hidden: "Bu verilənlər bazasının bütün istifadəçiləri görünmür",
         offline: "Verilənlər bazası əlçatan deyil",

@@ -336,7 +336,16 @@ defineExpose({ show });
     </template>
 
     <template #mappings>
-      <SqlServerLoginMappingsPanel v-if="detail && node.connectionId" ref="mappingsPanel" :connection-id="node.connectionId" :login="detail.name" :editable="editable.has('mappings')" @loaded="mappingsEditable = $event" @change="mappingChanges = $event" />
+      <SqlServerLoginMappingsPanel
+        v-if="detail && node.connectionId"
+        ref="mappingsPanel"
+        :connection-id="node.connectionId"
+        :login="detail.name"
+        :editable="editable.has('mappings')"
+        :sysadmin="before.memberOf.includes('sysadmin')"
+        @loaded="mappingsEditable = $event"
+        @change="mappingChanges = $event"
+      />
     </template>
 
     <template #status>

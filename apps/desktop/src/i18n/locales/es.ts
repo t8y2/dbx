@@ -6071,6 +6071,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "Asignado",
       database: "Base de datos",
+      sysadmin: "Los miembros de sysadmin acceden a todas las bases de datos como dbo. Las asignaciones de aquí no cambian sus permisos.",
       status: {
         hidden: "No se ven todos los usuarios de esta base de datos",
         offline: "Base de datos no disponible",

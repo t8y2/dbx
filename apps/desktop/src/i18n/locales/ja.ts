@@ -6237,6 +6237,7 @@ export default withEnglishFallback({
     mappings: {
       mapped: "マップ",
       database: "データベース",
+      sysadmin: "sysadmin のメンバーは、すべてのデータベースに dbo としてアクセスします。ここでのマップは権限に影響しません。",
       status: {
         hidden: "このデータベースのすべてのユーザーを表示する権限がありません",
         offline: "データベースを利用できません",

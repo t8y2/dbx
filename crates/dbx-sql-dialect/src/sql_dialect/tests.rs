@@ -301,6 +301,33 @@ fn maps_table_pagination_strategy_by_database_type() {
     assert_eq!(table_pagination_strategy(None), TablePaginationStrategy::LimitOffset);
 }
 
+/// #17706: H2 2.x rejects `LIMIT` in its Oracle, MSSQLServer, Derby and STRICT modes.
+#[test]
+fn h2_table_data_pages_use_fetch_first_instead_of_limit() {
+    let page = |offset| {
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::H2),
+            schema: Some("PUBLIC".to_string()),
+            table_name: "USERS".to_string(),
+            primary_keys: vec!["ID".to_string()],
+            columns: vec!["ID".to_string(), "NAME".to_string()],
+            limit: Some(100),
+            offset,
+            ..Default::default()
+        })
+    };
+
+    let first = page(None);
+    assert!(first.ends_with(" FETCH FIRST 100 ROWS ONLY"), "{first}");
+    let second = page(Some(100));
+    assert!(second.ends_with(" OFFSET 100 ROWS FETCH FIRST 100 ROWS ONLY"), "{second}");
+    assert!(!first.contains("LIMIT") && !second.contains("LIMIT"), "{first} / {second}");
+
+    let h2 = Some(DatabaseType::H2);
+    assert_eq!(pagination_strategy(h2, PaginationContext::BoundedRead), TablePaginationStrategy::FetchFirst);
+    assert_eq!(pagination_strategy(h2, PaginationContext::UserQuery), TablePaginationStrategy::LimitOffset);
+}
+
 /// #14604: Teradata rejects `LIMIT`, so a user query must run unmodified and rely
 /// on the agent's row cap instead of a rewritten page.
 #[test]

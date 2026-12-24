@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, test, vi } from "vitest";
-import type { SavedSqlFile, SavedSqlFolder, SavedSqlLibrary } from "../../apps/desktop/src/types/database.ts";
+import type { ConnectionConfig, SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate } from "../../apps/desktop/src/types/database.ts";
 import { SavedSqlNameConflictError, useSavedSqlStore } from "../../apps/desktop/src/stores/savedSqlStore.ts";
 import { useQueryStore } from "../../apps/desktop/src/stores/queryStore.ts";
 
@@ -12,6 +12,8 @@ const apiMock = vi.hoisted(() => ({
   loadSavedSqlLibrary: vi.fn<() => Promise<SavedSqlLibrary>>(),
   loadSavedSqlFile: vi.fn<(id: string) => Promise<SavedSqlFile | null>>(),
   saveSavedSqlFolder: vi.fn<(folder: SavedSqlFolder) => Promise<SavedSqlFolder>>(),
+  updateSavedSqlTargets: vi.fn(async (updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> => updates.map(() => null)),
+  deleteSavedSqlFile: vi.fn(async (_id: string) => {}),
   saveSavedSqlFile: vi.fn<(file: SavedSqlFile) => Promise<SavedSqlFile>>(),
   syncSavedSqlDirectory: vi.fn<() => Promise<void>>(),
 }));
@@ -1555,4 +1557,223 @@ test("sortAllFolderFiles sorts files across all folders", async () => {
     store.filesInFolder("f2").map((f) => f.name),
     ["b.sql", "y.sql"],
   );
+});
+
+const batchTarget = { connectionId: "dest", database: "test" };
+
+async function setupTargetBatch(files: SavedSqlFile[]) {
+  const { useConnectionStore } = await import("@/stores/connectionStore");
+  useConnectionStore().connections.push({ id: "dest", db_type: "mysql" } as ConnectionConfig);
+  apiMock.loadSavedSqlLibrary.mockResolvedValue({ folders: [], files });
+  const store = useSavedSqlStore();
+  await store.initFromStorage();
+  return store;
+}
+
+test("changing 200 SQL files uses one metadata request and publishes one tree revision", async () => {
+  const files = Array.from({ length: 200 }, (_, index) =>
+    targetReservationFile({
+      id: String(index),
+      name: index + ".sql",
+      sql: index % 2 ? "select 1;".repeat(100) : "",
+      sqlLoaded: Boolean(index % 2),
+      folderId: undefined,
+    }),
+  );
+  const store = await setupTargetBatch(files);
+  const tree = store.treeVersion;
+  const ids = files.map((file) => file.id);
+  const result = await store.updateFilesExecutionTarget([...ids, ids[0], "unknown"], batchTarget);
+  assert.deepEqual(
+    result.updated.map((file) => file.id),
+    ids,
+  );
+  assert.equal(store.treeVersion, tree + 1);
+  assert.equal(apiMock.saveSavedSqlFile.mock.calls.length, 0);
+  assert.equal(apiMock.loadSavedSqlFile.mock.calls.length, 0);
+  assert.equal(apiMock.updateSavedSqlTargets.mock.calls.length, 1);
+  const [updates] = apiMock.updateSavedSqlTargets.mock.calls[0];
+  assert.equal(updates.length, 200);
+  assert.ok(updates.every((update) => !("sql" in update) && update.connectionId === "dest" && update.database === "test" && update.catalog === undefined));
+  assert.equal(store.getFile("0")?.sqlLoaded, false);
+  assert.equal(store.getFile("1")?.sql, files[1].sql);
+  const again = await store.updateFilesExecutionTarget(ids, batchTarget);
+  assert.equal(again.succeeded.length, 200);
+  assert.equal(again.updated.length, 0);
+  assert.equal(apiMock.updateSavedSqlTargets.mock.calls.length, 1);
+  assert.equal(store.treeVersion, tree + 1);
+});
+
+test("a batch rejects duplicate destinations and rolls back only failed rows", async () => {
+  const files = [
+    targetReservationFile({ id: "ok" }),
+    targetReservationFile({ id: "conflict", name: "REPORT.SQL", database: "other" }),
+    targetReservationFile({ id: "failed", name: "failed.sql", schema: "s" }),
+    targetReservationFile({ id: "taken", name: "existing.sql" }),
+    targetReservationFile({ id: "already", name: "existing.sql", ...batchTarget, folderId: undefined, catalog: undefined }),
+  ];
+  const store = await setupTargetBatch(files);
+  apiMock.updateSavedSqlTargets.mockResolvedValueOnce([null, "storage error"]);
+  const result = await store.updateFilesExecutionTarget(
+    files.map((file) => file.id),
+    batchTarget,
+  );
+  assert.deepEqual(
+    result.succeeded.map((file) => file.id),
+    ["ok", "already"],
+  );
+  assert.deepEqual(
+    result.updated.map((file) => file.id),
+    ["ok"],
+  );
+  assert.deepEqual(
+    result.failures.map((failure) => failure.fileId),
+    ["conflict", "failed", "taken"],
+  );
+  assert.ok(result.failures[0].error instanceof SavedSqlNameConflictError);
+  assert.match(String(result.failures[1].error), /storage error/);
+  assert.ok(result.failures[2].error instanceof SavedSqlNameConflictError);
+  assert.equal(store.getFile("failed")?.schema, "s");
+  assert.equal(store.getFile("failed")?.folderId, "folder-1");
+  assert.equal(store.getFile("ok")?.folderId, undefined);
+  assert.equal((await store.updateFilesExecutionTarget(["failed"], batchTarget)).updated.length, 1);
+});
+
+test("a batch copies the database default and never moves it", async () => {
+  const file = targetReservationFile({ isDefaultQuery: true });
+  const store = await setupTargetBatch([file]);
+  const result = await store.updateFilesExecutionTarget([file.id], batchTarget);
+  assert.equal(result.updated.length, 1);
+  assert.notEqual(result.updated[0].id, file.id);
+  assert.equal(result.updated[0].connectionId, "dest");
+  assert.equal(store.getFile(file.id)?.connectionId, file.connectionId);
+  assert.equal(apiMock.updateSavedSqlTargets.mock.calls.length, 0);
+});
+
+test.each([true, false])("a later failed single edit restores the committed target (batch success: %s)", async (success) => {
+  const file = targetReservationFile({ folderId: undefined });
+  const store = await setupTargetBatch([file]);
+  let finish!: (errors: (string | null)[]) => void;
+  apiMock.updateSavedSqlTargets.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const batch = store.updateFilesExecutionTarget([file.id], batchTarget);
+  await vi.waitFor(() => assert.ok(finish));
+  await assert.rejects(store.saveFile({ ...file, id: undefined }), SavedSqlNameConflictError);
+  await assert.rejects(store.saveFile({ ...file, ...batchTarget, catalog: undefined, id: undefined }), SavedSqlNameConflictError);
+  apiMock.saveSavedSqlFile.mockRejectedValueOnce(new Error("cannot save"));
+  const later = store.updateFileExecutionTarget(file.id, targetReservationTarget("last"));
+  finish([success ? null : "storage error"]);
+  await Promise.all([batch, assert.rejects(later, /cannot save/)]);
+  assert.equal(store.getFile(file.id)?.database, success ? batchTarget.database : file.database);
+});
+
+test("a queued delete survives a failed batch without recreating the file", async () => {
+  const files = [targetReservationFile(), targetReservationFile({ id: "other", name: "other.sql" })];
+  const store = await setupTargetBatch(files);
+  let fail!: (error: Error) => void;
+  apiMock.updateSavedSqlTargets.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const batch = store.updateFilesExecutionTarget(
+    files.map((file) => file.id),
+    batchTarget,
+  );
+  await vi.waitFor(() => assert.ok(fail));
+  const deletion = store.deleteFile(files[0].id);
+  assert.equal(apiMock.deleteSavedSqlFile.mock.calls.length, 0);
+  fail(new Error("transaction rolled back"));
+  assert.equal((await batch).failures.length, 2);
+  await deletion;
+  assert.equal(apiMock.deleteSavedSqlFile.mock.calls.length, 1);
+  assert.equal(store.getFile(files[0].id), undefined);
+  assert.equal(store.getFile("other")?.database, "first");
+});
+
+test("a no-op batch preserves a default's schema and skips persistence", async () => {
+  const file = targetReservationFile({ ...batchTarget, isDefaultQuery: true, folderId: undefined, catalog: undefined, schema: "s" });
+  const store = await setupTargetBatch([file]);
+  const result = await store.updateFilesExecutionTarget([file.id], batchTarget);
+  assert.equal(result.updated.length, 0);
+  assert.equal(result.succeeded[0].schema, "s");
+  assert.equal(apiMock.updateSavedSqlTargets.mock.calls.length, 0);
+  assert.equal(apiMock.saveSavedSqlFile.mock.calls.length, 0);
+});
+
+test("a stale content load cannot restore the pre-batch target", async () => {
+  const file = targetReservationFile({ sqlLoaded: false, sql: "" });
+  const store = await setupTargetBatch([file]);
+  let finish!: (file: SavedSqlFile) => void;
+  apiMock.loadSavedSqlFile.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const read = store.ensureFileContent(file.id);
+  await store.updateFilesExecutionTarget([file.id], batchTarget);
+  finish({ ...file, sql: "SELECT 2;", sqlLoaded: true });
+  const loaded = await read;
+  assert.equal(loaded?.sql, "SELECT 2;");
+  assert.equal(loaded?.database, batchTarget.database);
+  assert.equal(store.getFile(file.id)?.connectionId, batchTarget.connectionId);
+});
+
+test("a rename queued during a batch keeps the rolled-back destination", async () => {
+  const file = targetReservationFile();
+  const store = await setupTargetBatch([file]);
+  let finish!: (errors: (string | null)[]) => void;
+  apiMock.updateSavedSqlTargets.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const batch = store.updateFilesExecutionTarget([file.id], batchTarget);
+  await vi.waitFor(() => assert.ok(finish));
+  const rename = store.renameFile(file.id, "renamed.sql");
+  finish(["cannot move"]);
+  await Promise.all([batch, rename]);
+  const [renamed] = apiMock.saveSavedSqlFile.mock.calls[0];
+  assert.equal(renamed.name, "renamed.sql");
+  assert.equal(renamed.database, file.database);
+  assert.equal(renamed.folderId, file.folderId);
+});
+
+test("a batch waits for an earlier content save and syncs the directory only once", async () => {
+  const files = [targetReservationFile(), targetReservationFile({ id: "other", name: "other.sql" })];
+  const store = await setupTargetBatch(files);
+  const { useSettingsStore } = await import("@/stores/settingsStore");
+  useSettingsStore().desktopSettings.saved_sql_sync_dir = "/mock/saved-sql";
+  vi.stubGlobal("__TAURI__", {});
+  try {
+    let finish!: () => void;
+    apiMock.saveSavedSqlFile.mockImplementationOnce(
+      (file) =>
+        new Promise((resolve) => {
+          finish = () => resolve(file);
+        }),
+    );
+    const save = store.saveFile({ ...files[0], sql: "SELECT 2;" });
+    await vi.waitFor(() => assert.ok(finish));
+    const ids = files.map((file) => file.id);
+    const batch = store.updateFilesExecutionTarget(ids, batchTarget);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(apiMock.updateSavedSqlTargets.mock.calls.length, 0);
+    finish();
+    await Promise.all([save, batch]);
+    assert.equal(apiMock.syncSavedSqlDirectory.mock.calls.length, 2);
+    assert.equal(store.getFile(files[0].id)?.sql, "SELECT 2;");
+    assert.equal(store.getFile(files[0].id)?.database, batchTarget.database);
+    await store.updateFilesExecutionTarget(ids, batchTarget);
+    assert.equal(apiMock.syncSavedSqlDirectory.mock.calls.length, 2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

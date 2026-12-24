@@ -3199,6 +3199,7 @@ pub fn run() {
             commands::deep_link::pending_open_ai_config_links,
             commands::deep_link::pending_open_plugin_install_links,
             commands::table_import::preview_table_import_file,
+            commands::table_import::preview_table_import_create_sql,
             commands::table_import::import_table_file,
             commands::table_import::cancel_table_import,
             commands::tab_drag_preview::start_tab_drag_preview,
@@ -3615,6 +3616,8 @@ pub fn run() {
             commands::mqtt_cmd::mqtt_get_topic_tree,
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_get_messages,
+            #[cfg(feature = "mq-admin")]
+            commands::mqtt_cmd::mqtt_message_retention_minutes,
             #[cfg(feature = "mq-admin")]
             commands::mqtt_cmd::mqtt_clear_messages,
             #[cfg(feature = "mq-admin")]

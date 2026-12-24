@@ -5824,6 +5824,7 @@ export default withEnglishFallback({
       connectTimeout: "연결 제한 시간",
       queryTimeout: "쿼리 제한 시간",
       promoteRpcTransactions: "RPC의 분산 트랜잭션 승격 사용",
+      lazySchemaValidation: "지연 스키마 유효성 검사",
       timeoutHint: "제한 시간은 초 단위이며, 0이면 서버 기본값을 사용합니다.",
       mappingIncomplete: "각 행에는 로컬 로그인이 필요하며, 가장을 선택하지 않으면 원격 사용자도 필요합니다.",
       mappingDuplicate: "로컬 로그인은 한 번만 매핑할 수 있습니다.",

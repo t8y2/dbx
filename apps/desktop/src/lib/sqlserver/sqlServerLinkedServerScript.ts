@@ -36,6 +36,7 @@ export interface LinkedServerForm {
   connectTimeout: string | number;
   queryTimeout: string | number;
   promoteRpcTransactions: boolean;
+  lazySchemaValidation: boolean;
   /** Only for existing servers of type SQL Server whose network name was changed after they were added. */
   networkName?: string;
 }
@@ -64,6 +65,7 @@ export function emptyLinkedServerForm(): LinkedServerForm {
     connectTimeout: 0,
     queryTimeout: 0,
     promoteRpcTransactions: true,
+    lazySchemaValidation: false,
   };
 }
 
@@ -166,6 +168,7 @@ export function linkedServerPropertiesForm(properties: SqlServerLinkedServerProp
       connectTimeout: properties.connect_timeout,
       queryTimeout: properties.query_timeout,
       promoteRpcTransactions: properties.promote_rpc_transactions,
+      lazySchemaValidation: properties.lazy_schema_validation,
       networkName: type === "sql_server" && dataSource && dataSource.toLowerCase() !== properties.name.toLowerCase() ? dataSource : undefined,
     },
   };
@@ -214,6 +217,7 @@ export const LINKED_SERVER_FLAGS = [
   ["rpc out", "rpcOut"],
   ["use remote collation", "useRemoteCollation"],
   ["remote proc transaction promotion", "promoteRpcTransactions"],
+  ["lazy schema validation", "lazySchemaValidation"],
 ] as const;
 
 export const LINKED_SERVER_TIMEOUTS = [

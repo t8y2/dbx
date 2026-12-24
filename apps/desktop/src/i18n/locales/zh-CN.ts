@@ -6299,6 +6299,7 @@ export default withEnglishFallback({
       connectTimeout: "连接超时值",
       queryTimeout: "查询超时值",
       promoteRpcTransactions: "为 RPC 启用分布式事务提升",
+      lazySchemaValidation: "延迟架构验证",
       timeoutHint: "超时值以秒为单位，0 表示使用服务器的默认设置。",
       mappingIncomplete: "每一行都需要本地登录；未选“模拟”时还需要远程用户。",
       mappingDuplicate: "同一个本地登录只能映射一次。",

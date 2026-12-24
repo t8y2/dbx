@@ -5889,6 +5889,7 @@ export default withEnglishFallback({
       connectTimeout: "Timeout connessione",
       queryTimeout: "Timeout query",
       promoteRpcTransactions: "Abilita promozione delle transazioni distribuite per RPC",
+      lazySchemaValidation: "Convalida differita dello schema",
       timeoutHint: "I timeout sono in secondi; 0 usa il valore predefinito del server.",
       mappingIncomplete: "Ogni riga richiede un account di accesso locale e, se Rappresenta non è selezionato, un utente remoto.",
       mappingDuplicate: "Un account di accesso locale può essere mappato una sola volta.",

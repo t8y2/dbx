@@ -8,7 +8,7 @@ const form = defineModel<LinkedServerForm>({ required: true });
 defineProps<{ invalidTimeout?: boolean }>();
 
 const { t } = useI18n();
-const flags = ["dataAccess", "rpc", "rpcOut", "promoteRpcTransactions", "collationCompatible", "useRemoteCollation"] as const;
+const flags = ["dataAccess", "rpc", "rpcOut", "promoteRpcTransactions", "collationCompatible", "useRemoteCollation", "lazySchemaValidation"] as const;
 const fields = [
   ["collationName", "text"],
   ["connectTimeout", "number"],

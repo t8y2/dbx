@@ -5868,6 +5868,7 @@ export default withEnglishFallback({
       connectTimeout: "連接逾時",
       queryTimeout: "查詢逾時",
       promoteRpcTransactions: "啟用 RPC 的分散式交易升級",
+      lazySchemaValidation: "延遲結構描述驗證",
       timeoutHint: "逾時值以秒為單位，0 表示使用伺服器的預設設定。",
       mappingIncomplete: "每一列都需要本機登入；未選取「模擬」時還需要遠端使用者。",
       mappingDuplicate: "同一個本機登入只能對應一次。",

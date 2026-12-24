@@ -76,6 +76,10 @@ describe("linked server changes", () => {
     ]);
   });
 
+  it.each([true, false])("switches lazy schema validation: %s", (value) => {
+    expect(statements(existing({ lazySchemaValidation: !value }), (form) => (form.lazySchemaValidation = value))).toEqual([`sp_serveroption @optname = N'lazy schema validation', @optvalue = N'${value}';`]);
+  });
+
   it("orders collation name and compatibility so that neither resets the other", () => {
     const compatible = "sp_serveroption @optname = N'collation compatible', @optvalue = ";
     const name = "sp_serveroption @optname = N'collation name', @optvalue = ";

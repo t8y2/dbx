@@ -6188,6 +6188,7 @@ export default withEnglishFallback({
       connectTimeout: "หมดเวลาการเชื่อมต่อ",
       queryTimeout: "หมดเวลาคิวรี",
       promoteRpcTransactions: "เปิดใช้การเลื่อนระดับธุรกรรมแบบกระจายสำหรับ RPC",
+      lazySchemaValidation: "ตรวจสอบสคีมาแบบหน่วงเวลา",
       timeoutHint: "เวลาหมดอายุมีหน่วยเป็นวินาที 0 หมายถึงใช้ค่าเริ่มต้นของเซิร์ฟเวอร์",
       mappingIncomplete: "ทุกแถวต้องมีล็อกอินภายใน และต้องมีผู้ใช้ระยะไกลหากไม่ได้เลือกสวมสิทธิ์",
       mappingDuplicate: "แมปล็อกอินภายในได้เพียงครั้งเดียว",

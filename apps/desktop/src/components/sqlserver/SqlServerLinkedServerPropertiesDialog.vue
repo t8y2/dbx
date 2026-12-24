@@ -113,7 +113,7 @@ const specifiedLogin = computed<SqlServerProperty[]>(() => {
 const options = computed<SqlServerProperty[]>(() => {
   const current = form.value;
   if (!current) return [];
-  const flags = (["dataAccess", "rpc", "rpcOut", "promoteRpcTransactions", "collationCompatible", "useRemoteCollation"] as const).map((key) => ({ key, value: t(current[key] ? "oracleSecurity.yes" : "oracleSecurity.no") }));
+  const flags = (["dataAccess", "rpc", "rpcOut", "promoteRpcTransactions", "collationCompatible", "useRemoteCollation", "lazySchemaValidation"] as const).map((key) => ({ key, value: t(current[key] ? "oracleSecurity.yes" : "oracleSecurity.no") }));
   const values = (["collationName", "connectTimeout", "queryTimeout"] as const).map((key) => ({ key, value: String(current[key]) }));
   return [...flags, ...values].map((item) => ({ ...item, label: t(`tree.linkedServer.${item.key}`) }));
 });

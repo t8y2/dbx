@@ -91,6 +91,21 @@ describe("SQL Server server objects in the connection tree", () => {
     expect(second.rootTypes()).toEqual(["database"]);
   });
 
+  it("keeps the folder without preloading and lists linked servers only once they are opened", async () => {
+    const { store, node, rootTypes } = setup();
+    useSettingsStore().editorSettings.sidebarPreloadSqlServerLinkedServers = false;
+    await store.loadDatabases("c");
+    expect(rootTypes()).toEqual(["database", "sqlserver-server-objects"]);
+    await store.loadTreeNodeChildren(node(FOLDER));
+    expect(node(FOLDER).children!.map((child) => child.id)).toEqual([LINKED, TRIGGERS]);
+    expect(node(LINKED).children).toEqual([]);
+    expect(api.listSqlServerLinkedServers).not.toHaveBeenCalled();
+
+    await store.loadTreeNodeChildren(node(LINKED));
+    expect(api.listSqlServerLinkedServers).toHaveBeenCalledExactlyOnceWith("c");
+    expect(node(LINKED).children!.map((child) => child.label)).toEqual(["SRV"]);
+  });
+
   it("does not replay a snapshot of the other layout", async () => {
     const simple = setup({}, "simple");
     await simple.store.loadDatabases("c");

@@ -6380,6 +6380,7 @@ export default {
       connectTimeout: "Connection Timeout",
       queryTimeout: "Query Timeout",
       promoteRpcTransactions: "Enable Promotion of Distributed Transactions for RPC",
+      lazySchemaValidation: "Lazy Schema Validation",
       timeoutHint: "Timeouts are in seconds; 0 uses the server's default.",
       mappingIncomplete: "Every row needs a local login, and a remote user unless Impersonate is selected.",
       mappingDuplicate: "A local login can only be mapped once.",

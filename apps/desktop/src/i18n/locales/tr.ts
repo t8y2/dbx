@@ -4697,6 +4697,7 @@ export default withEnglishFallback({
       connectTimeout: "Bağlantı Zaman Aşımı",
       queryTimeout: "Sorgu Zaman Aşımı",
       promoteRpcTransactions: "RPC için Dağıtılmış İşlem Yükseltmesini Etkinleştir",
+      lazySchemaValidation: "Gecikmeli Şema Doğrulaması",
       timeoutHint: "Zaman aşımları saniye cinsindendir; 0 sunucunun varsayılanını kullanır.",
       mappingIncomplete: "Her satırda yerel oturum açma, Kimliğe Bürün seçili değilse uzak kullanıcı da gereklidir.",
       mappingDuplicate: "Bir yerel oturum açma yalnızca bir kez eşlenebilir.",

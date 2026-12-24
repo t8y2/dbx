@@ -145,6 +145,7 @@ describe("properties of an existing server", () => {
     connect_timeout: 0,
     query_timeout: 0,
     promote_rpc_transactions: true,
+    lazy_schema_validation: false,
     logins: [],
     default_login: { uses_self_credential: true },
     can_view_all_logins: true,
@@ -157,6 +158,11 @@ describe("properties of an existing server", () => {
     expect(statements({})).toEqual(buildLinkedServerScript({ ...emptyLinkedServerForm(), name: "SRV" }, true).statements);
     // The provider string cannot exist for this type, so nothing is missing.
     expect(linkedServerPropertiesForm(existing).unreadable).toEqual({ providerString: false, mappings: false, otherLogins: false });
+  });
+
+  it("scripts lazy schema validation only when it is on", () => {
+    expect(statements({}).join()).not.toContain("lazy schema validation");
+    expect(statements({ lazy_schema_validation: true })).toContain("EXEC master.dbo.sp_serveroption @server = N'SRV', @optname = N'lazy schema validation', @optvalue = N'true';");
   });
 
   it("keeps a changed network name", () => {

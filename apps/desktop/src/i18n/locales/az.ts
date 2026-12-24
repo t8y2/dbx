@@ -4725,6 +4725,7 @@ export default withEnglishFallback({
       connectTimeout: "Bağlantı vaxt aşımı",
       queryTimeout: "Sorğu vaxt aşımı",
       promoteRpcTransactions: "RPC üçün paylanmış tranzaksiyaların yüksəldilməsini aktiv et",
+      lazySchemaValidation: "Gecikdirilmiş sxem yoxlaması",
       timeoutHint: "Vaxt aşımı saniyə ilədir; 0 serverin standart dəyərini istifadə edir.",
       mappingIncomplete: "Hər sətirdə yerli giriş, Təqlid et seçilməyibsə uzaq istifadəçi də olmalıdır.",
       mappingDuplicate: "Yerli giriş yalnız bir dəfə uyğunlaşdırıla bilər.",

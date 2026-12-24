@@ -5999,6 +5999,7 @@ export default withEnglishFallback({
       connectTimeout: "Délai de connexion",
       queryTimeout: "Délai de requête",
       promoteRpcTransactions: "Activer la promotion des transactions distribuées pour RPC",
+      lazySchemaValidation: "Validation différée du schéma",
       timeoutHint: "Les délais sont en secondes ; 0 utilise la valeur par défaut du serveur.",
       mappingIncomplete: "Chaque ligne nécessite une connexion locale, ainsi qu'un utilisateur distant si l'emprunt d'identité n'est pas sélectionné.",
       mappingDuplicate: "Une connexion locale ne peut être mappée qu'une seule fois.",

@@ -35,6 +35,7 @@ const properties = (overrides: Partial<SqlServerLinkedServerProperties> = {}): S
   connect_timeout: 0,
   query_timeout: 30,
   promote_rpc_transactions: true,
+  lazy_schema_validation: false,
   logins: [
     { local_login: "app", uses_self_credential: false, remote_user: "remote_app" },
     { local_login: "DOM\\ann", uses_self_credential: true },
@@ -331,4 +332,18 @@ it("tests the connection without blocking the window", async () => {
   mocks.test.mockResolvedValueOnce("timed_out");
   action("test").click();
   await vi.waitFor(() => expect(result()).toBe(t("tree.linkedServer.testTimedOut", { name: "SRV" })));
+});
+
+it("shows and changes lazy schema validation", async () => {
+  await show(properties({ lazy_schema_validation: true }));
+  expect(property("lazySchemaValidation")).toBe(t("oracleSecurity.yes"));
+  open.value = false;
+  await nextTick();
+
+  await show(editable({ lazy_schema_validation: true }));
+  expect(field("lazySchemaValidation").checked).toBe(true);
+  await toggle("lazySchemaValidation");
+  action("submit").click();
+  await vi.waitFor(() => expect(mocks.executeQuery).toHaveBeenCalledOnce());
+  expect(mocks.executeQuery.mock.calls[0][2]).toContain("@optname = N'lazy schema validation', @optvalue = N'false'");
 });

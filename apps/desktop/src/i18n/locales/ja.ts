@@ -6282,6 +6282,7 @@ export default withEnglishFallback({
       connectTimeout: "接続タイムアウト",
       queryTimeout: "クエリタイムアウト",
       promoteRpcTransactions: "RPC の分散トランザクションの昇格を有効にする",
+      lazySchemaValidation: "遅延スキーマ検証",
       timeoutHint: "タイムアウトの単位は秒です。0 の場合はサーバーの既定値を使用します。",
       mappingIncomplete: "各行にローカルログインが必要です。「権限を借用」を選択しない場合は、リモートユーザーも必要です。",
       mappingDuplicate: "同じローカルログインは 1 回だけマップできます。",

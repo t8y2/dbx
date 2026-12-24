@@ -6085,6 +6085,7 @@ export default withEnglishFallback({
       connectTimeout: "Tempo Limite da Conexão",
       queryTimeout: "Tempo Limite da Consulta",
       promoteRpcTransactions: "Habilitar Promoção de Transações Distribuídas para RPC",
+      lazySchemaValidation: "Validação Adiada de Esquema",
       timeoutHint: "Os tempos limite são em segundos; 0 usa o padrão do servidor.",
       mappingIncomplete: "Cada linha precisa de um logon local e, se Representar não estiver selecionado, de um usuário remoto.",
       mappingDuplicate: "Um logon local só pode ser mapeado uma vez.",

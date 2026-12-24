@@ -49,7 +49,8 @@ const LINKED_SERVER_PROPERTIES_SQL: &str = "\
            CONVERT(int, s.is_remote_proc_transaction_promotion_enabled) AS promote_rpc_transactions, \
            CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY LINKED SERVER')) AS can_alter_linked_servers, \
            CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'ALTER ANY LOGIN')) AS can_alter_logins, \
-           CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER SECURITY STATE')) AS can_view_security_state \
+           CONVERT(int, HAS_PERMS_BY_NAME(NULL, NULL, N'VIEW SERVER SECURITY STATE')) AS can_view_security_state, \
+           CONVERT(int, s.lazy_schema_validation) AS lazy_schema_validation \
     FROM sys.servers s \
     WHERE s.is_linked = 1 AND s.name = @P1";
 
@@ -137,6 +138,7 @@ pub struct SqlServerLinkedServerProperties {
     pub connect_timeout: i32,
     pub query_timeout: i32,
     pub promote_rpc_transactions: bool,
+    pub lazy_schema_validation: bool,
     pub logins: Vec<SqlServerLinkedServerLogin>,
     /// The mapping for every login that has none of its own.
     pub default_login: Option<SqlServerLinkedServerLogin>,
@@ -359,6 +361,7 @@ pub async fn get_linked_server_properties(
         rpc_out: flag(14),
         use_remote_collation: flag(15),
         promote_rpc_transactions: flag(16),
+        lazy_schema_validation: flag(20),
         logins,
         default_login,
         can_view_all_logins,

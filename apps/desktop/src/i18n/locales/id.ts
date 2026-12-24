@@ -5072,6 +5072,7 @@ export default withEnglishFallback({
       connectTimeout: "Batas Waktu Koneksi",
       queryTimeout: "Batas Waktu Kueri",
       promoteRpcTransactions: "Aktifkan Promosi Transaksi Terdistribusi untuk RPC",
+      lazySchemaValidation: "Validasi Skema Tertunda",
       timeoutHint: "Batas waktu dalam detik; 0 memakai nilai bawaan server.",
       mappingIncomplete: "Setiap baris memerlukan login lokal, dan pengguna jarak jauh jika Tiru identitas tidak dipilih.",
       mappingDuplicate: "Login lokal hanya dapat dipetakan satu kali.",

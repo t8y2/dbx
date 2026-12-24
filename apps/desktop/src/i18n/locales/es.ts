@@ -6087,6 +6087,7 @@ export default withEnglishFallback({
       connectTimeout: "Tiempo de espera de conexión",
       queryTimeout: "Tiempo de espera de consulta",
       promoteRpcTransactions: "Habilitar la promoción de transacciones distribuidas para RPC",
+      lazySchemaValidation: "Validación diferida de esquema",
       timeoutHint: "Los tiempos de espera se indican en segundos; 0 usa el valor predeterminado del servidor.",
       mappingIncomplete: "Cada fila necesita un inicio de sesión local y, si no se selecciona Suplantar, un usuario remoto.",
       mappingDuplicate: "Un inicio de sesión local solo se puede asignar una vez.",

@@ -51,6 +51,7 @@ export interface SqlServerLinkedServerProperties {
   connect_timeout: number;
   query_timeout: number;
   promote_rpc_transactions: boolean;
+  lazy_schema_validation: boolean;
   logins: SqlServerLinkedServerLogin[];
   /** The mapping for every login that has none of its own. */
   default_login?: SqlServerLinkedServerLogin | null;

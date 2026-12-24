@@ -5120,6 +5120,7 @@ export default withEnglishFallback({
       connectTimeout: "Limit czasu połączenia",
       queryTimeout: "Limit czasu zapytania",
       promoteRpcTransactions: "Włącz podwyższanie poziomu transakcji rozproszonych dla RPC",
+      lazySchemaValidation: "Opóźniona walidacja schematu",
       timeoutHint: "Limity czasu podaje się w sekundach; 0 oznacza wartość domyślną serwera.",
       mappingIncomplete: "Każdy wiersz wymaga loginu lokalnego oraz użytkownika zdalnego, jeśli nie wybrano opcji Personifikuj.",
       mappingDuplicate: "Login lokalny można zmapować tylko raz.",

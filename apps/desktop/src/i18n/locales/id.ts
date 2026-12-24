@@ -10828,6 +10828,8 @@ export default withEnglishFallback({
     searchFontStack: "Cari atau masukkan font, pisahkan dengan koma",
     queryResultsOnRight: "Tampilkan hasil kueri di sebelah kanan",
     queryResultsOnRightDescription: "Tampilkan hasil kueri di sisi kanan editor SQL. Jika dinonaktifkan, hasil akan ditampilkan di bawah editor.",
+    sidebarEmacsNavigation: "Navigasi Emacs Bilah Samping",
+    sidebarEmacsNavigationDescription: "Saat baris pohon objek bilah samping memiliki fokus, tekan Ctrl+N untuk memilih item terlihat berikutnya, tekan Ctrl+P untuk memilih item sebelumnya.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

@@ -11715,6 +11715,8 @@ export default withEnglishFallback({
     searchFontStack: "글꼴 검색 또는 입력, 쉼표로 구분",
     queryResultsOnRight: "쿼리 결과를 오른쪽에 표시",
     queryResultsOnRightDescription: "쿼리 결과를 SQL 편집기 오른쪽에 표시합니다. 끄면 편집기 아래에 표시됩니다.",
+    sidebarEmacsNavigation: "사이드바 Emacs 내비게이션",
+    sidebarEmacsNavigationDescription: "사이드바 개체 트리 행에 포커스가 있을 때 Ctrl+N을 누르면 다음에 보이는 항목을 선택하고, Ctrl+P를 누르면 이전 항목을 선택합니다.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

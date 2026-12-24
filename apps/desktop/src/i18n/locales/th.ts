@@ -13572,6 +13572,8 @@ export default withEnglishFallback({
     searchFontStack: "ค้นหาหรือป้อนฟอนต์ คั่นด้วยเครื่องหมายจุลภาค",
     queryResultsOnRight: "แสดงผลลัพธ์คิวรีทางด้านขวา",
     queryResultsOnRightDescription: "แสดงผลลัพธ์คิวรีทางด้านขวาของตัวแก้ไข SQL เมื่อปิดจะแสดงใต้ตัวแก้ไข",
+    sidebarEmacsNavigation: "การนำทาง Emacs ในแถบด้านข้าง",
+    sidebarEmacsNavigationDescription: "เมื่อแถวในแผนผังออบเจ็กต์ของแถบด้านข้างมีโฟกัส ให้กด Ctrl+N เพื่อเลือกรายการที่มองเห็นถัดไป และกด Ctrl+P เพื่อเลือกรายการก่อนหน้า",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

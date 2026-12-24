@@ -9891,6 +9891,8 @@ export default withEnglishFallback({
     searchFontStack: "Yazı tiplerini arayın veya girin, virgülle ayrılmış",
     queryResultsOnRight: "Sorgu sonuçlarını sağ tarafta göster",
     queryResultsOnRightDescription: "Sorgu sonuçlarını SQL düzenleyicisinin sağ tarafında gösterir. Kapatıldığında düzenleyicinin altında gösterilir.",
+    sidebarEmacsNavigation: "Kenar çubuğu Emacs gezinme",
+    sidebarEmacsNavigationDescription: "Kenar çubuğu nesne ağacı satırı odaklandığında, bir sonraki görünür öğeyi seçmek için Ctrl+N, bir önceki öğeyi seçmek için Ctrl+P tuşlarına basın.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

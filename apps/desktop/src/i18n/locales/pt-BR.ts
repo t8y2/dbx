@@ -12012,6 +12012,8 @@ export default withEnglishFallback({
     searchFontStack: "Pesquise ou insira fontes, separadas por vírgulas",
     queryResultsOnRight: "Exibir resultados da consulta à direita",
     queryResultsOnRightDescription: "Exibir os resultados da consulta à direita do editor SQL. Quando desativado, exibir abaixo do editor.",
+    sidebarEmacsNavigation: "Navegação Emacs na barra lateral",
+    sidebarEmacsNavigationDescription: "Quando uma linha da árvore de objetos da barra lateral estiver em foco, pressione Ctrl+N para selecionar o próximo item visível e Ctrl+P para selecionar o anterior.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

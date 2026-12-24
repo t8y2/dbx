@@ -10891,6 +10891,8 @@ export default withEnglishFallback({
     searchFontStack: "Wyszukaj lub wpisz czcionkę, oddzielając przecinkami",
     queryResultsOnRight: "Pokaż wyniki zapytań po prawej stronie",
     queryResultsOnRightDescription: "Wyświetlaj wyniki zapytań po prawej stronie edytora SQL. Po wyłączeniu będą wyświetlane pod edytorem.",
+    sidebarEmacsNavigation: "Nawigacja Emacs w pasku bocznym",
+    sidebarEmacsNavigationDescription: "Gdy wiersz drzewa obiektów w pasku bocznym ma fokus, naciśnij Ctrl+N, aby wybrać następny widoczny element, lub Ctrl+P, aby wybrać poprzedni.",
   },
   driverStore: {
     jreDirRemoveFailed: "Nie udało się usunąć starego katalogu JRE: {path} (błąd: {error})",

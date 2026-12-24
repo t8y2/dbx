@@ -13215,6 +13215,8 @@ export default withEnglishFallback({
     searchFontStack: "Найдите или введите шрифты через запятую",
     queryResultsOnRight: "Показывать результаты запросов справа",
     queryResultsOnRightDescription: "Отображать результаты запросов справа от редактора SQL. Если отключено, отображать под редактором.",
+    sidebarEmacsNavigation: "Emacs-навигация в боковой панели",
+    sidebarEmacsNavigationDescription: "Когда строка дерева объектов боковой панели в фокусе, нажмите Ctrl+N, чтобы выбрать следующий видимый элемент, и Ctrl+P — предыдущий.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

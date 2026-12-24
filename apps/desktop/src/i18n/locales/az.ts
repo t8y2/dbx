@@ -9997,6 +9997,8 @@ export default withEnglishFallback({
     searchFontStack: "Şrift axtarın və ya daxil edin, vergüllə ayırın",
     queryResultsOnRight: "Sorğu nəticələrini sağ tərəfdə göstər",
     queryResultsOnRightDescription: "Sorğu nəticələrini SQL redaktorunun sağ tərəfində göstər. Deaktiv edildikdə redaktorun altında göstərilir。",
+    sidebarEmacsNavigation: "Yan panel Emacs naviqasiyası",
+    sidebarEmacsNavigationDescription: "Yan panel obyekt ağacı sətri fokusda olduqda, növbəti görünən elementi seçmək üçün Ctrl+N, əvvəlki elementi seçmək üçün Ctrl+P basın.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

@@ -10,6 +10,10 @@ on:
         description: "Tag containing the draft release to build"
         required: true
         type: string
+      release_agents:
+        description: "Publish changed drivers from this main-branch beta to the shared registry"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -24,7 +28,16 @@ jobs:
   release-ready:
     name: Verify draft release
     runs-on: ubuntu-latest
+    outputs:
+      agent_tag: ${{ steps.agents.outputs.tag }}
+      agent_sha: ${{ steps.agents.outputs.sha }}
     steps:
+      - name: Validate requested agent release source
+        if: inputs.release_agents && (github.repository != 't8y2/dbx' || github.ref_type != 'tag' || github.ref_name != inputs.release_tag || !contains(inputs.release_tag, '-beta.'))
+        run: |
+          echo "::error::For driver publication, dispatch on the upstream beta tag matching release_tag."
+          exit 1
+
       - name: Wait for the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -45,6 +58,48 @@ jobs:
           done
           echo "Agent-created draft release was not ready for ${RELEASE_TAG}." >&2
           exit 1
+
+      - name: Checkout daily beta with agent history
+        id: beta-source
+        if: inputs.release_agents
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect unpublished driver changes
+        id: agents
+        if: steps.beta-source.outcome == 'success'
+        run: node .github/scripts/plan-beta-agents.mjs
+      # The default GITHUB_TOKEN would suppress the agents-v* push workflow.
+      - name: Create DBX bot tag token
+        id: agent-token
+        if: steps.agents.outputs.create == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DBX_BOT_APP_ID }}
+          private-key: ${{ secrets.DBX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: dbx
+          permission-contents: write
+          permission-workflows: write
+      - name: Trigger Agents Release at the beta commit
+        if: steps.agents.outputs.create == 'true'
+        env:
+          GH_TOKEN: ${{ steps.agent-token.outputs.token }}
+          AGENT_TAG: ${{ steps.agents.outputs.tag }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f "ref=refs/tags/$AGENT_TAG" -f "sha=$GITHUB_SHA"
+
+  kylin-beta:
+    # Upload to the same draft as the desktop matrix. Stable packages are
+    # rebuilt by Publish Packages, including for plain version tags.
+    needs: release-ready
+    if: contains(inputs.release_tag || github.ref_name, '-beta.')
+    uses: ./.github/workflows/kylin-compat.yml
+    with:
+      release_tag: ${{ inputs.release_tag || github.ref_name }}
+      source_ref: ${{ inputs.release_tag || github.ref }}
 
   nix-packaging:
     runs-on: ubuntu-22.04
@@ -272,19 +327,21 @@ jobs:
           # Bundle GTK input-method modules from the same Jammy ABI baseline
           # instead of loading potentially incompatible modules from the host.
           sudo python3 .github/scripts/ci-install-system-deps.py --group release
-          # The ARM hosted runner has 16 GB RAM and no swap; the serialized
-          # release build plus the final lld link of the dbx binary still
-          # exhausts memory and the runner loses communication with the
-          # server. Back it with a swapfile so the link peak pages to disk
-          # instead of starving the runner agent.
-          if [ "${{ matrix.platform }}" = "ubuntu-22.04-arm" ]; then
-            df -h /
-            sudo fallocate -l 14G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=14336
-            sudo chmod 600 /mnt/swapfile
-            sudo mkswap /mnt/swapfile
-            sudo swapon /mnt/swapfile
-            free -h
-          fi
+
+      # Even a single release link can starve the 16 GiB runner. Keep the
+      # swap setup in the workflow so it also works when rebuilding older tags.
+      - &arm64-swap
+        name: Add swap for Linux ARM64 release builds
+        # Matches both vocabularies: the build/static-browser matrices use the
+        # runner label, the docker matrix uses the image platform.
+        if: matrix.platform == 'ubuntu-22.04-arm' || matrix.platform == 'linux/arm64'
+        run: |
+          df -h /mnt
+          sudo fallocate -l 14G /mnt/swapfile || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=14336
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
 
       - name: Prepare Wayland-capable AppImage bundler
         if: startsWith(matrix.platform, 'ubuntu')
@@ -795,6 +852,14 @@ jobs:
             arch: x86_64
     env:
       CARGO_INCREMENTAL: "0"
+      # Cargo's lto=false still runs thin local LTO across codegen units.
+      # Disable it explicitly and serialize compiler jobs to reduce peak
+      # memory while generating code for dbx-web on the Win7 runner. 16
+      # parallel codegen threads still OOM'd intermittently (2026-12-21,
+      # lto=off + jobs=1); 4 keeps the per-rustc LLVM peak bounded.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
+      CARGO_BUILD_JOBS: "1"
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the legacy PE
       # keeps the 1 MiB linker default and deep connect/serde call stacks abort
@@ -975,10 +1040,19 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - *arm64-swap
+
       - name: Build static web binary
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            export CARGO_BUILD_JOBS=1
+            # Leave memory samples in the log even if the runner shuts down mid-link.
+            stdbuf -oL free -h -s 60 &
+            monitor=$!
+            trap 'kill "$monitor" 2>/dev/null || true' EXIT
+          fi
           cargo zigbuild --release -p dbx-web --target ${{ matrix.target }} \
             --no-default-features --features "embed-static,duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled"
 
@@ -1123,12 +1197,45 @@ jobs:
     # Keep the release as a draft until every release-blocking platform job passes.
     # Nix packaging and the Windows 7 static-browser build are advisory and
     # upload their release assets independently of publication.
-    needs: [cleanup-release-signatures, docker-manifest, fnos-package, jdbc-plugin, static-browser]
+    needs: [release-ready, cleanup-release-signatures, docker-manifest, fnos-package, jdbc-plugin, static-browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       actions: write
     steps:
+      # Let the two builds run in parallel. A versioned GitHub release exists
+      # before asset upload and registry promotion, so check the workflow result.
+      - name: Wait for the matching Agents Release ${{ needs.release-ready.outputs.agent_tag }} at ${{ needs.release-ready.outputs.agent_sha }}
+        if: inputs.release_agents
+        timeout-minutes: 60
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AGENT_TAG: ${{ needs.release-ready.outputs.agent_tag }}
+          AGENT_SHA: ${{ needs.release-ready.outputs.agent_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${AGENT_TAG:?Missing agent release tag}" "${AGENT_SHA:?Missing agent release commit}"
+          endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/agents-release.yml/runs?head_sha=$AGENT_SHA"
+          for attempt in {1..120}; do
+            run="$(gh api "$endpoint" | jq -c --arg tag "$AGENT_TAG" --arg sha "$AGENT_SHA" \
+              '[.workflow_runs[] | select(.head_branch == $tag and .head_sha == $sha)] |
+               (map(select(.event == "push"))[0] // map(select(.conclusion == "success"))[0] // .[0])')"
+            if [[ "$run" == null && "$attempt" -ge 5 ]]; then
+              echo "::error::No Agents Release run found for $AGENT_TAG at $AGENT_SHA. Check the tag's publication before retrying publish."
+              exit 1
+            fi
+            if [[ "$(jq -r .status <<<"$run")" == completed ]]; then
+              echo "$AGENT_TAG: $(jq -r '.html_url, .conclusion' <<<"$run")"
+              if [[ "$(jq -r .conclusion <<<"$run")" == success ]]; then exit 0; fi
+              echo "::error::Recover $AGENT_TAG before retrying this beta."
+              exit 1
+            fi
+            sleep 30
+          done
+          echo "::error::Timed out waiting for $AGENT_TAG."
+          exit 1
+
       - name: Publish draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1380,6 +1487,12 @@ jobs:
           registry: ${{ env.CNB_REGISTRY }}
           username: cnb
           password: ${{ secrets.CNB_TOKEN }}
+
+      # The arm64 leg cross-compiles dbx-web with zig on this 16 GiB runner;
+      # the release-profile link can exhaust memory (buildkit ResourceExhausted,
+      # 2026-12-21) even though the backend stage runs natively. Host swap is
+      # visible to the buildkit RUN processes and absorbs the link peak.
+      - *arm64-swap
 
       - name: Build and push Docker Hub by digest
         id: build-dockerhub

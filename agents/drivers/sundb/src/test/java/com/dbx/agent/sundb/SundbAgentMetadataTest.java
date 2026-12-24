@@ -239,6 +239,63 @@ class SundbAgentMetadataTest {
             + " MAXVALUE 9223372036854775807 NO CYCLE NO CACHE;", source.getSource());
     }
 
+    @Test
+    void readsUserSequencesForEmptyCatalogWithoutAdvancingOrLosingPrecision() {
+        SundbAgent agent = new SundbAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(null, (sql, parameters) -> {
+            Assertions.assertFalse(sql.contains("NEXTVAL"), sql);
+            if (sql.contains("INFORMATION_SCHEMA.SEQUENCES")) return emptyRows();
+            Assertions.assertTrue(sql.contains("FROM USER_SEQUENCES"), sql);
+            Assertions.assertTrue(sql.contains("SEQUENCE_SCHEMA = ?"), sql);
+            if (parameters.size() == 1) {
+                Assertions.assertEquals(Map.of(1, "Sales Team"), parameters);
+                return rows(new String[] {"SEQUENCE_NAME", "COMMENTS"},
+                    new Object[][] {{"S_A", null}, {"S_B", "Order numbers"}});
+            }
+            Assertions.assertEquals(Map.of(1, "Sales Team", 2, "S_B"), parameters);
+            return rows(new String[] {"LAST_NUMBER", "MIN_VALUE", "MAX_VALUE", "INCREMENT_BY", "CYCLE_FLAG", "CACHE_SIZE", "ORDER_FLAG"},
+                new Object[][] {{9007199254740993L, 1, Long.MAX_VALUE, -2, "Y", 20, "N"}});
+        }));
+
+        var page = agent.listObjects("Sales Team", new MetadataListConstraints(null, 1, 1, List.of("SEQUENCE")));
+        Assertions.assertEquals(1, page.size());
+        Assertions.assertEquals("S_B", page.getFirst().getName());
+        Assertions.assertEquals("Order numbers", page.getFirst().getComment());
+        var source = agent.getObjectSource("Sales Team", "S_B", "SEQUENCE");
+        Assertions.assertFalse(source.isEditable());
+        Assertions.assertTrue(source.getSource().startsWith("CREATE SEQUENCE \"Sales Team\".\"S_B\" START WITH 9007199254740993 "));
+        Assertions.assertTrue(source.getSource().contains("USER_SEQUENCES.LAST_NUMBER"));
+        Assertions.assertTrue(source.getSource().contains("ORDER_FLAG=N"));
+        Assertions.assertTrue(source.getSource().endsWith(" INCREMENT BY -2 MINVALUE 1 MAXVALUE 9223372036854775807 CYCLE CACHE 20;"));
+    }
+
+    @Test
+    void fallsBackForUnavailableCatalogButPreservesRealErrors() throws SQLException {
+        SundbDdlMetadata metadata = new SundbDdlMetadata(catalogConnection(null, (sql, parameters) -> {
+            if (sql.contains("INFORMATION_SCHEMA.SEQUENCES")) throw new SQLException("Missing view", "42S02");
+            return rows(new String[] {"SEQUENCE_NAME", "COMMENTS"}, new Object[][] {{"S", "comment"}});
+        }));
+        Assertions.assertEquals("S", metadata.listSequences("APP").getFirst().getName());
+
+        SQLException failure = new SQLException("Connection lost", "08006");
+        SundbDdlMetadata disconnected = new SundbDdlMetadata(catalogConnection(null, (sql, parameters) -> {
+            Assertions.assertTrue(sql.contains("INFORMATION_SCHEMA.SEQUENCES"));
+            throw failure;
+        }));
+        Assertions.assertSame(failure, Assertions.assertThrows(SQLException.class, () -> disconnected.listSequences("APP")));
+    }
+
+    @Test
+    void emptySchemaStaysEmptyWhenUserDictionaryIsUnavailable() throws SQLException {
+        SundbDdlMetadata metadata = new SundbDdlMetadata(catalogConnection(null, (sql, parameters) -> {
+            if (sql.contains("INFORMATION_SCHEMA.SEQUENCES")) return emptyRows();
+            throw new SQLException("Missing view", "42S02");
+        }));
+        Assertions.assertTrue(metadata.listSequences("OTHER").isEmpty());
+        SQLException missing = Assertions.assertThrows(SQLException.class, () -> metadata.getSequenceSource("OTHER", "S"));
+        Assertions.assertTrue(missing.getMessage().contains("OTHER.S"));
+    }
+
     @FunctionalInterface
     private interface CatalogQuery {
         ResultSet execute(String sql, Map<Integer, String> parameters) throws SQLException;

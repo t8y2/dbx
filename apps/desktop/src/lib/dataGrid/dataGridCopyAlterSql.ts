@@ -15,6 +15,7 @@ export interface ResolveDataGridAlterTargetColumnsOptions {
 }
 
 export interface BuildDataGridCopyAlterSqlOptionsInput {
+  operation?: "alter" | "add";
   columns: readonly ColumnInfo[];
   databaseType?: DatabaseType;
   driverProfile?: string | null;
@@ -112,18 +113,23 @@ export function buildDataGridCopyAlterSqlOptions(options: BuildDataGridCopyAlter
       ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
       schema: options.schema,
       tableName: options.tableName,
-      column: {
-        ...draft,
-        // Force a diff against every column attribute so the dialect SQL builder emits a full ALTER statement.
-        original: {
-          ...columnInfo,
-          data_type: "",
-          is_nullable: !columnInfo.is_nullable,
-          column_default: null,
-          comment: null,
-          extra: null,
-        },
-      },
+      // Use the same ADD preview contract as the structure editor. The
+      // original snapshot carries generated expressions and type details.
+      column:
+        options.operation === "add"
+          ? { ...draft, id: `ddl-preview:${draft.id}` }
+          : {
+              ...draft,
+              // Force a diff against every column attribute so the dialect SQL builder emits a full ALTER statement.
+              original: {
+                ...columnInfo,
+                data_type: "",
+                is_nullable: !columnInfo.is_nullable,
+                column_default: null,
+                comment: null,
+                extra: null,
+              },
+            },
     };
   });
 }
@@ -135,6 +141,9 @@ export async function buildDataGridMultiColumnAlterSql(options: BuildDataGridMul
 
   const requests = buildDataGridCopyAlterSqlOptions(options);
   const results = await Promise.all(requests.map((request) => options.buildSingleColumnAlterSql(request)));
+  if (options.operation === "add" && results.some((result) => !result.statements.some((statement) => statement.trim()))) {
+    throw new Error(results.flatMap((result) => result.warnings).join("\n") || options.emptySqlErrorMessage);
+  }
   const statements = results.flatMap((result) => result.statements).filter((statement) => statement.trim().length > 0);
   const warnings = results.flatMap((result) => result.warnings);
   const sql = joinSqlStatementsForScript(statements, options.databaseType);

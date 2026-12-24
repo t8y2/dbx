@@ -38,7 +38,7 @@ pub async fn start_query_result_export(
     State(state): State<Arc<WebState>>,
     Json(body): Json<StartQueryResultExportRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
-    let QueryResultExportInvocation { request: mut req, source_client_session_id } = body.request;
+    let QueryResultExportInvocation { request: mut req, source_client_session_id, xlsx_font_family } = body.request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state.app, &req.connection_id, &req.format)
         .await
         .map_err(AppError::from)?;
@@ -103,6 +103,7 @@ pub async fn start_query_result_export(
             },
             false,
             source_client_session_id.as_deref(),
+            xlsx_font_family.as_deref(),
         )
         .await
         .result;

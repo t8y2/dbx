@@ -9,7 +9,7 @@ vi.mock("@/lib/backend/api", () => apiMocks);
 
 import { oraclePackageMemberEntries } from "@/lib/sql/oraclePackageMembers";
 import { buildProcedureExecutionSqlFromValues } from "@/lib/table/routineExecutionSql";
-import { loadOraclePackageProcedureParameters, loadRoutineParameters, routineParametersQuery } from "@/lib/table/routineParameters";
+import { loadOraclePackageProcedureParameters, loadRoutineParameters, routineParametersQuery, supportsRoutineParameterMetadata } from "@/lib/table/routineParameters";
 import type { QueryResult } from "@/types/database";
 
 function queryResult(columns: string[], rows: unknown[][]): QueryResult {
@@ -40,6 +40,44 @@ describe("Oracle routine parameter SQL", () => {
   });
 });
 
+describe("GaussDB routine parameter metadata", () => {
+  beforeEach(() => {
+    apiMocks.executeQuery.mockReset();
+  });
+
+  it("recognizes GaussDB as supporting routine parameters", () => {
+    expect(supportsRoutineParameterMetadata("gaussdb")).toBe(true);
+  });
+
+  it("uses the PostgreSQL pg_proc query for GaussDB", () => {
+    const gaussdbSql = routineParametersQuery({ databaseType: "gaussdb", schema: "public", routineName: "p_event_data_archive" });
+    expect(gaussdbSql).toBe(routineParametersQuery({ databaseType: "postgres", schema: "public", routineName: "p_event_data_archive" }));
+    expect(gaussdbSql).toContain("p.prokind = 'p'");
+  });
+
+  it("loads GaussDB IN/OUT parameters for the execution dialog", async () => {
+    apiMocks.executeQuery.mockResolvedValue(
+      queryResult(
+        ["name", "data_type", "mode", "ordinal", "has_default"],
+        [
+          ["in_date", "integer", "IN", "1", "N"],
+          ["in_param", "character varying", "IN", "2", "N"],
+          ["code", "character varying", "OUT", "3", "N"],
+          ["msg", "character varying", "OUT", "4", "N"],
+        ],
+      ),
+    );
+
+    await expect(loadRoutineParameters({ connectionId: "connection-1", database: "dbx_test", databaseType: "gaussdb", schema: "public", routineName: "p_event_data_archive" })).resolves.toEqual([
+      { name: "in_date", dataType: "integer", mode: "IN", ordinal: 1, hasDefault: false },
+      { name: "in_param", dataType: "character varying", mode: "IN", ordinal: 2, hasDefault: false },
+      { name: "code", dataType: "character varying", mode: "OUT", ordinal: 3, hasDefault: false },
+      { name: "msg", dataType: "character varying", mode: "OUT", ordinal: 4, hasDefault: false },
+    ]);
+    expect(apiMocks.executeQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("OceanBase-Oracle and Dameng routine parameter SQL (unchanged)", () => {
   it.each(["oceanbase-oracle", "dameng"] as const)("keeps the standalone shape for %s", (databaseType) => {
     expect(
@@ -56,6 +94,20 @@ describe("Oracle standalone routine loading", () => {
   beforeEach(() => {
     apiMocks.executeQuery.mockReset();
     apiMocks.getObjectSource.mockReset();
+  });
+
+  it("retries without DEFAULTED only when the Oracle dictionary lacks that column", async () => {
+    apiMocks.executeQuery.mockRejectedValueOnce(new Error('ORA-00904: "DEFAULTED": invalid identifier')).mockResolvedValueOnce(queryResult(["name", "data_type", "mode", "ordinal", "has_default"], [["P", "NUMBER", "IN", 1, null]]));
+    const options = { connectionId: "conn", database: "db", databaseType: "oracle" as const, schema: "DBX_DEBUG", routineName: "DBX_PROBE" };
+    await expect(loadRoutineParameters(options)).resolves.toEqual([{ name: "P", dataType: "NUMBER", mode: "IN", ordinal: 1, hasDefault: false }]);
+    expect(apiMocks.executeQuery.mock.calls.map((call) => call[2])).toEqual([ORACLE_STANDALONE_SQL, ORACLE_STANDALONE_SQL.replace("DEFAULTED", "NULL")]);
+  });
+
+  it.each(["oracle", "dameng", "oceanbase-oracle"] as const)("preserves unrelated dictionary errors on %s", async (databaseType) => {
+    const error = new Error(databaseType === "oracle" ? 'ORA-00904: "DEFAULTED_FLAG": invalid identifier' : 'ORA-00904: "DEFAULTED": invalid identifier');
+    apiMocks.executeQuery.mockRejectedValue(error);
+    await expect(loadRoutineParameters({ connectionId: "conn", database: "db", databaseType, schema: "APP", routineName: "P" })).rejects.toBe(error);
+    expect(apiMocks.executeQuery).toHaveBeenCalledTimes(1);
   });
 
   it("loads standalone metadata and maps parameter modes, ordinals and defaults", async () => {
@@ -109,6 +161,12 @@ describe("Oracle package procedure execution", () => {
   beforeEach(() => {
     apiMocks.getObjectSource.mockReset().mockResolvedValue({ source: spec });
     apiMocks.executeQuery.mockReset();
+  });
+
+  it("preserves the overload guard when a legacy Oracle package lacks DEFAULTED", async () => {
+    apiMocks.executeQuery.mockRejectedValueOnce('ORA-00904: "A"."DEFAULTED": invalid identifier').mockResolvedValueOnce(queryResult(columns, [["inValue", "NUMBER", "IN", 1, null, 2]]));
+    await expect(loadOraclePackageProcedureParameters(target)).resolves.toEqual({ unavailable: "overloaded" });
+    expect(apiMocks.executeQuery.mock.calls[1]?.[2]).toBe(apiMocks.executeQuery.mock.calls[0]?.[2].replace("a.DEFAULTED", "NULL"));
   });
 
   it("loads the exact public member and generates a three-part call with defaults and output", async () => {

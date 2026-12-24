@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { objectIcons } from "@/components/icons/objectIcons";
 import { ref, computed, inject, nextTick, shallowRef, watch, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -25,7 +26,6 @@ import {
   Pin,
   Search,
   Plus,
-  ScrollText,
   Braces,
   Package,
   Check,
@@ -43,7 +43,7 @@ import {
 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import { useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_GROUP_SELECT_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import ConnectionBadgeIcon from "@/components/icons/ConnectionBadgeIcon.vue";
@@ -60,8 +60,8 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
 import {
   alignedCommentLeadingWidth,
+  canSidebarTreeNodeShowExpander,
   canTreeNodePin,
-  canTreeNodeShowExpander,
   isSidebarCommentSupportedType,
   sidebarTreeNodeComment,
   trailingCommentAvailableWidth,
@@ -102,6 +102,7 @@ import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as o
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { applyConnectionMultiSelection, applyTreeNodeSelection, connectionMultiSelectionAfterToggle } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupConnectionCounts, sidebarGroupConnectionCountLabel } from "@/lib/sidebar/connectionGroupCounts";
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
@@ -124,7 +125,6 @@ import { useDragSort } from "@/composables/useDragSort";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
-import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
@@ -288,7 +288,7 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "table-vgroup":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-emerald-500" };
     case "database":
-      return { icon: Database, colorClass: "text-yellow-500" };
+      return objectIcons.DATABASE;
     case "tablespace":
       return { icon: Database, colorClass: "text-orange-500" };
     case "datafile":
@@ -300,20 +300,20 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "linked-server-catalog":
       return { icon: Database, colorClass: "text-yellow-500" };
     case "linked-server-schema":
-      return { icon: FolderOpen, colorClass: "text-sky-400" };
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
     case "schema": {
       const databaseType = node.connectionId ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) : undefined;
       if (isXuguPublicSynonymTreeNode(databaseType, node.type, node.schema)) return { icon: Link2, colorClass: "text-sky-500" };
       if (isXuguSchedulerJobTreeNode(databaseType, node.type, node.schema)) return { icon: CalendarClock, colorClass: "text-primary" };
-      return { icon: FolderOpen, colorClass: "text-amber-500" };
+      return node.isExpanded ? { ...objectIcons.SCHEMA, icon: FolderOpen } : objectIcons.SCHEMA;
     }
     case "table":
       if (externalTableKind(node)) return { icon: Link2, colorClass: "text-cyan-500" };
-      return { icon: Table, colorClass: "text-green-500" };
+      return objectIcons.TABLE;
     case "view":
-      return { icon: Eye, colorClass: "text-purple-500" };
+      return objectIcons.VIEW;
     case "materialized_view":
-      return { icon: Eye, colorClass: "text-indigo-500" };
+      return objectIcons.MATERIALIZED_VIEW;
     case "column": {
       const kind = sidebarColumnIndexKind(node);
       if (kind) return { icon: kind === "primary" ? Key : Hash, colorClass: columnIndexColorClass(kind) };
@@ -336,7 +336,7 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "group-triggers":
       return { icon: Zap, colorClass: "text-orange-400" };
     case "group-events":
-      return { icon: Clock, colorClass: "text-orange-400" };
+      return objectIcons.EVENT;
     case "group-constraints":
       return { icon: Key, colorClass: "text-amber-500" };
     case "group-table-partitions":
@@ -366,9 +366,9 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "fkey":
       return { icon: Link, colorClass: "text-blue-300" };
     case "trigger":
-      return { icon: Zap, colorClass: "text-orange-300" };
+      return objectIcons.TRIGGER;
     case "event":
-      return { icon: Clock, colorClass: "text-orange-400" };
+      return objectIcons.EVENT;
     case "redis-db":
       return { icon: Database, colorClass: "text-red-400" };
     case "mq-tenant":
@@ -406,22 +406,22 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "meilisearch-system":
       return { icon: Gauge, colorClass: "text-emerald-500" };
     case "procedure":
-      return { icon: ScrollText, colorClass: "text-blue-500" };
+      return objectIcons.PROCEDURE;
     case "function":
     case "postgres-aggregate-functions":
-      return { icon: Braces, colorClass: "text-amber-500" };
+      return objectIcons.FUNCTION;
     case "sequence":
-      return { icon: ListTree, colorClass: "text-emerald-500" };
+      return objectIcons.SEQUENCE;
     case "oracle-db-links":
     case "oracle-db-link":
     case "synonym":
-      return { icon: Link2, colorClass: "text-sky-500" };
+      return objectIcons.SYNONYM;
     case "job":
       return { icon: Clock, colorClass: "text-orange-400" };
     case "package":
-      return { icon: Package, colorClass: "text-cyan-500" };
+      return objectIcons.PACKAGE;
     case "package-body":
-      return { icon: FileCode, colorClass: "text-cyan-400" };
+      return objectIcons.PACKAGE_BODY;
     case "type":
       return { icon: Braces, colorClass: "text-violet-500" };
     case "type-body":
@@ -429,29 +429,29 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "type-member":
       return { icon: Columns3, colorClass: "text-muted-foreground" };
     case "group-tables":
-      return { icon: Table, colorClass: "text-green-500" };
+      return objectIcons.TABLE;
     case "group-dolt-system-tables":
       return { icon: Table, colorClass: "text-slate-500" };
     case "group-views":
-      return { icon: Eye, colorClass: "text-purple-500" };
+      return objectIcons.VIEW;
     case "group-materialized-views":
       return { icon: Eye, colorClass: "text-indigo-500" };
     case "group-procedures":
-      return { icon: ScrollText, colorClass: "text-blue-500" };
+      return objectIcons.PROCEDURE;
     case "group-functions":
-      return { icon: Braces, colorClass: "text-amber-500" };
+      return objectIcons.FUNCTION;
     case "group-internal-functions":
       return { icon: Braces, colorClass: "text-emerald-500" };
     case "group-udf-functions":
       return { icon: Braces, colorClass: "text-orange-500" };
     case "group-sequences":
-      return { icon: ListTree, colorClass: "text-emerald-500" };
+      return objectIcons.SEQUENCE;
     case "group-synonyms":
-      return { icon: Link2, colorClass: "text-sky-500" };
+      return objectIcons.SYNONYM;
     case "group-jobs":
       return { icon: Clock, colorClass: "text-orange-400" };
     case "group-packages":
-      return { icon: Package, colorClass: "text-cyan-500" };
+      return objectIcons.PACKAGE;
     case "group-package-bodies":
       return { icon: Package, colorClass: "text-cyan-500" };
     case "group-types":
@@ -820,6 +820,10 @@ const groupConnectionIds = computed(() => {
   return projectedConnectionIds ? ids.filter((id) => projectedConnectionIds.has(id)) : ids;
 });
 
+const groupConnectionCounts = computed(() => connectionGroupConnectionCounts(groupConnectionIds.value, connectionStore.connectedIds));
+
+const groupConnectionCountLabel = computed(() => sidebarGroupConnectionCountLabel(activeNode.value.type, settingsStore.editorSettings.sidebarShowGroupConnectionCounts, groupConnectionIds.value, connectionStore.connectedIds));
+
 const connectionGroupSelectionState = computed<"none" | "partial" | "all">(() => {
   const ids = groupConnectionIds.value;
   if (ids.length === 0) return "none";
@@ -873,19 +877,13 @@ async function cancelConnectionAttempt() {
   }
 }
 
-const canExpand = computed(() => {
-  // PostgreSQL-family custom types: only show the expander when the type has
-  // loadable members; types without members (enum/domain/range/base) do not
-  // expand even if the catalog row lists child metadata.
-  if (activeNode.value.type === "type" && customTypeCapabilities(currentDatabaseType()).details) {
-    return activeNode.value.hasMembers === true || (activeNode.value.hasMembers === undefined && supportsOracleTypeAttributeExpansion(currentDatabaseType()));
-  }
-  return canTreeNodeShowExpander({
-    type: activeNode.value.type,
-    childCount: activeNode.value.children?.length ?? 0,
-    explicitContainer: activeNode.value.type === "oracle-db-links" || (activeNode.value.type === "package" && activeNode.value.children !== undefined) || activeNode.value.xuguTypeMembersExpandable === true,
-  });
-});
+const canExpand = computed(() =>
+  canSidebarTreeNodeShowExpander(activeNode.value, {
+    databaseType: currentDatabaseType(),
+    childrenLoaded: connectionStore.isTreeNodeChildrenLoaded(activeNode.value.id),
+    hasActiveChildSearch: Boolean(connectionStore.sidebarTableSearchQueries?.[activeNode.value.id]?.trim()),
+  }),
+);
 
 const isPinned = computed(() => activeNode.value.pinned || connectionStore.isTreeNodePinned(activeNode.value));
 
@@ -972,7 +970,7 @@ function refreshTrailingCommentMeasurement() {
 function formattedObjectStorage(): string {
   const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
-  return formatSidebarObjectStorage(activeNode.value.sizeBytes);
+  return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
 }
 
 // 连接节点不参与 aligned 对齐：顶层连接各自独立，按同层最大 label 宽对齐只会让短连接名
@@ -997,7 +995,6 @@ const usesFullWidthLabel = computed(() => usesFullWidthTreeLabel(activeNode.valu
 const isCompactSidebar = computed(() => settingsStore.editorSettings.sidebarDensity === "compact");
 
 const isConnectionRow = computed(() => activeNode.value.type === "connection" || activeNode.value.type === "connection-group");
-const showGroupConnectionCount = computed(() => activeNode.value.type === "connection-group" && settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
 const rowWidthClass = computed(() => (usesFullWidthLabel.value ? "w-max min-w-full" : "w-full min-w-0 tree-row-viewport"));
 
 const labelWidthClass = computed(() => {
@@ -1670,6 +1667,9 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
+  if (settingsStore.editorSettings.tabGroupFollowsSidebar && props.node.type === "connection" && props.node.connectionId && event.detail > 0 && !event.altKey) {
+    window.dispatchEvent(new CustomEvent(QUERY_TAB_GROUP_SELECT_EVENT, { detail: props.node.connectionId }));
+  }
   const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
@@ -1725,7 +1725,7 @@ function onKeydown(event: KeyboardEvent) {
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
-          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1"
+          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1 dark:selection:bg-foreground dark:selection:text-background"
           :class="isCompactSidebar ? 'h-5' : 'h-6'"
           :style="{ backgroundColor: 'var(--tree-table-search-input-bg)', borderColor: 'var(--tree-table-search-border)' }"
           :placeholder="t(node.label)"
@@ -1853,7 +1853,7 @@ function onKeydown(event: KeyboardEvent) {
               :class="[
                 labelWidthClass,
                 {
-                  'flex-1': isConnectionRow && !showGroupConnectionCount && !trailingComment && !connectionEndpointText,
+                  'flex-1': isConnectionRow && !groupConnectionCountLabel && !trailingComment && !connectionEndpointText,
                   'tree-connection-label': node.type === 'connection' || node.type === 'connection-group',
                   'tree-object-label': node.type !== 'connection' && node.type !== 'connection-group',
                   'font-semibold': isLoginUserNode(),
@@ -1866,8 +1866,13 @@ function onKeydown(event: KeyboardEvent) {
                 ><template v-if="node.valid === false"> · INVALID</template></template
               ><template v-else>{{ visibleLabel(node) }}</template></span
             >
-            <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
-              {{ groupConnectionIds.length }}
+            <span
+              v-if="groupConnectionCountLabel && !isRenamingGroup"
+              data-sidebar-group-connection-count
+              class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums"
+              :title="t('connectionGroup.connectionCount', { connected: groupConnectionCounts.connected, total: groupConnectionCounts.total })"
+            >
+              {{ groupConnectionCountLabel }}
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span
@@ -2155,7 +2160,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .tree-item-active {
-  --tree-selection-bg: var(--tree-connection-active-bg, var(--sidebar-accent));
+  /* The plain --sidebar-accent is nearly indistinguishable from the sidebar
+     background in the default light theme. Mix in --sidebar-primary so a
+     located row stays visible after focus returns to the SQL editor (#17281). */
+  --tree-selection-bg: var(--tree-connection-active-bg, color-mix(in srgb, var(--sidebar-primary) 14%, var(--sidebar-accent)));
   --tree-selection-focus-bg: rgb(211 227 245);
   background-color: var(--tree-selection-bg) !important;
 }
@@ -2191,23 +2199,27 @@ function onKeydown(event: KeyboardEvent) {
   background-color: var(--tree-selection-bg);
 }
 
-/* Locate highlight: instant warning tint, then fade on removal */
+/* Locate highlight: strong warning tint plus an inset ring so the located row
+   is easy to spot even in fullscreen; ConnectionTree removes the class after
+   the locate flash duration. */
 .tree-item-highlight {
-  background-color: var(--warning-bg) !important;
-  transition: background-color 0.28s ease-out;
+  --tree-locate-bg: color-mix(in srgb, var(--warning) 30%, transparent);
+  --tree-locate-ring: var(--warning);
+  background-color: var(--tree-locate-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--tree-locate-ring) !important;
 }
 
 :root.dark .tree-item-highlight {
-  background-color: var(--warning-bg) !important;
-  transition: background-color 0.28s ease-out;
+  --tree-locate-bg: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+
+.tree-item-connection-tint.tree-item-highlight {
+  background-color: transparent !important;
 }
 
 .tree-item-connection-tint.tree-item-highlight::before {
-  background-color: var(--warning-bg) !important;
-}
-
-:root.dark .tree-item-connection-tint.tree-item-highlight::before {
-  background-color: var(--warning-bg) !important;
+  background-color: var(--tree-locate-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--tree-locate-ring);
 }
 
 .sidebar-search-highlight {

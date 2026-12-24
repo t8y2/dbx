@@ -1117,7 +1117,7 @@ test("AI partner presets reuse a supported runtime adapter", () => {
 
 test("API AI provider settings expose and persist a default model ID", () => {
   const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-  const modelControl = source.indexOf('<Input v-model="aiEditModel"');
+  const modelControl = source.search(/<Input\b[^>]*\sv-model="aiEditModel"/);
 
   assert.ok(modelControl >= 0);
   assert.match(source.slice(modelControl - 300, modelControl + 300), /v-if="!aiIsCcSwitchProvider && !aiIsCliProvider"[\s\S]*t\("ai\.defaultModel"\)[\s\S]*t\('ai\.manualModelPlaceholder'\)/);
@@ -1371,5 +1371,41 @@ test("normalizes tabMenuPreferences allowing closeAll promotion and reordering w
       closeAll: "top",
     },
     order: ["close", "closeAfter", "closeAll"],
+  });
+});
+
+test("normalizes and updates the default DDL display mode (#16751)", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({}).ddlDisplayMode, "formatted");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "original" }).ddlDisplayMode, "original");
+  assert.equal(normalizeEditorSettings({ ddlDisplayMode: "invalid" as any }).ddlDisplayMode, "formatted");
+
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ ddlDisplayMode: "original" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "original");
+  store.updateEditorSettings({ ddlDisplayMode: "formatted" });
+  assert.equal(store.editorSettings.ddlDisplayMode, "formatted");
+});
+
+test("normalizes, updates, and persists duplicateTabTitleMode including none (#17440)", async () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode, "ordinal");
+  assert.equal(normalizeEditorSettings({}).duplicateTabTitleMode, "ordinal");
+  assert.equal(normalizeEditorSettings({ duplicateTabTitleMode: "connection" }).duplicateTabTitleMode, "connection");
+  assert.equal(normalizeEditorSettings({ duplicateTabTitleMode: "none" }).duplicateTabTitleMode, "none");
+  assert.equal(normalizeEditorSettings({ duplicateTabTitleMode: "invalid" as any }).duplicateTabTitleMode, "ordinal");
+
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ duplicateTabTitleMode: "none" });
+    assert.equal(store.editorSettings.duplicateTabTitleMode, "none");
+    await store.persistEditorSettings();
+
+    setActivePinia(createPinia());
+    const reloaded = useSettingsStore();
+    await reloaded.initEditorSettings();
+    assert.equal(reloaded.editorSettings.duplicateTabTitleMode, "none");
   });
 });

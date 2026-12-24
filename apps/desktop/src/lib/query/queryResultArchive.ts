@@ -106,6 +106,23 @@ export function defaultQueryResultArchiveFileName(title: string | undefined): st
   return `${base || "query-results"}.dbxresults`;
 }
 
+// Cache keys belong to the source tab. An imported run must never write or
+// delete its source's entry, including when opening an older archive.
+function portableSnapshot(snapshot: TabResultSnapshot): TabResultSnapshot {
+  if (!snapshot.resultRuns) return snapshot;
+  return {
+    ...snapshot,
+    resultRuns: snapshot.resultRuns.map((run) => ({
+      ...run,
+      resultCacheKey: undefined,
+      resultCacheState: undefined,
+      resultEvicted: undefined,
+      resultAccessedAt: undefined,
+      resultEstimatedBytes: undefined,
+    })),
+  };
+}
+
 export async function encodeQueryResultArchive(tab: QueryTab, snapshot: TabResultSnapshot): Promise<Uint8Array> {
   const envelope: QueryResultArchiveEnvelope = {
     magic: ARCHIVE_MAGIC,
@@ -113,7 +130,7 @@ export async function encodeQueryResultArchive(tab: QueryTab, snapshot: TabResul
     codec: ARCHIVE_CODEC,
     createdAt: Date.now(),
     tab: archiveTabMetadata(tab),
-    snapshot: encodeTabResultSnapshot(snapshot),
+    snapshot: encodeTabResultSnapshot(portableSnapshot(snapshot)),
   };
   return gzipBytes(encode(removeUndefinedFields(envelope)));
 }
@@ -132,7 +149,7 @@ export async function decodeQueryResultArchive(bytes: Uint8Array | ArrayBuffer):
     return {
       createdAt: typeof decoded.createdAt === "number" ? decoded.createdAt : Date.now(),
       tab: decoded.tab,
-      snapshot,
+      snapshot: portableSnapshot(snapshot),
     };
   } catch {
     return undefined;

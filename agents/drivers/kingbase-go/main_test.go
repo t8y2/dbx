@@ -5144,7 +5144,7 @@ func TestNormalizeValueKingbaseTimezoneLessDateTime(t *testing.T) {
 	// the process-local zone, which is not a real UTC instant.
 	wallClock := time.Date(2026, time.January, 30, 10, 0, 3, 0, time.UTC)
 
-	for _, columnType := range []string{"TIMESTAMP", "timestamp", "DATE"} {
+	for _, columnType := range []string{"TIMESTAMP", "timestamp", "DATE", "DATETIME", "datetime", "datetime(6)", "timestamp without time zone", "timestamp(3) without time zone"} {
 		got := normalizeValue(wallClock, columnType)
 		want := "2026-01-30T10:00:03"
 		gotStr, ok := got.(string)
@@ -6002,6 +6002,24 @@ func TestIsGokbProtocolDesync(t *testing.T) {
 	}
 	if isGokbProtocolDesync(nil) {
 		t.Fatal("nil must not be treated as a protocol desync")
+	}
+}
+
+func TestRpcErrorMessagePreservesKingbasePosition(t *testing.T) {
+	err := &gokb.Error{Message: `column "detail_code" must appear in the GROUP BY clause`, Position: "73"}
+	message := rpcErrorMessage(err)
+	if !strings.Contains(message, "column \"detail_code\"") {
+		t.Fatalf("expected the database error message, got %q", message)
+	}
+	if !strings.Contains(message, "\n  Position: 73") {
+		t.Fatalf("expected the server position, got %q", message)
+	}
+}
+
+func TestRpcErrorMessageLeavesNonNumericPositionUntouched(t *testing.T) {
+	err := &gokb.Error{Message: "syntax error", Position: "unknown"}
+	if got := rpcErrorMessage(err); got != "kb: syntax error" {
+		t.Fatalf("unexpected message: %q", got)
 	}
 }
 

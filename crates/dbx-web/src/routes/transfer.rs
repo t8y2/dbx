@@ -375,6 +375,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: default_idle_timeout_secs(),
             manual_transaction_timeout_secs: default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: default_idle_disconnect_secs(),
             keepalive_interval_secs: default_keepalive_interval_secs(),
             ssl: false,
@@ -452,6 +453,8 @@ mod tests {
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 1000,
         }

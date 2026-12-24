@@ -1,4 +1,5 @@
 import type { InjectionKey, Ref } from "vue";
+import type { ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 
 /**
  * App-level orchestration behind the per-group SQL editor toolbar.
@@ -42,8 +43,12 @@ export interface EditorToolbarActions {
   /** Flips the keyword-case preference and re-cases the acting tab's editor to match. */
   toggleSqlKeywordCase(tabId: string): void;
   saveSql(tabId: string): void;
+  saveObjectSourceLocal(tabId: string, replaceRoutine?: boolean): void;
+  saveObjectSourceToLibrary(tabId: string): void;
+  saveObjectSourcePayloadToLibrary?(payload: ObjectSourceSavePayload): void;
   saveRoutineToDatabase(tabId: string): void;
   saveAllTabs(tabIds?: string[]): void;
+  openRecentTabs?(): void;
   openRecentTables?(): void;
   openSqlFile(): void;
   importResultArchive(): void;
@@ -97,6 +102,9 @@ export function createNoopEditorToolbarActions(): EditorToolbarActions {
     compressSql: noop,
     toggleSqlKeywordCase: noop,
     saveSql: noop,
+    saveObjectSourceLocal: noop,
+    saveObjectSourceToLibrary: noop,
+    saveObjectSourcePayloadToLibrary: noop,
     saveRoutineToDatabase: noop,
     saveAllTabs: noop,
     openSqlFile: noop,

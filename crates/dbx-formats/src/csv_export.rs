@@ -9,7 +9,23 @@ pub enum CsvQuoteMode {
     #[default]
     All,
     Necessary,
+    // Combined wire modes keep the existing CSV request and streaming APIs intact.
+    AllExcel,
+    NecessaryExcel,
 }
+
+impl CsvQuoteMode {
+    pub fn excel_integer_text(self) -> bool {
+        matches!(self, Self::AllExcel | Self::NecessaryExcel)
+    }
+
+    pub fn quotes_all(self) -> bool {
+        matches!(self, Self::All | Self::AllExcel)
+    }
+}
+
+/// Maximum length of a single text literal in an Excel formula.
+pub const EXCEL_TEXT_LITERAL_LIMIT: usize = 255;
 
 /// CSV 里 NULL 的默认字面量（`\N`，MySQL `SELECT ... INTO OUTFILE` 惯例）。
 ///
@@ -166,7 +182,7 @@ fn csv_field_needs_quotes(value: &str) -> bool {
 }
 
 pub fn push_csv_field(out: &mut String, value: &str, quote_mode: CsvQuoteMode) {
-    if quote_mode == CsvQuoteMode::All || csv_field_needs_quotes(value) {
+    if quote_mode.quotes_all() || csv_field_needs_quotes(value) {
         // 守卫前缀写在引号内：`"'-total"` 是合法的带引号字段，`'"-total"'` 不是
         out.push('"');
         push_formula_guard(out, value);
@@ -214,6 +230,22 @@ fn push_csv_value_with_quote_mode(
     quote_null: bool,
     null_literal: Option<&str>,
 ) {
+    if quote_mode.excel_integer_text() {
+        let text = match value {
+            Value::String(text) => text.as_str(),
+            Value::Number(number) => number.as_str(),
+            _ => "",
+        };
+        // Only generate a constant text formula for ASCII integers. Never interpolate
+        // arbitrary input. Excel limits each formula string literal to 255 characters.
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.len() >= 12 && text.len() <= EXCEL_TEXT_LITERAL_LIMIT && digits.bytes().all(|b| b.is_ascii_digit()) {
+            out.push_str("\"=\"\"");
+            out.push_str(text);
+            out.push_str("\"\"\"");
+            return;
+        }
+    }
     if value.is_null() {
         // 配置了 NULL 字面量时，NULL 写成该字面量；空字符串仍然写成 `""`。
         // 两者不再互相冒充，导出→导入才能无损往返。
@@ -227,7 +259,7 @@ fn push_csv_value_with_quote_mode(
             return;
         }
     }
-    if quote_mode == CsvQuoteMode::All {
+    if quote_mode.quotes_all() {
         if value.is_null() && !quote_null {
             return;
         }
@@ -537,6 +569,47 @@ mod tests {
         format_query_result_csv_rows, format_tsv, CsvQuoteMode, DEFAULT_CSV_NULL_LITERAL,
     };
     use serde_json::json;
+
+    #[test]
+    fn excel_integer_mode_is_opt_in_and_matches_streaming_output() {
+        let row = vec![json!(1234567890123456789_i64), json!("001234567890"), json!("-123456789012"), Value::Null];
+        let columns = vec!["123456789012".to_string(), "code".into(), "negative".into(), "missing".into()];
+        for (wire, header) in [
+            ("allExcel", r#""123456789012","code","negative","missing""#),
+            ("necessaryExcel", "123456789012,code,negative,missing"),
+        ] {
+            let mode: CsvQuoteMode = serde_json::from_value(json!(wire)).unwrap();
+            let expected = r#""=""1234567890123456789""","=""001234567890""","=""-123456789012""",\N"#;
+            let mut streamed = String::new();
+            super::push_table_csv_row_with_options(&mut streamed, &row, mode, Some("\\N"));
+            assert_eq!(streamed, expected);
+            assert_eq!(
+                format_csv_with_options(&columns, std::slice::from_ref(&row), mode, Some("\\N")),
+                format!("{header}\n{expected}")
+            );
+        }
+        assert_eq!(format_csv(&["id".into()], &[vec![row[0].clone()]]), "\"id\"\n\"1234567890123456789\"");
+    }
+
+    #[test]
+    fn excel_mode_never_interpolates_arbitrary_text_into_formulas() {
+        for text in [
+            "12345678901",
+            "123456789012.0",
+            "123456789012e3",
+            "123456789012\"&1",
+            "=123456789012",
+            "-123456789012+1",
+            "123456789012\n",
+            &"1".repeat(256),
+        ] {
+            let rows = [vec![json!(text)]];
+            assert_eq!(
+                format_csv_with_quote_mode(&["id".into()], &rows, CsvQuoteMode::AllExcel),
+                format_csv(&["id".into()], &rows)
+            );
+        }
+    }
 
     #[test]
     fn formats_csv_with_header_and_escaped_values() {

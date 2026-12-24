@@ -26,7 +26,7 @@ async function createVersionFixture() {
   return root;
 }
 
-function renderBuiltInfoPlist({ shortVersion, bundleVersion, includeBaseKeys = true }) {
+function renderBuiltInfoPlist({ shortVersion, bundleVersion, includeBaseKeys = true, includeLocalizations = true }) {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -58,6 +58,7 @@ function renderBuiltInfoPlist({ shortVersion, bundleVersion, includeBaseKeys = t
     "  <key>CFBundleVersion</key>",
     `  <string>${bundleVersion}</string>`,
     ...(includeBaseKeys ? ["  <key>NSLocalNetworkUsageDescription</key>", "  <string>DBX needs local network access to connect to database servers on your LAN.</string>", "  <key>ApplePressAndHoldEnabled</key>", "  <false />"] : []),
+    ...(includeBaseKeys && includeLocalizations ? ["  <key>CFBundleLocalizations</key>", "  <array>", "    <string>en</string>", "    <string>zh-Hans</string>", "  </array>"] : []),
     "</dict>",
     "</plist>",
     "",
@@ -143,6 +144,7 @@ test("top-level plist parser ignores nested dict keys and decodes entities and b
   assert.equal(entries.get("EmptyNote"), "");
   assert.equal(entries.get("NSLocalNetworkUsageDescription"), "DBX needs local network access to connect to database servers on your LAN.");
   assert.equal(entries.get("ApplePressAndHoldEnabled"), false);
+  assert.ok(Array.isArray(entries.get("CFBundleLocalizations")));
 });
 
 test("verifyMacosInfoPlist enforces clean versions and preserved base Info.plist keys", async () => {
@@ -171,6 +173,10 @@ test("verifyMacosInfoPlist enforces clean versions and preserved base Info.plist
   const missingBase = join(dir, "MissingBase.plist");
   await writeFile(missingBase, renderBuiltInfoPlist({ shortVersion: "0.6.77", bundleVersion: "0.6.77", includeBaseKeys: false }));
   assert.throws(() => verifyMacosInfoPlist("v0.6.77-beta.20261201.1", missingBase, baseInfoPlist), /missing NSLocalNetworkUsageDescription/);
+
+  const missingLocalizations = join(dir, "MissingLocalizations.plist");
+  await writeFile(missingLocalizations, renderBuiltInfoPlist({ shortVersion: "0.6.77", bundleVersion: "0.6.77", includeLocalizations: false }));
+  assert.throws(() => verifyMacosInfoPlist("v0.6.77-beta.20261201.1", missingLocalizations, baseInfoPlist), /missing CFBundleLocalizations/);
 
   if (process.platform === "darwin") {
     const binaryPlist = join(dir, "Binary.plist");

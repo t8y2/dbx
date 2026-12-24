@@ -65,6 +65,7 @@ import type { ManualExportMode } from "@/lib/export/manualExportQueue";
  * longer needed.
  */
 const FORMAT_META: Record<string, { ext: string; label: string }> = {
+  parquet: { ext: "parquet", label: "Parquet" },
   csv: { ext: "csv", label: "CSV" },
   xlsx: { ext: "xlsx", label: "Excel" },
   json: { ext: "json", label: "JSON" },
@@ -2649,7 +2650,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   }
 
   async function exportFullTableDataViaBackend(
-    format: "csv" | "xlsx" | "json" | "markdown" | "sql" | "txt",
+    format: api.TableExportRequest["format"],
     rowIds?: number[],
     headerMode: XlsxHeaderMode = "name",
     autoFilter = true,
@@ -2769,6 +2770,19 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         : undefined,
     });
     return true;
+  }
+
+  const canExportParquet = computed(() => context.value === "table-data" && databaseType.value === "duckdb" && !!tableMeta.value && !tableMeta.value.catalog && !!connectionId.value && !!database.value && !hasActiveColumnFormatters());
+
+  async function exportParquet() {
+    if (!canExportParquet.value || !allowExport("parquet")) return;
+    await runExclusiveExport(async () => {
+      try {
+        await exportFullTableDataViaBackend("parquet");
+      } catch (error) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
+      }
+    });
   }
 
   async function submitBackendExport({
@@ -3308,6 +3322,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportCurrentPageHtml,
     exportTxt,
     exportCurrentPageTxt,
+    canExportParquet,
+    exportParquet,
     exportXlsx,
     openXlsx,
     openBrowser,

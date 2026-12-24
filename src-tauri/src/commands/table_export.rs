@@ -3,6 +3,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::commands::connection::AppState;
 
+use dbx_core::query_result_export::StagedExportTarget;
 use dbx_core::table_export::TableExportInvocation;
 pub use dbx_core::table_export::{ExportStatus, TableExportProgress};
 
@@ -70,11 +71,18 @@ pub async fn start_table_export(
     state: State<'_, Arc<AppState>>,
     request: TableExportInvocation,
 ) -> Result<(), String> {
-    let TableExportInvocation { request, xlsx_font_family } = request;
+    let TableExportInvocation { mut request, xlsx_font_family } = request;
     dbx_core::query::mysql_data_charset_policy::check_export(&state, &request.connection_id, &request.format).await?;
     let state = state.inner().clone();
     let export_id = request.export_id.clone();
     let file_path = request.file_path.clone();
+    let parquet_target = if request.format.eq_ignore_ascii_case("parquet") {
+        let target = StagedExportTarget::new(&file_path)?;
+        request.file_path = target.path_string()?;
+        Some(target)
+    } else {
+        None
+    };
 
     // Exports interleave async fetches with synchronous row formatting and
     // buffered disk writes; run them off the async workers (see spawn_export_task).
@@ -90,15 +98,35 @@ pub async fn start_table_export(
         .await;
 
         let terminal = terminal.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let completion = finalize_export(
-            &export_id,
-            &file_path,
-            completion.result,
-            terminal,
-            async { completion.cleanup },
-            |progress| emit_progress(&app, &state, progress),
-        )
-        .await;
+        let completion = if let Some(target) = parquet_target {
+            let cancelled = dbx_core::database_export::is_export_cancelled(&export_id).await;
+            dbx_core::database_export::clear_export_cancelled(&export_id).await;
+            if let Err(error) = completion.cleanup {
+                let _ = target.discard();
+                Err(error)
+            } else {
+                let rows_exported = terminal.as_ref().map_or(0, |progress| progress.rows_exported);
+                super::query_result_export::finalize_staged_export(
+                    target,
+                    &export_id,
+                    completion.result,
+                    terminal,
+                    cancelled,
+                    rows_exported,
+                    |progress| emit_progress(&app, &state, progress),
+                )
+            }
+        } else {
+            finalize_export(
+                &export_id,
+                &file_path,
+                completion.result,
+                terminal,
+                async { completion.cleanup },
+                |progress| emit_progress(&app, &state, progress),
+            )
+            .await
+        };
         if let Err(error) = completion {
             let payload = serde_json::json!({
                 "exportId": export_id, "tableName": request.table_name,

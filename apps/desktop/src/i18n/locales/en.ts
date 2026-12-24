@@ -3620,6 +3620,7 @@ export default {
     exportCurrentResultHtml: "Export Current Result Set All Data as HTML",
     exportCurrentResultSql: "Export Current Result Set All Data as SQL INSERT",
     exportCurrentResultTxt: "Export Current Result Set All Data as TXT",
+    exportDuckDbTableParquet: "Export Table Data as Parquet",
     exportAllResultsXlsx: "Export This Run's All Result Sets as XLSX",
     exportAllResultsXlsxWithSql: "Export This Run's All Result Sets as XLSX with SQL",
     exportAllResultsXlsxSingleSheet: "Export This Run's All Result Sets to a Single Worksheet (XLSX)",

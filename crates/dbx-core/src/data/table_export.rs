@@ -56,7 +56,7 @@ pub struct TableExportRequest {
     pub identifier_quote: Option<String>,
     pub table_name: String,
     pub file_path: String,
-    /// "csv", "xlsx", "json", "markdown", "sql", or "txt"
+    /// "csv", "xlsx", "json", "markdown", "sql", "txt", or "parquet" for DuckDB.
     pub format: String,
     #[serde(default)]
     pub insert_mode: SqlInsertMode,
@@ -1777,6 +1777,11 @@ async fn export_table_data_core_inner(
         super::table_read_dialect(config)
     };
 
+    let parquet = request.format.eq_ignore_ascii_case("parquet");
+    if parquet && db_type != DatabaseType::DuckDb {
+        return Err("Parquet table export requires a DuckDB connection".to_string());
+    }
+
     // 2. Get pool
     let client_session_id = table_export_client_session_id(&request.export_id);
     let pool_key = state
@@ -2063,6 +2068,28 @@ async fn export_table_data_core_inner(
         ));
         let sql = table_cursor_sql(request, &sql_context, query_col_names.as_ref(), &column_types, &primary_keys);
         snapshot.materialize(state, &sql, row_limit, Some(cancel_token.clone())).await?;
+        if parquet {
+            ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+            on_progress(TableExportProgress {
+                export_id: request.export_id.clone(),
+                table_name: request.table_name.clone(),
+                rows_exported: 0,
+                total_rows,
+                status: ExportStatus::Writing,
+                error_message: None,
+            });
+            let rows_exported = snapshot.write_parquet(state, &request.file_path, cancel_token.clone()).await?;
+            ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+            on_progress(TableExportProgress {
+                export_id: request.export_id.clone(),
+                table_name: request.table_name.clone(),
+                rows_exported,
+                total_rows: Some(rows_exported),
+                status: ExportStatus::Done,
+                error_message: None,
+            });
+            return Ok(());
+        }
     }
 
     ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;

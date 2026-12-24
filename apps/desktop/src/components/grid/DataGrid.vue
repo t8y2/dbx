@@ -10819,6 +10819,8 @@ const {
   exportCurrentPageMarkdown,
   exportHtml,
   exportCurrentPageHtml,
+  canExportParquet,
+  exportParquet,
   exportXlsx,
   openXlsx,
   openBrowser,
@@ -11319,7 +11321,11 @@ const unrestrictedExportMenuItems = computed(() => {
   ];
 });
 
-const exportMenuItems = computed(() => unrestrictedExportMenuItems.value.filter((item) => !compatibilityReadOnly.value || /(?:^|-)(?:csv|json|xlsx)(?:-with-sql)?$/.test(item.value)));
+const exportMenuItems = computed(() => {
+  const items = unrestrictedExportMenuItems.value;
+  if (compatibilityReadOnly.value) return items.filter((item) => /(?:^|-)(?:csv|json|xlsx)(?:-with-sql)?$/.test(item.value));
+  return canExportParquet.value ? [...items, { value: "parquet", label: t("grid.exportDuckDbTableParquet"), separatorBefore: true }] : items;
+});
 
 function selectPageSizeMenuItem(value: string) {
   changePageSize(Number(value));
@@ -11362,6 +11368,7 @@ function selectExportMenuItem(value: string) {
     html: exportHtml,
     sql: exportSql,
     txt: exportTxt,
+    parquet: exportParquet,
     "selected-csv": exportSelectedRowsCsv,
     "selected-xlsx": exportSelectedRowsXlsx,
     "selected-xlsx-with-sql": exportSelectedRowsXlsxWithSql,

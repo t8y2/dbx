@@ -7,19 +7,15 @@ use crate::types::QueryResult;
 
 /// Cleanup only drops our generated temporary table; a bounded wait keeps a
 /// broken worker from hanging export completion, but the wait must not be
-/// turned into a kill (see `TemporaryDdlPolicy::Cleanup`).
+/// turned into a kill (see `SnapshotSqlPolicy::Cleanup`).
 #[cfg(feature = "duckdb-sidecar")]
 const SNAPSHOT_CLEANUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Timeout policy for the snapshot's own temporary-table DDL. These statements
-/// must not inherit the interactive query timeout: materialization scans the
-/// whole source query, while cleanup must never restart a shared worker.
+/// Timeout policy for the SQL generated for an export snapshot.
 #[derive(Clone, Copy)]
-enum TemporaryDdlPolicy {
-    /// Unbounded, like the previous page-by-page export whose individual page
-    /// queries stayed inside the interactive timeout. An explicit user cancel
-    /// still aborts it through the cancel token.
-    Materialize,
+enum SnapshotSqlPolicy {
+    /// A full scan or file write stays cancellable without an interactive timeout.
+    Run,
     /// Best-effort cleanup with a bounded wait that only interrupts.
     Cleanup,
 }
@@ -80,16 +76,15 @@ impl DuckDbExportSnapshot {
         .await
     }
 
-    /// These statements only create/drop our generated temporary table. Keep
-    /// them off the user-SQL write guard, after validating the source query,
-    /// so read-only connections can still export without modifying source data.
-    async fn execute_temporary_ddl(
+    /// Run generated snapshot and export commands after checking the source SQL.
+    /// Read-only connections can export without modifying source data.
+    async fn execute_snapshot_sql(
         &self,
         state: &AppState,
         sql: &str,
         cancel_token: Option<CancellationToken>,
-        policy: TemporaryDdlPolicy,
-    ) -> Result<(), String> {
+        policy: SnapshotSqlPolicy,
+    ) -> Result<QueryResult, String> {
         #[cfg(feature = "duckdb-sidecar")]
         {
             let pool_key = self.pool_key.as_deref().ok_or("DuckDB export connection is not initialized")?;
@@ -97,11 +92,9 @@ impl DuckDbExportSnapshot {
                 return Err("DuckDB export connection is closed".into());
             };
             match policy {
-                // Materialization is a full scan of the source query and can
-                // legitimately take longer than the interactive query timeout;
-                // inheriting it would SIGKILL the worker and lose the shared
-                // `:memory:` session before the export writes a single row.
-                TemporaryDdlPolicy::Materialize => {
+                // A large export can exceed the interactive timeout, which could
+                // otherwise kill the worker and lose its shared in-memory session.
+                SnapshotSqlPolicy::Run => {
                     client
                         .execute_with_schema(
                             Some(self.database.clone()),
@@ -111,18 +104,17 @@ impl DuckDbExportSnapshot {
                             cancel_token,
                             None,
                         )
-                        .await?;
+                        .await
                 }
                 // Cleanup runs on a shared connection: a 5s timeout that killed
                 // the worker would discard the whole session, so it may only
                 // interrupt the DROP and report the failure. Pass no database
                 // or schema because the temp snapshot table is fully qualified
                 // in `"temp"."main"`, avoiding any active-schema mutation.
-                TemporaryDdlPolicy::Cleanup => {
-                    client.execute_interrupt_only(None, sql.to_string(), Some(1), SNAPSHOT_CLEANUP_TIMEOUT).await?;
+                SnapshotSqlPolicy::Cleanup => {
+                    client.execute_interrupt_only(None, sql.to_string(), Some(1), SNAPSHOT_CLEANUP_TIMEOUT).await
                 }
             }
-            Ok(())
         }
         #[cfg(not(feature = "duckdb-sidecar"))]
         {
@@ -181,10 +173,36 @@ impl DuckDbExportSnapshot {
              SELECT row_number() OVER (), * FROM (\n{sql}\n) AS \"__dbx_source\"{limit}",
             self.table
         );
-        self.execute_temporary_ddl(state, &create, cancel_token, TemporaryDdlPolicy::Materialize)
+        self.execute_snapshot_sql(state, &create, cancel_token, SnapshotSqlPolicy::Run)
             .await
             .map_err(|error| format!("DuckDB export materialization failed: {error}"))?;
         Ok(())
+    }
+
+    fn named_columns(&self) -> String {
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| format!("\"__dbx_column_{i}\" AS \"{}\"", column.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub(super) async fn write_parquet(
+        &self,
+        state: &AppState,
+        file_path: &str,
+        cancel_token: CancellationToken,
+    ) -> Result<u64, String> {
+        let path = std::path::absolute(file_path).map_err(|error| format!("Invalid Parquet export path: {error}"))?;
+        let path = path.to_str().ok_or("Parquet export path is not valid UTF-8")?.replace('\'', "''");
+        let sql = format!(
+            "COPY (SELECT {} FROM {} ORDER BY \"__dbx_row_number\") TO '{path}' (FORMAT PARQUET)",
+            self.named_columns(),
+            self.qualified_table()
+        );
+        let result = self.execute_snapshot_sql(state, &sql, Some(cancel_token), SnapshotSqlPolicy::Run).await?;
+        Ok(result.affected_rows)
     }
 
     pub(super) async fn page(
@@ -195,13 +213,7 @@ impl DuckDbExportSnapshot {
         cancel_token: Option<CancellationToken>,
     ) -> Result<QueryResult, String> {
         let end = offset.saturating_add(limit as u64);
-        let projection = self
-            .columns
-            .iter()
-            .enumerate()
-            .map(|(i, column)| format!("\"__dbx_column_{i}\" AS \"{}\"", column.replace('"', "\"\"")))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let projection = self.named_columns();
         let sql = format!(
             "SELECT {projection} FROM {} WHERE \"__dbx_row_number\" > {offset} \
              AND \"__dbx_row_number\" <= {end} ORDER BY \"__dbx_row_number\"",
@@ -224,6 +236,6 @@ impl DuckDbExportSnapshot {
             return Ok(());
         }
         let sql = format!("DROP TABLE IF EXISTS {}", self.qualified_table());
-        self.execute_temporary_ddl(state, &sql, None, TemporaryDdlPolicy::Cleanup).await
+        self.execute_snapshot_sql(state, &sql, None, SnapshotSqlPolicy::Cleanup).await.map(|_| ())
     }
 }

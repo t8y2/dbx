@@ -65,6 +65,7 @@ pub async fn start_table_export(
     let ext = match req.format.as_str() {
         "csv" => "csv",
         "xlsx" => "xlsx",
+        "parquet" => "parquet",
         "json" => "json",
         "markdown" | "md" => "md",
         "sql" if req.split_max_mb.is_some() => "zip",
@@ -166,6 +167,10 @@ pub async fn table_export_download(
         .await
         .remove(&export_id)
         .ok_or_else(|| AppError::from("Export file not found".to_string()))?;
+
+    if export_file.format == "parquet" {
+        return super::mongodb_import_export::export_file_response(export_file).await;
+    }
 
     let data = tokio::fs::read(&export_file.file_path).await.map_err(|e| AppError::from(e.to_string()))?;
     // Clean up temp file

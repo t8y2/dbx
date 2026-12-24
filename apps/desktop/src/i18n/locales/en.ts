@@ -1,3 +1,4 @@
+import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
@@ -772,6 +773,7 @@ export default {
     },
   },
   redisGrouping,
+  redisTransfer,
   customType: {
     kinds: {
       base: "Base",
@@ -2632,6 +2634,10 @@ export default {
     idleTimeout: "Idle Timeout (seconds)",
     manualTransactionTimeout: "Transaction Idle Timeout (seconds)",
     manualTransactionTimeoutHint: "A manual transaction with no statement executed for this long is rolled back automatically. Allowed range: {min}–{max} seconds.",
+    mysqlConnectionLimitShort: "Reduces the number of local ports used to access the database.",
+    mysqlConnectionLimit: "Maximum connections",
+    mysqlConnectionLimitHint:
+      "0 keeps the default behavior. Set 1–100 to share a pool across tabs and metadata queries after reconnecting. Use 1 for serial access or 3 for low concurrency. Temporary tables and session variables do not persist between runs. Use manual transactions, which reserve one connection.",
     idleTimeoutHint: "Only applies to MySQL-family and MongoDB: reclaims idle physical connections inside the pool without changing the connection state (it stays connected).",
     idleDisconnect: "Auto-disconnect when idle (seconds)",
     idleDisconnectHint: "0 disables this. The connection's pool is closed automatically after this many seconds without any query activity; unlike the “Idle Timeout” above, which only reclaims idle physical connections inside the pool.",
@@ -3061,7 +3067,15 @@ export default {
     searchResults: "Search number, name or SQL",
     exportSelectedResultsXlsx: "Export XLSX",
     batchLoadedRowsOnly: "Uses loaded rows and original values; queries are not re-executed.",
-    batchIncompleteResult: "Incomplete",
+    batchResultSet: "Result set",
+    batchLoadedRowCount: "Loaded rows",
+    batchExportScope: "XLSX export scope",
+    batchExportLoadedRows: "Loaded rows only ({rows})",
+    batchExportAllRows: "All rows",
+    batchExportLoadedHint: "Exporting {rows} rows across {count} result sets without rerunning queries.",
+    batchExportAllRowsHint: "Exporting all rows from {count} selected result sets. Queries to rerun: {queries}.",
+    batchExportEmpty: "Select a result set to export.",
+    batchExportUnavailable: "Could not export all rows of “{name}”. Load all rows and try again.",
     batchCopyUnsupportedResult: "{name}: no safe single-table INSERT mapping, or full cell values are unavailable. Nothing was copied.",
     batchResultsChanged: "Results changed during generation. Nothing was copied; select the results again.",
     batchResultActions: "Batch actions",
@@ -13031,6 +13045,7 @@ export default {
     supportInfoRuntimeWeb: "Web",
     supportInfoOperatingSystem: "Operating System",
     supportInfoArchitecture: "Architecture",
+    supportInfoDesktopEnvironment: "Desktop Environment",
     supportInfoUserAgent: "User-Agent",
     supportInfoDatabaseTypes: "Database Types",
     supportInfoLocalDriverVersions: "Local Driver Versions",

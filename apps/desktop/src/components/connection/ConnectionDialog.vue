@@ -516,6 +516,7 @@ const defaultForm = (): ConnectionForm => ({
   query_timeout_inherit: true,
   write_timeout_secs: settingsStore.editorSettings.globalWriteTimeoutSecs,
   write_timeout_inherit: true,
+  mysql_connection_limit: 0,
   idle_timeout_secs: 60,
   manual_transaction_timeout_secs: DEFAULT_MANUAL_TRANSACTION_TIMEOUT_SECS,
   // 空闲自动断开默认不启用（0）。
@@ -3445,6 +3446,7 @@ watch(
         query_timeout_inherit: config.query_timeout_inherit === true,
         write_timeout_secs: config.write_timeout_inherit === true ? settingsStore.editorSettings.globalWriteTimeoutSecs : (config.write_timeout_secs ?? DEFAULT_WRITE_TIMEOUT_SECS),
         write_timeout_inherit: config.write_timeout_inherit === true,
+        mysql_connection_limit: config.mysql_connection_limit ?? 0,
         idle_timeout_secs: config.idle_timeout_secs ?? 60,
         manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
         idle_disconnect_secs: config.idle_disconnect_inherit === true ? settingsStore.editorSettings.globalIdleDisconnectSecs : (config.idle_disconnect_secs ?? 0),
@@ -11566,6 +11568,13 @@ function openExternalUrl(url: string) {
                   <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.schemaChangeTimeout") }}</Label>
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.schemaChangeTimeoutHint") }}</p>
+                  </div>
+                  <div v-if="form.db_type === 'mysql' && !['doris', 'selectdb', 'starrocks'].includes(selectedType)" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <Label for="connection-mysql-limit" :class="connectionLabelSmallClass"
+                      ><span class="inline-flex items-center gap-1">{{ t("connection.mysqlConnectionLimit") }} <HelpTooltip :label="t('connection.mysqlConnectionLimitHint')" content-class="max-w-[320px]" /></span
+                    ></Label>
+                    <Input id="connection-mysql-limit" v-model.number="form.mysql_connection_limit" type="number" min="0" max="100" step="1" class="col-span-3" />
+                    <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.mysqlConnectionLimitShort") }}</p>
                   </div>
                   <div v-show="supportsIdleTimeoutSetting" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label for="connection-idle-timeout" :class="connectionLabelSmallClass">{{ t("connection.idleTimeout") }}</Label>

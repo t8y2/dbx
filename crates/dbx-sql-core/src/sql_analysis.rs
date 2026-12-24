@@ -9,8 +9,8 @@ use sqlparser::ast::{
     TableWithJoins,
 };
 use sqlparser::dialect::{
-    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, MsSqlDialect, MySqlDialect, PostgreSqlDialect,
-    SQLiteDialect, SparkSqlDialect,
+    ClickHouseDialect, Dialect, DuckDbDialect, GenericDialect, HiveDialect, MsSqlDialect, MySqlDialect,
+    PostgreSqlDialect, SQLiteDialect, SparkSqlDialect,
 };
 use sqlparser::keywords::Keyword;
 use sqlparser::parser::{Parser, ParserError};
@@ -110,6 +110,10 @@ pub struct SqlUnknownQualifier {
 pub struct SqlReferenceScope {
     pub id: usize,
     pub parent_id: Option<usize>,
+    /// SQL Server scopes can check bare joined columns only when every source
+    /// is represented by a directly resolvable table reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_table_sources_only: Option<bool>,
 }
 
 /// A two-part qualified column reference (`alias.column`) captured for the
@@ -252,6 +256,7 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
         "clickhouse" => Parser::parse_sql(&ClickHouseDialect {}, &parser_sql),
         "duckdb" => Parser::parse_sql(&DuckDbDialect {}, &parser_sql),
         "spark" => parse_spark_sql(&parser_sql),
+        "hive" => Parser::parse_sql(&HiveDialect {}, &parser_sql),
         _ => Parser::parse_sql(&GenericDialect {}, &parser_sql),
     };
     let statements = match parsed_statements {
@@ -1559,6 +1564,10 @@ pub(crate) fn normalize_dialect(dialect: Option<&str>) -> NormalizedDialect {
         "clickhouse" => NormalizedDialect::scoped("clickhouse"),
         "duckdb" => NormalizedDialect::scoped("duckdb"),
         "spark" | "sparksql" => NormalizedDialect::scoped("spark"),
+        // Hive-family engines (Hive, Transwarp Inceptor, ArgoDB) need the Hive grammar for
+        // `COMMENT ... PARTITIONED BY` DDL and `INSERT ... PARTITION (...) (columns)`.
+        // Qualifiers stay opaque, as with the generic dialect they used before.
+        "hive" => NormalizedDialect::opaque("hive"),
         _ => NormalizedDialect::opaque("generic"),
     }
 }
@@ -1570,6 +1579,19 @@ impl Analyzer {
             Statement::CreateTable(create_table) if self.is_spark => {
                 if let Some(query) = &create_table.query {
                     self.visit_query_in_new_scope(query, None);
+                }
+            }
+            Statement::If(conditional) if self.is_sqlserver => {
+                for block in std::iter::once(&conditional.if_block)
+                    .chain(&conditional.elseif_blocks)
+                    .chain(&conditional.else_block)
+                {
+                    if let Some(condition) = &block.condition {
+                        self.visit_expr(condition);
+                    }
+                    for statement in block.statements() {
+                        self.visit_statement(statement);
+                    }
                 }
             }
             Statement::Declare { stmts } if self.is_sqlserver => {
@@ -1586,7 +1608,11 @@ impl Analyzer {
     fn visit_query_in_new_scope(&mut self, query: &Query, parent_id: Option<usize>) {
         let scope_id = self.next_scope_id;
         self.next_scope_id += 1;
-        self.scopes.push(SqlReferenceScope { id: scope_id, parent_id });
+        self.scopes.push(SqlReferenceScope {
+            id: scope_id,
+            parent_id,
+            direct_table_sources_only: self.is_sqlserver.then_some(true),
+        });
         self.scope_stack.push(scope_id);
         self.cte_scope_stack.push(HashSet::new());
         self.visit_query(query);
@@ -1661,7 +1687,11 @@ impl Analyzer {
     fn visit_set_expr_in_child_scope(&mut self, set_expr: &SetExpr) {
         let scope_id = self.next_scope_id;
         self.next_scope_id += 1;
-        self.scopes.push(SqlReferenceScope { id: scope_id, parent_id: self.current_scope_id() });
+        self.scopes.push(SqlReferenceScope {
+            id: scope_id,
+            parent_id: self.current_scope_id(),
+            direct_table_sources_only: self.is_sqlserver.then_some(true),
+        });
         self.scope_stack.push(scope_id);
         self.visit_set_expr(set_expr);
         self.scope_stack.pop();
@@ -1877,6 +1907,15 @@ impl Analyzer {
     }
 
     fn visit_table_factor(&mut self, factor: &TableFactor) {
+        if self.is_sqlserver {
+            let direct_table = matches!(factor, TableFactor::Table { name, args: None, .. }
+                if name.0.len() <= 3 && name.0.iter().all(|part| part.as_ident().is_some()) && !self.is_visible_cte(name));
+            if !direct_table {
+                if let Some(scope_id) = self.current_scope_id() {
+                    self.scopes[scope_id].direct_table_sources_only = Some(false);
+                }
+            }
+        }
         match factor {
             TableFactor::Table { name, alias, args, .. } => {
                 // Qualified names remain physical objects even when their final component matches a visible CTE.
@@ -2073,9 +2112,13 @@ impl Analyzer {
     fn visit_function_call_args(&mut self, name: &ObjectName, args: &FunctionArguments) {
         let sqlserver_datepart_function = self.is_sqlserver.then(|| sqlserver_datepart_function_name(name)).flatten();
         let mysql_timestamp_function = self.is_mysql && is_mysql_timestamp_function(name);
+        // The first argument of SQL Server's SELECT INTO IDENTITY function is a type.
+        let sqlserver_identity_function = self.is_sqlserver
+            && matches!(name.0.as_slice(), [part] if part.as_ident().is_some_and(|ident| ident.quote_style.is_none() && ident.value.eq_ignore_ascii_case("IDENTITY")));
         self.visit_function_args_skipping(args, |index, arg| {
             index == 0
-                && ((mysql_timestamp_function && is_mysql_timestamp_unit(arg))
+                && (sqlserver_identity_function
+                    || (mysql_timestamp_function && is_mysql_timestamp_unit(arg))
                     || sqlserver_datepart_function
                         .is_some_and(|function_name| is_sqlserver_datepart_argument(function_name, arg)))
         });
@@ -2117,6 +2160,9 @@ impl Analyzer {
     }
 
     fn push_column(&mut self, qualifier: Option<String>, ident: &Ident) {
+        if self.is_sqlserver && qualifier.is_none() && ident.quote_style.is_none() && ident.value.starts_with('@') {
+            return;
+        }
         let span: SqlTextSpan = ident.span.into();
         if let Some(scope_id) = self.current_scope_id() {
             self.columns.push(SqlColumnReference {
@@ -2693,6 +2739,22 @@ mod table_reference_qualifier_tests {
             .iter()
             .find(|table| table.name.eq_ignore_ascii_case(name))
             .unwrap_or_else(|| panic!("{name} must be reported as a table reference"))
+    }
+
+    #[test]
+    fn sqlserver_if_analyzes_conditions_and_join_sources_without_variables() {
+        let sql = "IF EXISTS (SELECT missing FROM a JOIN b ON a.id = b.id WHERE a.id = @id) BEGIN SELECT @id, @@ROWCOUNT, payload FROM c END ELSE SELECT other FROM d";
+        let analysis = analyze_sql_references(sql, Some("sqlserver")).unwrap();
+        let scope = table(&analysis, "a").scope_id;
+        assert_eq!(table(&analysis, "b").scope_id, scope);
+        assert_eq!(analysis.scopes[scope].direct_table_sources_only, Some(true));
+        assert!(analysis.columns.iter().any(|c| c.name == "missing" && c.scope_id == scope));
+        for (name, source) in [("payload", "c"), ("other", "d")] {
+            let branch = table(&analysis, source).scope_id;
+            assert_ne!(branch, scope);
+            assert!(analysis.columns.iter().any(|c| c.name == name && c.scope_id == branch));
+        }
+        assert!(!analysis.columns.iter().any(|c| c.name.starts_with('@')));
     }
 
     #[test]

@@ -36,7 +36,9 @@ function formatReconcileConflictNames(conflicts: ReadonlyArray<[string, PendingS
   return [...labelsByKey.values()].join(", ");
 }
 
-function livePendingConflicts(request: SidebarDangerDialogRequest, phase: PendingSidebarTableMutation["phase"]) {
+type DangerTargets = Pick<SidebarDangerDialogRequest, "target" | "targets">;
+
+function livePendingConflicts(request: DangerTargets, phase: PendingSidebarTableMutation["phase"]) {
   return findConflictingPendingSidebarEntries(
     request,
     [...pendingSidebarTableMutations.entries()].filter(([, entry]) => entry.phase === phase),
@@ -44,20 +46,24 @@ function livePendingConflicts(request: SidebarDangerDialogRequest, phase: Pendin
   );
 }
 
-function showSidebarDangerDialog(request: SidebarDangerDialogRequest) {
+function canOpenDangerDialog(request: DangerTargets): boolean {
   const runningConflicts = livePendingConflicts(request, "running");
   if (runningConflicts.length) {
-    if (sidebarDangerDialogOpen.value && sidebarDangerDialogRequest.value) {
-      sidebarDangerTarget.value = sidebarDangerDialogRequest.value.target;
-    }
     toast(t("contextMenu.tableOperationOutcomeUnknown", { name: runningConflicts[0]![1].target.label }), 6000);
-    return;
+    return false;
   }
   if (sidebarDangerRunningExecutionId.value || sidebarDangerDialogConfirming.value || (sidebarDangerDialogOpen.value && sidebarDangerDialogRequest.value?.loading)) {
+    toast(t("contextMenu.dangerOperationAlreadyRunning"), 4000);
+    return false;
+  }
+  return true;
+}
+
+function showSidebarDangerDialog(request: SidebarDangerDialogRequest) {
+  if (!canOpenDangerDialog(request)) {
     if (sidebarDangerDialogOpen.value && sidebarDangerDialogRequest.value) {
       sidebarDangerTarget.value = sidebarDangerDialogRequest.value.target;
     }
-    toast(t("contextMenu.dangerOperationAlreadyRunning"), 4000);
     return;
   }
   const timedOutConflicts = livePendingConflicts(request, "reconcile");
@@ -170,7 +176,11 @@ function updateSidebarDangerDialogSelect(value: unknown) {
   void select.onChange?.(value);
 }
 
-const unregister = registerSidebarDangerDialogHost(showSidebarDangerDialog);
+const unregister = registerSidebarDangerDialogHost({
+  show: showSidebarDangerDialog,
+  // With no existing dialog, the normal open-time check is sufficient.
+  canPrepare: (request) => (!sidebarDangerDialogOpen.value && !sidebarDangerDialogConfirming.value) || canOpenDangerDialog(request),
+});
 onBeforeUnmount(unregister);
 </script>
 

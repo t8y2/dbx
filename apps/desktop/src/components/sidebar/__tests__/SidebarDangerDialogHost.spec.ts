@@ -1769,3 +1769,45 @@ it("rechecks live running and reconcile conflicts on Confirm when a child partit
   await vi.waitFor(() => expect(dialog()).toBeNull());
   expect(pendingSidebarTableMutations.size).toBe(0);
 });
+
+it.each(["dropTable", "truncateTable", "emptyTable"] as const)("a blocked %s request cannot replace SQL in the accepted dialog", async (action) => {
+  const { open, request, execute } = mountSidebar();
+  await open("alpha", action);
+  button(`contextMenu.${action}`).click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  close();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+
+  await open("beta", action);
+  await request("alpha", action);
+  await nextTick();
+  expect(useToast().message.value).toBe(t("contextMenu.tableOperationOutcomeUnknown", { name: "alpha" }));
+  expect(dialog()?.textContent).toContain("beta");
+  const preview = dialog()?.querySelector('[data-testid="danger-code-preview"]')?.textContent;
+  button(`contextMenu.${action}`).click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+  expect(execute.mock.calls[1][2]).toContain('"beta"');
+  expect(preview).toContain('"beta"');
+});
+
+it("keeps the accepted batch targets when a later batch conflicts with a dismissed table", async () => {
+  const { open, requestNode, execute, store } = mountSidebar();
+  const [alpha, beta, gamma] = ["alpha", "beta", "gamma"].map((label): TreeNode => ({ id: label, type: "table", connectionId: "pg", database: "test", schema: "lab", label, tableName: label }));
+  store.treeNodes = [{ id: "pg", type: "connection", connectionId: "pg", label: "Test", isExpanded: true, children: [alpha, beta, gamma] }];
+  await open("alpha", "truncateTable");
+  button("contextMenu.truncateTable").click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  close();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  store.selectedTreeNodeIds = [beta.id, gamma.id];
+  await requestNode(beta, "truncateTable");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('"gamma"'));
+  store.selectedTreeNodeIds = [alpha.id, beta.id];
+  await requestNode(beta, "truncateTable");
+  expect(dialog()?.textContent).not.toContain('"alpha"');
+  execute.mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 5 });
+  const confirm = [...dialog()!.querySelectorAll("button")].find((el) => el.textContent?.trim() === t("contextMenu.batchTruncate", { count: 2 }))!;
+  confirm.click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(3));
+  expect(execute.mock.calls.slice(1).map((call) => call[2])).toEqual(['TRUNCATE TABLE "lab"."beta";', 'TRUNCATE TABLE "lab"."gamma";']);
+});

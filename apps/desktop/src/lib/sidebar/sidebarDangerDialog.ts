@@ -403,15 +403,27 @@ export function findConflictingPendingSidebarTarget(request: Pick<SidebarDangerD
 }
 
 // One application-level host keeps requests alive when their originating tab closes.
-let dialogHost: ((request: SidebarDangerDialogRequest) => void) | undefined;
+type DangerTargets = Pick<SidebarDangerDialogRequest, "target" | "targets">;
+interface DangerDialogHost {
+  show: (request: SidebarDangerDialogRequest) => void;
+  canPrepare: (request: DangerTargets) => boolean;
+}
 
-export function registerSidebarDangerDialogHost(host: (request: SidebarDangerDialogRequest) => void): () => void {
+let dialogHost: DangerDialogHost | undefined;
+
+export function registerSidebarDangerDialogHost(host: DangerDialogHost): () => void {
   dialogHost = host;
   return () => {
     if (dialogHost === host) dialogHost = undefined;
   };
 }
 
+// A second menu callback may run while the first dialog owns the shared
+// SQL/option refs. Reject it before it can replace that dialog's payload.
+export function canPrepareSidebarTableMutation(target: SidebarActionTarget, targets?: readonly SidebarActionTarget[]): boolean {
+  return dialogHost?.canPrepare({ target, targets }) ?? true;
+}
+
 export function openSidebarDangerDialog(request: SidebarDangerDialogRequest): void {
-  dialogHost?.(request);
+  dialogHost?.show(request);
 }

@@ -31,7 +31,7 @@ import * as api from "@/lib/backend/api";
 import { GENERIC_TRANSPORT_FAILURE_MESSAGE, LEGACY_BACKEND_ERROR_CODE, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
 import { recordTableMutationHistory, type TableMutationHistoryStore } from "@/lib/history/tableMutationHistory";
 import { createSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
-import { collectSidebarTablePartitionScope } from "@/lib/sidebar/sidebarDangerDialog";
+import { canPrepareSidebarTableMutation, collectSidebarTablePartitionScope } from "@/lib/sidebar/sidebarDangerDialog";
 import {
   pendingSidebarTableMutations,
   sidebarDangerTarget,
@@ -178,6 +178,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function mysqlAutoIncrement() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     if (!supportsMysqlAutoIncrementAction.value) return;
     mysqlAutoIncrementValue.value = "1";
     mysqlAutoIncrementPreviewKey.value = "";
@@ -253,6 +254,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function vacuumTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     if (!supportsVacuum.value) return;
     vacuumTableFull.value = false;
     vacuumTableAnalyze.value = false;
@@ -288,6 +290,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function dropTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     dropTableCascade.value = false;
     void refreshDropTablePreviewSql();
     showDropTableConfirm.value = true;
@@ -681,6 +684,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function emptyTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     void refreshEmptyTablePreviewSql();
     showEmptyTableConfirm.value = true;
   }
@@ -701,6 +705,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function truncateTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     truncateTableCascade.value = false;
     void refreshTruncateTablePreviewSql();
     showTruncateTableConfirm.value = true;

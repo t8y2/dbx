@@ -227,6 +227,8 @@ function buildExportHarness(
 
 function buildTableDataExportHarness(
   options: {
+    databaseType?: "mysql" | "postgres";
+    tableType?: string;
     displayValue?: (value: any, columnIndex: number) => string;
     hasColumnFormatter?: (columnIndex: number) => boolean;
     applyColumnFormattersOnExport?: any;
@@ -256,13 +258,14 @@ function buildTableDataExportHarness(
     tableMeta: computed(() => ({
       schema: "public",
       tableName: "users",
+      tableType: options.tableType,
       columns: [
         { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
         { name: "name", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
       ],
       primaryKeys: ["id"],
     })),
-    databaseType: computed(() => "postgres"),
+    databaseType: computed(() => options.databaseType ?? "postgres"),
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => "table-data"),
@@ -1411,6 +1414,29 @@ test("table data export requests row count for determinate progress", async () =
     restoreStorage();
   }
 });
+
+for (const format of ["csv", "xlsx"] as const) {
+  for (const [databaseType, tableType, skipCount] of [
+    ["mysql", "VIEW", true],
+    ["mysql", "view", true],
+    ["mysql", "BASE TABLE", false],
+    ["mysql", undefined, false],
+    ["postgres", "VIEW", false],
+  ] as const) {
+    test(`table data ${format} export sets skipCount=${skipCount} for ${databaseType} ${tableType ?? "unknown"}`, async () => {
+      const restoreStorage = installMemoryStorage();
+      try {
+        const { composable } = buildTableDataExportHarness({ databaseType, tableType });
+        if (format === "xlsx") await composable.exportXlsx();
+        else await composable.exportCsv();
+        assert.equal(apiMock.startTableExport.mock.calls.length, 1);
+        assert.equal(apiMock.startTableExport.mock.calls[0][0].skipCount, skipCount);
+      } finally {
+        restoreStorage();
+      }
+    });
+  }
+}
 
 test("table data export passes row limit when enabled", async () => {
   const restoreStorage = installMemoryStorage();

@@ -17,6 +17,7 @@ import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import { skipTableExportCount } from "@/lib/sidebar/sidebarExportRuntime";
 import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
@@ -4586,6 +4587,7 @@ function captureTableDataExport(row: ObjectBrowserRow) {
     catalog: props.catalog,
     schema: row.schema || selectedSchema.value,
     tableName: row.name,
+    isView: row.type === "VIEW",
     databaseType: effectiveDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote(props.connection.id),
     settings: { ...settingsStore.editorSettings },
@@ -4782,7 +4784,7 @@ async function exportTableData(
         ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
-        skipCount: format === "sql",
+        skipCount: skipTableExportCount(format, databaseType, captured.isView),
         rowLimit,
       };
 

@@ -20,7 +20,7 @@ import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { sidebarMongoCollectionExportTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { sidebarMongoCollectionExportTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets, skipTableExportCount } from "@/lib/sidebar/sidebarExportRuntime";
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
@@ -49,7 +49,7 @@ import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { buildTableStructureCopyText, type TableStructureCopyFormat, type TableStructureCopyTarget } from "@/lib/table/tableStructureCopy";
 
-type TableExportSource = Pick<TreeNode, "id" | "label" | "schema" | "catalog" | "tableType"> & { connectionId: string; database: string };
+type TableExportSource = Partial<Pick<TreeNode, "type">> & Pick<TreeNode, "id" | "label" | "schema" | "catalog" | "tableType"> & { connectionId: string; database: string };
 
 type MongoExportSource = { connectionId: string; database: string; collection: string };
 type MongoCollectionExportFormat = api.MongoExportFormat | "bsonGzip";
@@ -68,6 +68,7 @@ interface SidebarTableExportTarget {
   catalog?: string;
   tableName: string;
   tableType?: string;
+  isView: boolean;
   databaseType: ReturnType<typeof effectiveDatabaseTypeForConnection>;
   loadColumnMetadata: boolean;
   identifierQuote?: string;
@@ -505,6 +506,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       catalog: node.catalog,
       tableName: node.label,
       tableType: node.tableType,
+      isView: node.type === "view" || node.tableType?.toUpperCase() === "VIEW",
       databaseType: effectiveDatabaseTypeForConnection(config),
       loadColumnMetadata: config.db_type === "neo4j",
       identifierQuote: connectionStore.connectionIdentifierQuote(connectionId),
@@ -619,7 +621,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         primaryKeys,
         primaryKeyMode: target.primaryKeyMode,
         batchSize: target.batchSize,
-        skipCount: format === "sql",
+        skipCount: skipTableExportCount(format, target.databaseType, target.isView),
         rowLimit: target.rowLimit,
       };
 

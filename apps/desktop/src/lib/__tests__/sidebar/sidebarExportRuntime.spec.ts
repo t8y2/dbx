@@ -1,8 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { TreeNode } from "@/types/database";
-import { allDatabasesExportSourceForNode, databaseExportSourceForNode, sidebarSameSchemaStructureTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
+import { allDatabasesExportSourceForNode, databaseExportSourceForNode, sidebarSameSchemaStructureTargets, sidebarStructureExportTargets, sidebarTableDataExportTargets, skipTableExportCount } from "@/lib/sidebar/sidebarExportRuntime";
 
 describe("sidebar export runtime", () => {
+  it("skips the preliminary count for MySQL views and preserves table and SQL export defaults", () => {
+    for (const format of ["xlsx", "csv"]) {
+      expect(skipTableExportCount(format, "mysql", true)).toBe(true);
+      expect(skipTableExportCount(format, "mysql", false)).toBe(false);
+      expect(skipTableExportCount(format, "postgres", true)).toBe(false);
+    }
+    expect(skipTableExportCount("sql", "postgres", false)).toBe(true);
+  });
+
   it("prepares database and table export sources", () => {
     expect(databaseExportSourceForNode({ id: "schema", label: "public", type: "schema", connectionId: "c1", database: "db", schema: "public" })).toEqual({
       connectionId: "c1",

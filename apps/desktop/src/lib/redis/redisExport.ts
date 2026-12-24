@@ -8,8 +8,8 @@ function csvCell(input: unknown): string {
   return escapeCsvField(text, "all");
 }
 
-function csvScore(score: string): string {
-  return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(score) ? escapeCsvField(score, "all") : csvCell(score);
+function csvNumber(value: string): string {
+  return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value) ? escapeCsvField(value, "all") : csvCell(value);
 }
 
 function csvRow(values: unknown[]): string {
@@ -25,7 +25,7 @@ export function buildRedisKeyCsv(entry: RedisValue): string {
     case "set":
       return ["value", ...entry.data.items.map((item) => csvRow([item.member]))].join("\r\n");
     case "zset":
-      return ["member,score", ...entry.data.items.map((item) => [csvCell(item.member), csvScore(item.score)].join(","))].join("\r\n");
+      return ["member,score", ...entry.data.items.map((item) => [csvCell(item.member), csvNumber(item.score)].join(","))].join("\r\n");
     case "stream":
       return ["id,fields", ...entry.data.entries.map((streamEntry) => csvRow([streamEntry.id, streamEntry.fields]))].join("\r\n");
     case "string":
@@ -166,4 +166,36 @@ export function buildRedisKeyJson(value: RedisValue, summary?: RedisExportSummar
 export function redisExportFileNameSuffix(summary?: RedisExportSummary): string {
   if (!summary || summary.complete) return "";
   return summary.total != null ? `-loaded-${summary.exported}-of-${summary.total}` : `-loaded-${summary.exported}`;
+}
+
+/** One record per key. Keep nested field/member ordering and escape non-text values. */
+export function redisExportRecord(entry: RedisValue, format: "csv" | "json"): string {
+  const data = entry.data;
+  let value: unknown;
+  switch (data.kind) {
+    case "string":
+    case "bitmap":
+      if (data.truncated) throw new Error("Redis value exceeds the export limit");
+      value = data.content;
+      break;
+    case "json":
+      value = data.value;
+      break;
+    case "stream":
+      value = data.entries;
+      break;
+    case "hyperloglog":
+      if (data.count == null) throw new Error("Redis cardinality unavailable");
+      value = data.count;
+      break;
+    case "unknown":
+      throw new Error("Unsupported Redis type: " + entry.redis_type);
+    default:
+      value = data.items;
+  }
+  const text = (_: string, item: unknown) => (isRedisBlob(item) ? redisBlobRawText(item) : item);
+  if (format === "json") {
+    return JSON.stringify({ key: entry.key_display, type: entry.redis_type, ttl: entry.ttl, value }, text);
+  }
+  return [csvCell(entry.key_display), csvCell(entry.redis_type), csvNumber(String(entry.ttl)), csvCell(Array.isArray(value) ? JSON.stringify(value, text) : value)].join(",");
 }

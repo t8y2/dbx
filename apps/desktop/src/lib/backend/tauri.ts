@@ -179,6 +179,7 @@ import type {
   JdbcMavenBundleInfo,
   JdbcPluginStatus,
   SavedSqlFile,
+  SavedSqlTargetUpdate,
   SavedSqlFolder,
   SavedSqlLibrary,
   SshConfigHostEntry,
@@ -640,6 +641,8 @@ export interface AppSupportInfo {
   osName: string;
   osVersion?: string | null;
   arch: string;
+  /** Linux only. A null value means no desktop session could be identified. */
+  desktopEnvironment?: string | null;
   userAgent?: string;
   kylin?: { glibc: string; gtk: string; webkit: string; packages?: string[] };
   databaseTypes?: string[];
@@ -3841,6 +3844,12 @@ export async function saveSavedSqlFile(file: SavedSqlFile): Promise<SavedSqlFile
   return saved;
 }
 
+export async function updateSavedSqlTargets(updates: SavedSqlTargetUpdate[]): Promise<(string | null)[]> {
+  const errors = await invoke<(string | null)[]>("update_saved_sql_targets", { updates });
+  if (errors.some((error) => error === null)) await notifySavedSqlLibraryChanged();
+  return errors;
+}
+
 export async function saveDefaultQueryContent(id: string, sql: string, updatedAt: string): Promise<void> {
   await invoke("save_default_query_content", { id, sql, updatedAt });
   await notifySavedSqlLibraryChanged();
@@ -4420,6 +4429,14 @@ export async function redisSetTtl(connectionId: string, db: number, keyRaw: stri
 
 export async function redisSetExpireAt(connectionId: string, db: number, keyRaw: string, expireAt: number): Promise<void> {
   return invoke("redis_set_expire_at", { connectionId, db, keyRaw, expireAt });
+}
+
+export type RedisTransfer = { kind: "copy"; target: number; replace: boolean } | { kind: "move"; target: number } | { kind: "dump" } | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
+
+export type RedisTransferResult = { status: "applied" | "skipped" } | { status: "failed"; message: string } | { status: "dumped"; payload: string; ttl_ms: number };
+
+export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
+  return invoke("redis_transfer_keys", { connectionId, db, keyRaws, action });
 }
 
 export async function redisSetKeysTtl(connectionId: string, db: number, keyRaws: string[], ttl: number): Promise<RedisKeysExpiryResult> {

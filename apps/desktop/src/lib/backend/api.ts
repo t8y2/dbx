@@ -204,6 +204,7 @@ export const loadSavedSqlFile = forward("loadSavedSqlFile");
 export const saveSavedSqlFolder = forward("saveSavedSqlFolder");
 export const deleteSavedSqlFolder = forward("deleteSavedSqlFolder");
 export const saveSavedSqlFile = forward("saveSavedSqlFile");
+export const updateSavedSqlTargets = forward("updateSavedSqlTargets");
 export const saveDefaultQueryContent = forward("saveDefaultQueryContent");
 export const deleteSavedSqlFile = forward("deleteSavedSqlFile");
 export const savedSqlStorageDir = forward("savedSqlStorageDir");
@@ -736,6 +737,7 @@ export const redisJsonSet = forward("redisJsonSet");
 export const redisCheckJsonModule = forward("redisCheckJsonModule");
 export const redisSetTtl = forward("redisSetTtl");
 export const redisSetExpireAt = forward("redisSetExpireAt");
+export const redisTransferKeys = forward("redisTransferKeys", false);
 export const redisSetKeysTtl = forward("redisSetKeysTtl");
 export const redisSetKeysExpireAt = forward("redisSetKeysExpireAt");
 export const redisDeleteKeys = forward("redisDeleteKeys");
@@ -1180,6 +1182,8 @@ export type {
   RedisKeyInfo,
   RedisKeyMetadata,
   RedisKeysExpiryResult,
+  RedisTransfer,
+  RedisTransferResult,
   RedisListItem,
   RedisSetItem,
   RedisStreamConsumer,

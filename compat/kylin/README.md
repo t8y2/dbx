@@ -51,7 +51,7 @@ bash compat/kylin/package.sh --version "$(bash compat/kylin/version.sh)" --arch 
   --dist dist-kylin --icon src-tauri/icons/128x128.png --out out/kylin
 ```
 
-本地构建默认读取根目录 `package.json`，每个架构生成一个 `dbx-kylin_<版本>_<架构>.deb` 和对应的 SHA256 校验文件。主线发布以发布标签为准，两个架构共用一份带版本号的 SHA256 校验文件。
+本地构建默认读取根目录 `package.json`，每个架构生成一个 `dbx-kylin_<版本>_<架构>.deb` 和对应的 SHA256 校验文件。主线发布以发布标签为准，CI 内部使用校验文件验证完整性，公开下载附件仅包含 amd64 和 arm64 两个 DEB。
 
 ## 主线发布
 
@@ -69,7 +69,7 @@ dpkg-query -W dbx-kylin
 dbx-kylin
 ```
 
-程序在 `/usr/lib/dbx-kylin`，启动入口为 `/usr/bin/dbx-kylin` 和应用菜单中的「DBX 信创版」。升级时用同一包名直接安装新版，无需先卸载。DEB 不包含写用户目录的维护脚本。默认数据目录为 `$XDG_DATA_HOME/com.dbx.desktop/data`，未设置 XDG 时为 `~/.local/share/com.dbx.desktop/data`。沿用相同用户、数据目录和 WebKit 配置，保留 `shell-port`。使用过自定义 `DBX_DATA_DIR`、独立测试 HOME 或 `trydata` 的工作区需要沿用原有启动环境，安装器不会自动合并多个工作区。
+程序在 `/usr/lib/dbx-kylin`，启动入口为 `/usr/bin/dbx-kylin` 和应用菜单中的「DBX 信创版」。升级时用同一包名直接安装新版，无需先卸载。首次安装时，若能识别发起安装的普通用户，安装脚本会以该用户身份尝试在已有桌面目录创建快捷方式。不会覆盖已有文件，升级时也不会重建已删除的图标。若桌面没有图标，可从应用菜单启动，或在终端运行 `dbx-kylin`。默认数据目录为 `$XDG_DATA_HOME/com.dbx.desktop/data`，未设置 XDG 时为 `~/.local/share/com.dbx.desktop/data`。沿用相同用户、数据目录和 WebKit 配置，保留 `shell-port`。使用过自定义 `DBX_DATA_DIR`、独立测试 HOME 或 `trydata` 的工作区需要沿用原有启动环境，安装器不会自动合并多个工作区。
 
 离线安装前需备齐 GTK 3、WebKitGTK 4.0 等依赖。若系统要求本地软件包签名，请先按单位或发行版要求完成签名和授权。当前构建不注册 APT 软件源。
 

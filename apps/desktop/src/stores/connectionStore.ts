@@ -43,6 +43,7 @@ import {
   connectionIdsInGroups as connectionIdsInGroupsOp,
   toggleGroupCollapsed as toggleGroupCollapsedOp,
   expandGroups as expandGroupsOp,
+  collapseGroupSubtree as collapseGroupSubtreeOp,
   collapseAllGroups as collapseAllGroupsOp,
   moveConnectionToGroup as moveConnectionToGroupOp,
   mergeSidebarLayout,
@@ -733,7 +734,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
   });
 
-  const { clearSidebarStorageCaches, loadSidebarDatabaseStorage, loadSidebarTableStorage } = createSidebarStorage({
+  const { clearSidebarStorageCaches, loadSidebarDatabaseStorage, loadSidebarTableStorage, sidebarTableSizeBytes } = createSidebarStorage({
     settingsStore,
     connectedIds,
     getConfig,
@@ -792,7 +793,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearSidebarStorageCaches,
     clearPrimaryVisibleObjectNames,
     clearConnectionIdentifierQuote,
-    invalidateCompletionCache: (id, database) => invalidateCompletionCache(id, database),
+    invalidateCompletionCache: (id, database, options) => invalidateCompletionCache(id, database, options),
     forgetPagedTreeLists,
     clearLoadedChildrenCache,
     invalidateSidebarTableSearchIndexesForConnection,
@@ -806,6 +807,9 @@ export const useConnectionStore = defineStore("connection", () => {
 
   const {
     invalidateCompletionCache,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
+    deletePersistedCompletionForConnection,
     indexCompletionTables,
     tableInfosToCompletionTables,
     listMongoCompletionFields,
@@ -1455,6 +1459,7 @@ export const useConnectionStore = defineStore("connection", () => {
       query_timeout_inherit: queryTimeoutInherit,
       write_timeout_secs: writeTimeoutInherit ? settingsStore.editorSettings.globalWriteTimeoutSecs : normalizeWriteTimeoutSecs(config.write_timeout_secs),
       write_timeout_inherit: writeTimeoutInherit,
+      mysql_connection_limit: config.mysql_connection_limit ?? 0,
       idle_timeout_secs: config.idle_timeout_secs ?? 60,
       manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
       // 空闲自动断开默认不启用（0），落盘时同样补默认值。
@@ -1624,7 +1629,7 @@ export const useConnectionStore = defineStore("connection", () => {
   // recurse into raw objects, its `meta` too), mirroring the markRaw() treatment
   // queryStore already applies to result rows. Containers stay reactive so their
   // children / isExpanded / isLoading mutations still drive the UI.
-  const LEAF_TREE_NODE_TYPES = new Set<TreeNode["type"]>(["column", "index", "fkey", "trigger", "event", "type-member"]);
+  const LEAF_TREE_NODE_TYPES = new Set<TreeNode["type"]>(["column", "index", "fkey", "trigger", "constraint", "event", "type-member"]);
 
   function markRawLeafTreeNodes(nodes: TreeNode[]): TreeNode[] {
     for (const node of nodes) {
@@ -2126,6 +2131,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
+    // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
+    if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
       // Older caches contain unrestricted objects and children without schemas.
       // Keep catalog-only JDBC caches and recognized dialects on their old keys.
@@ -2729,8 +2736,11 @@ export const useConnectionStore = defineStore("connection", () => {
         : markPackageNodesExpandable(buildSimpleObjectTreeNodes({ nodeId: node.id, connectionId, database: node.database!, schema: effectiveSchema, catalog: node.catalog, objects, databaseType: effectiveDatabaseTypeForConnection(config) }));
       return children.map((child) => ({ ...child, catalog: node.catalog, linkedServer: node.linkedServer, linkedCatalog: node.linkedCatalog, linkedSchema: node.linkedSchema }));
     };
+    let published: TreeNode[] | undefined;
     const publish = () => {
-      if (!signal.aborted) onProgress?.(childrenFromObjects());
+      if (signal.aborted || !onProgress) return;
+      published = childrenFromObjects();
+      onProgress(published);
     };
     for (const request of requestGroups) {
       if (!request.objectTypes.length) continue;
@@ -2778,20 +2788,20 @@ export const useConnectionStore = defineStore("connection", () => {
       let offset = 0;
       let refreshFromStart = false;
 
-      // Publish consecutive cached pages immediately. A stale page remains useful
-      // as the first paint. Any cached snapshot is then revalidated from zero so
-      // a fresh-but-incomplete cache cannot hide objects added outside the app.
+      // All cached pages are read synchronously. Project the complete prefix once
+      // before the first await instead of sorting and building every prefix.
+      // Revalidate from zero even on a fresh but incomplete cache hit.
       while (!signal.aborted && connectedIds.value.has(connectionId)) {
         const cached = cachedMetadataPage(pageScope(offset));
         if (!cached) break;
         refreshFromStart = true;
         objects.push(...(cached.value as ObjectInfo[]));
-        publish();
         if (cached.stale || cached.value.length < pageSize) break;
         offset += cached.value.length;
       }
 
       if (refreshFromStart) {
+        publish();
         objects.splice(groupStart);
         offset = 0;
       }
@@ -2805,7 +2815,8 @@ export const useConnectionStore = defineStore("connection", () => {
       }
     }
     if (signal.aborted || !connectedIds.value.has(connectionId)) return [];
-    return childrenFromObjects();
+    // Every successful live page, including an empty one, publishes its snapshot.
+    return published ?? childrenFromObjects();
   }
 
   async function loadPagedSimpleTableChildren(options: {
@@ -4247,6 +4258,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // Cache cleanup is best effort; the connection has already been removed.
         }
         await deleteSchemaCachePrefixBestEffort(quickOpenMetadataCacheKey(connectionId));
+        await deletePersistedCompletionForConnection(connectionId);
       }),
     );
   }
@@ -4959,7 +4971,7 @@ export const useConnectionStore = defineStore("connection", () => {
       node.children = [];
       clearLoadedChildrenCache(node.id);
     }
-    invalidateCompletionCache(connectionId, database);
+    invalidateCompletionCache(connectionId, database, { preservePersisted: true });
     clearSidebarStorageCaches(connectionId, database);
     invalidateObjectBrowserRowsCache({ connectionId, database });
     // 数据库级生命周期边界：与连接级断开一致，数据标签页的元数据 freshness
@@ -5252,7 +5264,7 @@ export const useConnectionStore = defineStore("connection", () => {
               // sidebar search.
               const databaseNodes = pageTreeChildren(node, allDatabaseNodes);
               if (config?.db_type === "sqlserver") {
-                const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []);
+                const linkedServers = useSettingsStore().editorSettings.sidebarPreloadSqlServerLinkedServers !== false ? await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []) : [];
                 const linkedDatabase = sqlServerLinkedRuntimeDatabase(config);
                 databaseNodes.push({
                   ...sqlServerLinkedRootNode(connectionId, linkedDatabase),
@@ -5482,18 +5494,9 @@ export const useConnectionStore = defineStore("connection", () => {
     node.isLoading = true;
     try {
       await ensureConnected(connectionId);
-      // MQTT subscription state belongs to the console. The global sidebar only
-      // exposes a single navigation entry and must not keep a second topic tree.
-      const consoleNode: TreeNode = {
-        id: `${connectionId}:mqtt-topic:__console__`,
-        label: "connection.mqttConsoleTitle",
-        type: "mqtt-topic" as const,
-        connectionId,
-        children: [],
-        isExpanded: false,
-      };
-      setChildren(node, [consoleNode]);
-      node.isExpanded = true;
+      // 订阅状态由连接打开的工作台管理，侧栏不再保留控制台子节点。
+      setChildren(node, []);
+      node.isExpanded = false;
     } catch (e) {
       recordMetadataLoadError(connectionId, e);
       throw e;
@@ -5927,9 +5930,9 @@ export const useConnectionStore = defineStore("connection", () => {
           if (useCachedChildren(node, options, load)) return;
           const config = getConfig(connectionId);
           const showSystemSchemas = config?.show_system_schemas === true;
-          // schemas-v5 invalidates cached children created before the public
-          // synonym scope was placed after all real schemas.
-          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" ? "schemas-v5" : "schemas-v3");
+          // Invalidate children cached before Xugu's public synonym ordering
+          // or before Kingbase schema nodes included comments.
+          const cacheVersion = ownerAwareMetadataCacheVersion(config, config?.db_type === "xugu" || config?.db_type === "kingbase" ? "schemas-v5" : "schemas-v3");
           const cacheKey = schemaCacheKey(connectionId, database, cacheVersion, showSystemSchemas ? "show-system" : "hide-system");
           if (!options?.force) {
             const cached = await loadPersistedTreeChildren(node, cacheKey, load);
@@ -7365,20 +7368,6 @@ export const useConnectionStore = defineStore("connection", () => {
       const isXugu = effectiveDbType === "xugu";
       const supportsXuguChildMetadata = isXugu && node.type === "table" && (await supportsXuguTableChildMetadata());
       load = reclaimTreeNodeLoad(load, node);
-      if (supportsXuguChildMetadata) {
-        children.push({
-          id: `${parentId}:__constraints`,
-          label: "tree.constraints",
-          type: "group-constraints",
-          connectionId,
-          database,
-          schema,
-          catalog,
-          tableName: table,
-          isExpanded: false,
-          children: [],
-        });
-      }
       const isMongoView = node.type === "mongo-collection" && mongoCollectionKindFromNode(node) === "view";
       if ((node.type === "table" || node.type === "mongo-collection") && !isMongoView && !parseSqlServerLinkedSchema(schema)) {
         if (metadataCapabilities.indexes && !isXugu) {
@@ -7405,6 +7394,20 @@ export const useConnectionStore = defineStore("connection", () => {
             id: `${parentId}:__fkeys`,
             label: "tree.foreignKeys",
             type: "group-fkeys",
+            connectionId,
+            database,
+            schema,
+            catalog,
+            tableName: table,
+            isExpanded: false,
+            children: [],
+          });
+        }
+        if (metadataCapabilities.constraints || supportsXuguChildMetadata) {
+          children.push({
+            id: `${parentId}:__constraints`,
+            label: "tree.constraints",
+            type: "group-constraints",
             connectionId,
             database,
             schema,
@@ -9467,6 +9470,7 @@ export const useConnectionStore = defineStore("connection", () => {
     loadDatabases,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
+    sidebarTableSizeBytes,
     loadRedisDatabases,
     refreshRedisDbKeyCounts,
     loadEtcdRoot,
@@ -9550,6 +9554,8 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionCache,
     invalidateCompletionTableCache,
     completionCacheRevision,
+    loadPersistedCompletionTables,
+    savePersistedCompletionTables,
     acquireEditorCompletionCache: editorCompletionCaches.acquire,
     invalidateMetadataCache,
     invalidateOracleTriggerLists,
@@ -9648,6 +9654,28 @@ export const useConnectionStore = defineStore("connection", () => {
         return;
       }
       if (nextLayout !== sidebarLayout.value) updateLayoutAndRebuild(nextLayout);
+    },
+    setConnectionGroupSubtreeExpanded(groupId: string, expanded: boolean) {
+      const group = findNode(treeNodes.value, groupId);
+      if (group?.type !== "connection-group") return;
+      if (!expanded) {
+        collapseExpandedTreeNodes([group]);
+        const nextLayout = collapseGroupSubtreeOp(sidebarLayout.value, groupId);
+        if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
+        return;
+      }
+
+      const expandedGroups: string[] = [];
+      function expandGroup(node: TreeNode) {
+        if (node.type !== "connection-group" || !node.children?.length) return;
+        node.isExpanded = true;
+        expandedGroups.push(node.id);
+        for (const child of node.children) expandGroup(child);
+      }
+      // Connection groups are already loaded. Leave database connections as they are.
+      expandGroup(group);
+      const nextLayout = expandGroupsOp(sidebarLayout.value, expandedGroups);
+      if (nextLayout !== sidebarLayout.value) updateLayoutWithoutRebuild(nextLayout);
     },
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);

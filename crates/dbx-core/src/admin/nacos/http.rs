@@ -189,9 +189,29 @@ impl NacosOpenApiAdmin {
         cfg: NacosAdminConfig,
         rnacos_console_session: RNacosConsoleSessionHandle,
     ) -> Result<Self, String> {
+        // Desktop also enables reqwest's default-tls, which selects Secure Transport
+        // on macOS. Load trust anchors only once for both direct and forwarded clients.
+        #[cfg(target_os = "macos")]
+        let tls = if !cfg.tls_skip_verify
+            && [&cfg.server_addr, &cfg.rnacos_console_addr, &cfg.metrics_url]
+                .iter()
+                .any(|url| url.starts_with("https://"))
+        {
+            Some(crate::host::macos_tls::client_config("Nacos", rustls_native_certs::load_native_certs().certs)?)
+        } else {
+            None
+        };
         // DBX resolves explicitly configured transport layers to an endpoint before building this client.
         let client_builder = || {
-            reqwest::Client::builder()
+            let builder = reqwest::Client::builder();
+            #[cfg(target_os = "macos")]
+            let builder = match &tls {
+                Some(config) => builder.use_preconfigured_tls(config.clone()),
+                // A preconfigured client would ignore reqwest's skip-verify setting.
+                None if cfg.tls_skip_verify => builder.use_rustls_tls(),
+                None => builder,
+            };
+            builder
                 .no_proxy()
                 .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
                 .cookie_store(true)
@@ -4808,18 +4828,24 @@ mod tests {
     const GATEWAY_TEST_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBjDCCATKgAwIBAgIUDvID2xSs+AWZz03zWVL3PsEAcMAwCgYIKoZIzj0EAwIw\nHDEaMBgGA1UEAwwRbmFjb3MuZXhhbXBsZS5jb20wIBcNMjYxMjE1MDcxNzIxWhgP\nMjEyNjExMjEwNzE3MjFaMBwxGjAYBgNVBAMMEW5hY29zLmV4YW1wbGUuY29tMFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERmMqjVj4aZS+3gv7DD7iHFDDBEbJvGIT\nwATWlnl5N4xADMYukfeUZ/V9RTJ8N4Mcf11b0Wi9XgIvI94kWd4S4aNQME4wHQYD\nVR0OBBYEFAj7kFj0AFVJ7EQrOiprGMUeXYa7MA8GA1UdEwEB/wQFMAMBAf8wHAYD\nVR0RBBUwE4IRbmFjb3MuZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSAAwRQIhAI+B\nyxKKcjsux5g8mOyKw/xm9J4qRIMDTH6psZWoj0WJAiBFcdwh18HBZHiWUFtlJlYc\niCCSDPH2/Dy+LvkBh+refA==\n-----END CERTIFICATE-----\n";
     const GATEWAY_TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQghQuDrZrsdrdIgJ7c\nBVcXYDDcLjL8J4JbsJAE3yo8nSKhRANCAARGYyqNWPhplL7eC/sMPuIcUMMERsm8\nYhPABNaWeXk3jEAMxi6R95Rn9X1FMnw3gxx/XVvRaL1eAi8j3iRZ3hLh\n-----END PRIVATE KEY-----\n";
 
-    /// 本地 HTTPS 网关：接受一条连接，返回 TLS 握手里的 SNI 与 HTTP 请求的 `Host` 头。
-    async fn serve_one_https_request(listener: tokio::net::TcpListener) -> (Option<String>, Option<String>) {
+    fn gateway_acceptor(versions: &[&'static rustls::SupportedProtocolVersion]) -> tokio_rustls::TlsAcceptor {
         let certs = rustls_pemfile::certs(&mut GATEWAY_TEST_CERT.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
         let key = rustls_pemfile::private_key(&mut GATEWAY_TEST_KEY.as_bytes()).unwrap().unwrap();
         let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let tls_config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(versions)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(certs, key)
             .unwrap();
-        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls_config));
+        tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls_config))
+    }
+
+    /// 本地 HTTPS 网关：接受一条连接，返回 TLS 握手里的 SNI 与 HTTP 请求的 `Host` 头。
+    async fn serve_one_https_request(
+        listener: tokio::net::TcpListener,
+        acceptor: tokio_rustls::TlsAcceptor,
+    ) -> (Option<String>, Option<String>) {
         let (tcp, _) = listener.accept().await.unwrap();
         let mut tls = acceptor.accept(tcp).await.unwrap();
         let sni = tls.get_ref().1.server_name().map(str::to_string);
@@ -4844,11 +4870,54 @@ mod tests {
         (sni, host)
     }
 
+    // Run with --features reqwest/default on macOS to exercise desktop feature unification.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn nacos_https_supports_tls13_and_tls12_with_explicit_skip_verify() {
+        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut cfg = test_admin_config(format!("https://{}", listener.local_addr().unwrap()));
+            cfg.tls_skip_verify = true;
+            let gateway = tokio::spawn(serve_one_https_request(listener, gateway_acceptor(&[version])));
+            let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+            admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap();
+            gateway.await.unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn nacos_https_reaches_certificate_verification_on_tls13_by_default() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_admin_config("https://nacos.example.com".into())
+            .with_forwarded_endpoint("127.0.0.1", listener.local_addr().unwrap().port())
+            .unwrap();
+        let gateway = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            gateway_acceptor(&[&rustls::version::TLS13]).accept(tcp).await.unwrap_err()
+        });
+        let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+        admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap_err();
+        // The self-signed certificate must be rejected *after* negotiating TLS 1.3.
+        let err = gateway.await.unwrap();
+        assert!(
+            matches!(
+                err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+                Some(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::UnknownCA
+                        | rustls::AlertDescription::CertificateUnknown
+                        | rustls::AlertDescription::BadCertificate
+                ))
+            ),
+            "{err:?}"
+        );
+    }
+
     /// 走传输层转发时：TCP 连到本地转发端口，TLS 仍使用原域名（SNI），HTTP `Host` 保持配置的逻辑地址。
     async fn assert_forwarded_https_keeps_logical_host(server_addr: &str, expected_host: &str) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let forwarded_port = listener.local_addr().unwrap().port();
-        let gateway = tokio::spawn(serve_one_https_request(listener));
+        let gateway = tokio::spawn(serve_one_https_request(listener, gateway_acceptor(rustls::DEFAULT_VERSIONS)));
 
         let mut config = test_admin_config(server_addr.to_string());
         config.version_mode = Some(NacosVersionMode::V2);

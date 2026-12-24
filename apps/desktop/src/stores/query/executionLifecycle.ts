@@ -7,7 +7,8 @@ import { recordQueryCancellationLatency } from "@/lib/diagnostics/resourceLifecy
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
 import { touchResult } from "@/lib/query/results/resultRun";
-import { publishResultGeneration } from "@/lib/query/results/resultViewState";
+import { applyLocalSortView, publishResultGeneration } from "@/lib/query/results/resultViewState";
+import { clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { frontendQueryTimeoutDelayMs } from "@/lib/sql/queryTimeout";
 import i18n from "@/i18n";
 
@@ -76,7 +77,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
 
   // A target switch invalidates publication immediately. Only the owner of the
   // running slot can clear its flags, including when the old target is gone.
-  function track(tab: QueryTab, executionId: string, connectionId: string) {
+  function track(tab: QueryTab, executionId: string, connectionId: string, preserveResult?: (tab: QueryTab) => boolean) {
     const epoch = targetEpoch(tab);
     const cancelCount = tab.cancelRequestCount ?? 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -118,7 +119,7 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
         failBatchSqlExecution(tab, executionId, error, false);
       }
       finishBatchSqlExecution(tab, executionId, status === "acknowledged");
-      if (!restorePendingResultRun(tab, executionId) && status !== "missing") {
+      if (!restorePendingResultRun(tab, executionId) && status !== "missing" && !preserveResult?.(tab)) {
         publishError(tab, status === "failed" ? error : new Error("Query canceled"));
       }
       finish();
@@ -138,10 +139,10 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     return run;
   }
 
-  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now()) {
+  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now(), options?: { preserveResult?: (tab: QueryTab) => boolean }) {
     // Transfer the slot without emitting a transient idle state to synchronous watchers.
     active.get(tab)?.retire();
-    const run = track(tab, executionId, connectionId);
+    const run = track(tab, executionId, connectionId, options?.preserveResult);
     tab.isExecuting = true;
     tab.isCancelling = false;
     tab.executingResultRunId = runId;
@@ -173,6 +174,10 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     tab.result = toErrorResult(e);
     tab.results = undefined;
     tab.activeResultIndex = undefined;
+    if (tab.resultSortMode === "local") {
+      clearLegacySortBaseline(tab);
+      applyLocalSortView(tab);
+    }
     if (previousDisplayedResults.some(Boolean)) {
       releaseReplacedResultLargeValues(tab, ...previousDisplayedResults);
     }

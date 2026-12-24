@@ -579,7 +579,7 @@ impl TdengineDriver {
 
     async fn use_database(&mut self, database: &str, token: &CancellationToken, timeout_secs: u64) -> Result<()> {
         let database = validate_database_name(database)?;
-        let sql = format!("USE {database}");
+        let sql = format!("USE {}", database_identifier(database));
         cancellable(token, timeout_secs, self.require_connection()?.exec(sql)).await?;
         self.current_database = database.to_string();
         Ok(())
@@ -970,7 +970,7 @@ fn validate_database_name(value: &str) -> Result<&str> {
     let value = value.trim();
     let mut chars = value.chars();
     let valid_start = chars.next().is_some_and(|char| char == '_' || char.is_ascii_alphabetic());
-    if !valid_start || !chars.all(|char| char == '_' || char.is_ascii_alphanumeric()) {
+    if !valid_start || !chars.all(|char| matches!(char, '_' | '-') || char.is_ascii_alphanumeric()) {
         bail!("invalid TDengine database name: {value}");
     }
     Ok(value)
@@ -1198,20 +1198,25 @@ fn quote_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+fn database_identifier(database: &str) -> String {
+    if database.contains('-') {
+        quote_identifier(database)
+    } else {
+        database.to_string()
+    }
+}
+
 fn quote_qualified_prefix(database: &str) -> String {
-    if database.trim().is_empty() {
+    let database = database.trim();
+    if database.is_empty() {
         String::new()
     } else {
-        format!("{}.", database.trim())
+        format!("{}.", database_identifier(database))
     }
 }
 
 fn qualified_name(database: &str, name: &str) -> String {
-    if database.trim().is_empty() {
-        quote_identifier(name)
-    } else {
-        format!("{}.{}", database.trim(), quote_identifier(name))
-    }
+    format!("{}{}", quote_qualified_prefix(database), quote_identifier(name))
 }
 
 fn json_text(value: &Value) -> Option<&str> {
@@ -1520,12 +1525,22 @@ mod tests {
     }
 
     #[test]
-    fn validates_database_names_before_using_unquoted_show_syntax() {
-        assert_eq!(validate_database_name("Power_1").unwrap(), "Power_1");
-        assert!(validate_database_name("power-data").is_err());
-        assert!(validate_database_name("power; DROP DATABASE other").is_err());
-        assert_eq!(quote_qualified_prefix("Power_1"), "Power_1.");
-        assert_eq!(qualified_name("Power_1", "meters"), "Power_1.`meters`");
+    fn quotes_hyphenated_database_names_in_metadata_sql() {
+        let cases = [("Power_1", "Power_1"), ("aa-bb", "`aa-bb`"), ("dt-device-data", "`dt-device-data`")];
+        for (name, identifier) in cases {
+            let database = effective_database(name, "").unwrap();
+            assert_eq!(database, name);
+            assert_eq!(effective_database("", database).unwrap(), name);
+            assert_eq!(quote_qualified_prefix(database), format!("{identifier}."));
+            assert_eq!(qualified_name(database, "meters"), format!("{identifier}.`meters`"));
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_database_names() {
+        for name in ["", "aa.bb", "aa`bb", "aa bb", "power; DROP DATABASE other"] {
+            assert!(validate_database_name(name).is_err(), "{name}");
+        }
     }
 
     #[tokio::test]

@@ -7,10 +7,12 @@ See LICENSE.md and the notices in scram/scram.go.
 
 The agent uses a local module replacement so both standard builds and
 `-mod=mod` builds include the patch. The changes are in conn.go (authentication
-code 13 and salt validation), sm3_auth.go (HMAC-SM3 response) and the module
-files. Authentication still runs inside the driver's existing TLS connection.
-This does not implement a separate GM/TLS transport.
+code 13 and SCRAM mechanism selection), sm3_auth.go (HMAC-SM3 response) and
+the module files. Authentication still runs inside the driver's existing TLS
+connection. This does not implement a separate GM/TLS transport.
 
 When replacing this copy with an upstream release, remove the replacement,
 run `go mod tidy` and run `go test ./...` from the agent directory.
-The password handshake test checks both SM3 and legacy MD5 packets.
+The password handshake test checks both SM3 and legacy MD5 packets. The SCRAM
+test checks that a server advertising SCRAM-SM3 is answered with the SM3 hash
+algorithm, while ordinary SCRAM-SHA-256 servers keep the existing path.

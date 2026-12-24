@@ -105,12 +105,22 @@ function orderByTermKey(term: string): string {
 export function combineDataGridOrderByInputs(manualOrderBy: string | undefined, structuredOrderBy: string | undefined): string | undefined {
   const manual = normalizedOrderBy(manualOrderBy);
   const structured = normalizedOrderBy(structuredOrderBy);
-  if (!manual) return structured || undefined;
-  if (!structured) return manual;
+  if (!manual && !structured) return undefined;
+  // Preserve manual terms verbatim (free-form expressions may differ only by
+  // string-literal case, e.g. COALESCE(x,'A') vs COALESCE(x,'a')), and only
+  // dedupe the structured terms — the sort builder can hold more than one rule
+  // for the same column, which previously produced a duplicated
+  // `ORDER BY col DESC, col DESC` in the final clause (#16978).
   const manualTerms = splitTopLevelOrderByTerms(manual);
-  const manualKeys = new Set(manualTerms.map(orderByTermKey));
-  const uniqueStructuredTerms = splitTopLevelOrderByTerms(structured).filter((term) => !manualKeys.has(orderByTermKey(term)));
-  return [...manualTerms, ...uniqueStructuredTerms].join(", ") || undefined;
+  const seen = new Set(manualTerms.map(orderByTermKey));
+  const terms = [...manualTerms];
+  for (const term of splitTopLevelOrderByTerms(structured)) {
+    const key = orderByTermKey(term);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    terms.push(term);
+  }
+  return terms.join(", ") || undefined;
 }
 
 export function buildDataGridStructuredOrderBy(rules: readonly DataGridStructuredSortRule[], quoteColumn: (columnName: string) => string): string | undefined {

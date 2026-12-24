@@ -6090,6 +6090,8 @@ pub async fn list_objects(
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
     let wants_tables = wants_table_objects(object_types);
     let wants_routines = wants_routine_objects(object_types);
+    let wants_triggers = wants_trigger_objects(object_types);
+    let wants_events = wants_event_objects(object_types);
     let paging_applied = limit.is_some() && object_query_supports_paging(object_types);
     let (query_limit, query_offset) = if paging_applied { (limit, offset) } else { (None, None) };
     let mut objects = Vec::new();
@@ -6130,21 +6132,21 @@ pub async fn list_objects(
         }
     }
 
-    // Routines are queried separately: some MySQL-compatible servers (sharding proxies,
-    // OceanBase/TiDB variants, restricted accounts) reject information_schema.ROUTINES with
-    // ER_UNKNOWN_ERROR (1105). Degrading gracefully keeps tables/views usable.
+    // Mixed browser listings can still show other objects when ROUTINES is unavailable.
+    // A routine-only caller must be able to distinguish a failed read from an empty catalog.
     if wants_routines {
         match query_routine_rows(&mut conn, database, object_types, query_limit, query_offset).await {
             Ok(routine_rows) => {
                 objects.extend(routine_rows.iter().map(|row| row_to_object(row, database)));
             }
+            Err(e) if !wants_tables && !wants_triggers && !wants_events => return Err(e),
             Err(e) => {
                 log::warn!("Skipping routines for database `{}` in object browser: {}", database, e);
             }
         }
     }
 
-    if wants_trigger_objects(object_types) {
+    if wants_triggers {
         let triggers_sql = list_triggers_objects_sql(database);
         match conn.query_iter(&triggers_sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
@@ -6161,7 +6163,7 @@ pub async fn list_objects(
         }
     }
 
-    if wants_event_objects(object_types) {
+    if wants_events {
         let events_sql = list_events_objects_sql(database);
         match conn.query_iter(&events_sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
@@ -13935,6 +13937,11 @@ mod tests {
                     } else if upper.starts_with("SHOW ") && upper.contains("FROM `DENIED`") {
                         let err = mysql_test_err_packet(1044, "42000", "Access denied for database 'denied'");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
+                    } else if upper.contains("INFORMATION_SCHEMA.ROUTINES")
+                        && upper.contains("ROUTINE_SCHEMA = 'ROUTINE_DENIED'")
+                    {
+                        let err = mysql_test_err_packet(1044, "42000", "Access denied for routines");
+                        mysql_tls_test_write(&mut socket, 1, &err).await;
                     } else if upper.contains("INFORMATION_SCHEMA.STATISTICS") && upper.contains("EXPRESSION") {
                         let err = mysql_test_err_packet(
                             1105,
@@ -13968,6 +13975,24 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn mysql_routine_only_listing_reports_denied_metadata_after_fallback() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_doris_metadata_test_server(listener));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(1), 1, &[]).await.unwrap();
+
+        let routines = ["PROCEDURE".into(), "FUNCTION".into()];
+        let result = list_objects(&pool, "routine_denied", Some(&routines), None, None).await;
+        assert!(matches!(result, Err(error) if error.contains("Access denied for routines")));
+        let mixed = ["TABLE".into(), "FUNCTION".into()];
+        list_objects(&pool, "routine_denied", Some(&mixed), None, None).await.unwrap();
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        assert_eq!(queries.iter().filter(|sql| sql.contains("information_schema.ROUTINES")).count(), 4);
     }
 
     #[tokio::test]

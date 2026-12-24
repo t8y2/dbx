@@ -91,6 +91,18 @@ describe("HTML dictionary", () => {
     ]);
   });
 
+  it("groups PostgreSQL trigger events per relation without merging same-named triggers on other tables", async () => {
+    const trigger = { name: "audit", timing: "AFTER", event: "INSERT", level: "ROW", comment: "Log changes" };
+    vi.mocked(api.listTriggers)
+      .mockResolvedValueOnce([trigger, { ...trigger, event: "UPDATE" }])
+      .mockResolvedValueOnce([trigger]);
+    const catalog = await collectDictionaryHtmlCatalog("conn", { db_type: "postgres" }, [relation, { ...relation, name: "orders" }], [], vi.fn());
+    expect(catalog).toEqual([
+      { kind: "TRIGGER", name: "store.public.items / audit", details: "AFTER INSERT OR UPDATE ROW", note: "Log changes" },
+      { kind: "TRIGGER", name: "store.public.orders / audit", details: "AFTER INSERT ROW", note: "Log changes" },
+    ]);
+  });
+
   it("does not duplicate the database name returned as a MySQL routine schema", async () => {
     vi.mocked(api.listObjects).mockResolvedValue([{ name: "find_item", object_type: "FUNCTION", schema: "store", signature: "text" }]);
     const catalog = await collectDictionaryHtmlCatalog("conn", { db_type: "mysql" }, [], [{ database: "store", schema: "" }], vi.fn());

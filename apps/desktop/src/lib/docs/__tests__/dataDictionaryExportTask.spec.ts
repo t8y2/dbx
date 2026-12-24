@@ -233,6 +233,21 @@ describe("dictionary file formats", () => {
     expect(saveDataDictionaryFile).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("handles denied MySQL routine metadata with continueOnError=%s", async (continueOnError) => {
+    const input = { ...formatRequest("html"), continueOnError };
+    const error = new Error("Access denied for routines");
+    vi.mocked(api.listObjects).mockRejectedValue(error);
+    startDataDictionaryExport(input);
+    if (!continueOnError) {
+      await vi.waitFor(() => expect(input.onFailure).toHaveBeenCalledExactlyOnceWith(error));
+      expect(saveDataDictionaryFile).not.toHaveBeenCalled();
+      return;
+    }
+    await vi.waitFor(() => expect(input.onSuccess).toHaveBeenCalledExactlyOnceWith(input.outputPath, 1));
+    const [, bytes] = vi.mocked(saveDataDictionaryFile).mock.calls[0]!;
+    expect(new TextDecoder().decode(bytes)).toContain("shop: Access denied for routines");
+  });
+
   it("writes HTML with catalog entries and escaped read warnings in permissive mode", async () => {
     const input = formatRequest("html");
     vi.mocked(api.listObjects).mockResolvedValue([{ name: "find_item", object_type: "FUNCTION", schema: "shop" }]);

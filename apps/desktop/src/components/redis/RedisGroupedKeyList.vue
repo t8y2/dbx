@@ -4,7 +4,7 @@ import { RecycleScroller } from "vue-virtual-scroller";
 import { KeyRound, Trash2, Copy, SquareArrowOutUpRight } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
-import CustomContextMenu from "@/components/ui/CustomContextMenu.vue";
+import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import type { RedisKeyInfo } from "@/lib/backend/api";
 import type { RedisKeyGrouping } from "@/lib/redis/redisKeyGrouping";
 import { RedisKeyGroupIndex, type RedisGroupedRow, type RedisOuterGroupBoundary, type RedisHeaderBoundary } from "@/lib/redis/redisKeyGroupIndex";
@@ -12,7 +12,19 @@ import { redisStickyHeaders, redisStickyHeight, REDIS_GROUP_ROW_HEIGHT } from "@
 import RedisGroupHeader from "./RedisGroupHeader.vue";
 import { createRedisKeyViewYield } from "@/lib/redis/redisKeyViewScheduler";
 
-const props = defineProps<{ keys: readonly RedisKeyInfo[]; config: RedisKeyGrouping; separator: string; scope: string; structureRevision: number; selected: string | null; checked: ReadonlySet<string>; busy: boolean; metadataEpoch: number; treeAllowed?: boolean }>();
+const props = defineProps<{
+  keys: readonly RedisKeyInfo[];
+  config: RedisKeyGrouping;
+  separator: string;
+  scope: string;
+  structureRevision: number;
+  selected: string | null;
+  checked: ReadonlySet<string>;
+  busy: boolean;
+  metadataEpoch: number;
+  treeAllowed?: boolean;
+  transferMenuItems?: (key: string) => ContextMenuItem[];
+}>();
 const emit = defineEmits<{ select: [RedisKeyInfo]; check: [RedisKeyInfo, MouseEvent]; pointerdown: [RedisKeyInfo, PointerEvent]; delete: [RedisKeyInfo, MouseEvent]; copy: [RedisKeyInfo]; openKeyDetailTab: [RedisKeyInfo]; scroll: [Event]; resize: []; requestList: [] }>();
 const { t } = useI18n();
 const expanded = shallowRef(new Set<string>());
@@ -214,10 +226,7 @@ onDeactivated(() => {
             />
             <CustomContextMenu
               v-else
-              :items="[
-                { label: t('redis.openKeyDetailTab'), icon: SquareArrowOutUpRight, action: () => emit('openKeyDetailTab', item.key) },
-                { label: t('redis.copyKeyName'), icon: Copy, action: () => emit('copy', item.key) },
-              ]"
+              :items="[{ label: t('redis.openKeyDetailTab'), icon: SquareArrowOutUpRight, action: () => emit('openKeyDetailTab', item.key) }, { label: t('redis.copyKeyName'), icon: Copy, action: () => emit('copy', item.key) }, ...(transferMenuItems?.(item.key.key_raw) ?? [])]"
               v-slot="{ onContextMenu }"
             >
               <div

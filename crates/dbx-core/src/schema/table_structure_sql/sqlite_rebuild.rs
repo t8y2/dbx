@@ -1531,6 +1531,7 @@ mod tests {
             triggers: Vec::new(),
             table_comment: None,
             original_table_comment: None,
+            original_mysql_engine: None,
             mysql_engine: None,
             mysql_auto_increment_value: None,
             transwarp_create: None,

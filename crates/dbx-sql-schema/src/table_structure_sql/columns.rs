@@ -591,10 +591,27 @@ fn primary_key_change(options: &TableStructureSqlOptions) -> Option<PrimaryKeyCh
     Some(PrimaryKeyChange { old_ids, new_ids, new_names })
 }
 
+/// Whether the primary-key ALTER will execute on a MyISAM table.
+///
+/// MyISAM supports AUTO_INCREMENT in a later key part (a grouped sequence),
+/// while InnoDB requires it to lead a key. The ALTER statements run before an
+/// engine change commits, so the persisted engine decides; only a persisted
+/// MyISAM table that is not being converted to another engine gets the
+/// relaxed rule. Unknown engines fail closed under the InnoDB rule.
+fn mysql_alter_allows_grouped_auto_increment(options: &TableStructureSqlOptions) -> bool {
+    let current_myisam =
+        options.original_mysql_engine.as_deref().is_some_and(|engine| engine.trim().eq_ignore_ascii_case("MyISAM"));
+    if !current_myisam {
+        return false;
+    }
+    !options.mysql_engine.as_deref().is_some_and(|engine| !engine.trim().eq_ignore_ascii_case("MyISAM"))
+}
+
 /// MySQL/InnoDB requires an AUTO_INCREMENT column to lead some index. When the
 /// draft sends an explicit key order, refuse a primary key that would leave an
 /// AUTO_INCREMENT key column without a leading key: the ALTER would fail with
-/// ERROR 1075, and coalescing the clauses cannot fix that final state.
+/// ERROR 1075, and coalescing the clauses cannot fix that final state. A draft
+/// that runs on MyISAM accepts the grouped key-part rule instead.
 fn mysql_auto_increment_primary_key_order_error(
     options: &TableStructureSqlOptions,
     change: &PrimaryKeyChange<'_>,
@@ -605,6 +622,7 @@ fn mysql_auto_increment_primary_key_order_error(
     if explicit_primary_key_order(options).is_none() || change.new_names.is_empty() {
         return None;
     }
+    let grouped = mysql_alter_allows_grouped_auto_increment(options);
     options
         .columns
         .iter()
@@ -613,8 +631,13 @@ fn mysql_auto_increment_primary_key_order_error(
                 && column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false))
         })
         .find(|column| {
-            let leads_primary =
-                change.new_names.first().is_some_and(|first| clean(first).eq_ignore_ascii_case(&clean(&column.name)));
+            let leads_primary = change.new_names.first().is_some_and(|first| {
+                clean(first).eq_ignore_ascii_case(&clean(&column.name))
+            }) || (grouped
+                && change
+                    .new_names
+                    .iter()
+                    .any(|name| clean(name).eq_ignore_ascii_case(&clean(&column.name))));
             !leads_primary && !mysql_column_leads_kept_index(options, column)
         })
         .map(|column| {
@@ -686,18 +709,21 @@ fn mysql_orphans_auto_increment_column(
 /// swaps two column names cannot credit one column's index to the other.
 ///
 /// This applies the InnoDB rule that the auto column must *lead* an index. MyISAM also accepts
-/// it in a later position of a multi-column index; DBX has no engine information here, so such
-/// a table loses AUTO_INCREMENT rather than every InnoDB table keeping an invalid one.
+/// it in a later position of a multi-column index; a persisted MyISAM table that keeps its
+/// engine accepts grouped keys, while an unknown engine fails closed under the InnoDB rule.
 fn mysql_column_leads_kept_index(options: &TableStructureSqlOptions, column: &EditableStructureColumn) -> bool {
     let Some(original_name) = column.original.as_ref().map(|original| original.name.as_str()) else {
         return false;
     };
+    let grouped = mysql_alter_allows_grouped_auto_increment(options);
     options.indexes.iter().any(|index| {
         !index.marked_for_drop
             && !has_existing_index_change(index)
             && index.original.as_ref().is_some_and(|original| {
                 !original.is_primary
-                    && original.columns.first().is_some_and(|first| clean(first).eq_ignore_ascii_case(original_name))
+                    && original.columns.iter().enumerate().any(|(position, name)| {
+                        (grouped || position == 0) && clean(name).eq_ignore_ascii_case(original_name)
+                    })
             })
     })
 }

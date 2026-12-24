@@ -201,6 +201,7 @@ fn structure_change_options(
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -1051,6 +1052,7 @@ fn index_change_options(
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -1148,6 +1150,7 @@ fn builds_mysql_column_and_index_changes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -1677,6 +1680,7 @@ fn builds_xugu_type_change_with_native_syntax() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -1976,6 +1980,7 @@ fn builds_mysql_unsigned_integer_column_with_length_before_attribute() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2023,6 +2028,7 @@ fn doris_table_editor_renames_column_without_mysql_change_syntax() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2181,6 +2187,7 @@ fn dameng_integer_column_omits_mysql_display_width() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2235,6 +2242,7 @@ fn builds_highgo_foreign_key_changes_with_postgres_syntax() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2323,6 +2331,7 @@ fn builds_informix_column_and_index_changes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2391,6 +2400,7 @@ fn oracle_does_not_generate_drop_sql_for_all_columns() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2476,6 +2486,7 @@ fn oracle_create_table_places_default_before_not_null() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2554,6 +2565,7 @@ fn oracle_create_table_preserves_character_length_units() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2601,6 +2613,7 @@ fn oracle_create_table_uses_unquoted_identifiers_for_new_objects() {
         triggers: Vec::new(),
         table_comment: Some("user table".to_string()),
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2649,6 +2662,7 @@ fn oracle_create_table_leaves_uppercase_regular_identifier_unquoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2696,6 +2710,7 @@ fn oracle_create_table_quotes_special_and_reserved_identifiers() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2746,6 +2761,7 @@ fn oracle_create_table_distinguishes_new_and_referenced_foreign_key_identifiers(
         triggers: vec![audit_trigger],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2797,6 +2813,7 @@ fn oracle_create_table_extracts_single_line_trigger_source_into_the_body() {
         triggers: vec![cloned_trigger],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2840,6 +2857,7 @@ fn oracle_create_table_warns_instead_of_emitting_an_unparsed_trigger_declaration
         triggers: vec![unsplittable],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2887,6 +2905,7 @@ fn oracle_existing_quoted_identifiers_keep_exact_spelling() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -2931,6 +2950,7 @@ fn oracle_new_identifier_formatting_does_not_change_other_dialects() {
             triggers: Vec::new(),
             table_comment: None,
             original_table_comment: None,
+            original_mysql_engine: None,
             mysql_engine: None,
             mysql_auto_increment_value: None,
             transwarp_create: None,
@@ -3042,6 +3062,7 @@ fn iris_drop_index_includes_table_name() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3095,6 +3116,7 @@ fn iris_ignores_comment_changes_but_keeps_supported_column_alters() {
         triggers: Vec::new(),
         table_comment: Some("new table description".to_string()),
         original_table_comment: Some("old table description".to_string()),
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3190,6 +3212,7 @@ fn oracle_compatible_databases_keep_comment_on_sql() {
             triggers: Vec::new(),
             table_comment: Some("new table description".to_string()),
             original_table_comment: Some("old table description".to_string()),
+            original_mysql_engine: None,
             mysql_engine: None,
             mysql_auto_increment_value: None,
             transwarp_create: None,
@@ -3236,6 +3259,7 @@ fn mysql_create_index_with_comment() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3281,6 +3305,7 @@ fn manticoresearch_builds_create_table_sql_only() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3336,6 +3361,7 @@ fn manticoresearch_builds_add_and_drop_column_sql() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3419,6 +3445,7 @@ fn gbase8a_uses_limited_mysql_ddl() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3501,6 +3528,7 @@ fn gbase8a_allows_mysql_style_column_reorder() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3554,6 +3582,7 @@ fn gbase8s_uses_informix_ddl_not_mysql() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3599,6 +3628,7 @@ fn gbase_without_driver_profile_still_uses_mysql_ddl() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3646,6 +3676,7 @@ fn manticoresearch_does_not_drop_id_column() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3726,6 +3757,7 @@ fn manticoresearch_warns_when_existing_column_properties_change() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3773,6 +3805,7 @@ fn manticoresearch_ignores_mysql_column_options() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3823,6 +3856,7 @@ fn manticoresearch_builds_text_column_properties() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3865,6 +3899,7 @@ fn manticoresearch_builds_json_secondary_index_property() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3903,6 +3938,7 @@ fn mysql_create_unique_index_with_comment_and_btree() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3943,6 +3979,7 @@ fn mysql_create_functional_index_preserves_key_part_syntax() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -3983,6 +4020,7 @@ fn mysql_add_timestamp_column_drops_invalid_precision() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4023,6 +4061,7 @@ fn mysql_add_timestamp_column_preserves_valid_precision() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4070,6 +4109,7 @@ fn builds_postgres_create_table_with_comments_and_index() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4114,6 +4154,7 @@ fn quotes_expression_like_new_index_columns_without_provenance() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4198,6 +4239,7 @@ fn create_table_trims_table_name_whitespace_for_all_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4247,6 +4289,7 @@ fn warns_for_sqlite_unsafe_column_changes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4305,6 +4348,7 @@ fn qualifies_attached_sqlite_table_and_index_changes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4386,6 +4430,7 @@ fn builds_rqlite_changes_with_sqlite_dialect() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4428,6 +4473,7 @@ fn builds_kingbase_add_column_without_column_keyword() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4505,6 +4551,7 @@ fn builds_mysql_column_reorder_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4573,6 +4620,7 @@ fn mysql_add_column_before_existing_column_does_not_reorder_shifted_column() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4648,6 +4696,7 @@ fn mysql_existing_column_reorder_does_not_reorder_columns_shifted_by_prior_move(
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4735,6 +4784,7 @@ fn mysql_moving_first_column_to_end_uses_single_reorder_statement() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4772,6 +4822,7 @@ fn builds_sql_server_quoted_column_and_index_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4894,6 +4945,7 @@ fn sqlserver_strips_mysql_display_width_from_fixed_integer_types() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4931,6 +4983,7 @@ fn sqlserver_strips_scale_from_float() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -4968,6 +5021,7 @@ fn sqlserver_preserves_float_mantissa_bits() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5030,6 +5084,7 @@ fn sqlserver_default_changes_drop_old_constraints_with_isolated_batches() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5264,6 +5319,7 @@ fn sqlserver_unchanged_foreign_key_does_not_warn_when_saving_other_changes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5306,6 +5362,7 @@ fn sqlserver_add_column_with_identity() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5349,6 +5406,7 @@ fn sqlserver_legacy_column_comment_change_uses_legacy_extended_properties() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5395,6 +5453,7 @@ fn dameng_add_column_with_identity() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5431,6 +5490,7 @@ fn dameng_uppercases_lowercase_column_type() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5474,6 +5534,7 @@ fn dameng_rejects_identity_on_incompatible_type() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5519,6 +5580,7 @@ fn sqlserver_rejects_identity_on_incompatible_type() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5569,6 +5631,7 @@ fn sqlserver_foreign_key_edits_generate_alter_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5628,6 +5691,7 @@ fn sqlserver_unchanged_identity_extra_does_not_mark_existing_column_changed() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5681,6 +5745,7 @@ fn dameng_unchanged_identity_extra_does_not_mark_existing_column_changed() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -5947,6 +6012,7 @@ fn dameng_rejects_adding_second_identity_column() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -6012,6 +6078,7 @@ fn sqlserver_existing_column_identity_change_warns_without_unchanged_foreign_key
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -6056,6 +6123,7 @@ fn builds_duckdb_create_table_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -6189,6 +6257,7 @@ fn builds_clickhouse_nullable_comment_and_reorder_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -6248,6 +6317,7 @@ fn builds_h2_schema_qualified_existing_column_statements() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -7698,6 +7768,106 @@ fn mysql_explicit_order_rejects_auto_increment_key_column_not_leading() {
 }
 
 #[test]
+fn mysql_explicit_order_allows_myisam_auto_increment_later_key_part() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.original_position = Some(0);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    id.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    let mut tenant_id = existing_pk_column("tenant_id", "bigint", true, true);
+    tenant_id.original_position = Some(1);
+
+    let mut options = structure_change_options(DatabaseType::Mysql, None, "orders", vec![id, tenant_id]);
+    // Unchanged existing MyISAM table: the editor omits the target engine, so the
+    // persisted engine metadata is the only signal.
+    options.original_mysql_engine = Some("MyISAM".to_string());
+    options.indexes = vec![existing_primary_index("PRIMARY", &["id", "tenant_id"])];
+    options.primary_key_columns = Some(vec!["tenant_id".to_string(), "id".to_string()]);
+
+    let result = build_table_structure_change_sql(options);
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["ALTER TABLE `orders` DROP PRIMARY KEY, ADD PRIMARY KEY (`tenant_id`, `id`);"]);
+}
+
+#[test]
+fn mysql_explicit_order_rejects_auto_increment_later_key_part_when_targeting_myisam_from_innodb() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.original_position = Some(0);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    id.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    let mut tenant_id = existing_pk_column("tenant_id", "bigint", true, true);
+    tenant_id.original_position = Some(1);
+
+    let mut options = structure_change_options(DatabaseType::Mysql, None, "orders", vec![id, tenant_id]);
+    // The primary-key ALTER runs before the ENGINE change, so the persisted
+    // InnoDB engine still applies ERROR 1075 even though the target is MyISAM.
+    options.original_mysql_engine = Some("InnoDB".to_string());
+    options.mysql_engine = Some("MyISAM".to_string());
+    options.indexes = vec![existing_primary_index("PRIMARY", &["id", "tenant_id"])];
+    options.primary_key_columns = Some(vec!["tenant_id".to_string(), "id".to_string()]);
+
+    let result = build_table_structure_change_sql(options);
+
+    assert!(result.statements.is_empty(), "{:?}", result.statements);
+    assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+    assert!(result.warnings[0].contains("ERROR 1075"), "{:?}", result.warnings);
+}
+
+#[test]
+fn mysql_explicit_order_rejects_grouped_auto_increment_when_converting_myisam_to_innodb() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.original_position = Some(0);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    id.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    let mut tenant_id = existing_pk_column("tenant_id", "bigint", true, true);
+    tenant_id.original_position = Some(1);
+
+    let mut options = structure_change_options(DatabaseType::Mysql, None, "orders", vec![id, tenant_id]);
+    options.original_mysql_engine = Some("MyISAM".to_string());
+    options.mysql_engine = Some("InnoDB".to_string());
+    options.indexes = vec![existing_primary_index("PRIMARY", &["id", "tenant_id"])];
+    options.primary_key_columns = Some(vec!["tenant_id".to_string(), "id".to_string()]);
+
+    let result = build_table_structure_change_sql(options);
+
+    assert!(result.statements.is_empty(), "{:?}", result.statements);
+    assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+    assert!(result.warnings[0].contains("ERROR 1075"), "{:?}", result.warnings);
+}
+
+#[test]
+fn mysql_myisam_kept_index_allows_auto_increment_later_key_part() {
+    let mut old_pk = existing_pk_column("id", "bigint", true, false);
+    old_pk.id = "old_id".to_string();
+    old_pk.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    old_pk.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+
+    let mut new_pk = existing_pk_column("external_id", "varchar(64)", false, true);
+    new_pk.id = "new_external_id".to_string();
+
+    let mut myisam = structure_change_options(DatabaseType::Mysql, None, "users", vec![old_pk.clone(), new_pk.clone()]);
+    myisam.original_mysql_engine = Some("MyISAM".to_string());
+    myisam.indexes = vec![existing_index("idx_users_tenant_id", &["tenant_id", "id"], false)];
+    let result = build_table_structure_change_sql(myisam);
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["ALTER TABLE `users` DROP PRIMARY KEY, ADD PRIMARY KEY (`external_id`);"]);
+
+    // The same kept index under a persisted InnoDB table (or an unknown engine)
+    // does not cover the auto column, so the flag is cleared in the same ALTER.
+    let mut innodb = structure_change_options(DatabaseType::Mysql, None, "users", vec![old_pk, new_pk]);
+    innodb.original_mysql_engine = Some("InnoDB".to_string());
+    innodb.indexes = vec![existing_index("idx_users_tenant_id", &["tenant_id", "id"], false)];
+    let result = build_table_structure_change_sql(innodb);
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE `users` DROP PRIMARY KEY, MODIFY COLUMN `id` bigint NOT NULL, ADD PRIMARY KEY (`external_id`);"
+        ]
+    );
+}
+
+#[test]
 fn mysql_explicit_order_keeps_auto_increment_leading_primary_key_in_one_alter() {
     let mut id = existing_pk_column("id", "bigint", true, true);
     id.original_position = Some(0);
@@ -7810,6 +7980,7 @@ fn mysql_create_table_with_auto_increment() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -7850,6 +8021,7 @@ fn mysql_create_table_keeps_column_charset_collation_and_comment() {
         triggers: Vec::new(),
         table_comment: Some("User accounts".to_string()),
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -7894,6 +8066,7 @@ fn mysql_compatible_databases_do_not_emit_mysql_column_charset_clauses() {
             triggers: Vec::new(),
             table_comment: None,
             original_table_comment: None,
+            original_mysql_engine: None,
             mysql_engine: None,
             mysql_auto_increment_value: None,
             transwarp_create: None,
@@ -7935,6 +8108,7 @@ fn mysql_create_table_with_on_update_current_timestamp() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8255,6 +8429,7 @@ fn postgres_create_table_with_identity() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8497,6 +8672,7 @@ fn dameng_create_table_with_identity() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8536,6 +8712,7 @@ fn dameng_create_table_preserves_character_length_units() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8583,6 +8760,7 @@ fn dameng_alter_column_preserves_character_length_unit() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8630,6 +8808,7 @@ fn dameng_rename_column_uses_alter_column_rename_to() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8681,6 +8860,7 @@ fn dameng_rejects_multiple_identity_columns() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8722,6 +8902,7 @@ fn dameng_rejects_zero_identity_increment() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8764,6 +8945,7 @@ fn sqlserver_create_table_with_identity() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8801,6 +8983,7 @@ fn mysql_quotes_datetime_literal_default() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8838,6 +9021,7 @@ fn mysql_does_not_quote_current_timestamp() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8876,6 +9060,7 @@ fn mysql_does_not_quote_temporal_function_with_parens() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8913,6 +9098,7 @@ fn mysql_date_literal_default_is_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8950,6 +9136,7 @@ fn mysql_time_literal_default_is_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -8987,6 +9174,7 @@ fn non_temporal_types_are_not_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9131,6 +9319,7 @@ fn builds_mysql_foreign_key_changes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9173,6 +9362,7 @@ fn builds_mysql_composite_foreign_key() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9218,6 +9408,7 @@ fn builds_oracle_foreign_key_with_supported_actions() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9267,6 +9458,7 @@ fn builds_oracle_foreign_key_replacement() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9316,6 +9508,7 @@ fn builds_mysql_trigger_changes() {
         triggers: vec![existing],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9355,6 +9548,7 @@ fn builds_sqlserver_trigger_with_multiple_events() {
         triggers: vec![trigger("orders_audit", "AFTER", "INSERT, UPDATE", "BEGIN\n  SET NOCOUNT ON;\nEND")],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9411,6 +9605,7 @@ fn rebuilds_changed_sqlserver_trigger_from_complete_metadata_source() {
         triggers: vec![existing],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9463,6 +9658,7 @@ fn sqlserver_trigger_edit_restores_disabled_state() {
         original_table_comment: None,
         partitioned: false,
         foreign_table: false,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9517,6 +9713,7 @@ fn unchanged_postgres_trigger_does_not_block_column_rename() {
         triggers: vec![existing],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9560,6 +9757,7 @@ fn changed_postgres_trigger_remains_unsupported() {
         triggers: vec![existing],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9597,6 +9795,7 @@ fn trigger_change_sql(
         triggers,
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9837,6 +10036,7 @@ fn allows_editing_existing_oracle_trigger() {
         triggers: vec![existing],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9875,6 +10075,7 @@ fn builds_oracle_statement_trigger_without_row_clause() {
         triggers: vec![trigger("ORDERS_AUDIT", "BEFORE STATEMENT", "UPDATE OF STATUS", "BEGIN\n  NULL;\nEND;\n/")],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9924,6 +10125,7 @@ fn drops_existing_oracle_trigger_without_reconstructing_it() {
         triggers: vec![existing],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9957,6 +10159,7 @@ fn rejects_unsupported_oracle_compound_trigger_shape() {
         triggers: vec![trigger("ORDERS_CT", "COMPOUND", "UPDATE", "BEGIN\n  NULL;\nEND;")],
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -9994,6 +10197,7 @@ fn mysql_varchar_default_is_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10032,6 +10236,7 @@ fn mysql_char_default_is_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10071,6 +10276,7 @@ fn mysql_text_default_is_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10108,6 +10314,7 @@ fn mysql_enum_default_is_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10145,6 +10352,7 @@ fn mysql_int_default_is_not_quoted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10296,6 +10504,7 @@ fn mysql_character_column_add_with_charset_collation() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10426,6 +10635,7 @@ fn mysql_numeric_column_omits_charset_collation_in_column_definition() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10481,6 +10691,7 @@ fn mysql_numeric_column_ignores_charset_collation_in_change_detection() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10531,6 +10742,7 @@ fn mysql_character_column_detects_charset_collation_change() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10586,6 +10798,7 @@ fn mysql_character_column_preserves_charset_collation_on_other_change() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10674,6 +10887,7 @@ fn mysql_inherited_column_charset_is_omitted_from_generated_ddl() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10730,6 +10944,7 @@ fn mysql_explicit_column_charset_survives_the_table_default_comparison() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10787,6 +11002,7 @@ fn mysql_inherited_column_charset_does_not_register_as_a_change() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10837,6 +11053,7 @@ fn mysql_collation_switched_away_from_the_table_default_is_emitted() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10892,6 +11109,7 @@ fn mysql_column_charset_switched_to_the_table_default_drops_the_clause() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10944,6 +11162,7 @@ fn mysql_column_charset_is_kept_when_the_table_default_is_unknown() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -10991,6 +11210,7 @@ fn mysql_create_table_omits_inherited_column_charset() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -11708,6 +11928,7 @@ fn mysql_create_table_with_generated_column() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -11760,6 +11981,7 @@ fn oscar_create_table_with_primary_key_and_comments() {
         triggers: Vec::new(),
         table_comment: Some("user table".to_string()),
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -11970,6 +12192,7 @@ fn oscar_drop_index_with_schema_qualifier() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12003,6 +12226,7 @@ fn oscar_table_comment_uses_comment_on_table() {
         triggers: Vec::new(),
         table_comment: Some("new comment".to_string()),
         original_table_comment: Some("old comment".to_string()),
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12098,6 +12322,7 @@ fn postgres_partitioned_parent_concurrent_request_rejected() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12141,6 +12366,7 @@ fn postgres_partitioned_parent_plain_index_unchanged() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12196,6 +12422,7 @@ fn postgres_create_table_partitioned_concurrent_request_rejected() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12335,6 +12562,7 @@ fn postgres_create_table_concurrent_index() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12476,6 +12704,7 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12726,6 +12955,7 @@ fn gaussdb_m_rebuild_index_unchanged_type_does_not_rebuild() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12785,6 +13015,7 @@ fn mysql_create_table_nullable_timestamp_without_default_gets_explicit_null() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12826,6 +13057,7 @@ fn mysql_create_table_nullable_timestamp_with_default_still_gets_explicit_null()
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12865,6 +13097,7 @@ fn mysql_create_table_nullable_datetime_does_not_gain_null_keyword() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -12904,6 +13137,7 @@ fn mysql_add_column_nullable_timestamp_without_default_gets_explicit_null() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,

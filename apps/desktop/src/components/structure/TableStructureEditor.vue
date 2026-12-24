@@ -160,7 +160,7 @@ import {
 } from "@/lib/table/tableStructureEditorSql";
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
-import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
 import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
@@ -2659,7 +2659,7 @@ const columnSearchMatchCount = computed(() => (columnSearchText.value.trim() ? f
 const filteredIndexRowIds = computed(() => {
   const query = indexSearchText.value.trim().toLowerCase();
   if (!query) return new Set<string>();
-  return new Set(indexes.value.filter((index) => indexMatchesSearch(index, query)).map((index) => index.id));
+  return new Set(displayedIndexes.value.filter((index) => indexMatchesSearch(index, query)).map((index) => index.id));
 });
 const indexSearchMatchCount = computed(() => (indexSearchText.value.trim() ? filteredIndexRowIds.value.size : 0));
 const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqlserver" ? ["", "CASCADE", "SET NULL", "NO ACTION"] : ["", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"]));
@@ -3928,7 +3928,7 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
     originalTableComment: isCreateMode.value ? undefined : originalTableComment.value,
     tableType: isCreateMode.value ? undefined : props.tableType,
     mysqlAutoIncrementValue: isCreateMode.value && canEditMysqlAutoIncrement.value ? mysqlAutoIncrementValue.value || undefined : undefined,
-    mysqlEngine: mysqlTableEngineSqlOption({ value: mysqlTableEngine.value, originalValue: originalMysqlTableEngine.value }, isCreateMode.value, supportsMysqlEngine.value && !mysqlTableEngineLoading.value && !mysqlTableEngineLoadError.value),
+    ...mysqlTableEngineSqlOptions({ value: mysqlTableEngine.value, originalValue: originalMysqlTableEngine.value }, isCreateMode.value, supportsMysqlEngine.value && !mysqlTableEngineLoading.value && !mysqlTableEngineLoadError.value),
     transwarpCreate: isCreateMode.value && databaseType.value === "transwarp" ? buildInceptorCreateOptions(physicalOptions.value, columns.value) : undefined,
     tableCollation: mysqlTableDefaultCollation.value || undefined,
     partitioned: isPartitionedParent.value,
@@ -6493,7 +6493,7 @@ function columnIndexContextMenuItems(targets: EditableStructureColumn[]): Contex
     }));
   if (primaryColumns.length)
     addItems.unshift({
-      label: `PRIMARY (${primaryColumns.map((column) => column.name).join(", ")})`,
+      label: `PRIMARY (${primaryKeyColumnNames.value.join(", ")})`,
       icon: KeyRound,
       iconClass: "text-amber-600 dark:text-amber-400",
       disabled: () => disabled() || targets.every((column) => column.isPrimaryKey) || targets.some(isPrimaryKeyDisabled),
@@ -8780,7 +8780,7 @@ function applyInitialStructureTarget() {
   }
 
   if (appliedInitialTargetScrollKey === key) return;
-  const hasMatch = target.kind === "column" ? columns.value.some((column) => columnMatchesSearch(column)) : indexes.value.some((index) => indexMatchesSearch(index));
+  const hasMatch = target.kind === "column" ? columns.value.some((column) => columnMatchesSearch(column)) : displayedIndexes.value.some((index) => indexMatchesSearch(index));
   if (!hasMatch) return;
   appliedInitialTargetScrollKey = key;
   void nextTick(() => {

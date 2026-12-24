@@ -299,8 +299,17 @@ pub struct TableStructureSqlOptions {
     pub table_comment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_table_comment: Option<String>,
+    /// MySQL engine requested for the table after the change (ALTER target or
+    /// CREATE engine). `None` leaves an existing table's engine untouched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mysql_engine: Option<String>,
+    /// MySQL engine reported by the persisted table before this edit, when
+    /// known. `mysql_engine` is only the requested target, and the ALTER
+    /// statements run before an ENGINE change commits, so engine-specific
+    /// AUTO_INCREMENT validation (MyISAM grouped keys vs InnoDB leading keys)
+    /// must use this persisted engine instead of the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_mysql_engine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mysql_auto_increment_value: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

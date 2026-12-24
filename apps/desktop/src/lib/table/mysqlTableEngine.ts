@@ -103,6 +103,26 @@ export function mysqlTableEngineSqlOption(draft: MysqlTableEngineDraft, isCreate
   return value;
 }
 
+export interface MysqlTableEngineSqlOptions {
+  mysqlEngine?: string;
+  originalMysqlEngine?: string;
+}
+
+/**
+ * Engine fields for the structure SQL payload. Both require valid engine
+ * metadata: a failed or stale refresh must not pass a previous engine to the
+ * SQL builder, which uses the persisted engine to choose MyISAM vs InnoDB
+ * AUTO_INCREMENT validation and fails closed when it is absent.
+ */
+export function mysqlTableEngineSqlOptions(draft: MysqlTableEngineDraft, isCreateMode: boolean, metadataReady: boolean): MysqlTableEngineSqlOptions {
+  if (!metadataReady) return {};
+  const original = draft.originalValue.trim();
+  return {
+    mysqlEngine: mysqlTableEngineSqlOption(draft, isCreateMode, true),
+    ...(!isCreateMode && original ? { originalMysqlEngine: original } : {}),
+  };
+}
+
 export function supportsMysqlTableEngine(connection: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
   if (connection?.db_type !== "mysql") return false;
   const profile = connection.driver_profile?.trim().toLowerCase();

@@ -179,6 +179,11 @@ export interface BuildTableStructureChangeSqlOptions {
   tableComment?: string;
   originalTableComment?: string;
   mysqlEngine?: string;
+  /** MySQL only: engine of the persisted table before this edit. `mysqlEngine`
+   * is the requested target and is omitted when unchanged, so ALTER-time
+   * validation (e.g. MyISAM grouped AUTO_INCREMENT keys) needs the persisted
+   * engine separately. */
+  originalMysqlEngine?: string;
   mysqlAutoIncrementValue?: string;
   transwarpCreate?: TranswarpCreateTableOptions;
   /** MySQL only: the table's current default collation. Columns whose collation merely

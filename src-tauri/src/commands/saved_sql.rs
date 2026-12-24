@@ -284,7 +284,7 @@ async fn write_files_to_system_clipboard(app: AppHandle, paths: Vec<PathBuf>) ->
             let _ = tx.send(write_files_to_linux_clipboard(&paths));
         })
         .map_err(|e| format!("Failed to schedule Linux clipboard update: {e}"))?;
-        return rx.await.map_err(|_| "Linux clipboard update was cancelled".to_string())?;
+        rx.await.map_err(|_| "Linux clipboard update was cancelled".to_string())?
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]

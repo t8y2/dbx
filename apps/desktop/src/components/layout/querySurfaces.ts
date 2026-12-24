@@ -19,6 +19,7 @@ export interface QueryEditorSurfaceHandle {
   focusResultGrid(): boolean;
   cancelResultGridFocus(): void;
   focusSqlEditor(): boolean;
+  focusDataGrid?(): boolean;
   focusSearch(target?: Element | null): boolean;
   focusWhere(): boolean;
   openGoToColumn(): boolean;
@@ -135,7 +136,7 @@ export interface ContentAreaSurfaceEmits {
   focusStatement: [tabId: string, range: StatementRange | null];
   focusErrorOffset: [tabId: string, offset: number];
   openSettings: [initialTab?: string, initialSection?: string];
-  openConnectionSettings: [connectionId: string, initialTab: "advanced"];
+  openConnectionSettings: [connectionId: string, initialTab: "advanced" | "parameters"];
   toggleZenMode: [];
   toggleResultsPane: [];
 }

@@ -77,6 +77,16 @@ const surfaceBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits
 const activeSurfaceRef = ref<QueryEditorSurfaceHandle | null>(null);
 const toolbarRef = ref<InstanceType<typeof EditorToolbar> | null>(null);
 const tabBarRef = ref<InstanceType<typeof EditorGroupTabBar> | null>(null);
+const tabSurfaceRef = ref<HTMLElement | null>(null);
+
+function focusActiveSurface(): boolean {
+  const surface = activeSurfaceRef.value;
+  if (surface?.focusSqlEditor() || surface?.focusDataGrid?.()) return true;
+  const container = tabSurfaceRef.value;
+  if (!container) return false;
+  if (!container.contains(document.activeElement)) container.focus({ preventScroll: true });
+  return container.contains(document.activeElement);
+}
 
 defineExpose({
   tabIdsInDisplayOrder: () => tabBarRef.value?.tabIdsInDisplayOrder ?? props.tabIds,
@@ -84,6 +94,7 @@ defineExpose({
   focusResultGrid: () => activeSurfaceRef.value?.focusResultGrid() ?? false,
   cancelResultGridFocus: () => activeSurfaceRef.value?.cancelResultGridFocus(),
   focusSqlEditor: () => activeSurfaceRef.value?.focusSqlEditor() ?? false,
+  focusActiveSurface,
   focusSearch: (target: Element | null = null) => activeSurfaceRef.value?.focusSearch(target) ?? false,
   openConnectionPicker: () => toolbarRef.value?.openConnectionPicker() ?? false,
   openDatabasePicker: () => toolbarRef.value?.openDatabasePicker() ?? false,
@@ -281,7 +292,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @unfold-all="activeSurfaceRef?.unfoldAll?.()"
         @toggle-sql-keyword-case="activeTab && toolbar.toggleSqlKeywordCase(activeTab.id)"
         @save-sql="(tabId: string) => toolbar.saveSql(tabId)"
-        @save-object-source-local="(tabId: string) => toolbar.saveObjectSourceLocal(tabId)"
+        @save-object-source-local="(tabId: string, replaceRoutine?: boolean) => toolbar.saveObjectSourceLocal(tabId, replaceRoutine)"
         @save-object-source-to-library="(tabId: string) => toolbar.saveObjectSourceToLibrary(tabId)"
         @save-routine-to-database="(tabId: string) => toolbar.saveRoutineToDatabase(tabId)"
         @change-encoding="changeExternalSqlEncoding"
@@ -295,7 +306,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @set-default-database="activeTab && toolbar.setDefaultDatabase(activeTab.id)"
         @clear-default-database="activeTab && toolbar.clearDefaultDatabase(activeTab.id)"
       />
-      <div class="relative flex-1 min-h-0">
+      <div ref="tabSurfaceRef" tabindex="-1" class="relative flex-1 min-h-0">
         <TabSurfaceCache v-if="activeTab" :active-id="activeTab.id" :tab-ids="tabIds">
           <QueryEditorSurface
             v-if="activeTab?.mode === 'query'"

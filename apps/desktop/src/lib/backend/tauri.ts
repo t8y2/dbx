@@ -4422,6 +4422,21 @@ export async function redisSetExpireAt(connectionId: string, db: number, keyRaw:
   return invoke("redis_set_expire_at", { connectionId, db, keyRaw, expireAt });
 }
 
+export type RedisTransfer =
+  | { kind: "copy"; target: number; replace: boolean }
+  | { kind: "move"; target: number }
+  | { kind: "dump" }
+  | { kind: "restore"; payload: string; ttl_ms: number; replace: boolean };
+
+export type RedisTransferResult =
+  | { status: "applied" | "skipped" }
+  | { status: "failed"; message: string }
+  | { status: "dumped"; payload: string; ttl_ms: number };
+
+export async function redisTransferKeys(connectionId: string, db: number, keyRaws: string[], action: RedisTransfer): Promise<RedisTransferResult[]> {
+  return invoke("redis_transfer_keys", { connectionId, db, keyRaws, action });
+}
+
 export async function redisSetKeysTtl(connectionId: string, db: number, keyRaws: string[], ttl: number): Promise<RedisKeysExpiryResult> {
   return invoke("redis_set_keys_ttl", { connectionId, db, keyRaws, ttl });
 }
@@ -6656,6 +6671,15 @@ export interface TableImportPreviewRequest {
   previewLimit?: number | null;
 }
 
+export interface TableImportCreateTablePreviewRequest {
+  connectionId: string;
+  database?: string | null;
+  schema: string;
+  table: string;
+  sourceColumns: string[];
+  mappings: TableImportColumnMapping[];
+}
+
 export interface TableImportPreview {
   fileName: string;
   filePath: string;
@@ -6744,6 +6768,10 @@ export async function previewTableImportFile(filePathOrRequest: string | File | 
   }
   const request: TableImportPreviewRequest = typeof filePathOrRequest === "string" ? { ...options, filePath: filePathOrRequest } : filePathOrRequest;
   return invoke("preview_table_import_file", { request });
+}
+
+export async function previewTableImportCreateSql(request: TableImportCreateTablePreviewRequest): Promise<string> {
+  return invoke("preview_table_import_create_sql", { request });
 }
 
 export async function importTableFile(request: TableImportRequest, onProgress: (progress: TableImportProgress) => void): Promise<TableImportSummary> {
@@ -7099,6 +7127,7 @@ export interface TableExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -7188,6 +7217,7 @@ export interface QueryResultExportRequest {
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
   bigintAsText?: boolean;
+  xlsxFontFamily?: string;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7482,6 +7512,7 @@ export async function exportQueryResultXlsx(
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7496,6 +7527,7 @@ export async function exportQueryResultXlsx(
       dateTimeFormat,
       headerCommentRows,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }
@@ -7515,6 +7547,7 @@ export async function exportQueryResultsXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   bigintAsText?: boolean,
+  fontFamily?: string,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7523,6 +7556,7 @@ export async function exportQueryResultsXlsx(
       autoFilter,
       dateTimeFormat,
       ...(bigintAsText && { bigintAsText }),
+      ...(fontFamily && { fontFamily }),
     },
   });
 }

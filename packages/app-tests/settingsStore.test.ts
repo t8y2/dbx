@@ -1117,7 +1117,7 @@ test("AI partner presets reuse a supported runtime adapter", () => {
 
 test("API AI provider settings expose and persist a default model ID", () => {
   const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
-  const modelControl = source.indexOf('<Input v-model="aiEditModel"');
+  const modelControl = source.search(/<Input\b[^>]*\sv-model="aiEditModel"/);
 
   assert.ok(modelControl >= 0);
   assert.match(source.slice(modelControl - 300, modelControl + 300), /v-if="!aiIsCcSwitchProvider && !aiIsCliProvider"[\s\S]*t\("ai\.defaultModel"\)[\s\S]*t\('ai\.manualModelPlaceholder'\)/);

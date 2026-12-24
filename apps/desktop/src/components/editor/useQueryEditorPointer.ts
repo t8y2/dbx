@@ -258,7 +258,7 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
     cursor.style.height = `${Math.max(16, Math.round(coords.bottom - coords.top))}px`;
   }
 
-  function startEditorSelectionDrag(currentView: EditorViewType, event: MouseEvent): boolean {
+  function startEditorSelectionDrag(currentView: EditorViewType, event: MouseEvent, onClick?: (event: MouseEvent) => boolean): boolean {
     if (!startsQueryEditorSelectionDrag(event)) return false;
 
     const selection = selectedRangeAtPointer(currentView, event);
@@ -326,6 +326,8 @@ export function useQueryEditorPointer(options: QueryEditorPointerOptions) {
         moveOrCopySelectionToPointer(currentView, selection, upEvent);
         return;
       }
+      // A navigation click can target the identifier selected by the previous jump.
+      if (onClick?.(upEvent)) return;
       const pos = currentView.posAtCoords({
         x: upEvent.clientX,
         y: upEvent.clientY,

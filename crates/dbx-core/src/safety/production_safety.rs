@@ -338,11 +338,7 @@ pub fn sql_references_disallowed_database_for_connection(
     active_database: &str,
     allowed_databases: &[String],
 ) -> bool {
-    let static_postgres_query = matches!(connection.db_type, DatabaseType::Postgres)
-        && connection
-            .driver_profile
-            .as_deref()
-            .is_none_or(|profile| profile.is_empty() || profile.eq_ignore_ascii_case("postgres"))
+    let static_postgres_query = connection.db_type.is_native_postgres_profile(connection.driver_profile.as_deref())
         && has_static_postgres_query_structure(sql);
     sql_database_scope_is_disallowed(
         sql,
@@ -1267,6 +1263,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 30,
             ssl: false,
@@ -1499,11 +1496,12 @@ mod tests {
         connection.db_type = DatabaseType::Postgres;
         let allowed = vec!["reporting".to_string()];
         let cte = "WITH c AS (SELECT id FROM public.users) SELECT id, 2 FROM c";
-        for profile in [None, Some(""), Some("postgres"), Some("POSTGRES")] {
+        for profile in [None, Some(""), Some("postgres"), Some("POSTGRES"), Some("polardb-postgres")] {
             connection.driver_profile = profile.map(str::to_string);
             assert!(
                 !super::sql_references_disallowed_database_for_connection(cte, &connection, "reporting", &allowed,)
             );
+            assert!(super::sql_references_disallowed_database_for_connection(cte, &connection, "production", &allowed));
         }
         for profile in ["cockroachdb", "unknown-profile"] {
             connection.driver_profile = Some(profile.to_string());

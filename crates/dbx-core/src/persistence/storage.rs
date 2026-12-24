@@ -54,7 +54,7 @@ use crate::persistence::task_history::{
     TransferRunMode, TransferRunOwnershipPolicy, TransferRunTargetTableNameCase,
 };
 use crate::prompt_template::PromptTemplate;
-use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
 
 #[path = "credential_reset.rs"]
 mod credential_reset;
@@ -9654,6 +9654,47 @@ impl Storage {
         .await
     }
 
+    /// One transaction and one prepared statement per selection. A row failure
+    /// belongs to its input index. Never acknowledge a rolled-back transaction.
+    pub async fn update_saved_sql_targets(
+        &self,
+        updates: Vec<SavedSqlTargetUpdate>,
+    ) -> Result<Vec<Option<String>>, String> {
+        self.with_conn(move |conn| {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let mut statement = tx
+                .prepare(
+                    "UPDATE saved_sql_files SET connection_id = ?2, folder_id = ?3, database_name = ?4, \
+                     catalog_name = ?5, schema_name = ?6, order_index = ?7, updated_at = ?8 \
+                     WHERE id = ?1 AND is_default_query = 0",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut errors = Vec::with_capacity(updates.len());
+            for update in updates {
+                let result = statement.execute(params![
+                    update.id,
+                    update.connection_id,
+                    update.folder_id,
+                    update.database,
+                    update.catalog,
+                    update.schema,
+                    update.order_index,
+                    update.updated_at,
+                ]);
+                errors.push(match result {
+                    Ok(1) => None,
+                    Ok(_) => Some("Saved SQL file no longer exists or is a default query".to_string()),
+                    Err(error) if tx.is_autocommit() => return Err(error.to_string()),
+                    Err(error) => Some(error.to_string()),
+                });
+            }
+            drop(statement);
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(errors)
+        })
+        .await
+    }
+
     /// Autosave only the document body: concurrent metadata writes must not be
     /// overwritten, and a deleted default query must never be recreated here.
     pub async fn save_default_query_content(&self, id: &str, sql: &str, updated_at: &str) -> Result<(), String> {
@@ -11513,7 +11554,7 @@ mod tests {
     #[cfg(feature = "mq-admin")]
     use crate::mqtt::types::{MqttMessage, MqttMessageDirection};
     use crate::persistence::secret_codec::{managed_key_path, SecretCodec, SecretKeyPolicy};
-    use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary};
+    use crate::saved_sql::{SavedSqlFile, SavedSqlFolder, SavedSqlLibrary, SavedSqlTargetUpdate};
     use rusqlite::{Connection, TransactionBehavior};
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -17242,6 +17283,74 @@ mod tests {
         assert_eq!(loaded.name, "renamed.sql");
         assert_eq!(loaded.open_count, 1);
         assert_eq!(loaded.sql, "SELECT 1;");
+    }
+
+    #[tokio::test]
+    async fn saved_sql_batch_targets_preserve_content_and_report_each_failure() {
+        let path = temp_db_path("saved-sql-batch-targets");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        for id in ["first", "blocked", "default", "last"] {
+            storage
+                .save_saved_sql_file(&SavedSqlFile {
+                    id: id.into(),
+                    is_default_query: id == "default",
+                    connection_id: "old".into(),
+                    folder_id: None,
+                    name: format!("{id}.sql"),
+                    database: "db".into(),
+                    catalog: None,
+                    schema: Some("original".into()),
+                    sql: "SELECT 1;".into(),
+                    sql_loaded: true,
+                    order_index: 0,
+                    open_count: 7,
+                    opened_at: None,
+                    created_at: "created".into(),
+                    updated_at: "updated".into(),
+                })
+                .await
+                .unwrap();
+        }
+        storage
+            .with_conn(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER block_target BEFORE UPDATE ON saved_sql_files WHEN OLD.id = 'blocked' \
+                 BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
+                )
+                .map_err(|e| e.to_string())
+            })
+            .await
+            .unwrap();
+        let change = |id: &str| SavedSqlTargetUpdate {
+            id: id.into(),
+            connection_id: "new".into(),
+            folder_id: Some("folder".into()),
+            database: "dest".into(),
+            catalog: Some("catalog".into()),
+            schema: None,
+            order_index: 3,
+            updated_at: "changed".into(),
+        };
+        let updates = ["first", "missing", "blocked", "default", "last"].map(change);
+        let errors = storage.update_saved_sql_targets(updates.into()).await.unwrap();
+        assert_eq!(errors.iter().map(Option::is_some).collect::<Vec<_>>(), [false, true, true, true, false]);
+        assert!(storage.load_saved_sql_file("missing").await.unwrap().is_none());
+        for id in ["blocked", "default"] {
+            assert_eq!(storage.load_saved_sql_file(id).await.unwrap().unwrap().connection_id, "old");
+        }
+        for id in ["first", "last"] {
+            let file = storage.load_saved_sql_file(id).await.unwrap().unwrap();
+            assert_eq!(file.sql, "SELECT 1;");
+            assert_eq!(file.name, format!("{id}.sql"));
+            assert_eq!(file.open_count, 7);
+            assert_eq!(file.connection_id, "new");
+            assert_eq!(file.folder_id.as_deref(), Some("folder"));
+            assert_eq!(file.database, "dest");
+            assert_eq!(file.catalog.as_deref(), Some("catalog"));
+            assert_eq!(file.schema, None);
+            assert_eq!(file.order_index, 3);
+            assert_eq!(file.updated_at, "changed");
+        }
     }
 
     #[tokio::test]

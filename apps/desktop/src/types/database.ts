@@ -3299,6 +3299,8 @@ export interface SavedSqlFile {
   updatedAt: string;
 }
 
+export type SavedSqlTargetUpdate = Pick<SavedSqlFile, "id" | "connectionId" | "database" | "catalog" | "schema" | "folderId" | "orderIndex" | "updatedAt">;
+
 export interface SavedSqlLibrary {
   folders: SavedSqlFolder[];
   files: SavedSqlFile[];

@@ -1160,6 +1160,8 @@ export function applyAutoCommitTransactionReport(tab: QueryTab, results: QueryRe
   tab.autoCommitSessionTxnRolledBackNotified = false;
 }
 
+export type EditorGroupSplitDirection = "left" | "right" | "top" | "bottom";
+
 export const useQueryStore = defineStore("query", () => {
   const t = getI18nT();
   const settingsStore = useSettingsStore();
@@ -1561,35 +1563,36 @@ export const useQueryStore = defineStore("query", () => {
     return tab.id;
   }
 
-  function splitTab(tabId: string, direction: "right" | "down"): boolean {
-    if (groups.value.length >= 4) {
-      return false;
-    }
-    // With a single open tab the split is a no-op: the tab moves into the new
-    // group, the emptied source group is pruned, and the layout returns to one
-    // group holding the same tab (only the group identity churns).
-    if (tabs.value.length <= 1) {
-      return false;
-    }
-    const tab = tabs.value.find((item) => item.id === tabId);
-    if (!tab) {
-      return false;
-    }
+  function splitTabGroups(tabId: string, targetGroupId?: string) {
+    if (groups.value.length >= 4 || tabs.value.length <= 1 || !tabs.value.some((tab) => tab.id === tabId)) return;
     const owner = groupForTab(tabId);
-    if (!owner) {
-      return false;
-    }
+    const target = targetGroupId === undefined ? owner : findGroup(targetGroupId);
+    if (!owner || !target) return;
+    // A pane cannot split against itself if moving the tab would empty it.
+    if (targetGroupId !== undefined && owner.id === target.id && owner.tabIds.length === 1) return;
+    return { owner, target };
+  }
 
-    orientation.value = direction === "right" ? "vertical" : "horizontal";
+  function canSplitTabBeside(tabId: string, groupId: string): boolean {
+    return !!splitTabGroups(tabId, groupId);
+  }
+
+  function splitTab(tabId: string, direction: EditorGroupSplitDirection, targetGroupId?: string): boolean {
+    const split = splitTabGroups(tabId, targetGroupId);
+    if (!split) return false;
+    const { owner, target } = split;
+
+    orientation.value = direction === "left" || direction === "right" ? "vertical" : "horizontal";
 
     const newGroupId = uuid();
     const newGroup: EditorGroup = { id: newGroupId, tabIds: [tabId], activeTabId: tabId };
-    const ownerIndex = groups.value.findIndex((group) => group.id === owner.id);
+    const targetIndex = groups.value.findIndex((group) => group.id === target.id);
+    const insertIndex = direction === "left" || direction === "top" ? targetIndex : targetIndex + 1;
     owner.tabIds = owner.tabIds.filter((id) => id !== tabId);
     if (owner.activeTabId === tabId) {
       owner.activeTabId = owner.tabIds[0] ?? null;
     }
-    groups.value.splice(ownerIndex + 1, 0, newGroup);
+    groups.value.splice(insertIndex, 0, newGroup);
     // Removing the tab may leave the source group empty; pruning keeps sizes
     // paired with the surviving groups without a full normalization pass.
     pruneEmptyGroups();
@@ -1598,12 +1601,16 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
+  function splitTabBeside(tabId: string, groupId: string, direction: EditorGroupSplitDirection): boolean {
+    return splitTab(tabId, direction, groupId);
+  }
+
   function splitTabRight(tabId: string): boolean {
     return splitTab(tabId, "right");
   }
 
   function splitTabDown(tabId: string): boolean {
-    return splitTab(tabId, "down");
+    return splitTab(tabId, "bottom");
   }
 
   function setOrientation(value: "vertical" | "horizontal") {
@@ -11012,6 +11019,8 @@ export const useQueryStore = defineStore("query", () => {
     activateTabInGroup,
     splitTabRight,
     splitTabDown,
+    canSplitTabBeside,
+    splitTabBeside,
     setOrientation,
     moveTabToGroup,
     unsplitTab,

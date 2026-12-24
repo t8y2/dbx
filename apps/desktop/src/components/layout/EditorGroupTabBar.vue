@@ -1,5 +1,6 @@
 <script lang="ts">
 import { reactive } from "vue";
+import type { EditorGroupSplitDirection } from "@/stores/queryStore";
 
 /**
  * Drag session state lives at module scope, shared by every group's tab bar
@@ -16,14 +17,16 @@ const groupTabDrag = reactive({
   targetGroupId: null as string | null,
   targetTabId: null as string | null,
   position: null as "before" | "after" | null,
+  splitDirection: null as EditorGroupSplitDirection | null,
   pointerId: null as number | null,
 });
 
 let groupTabDragGhost: HTMLElement | null = null;
+let tabSplitPreview: HTMLElement | null = null;
 let groupTabDragSourceEl: HTMLElement | null = null;
 
-/** Horizontal distance (px) required before a press becomes a tab drag; absorbs click jitter. */
-const TAB_DRAG_HORIZONTAL_THRESHOLD = 24;
+/** Movement before starting a tab drag, to absorb click jitter. */
+const TAB_DRAG_THRESHOLD = 24;
 /** Movement distance (px) required before a press on a group header becomes a group reorder drag. */
 const TAB_GROUP_DRAG_THRESHOLD = 6;
 </script>
@@ -2511,6 +2514,50 @@ function handleTabClick(tab: QueryTab) {
   activateTab(tab.id);
 }
 
+function clearTabSplitPreview() {
+  groupTabDrag.splitDirection = null;
+  tabSplitPreview?.remove();
+  tabSplitPreview = null;
+}
+
+function tabSplitTarget(element: Element | null, x: number, y: number, tabId: string) {
+  if (element?.closest("[data-main-tab-bar]")) return;
+  const pane = element?.closest<HTMLElement>(".editor-group[data-group-id]");
+  const groupId = pane?.dataset.groupId;
+  if (!pane || !groupId || !queryStore.canSplitTabBeside(tabId, groupId)) return;
+
+  const rect = pane.getBoundingClientRect();
+  const edgeWidth = Math.min(96, rect.width / 4, rect.height / 4);
+  const edges = [
+    { direction: "left", distance: x - rect.left },
+    { direction: "right", distance: rect.right - x },
+    { direction: "top", distance: y - rect.top },
+    { direction: "bottom", distance: rect.bottom - y },
+  ] as const;
+  const nearest = edges.reduce((closest, edge) => (edge.distance < closest.distance ? edge : closest));
+  if (nearest.distance < 0 || nearest.distance > edgeWidth) return;
+  return { groupId, direction: nearest.direction, rect };
+}
+
+function showTabSplitPreview(target: NonNullable<ReturnType<typeof tabSplitTarget>>) {
+  groupTabDrag.splitDirection = target.direction;
+  if (!tabSplitPreview) {
+    tabSplitPreview = document.createElement("div");
+    tabSplitPreview.className = "pointer-events-none fixed z-40 rounded-md border-2 border-primary/50 bg-primary/15";
+    tabSplitPreview.setAttribute("aria-hidden", "true");
+    document.body.appendChild(tabSplitPreview);
+  }
+  tabSplitPreview.dataset.tabSplitPreview = target.direction;
+  const { rect, direction } = target;
+  const horizontal = direction === "left" || direction === "right";
+  Object.assign(tabSplitPreview.style, {
+    left: `${rect.left + (direction === "right" ? rect.width / 2 : 0) + 4}px`,
+    top: `${rect.top + (direction === "bottom" ? rect.height / 2 : 0) + 4}px`,
+    width: `${Math.max(0, rect.width / (horizontal ? 2 : 1) - 8)}px`,
+    height: `${Math.max(0, rect.height / (horizontal ? 1 : 2) - 8)}px`,
+  });
+}
+
 function cleanupTabDrag(event?: Event) {
   const trackedPointerId = groupTabDrag.pointerId;
   if (event && "pointerId" in event && trackedPointerId !== null && (event as PointerEvent).pointerId !== trackedPointerId) {
@@ -2533,8 +2580,12 @@ function cleanupTabDrag(event?: Event) {
     groupTabDrag.targetGroupId = null;
     groupTabDrag.targetTabId = null;
     groupTabDrag.position = null;
+    if (trackedPointerId !== null && groupTabDragSourceEl?.hasPointerCapture(trackedPointerId)) {
+      groupTabDragSourceEl.releasePointerCapture(trackedPointerId);
+    }
     groupTabDrag.pointerId = null;
     groupTabDragSourceEl = null;
+    clearTabSplitPreview();
     removeTabDragGhost();
     document.body.style.cursor = "";
   }
@@ -2555,15 +2606,17 @@ function handleTabPointerMove(event: PointerEvent) {
     return;
   }
   if (!drag.active) {
-    // Use the strip's primary axis for the drag threshold: horizontal strips
-    // react to horizontal movement, while left/right strips react vertically.
-    const distance = isVerticalLayout.value ? Math.abs(event.clientY - drag.startY) : Math.abs(event.clientX - drag.startX);
-    if (distance < TAB_DRAG_HORIZONTAL_THRESHOLD) {
+    // A drag straight from the tab strip into an editor can start on either axis.
+    const distance = Math.max(Math.abs(event.clientX - drag.startX), Math.abs(event.clientY - drag.startY));
+    if (distance < TAB_DRAG_THRESHOLD) {
       return;
     }
     drag.active = true;
     suppressNextTabClick.value = true;
     if (groupTabDragSourceEl) {
+      // Keep receiving coordinates as the pointer crosses the WebView edge
+      // so the native window drag can take over there.
+      groupTabDragSourceEl.setPointerCapture(event.pointerId);
       groupTabDragGhost = createTabDragGhost(groupTabDragSourceEl, event.clientX, event.clientY);
     }
     document.body.style.cursor = "grabbing";
@@ -2571,10 +2624,14 @@ function handleTabPointerMove(event: PointerEvent) {
   event.preventDefault();
   const sourceBar = groupTabDragSourceEl?.closest<HTMLElement>("[data-main-tab-bar]");
   if (sourceBar && tabWindowTransfer?.move(drag.tabId, event, () => cleanupTabDrag())) {
+    if (groupTabDragSourceEl?.hasPointerCapture(event.pointerId)) {
+      groupTabDragSourceEl.releasePointerCapture(event.pointerId);
+    }
     removeTabDragGhost();
     drag.targetTabId = null;
     drag.targetGroupId = null;
     drag.position = null;
+    clearTabSplitPreview();
     return;
   }
   moveTabDragGhost(event.clientX, event.clientY);
@@ -2585,6 +2642,13 @@ function handleTabPointerMove(event: PointerEvent) {
   drag.targetGroupId = groupElement?.dataset.groupId ?? null;
   drag.targetTabId = null;
   drag.position = null;
+  const splitTarget = tabSplitTarget(element, event.clientX, event.clientY, drag.tabId);
+  if (splitTarget) {
+    drag.targetGroupId = splitTarget.groupId;
+    showTabSplitPreview(splitTarget);
+    return;
+  }
+  clearTabSplitPreview();
   if (tabElement && groupElement) {
     drag.targetTabId = tabElement.dataset.tabId ?? null;
     const rect = tabElement.getBoundingClientRect();
@@ -2605,6 +2669,7 @@ function handleTabPointerUp(event: PointerEvent) {
     targetGroupId: groupTabDrag.targetGroupId,
     targetTabId: groupTabDrag.targetTabId,
     position: groupTabDrag.position,
+    splitDirection: groupTabDrag.splitDirection,
   };
   const transferred = drag.active && drag.tabId ? tabWindowTransfer?.end(drag.tabId, event) : false;
   cleanupTabDrag();
@@ -2634,6 +2699,13 @@ function handleTabPointerUp(event: PointerEvent) {
   }
   const currentOwner = queryStore.groups.find((group) => group.tabIds.includes(payload.tabId));
   if (!currentOwner || currentOwner.id !== payload.sourceGroupId) {
+    return;
+  }
+  if (drag.splitDirection) {
+    const target = tabSplitTarget(document.elementFromPoint(event.clientX, event.clientY), event.clientX, event.clientY, payload.tabId);
+    if (target?.groupId === targetGroupId && target.direction === drag.splitDirection) {
+      queryStore.splitTabBeside(payload.tabId, targetGroupId, target.direction);
+    }
     return;
   }
   let index: number | undefined;
